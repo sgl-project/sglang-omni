@@ -279,6 +279,7 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	var covered time.Duration // the earlier chunks returned audio up to here
 	var prevText string       // the last emitted line, for the straddling one
 	var tail []labeledLine    // the trailing emitted lines, for speaker anchors
+	used := map[string]bool{}
 	needTrim := false
 	for i, ch := range chunks {
 		if onProgress != nil {
@@ -297,11 +298,13 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		if err != nil {
 			return nil, err
 		}
-		offset := time.Duration(ch.Start) * time.Second / time.Duration(rate)
+		window := ch.mtdWindow(rate)
 		// A hard cut starts this chunk inside audio the previous chunk
 		// returned; the model numbers what it hears there over, and the
 		// repeated lines anchor its numbers to the earlier ones.
-		anchors := anchorSpeakers(res.Segments, offset, covered, tail)
+		anchors := anchorSpeakers(res.Segments, window.start, covered, tail)
+		separateSpeakerAnchors(res.Segments, anchors, used)
+		tail = tail[:0] // Only adjacent requests share audio.
 		marked := 0
 		carry = ""
 		for _, part := range res.Segments {
@@ -310,8 +313,8 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 				continue
 			}
 			marked++
-			start := offset + max(part.Start, time.Duration(0))
-			end := max(offset+part.End, start)
+			start := window.start + max(part.Start, time.Duration(0))
+			end := max(window.start+part.End, start)
 			if end <= covered {
 				continue // already returned with the previous chunk
 			}
@@ -323,17 +326,18 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 			}
 			text = collapseLoops(text)
 			speaker := mtdSpeaker(part.Speaker)
-			if anchored, ok := anchors[part.Speaker]; ok {
+			if anchored, ok := anchors[speaker]; ok {
 				speaker = anchored
 			}
 			out = append(out, Segment{
-				ID: core.NewID(time.Now()), Source: src, Speaker: speaker,
+				ID: core.NewID(time.Now()), Source: src, Speaker: speaker, mtdChunk: i, mtdAudio: window,
 				Start: start, End: end, Text: text, Final: true,
 			})
 			prevText = text
 			needTrim = false
 			if speaker != "" {
-				tail = append(tail, labeledLine{words: echoWords(text), speaker: speaker})
+				used[speaker] = true
+				tail = append(tail, labeledLine{words: echoWords(text), speaker: speaker, start: start, end: end})
 				if len(tail) > 8 {
 					tail = tail[len(tail)-8:]
 				}
@@ -343,13 +347,13 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		if marked == 0 && strings.TrimSpace(res.Text) != "" {
 			text := sanitizeSegmentText(res.Text, req, false)
 			if text != "" {
-				out = append(out, Segment{ID: core.NewID(time.Now()), Source: src, Start: offset, End: offset + asr.Duration(sub.Audio, rate), Text: text, Final: true})
+				out = append(out, Segment{ID: core.NewID(time.Now()), Source: src, Start: window.start, End: window.start + asr.Duration(sub.Audio, rate), Text: text, Final: true})
 			}
 		}
 		if runes := []rune(carry); len(runes) > 300 { // the last lines, at most a screen
 			carry = string(runes[len(runes)-300:])
 		}
-		covered = time.Duration(ch.End) * time.Second / time.Duration(rate)
+		covered = window.end
 		needTrim = true
 	}
 	if onProgress != nil {
@@ -363,14 +367,11 @@ func mtdSpeaker(speaker string) string {
 	if !ok {
 		return ""
 	}
-	n = strings.TrimLeft(n, "0")
-	if n == "" {
+	id := "s" + strings.TrimLeft(n, "0")
+	if speakerNumber(id) == 0 {
 		return ""
 	}
-	if _, err := strconv.Atoi(n); err != nil {
-		return ""
-	}
-	return "s" + n
+	return id
 }
 
 // mtdLabel is a global speaker in the prompt's own format (s2 -> S02), so
@@ -387,10 +388,11 @@ func mtdLabel(speaker string) string {
 	return fmt.Sprintf("S%02d", v)
 }
 
-// labeledLine is an emitted line's words and its global speaker.
+// labeledLine uses recording time, not the current request's clock.
 type labeledLine struct {
-	words   []string
-	speaker string
+	words      []string
+	speaker    string
+	start, end time.Duration
 }
 
 // anchorSpeakers maps a chunk's labels to the earlier chunks' speakers.
@@ -398,26 +400,33 @@ type labeledLine struct {
 // repeated from the previous chunk's audio (ending at or before covered)
 // names the same voice under whatever number this chunk gave it.
 func anchorSpeakers(parts []asr.SpeakerSegment, offset, covered time.Duration, tail []labeledLine) map[string]string {
-	if covered <= 0 || len(tail) == 0 {
+	if offset >= covered || len(tail) == 0 {
 		return nil
 	}
 	anchors := map[string]string{}
 	for _, part := range parts {
-		if _, ok := anchors[part.Speaker]; ok {
-			continue
-		}
-		if offset+part.End > covered {
+		local := mtdSpeaker(part.Speaker)
+		if local == "" || part.End <= max(0, part.Start) || part.End > covered-offset {
 			continue
 		}
 		words := echoWords(part.Text)
 		if len(words) < 2 {
 			continue // a one-word line anchors nothing: too many voices say it
 		}
-		for k := len(tail) - 1; k >= 0; k-- {
-			if tail[k].speaker != "" && len(tail[k].words) >= 2 && sameWords(tail[k].words, words) {
-				anchors[part.Speaker] = tail[k].speaker
+		start, end := offset+max(0, part.Start), offset+part.End
+		for _, line := range tail {
+			// A common phrase elsewhere in the transcript is not a repeat.
+			if min(end, line.end) <= max(start, line.start) {
+				continue
+			}
+			if line.speaker == "" || len(line.words) < 2 || !sameWords(line.words, words) {
+				continue
+			}
+			if prior, ok := anchors[local]; ok && prior != line.speaker {
+				anchors[local] = "" // Conflicting repeats cannot identify this voice.
 				break
 			}
+			anchors[local] = line.speaker
 		}
 	}
 	return anchors

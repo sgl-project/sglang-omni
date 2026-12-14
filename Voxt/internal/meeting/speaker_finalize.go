@@ -1,13 +1,48 @@
 package meeting
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
+
+// An anchor S01 → s2 displaces S02, but does not prove S02 was the old s1.
+func separateSpeakerAnchors(parts []asr.SpeakerSegment, anchors map[string]string, used map[string]bool) {
+	if len(anchors) == 0 {
+		return
+	}
+	claims := map[string]int{}
+	for _, prior := range anchors {
+		claims[prior]++
+	}
+	for _, part := range parts {
+		used[mtdSpeaker(part.Speaker)] = true
+	}
+	next := 1
+	for _, part := range parts {
+		local := mtdSpeaker(part.Speaker)
+		if local == "" {
+			continue
+		}
+		if prior, ok := anchors[local]; ok {
+			if prior != "" && claims[prior] <= 1 {
+				continue
+			}
+		} else if claims[local] == 0 {
+			continue
+		}
+		for used["s"+strconv.Itoa(next)] {
+			next++
+		}
+		anchors[local] = "s" + strconv.Itoa(next)
+		used[anchors[local]] = true
+	}
+}
 
 // Keep the entire remote transcript, including unnamed rows, for echo removal.
 func labeledSystemTrack(rows []store.MeetingSegment) []Segment {
@@ -76,13 +111,150 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 		}
 		return
 	}
+	changed, replay := speakerReplay(segments, turns)
+	if !replay || changed.end != 0 {
+		// Allocate fallback IDs in the original order, including earlier chunks.
+		matchByDuration(segments, turns, names, highest)
+	}
+	if !replay {
+		return
+	}
+	for i, s := range segments {
+		if changed.end == 0 || s.mtdAudio.end < changed.start || s.mtdAudio.start > changed.end {
+			segments[i].Speaker = turns[i].Speaker
+		}
+	}
+}
+
+func matchByDuration(segments, turns []Segment, names map[string]string, highest int) {
+	// A reused MOSS number is not evidence for a name in another chunk.
+	var global map[string]string
+	if slices.ContainsFunc(segments, func(s Segment) bool { return s.mtdChunk != segments[0].mtdChunk }) {
+		global = matchedSpeakers(segments, turns, nil)
+	}
+	anonymous := map[string]string{}
+	for len(segments) > 0 {
+		n := 1
+		for n < len(segments) && segments[n].mtdChunk == segments[0].mtdChunk {
+			n++
+		}
+		chunk := segments[:n]
+		segments = segments[n:]
+		aliases := matchedSpeakers(chunk, turns, global)
+		for i, seg := range chunk {
+			if seg.Speaker == "" {
+				continue
+			}
+			if old := aliases[seg.Speaker]; old != "" {
+				chunk[i].Speaker = old
+				continue
+			}
+			// A prior pass may have dropped the last row bearing a saved name.
+			for anonymous[seg.Speaker] == "" {
+				highest++
+				next := "s" + strconv.Itoa(highest)
+				if _, reserved := names[next]; !reserved {
+					anonymous[seg.Speaker] = next
+				}
+			}
+			chunk[i].Speaker = anonymous[seg.Speaker]
+		}
+	}
+}
+
+type mtdWindow struct{ start, end time.Duration }
+
+func (ch Chunk) mtdWindow(rate int) mtdWindow {
+	return mtdWindow{
+		start: time.Duration(ch.Start) * time.Second / time.Duration(rate),
+		end:   time.Duration(ch.End) * time.Second / time.Duration(rate),
+	}
+}
+
+// Overlapping turns vote against each other even on an identical replay.
+// A single changed request also invalidates neighbors that heard its audio.
+// Caption times alone cannot prove separation: hard cuts repeat one second.
+func speakerReplay(segments, turns []Segment) (changed mtdWindow, ok bool) {
+	if len(segments) != len(turns) {
+		return changed, false
+	}
+	type voice struct {
+		chunk int
+		id    string
+	}
+	starts := map[time.Duration]bool{}
+	forward, reverse := map[voice]string{}, map[voice]string{}
+	supported := map[voice]bool{}
+	validWindows := true
+	for i, s := range segments {
+		old := turns[i]
+		// segmentToStore drops sub-millisecond fractions from decoder times.
+		if !s.Final || !old.Final || strings.TrimSpace(s.Text) == "" || strings.TrimSpace(old.Text) == "" ||
+			s.Start < 0 || old.End <= old.Start || starts[old.Start] ||
+			s.Start.Truncate(time.Millisecond) != old.Start || s.End.Truncate(time.Millisecond) != old.End {
+			return changed, false
+		}
+		starts[old.Start] = true
+		if s.Speaker == "" && old.Speaker == "" {
+			continue
+		}
+		if speakerNumber(s.Speaker) == 0 || speakerNumber(old.Speaker) == 0 {
+			return changed, false
+		}
+		w := s.mtdAudio
+		if w.start < 0 || s.Start < w.start || s.End > w.end {
+			validWindows = false
+		}
+		if s.Text != old.Text {
+			if !validWindows || changed.end != 0 && changed != w {
+				return changed, false
+			}
+			changed = w
+		}
+		from, to := voice{s.mtdChunk, s.Speaker}, voice{s.mtdChunk, old.Speaker}
+		if prior := forward[from]; prior != "" && prior != old.Speaker {
+			return changed, false
+		}
+		if current := reverse[to]; current != "" && current != s.Speaker {
+			return changed, false
+		}
+		forward[from], reverse[to] = old.Speaker, s.Speaker
+		// Summing overlapping replies can count the same audio twice.
+		if s.End-s.Start >= minSpeakerMatch {
+			supported[from] = true
+		}
+	}
+	return changed, len(supported) == len(forward) && (changed.end == 0 || validWindows)
+}
+
+// Count overlapping captions once per voice without changing the original handoffs.
+func speakerVoteStarts(track []Segment) []time.Duration {
+	order := make([]int, len(track))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		return cmp.Compare(track[i].Start, track[j].Start)
+	})
+	starts := make([]time.Duration, len(track))
+	covered := map[string]time.Duration{}
+	for _, i := range order {
+		s := track[i]
+		starts[i] = max(s.Start, covered[s.Speaker])
+		covered[s.Speaker] = max(covered[s.Speaker], s.End)
+	}
+	return starts
+}
+
+func matchedSpeakers(segments, turns []Segment, global map[string]string) map[string]string {
+	finalStarts, oldStarts := speakerVoteStarts(segments), speakerVoteStarts(turns)
 	votes := map[string]map[string]time.Duration{}
 	totals := map[string]time.Duration{}
 	for i, seg := range segments {
 		if seg.End <= seg.Start || seg.Speaker == "" {
 			continue
 		}
-		totals[seg.Speaker] += seg.End - seg.Start
+		totals[seg.Speaker] += max(0, seg.End-finalStarts[i])
 		if votes[seg.Speaker] == nil {
 			votes[seg.Speaker] = map[string]time.Duration{}
 		}
@@ -101,14 +273,18 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 					continue
 				}
 			}
-			votes[seg.Speaker][turn.Speaker] += overlap
+			// Even a fully duplicated row must still expose a competing speaker.
+			distinct := min(seg.End, turn.End) - max(finalStarts[i], oldStarts[j])
+			votes[seg.Speaker][turn.Speaker] += max(0, distinct)
 		}
 	}
 	aliases := map[string]string{}
 	claims := map[string]int{}
 	for id, total := range totals {
 		for old, overlap := range votes[id] {
-			if overlap >= minSpeakerMatch && overlap*5 >= total*4 && len(votes[id]) == 1 {
+			// A long earlier turn must not outweigh mostly unknown audio here.
+			corroborated := global[id] == old && overlap > total/2
+			if overlap >= minSpeakerMatch && len(votes[id]) == 1 && (overlap*5 >= total*4 || corroborated) {
 				aliases[id] = old
 				claims[old]++
 			}
@@ -120,24 +296,7 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 			delete(aliases, id)
 		}
 	}
-	for i := range segments {
-		id := segments[i].Speaker
-		if id == "" {
-			continue
-		}
-		if aliases[id] == "" {
-			// A prior pass may have dropped the last row bearing a saved name.
-			for {
-				highest++
-				next := "s" + strconv.Itoa(highest)
-				if _, reserved := names[next]; !reserved {
-					aliases[id] = next
-					break
-				}
-			}
-		}
-		segments[i].Speaker = aliases[id]
-	}
+	return aliases
 }
 
 // A turn boundary or overlapping voices leave the line anonymous.

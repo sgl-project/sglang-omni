@@ -199,6 +199,54 @@ func TestShiftedBoundaryCannotHideShortReplyOrCompetingClaim(t *testing.T) {
 	}
 }
 
+func TestReprocessKeepsNamesWhenMOSSRestartsNumbering(t *testing.T) {
+	ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 130, []string{"local", "local"}, nil)
+	cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true, KeepAudio: true} }
+	cfg.Settings = func() settings.Meeting { return settings.Meeting{Speakers: true} }
+	first := asr.Result{Segments: []asr.SpeakerSegment{
+		{Speaker: "S01", End: 2 * time.Second, Text: "first turn"},
+		{Speaker: "S02", Start: 3 * time.Second, End: 5 * time.Second, Text: "second turn"},
+	}}
+	second := asr.Result{Segments: []asr.SpeakerSegment{
+		{Speaker: "S01", Start: 3 * time.Second, End: 5 * time.Second, Text: "another question"},
+		{Speaker: "S02", Start: 6 * time.Second, End: 8 * time.Second, Text: "last reply"},
+	}}
+	d := &seqDiarizer{results: []asr.Result{first, second, first, second}}
+	cfg.Diarizer = func(context.Context) (asr.Diarizer, error) { return d, nil }
+	want := []string{"s7", "s8", "s8", "s7"}
+	var original []store.MeetingSegment
+	for i, start := range []int64{0, 3000, 121880, 124880} {
+		original = append(original, store.MeetingSegment{
+			MeetingSeq: mt.Seq, Idx: i, Source: store.SegmentSystem, Speaker: want[i],
+			StartMS: start, EndMS: start + 2000, Text: "old", Final: true,
+		})
+	}
+	if err := repo.AppendSegments(ctx, mt.Seq, original); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(cfg)
+	names := map[string]string{"s7": "Ann", "s8": "Bob"}
+	if err := m.RenameSpeakers(ctx, mt.ID, names); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := m.Reprocess(ctx, mt.ID); err != nil {
+			t.Fatal(err)
+		}
+		saved, rows, err := repo.Meeting(ctx, mt.ID)
+		remote := labeledSystemTrack(rows)
+		if err != nil || len(remote) != len(want) || !maps.Equal(speakerNames(saved.Speakers), names) {
+			t.Fatalf("rows=%+v names=%s err=%v", rows, saved.Speakers, err)
+		}
+		for i, line := range remote {
+			if line.Speaker != want[i] || line.Text != d.results[i/2].Segments[i%2].Text ||
+				line.Start.Milliseconds() != original[i].StartMS || line.End.Milliseconds() != original[i].EndMS {
+				t.Errorf("turn %d: got %+v, want speaker %s at %d ms", i, line, want[i], original[i].StartMS)
+			}
+		}
+	}
+}
+
 func TestReprocessSavesShiftedSpeakerNames(t *testing.T) {
 	ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 4, []string{"local", "local"}, nil)
 	cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true, KeepAudio: true} }

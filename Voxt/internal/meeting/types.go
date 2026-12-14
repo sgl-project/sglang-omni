@@ -72,7 +72,9 @@ type Segment struct {
 	Text        string
 	Translation string
 	Final       bool
-	StoreIdx    int // sqlite meeting_segments.idx (-1 before persist)
+	StoreIdx    int       // sqlite meeting_segments.idx (-1 before persist)
+	mtdChunk    int       // MOSS restarts speaker numbering per request. Never persisted.
+	mtdAudio    mtdWindow // Actual input, including overlap and padding.
 }
 
 // Problem is a user-visible warning during a meeting.
