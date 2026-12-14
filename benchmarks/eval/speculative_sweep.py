@@ -78,14 +78,11 @@ DRIVER_CLIENT_FLAGS = (
     "--output-dir",
     "--concurrencies",
     "--concurrency",
-    # note (wilsonzheng0327): the TTS client's name for --concurrency.
-    "--max-concurrency",
     "--repeats",
     "--warmup",
     "--max-samples",
-    "--use-existing-server",
     "--dataset",
-    "--lang",
+    "--language",
     # note (wilsonzheng0327): this sends a leg's requests to another server.
     "--base-url",
 )
@@ -98,25 +95,16 @@ OMNI_DRIVER_CLIENT_FLAGS = (
 )
 TTS_DRIVER_CLIENT_FLAGS = (
     "--model",
-    "--meta",
-    "--testset",
-    "--generate-only",
-    "--transcribe-only",
-    "--similarity-only",
-    "--utmos-only",
-    "--sustained-overshoot",
+    "--mixture",
+    "--duration",
     "--request-rate",
-    "--asr-model-path",
-    "--asr-concurrency",
+    "--monitor",
+    "--no-monitor",
 )
 TTS_SERVER_CLIENT_FLAGS = (
-    "--quantization",
     "--max-running-requests",
     "--max-queued-requests",
-    "--cuda-graph-max-bs",
-    "--server-config",
     "--server-timeout",
-    "--skip-gpu-cleanup",
 )
 
 
@@ -363,7 +351,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "TTS client arguments must not override sweep routing, workload, load or phase settings"
         )
     elif any(
-        # note (wilsonzheng0327): argparse expands an unambiguous prefix, so --max-conc would reach the client as --max-concurrency.
+        # note (wilsonzheng0327): argparse expands an unambiguous prefix, so --concurr would reach the client as --concurrency.
         flag.startswith(argument.split("=")[0])
         for argument in args.client_args
         if argument.startswith("--")
