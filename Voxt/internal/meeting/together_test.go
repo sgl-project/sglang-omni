@@ -50,15 +50,14 @@ func (p *peakChat) Chat(_ context.Context, req llm.Request) (llm.Response, error
 }
 
 // TestCorrectionBatchesTogether: a remote model gets as many correction
-// batches at once as a dictation's parts; a model on this Mac, or batches
-// that carry the ones before them, one at a time.
+// batches at once as a dictation's parts, also while a dictation's parts
+// go as turns (the default); a model on this Mac one at a time.
 func TestCorrectionBatchesTogether(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		local bool
-		turns bool
 		want  int
-	}{{"remote", false, false, 3}, {"on this Mac", true, false, 1}, {"with earlier turns", false, true, 1}} {
+	}{{"remote", false, 3}, {"on this Mac", true, 1}} {
 		t.Run(c.name, func(t *testing.T) {
 			var segs []store.MeetingSegment
 			for i := range 6 {
@@ -68,10 +67,8 @@ func TestCorrectionBatchesTogether(t *testing.T) {
 			chat := newPeakChat(c.want)
 			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
 			m.cfg.LLMIsLocal = func(string) bool { return c.local }
-			m.cfg.Together = func() int { return 3 }
-			m.cfg.Tuning = func() settings.MeetingTuning {
-				return settings.MeetingTuning{CorrectBatchLines: 1, CorrectTurns: c.turns}
-			}
+			m.cfg.Tuning = func() settings.MeetingTuning { return settings.MeetingTuning{} }
+			m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 2, PartsTogether: 3} }
 			if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
 				t.Fatal(err)
 			}
@@ -85,10 +82,10 @@ func TestCorrectionBatchesTogether(t *testing.T) {
 // TestSummaryWindowsTogether: a long transcript's summary windows are
 // asked together at a time; one at a time without the setting.
 func TestSummaryWindowsTogether(t *testing.T) {
-	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 200)) // 8600 characters
+	transcript := strings.TrimSpace(strings.Repeat("Box ships today and the team agrees on it.\n", 200)) // 1800 words
 	for _, together := range []int{1, 3} {
 		chat := newPeakChat(together)
-		if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 2000, together); err != nil {
+		if _, err := generateSummary(context.Background(), chat, "", "en", transcript, 500, together, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		if chat.peak != together {

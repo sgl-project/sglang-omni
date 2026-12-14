@@ -2,6 +2,7 @@
 """A tiny text session adapter, tiny Qwen3 target and draft checkpoints, and the engine runs that drive them."""
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Iterable
@@ -39,6 +40,7 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.utils.port_claim import claim_tcp_port
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 SPECULATIVE_SERVER_ARGS: dict[str, dict[str, int]] = {
@@ -51,6 +53,8 @@ SPECULATIVE_SERVER_ARGS: dict[str, dict[str, int]] = {
 }
 # Enough KV slots for one two-token turn of eight new tokens and too few for two.
 ONE_TURN_KV_SLOTS = 14
+# note (0xtoward): Allow for concurrent GPU allocations by other xdist workers.
+TINY_ENGINE_MEM_FRACTION_STATIC = 0.2
 
 
 class TinyTextAdapter(ARSessionAdapter):
@@ -266,7 +270,7 @@ def create_tiny_plain_scheduler(
         max_total_tokens=256,
         max_prefill_tokens=128,
         chunked_prefill_size=4,
-        mem_fraction_static=0.1,
+        mem_fraction_static=TINY_ENGINE_MEM_FRACTION_STATIC,
         dtype="bfloat16",
         attention_backend="fa3",
         sampling_backend="pytorch",
@@ -278,6 +282,7 @@ def create_tiny_plain_scheduler(
         disable_cuda_graph=True,
         enable_torch_compile=False,
     )
+    os.environ["MASTER_PORT"] = str(claim_tcp_port())
     (
         tp_worker,
         tree_cache,
@@ -449,7 +454,7 @@ def create_tiny_session_scheduler(
         max_total_tokens=256,
         max_prefill_tokens=128,
         chunked_prefill_size=-1,
-        mem_fraction_static=0.1,
+        mem_fraction_static=TINY_ENGINE_MEM_FRACTION_STATIC,
         dtype="bfloat16",
         attention_backend="fa3",
         sampling_backend="pytorch",
@@ -467,6 +472,7 @@ def create_tiny_session_scheduler(
         speculative_draft_model_path=draft_path,
         **SPECULATIVE_SERVER_ARGS.get(speculative_algorithm, {}),
     )
+    os.environ["MASTER_PORT"] = str(claim_tcp_port())
     (
         tp_worker,
         tree_cache,

@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from sglang_omni.config.schema import FactoryArgs, StageConfig
+from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.models.musetalk.avatar import check_avatar_size
-from sglang_omni.models.musetalk.formats import jpeg_frame_port
+from sglang_omni.models.speech_video_common.formats import jpeg_frame_port
+from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -40,7 +41,7 @@ class SpeechVideoFactoryArgs(FactoryArgs):
     max_open_sessions: int | None = Field(default=None, ge=1)
 
 
-class SpeechVideoStageConfig(StageConfig):
+class SpeechVideoStageConfig(ChunkRendererStageConfig):
     factory: SpeechVideoFactoryArgs = Field(default_factory=SpeechVideoFactoryArgs)
 
     def check_launch_inputs(self) -> None:

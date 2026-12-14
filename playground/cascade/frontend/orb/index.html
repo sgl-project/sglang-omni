@@ -88,15 +88,27 @@
     .caption[data-fade="true"] { opacity: .3; }
     .caption .pending { color: var(--faint); }
     .screen {
-      width: min(560px, 100%); max-height: 30dvh; margin: -12px 0 0; padding: 12px 16px; overflow-y: auto;
-      border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text);
-      font: .95rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left;
+      width: min(560px, 100%); margin: -12px 0 0; padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 4px;
+      border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); text-align: left;
     }
+    .screen-bar { display: flex; align-items: center; gap: 8px; }
+    .screen-earlier { color: var(--muted); font-size: .74rem; }
+    .screen:not([data-earlier="true"]) .screen-earlier { visibility: hidden; }
+    .screen-copy { margin-left: auto; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--btn); color: var(--muted); font-size: .74rem; cursor: pointer; }
+    .screen-copy:hover { background: var(--btn-hover); color: var(--text); }
+    .screen-text {
+      max-height: 30dvh; margin: 0; overflow-y: auto; transition: opacity 150ms;
+      font: .95rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .screen[data-earlier="true"] .screen-text { opacity: .4; }
     .warning {
       position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: min(520px, calc(100% - 32px));
       padding: 10px 14px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); border: 1px solid var(--border);
       color: var(--warning); font-size: .86rem; line-height: 1.45; text-align: center; z-index: 3;
     }
+
+    .self-view { position: absolute; top: 4px; right: 24px; width: min(26vw, 150px); aspect-ratio: 3 / 4; border-radius: 14px; overflow: hidden; background: #000; box-shadow: var(--shadow); z-index: 2; }
+    .self-view video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
 
     /* Dock */
     .dock-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 8px 16px max(28px, env(safe-area-inset-bottom)); }
@@ -157,6 +169,7 @@
       .topbar { padding-left: 16px; padding-right: 12px; }
       .brand span:not(.brand-name) { display: none; }
       .dock { gap: 12px; }
+      .self-view { width: 84px; right: 12px; border-radius: 12px; }
     }
   </style>
 </head>
@@ -182,6 +195,9 @@
 
   <main class="stage">
     <div id="warning" class="warning" role="alert" hidden></div>
+    <div id="selfView" class="self-view" hidden>
+      <video id="cameraPreview" muted playsinline autoplay aria-label="Camera preview"></video>
+    </div>
     <canvas id="motionView" class="motion-view" width="640" height="640" aria-label="Body motion" hidden></canvas>
     <canvas id="avatarView" class="avatar-view" aria-label="Avatar" hidden></canvas>
     <button id="orb" class="orb" type="button" aria-label="Start conversation">
@@ -189,7 +205,13 @@
     </button>
     <div id="statusLine" class="status-line" aria-live="polite"></div>
     <p id="caption" class="caption" aria-live="polite"></p>
-    <pre id="screen" class="screen" aria-label="On screen" aria-live="polite" hidden></pre>
+    <section id="screen" class="screen" aria-label="On screen" hidden>
+      <div class="screen-bar">
+        <span class="screen-earlier">From an earlier reply</span>
+        <button id="screenCopy" class="screen-copy" type="button">Copy</button>
+      </div>
+      <pre id="screenText" class="screen-text" aria-live="polite"></pre>
+    </section>
   </main>
 
   <footer class="dock-wrap">
@@ -197,6 +219,10 @@
       Start talking
     </button>
     <div id="dock" class="dock" role="group" aria-label="Call controls" hidden>
+      <button id="cameraBtn" class="dock-btn" type="button" aria-pressed="false" title="Turn camera on" aria-label="Turn camera on" hidden>
+        <svg id="cameraOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M3 7.5h11a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 14 16.5H3A1.5 1.5 0 0 1 1.5 15V9A1.5 1.5 0 0 1 3 7.5z"/><path d="m15.5 11 6-3.5v9l-6-3.5z"/></svg>
+        <svg id="cameraOff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5h11a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 14 16.5H3A1.5 1.5 0 0 1 1.5 15V9A1.5 1.5 0 0 1 3 7.5z"/><path d="m15.5 11 6-3.5v9l-6-3.5z"/><path d="M2 3l20 18"/></svg>
+      </button>
       <button id="muteBtn" class="dock-btn" type="button" aria-pressed="false" title="Mute microphone" aria-label="Mute microphone">
         <svg id="micOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         <svg id="micOff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M15 10V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5 2.2M5 11a7 7 0 0 0 11.6 5.3M19 11a7 7 0 0 1-.5 2.6M12 18v3M3 3l18 18"/></svg>

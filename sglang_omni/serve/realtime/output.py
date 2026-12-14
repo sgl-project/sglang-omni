@@ -19,6 +19,14 @@ class ResponseStarted(ResponseEvent):
     pass
 
 
+PlaybackControlCommand = Literal["yield_output", "resume_output", "interrupt"]
+
+
+@dataclass(frozen=True)
+class PlaybackControl(ResponseEvent):
+    command: PlaybackControlCommand
+
+
 @dataclass(frozen=True)
 class TextDelta(ResponseEvent):
     item_id: str
@@ -158,6 +166,7 @@ class InputTranscription:
 
 OutputEvent = (
     ResponseStarted
+    | PlaybackControl
     | TextDelta
     | TextFinished
     | AudioDelta

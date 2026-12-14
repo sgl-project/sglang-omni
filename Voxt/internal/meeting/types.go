@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -87,6 +88,8 @@ type Snapshot struct {
 	Progress float64
 	Started  time.Time
 	Elapsed  time.Duration
+	// Since is when the meeting began finishing (StateFinishing).
+	Since time.Time
 	// Quiet is how long the meeting has recorded since a track last heard
 	// someone speak, pauses not counted: 0 while someone speaks. Silero
 	// decides when the live recognition has it; else the level against
@@ -118,6 +121,9 @@ type Config struct {
 	Settings    func() settings.Meeting
 	// Tuning is Settings → Experimental's meeting rows; nil: Voxt's values.
 	Tuning func() settings.MeetingTuning
+	// Clean is Settings → Experimental's dictation clean-up rows: the
+	// correction cuts and asks its parts as a dictation does; nil: Voxt's values.
+	Clean func() settings.CleanTuning
 	// Log writes a line of the correction's timing, without text; nil: none.
 	Log       func(msg string)
 	Privacy   func() settings.Privacy
@@ -132,6 +138,9 @@ type Config struct {
 	// Diarizer resolves MOSS-Transcribe-Diarize for the system track's final
 	// pass; a nil diarizer keeps the selected model's plain transcription.
 	Diarizer func(ctx context.Context) (asr.Diarizer, error)
+	// DiarizerReady says, without loading MOSS, whether Diarizer would
+	// give a diarizer; nil means it would.
+	DiarizerReady func() bool
 	// VAD finds speech regions for the final pass; nil uses energy analysis.
 	VAD vad.Model
 	// Compress writes a kept recording's WAV as AAC at out once the meeting
@@ -150,13 +159,12 @@ type Config struct {
 	// correction does not overlap the final pass: it would share the GPU
 	// and memory with recognition (as live polish avoids, 5.31b).
 	LLMIsLocal func(id string) bool
-	// Together is how many correction batches or summary windows a remote
-	// model is asked at once, as many as a dictation's parts
-	// (settings.CleanTuning.PartsTogether); nil asks one at a time.
-	Together func() int
 	// correctOverlap carries the first track's speculative correction
-	// from the final pass to CorrectTranscript; runFinalize arms it.
+	// to CorrectTranscript; Start or runFinalize arms it.
 	correctOverlap *correctionOverlap
+	// livePieces carries the tracks recognised while the meeting recorded
+	// to the final pass, which recognises only what follows; Start arms it.
+	livePieces *livePieces
 	// MainLanguage names the user's primary language for summary prompts;
 	// "" writes them in the transcript's language.
 	MainLanguage func() string
@@ -167,6 +175,9 @@ type Config struct {
 	// changed after it ended (the correction and summary that follow it);
 	// nil reports nothing.
 	Updated func(id string)
+	// SummaryDraft shows the summary of meeting id while the model writes
+	// it: the title and text so far, longer each call; nil shows nothing.
+	SummaryDraft func(id string, draft Summary)
 }
 
 // ErrBusy means a meeting is already live.
@@ -206,13 +217,30 @@ func (cfg Config) clock() func() time.Time {
 	return cfg.Now
 }
 
-// together is Config.Together for a remote model, one for a model on this
-// Mac (as dictation asks it, behavior.md 5.31b) or without the setting.
+// together is how many correction batches or summary windows a remote
+// model is asked at once (settings.CleanTuning.PartsTogether, a
+// dictation's parts), one for a model on this Mac (as dictation asks it,
+// behavior.md 5.31b) or without Config.Tuning.
 func (cfg Config) together() int {
-	if cfg.Together == nil || cfg.LLMIsLocal != nil && cfg.LLMIsLocal(cfg.Settings().LLM) {
+	if cfg.Tuning == nil || cfg.LLMIsLocal != nil && cfg.LLMIsLocal(cfg.Settings().LLM) {
 		return 1
 	}
-	return max(cfg.Together(), 1)
+	return settings.Or(cfg.clean().PartsTogether, llm.PartsTogether)
+}
+
+// whileRecording says whether the meeting is recognised in pieces,
+// corrected and summarised while it records, as a dictation is
+// (settings.MeetingTuning.AfterStop off); not without Config.Tuning.
+func (cfg Config) whileRecording() bool {
+	return cfg.Tuning != nil && !cfg.tuning().AfterStop
+}
+
+// clean is cfg.Clean's value, zero without it.
+func (cfg Config) clean() settings.CleanTuning {
+	if cfg.Clean == nil {
+		return settings.CleanTuning{}
+	}
+	return cfg.Clean()
 }
 
 // tuning is cfg.Tuning's value, zero without it.

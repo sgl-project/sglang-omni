@@ -78,17 +78,18 @@ def test_default_prefill_buckets_keep_each_short_batchs_chunk_fwd_o_block() -> N
 # own, 96 and 100 cross the 64-token chunk boundary, 28 completes the 128 bucket
 # after 100.
 EXACT_PROMPT_LENGTHS = {"q28": 28, "q64": 64, "q96": 96, "q100": 100}
-# note (Wenyao Gao): waves of one to five prompts whose token totals fill the 64,
-# 128 and 192 buckets exactly (64; 100 + 28; 2 + 23 + 31 + 40 + 96) or land
-# mid-bucket (5 + 9 + 13 = 27 in the 32 bucket, 60 + 9 = 69 in the 128 bucket).
+# note (Wenyao Gao): waves of one to five prompts fill the 64, 128 and 192 buckets exactly or land mid-bucket at 14, 27 and 69 tokens.
+# note (charliechenye): without the 16-token bucket, short batches change the GDN chunk size and the backend disables captured extends.
+GDN_PREFILL_CUDA_GRAPH_TOKEN_COUNTS = [8, 16, 32, 64, 128, 192]
 EXACT_WAVES = [
+    ["p5", "p9"],
     ["q64"],
     ["q100", "q28"],
     ["p5", "p9", "p13"],
     ["p2", "p23", "p31", "p40", "q96"],
     ["p60", "p9"],
 ]
-EXACT_BUCKETS = {32, 64, 128, 192}
+EXACT_BUCKETS = {16, 32, 64, 128, 192}
 DECODE_FRAMES_AFTER_PREFILL = 4
 
 
@@ -130,6 +131,7 @@ def test_mixed_batches_through_the_captured_extend_keep_the_eager_bits(
             GraphEngineSpec(
                 model_dir=str(checkpoint_dir),
                 kind=kind,
+                prefill_cuda_graph_token_counts=GDN_PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
                 prompts=prompts,
                 scenarios=[scenario],
             ),
@@ -142,7 +144,11 @@ def test_mixed_batches_through_the_captured_extend_keep_the_eager_bits(
     assert prefill_graph.facts.gdn_prefill_graph_status.startswith(
         "on"
     ), prefill_graph.facts.gdn_prefill_graph_status
-    problems = prefill_path_problems(prefill_graph)
+    assert (
+        prefill_graph.facts.prefill_capture_token_counts
+        == GDN_PREFILL_CUDA_GRAPH_TOKEN_COUNTS
+    )
+    problems = prefill_path_problems(prefill_graph, GDN_PREFILL_CUDA_GRAPH_TOKEN_COUNTS)
     assert not problems, "\n".join(problems)
     replayed = {
         bucket

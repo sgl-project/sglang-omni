@@ -209,15 +209,15 @@ timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep
 Run the client. As in CI, WER is computed later from the ASR server.
 
 ```bash
-python - --model minicpmo --port 8000 --repo-id zhaochenyang20/Video_AMME_ci --max-samples 10 \
-    --video-fps 2 --video-max-frames 128 --video-max-pixels 401408 --max-tokens 256 --temperature 0 \
-    --timeout-s 500 --max-concurrency 16 --enable-audio --output-dir "$OUT/videoamme" <<'PY'
-import argparse, asyncio
-from benchmarks.eval import benchmark_omni_videoamme as m
-parser = argparse.ArgumentParser()
-m.add_video_eval_args(parser, repo_help="")
-cfg = m.video_eval_config_from_args(parser.parse_args())
-asyncio.run(m.run_videoamme_eval(cfg, compute_wer=False))
+python - <<PY
+import asyncio
+from benchmarks.tasks.video_understanding import VideoEvalConfig, run_videoamme_eval
+config = VideoEvalConfig(
+    model="minicpmo", port=8000, repo_id="zhaochenyang20/Video_AMME_ci", max_samples=10,
+    video_fps=2, video_max_frames=128, video_max_pixels=401408, max_tokens=256, temperature=0.0,
+    timeout_s=500, max_concurrency=16, enable_audio=True, output_dir="$OUT/videoamme",
+)
+asyncio.run(run_videoamme_eval(config, compute_wer=False))
 PY
 ```
 

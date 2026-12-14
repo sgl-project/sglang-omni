@@ -25,14 +25,23 @@ def backend_requests():
     return []
 
 
+@pytest.fixture
+def tentative_tts_gate():
+    return threading.Event(), threading.Event()
+
+
 @pytest.fixture(params=["streaming"])
-def backends(request, backend_requests):
-    with loopback_backends(request.param, backend_requests) as services:
+def backends(request, backend_requests, tentative_tts_gate):
+    with loopback_backends(
+        request.param, backend_requests, tentative_tts_gate=tentative_tts_gate
+    ) as services:
         yield services
 
 
 @contextmanager
-def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
+def loopback_backends(
+    scenario, backend_requests, *, first_chat_closed=None, tentative_tts_gate=None
+):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
@@ -63,7 +72,15 @@ def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
             if self.path == "/v1/audio/transcriptions":
                 assert b'name="file"' in body and b"RIFF" in body
                 received_audio.append(body)
-                self.send("application/json", b'{"text": " test question "}')
+                if scenario.startswith("tentative"):
+                    text = (
+                        "Earlier question"
+                        if len(received_audio) == 1
+                        else "Follow-up" if scenario == "tentative_confirmed" else ""
+                    )
+                    self.send("application/json", json.dumps({"text": text}).encode())
+                else:
+                    self.send("application/json", b'{"text": " test question "}')
             elif self.path == "/v1/chat/completions":
                 self.chat(json.loads(body))
             elif self.path == "/v1/audio/speech":
@@ -72,6 +89,15 @@ def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
                 reference = {"audio_path": "/tmp/ref.wav", "text": "ref"}
                 assert request["references"] == [reference]
                 received_words.append(request["input"])
+                if scenario.startswith("tentative") and len(received_words) == 1:
+                    started, released = tentative_tts_gate
+                    started.set()
+                    if not released.wait(10):
+                        self.send_response(503)
+                        self.end_headers()
+                        return
+                    else:
+                        pass
                 if scenario == "speech_tool_failed_speech" and len(received_words) == 1:
                     self.send_response(500)
                     self.end_headers()
@@ -218,14 +244,19 @@ def loopback_backends(scenario, backend_requests, *, first_chat_closed=None):
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     base_url = f"http://127.0.0.1:{server.server_port}/v1"
-    settings = (
-        loopback_speech_tool_graph(base_url)
-        if scenario.startswith("speech_tool")
-        else loopback_graph(base_url)
-    )
+    if scenario.startswith("speech_tool"):
+        settings = loopback_speech_tool_graph(base_url)
+    elif scenario.startswith("tentative"):
+        settings = loopback_tentative_graph(base_url)
+    else:
+        settings = loopback_graph(base_url)
     try:
         yield settings, received_audio, received_words, received_messages
     finally:
+        if tentative_tts_gate is not None:
+            tentative_tts_gate[1].set()
+        else:
+            pass
         server.shutdown()
         server.server_close()
         thread.join(5)
@@ -414,6 +445,22 @@ def loopback_speech_tool_graph(base_url: str) -> StreamingCascadePipelineConfig:
 def loopback_graph(base_url: str) -> StreamingCascadePipelineConfig:
     """A commit-driven cascade of the OpenAI-compatible kinds, every one served at `base_url`."""
     declaration = yaml.safe_load(LOOPBACK_GRAPH.replace("URL", base_url))
+    return StreamingCascadePipelineConfig(
+        model_path="loopback", timeout_s=5, **declaration
+    )
+
+
+def loopback_tentative_graph(base_url: str) -> StreamingCascadePipelineConfig:
+    """Use the VAD-to-ASR-to-Dialog routes in recovery integration tests."""
+    declaration = yaml.safe_load(LOOPBACK_GRAPH.replace("URL", base_url))
+    nodes = declaration["session_nodes"]
+    nodes["vad"] = {
+        "stages": ["vad"],
+        "inputs": ["input:pcm16", "input:session"],
+    }
+    nodes["asr"]["inputs"].append("vad:session")
+    nodes["dialog"]["inputs"].append("vad:session")
+    declaration["session_publish"]["vad"] = ["session"]
     return StreamingCascadePipelineConfig(
         model_path="loopback", timeout_s=5, **declaration
     )

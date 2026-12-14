@@ -32,12 +32,15 @@ from sglang_omni.models.streaming_cascade.synthesizers import (
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    EARLY_TRANSCRIPT_WITHDRAWN,
     HISTORY_PREFIX,
     MESSAGES,
+    PREFETCH,
     REPLY_TRUNCATED,
     TEXT_DELTA,
     TURN_DONE,
     chunk_language,
+    control_type,
 )
 from sglang_omni.proto.tools import ToolCall, tool_call_chunk
 from sglang_omni.scheduling.session import ChunkEmitter
@@ -155,11 +158,46 @@ def parse_arguments(text: str) -> object:
         return text
 
 
+class Prefetch:
+    def __init__(
+        self, body: dict[str, object], choices: AsyncIterator[ChatChoice]
+    ) -> None:
+        self.body = body
+        self.choices: asyncio.Queue[ChatChoice | Exception | None] = asyncio.Queue()
+        self.error: Exception | None = None
+        self.task = asyncio.ensure_future(self.pump(choices))
+
+    async def pump(self, choices: AsyncIterator[ChatChoice]) -> None:
+        try:
+            async for choice in choices:
+                self.choices.put_nowait(choice)
+        except Exception as error:
+            logger.warning(f"prefetched completion failed: {error!r}")
+            self.error = error
+            self.choices.put_nowait(error)
+        else:
+            self.choices.put_nowait(None)
+
+    async def stream(self) -> AsyncIterator[ChatChoice]:
+        while (choice := await self.choices.get()) is not None:
+            if isinstance(choice, Exception):
+                raise choice
+            else:
+                yield choice
+
+
 class OpenAIChatGenerator(Replier):
     """One streamed completion per messages chunk, closed by turn.done, or by a tool_call chunk when the model called tools; the deltas carry the messages chunk's language.
 
     A tag such as [calm] naming a style of a synthesizer that reads the
     deltas leaves the reply text, and the deltas after it carry that style.
+
+    A prefetch starts the completion of the messages chunk the dialog sends
+    if its early transcript is final. The messages chunk equal to it streams
+    that completion; a different one, a withdrawal or the end of input drops
+    it, so a turn can cost two requests. The dialog withdraws it when speech
+    goes on after the pause, when that turn ends empty and when the dialog
+    interrupts it.
     """
 
     def __init__(self, config: OpenAIChatGeneratorConfig) -> None:
@@ -170,6 +208,7 @@ class OpenAIChatGenerator(Replier):
             timeout=config.timeout_s, headers=bearer_headers(config.api_key_env)
         )
         self.styles: list[str] = []
+        self.prefetched: Prefetch | None = None
 
     def place(self, settings: "ComponentGraphConfig", name: str) -> None:
         self.styles = sorted(
@@ -198,6 +237,16 @@ class OpenAIChatGenerator(Replier):
                     )
                 else:
                     pass
+            elif control_type(chunk) == PREFETCH:
+                await self.drop_prefetch()
+                messages = messages_of(chunk)
+                tool_choice = chunk.payload.get("tool_choice")
+                self.prefetched = Prefetch(
+                    self.request_body(messages, tool_choice),
+                    self.complete(messages, tool_choice),
+                )
+            elif control_type(chunk) == EARLY_TRANSCRIPT_WITHDRAWN:
+                await self.drop_prefetch()
             elif chunk.format == MESSAGES:
                 if prefill is not None:
                     prefill.cancel()
@@ -206,16 +255,34 @@ class OpenAIChatGenerator(Replier):
                 else:
                     pass
                 await replies.finish()
+                messages = messages_of(chunk)
+                tool_choice = chunk.payload.get("tool_choice")
+                prefetched = self.prefetched
+                if (
+                    prefetched is not None
+                    and prefetched.error is None
+                    and prefetched.body == self.request_body(messages, tool_choice)
+                ):
+                    self.prefetched = None
+                else:
+                    await self.drop_prefetch()
+                    prefetched = None
                 replies.start(
                     chunk.turn,
                     self.reply(
-                        messages_of(chunk),
+                        messages,
                         chunk.turn,
                         chunk_language(chunk),
                         emit,
-                        chunk.payload.get("tool_choice"),
+                        tool_choice,
+                        None if prefetched is None else prefetched.stream(),
                     ),
                 )
+                if prefetched is not None:
+                    assert replies.task is not None
+                    replies.task.add_done_callback(lambda _: prefetched.task.cancel())
+                else:
+                    pass
             else:
                 pass
 
@@ -223,6 +290,7 @@ class OpenAIChatGenerator(Replier):
             await replying(inputs, handle, self.replies)
         finally:
             await stop_running([prefill])
+            await self.drop_prefetch()
 
     async def prefill_history(
         self, messages: list[ChatMessage], tool_choice: str | None
@@ -245,6 +313,14 @@ class OpenAIChatGenerator(Replier):
         except httpx.HTTPError as error:
             logger.warning(f"History prefill failed: {error}")
 
+    async def drop_prefetch(self) -> None:
+        prefetched, self.prefetched = self.prefetched, None
+        if prefetched is not None:
+            prefetched.task.cancel()
+            await asyncio.wait({prefetched.task})
+        else:
+            pass
+
     async def reply(
         self,
         messages: list[ChatMessage],
@@ -252,6 +328,7 @@ class OpenAIChatGenerator(Replier):
         language: str | None,
         emit: ChunkEmitter,
         tool_choice: str | None = None,
+        choices: AsyncIterator[ChatChoice] | None = None,
     ) -> None:
         """Stream the reply's text deltas, each carrying the user's language and the style the last tag named for the synthesizer; a completion that called tools ends in their tool_call chunk and leaves the turn to the node that reads it, any other in turn.done. Either end carries REPLY_TRUNCATED when the completion stopped at max_tokens."""
         # note (Haoling Pu): Qwen3.8-27B wrote [Sympathetic] in 6 of 740 replies, which a case-sensitive match left in the text and the speech service spoke.
@@ -271,7 +348,7 @@ class OpenAIChatGenerator(Replier):
             emit_reply_trace(emit, turn, "llm.start")
         else:
             pass
-        async for choice in self.complete(messages, tool_choice):
+        async for choice in choices or self.complete(messages, tool_choice):
             delta = choice.delta
             if (
                 self.trace_enabled
