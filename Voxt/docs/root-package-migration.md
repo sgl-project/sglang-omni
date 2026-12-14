@@ -1,5 +1,7 @@
 # Root Go file migration plan
 
+The root package now lives in `app/` (still `package main`): "root" below means `app/`, and a path such as `history*` means `app/history*`.
+
 Base: `b81dfd84a82a9b983fa237b84ebe2a71337862af` (2026-12-05). At this commit, after the moves listed under "Done", `Voxt/` has 647 root Go files: 372 production files and 275 test files. Every file declares `package main`.
 
 ## Package boundaries
@@ -73,4 +75,4 @@ Each move is one commit, small enough to review as a move. While little else cha
 
 Views move only after a PR of their own widens the archtest's UI rule. That PR would let packages under `internal/ui/` import MyGo's UI and `i18n`, and move the shared UI kit (`ui_*`, `find_marks*`, `floating*`, `helpers.go`) there first, because every view uses it. Until then, the "With consumers" row stays in root.
 
-Use `git mv` for whole-file moves and export only declarations that external callers need. Do not add forwarding wrappers to bypass a blocked caller. For a same-package move, compare `declhash` output exactly. For a package extraction, `declhash` changes only for the moved declarations and for callers whose bodies now name the new package; check those callers' diffs change nothing but the package qualifier. Run the Go tests, `go tool mygo vet .`, `internal/archtest`, `TestKeyParity`, and `pre-commit` after every package.
+Use `git mv` for whole-file moves and export only declarations that external callers need. Do not add forwarding wrappers to bypass a blocked caller. For a same-package move, compare `declhash` output exactly. For a package extraction, `declhash` changes only for the moved declarations and for callers whose bodies now name the new package; check those callers' diffs change nothing but the package qualifier. Run the Go tests, `go tool mygo vet ./app`, `internal/archtest`, `TestKeyParity`, and `pre-commit` after every package.

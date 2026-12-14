@@ -55,6 +55,7 @@ class FakeSessionClient:
         *,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         self.loop = asyncio.get_running_loop()
         self.opened.append((request, limits, session_id))

@@ -24,9 +24,10 @@ from sglang_omni.cli import app
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import (
     apply_typed_stage_kwargs,
+    resolve_stage_factory_args,
     resolve_stage_typed_kwargs,
 )
-from sglang_omni.models.minicpm_o import native_stages, stages
+from sglang_omni.models.minicpm_o import engine_builder, native_stages, stages
 from sglang_omni.models.minicpm_o.components import audio_encoder, image_encoder
 from sglang_omni.models.minicpm_o.components.tts_runtime import CHUNK_GRAPH_MAX_STREAMS
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
@@ -37,6 +38,7 @@ from sglang_omni.models.minicpm_o.hf_config import (
 )
 from sglang_omni.models.minicpm_o.native_config import (
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    SILENCE_HYPOTHESIS_ALGORITHM,
     TALKER_CONTEXT_LENGTH,
     THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexPipelineConfig,
@@ -58,6 +60,27 @@ from sglang_omni.utils.gpu_memory import GpuDeviceInfo
 
 class ConfigLoaded(Exception):
     """Stop at the configuration boundary before allocating any model or GPU."""
+
+
+def test_duplex_thinker_rejects_chunked_prefill_before_loading_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With drafts on, a split prefill is refused at the configuration boundary, before any weights load; with drafts off, it is not."""
+    monkeypatch.setattr(
+        engine_builder,
+        "resolved_view",
+        Mock(return_value=Mock(chunked_prefill_size=4096)),
+    )
+    monkeypatch.setattr(engine_builder, "validate_generation_batch_policy", Mock())
+
+    builder = MiniCPMOThinkerEngineBuilder()
+    builder.adjust_overrides({"speculative_algorithm": SILENCE_HYPOTHESIS_ALGORITHM})
+
+    with pytest.raises(ValueError, match="chunked_prefill_size=-1"):
+        builder.validate_before_infrastructure(Mock())
+
+    builder.adjust_overrides({})
+    builder.validate_before_infrastructure(Mock())
 
 
 @pytest.fixture
@@ -801,3 +824,38 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
             b"reference", chunk_graph_max_streams=1 if enabled else 0
         )
         assert npu_config.allow_internal_format is not enabled
+
+
+@pytest.mark.parametrize(
+    ("setting", "is_drafting", "served_algorithm"),
+    [
+        ([], False, None),
+        (["--thinker.engine.disable_speculative_decoding", "false"], True, None),
+        (
+            [
+                "--thinker.engine.disable_speculative_decoding",
+                "false",
+                "--thinker.engine.speculative_algorithm",
+                "DSPARK",
+            ],
+            False,
+            "DSPARK",
+        ),
+    ],
+    ids=["default", "speculative-on", "another-algorithm"],
+)
+def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting(
+    setting: list[str], is_drafting: bool, served_algorithm: str | None
+) -> None:
+    """SGLang never receives the thinker's own algorithm, and an algorithm a launch names replaces it."""
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    config = manager.merge_config(manager.parse_extra_args(setting))
+    overrides = resolve_stage_factory_args(config.stage_named("thinker"), config)[
+        "server_args_overrides"
+    ]
+    builder = MiniCPMOThinkerEngineBuilder()
+
+    builder.adjust_overrides(overrides)
+
+    assert builder.is_draft_enabled == is_drafting
+    assert overrides.get("speculative_algorithm") == served_algorithm
