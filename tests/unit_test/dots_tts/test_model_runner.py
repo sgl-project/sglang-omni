@@ -292,7 +292,9 @@ def test_dots_post_decode_resolve_applies_batched_eos_finish() -> None:
 
     class Flow:
         is_batched = True
-        batched_tail = SimpleNamespace(slot_rng_state=lambda slot: None)
+        batched_tail = SimpleNamespace(
+            spec=SimpleNamespace(num_slots=2), slot_rng_state=lambda slot: None
+        )
         pending_eos = [SimpleNamespace()]
         retire_batched_eos = Mock()
 

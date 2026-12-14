@@ -171,7 +171,7 @@ class DotsAudioCodec:
         load_module(speaker, root / "speaker_encoder.safetensors")
         self.vocoder = vocoder.to(device=torch.device(device)).eval()
         # note (0xtoward): vocoder.remove_weight_norm() only folds the decoder.
-        fold_weight_norm(self.vocoder.audio_encoder)
+        fold_weight_norm(self.vocoder)
         adapt_audio_vae_upsampling(self.vocoder.decoder)
         self.speaker = speaker.to(device=torch.device(device)).eval()
         fold_weight_norm(self.speaker)
@@ -235,22 +235,24 @@ class DotsAudioCodec:
             if self.encode_stream is None
             else torch.cuda.stream(self.encode_stream)
         )
-        caller_stream = (
-            torch.cuda.current_stream(self.device)
+        cuda_devices = {w.device for w in waveforms if w.device.type == "cuda"}
+        caller_streams = (
+            [torch.cuda.current_stream(device) for device in cuda_devices]
             if self.encode_stream is not None
-            and any(w.device.type == "cuda" for w in waveforms)
-            else None
+            else []
         )
 
         # note (0xtoward): Folded weights let encodes bypass the vocoder lock and default CUDA stream.
         with self.encode_lock, stream_context:
-            if caller_stream is not None and self.encode_stream is not None:
-                self.encode_stream.wait_stream(caller_stream)
+            if self.encode_stream is not None and caller_streams:
+                for caller_stream in caller_streams:
+                    self.encode_stream.wait_stream(caller_stream)
                 for waveform in waveforms:
-                    if waveform.device.type == "cuda":
+                    if waveform.device == self.encode_stream.device:
                         waveform.record_stream(self.encode_stream)
                     else:
                         pass
+                waveforms = [w.to(self.encode_stream.device) for w in waveforms]
             else:
                 pass
             batch = (

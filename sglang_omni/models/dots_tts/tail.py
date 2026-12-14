@@ -39,7 +39,6 @@ HISTORY_TOKEN_BUDGET = 8192
 STAGING_SLOTS = 2
 
 
-@cache
 def is_cuda_platform() -> bool:
     from sglang_omni.platforms import current_platform
 

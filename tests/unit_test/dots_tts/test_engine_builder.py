@@ -271,25 +271,27 @@ def test_flow_matching_requires_explicit_num_steps(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("optimize", "device_type", "expected"),
+    ("optimize", "device_type", "is_cuda", "expected"),
     [
-        (True, "cuda", True),
-        (False, "cuda", False),
-        (True, "cpu", False),
-        (True, "npu", False),
-        (True, None, False),
+        (True, "cuda", True, True),
+        pytest.param(True, "cuda", False, False, id="rocm"),
+        (False, "cuda", True, False),
+        (True, "cpu", False, False),
+        (True, "npu", False, False),
+        (True, None, False, False),
     ],
 )
 def test_extra_scheduler_kwargs_enables_async_decode_only_for_batched_cuda(
     monkeypatch: pytest.MonkeyPatch,
     optimize: bool,
     device_type: str | None,
+    is_cuda: bool,
     expected: bool,
 ) -> None:
     monkeypatch.setattr(
         engine_builder,
         "current_platform",
-        SimpleNamespace(is_cuda=lambda: device_type == "cuda"),
+        SimpleNamespace(is_cuda=lambda: is_cuda),
     )
     builder = DotsTTSEngineBuilder(optimize=optimize)
     builder.acoustic_tail = (

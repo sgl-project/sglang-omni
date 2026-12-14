@@ -6449,6 +6449,48 @@ def test_omni_scheduler_stop_runs_shutdown_callback_once() -> None:
     assert shutdowns == [None]
 
 
+def test_stop_runs_shutdown_on_scheduler_thread_after_async_decode_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = construct_omni_scheduler(monkeypatch, enable_async_decode=True)
+    batch = ScheduleBatch(
+        reqs=[make_abortable_req("req")], forward_mode=ForwardMode.DECODE
+    )
+    started = threading.Event()
+    resume = threading.Event()
+    events: list[tuple[str, int]] = []
+    run_loop = scheduler.event_loop_async_decode
+
+    def launch(batch: ScheduleBatch) -> tuple[None, None]:
+        started.set()
+        assert resume.wait(timeout=5)
+        return None, None
+
+    def run_until_stop() -> None:
+        run_loop()
+        events.append(("exit", threading.get_ident()))
+
+    scheduler.increment_scheduler_iterations = lambda: None
+    scheduler.recv_requests = lambda: []
+    scheduler.get_next_batch_to_run = lambda: batch
+    scheduler.run_batch_launch = launch
+    scheduler.event_loop_async_decode = run_until_stop
+    scheduler.shutdown_callback = lambda: events.append(
+        ("shutdown", threading.get_ident())
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(scheduler.start)
+        entered = started.wait(timeout=5)
+        thread_id = scheduler.scheduler_thread_id
+        scheduler.stop()
+        resume.set()
+        worker.result(timeout=5)
+
+    assert entered
+    assert events == [("exit", thread_id), ("shutdown", thread_id)]
+
+
 @pytest.mark.parametrize(
     ("loop_error", "expected_status"),
     [

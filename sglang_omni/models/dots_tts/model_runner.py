@@ -97,8 +97,9 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                     self.release_flow(data, resume=True)
                 else:
                     pass
-                self.request_data.pop(request.request_id, None)
-                resume = data.flow_state
+                with self.flow_lock:
+                    self.request_data.pop(request.request_id, None)
+                    resume = data.flow_state
                 flow_state, prompt_embeddings = self.model.flow.new_request(
                     max_audio_patch_count=int(data.span_positions.numel()),
                     prompt_latents=data.state.prompt_latents,
@@ -110,8 +111,9 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                         else data.state.seed
                     ),
                 )
-                data.flow_state = flow_state
-                self.request_data[request.request_id] = data
+                with self.flow_lock:
+                    data.flow_state = flow_state
+                    self.request_data[request.request_id] = data
                 materialized.append((request.request_id, data))
                 device = forward_batch.input_ids.device
                 prefill_ids = schedule[:, : data.prefill_end].to(device=device)
@@ -155,7 +157,8 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             )
         except BaseException:
             for request_id, data in materialized:
-                self.request_data.pop(request_id, None)
+                with self.flow_lock:
+                    self.request_data.pop(request_id, None)
                 self.release_flow(data, resume=False)
             raise
 
@@ -284,26 +287,31 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             return False
         else:
             pass
-        for request in batch.reqs:
-            data = self.request_data.get(request.rid)
-            if data is None or not data.pending_feedback_queue:
-                return False
-            else:
-                state = data.flow_state
-            if state is None or isinstance(state, DotsFlowResume) or state.slot is None:
-                return False
-            else:
-                slot = state.slot
-            # note (0xtoward): A pending decode can overrun EOS by one patch.
-            dit_end = tail.fm_sequence_lengths[slot] + 2 * tail.spec.unit_len
-            encoder_end = tail.encoder_seq_len[slot] + 2 * tail.encoder_block
-            if (
-                dit_end > tail.spec.dit_cache_tokens
-                or encoder_end > tail.encoder_k.size(3)
-            ):
-                return False
-            else:
-                pass
+        with self.flow_lock:
+            for request in batch.reqs:
+                data = self.request_data.get(request.rid)
+                if data is None or not data.pending_feedback_queue:
+                    return False
+                else:
+                    state = data.flow_state
+                if (
+                    state is None
+                    or isinstance(state, DotsFlowResume)
+                    or state.slot is None
+                ):
+                    return False
+                else:
+                    slot = state.slot
+                # note (0xtoward): A pending decode can overrun EOS by one patch.
+                dit_end = tail.fm_sequence_lengths[slot] + 2 * tail.spec.unit_len
+                encoder_end = tail.encoder_seq_len[slot] + 2 * tail.encoder_block
+                if (
+                    dit_end > tail.spec.dit_cache_tokens
+                    or encoder_end > tail.encoder_k.size(3)
+                ):
+                    return False
+                else:
+                    pass
         return True
 
     def post_decode(
@@ -340,12 +348,14 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         return self.launch_flow_batch(result, requests, hidden, append_hidden=True)
 
     def execute_launch(self, scheduler_output: SchedulerOutput) -> PendingStep | None:
-        before = len(self.active_launches)
+        with self.flow_lock:
+            before = len(self.active_launches)
         try:
             return super().execute_launch(scheduler_output)
         except BaseException:
-            while len(self.active_launches) > before:
-                self.retire_launch(self.active_launches[-1], failed=True)
+            with self.flow_lock:
+                while len(self.active_launches) > before:
+                    self.retire_launch(self.active_launches[-1], failed=True)
             raise
 
     def post_decode_resolve(
@@ -405,7 +415,9 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             self.stage_token_ids(result, token_ids)
             if self.token_id_ring is None:
                 self.token_id_ring = PinnedHostRing(
-                    len(token_ids), torch.long, hidden.device
+                    max(len(token_ids), tail.spec.num_slots if tail is not None else 1),
+                    torch.long,
+                    hidden.device,
                 )
             else:
                 pass
@@ -426,16 +438,21 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             raise
 
     def retire_launch(self, launch: DotsFlowLaunchBuf, *, failed: bool) -> None:
-        try:
-            if launch.eos is not None:
-                self.model.flow.retire_batched_eos(launch.eos)
-            elif failed and self.device.type == "cuda" and current_platform.is_cuda():
-                torch.cuda.current_stream(self.device).synchronize()
-            else:
-                pass
-        finally:
-            with self.flow_lock:
+        with self.flow_lock:
+            if launch in self.active_launches:
                 self.active_launches.remove(launch)
+            else:
+                return
+            try:
+                if launch.eos is not None:
+                    self.model.flow.retire_batched_eos(launch.eos)
+                elif (
+                    failed and self.device.type == "cuda" and current_platform.is_cuda()
+                ):
+                    torch.cuda.current_stream(self.device).synchronize()
+                else:
+                    pass
+            finally:
                 if failed:
                     for data, feedback in launch.queued:
                         queue = data.pending_feedback_queue
@@ -513,18 +530,22 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
     def on_request_finished(
         self, request_id: str, req_data: DotsTTSSGLangRequestData
     ) -> None:
-        self.request_data.pop(request_id, None)
+        with self.flow_lock:
+            self.request_data.pop(request_id, None)
         self.release_flow(req_data, resume=False)
 
     def reset_request(self, request_id: str) -> None:
-        req_data = self.request_data.pop(request_id, None)
+        with self.flow_lock:
+            req_data = self.request_data.pop(request_id, None)
         if req_data is not None:
             self.release_flow(req_data, resume=False)
         else:
             pass
 
     def release_retracted_flow_states(self) -> None:
-        for req_data in self.request_data.values():
+        with self.flow_lock:
+            requests = list(self.request_data.values())
+        for req_data in requests:
             if (
                 req_data.flow_state is not None
                 and not isinstance(req_data.flow_state, DotsFlowResume)
@@ -561,11 +582,12 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                 self.model.flow.release_request(state)
 
     def on_shutdown(self) -> None:
-        while self.active_launches:
-            self.retire_launch(self.active_launches[-1], failed=True)
         flow = self.model.flow
-        while flow.pending_eos:
-            flow.retire_batched_eos(flow.pending_eos[-1])
+        with self.flow_lock:
+            while self.active_launches:
+                self.retire_launch(self.active_launches[-1], failed=True)
+            while flow.pending_eos:
+                flow.retire_batched_eos(flow.pending_eos[-1])
         if flow.batched_tail is not None:
             flow.batched_tail.log_graph_counters()
         else:

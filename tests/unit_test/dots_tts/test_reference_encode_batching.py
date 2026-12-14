@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import random
 import threading
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -71,7 +72,9 @@ class PaddingSensitiveLatents:
         frames = audio.reshape(batch_size, samples // HOP_SIZE, HOP_SIZE).mean(-1)
         causal = torch.cumsum(frames, dim=1)
         causal = causal + frames.mean(dim=1, keepdim=True)
-        scales = torch.arange(1, 2 * LATENT_DIM + 1, dtype=torch.float32)
+        scales = torch.arange(
+            1, 2 * LATENT_DIM + 1, dtype=torch.float32, device=audio.device
+        )
         return causal.unsqueeze(1) * scales.reshape(1, -1, 1)
 
 
@@ -557,6 +560,40 @@ def test_reference_encode_does_not_wait_for_the_vocoder_lock() -> None:
 
     assert completed, "reference encode stalled on vocoder codec.lock"
     assert not errors
+
+
+@pytest.mark.accelerator
+def test_reference_encode_waits_for_cuda_inputs_and_records_local_storage() -> None:
+    require_cuda()
+    codec = make_codec()
+    codec.device = torch.device("cuda")
+    stream = torch.cuda.Stream(device=codec.device)
+    codec.encode_stream = stream
+    producer = torch.cuda.Stream(device=codec.device)
+    second_device = (stream.device.index + 1) % torch.cuda.device_count()
+    with torch.cuda.stream(producer):
+        first = make_waveform(3, seed=41).to(stream.device)
+        second = make_waveform(3, seed=42).cuda(second_device)
+        sources = {producer, torch.cuda.current_stream(second.device)}
+
+        with (
+            patch.object(stream, "wait_stream", wraps=stream.wait_stream) as wait,
+            patch.object(
+                first, "record_stream", wraps=first.record_stream
+            ) as record_first,
+            patch.object(
+                second, "record_stream", wraps=second.record_stream
+            ) as record_second,
+        ):
+            codec.encode_waveforms([first, second])
+
+    assert wait.call_count == len(sources)
+    assert {call.args[0] for call in wait.call_args_list} == sources
+    record_first.assert_called_once_with(stream)
+    if second.device == stream.device:
+        record_second.assert_called_once_with(stream)
+    else:
+        record_second.assert_not_called()
 
 
 @pytest.mark.accelerator

@@ -93,7 +93,14 @@ def rotate_cached_query_key(
     query: torch.Tensor, key: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Rotate contiguous normalized Q and K using per-request FP32 angles."""
-    _, heads, rows, width = query.shape
+    assert query.ndim == 4
+    batch, heads, rows, width = query.shape
+    assert key.shape == query.shape
+    assert width % 2 == 0
+    assert query.is_contiguous() and key.is_contiguous()
+    assert cos.dtype == sin.dtype == torch.float32
+    assert cos.is_contiguous() and sin.is_contiguous()
+    assert cos.shape == sin.shape == (batch, rows, width)
     pairs = query.numel() // 2
     block = 256
     output_query = torch.empty_like(query)

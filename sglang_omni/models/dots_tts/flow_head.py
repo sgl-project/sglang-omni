@@ -231,7 +231,7 @@ class DotsTTSFlowHead(nn.Module):
         )
         self.batched_nfe = int(nfe)
         self.eos_threshold_ring = PinnedHostRing(
-            num_slots, parameter.dtype, parameter.device
+            num_slots, torch.float32, parameter.device
         )
         self.guidance_scale_ring = PinnedHostRing(
             num_slots, parameter.dtype, parameter.device
