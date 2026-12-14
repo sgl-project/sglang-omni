@@ -24,6 +24,18 @@ func labeledSystemTrack(rows []store.MeetingSegment) []Segment {
 	return track
 }
 
+const minSpeakerMatch = 500 * time.Millisecond
+
+func speakerHandoff(track []Segment, right int) bool {
+	if right <= 0 || right >= len(track) {
+		return false
+	}
+	a, b := track[right-1], track[right]
+	return a.End == b.Start && a.Speaker != b.Speaker &&
+		speakerNumber(a.Speaker) != 0 && speakerNumber(b.Speaker) != 0 &&
+		a.End-a.Start >= minSpeakerMatch && b.End-b.Start >= minSpeakerMatch
+}
+
 // keepLiveSpeakers anchors a final pass's independently numbered voices to the
 // live timeline. An uncertain match gets a fresh anonymous ID, never a stale
 // name that happened to use the same numeric MOSS label.
@@ -40,10 +52,10 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 	if highest == 0 && len(names) == 0 {
 		return
 	}
+	turns := labeledSystemTrack(live)
 	// Plain file ASR has no speaker slots to remap. Keep its new words and
 	// use only previous final turns that cover the entire new caption.
 	if !slices.ContainsFunc(segments, func(s Segment) bool { return s.Speaker != "" }) {
-		turns := labeledSystemTrack(live)
 		for i := range turns {
 			if !turns[i].Final {
 				turns[i].Speaker = ""
@@ -56,7 +68,7 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 	}
 	votes := map[string]map[string]time.Duration{}
 	totals := map[string]time.Duration{}
-	for _, seg := range segments {
+	for i, seg := range segments {
 		if seg.End <= seg.Start || seg.Speaker == "" {
 			continue
 		}
@@ -64,21 +76,29 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 		if votes[seg.Speaker] == nil {
 			votes[seg.Speaker] = map[string]time.Duration{}
 		}
-		for _, row := range live {
-			if row.Source != store.SegmentSystem || speakerNumber(row.Speaker) == 0 {
+		for j, turn := range turns {
+			overlap := min(seg.End, turn.End) - max(seg.Start, turn.Start)
+			if overlap <= 0 || speakerNumber(turn.Speaker) == 0 {
 				continue
 			}
-			overlap := min(seg.End, time.Duration(row.EndMS)*time.Millisecond) - max(seg.Start, time.Duration(row.StartMS)*time.Millisecond)
-			if overlap > 0 {
-				votes[seg.Speaker][row.Speaker] += overlap
+			// Ignore one frame of drift only where both passes show a clean
+			// handoff. A gap, overlap or short reply is still a competing vote.
+			if overlap <= speechFrame {
+				if seg.Start < turn.Start && speakerHandoff(segments, i+1) && speakerHandoff(turns, j) {
+					continue
+				}
+				if turn.Start < seg.Start && speakerHandoff(segments, i) && speakerHandoff(turns, j+1) {
+					continue
+				}
 			}
+			votes[seg.Speaker][turn.Speaker] += overlap
 		}
 	}
 	aliases := map[string]string{}
 	claims := map[string]int{}
 	for id, total := range totals {
 		for old, overlap := range votes[id] {
-			if overlap >= 500*time.Millisecond && overlap*5 >= total*4 && len(votes[id]) == 1 {
+			if overlap >= minSpeakerMatch && overlap*5 >= total*4 && len(votes[id]) == 1 {
 				aliases[id] = old
 				claims[old]++
 			}
@@ -112,7 +132,7 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 
 // A turn boundary or overlapping voices leave the line anonymous.
 func coveringSpeaker(start, end time.Duration, turns []Segment) string {
-	if start < 0 || end-start < 500*time.Millisecond {
+	if start < 0 || end-start < minSpeakerMatch {
 		return ""
 	}
 	var label string
