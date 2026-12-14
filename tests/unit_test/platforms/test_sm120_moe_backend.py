@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The SM120 ModelOpt FP4 MoE backend policy.
+"""Unit tests for the SM120 ModelOpt NVFP4 MoE backend policy.
 
-On SM120 the `auto` MoE backend resolves to `flashinfer_trtllm`, whose NVFP4
-`apply` reads `layer.g1_scale_c` -- a parameter `create_weights` never
-registers outside `srt/rocm_muse_spark`. Every ModelOpt FP4 MoE model dies with
-`AttributeError` after the weights load, so the policy pins `marlin`, which
-reaches the same kernels through `get_marlin_quant_info` and never touches it.
+Workaround for sgl-project/sglang#48108: pins marlin on SM120 when MoE experts
+use ModelOpt W4A4 NVFP4 and moe_runner_backend is left at auto.
 """
 
 from __future__ import annotations
@@ -31,11 +28,17 @@ def server_args(*, moe_runner_backend: str = "auto", quantization: str | None = 
     )
 
 
-def moe_model_config(*, experts_per_tok: int = 8):
+def moe_model_config(
+    *,
+    experts_per_tok: int = 8,
+    quantization_config: dict[str, object] | None = None,
+):
+    if quantization_config is None:
+        quantization_config = {"quant_method": "modelopt", "quant_algo": "NVFP4"}
+    else:
+        pass
     return SimpleNamespace(
-        hf_config=SimpleNamespace(
-            quantization_config={"quant_method": "modelopt", "quant_algo": "NVFP4"}
-        ),
+        hf_config=SimpleNamespace(quantization_config=quantization_config),
         hf_text_config=SimpleNamespace(num_experts_per_tok=experts_per_tok),
         quantization=None,
     )
@@ -61,6 +64,53 @@ def test_sm120_pins_marlin_for_every_modelopt_fp4_spelling(
         server, moe_model_config(), "HaruForConditionalGeneration"
     )
     assert resolution_result(server, "moe_runner_backend") == "marlin"
+
+
+def test_modelopt_mixed_with_fp8_experts_keeps_auto(sm120: None) -> None:
+    model_config = moe_model_config(
+        quantization_config={
+            "quant_method": "modelopt",
+            "quant_algo": "MIXED_PRECISION",
+            "quantized_layers": {
+                "model.layers.0.self_attn.q_proj": {"quant_algo": "NVFP4"},
+                "model.layers.0.mlp.experts": {"quant_algo": "FP8"},
+            },
+        }
+    )
+    server = server_args(quantization="modelopt_mixed")
+    CUDAOmniPlatform().apply_model_worker_backend_policy(
+        server, model_config, "HaruForConditionalGeneration"
+    )
+    assert resolution_result(server, "moe_runner_backend") == "auto"
+
+
+def test_modelopt_mixed_with_nvfp4_experts_pins_marlin(sm120: None) -> None:
+    model_config = moe_model_config(
+        quantization_config={
+            "quant_method": "modelopt",
+            "quant_algo": "MIXED_PRECISION",
+            "quantized_layers": {
+                "model.layers.0.self_attn.q_proj": {"quant_algo": "FP8"},
+                "model.layers.0.mlp.experts": {"quant_algo": "NVFP4"},
+            },
+        }
+    )
+    server = server_args(quantization="modelopt_mixed")
+    CUDAOmniPlatform().apply_model_worker_backend_policy(
+        server, model_config, "HaruForConditionalGeneration"
+    )
+    assert resolution_result(server, "moe_runner_backend") == "marlin"
+
+
+def test_modelopt_fp8_keeps_auto(sm120: None) -> None:
+    model_config = moe_model_config(
+        quantization_config={"quant_method": "modelopt", "quant_algo": "FP8"}
+    )
+    server = server_args(quantization="modelopt")
+    CUDAOmniPlatform().apply_model_worker_backend_policy(
+        server, model_config, "HaruForConditionalGeneration"
+    )
+    assert resolution_result(server, "moe_runner_backend") == "auto"
 
 
 def test_explicit_backend_is_left_alone(sm120: None) -> None:

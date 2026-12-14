@@ -486,18 +486,20 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
             and is_sm120_device()
             and moe_runner_backend in (None, "auto")
         ):
-            # On SM120 the auto MoE backend resolves to flashinfer_trtllm, whose
-            # NVFP4 apply path reads `layer.g1_scale_c` -- a parameter
-            # `create_weights` never registers outside srt/rocm_muse_spark, so
-            # every ModelOpt FP4 MoE model dies with AttributeError after the
-            # weights load. Marlin reaches the same kernels through
-            # get_marlin_quant_info and does not touch it.
-            moe_runner_backend = "marlin"
-            override_server_args(
-                server_args,
-                "sglang-omni-sm120-fp4-backend-policy",
-                moe_runner_backend=moe_runner_backend,
-            )
+            modelopt_quant_dict = resolve_modelopt_quant_dict(model_config, quant_dict)
+            if has_modelopt_w4a4_nvfp4_layers(
+                effective_quantization, modelopt_quant_dict, experts_only=True
+            ):
+                # Work around sgl-project/sglang#48108 (auto skips TRT-LLM weight prep
+                # on SM120); retire once upstream auto routes SM120 NVFP4 MoE cleanly.
+                moe_runner_backend = "marlin"
+                override_server_args(
+                    server_args,
+                    "sglang-omni-sm120-fp4-backend-policy",
+                    moe_runner_backend=moe_runner_backend,
+                )
+            else:
+                pass
         else:
             pass
 
