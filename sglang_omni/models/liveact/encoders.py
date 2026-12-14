@@ -71,7 +71,7 @@ class PromptEncoder:
 
     @torch.no_grad()
     def encode(self, prompt: str) -> torch.Tensor:
-        # Note (Junnan Li): Wan also runs the prompt through ftfy, which only repairs mis-decoded text.
+        # note (ratish): Wan also runs the prompt through ftfy, which repairs mis-decoded text and folds full-width and curly characters; the stage does not, so such a prompt tokenizes differently.
         prompt = re.sub(
             r"\s+", " ", html.unescape(html.unescape(prompt)).strip()
         ).strip()
