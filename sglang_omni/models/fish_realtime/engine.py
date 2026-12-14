@@ -156,20 +156,9 @@ def create_scheduler(
     from sglang import Engine
 
     concrete_device = resolve_concrete_device(device, gpu_id)
-    if not (atd_path and text_path and trust_checkpoint_code is True):
+    if not (atd_path and trust_checkpoint_code is True):
         raise ValueError(
-            "set thinker.factory.{atd_path,text_path,trust_checkpoint_code} for trusted local checkpoints"
-        )
-    else:
-        pass
-    path = Path(model_path)
-    config = json.loads((Path(text_path) / "config.json").read_text())
-    source = hashlib.sha256(
-        (path / "model.safetensors.index.json").read_bytes()
-    ).hexdigest()
-    if config.get("fish_source_index_sha256") != source:
-        raise ValueError(
-            "text_path is not a matching Fish export; run fish_realtime.export_text first"
+            "set thinker.factory.{atd_path,trust_checkpoint_code} for trusted local checkpoints"
         )
     else:
         pass
@@ -178,8 +167,33 @@ def create_scheduler(
     else:
         pass
     gpu_id = concrete_device.index
+    path = Path(model_path)
+    if text_path is not None:
+        # Legacy path: a native SRT checkpoint exported ahead of time by
+        # fish_realtime.export_text, matched to this encoder by index digest.
+        config = json.loads((Path(text_path) / "config.json").read_text())
+        source = hashlib.sha256(
+            (path / "model.safetensors.index.json").read_bytes()
+        ).hexdigest()
+        if config.get("fish_source_index_sha256") != source:
+            raise ValueError(
+                "text_path is not a matching Fish export; run fish_realtime.export_text first"
+            )
+        else:
+            pass
+        engine_model_path = text_path
+    else:
+        # Release path: load the text backbone straight from the original Fish
+        # Thinker checkpoint. The config flattening and weight-name remapping
+        # happen in memory inside the native engine; nothing is written to disk.
+        from sglang_omni.models.fish_realtime.srt_backbone import (
+            enable_inmemory_fish_backbone,
+        )
+
+        enable_inmemory_fish_backbone()
+        engine_model_path = model_path
     kwargs = native_chat_server_kwargs(
-        text_path,
+        engine_model_path,
         gpu_id,
         server_args_overrides,
         runtime_gpu_ids,
