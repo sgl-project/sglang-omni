@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -95,6 +96,8 @@ def init_group(
     rank: int, world: int, store: dist.TCPStore, device: torch.device
 ) -> None:
     torch.cuda.set_device(device)
+    # note (ratish): Two ranks gain nothing from NVLink SHARP, and NCCL fails to set it up where the stage holds some of a machine's GPUs.
+    os.environ.setdefault("NCCL_NVLS_ENABLE", "0")
     dist.init_process_group(
         "nccl", store=store, rank=rank, world_size=world, device_id=device
     )
