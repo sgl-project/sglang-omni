@@ -71,23 +71,31 @@ void NoteForegroundRequest() {
 }
 
 std::vector<int> MergedGuesses(const std::vector<int> &shadow_ids,
-                               const std::vector<int> &preview_ids) {
+                               const std::vector<int> &preview_ids,
+                               bool preview_starts_before) {
   const int settled_count =
       static_cast<int>(shadow_ids.size()) - kShadowUnsettledTokens;
   if (settled_count < kShadowAnchorTokens) {
-    return preview_ids.empty() ? shadow_ids : preview_ids;
+    return preview_ids.empty() || preview_starts_before ? shadow_ids
+                                                        : preview_ids;
   } else {
   }
   const auto settled_end = shadow_ids.begin() + settled_count;
   // The place in the preview after the anchor nearest the settled tokens'
   // count.
+  //
+  // note (Felix Jing): a preview that starts before the shadow has its text
+  // past the shadow's at its end, so the last place.
+  const int target_end = preview_starts_before
+                             ? static_cast<int>(preview_ids.size())
+                             : settled_count;
   std::optional<int> best_end;
   for (int end = kShadowAnchorTokens;
        end <= static_cast<int>(preview_ids.size()); ++end) {
     if (std::equal(settled_end - kShadowAnchorTokens, settled_end,
                    preview_ids.begin() + end - kShadowAnchorTokens) &&
         (!best_end.has_value() ||
-         std::abs(end - settled_count) < std::abs(*best_end - settled_count))) {
+         std::abs(end - target_end) < std::abs(*best_end - target_end))) {
       best_end = end;
     } else {
     }
@@ -279,14 +287,27 @@ void RealtimeSession::MoveFinalStart(long sample) {
                                                   recording_samples_.size()));
   }
   final_start_sample_ = sample;
-  // The shadow decoded the audio from the old start.
+  // The shadow decoded the audio from the old start; the next one decodes
+  // from here.
   shadow_guess_.reset();
   shadow_cancel_->store(true);
+  next_shadow_sample_ = 0;
 }
 
 void RealtimeSession::CancelShadowFinal() {
   std::lock_guard<std::mutex> lock(mutex_);
   shadow_cancel_->store(true);
+}
+
+std::string RealtimeSession::PreviewText() const {
+  std::vector<std::pair<int, std::string>> committed = committed_;
+  std::sort(committed.begin(), committed.end());
+  std::vector<std::string> texts;
+  for (const auto &[segment_id, text] : committed) {
+    texts.push_back(text);
+  }
+  texts.push_back(segment_->transcript);
+  return JoinTranscriptParts(texts);
 }
 
 FinalReuse
@@ -300,9 +321,6 @@ RealtimeSession::TakeFinalReuse(const std::optional<std::string> &context,
     return FinalReuse();
   } else {
   }
-  // A shadow that finished after the start moved decoded other audio.
-  const std::optional<FinalPreviewGuess> shadow_guess =
-      final_start_sample_ == 0 ? shadow_guess_ : std::nullopt;
   const bool has_final_prompt =
       should_prefill_final_ && context.value_or("") == final_context_;
   FinalReuse reuse;
@@ -322,7 +340,15 @@ RealtimeSession::TakeFinalReuse(const std::optional<std::string> &context,
     reuse = final_reuse != nullptr ? FinalReuse{std::move(final_reuse), true}
                                    : FinalReuse{recording_reuse_, false};
   }
-  reuse.shadow_guess = shadow_guess;
+  reuse.shadow_guess = shadow_guess_;
+  // note (Felix Jing): a piece or the Final after pieces carries no preview,
+  // which starts before it; the session's goes on after the shadow's text.
+  if (final_start_sample_ != 0 && shadow_guess_.has_value() &&
+      segment_.has_value()) {
+    reuse.recording_preview =
+        FinalPreviewGuess{segment_->language.value_or(""), PreviewText()};
+  } else {
+  }
   // note (chenye): only use an auto-language preview of the same recording
   // start. A committed segment or a moved start can leave a different tail.
   if (has_final_prompt && guess_auto_language && !language_.has_value() &&
@@ -450,16 +476,20 @@ void RealtimeSession::MaybeStartShadowFinal() {
   std::string preview_text;
   std::optional<std::string> preview_language;
   std::optional<FinalPreviewGuess> shadow_guess;
+  long start_sample = 0;
   omni_server::CancelFlag cancel;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const long recording_end = static_cast<long>(recording_samples_.size());
+    // note (Felix Jing): from a start pieces moved, the preview starts before
+    // and goes on only after a shadow's text, so a Final soon after needs one.
+    const long first_shadow_sample =
+        final_start_sample_ == 0 ? kShadowIntervalSamples + kShadowDelaySamples
+                                 : kShadowDelaySamples;
     if (!should_prefill_final_ || !has_preview_ || is_shadowing_ ||
-        finalizing_ || is_recording_cut_off_ || final_start_sample_ != 0 ||
-        IsShadowQuiet() || !segment_.has_value() ||
-        recording_end <
-            std::max(next_shadow_sample_,
-                     kShadowIntervalSamples + kShadowDelaySamples) ||
+        finalizing_ || is_recording_cut_off_ || IsShadowQuiet() ||
+        !segment_.has_value() ||
+        recording_end < std::max(next_shadow_sample_, first_shadow_sample) ||
         recording_samples_.size() > kMaxChunkSamples) {
       return;
     } else {
@@ -473,16 +503,10 @@ void RealtimeSession::MaybeStartShadowFinal() {
     options.context = final_context_;
     options.stop_at_end_of_text = true;
     options.stop_on_token_loop = true;
-    std::vector<std::pair<int, std::string>> committed = committed_;
-    std::sort(committed.begin(), committed.end());
-    std::vector<std::string> texts;
-    for (const auto &[segment_id, text] : committed) {
-      texts.push_back(text);
-    }
-    texts.push_back(segment_->transcript);
-    preview_text = JoinTranscriptParts(texts);
+    preview_text = PreviewText();
     preview_language = segment_->language;
     shadow_guess = shadow_guess_;
+    start_sample = final_start_sample_;
     is_shadowing_ = true;
     shadow_cancel_ = omni_server::NewCancelFlag();
     cancel = shadow_cancel_;
@@ -492,8 +516,8 @@ void RealtimeSession::MaybeStartShadowFinal() {
   worker_.Submit(
       [&transcriber = transcriber_, weak_self, samples = std::move(samples),
        options = std::move(options), preview_text = std::move(preview_text),
-       preview_language,
-       shadow_guess](const std::atomic<bool> &cancel) mutable {
+       preview_language, shadow_guess,
+       start_sample](const std::atomic<bool> &cancel) mutable {
         if (IsShadowQuiet()) {
           return TranscriptionResult();
         } else {
@@ -508,12 +532,15 @@ void RealtimeSession::MaybeStartShadowFinal() {
         };
         const std::vector<int> preview_ids =
             guesses(preview_language, preview_text);
-        options.guessed_token_ids =
-            shadow_guess.has_value()
-                ? MergedGuesses(
-                      guesses(shadow_guess->language, shadow_guess->text),
-                      preview_ids)
-                : preview_ids;
+        const bool preview_starts_before = start_sample != 0;
+        if (shadow_guess.has_value()) {
+          options.guessed_token_ids =
+              MergedGuesses(guesses(shadow_guess->language, shadow_guess->text),
+                            preview_ids, preview_starts_before);
+        } else if (!preview_starts_before) {
+          options.guessed_token_ids = preview_ids;
+        } else {
+        }
         // The reuse the Final will take, copied: the shadow's decode must not
         // change it.
         RefreshReuse reuse;
@@ -533,8 +560,8 @@ void RealtimeSession::MaybeStartShadowFinal() {
         return transcriber.Transcribe(samples, options, cancel, &reuse);
       },
       cancel,
-      [weak_self](std::optional<TranscriptionResult> result,
-                  std::exception_ptr error) {
+      [weak_self, start_sample](std::optional<TranscriptionResult> result,
+                                std::exception_ptr error) {
         const std::shared_ptr<RealtimeSession> self = weak_self.lock();
         if (!self) {
           return;
@@ -542,10 +569,12 @@ void RealtimeSession::MaybeStartShadowFinal() {
         }
         std::lock_guard<std::mutex> lock(self->mutex_);
         self->is_shadowing_ = false;
-        // A failed or cut-short shadow leaves the last one.
+        // A failed or cut-short shadow leaves the last one; one that finished
+        // after the start moved decoded other audio.
         if (error == nullptr && result.has_value() &&
             result->finish_reason == FinishReason::kStop &&
-            !result->text.empty()) {
+            !result->text.empty() &&
+            start_sample == self->final_start_sample_) {
           self->shadow_guess_ =
               FinalPreviewGuess{result->language.value_or(""), result->text};
         } else {

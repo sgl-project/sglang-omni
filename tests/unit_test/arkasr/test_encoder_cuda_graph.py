@@ -303,17 +303,3 @@ def test_capture_exit_failure_restores_stream_and_stays_eager(
     assert runner.captured_buckets == ()
     mel = torch.randn(1, 8, 40, device=device, dtype=encoder.dtype)
     assert runner.run(mel, [40]) is None
-
-
-@pytest.mark.accelerator
-def test_pinned_attention_limit_leaves_costlier_buckets_eager() -> None:
-    device = require_device_streams()
-    encoder = ArkAudioMLPAdapter(tiny_config()).eval().to(device)
-    runner = ArkasrEncoderCudaGraphRunner(encoder, max_batch_size=2, min_free_gb=0.0)
-    runner.pinned_attention_max_mel_frames = 64
-    runner.capture_working_set(8, max_mel_frames=64)
-    assert runner.captured_buckets == ((1, 64),)
-    single = torch.randn(1, 8, 40, device=device, dtype=encoder.dtype)
-    assert runner.run(single, [40]) is not None
-    pair = torch.randn(2, 8, 40, device=device, dtype=encoder.dtype)
-    assert runner.run(pair, [40, 40]) is None

@@ -50,7 +50,7 @@ def bridge_with_unit(ids: list[int]) -> tuple[ARSessionBridge, SessionUnit]:
         )
 
     scheduler.session_controller.get.return_value = SimpleNamespace(
-        session_id="native", create_req=create_req, req_nodes={}
+        session_id="native", create_req=create_req, turns={}
     )
     bridge = ARSessionBridge(scheduler, Mock(**{"plan_history_cut.return_value": None}))
     chunk = TimedChunk("text", 0, 0, 0, {"text": "hi"}, format="text_delta")

@@ -39,7 +39,7 @@ uv pip check
 
 | Install path | Reported line | Why the runtime still works |
 | --- | --- | --- |
-| Every CUDA path | `grpcio-health-checking` and `grpcio-reflection` require `protobuf>=7.35.1,<8.0.0`, protobuf 6.x is installed | SGLang pulls both through `smg-grpc-servicer`, and `tool.uv.override-dependencies` in `pyproject.toml` keeps protobuf in the 6.x series, so `import grpc_health.v1.health_pb2` fails with a protobuf `VersionError` (gencode 7.35.1, runtime 6.33.6). Neither SGLang-Omni nor any module of the installed `sglang` package imports `grpc_health` or `grpc_reflection`. |
+| Every CUDA path | `grpcio-health-checking` and `grpcio-reflection` require `protobuf>=7.35.1,<8.0.0`, protobuf 6.x is installed | Both are direct dependencies of SGLang, and `tool.uv.override-dependencies` in `pyproject.toml` keeps protobuf in the 6.x series, so `import grpc_health.v1.health_pb2` fails with a protobuf `VersionError` (gencode 7.35.1, runtime 6.33.6). SGLang-Omni imports neither `grpc_health` nor `grpc_reflection`; in the installed `sglang` package only the encoder gRPC server, `sglang.srt.disaggregation.encoder.grpc_server`, imports them, and `sglang.launch_server` loads that module only when both `--encoder-only` and `--grpc-mode` are set. |
 | After `uv pip install --no-deps qwen-tts==0.1.1` | `qwen-tts` requires `transformers==4.57.3` | The project runs Transformers 5.19.0, and `sglang_omni/models/qwen3_tts/compat.py` shims the API differences, see the [Qwen3-TTS cookbook](../cookbook/qwen3_tts.md#prerequisites). |
 | Same | `qwen-tts` requires `accelerate==1.12.0` | `qwen-tts` 0.1.1 never imports `accelerate`. |
 | Same | `qwen-tts` requires `onnxruntime`, which is not installed | The CUDA path installs `onnxruntime-gpu`, which provides the `onnxruntime` module the speech tokenizer imports. |
@@ -53,6 +53,6 @@ cd sglang-omni   # the root of the source checkout
 python .github/scripts/check_omni_installed_requirements.py
 ```
 
-The install commands keep `--prerelease=allow` from the releases that pinned `cuda-tile==1.6.0rc5`; SGLang 0.5.23 pins no pre-release package and the CUDA path resolves without the flag. With the flag, uv may take a pre-release of any package when one is newer than the latest release on PyPI, which is why `uv pip freeze` can list development or release-candidate versions of packages such as `einops`, `safetensors` or `grpcio`.
+The install commands keep `--prerelease=allow` from the releases that pinned `cuda-tile==1.6.0rc5`; SGLang 1.0.0 pins no pre-release package and the CUDA path resolves without the flag. With the flag, uv may take a pre-release of any package when one is newer than the latest release on PyPI, which is why `uv pip freeze` can list development or release-candidate versions of packages such as `einops`, `safetensors` or `grpcio`.
 
-SGLang 0.5.23 ships `manylinux_2_34` wheels, so the CUDA path needs glibc 2.34 or newer, as on Ubuntu 22.04. On an older system uv stops with `sglang==0.5.23 has no wheels with a matching platform tag`.
+SGLang 1.0.0 ships `manylinux_2_34` wheels, so the CUDA path needs glibc 2.34 or newer, as on Ubuntu 22.04. On an older system uv stops with `sglang==1.0.0 has no wheels with a matching platform tag`.

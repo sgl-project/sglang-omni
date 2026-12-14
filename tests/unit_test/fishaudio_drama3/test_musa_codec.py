@@ -32,5 +32,5 @@ def test_musa_fused_codec_preserves_window(frames, head_dim, n_head):
     inputs = torch.randn(2, dim, frames, device="musa", dtype=torch.float16)
     fused = codec_transformer(module)
     assert isinstance(fused, CodecTransformer)
-    assert fused.mate_attention is flash_attn_func
+    assert fused.fa3_attention is flash_attn_func
     torch.testing.assert_close(fused(inputs), module(inputs), rtol=0.01, atol=0.01)

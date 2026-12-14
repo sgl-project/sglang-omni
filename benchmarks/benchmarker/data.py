@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, TypedDict
 
+import aiohttp
+
 RequestClass = Literal["non_streaming", "streaming"]
 
 from sglang_omni.admission import QueueFullError
@@ -32,6 +34,20 @@ def finish_reason_from_server(value: str | None) -> FinishReason:
 def is_capacity_rejection(http_status: int, body: str) -> bool:
     """True for the replies that mean the server is full: a worker's queue-full 503 or the router's 429."""
     return http_status == 429 or (http_status == 503 and QueueFullError.matches(body))
+
+
+async def raise_for_status(
+    response: aiohttp.ClientResponse, result: RequestResult
+) -> None:
+    """response.raise_for_status(), after recording the status and whether the server turned the request away at capacity."""
+    result.http_status = response.status
+    if response.status >= 400:
+        result.is_rejected = is_capacity_rejection(
+            response.status, await response.text()
+        )
+    else:
+        pass
+    response.raise_for_status()
 
 
 @dataclass

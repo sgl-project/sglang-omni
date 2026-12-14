@@ -52,7 +52,12 @@ const github = {
 };
 const messages = [];
 const warnings = [];
-const core = {info: text => messages.push(text), warning: text => warnings.push(text)};
+const outputs = {};
+const core = {
+  info: text => messages.push(text),
+  warning: text => warnings.push(text),
+  setOutput: (name, value) => {outputs[name] = String(value)},
+};
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 (async () => {
   await new AsyncFunction('github', 'context', 'core', input.script)(
@@ -61,7 +66,7 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     core
   );
   process.stdout.write(JSON.stringify({
-    contentRequests, messages, warnings,
+    contentRequests, messages, warnings, outputs,
     added: added.sort(),
     removed: removed.sort(),
   }));
@@ -79,6 +84,7 @@ class LabelerResult(TypedDict):
     removed: list[str]
     messages: list[str]
     warnings: list[str]
+    outputs: dict[str, str]
     contentRequests: list[dict[str, str]]
 
 
@@ -438,3 +444,26 @@ def test_rename_from_code_removes_stale_lint_label() -> None:
     )
     assert result["removed"] == ["run-lint-only"]
     assert result["added"] == []
+    assert result["outputs"]["ci_label_changed"] == "true"
+
+
+def test_ci_label_change_output_tracks_run_lint_only_and_refresh_uses_repo_flag() -> (
+    None
+):
+    docs_result = run_labeler(
+        title="[Docs] Update guide",
+        branch="feature",
+        files=[{"filename": "README.md"}],
+    )
+    triage_only_result = run_labeler(
+        title="[Fix] Code fix",
+        branch="feature",
+        files=[{"filename": "sglang_omni/x.py"}],
+    )
+    workflow = yaml.safe_load(WORKFLOW_PATH.read_text())
+    refresh_step = workflow["jobs"]["label"]["steps"][1]
+
+    assert docs_result["outputs"]["ci_label_changed"] == "true"
+    assert docs_result["outputs"]["pr_number"] == "42"
+    assert triage_only_result["outputs"]["ci_label_changed"] == "false"
+    assert '--repo "${GITHUB_REPOSITORY}"' in refresh_step["run"]

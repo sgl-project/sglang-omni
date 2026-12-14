@@ -24,7 +24,7 @@ import (
 
 // Version is the schema version Defaults writes. Bump it when a field's
 // meaning changes, and migrate older documents in Migrate.
-const Version = 7
+const Version = 8
 
 // Settings is the whole document.
 type Settings struct {
@@ -81,6 +81,7 @@ type Appearance struct {
 	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
 	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
 	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
+	Font               string  `json:"font,omitempty"`     // "" (default) | "serif" | "mono"
 	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
 	// Opening plays Voxt's mark at each start of the app (on by default),
 	// in OpeningMillis: one of OpeningLengths.
@@ -465,6 +466,13 @@ func Migrate(data []byte) (Settings, error) {
 		}
 		_ = json.Unmarshal(data, &doc)
 		s.Dictionary.Learn = doc.Dictionary.Learn
+	}
+	if s.Version < 8 {
+		// Version 8 turns a meeting's speaker labels off by default. Before,
+		// they came with MOSS-Transcribe-Diarize once it was installed:
+		// keep that for an existing install, the new default is for fresh
+		// ones. It changes nothing until MTD is installed.
+		s.Features.Meeting.Speakers = true
 	}
 	s.Version = Version
 	return normalize(s), nil

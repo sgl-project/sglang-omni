@@ -1,0 +1,381 @@
+import Foundation
+
+// The Go core's JSON types (ios/voxtcore/api.go): field names match its
+// JSON tags.
+
+/// The language model a request goes to: a preset with the user's
+/// overrides and the key read from the Keychain.
+public struct CoreProvider: Codable, Equatable, Sendable {
+    public var preset: String
+    public var baseURL: String?
+    public var model: String?
+    public var key: String?
+
+    public init(preset: String, baseURL: String? = nil, model: String? = nil, key: String? = nil) {
+        self.preset = preset
+        self.baseURL = baseURL
+        self.model = model
+        self.key = key
+    }
+}
+
+/// A dictionary entry: the term as it must be written and what speech
+/// recognition tends to make of it.
+public struct Term: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id = UUID()
+    public var term: String
+    public var aliases: [String]
+
+    public init(term: String, aliases: [String] = []) {
+        self.term = term
+        self.aliases = aliases
+    }
+
+    enum CodingKeys: String, CodingKey { case term, aliases }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        term = try c.decode(String.self, forKey: .term)
+        aliases = try c.decodeIfPresent([String].self, forKey: .aliases) ?? []
+    }
+
+    public static func == (lhs: Term, rhs: Term) -> Bool {
+        lhs.term == rhs.term && lhs.aliases == rhs.aliases
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(term)
+        hasher.combine(aliases)
+    }
+}
+
+/// A spoken trigger and the text it stands for.
+public struct Snippet: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id = UUID()
+    public var trigger: String
+    public var text: String
+
+    public init(trigger: String, text: String) {
+        self.trigger = trigger
+        self.text = text
+    }
+
+    enum CodingKeys: String, CodingKey { case trigger, text }
+
+    public static func == (lhs: Snippet, rhs: Snippet) -> Bool {
+        lhs.trigger == rhs.trigger && lhs.text == rhs.text
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(trigger)
+        hasher.combine(text)
+    }
+}
+
+/// A feature's settings, as the core reads them.
+public struct CoreFeature: Codable, Equatable, Sendable {
+    public var cleanup: Bool
+    public var structure: Bool?
+    public var prompt: String?
+}
+
+/// An earlier turn of a Rewrite conversation.
+public struct CoreTurn: Codable, Equatable, Sendable {
+    public var instruction: String
+    public var source: String?
+    public var title: String?
+    public var answer: String
+
+    public init(instruction: String, source: String?, title: String?, answer: String) {
+        self.instruction = instruction
+        self.source = source
+        self.title = title
+        self.answer = answer
+    }
+}
+
+/// One feature's language-model step.
+public struct ProcessRequest: Codable, Equatable, Sendable {
+    public var task: String
+    public var text: String
+    public var typed: Bool?
+    public var instruction: String?
+    public var targetLanguage: String?
+    public var mainLanguage: String
+    public var otherLanguages: [String]?
+    public var feature: CoreFeature
+    public var notes: String?
+    public var terms: [Term]?
+    public var snippets: [Snippet]?
+    public var previous: [CoreTurn]?
+    public var provider: CoreProvider
+}
+
+/// The step's answer.
+public struct ProcessResult: Codable, Equatable, Sendable {
+    public var text: String
+    public var title: String?
+    public var profile: String?
+    public var degraded: Bool?
+    public var warning: String?
+    public var warningField: String?
+    public var retried: Bool?
+    public var promptTokens: Int?
+    public var completionTokens: Int?
+    public var latencyMillis: Int
+}
+
+/// A recording for a remote speech service.
+public struct SpeechRequest: Codable, Equatable, Sendable {
+    public var path: String
+    public var preset: String?
+    public var endpoint: String?
+    public var model: String?
+    public var key: String?
+    public var appID: String?
+    public var language: String?
+    public var prompt: String?
+    public var terms: [Term]?
+
+    public init(path: String, preset: String? = nil, endpoint: String? = nil, model: String? = nil,
+                key: String? = nil, appID: String? = nil, language: String? = nil, prompt: String? = nil,
+                terms: [Term]? = nil) {
+        self.path = path
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+        self.key = key
+        self.appID = appID
+        self.language = language
+        self.prompt = prompt
+        self.terms = terms
+    }
+}
+
+/// A remote speech service setup for connection testing.
+public struct SpeechProvider: Codable, Equatable, Sendable {
+    public var preset: String
+    public var endpoint: String?
+    public var model: String?
+    public var key: String?
+    public var appID: String?
+
+    public init(preset: String, endpoint: String? = nil, model: String? = nil, key: String? = nil, appID: String? = nil) {
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+        self.key = key
+        self.appID = appID
+    }
+}
+
+/// A remote speech service the settings offer.
+public struct SpeechPreset: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var endpoint: String?
+    public var models: [String]?
+    public var defaultModel: String?
+    public var keyOptional: Bool?
+    public var appID: Bool?
+    public var keyURL: String?
+}
+
+/// A remote speech service's text.
+public struct SpeechResult: Codable, Equatable, Sendable {
+    public var text: String
+    public var language: String?
+    public var model: String?
+    public var latencyMillis: Int
+}
+
+/// A language model service the settings offer.
+public struct Preset: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var baseURL: String?
+    public var keyOptional: Bool?
+    public var models: [String]?
+    public var defaultModel: String?
+    public var keyURL: String?
+}
+
+/// A language the pickers offer.
+public struct Language: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var code: String
+    public var name: String
+    public var chinese: String
+    public var native: String?
+
+    public var id: String { code }
+
+    /// The name to show in the app's language (Simplified Chinese or
+    /// English).
+    public func displayName(chinese useChinese: Bool) -> String {
+        useChinese && !chinese.isEmpty ? chinese : name
+    }
+}
+
+/// A connection test's result.
+public struct TestResult: Codable, Equatable, Sendable {
+    public var latencyMillis: Int
+}
+
+/// Request to run the shared Go audio front-end (`dsp.ProcessFile`) over 16 kHz mono PCM16.
+public struct AudioCleanRequest: Codable, Equatable, Sendable {
+    public var pcmBase64: String
+    public var sampleRate: Int?
+
+    public init(pcmBase64: String, sampleRate: Int? = Recording.sampleRate) {
+        self.pcmBase64 = pcmBase64
+        self.sampleRate = sampleRate
+    }
+}
+
+/// Acoustic metrics reported by the shared Go `dsp.ProcessFile` front-end.
+public struct AudioCleanReport: Codable, Equatable, Sendable {
+    public var highPass: Bool
+    public var level: Bool
+    public var floorDB: Double
+    public var speechDB: Double
+    public var peakDB: Double
+    public var gainDB: Double
+    public var limited: Int
+    public var clipped: Int
+
+    public init(
+        highPass: Bool = true,
+        level: Bool = true,
+        floorDB: Double = -120,
+        speechDB: Double = -120,
+        peakDB: Double = -120,
+        gainDB: Double = 0,
+        limited: Int = 0,
+        clipped: Int = 0
+    ) {
+        self.highPass = highPass
+        self.level = level
+        self.floorDB = floorDB
+        self.speechDB = speechDB
+        self.peakDB = peakDB
+        self.gainDB = gainDB
+        self.limited = limited
+        self.clipped = clipped
+    }
+}
+
+/// Cleaned PCM16 output and report from `audio.clean`.
+public struct AudioCleanResult: Codable, Equatable, Sendable {
+    public var pcmBase64: String
+    public var report: AudioCleanReport
+
+    public init(pcmBase64: String, report: AudioCleanReport = AudioCleanReport()) {
+        self.pcmBase64 = pcmBase64
+        self.report = report
+    }
+}
+
+/// Preconnects the configured language model endpoint while recording is active.
+public struct WarmupRequest: Codable, Equatable, Sendable {
+    public var provider: CoreProvider?
+
+    public init(provider: CoreProvider?) {
+        self.provider = provider
+    }
+}
+
+public struct WarmupResult: Codable, Equatable, Sendable {
+    public var warmed: Bool
+    public var latencyMillis: Int
+
+    public init(warmed: Bool, latencyMillis: Int = 0) {
+        self.warmed = warmed
+        self.latencyMillis = latencyMillis
+    }
+}
+
+/// Opens a live streaming ASR session in the Go core when the provider supports it.
+public struct StreamStartRequest: Codable, Equatable, Sendable {
+    public var preset: String?
+    public var endpoint: String?
+    public var model: String?
+    public var key: String?
+    public var appID: String?
+    public var language: String?
+    public var prompt: String?
+    public var terms: [Term]?
+
+    public init(
+        preset: String? = nil,
+        endpoint: String? = nil,
+        model: String? = nil,
+        key: String? = nil,
+        appID: String? = nil,
+        language: String? = nil,
+        prompt: String? = nil,
+        terms: [Term]? = nil
+    ) {
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+        self.key = key
+        self.appID = appID
+        self.language = language
+        self.prompt = prompt
+        self.terms = terms
+    }
+}
+
+public struct StreamStartResult: Codable, Equatable, Sendable {
+    public var streaming: Bool
+    public var streamID: String?
+
+    public init(streaming: Bool, streamID: String? = nil) {
+        self.streaming = streaming
+        self.streamID = streamID
+    }
+}
+
+public struct StreamPushRequest: Codable, Equatable, Sendable {
+    public var streamID: String
+    public var pcmBase64: String
+
+    public init(streamID: String, pcmBase64: String) {
+        self.streamID = streamID
+        self.pcmBase64 = pcmBase64
+    }
+}
+
+public struct StreamPushResult: Codable, Equatable, Sendable {
+    public var bytesSent: Int
+    public var partial: String?
+
+    public init(bytesSent: Int, partial: String? = nil) {
+        self.bytesSent = bytesSent
+        self.partial = partial
+    }
+}
+
+public struct StreamFinishRequest: Codable, Equatable, Sendable {
+    public var streamID: String
+
+    public init(streamID: String) {
+        self.streamID = streamID
+    }
+}
+
+public struct StreamCancelRequest: Codable, Equatable, Sendable {
+    public var streamID: String
+
+    public init(streamID: String) {
+        self.streamID = streamID
+    }
+}
+
+public struct StreamCancelResult: Codable, Equatable, Sendable {
+    public var closed: Bool
+
+    public init(closed: Bool) {
+        self.closed = closed
+    }
+}

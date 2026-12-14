@@ -257,16 +257,19 @@ headers or placeholder bytes cannot pass as generated audio.
 
 | Stage | Purpose |
 |-------|---------|
-| `mixed-production` | Deterministic mixed REST, streaming REST, WebSocket, batch-32, and long-prefill traffic over 300 seconds. |
+| `mixed-production` | Deterministic mixed REST, WebSocket, batch-32, and long-prefill traffic over 300 seconds. |
 | `voice-cache-pressure` | Uploaded-voice cache pressure below the speaker cap. |
 | `voice-speaker-cap` | State-aware speaker-cap validation. |
 
-The mixed stage schedules 50 normal speech requests, 50 streaming REST
-requests, 50 normal WebSocket requests, 40 audio-streaming WebSocket requests,
-20 batch-32 requests, and 20 long-prefill requests. Every 15 seconds, one
-request from each workload starts as an atomic six-way cohort. Background
-arrivals and 102 required API-coverage requests run between those cohorts, so
-the measured workloads contend with valid and expected-error serving traffic.
+The mixed stage schedules 50 normal speech requests, 50 normal WebSocket
+requests, 40 audio-streaming WebSocket requests, 20 batch-32 requests, and 20
+long-prefill requests. Every 15 seconds, one request from each workload starts
+as an atomic five-way cohort. Background arrivals and 103 required API-coverage
+requests run between those cohorts, so the measured workloads contend with
+valid and expected-error serving traffic. Streaming REST appears only as
+coverage requests: `stream_stress/` sends the streaming load, and the TTS
+serving CI runs the two together (see
+[Stream Stress With a Quality Score](#stream-stress-with-a-quality-score)).
 Coverage traffic is counted explicitly but excluded from per-workload
 percentiles. Corpus-backed requests consume globally distinct target texts;
 each batch item also receives its own text, avoiding exact-prompt cache replay.
@@ -285,7 +288,9 @@ fail the serving contract.
 `stream_stress/` drives `/v1/audio/speech` at a target QPM and reports TTFA,
 chunk gaps and broken streams. With `--save-audio-dir` it also keeps each
 request's audio, which `score_wer` transcribes and scores (WER for English,
-CER for Chinese). Run the three commands from the repository root.
+CER for Chinese). The TTS serving CI runs it against the two-worker router
+while `examples/stress.json`'s mixed stage is in flight, then scores the audio.
+Run the three commands from the repository root.
 
 ```bash
 # 1. Write SeedTTS samples as corpus.jsonl, with each line's reference wav in refs/.
@@ -313,11 +318,9 @@ is given, and writes one `wer_<lang>` directory per language.
 
 ## Paired Listening Sample
 
-`speech_sample` records one streamed 24 kHz PCM response as a WAV file and
-prints first-PCM latency, audio duration and real-time factor. Run it once
-against each comparison endpoint with the same text and reference recording,
-then listen to the two WAV files side by side. The tool rejects empty, partial
-and wrong-sample-rate audio and never overwrites an existing sample.
+### Device-independent validation
+
+Run `speech_sample` once against each running `/v1/audio/speech` endpoint. Use the same input text, reference WAV and transcript, but a different output filename for each run. The client requires streamed 24 kHz PCM16, not a particular accelerator.
 
 ```bash
 python -m benchmarks.tts_serving.speech_sample \
@@ -329,8 +332,7 @@ python -m benchmarks.tts_serving.speech_sample \
     --output qwen3-tts.wav
 ```
 
-Repeat with the second endpoint, model and output path. Keep the reference
-input identical when comparing listening quality or latency.
+For the second run, change `--url`, `--model` and `--output`. Compare the reported first-PCM latency and real-time factor, then listen to both WAVs for missing words, distortion and voice consistency. A successful capture does not establish speech quality. Use the WER evaluation above for a transcription score.
 
 ### Validated S5000 comparison
 
@@ -342,11 +344,7 @@ the same text and reference recording:
 | Qwen3-TTS 1.7B Base | 0.486 s +/- 0.010 s | 0.26 +/- 0.02 |
 | FishAudio Drama 3 | 1.552 s +/- 0.363 s | 0.43 +/- 0.02 |
 
-Both WAV files were non-silent and the same lengths can be auditioned side by
-side. These are four sequential samples, not a load test or a percentile
-comparison. Qwen3-TTS started sooner and synthesized faster in this sample, so
-the default cascade keeps Qwen3-TTS. Drama 3 stays available for voice-quality
-review and future paired tests.
+Both recordings were non-silent. These sequential samples are not a load test, percentile estimate or cross-device performance claim.
 
 ## Results
 

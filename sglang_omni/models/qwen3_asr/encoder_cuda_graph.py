@@ -67,7 +67,7 @@ class CapturedGraph:
     hidden_states: torch.Tensor  # [bucket, hidden] static input
     cu_seqlens: torch.Tensor  # [max_windows + 1] static window boundaries
     attention_metadata: VisionAttentionMetadata | None
-    attention_mask: torch.Tensor  # [1, bucket, bucket] static block-diagonal mask
+    attention_mask: torch.Tensor | None  # [1, bucket, bucket]
     output: torch.Tensor  # [bucket, output_dim] static result
 
 
@@ -158,15 +158,12 @@ class Qwen3ASREncoderLayerStackGraphRunner:
         h = tower.act(h)
         return tower.proj2(h)[0]
 
-    def window_sizes(self, bucket_size: int) -> list[int]:
-        max_windows = self.max_windows_for(bucket_size)
-        base, rem = divmod(bucket_size, max_windows)
-        return [base + 1] * rem + [base] * (max_windows - rem)
-
     def capture_boundaries(
         self, bucket_size: int
     ) -> tuple[torch.Tensor, VisionAttentionMetadata | None]:
-        sizes = self.window_sizes(bucket_size)
+        max_windows = self.max_windows_for(bucket_size)
+        base, rem = divmod(bucket_size, max_windows)
+        sizes = [base + 1] * rem + [base] * (max_windows - rem)
         bounds = [0]
         for size in sizes:
             bounds.append(bounds[-1] + size)
@@ -185,17 +182,20 @@ class Qwen3ASREncoderLayerStackGraphRunner:
             )
         else:
             pass
+        if current_platform.is_musa():
+            self.capture_attention_mask = torch.empty(
+                (1, bucket_size, bucket_size), dtype=torch.bool, device=self.device
+            )
+            self.fill_attention_mask(self.capture_attention_mask, bounds)
+        else:
+            self.capture_attention_mask = None
         return static_cu, attention_metadata
 
-    def attention_mask(self, window_sizes: list[int]) -> torch.Tensor:
-        total = sum(window_sizes)
-        mask = torch.zeros((1, total, total), dtype=torch.bool, device=self.device)
-        start = 0
-        for size in window_sizes:
-            end = start + size
+    @staticmethod
+    def fill_attention_mask(mask: torch.Tensor, bounds: list[int]) -> None:
+        mask.zero_()
+        for start, end in zip(bounds, bounds[1:]):
             mask[0, start:end, start:end] = True
-            start = end
-        return mask
 
     def capture(self, bucket_size: int) -> CapturedGraph:
         """Record one graph for a bucket-sized packed input."""
@@ -204,10 +204,8 @@ class Qwen3ASREncoderLayerStackGraphRunner:
         static_hs = torch.zeros(bucket_size, d_model, device=device, dtype=dtype)
 
         static_cu, attention_metadata = self.capture_boundaries(bucket_size)
-        attention_mask = self.attention_mask(self.window_sizes(bucket_size))
         max_windows = static_cu.numel() - 1
         self.capture_attention_metadata = attention_metadata
-        self.capture_attention_mask = attention_mask
 
         def run_once() -> torch.Tensor:
             with torch.no_grad():
@@ -234,7 +232,7 @@ class Qwen3ASREncoderLayerStackGraphRunner:
             hidden_states=static_hs,
             cu_seqlens=static_cu,
             attention_metadata=attention_metadata,
-            attention_mask=attention_mask,
+            attention_mask=self.capture_attention_mask,
             output=static_out,
         )
 
@@ -296,7 +294,12 @@ class Qwen3ASREncoderLayerStackGraphRunner:
         cu = torch.tensor(bounds, dtype=torch.int32)
 
         entry.hidden_states[:total].copy_(hidden_states)
-        self.replay(entry, cu, window_lens + dummy_sizes)
+        if current_platform.is_musa():
+            assert entry.attention_mask is not None
+            self.fill_attention_mask(entry.attention_mask, bounds)
+        else:
+            pass
+        self.replay(entry, cu)
         out = entry.output
         if out.dim() == 3:  # attention backends emit [1, tokens, dim]
             out = out.squeeze(0)
@@ -304,11 +307,8 @@ class Qwen3ASREncoderLayerStackGraphRunner:
             pass
         return out[:total].clone()
 
-    def replay(
-        self, entry: CapturedGraph, cu: torch.Tensor, window_sizes: list[int]
-    ) -> None:
+    def replay(self, entry: CapturedGraph, cu: torch.Tensor) -> None:
         entry.cu_seqlens.copy_(cu, non_blocking=True)
-        entry.attention_mask.copy_(self.attention_mask(window_sizes), non_blocking=True)
         if entry.attention_metadata is not None:
             entry.attention_metadata.seq_lens.copy_(cu[1:] - cu[:-1], non_blocking=True)
         else:

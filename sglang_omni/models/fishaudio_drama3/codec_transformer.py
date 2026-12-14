@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from importlib.util import find_spec
 
 import torch
 import torch.nn.functional as F
@@ -188,8 +187,6 @@ def fused_transformer_unsupported_reason(module: nn.Module) -> str | None:
         torch.bfloat16,
     ):
         return "MUSA fused codec attention requires FP16 or BF16"
-    elif device.type == "musa" and find_spec("flash_attn_3") is None:
-        return "the MUSA FA3 wrapper is not installed"
     elif module.training:
         return "the module is in training mode"
     elif config.pos_embed_type != "rope":
@@ -235,12 +232,12 @@ class CodecTransformer:
         if module.norm.weight.device.type == "musa":
             from flash_attn_3.interface import flash_attn_func
 
-            self.mate_attention = flash_attn_func
+            self.fa3_attention = flash_attn_func
             logger.info(
                 "Drama 3 codec transformer: fused Triton with MUSA FA3 attention"
             )
         else:
-            self.mate_attention = None
+            self.fa3_attention = None
         with torch.no_grad():
             self.layers = [
                 LayerWeights(
@@ -278,7 +275,7 @@ class CodecTransformer:
         query_width = self.head_count * self.head_dim
         freqs_cis = self.module.freqs_cis
         if (
-            self.mate_attention is not None
+            self.fa3_attention is not None
             or self.window_size is None
             or sequence_length <= self.window_size
         ):
@@ -302,14 +299,14 @@ class CodecTransformer:
                 part.view(batch_size, sequence_length, self.head_count, self.head_dim)
                 for part in qkv.split(query_width, dim=-1)
             )
-            if self.mate_attention is not None:
-                # The codec window counts the query token, MATE's left extent does not.
+            if self.fa3_attention is not None:
+                # The codec window counts the query token, FA3's left extent does not.
                 window = (
                     (-1, -1)
                     if not self.window_size or sequence_length <= self.window_size
                     else (self.window_size - 1, 0)
                 )
-                attended = self.mate_attention(
+                attended = self.fa3_attention(
                     query, key, value, causal=True, window_size=window
                 )
             else:

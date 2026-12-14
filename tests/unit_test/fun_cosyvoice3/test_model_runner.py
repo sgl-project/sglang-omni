@@ -529,9 +529,12 @@ def test_cosyvoice3_runner_builds_prefill_embedding_slice_after_prefix() -> None
 @pytest.mark.accelerator
 def test_cuda_prefill_graphs_replay_the_composed_rows_as_the_eager_forward(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     require_cuda()
     output_path = tmp_path / "prefills.pt"
+    parent_store = torch.distributed.TCPStore("127.0.0.1", 0, 1, True)
+    monkeypatch.setenv("MASTER_PORT", str(parent_store.port))
     engine = subprocess.run(
         [
             sys.executable,

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Public MiniCPM-o vocoder contracts: import, checkpoint decode, speaker ref."""
+"""Public MiniCPM-o vocoder contracts: import, checkpoint decode, speaker ref, placement, seeding."""
 
 from __future__ import annotations
 
@@ -23,13 +23,19 @@ import torch
 
 from sglang_omni.client.client import build_params
 from sglang_omni.config import FactoryArgs, StageConfig
+from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.models.minicpm_o import stages
 from sglang_omni.models.minicpm_o.components import code2wav
 from sglang_omni.models.minicpm_o.components.code2wav import (
     SAMPLES_PER_CODEC_TOKEN,
     MiniCPMOCode2Wav,
 )
-from sglang_omni.models.minicpm_o.components.token2wav.hift import HiFTGenerator
+from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT
+from sglang_omni.models.minicpm_o.components.token2wav.flow import CausalConditionalCFM
+from sglang_omni.models.minicpm_o.components.token2wav.hift import (
+    ConvRNNF0Predictor,
+    HiFTGenerator,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
     HiftBodyCudaGraphRunner,
 )
@@ -58,6 +64,7 @@ from sglang_omni.serve.openai_api import (
 )
 from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.imports import import_string
+from tests.unit_test.pipeline.helpers import build_compiled_process_topology
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CHECKPOINT_CODEC_TOKENS = [1498, 1734, 3732, 3726, 3645]
@@ -614,6 +621,55 @@ def test_flow_graph_capture_follows_compile_warmup(
         model.close_reference_pool()
 
 
+@pytest.mark.parametrize(
+    ("dit_compile", "hift_compile", "expected_limit"),
+    [(False, False, 8), (True, False, 8), (False, True, 8), (True, True, 64)],
+)
+def test_combined_compile_raises_dynamo_cache_limit(
+    tmp_path: Path,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    dit_compile: bool,
+    hift_compile: bool,
+    expected_limit: int,
+) -> None:
+    import torch._dynamo as torch_dynamo
+
+    # note: torch._dynamo.config serves this name through a module __getattr__,
+    # so monkeypatch's undo would delattr it out of the backing store; set and
+    # restore it by hand instead.
+    original_limit = torch_dynamo.config.cache_size_limit
+    torch_dynamo.config.cache_size_limit = 8
+    block = MagicMock()
+    fake_token2wav.flow.decoder.estimator.blocks = [block]
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        MagicMock(side_effect=lambda target, **kwargs: target),
+    )
+    monkeypatch.setattr(torch, "zeros", MagicMock(return_value=torch.empty(1)))
+    monkeypatch.setattr(torch, "tensor", MagicMock(return_value=torch.empty(1)))
+    monkeypatch.setattr(MiniCPMOCode2Wav, "flow_mel", MagicMock())
+    model = MiniCPMOCode2Wav(
+        str(tmp_path),
+        enable_dit_torch_compile=dit_compile,
+        enable_hift_torch_compile=hift_compile,
+        enable_flow_variable_length=False,
+        enable_flow_cuda_graph=False,
+        flow_cuda_graph_capture_shapes=(),
+        packed_dit_cuda_graph_capture_shapes=(),
+        reference_workers=1,
+        prompt_cache_capacity=1,
+        decode_stream_priority=0,
+        enable_flow_block_compile=False,
+    )
+    try:
+        assert torch_dynamo.config.cache_size_limit == expected_limit
+    finally:
+        model.close_reference_pool()
+        torch_dynamo.config.cache_size_limit = original_limit
+
+
 @pytest.fixture(scope="module")
 def compiled_vocoder() -> Iterator[MiniCPMOCode2Wav]:
     checkpoint = find_checkpoint_dir()
@@ -923,6 +979,92 @@ def test_code2wav_executor_uses_the_stage_batch_window(
         float(factory.max_batch_wait_ms) / MILLISECONDS_PER_SECOND
     )
     assert scheduler.batch_wait_when_idle is factory.batch_wait_when_idle
+
+
+def test_speech_pipeline_runs_code2wav_in_its_own_process_on_the_talker_gpu() -> None:
+    config = MiniCPMOSpeechPipelineConfig(model_path="unused")
+
+    topology = build_compiled_process_topology(config)
+    placement = build_stage_placement_plan(config)
+
+    assert (
+        topology.stage_to_process["code2wav"] == "code2wav"
+    ), "code2wav owns a process"
+    assert topology.stage_to_process["talker"] == "talker", "talker keeps its process"
+    assert (
+        placement.stages["code2wav"].gpu_ids == placement.stages["talker"].gpu_ids
+    ), "code2wav shares the talker's GPU"
+
+
+def test_flow_noise_buffer_repeats_across_global_seeds() -> None:
+    first_global_seed = 11
+    second_global_seed = 29
+    estimator = DiT(
+        in_channels=16,
+        out_channels=4,
+        depth=1,
+        num_heads=2,
+        head_dim=16,
+        hidden_size=32,
+    )
+    saved_rng_state = torch.get_rng_state()
+
+    try:
+        torch.manual_seed(first_global_seed)
+        state_before = torch.get_rng_state()
+        first_decoder = CausalConditionalCFM(estimator)
+        state_after = torch.get_rng_state()
+        torch.manual_seed(second_global_seed)
+        second_decoder = CausalConditionalCFM(estimator)
+    finally:
+        torch.set_rng_state(saved_rng_state)
+
+    assert torch.equal(
+        first_decoder.rand_noise, second_decoder.rand_noise
+    ), "flow noise buffer must match across different global seeds"
+    assert torch.equal(
+        state_before, state_after
+    ), "flow noise setup must leave global RNG state untouched"
+
+
+def test_hift_forward_repeats_across_global_seeds() -> None:
+    first_global_seed = 11
+    second_global_seed = 29
+    base_channels = 32
+    mel_channels = 80
+    mel_frames = 3
+    saved_rng_state = torch.get_rng_state()
+
+    try:
+        torch.manual_seed(first_global_seed)
+        first_hift = HiFTGenerator(
+            base_channels=base_channels,
+            f0_predictor=ConvRNNF0Predictor(cond_channels=base_channels),
+        ).eval()
+        second_hift = HiFTGenerator(
+            base_channels=base_channels,
+            f0_predictor=ConvRNNF0Predictor(cond_channels=base_channels),
+        ).eval()
+        second_hift.load_state_dict(first_hift.state_dict())
+        speech_features = torch.randn(1, mel_channels, mel_frames)
+        torch.manual_seed(first_global_seed)
+        state_before = torch.get_rng_state()
+        first_waveform, first_source = first_hift(speech_features)
+        state_after = torch.get_rng_state()
+        torch.manual_seed(second_global_seed)
+        second_waveform, second_source = second_hift(speech_features)
+    finally:
+        torch.set_rng_state(saved_rng_state)
+
+    assert torch.equal(
+        first_source, second_source
+    ), "HiFT source signal must match across different global seeds"
+    assert torch.equal(
+        first_waveform, second_waveform
+    ), "HiFT waveform must match across different global seeds"
+    assert torch.equal(
+        state_before, state_after
+    ), "HiFT forward must leave global RNG state untouched"
 
 
 def test_cuda_flow_blocks_compile_with_packed_precision(

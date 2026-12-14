@@ -181,6 +181,13 @@ func TestLivePieces(t *testing.T) {
 	pcm := speechAndPauses(5) // 8.5 s: the closing pause is no cut, so a fifth stretch of speech for a fourth piece
 	sendAll(t, st, pcm)
 	f.waitLogged(t, "piece 4 of the recording")
+	stream := st.(*live)
+	stream.mu.Lock()
+	retained := cap(stream.audio)
+	stream.mu.Unlock()
+	if retained >= len(pcm) {
+		t.Errorf("ASR still holds %d bytes of PCM capacity after recognising four pieces of a %d-byte recording", retained, len(pcm))
+	}
 	if err := st.Finish(); err != nil {
 		t.Fatal(err)
 	}
@@ -278,9 +285,15 @@ func TestLivePiecesEvents(t *testing.T) {
 		t.Fatalf("last %+v", final)
 	}
 	var pieces []string
+	var covered time.Duration
 	for _, ev := range evs[:len(evs)-1] {
 		if ev.Kind == asr.EventPiece {
 			pieces = append(pieces, ev.Text)
+			// Each covers more of the audio, never past what was sent.
+			if d := ev.Result.Duration; d <= covered || d > asr.Duration(pcm, sampleRate) {
+				t.Fatalf("piece %d covers %v after %v, of %v sent", len(pieces), d, covered, asr.Duration(pcm, sampleRate))
+			}
+			covered = ev.Result.Duration
 		}
 	}
 	if want := []string{"p1", "p1 p2", "p1 p2 p3", "p1 p2 p3 p4"}; !slices.Equal(pieces, want) {

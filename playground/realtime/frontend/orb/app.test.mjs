@@ -3,14 +3,14 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+import { CameraControl } from "./camera.js";
 import { DuplexSession, registerPluginRenderer } from "./session.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
 const workletSource = readFileSync(new URL("./worklet.js", import.meta.url), "utf8");
 
-// elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake
-// microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms).
-function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptions = {}, elements = new Map(), microphone = false } = {}) {
+// elements receives the page's elements by id, so a test can read a control's state or label; microphone grants a fake microphone whose capture node a test feeds frames; the clock is performance.now, advanced by advance(ms); pageConfig adds the window.DEMO_* settings a deployment's config.js sets.
+function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptions = {}, elements = new Map(), microphone = false, pageConfig = {} } = {}) {
   const nodes = [];
   const sockets = [];
   const clock = { now: 12345 };
@@ -20,7 +20,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     registerPluginRenderer,
     SMPLX_MOTION: "smplx_motion",
     SkeletonView: class { push() {} draw() {} reset() {} voiceAt(mediaMs, playing) { this.voice = [mediaMs, playing]; } },
-    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {} },
+    window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {}, ...pageConfig },
     location: { search: "" },
     URLSearchParams,
     performance: { now: () => clock.now },
@@ -34,7 +34,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
       addEventListener() {},
       createElement: () => ({}),
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; }, replaceChildren() {} });
+        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; }, toggleAttribute(name, force) { if (force) this.attributes[name] = ""; else delete this.attributes[name]; }, replaceChildren() {} });
         return elements.get(id);
       },
     },
@@ -45,6 +45,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     setInterval() {},
     requestAnimationFrame() {},
     Camera: class { stop() {} },
+    CameraControl,
     Orb: class {},
     Settings: class {
       async init() {}
@@ -363,6 +364,15 @@ test("a grant finishing during reconnect cannot configure or start the next sess
   assert.equal(node.messages.find((message) => message.type === "config").nativeUnitSamples, 24000);
 });
 
+test("the mute button shows the slashed microphone only while muted", () => {
+  const app = createApp();
+  const micIcons = () => [...app.run('["micOn", "micOff"].map((id) => "hidden" in ui[id].attributes)')];
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [true, false]);
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [false, true]);
+});
+
 test("the first session.update carries what the settings panel chose, turn detection included", async () => {
   const app = createApp({ sessionOptions: {
     instructions: "Answer briefly.",
@@ -564,5 +574,26 @@ test("a native session's caption shows the end of its reply, and a turn-based on
     assert.equal(caption.textContent, "There are five cars in the picture.");
     assert.equal(caption.dataset.follow, follow);
     assert.equal(caption.scrollTop, scrollTop);
+  }
+});
+
+test("the status counts a call up when the deployment sets no cap, and down to an ended call when it sets one", async () => {
+  for (const { pageConfig, callMilliseconds, statusText, isCallOpen } of [
+    { pageConfig: {}, callMilliseconds: 660_000, statusText: "11:00", isCallOpen: true },
+    { pageConfig: { DEMO_SESSION_CAP_S: 240 }, callMilliseconds: 240_000, statusText: "0:00", isCallOpen: false },
+  ]) {
+    const app = createApp({ pageConfig });
+    await app.connect();
+    const socket = app.sockets.at(-1);
+    socket.open();
+    grant(socket, 100);
+    await app.settled();
+    app.run("tick()");
+    app.advance(callMilliseconds);
+    app.run("tick()");
+    assert.equal(app.run("ui.statusText.textContent"), statusText);
+    assert.equal(app.run("ui.warning.textContent") === "Session time limit reached. Start a new conversation to continue.", !isCallOpen);
+    await app.settled();
+    assert.equal(socket.sent.some((event) => event.type === "session.close"), !isCallOpen);
   }
 });

@@ -22,4 +22,4 @@ python examples/streaming_cascade/s5000/smoke_realtime.py long-request.wav follo
 
 Add `--require-word-timing` to the replay when testing a runtime that publishes word timing. For a speech runtime with incremental alignment, render with `--alignment-url`, `--timed-speech`, `--whole-sentences` and `--incremental-alignment`. `probe_prefix_alignment.py` compares Chinese word boundaries on growing PCM prefixes against the full recording. Client-side cancellation does not itself prove that the LLM scheduler stopped decoding.
 
-For a separately provisioned Inkling service, `inkling_musa/check_service.py --base-url <URL>` checks generated tokens, streamed tool arguments and nonzero speculation counters. It does not install a MUSA runtime.
+Before testing the full cascade, isolate the Inkling chat service with `python examples/streaming_cascade/check_inkling_service.py --base-url <URL>`. This HTTP-only check requires DSpark and tool calling, not MUSA. It verifies generation, streamed tool arguments and nonzero speculation counters independently of ASR and TTS.
