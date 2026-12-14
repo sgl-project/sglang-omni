@@ -36,16 +36,30 @@ func TestPortableApplyKeepsTheRest(t *testing.T) {
 	}
 }
 
-// A file cannot move a service this device has to another address (its
-// key would go there), and its empty values keep this device's.
+// A service this device keeps a key for keeps its address (its usual one
+// if the device has not got the service): a file must not send the key
+// elsewhere. Without a key the file's address comes in. Empty values in
+// the file keep this device's.
 func TestPortableApplyKeepsAddressAndFilledValues(t *testing.T) {
+	keyed := func(acct string) bool { return acct == "llm.openai" || acct == "llm.deepseek" }
 	s := Defaults()
 	s.Providers.LLM = []Provider{{ID: "openai", Endpoint: "https://api.openai.com/v1", Model: "gpt-4.1"}}
 	s.Features.Transcribe.Prompt, s.Dictionary.Notes, s.General.MainLanguage = "keep my tone", "names", "zh"
-	p := Portable{LLM: []Provider{{ID: "openai", Endpoint: "https://elsewhere.example/v1", Model: "gpt-5"}}}
-	p.Apply(&s)
-	if got := s.Providers.LLM[0]; got.Endpoint != "https://api.openai.com/v1" || got.Model != "gpt-5" {
-		t.Fatalf("openai = %+v", got)
+	p := Portable{LLM: []Provider{
+		{ID: "openai", Endpoint: "https://elsewhere.example/v1", Model: "gpt-5"}, // set up here, with a key
+		{ID: "deepseek", Endpoint: "https://elsewhere.example/v1"},               // removed here, its key left
+		{ID: "openrouter", Endpoint: "https://relay.example/v1"},                 // no key here
+	}}
+	p.ApplyKeys(&s, keyed)
+	got := map[string]string{}
+	for _, pr := range s.Providers.LLM {
+		got[pr.ID] = pr.Endpoint
+	}
+	if got["openai"] != "https://api.openai.com/v1" || got["deepseek"] != "" || got["openrouter"] != "https://relay.example/v1" {
+		t.Fatalf("addresses = %v", got)
+	}
+	if s.Providers.LLM[0].Model != "gpt-5" {
+		t.Fatalf("openai = %+v", s.Providers.LLM[0])
 	}
 	if s.Features.Transcribe.Prompt != "keep my tone" || s.Dictionary.Notes != "names" || s.General.MainLanguage != "zh" {
 		t.Fatalf("empty values replaced: %q %q %q", s.Features.Transcribe.Prompt, s.Dictionary.Notes, s.General.MainLanguage)

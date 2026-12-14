@@ -36,9 +36,12 @@ type storageState struct {
 	dataHome string // the default data folder (location.json lives there); "" = the one in use
 	logDir   string
 
-	stReport  *storageReport
-	stLoading bool
-	stLoc     datadir.Location
+	stReport *storageReport
+	// settingsFile is a library file read by Import settings, waiting
+	// for the user's yes (storageDialogs asks).
+	settingsFile *datadir.PortableLibrary
+	stLoading    bool
+	stLoc        datadir.Location
 
 	moving     bool
 	moveDone   int64
@@ -356,7 +359,8 @@ func (a *app) storageSettingsModel() settingsStorageViewState {
 		PreviousDirectory: a.stLoc.Previous, FailedMove: a.stLoc.Failed, CanOpen: a.win != nil,
 		Report: a.stReport, MoveError: a.moveErr, Moving: a.moving,
 		MoveDone: a.moveDone, MoveTotal: a.moveTotal, MoveTo: a.moveTo, CanCancelMove: a.moveCancel != nil,
-		ResetAsk: a.resetAsk, ResetText: a.resetText, Erasing: a.erasing,
+		SettingsImportText: settingsImportText(a.settingsFile),
+		ResetAsk:           a.resetAsk, ResetText: a.resetText, Erasing: a.erasing,
 		KeptModelsText: keptModelsText(a.eraseKept, a.eraseKeptBytes), ModelDirectory: a.models.Hub(),
 		FamilyOthers: a.familyOthers(), CanChangeModelFolder: canChangeModels, ModelBackup: modelBackup,
 		ModelMoving: a.modelMoving, ModelMoveTo: a.modelMoveTo, CanCancelModelMove: a.modelMoveCancel != nil,

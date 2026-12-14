@@ -79,8 +79,11 @@ public extension AppSettings {
 
     /// Takes l's settings. Terms and snippets are merged: new ones are
     /// added, a known term gets the spellings it lacked and a known
-    /// trigger the file's text.
-    mutating func apply(_ l: Library) -> LibraryImport {
+    /// trigger the file's text. hasKey says whether this iPhone keeps an
+    /// API key for a Keychain account (KeyAccount): such a service keeps
+    /// this iPhone's address, or its usual one, so a file cannot send the
+    /// key elsewhere; without a key the file's address comes in.
+    mutating func apply(_ l: Library, hasKey: (String) -> Bool = { _ in false }) -> LibraryImport {
         var result = LibraryImport()
         func filled(_ s: String?) -> String? { s?.isEmpty == false ? s : nil } // an empty value keeps this iPhone's
         general.mainLanguage = filled(l.mainLanguage) ?? general.mainLanguage
@@ -92,15 +95,15 @@ public extension AppSettings {
             translate.targetLanguage = target
         }
         rewrite = FeatureSettings(cleanup: l.rewrite.cleanup, structure: rewrite.structure, prompt: filled(l.rewrite.prompt) ?? rewrite.prompt)
-        // A service this iPhone already uses keeps its address, as it keeps
-        // its key: a file must not send that key elsewhere.
         if let m = l.languageModel, !m.preset.isEmpty {
-            let baseURL = m.preset == languageModel.preset ? languageModel.baseURL : m.baseURL ?? ""
+            let baseURL = !hasKey(KeyAccount.languageModel(m.preset)) ? m.baseURL ?? ""
+                : m.preset == languageModel.preset ? languageModel.baseURL : ""
             languageModel = LanguageModel(preset: m.preset, baseURL: baseURL, model: m.model ?? "")
             result.languageModel = m.preset
         }
         if let s = l.speech, !s.preset.isEmpty {
-            if speech.engine != .remote || speech.preset != s.preset { speech.endpoint = s.endpoint ?? "" }
+            let same = speech.engine == .remote && speech.preset == s.preset
+            speech.endpoint = !hasKey(KeyAccount.speech(s.preset)) ? s.endpoint ?? "" : same ? speech.endpoint : ""
             speech.engine = .remote
             speech.preset = s.preset
             speech.model = s.model ?? ""

@@ -52,6 +52,9 @@ struct SettingsView: View {
             }
         }
         .navigationTitle(L("Settings"))
+        // An exported file may hold API keys in plain text: gone once the user
+        // leaves Settings (a section's own onDisappear fires on scrolling).
+        .onDisappear { AppModel.removeExports() }
     }
 }
 
@@ -436,9 +439,8 @@ struct LibrarySection: View {
         } footer: {
             Text(L("On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys only when \"Include API keys\" was on."))
         }
-        .onDisappear { // the file may hold API keys in plain text: gone once the screen is
-            AppModel.removeExports()
-            exported = nil
+        .onAppear { // SettingsView deletes the file when the user leaves
+            if let url = exported, !FileManager.default.fileExists(atPath: url.path) { exported = nil }
         }
     }
 }

@@ -164,6 +164,22 @@ func storageDialogs(c *ui.Context, state settingsStorageViewState, actions setti
 	if !importOpen && local.resetAsk == "import" {
 		local.resetAsk = ""
 	}
+	settingsOpen := state.SettingsImportText != ""
+	ui.Modal(c.Key("st-ask-settings-import"), &settingsOpen, func() {
+		ui.Text(c, i18n.T("Import these settings?")).Bold()
+		ui.Text(c, state.SettingsImportText).Width(px(t, 380))
+		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
+			if ui.Button(c.Key("st-settings-import-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
+				actions.confirmSettingsImport(false)
+			}
+			if ui.Button(c.Key("st-settings-import-ok"), i18n.T("Import")).Clicked() {
+				actions.confirmSettingsImport(true)
+			}
+		})
+	})
+	if !settingsOpen && state.SettingsImportText != "" {
+		actions.confirmSettingsImport(false)
+	}
 	eraseDialog(c, state, actions, local)
 	modelMoveDialog(c, state, actions)
 	moving := state.Moving

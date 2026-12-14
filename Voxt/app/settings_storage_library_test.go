@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,6 +141,8 @@ func TestExportSettingsKeysOnlyWhenTicked(t *testing.T) {
 	b.navigate("/settings/storage")
 	scrollInto(t, tb, "Import settings…")
 	click(t, tb, "Import settings…")
+	eventually(t, "the confirmation", func() bool { frames(tb); _, ok := tb.Find("Import"); return ok })
+	click(t, tb, "Import")
 	eventually(t, "the key added", func() bool { v, _ := toKeys.Get("llm.deepseek"); return v == "sk-from" })
 	if v, _ := toKeys.Get("asr.aliyun"); v != "sk-mine" {
 		t.Errorf("the Mac's own key was replaced: %q", v)
@@ -194,6 +197,8 @@ func TestSettingsFileCarriesDictionaryAndStoredSnippets(t *testing.T) {
 	b.navigate("/settings/storage")
 	scrollInto(t, tb, "Import settings…")
 	click(t, tb, "Import settings…")
+	eventually(t, "the confirmation", func() bool { frames(tb); _, ok := tb.Find("Import"); return ok })
+	click(t, tb, "Import")
 	eventually(t, "the import", func() bool {
 		frames(tb)
 		return toasted(b, tb, "Imported the settings: 1 terms and 1 snippets new or updated.")
@@ -204,5 +209,41 @@ func TestSettingsFileCarriesDictionaryAndStoredSnippets(t *testing.T) {
 	})
 	if terms, err := b.lib.store.Dictionary().List(ctx, ""); err != nil || len(terms) != 1 {
 		t.Fatalf("terms %v %+v", err, terms)
+	}
+}
+
+// Import settings asks first; a yes keeps the address of a service this
+// Mac holds a key for (set up or not) and takes the file's for the rest.
+func TestImportSettingsAsksAndKeepsKeyedAddresses(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{"llm.openai": "sk-mine", "llm.deepseek": "sk-old"}})
+	b, _, tb := newTestApp(t)
+	b.updateSettings(func(s *settings.Settings) {
+		s.Providers.LLM = []settings.Provider{{ID: "openai", Endpoint: "https://api.openai.com/v1"}}
+	})
+	lib := datadir.PortableLibrary{Settings: settings.Portable{LLM: []settings.Provider{
+		{ID: "openai", Endpoint: "https://elsewhere.example/v1"},
+		{ID: "deepseek", Endpoint: "https://elsewhere.example/v1"},
+		{ID: "openrouter", Endpoint: "https://relay.example/v1"},
+	}}}
+	b.settingsFile = &lib
+	if txt := settingsImportText(b.settingsFile); !strings.Contains(txt, "openrouter, at https://relay.example/v1") {
+		t.Fatalf("the question: %q", txt)
+	}
+	b.confirmSettingsImport(false)
+	if b.settingsFile != nil || len(b.prefs.Providers.LLM) != 1 {
+		t.Fatalf("a no changed things: %+v", b.prefs.Providers.LLM)
+	}
+	b.settingsFile = &lib
+	b.confirmSettingsImport(true)
+	got := map[string]string{}
+	eventually(t, "the import", func() bool {
+		frames(tb)
+		for _, p := range b.prefs.Providers.LLM {
+			got[p.ID] = p.Endpoint
+		}
+		return len(got) == 3
+	})
+	if got["openai"] != "https://api.openai.com/v1" || got["deepseek"] != "" || got["openrouter"] != "https://relay.example/v1" {
+		t.Fatalf("addresses = %v", got)
 	}
 }

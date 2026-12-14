@@ -58,21 +58,27 @@ func PortableOf(s Settings) Portable {
 	}
 }
 
-// Apply writes p over s's portable part. A value p leaves empty (a
+// Apply writes p over s's portable part, on a device with no API keys
+// (ApplyKeys).
+func (p Portable) Apply(s *Settings) { p.ApplyKeys(s, nil) }
+
+// ApplyKeys writes p over s's portable part. A value p leaves empty (a
 // language, a prompt, the dictionary notes) keeps s's. A service in p
-// updates the one with its id in s but keeps s's address, as s keeps its
-// key: a file must not send this device's key elsewhere. s's other
-// services stay. A feature keeps its own model when p names one s has
-// not got (a local model of another device).
-func (p Portable) Apply(s *Settings) {
+// updates the one with its id in s; s's other services stay. hasKey
+// reports whether this device keeps an API key for a Keychain account
+// ("llm.openai"): such a service keeps this device's address (its usual
+// one if s has not got it), so a file cannot send that key elsewhere. A
+// feature keeps its own model when p names one s has not got (a local
+// model of another device).
+func (p Portable) ApplyKeys(s *Settings, hasKey func(account string) bool) {
 	if p.MainLanguage != "" {
 		s.General.MainLanguage = p.MainLanguage
 	}
 	if len(p.OtherLanguages) > 0 {
 		s.General.OtherLanguages = slices.Clone(p.OtherLanguages)
 	}
-	s.Providers.LLM = upsertProviders(s.Providers.LLM, p.LLM)
-	s.Providers.ASR = upsertProviders(s.Providers.ASR, p.ASR)
+	s.Providers.LLM = upsertProviders(s.Providers.LLM, p.LLM, "llm.", hasKey)
+	s.Providers.ASR = upsertProviders(s.Providers.ASR, p.ASR, "asr.", hasKey)
 	f := &s.Features
 	p.Transcribe.applyTo(&f.Transcribe.Feature, s)
 	f.Transcribe.Enhance, f.Transcribe.Cleanup, f.Transcribe.Structure = p.Transcribe.Enhance, p.Transcribe.Cleanup, p.Transcribe.Structure
@@ -105,11 +111,19 @@ func hasProvider(list []Provider, id string) bool {
 	return slices.ContainsFunc(list, func(p Provider) bool { return p.ID == id })
 }
 
-func upsertProviders(have, in []Provider) []Provider {
+// upsertProviders adds in to have by id. account+id is a service's
+// Keychain account (providers.Account).
+func upsertProviders(have, in []Provider, account string, hasKey func(string) bool) []Provider {
 	out := slices.Clone(have)
 	for _, p := range in {
-		if i := slices.IndexFunc(out, func(h Provider) bool { return h.ID == p.ID }); i >= 0 {
-			p.Endpoint = out[i].Endpoint
+		i := slices.IndexFunc(out, func(h Provider) bool { return h.ID == p.ID })
+		if hasKey != nil && hasKey(account+p.ID) {
+			p.Endpoint = ""
+			if i >= 0 {
+				p.Endpoint = out[i].Endpoint
+			}
+		}
+		if i >= 0 {
 			out[i] = p
 		} else {
 			out = append(out, p)

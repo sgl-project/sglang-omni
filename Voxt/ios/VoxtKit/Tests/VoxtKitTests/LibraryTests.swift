@@ -86,25 +86,42 @@ import Testing
         #expect(to.libraryMessage?.contains("Added 1 API key from") == true, "\(to.libraryMessage ?? "")")
     }
 
-    /// A file cannot move a service this iPhone uses to another address
-    /// (its key would go there), nor clear what it leaves empty, nor plant
-    /// a key for a service the settings do not use.
-    @Test func applyKeepsAddressFilledValuesAndKnownAccounts() throws {
-        var s = AppSettings()
-        s.languageModel = .init(preset: "openai", baseURL: "", model: "gpt-4.1")
-        s.transcribe.prompt = "keep my tone"
-        s.dictionary.notes = "names"
+    /// A service this iPhone keeps a key for keeps its address (its usual
+    /// one if it is not the service in use): a file must not send the key
+    /// elsewhere. Without a key the file's address comes in. Empty values
+    /// keep this iPhone's; keys come only for the services set up.
+    @Test func applyKeepsKeyedAddressesFilledValuesAndKnownAccounts() throws {
         var l = Library()
         l.languageModel = CoreProvider(preset: "openai", baseURL: "https://elsewhere.example/v1", model: "gpt-5")
-        _ = s.apply(l)
-        #expect(s.languageModel.baseURL == "" && s.languageModel.model == "gpt-5")
+        l.speech = SpeechProvider(preset: "groq", endpoint: "https://elsewhere.example/v1")
+
+        // In use here, with a key: its address stays.
+        var s = AppSettings()
+        s.languageModel = .init(preset: "openai", baseURL: "https://mine.example/v1", model: "gpt-4.1")
+        s.transcribe.prompt = "keep my tone"
+        s.dictionary.notes = "names"
+        _ = s.apply(l, hasKey: { _ in true })
+        #expect(s.languageModel.baseURL == "https://mine.example/v1" && s.languageModel.model == "gpt-5")
         #expect(s.transcribe.prompt == "keep my tone" && s.dictionary.notes == "names")
+
+        // Switched away from, its key left; speech on the device, a remote key left.
+        s = AppSettings()
+        s.languageModel = .init(preset: "deepseek", baseURL: "", model: "")
+        s.speech.engine = .onDevice
+        _ = s.apply(l, hasKey: { $0 == "llm.openai" || $0 == "asr.groq" })
+        #expect(s.languageModel.baseURL == "" && s.speech.endpoint == "")
+
+        // A new iPhone, no keys: the Mac's relay address comes in.
+        s = AppSettings()
+        _ = s.apply(l)
+        #expect(s.languageModel.baseURL == "https://elsewhere.example/v1" && s.speech.endpoint == "https://elsewhere.example/v1")
 
         let keys = MemoryKeyStore()
         let m = AppModel(core: FakeCore(), keys: keys, recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
         l.keys = ["llm.openai": "sk-1", "llm.other": "sk-2"]
         let r = try m.applyLibrary(l)
         #expect(r.keys == 1 && keys.key("llm.openai") == "sk-1" && keys.key("llm.other") == nil)
+        #expect(m.settings.languageModel.baseURL == "https://elsewhere.example/v1", "no key here before the file's")
     }
 
     @Test func aFileThatIsNotALibrarySaysSo() async throws {

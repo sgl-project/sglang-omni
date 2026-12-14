@@ -224,7 +224,7 @@ public final class AppModel: ObservableObject {
     /// none for.
     func applyLibrary(_ library: Library) throws -> LibraryImport {
         var next = settings
-        var result = next.apply(library)
+        var result = next.apply(library, hasKey: { !(keys.key($0) ?? "").isEmpty }) // before the file's keys go in
         for (account, key) in (library.keys ?? [:]).sorted(by: { $0.key < $1.key })
         where !key.isEmpty && (keys.key(account) ?? "").isEmpty && Self.libraryAccounts(next).contains(account) { // a key set here stays
             try keys.setKey(key, for: account)

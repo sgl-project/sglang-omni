@@ -71,63 +71,115 @@ func (a *app) importLibrary() {
 	})
 }
 
-// importSettings merges the portable settings, terms and snippets of a
-// library file (another Mac's export, or the iPhone's) into this Mac's;
-// its history, meetings and other settings stay.
+// importSettings reads a library file (another Mac's export, or the
+// iPhone's) and asks before confirmSettingsImport merges it.
 func (a *app) importSettings() {
 	chooseLibraryFile(a, func(src string) {
-		repo, docs, kr := a.lib.store.Dictionary(), a.lib.store.Documents(), a.keys
-		loaded := a.snip.loaded
 		a.async(func() {
-			ctx := context.Background()
-			lib, err := datadir.ReadPortable(ctx, src)
-			var stored snippet.List
-			if err == nil && !loaded {
-				stored, err = readSnippets(ctx, docs)
-			}
-			terms := 0
-			var keys []string
-			var keyErr error
-			if err == nil {
-				terms, err = mergeLibraryTerms(ctx, repo, lib.Terms)
-			}
-			if err == nil { // a key the Keychain refuses does not stop the rest
-				keys, keyErr = importKeys(kr, lib.Keys, lib.Settings)
-			}
+			lib, err := datadir.ReadPortable(context.Background(), src)
 			a.post(func() {
 				if err != nil {
 					a.toast(i18n.T("Could not import: %v", err))
 					return
 				}
-				a.updateSettings(lib.Settings.Apply)
-				if !a.snip.loaded { // the snippets page has not read them: take what the store held
-					a.snip.list, a.snip.loaded = stored, true
-				}
-				snippets := 0
-				if len(lib.Snippets) > 0 {
-					n := time.Now().UnixNano()
-					list, added, updated := snippet.Merge(a.snip.list, lib.Snippets, func() string {
-						n++
-						return strconv.FormatInt(n, 36)
-					})
-					if added+updated > 0 {
-						a.snip.list, snippets = list, added+updated
-						a.saveSnippets()
-					}
-				}
-				a.toast(i18n.T("Imported the settings: %d terms and %d snippets new or updated.", terms, snippets))
-				if len(keys) > 0 {
-					a.loadKeyMasks(keys)
-					msg := i18n.T("Added %d API keys from the file. Delete the file now: it holds them in plain text.", len(keys))
-					if len(keys) == 1 {
-						msg = i18n.T("Added 1 API key from the file. Delete the file now: it holds it in plain text.")
-					}
-					a.toast(msg)
-				}
-				if keyErr != nil {
-					a.toast(i18n.T("Could not save an API key in the Keychain: %v", keyErr))
-				}
+				a.settingsFile = &lib
 			})
+		})
+	})
+}
+
+// settingsImportText says what importing lib changes: the services it
+// sets up, with the address each will use.
+func settingsImportText(lib *datadir.PortableLibrary) string {
+	if lib == nil {
+		return ""
+	}
+	lines := []string{i18n.T("These settings replace this Mac's languages and prompts, and set up the services below; dictionary terms and snippets are added. A service this Mac has a key for keeps its address.")}
+	for _, p := range append(slices.Clone(lib.Settings.LLM), lib.Settings.ASR...) {
+		at := p.Endpoint
+		if at == "" {
+			at = i18n.T("its usual address")
+		}
+		lines = append(lines, i18n.T("%s, at %s", p.ID, at))
+	}
+	if len(lib.Keys) > 0 {
+		lines = append(lines, i18n.T("The file holds API keys; only those this Mac has not got are saved."))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// confirmSettingsImport merges the waiting file's portable settings,
+// terms and snippets into this Mac's when yes; history, meetings and
+// other settings stay.
+func (a *app) confirmSettingsImport(yes bool) {
+	file := a.settingsFile
+	a.settingsFile = nil
+	if !yes || file == nil {
+		return
+	}
+	lib := *file
+	repo, docs, kr := a.lib.store.Dictionary(), a.lib.store.Documents(), a.keys
+	loaded := a.snip.loaded
+	a.async(func() {
+		ctx := context.Background()
+		var stored snippet.List
+		var err error
+		if !loaded {
+			stored, err = readSnippets(ctx, docs)
+		}
+		// Which services keep this Mac's address: asked before the file's keys go in.
+		keyed := map[string]bool{}
+		for kind, list := range map[local.Kind][]settings.Provider{local.LLM: lib.Settings.LLM, local.ASR: lib.Settings.ASR} {
+			for _, p := range list {
+				if v, _ := kr.Get(providers.Account(kind, p.ID)); v != "" {
+					keyed[providers.Account(kind, p.ID)] = true
+				}
+			}
+		}
+		terms := 0
+		var keys []string
+		var keyErr error
+		if err == nil {
+			terms, err = mergeLibraryTerms(ctx, repo, lib.Terms)
+		}
+		if err == nil { // a key the Keychain refuses does not stop the rest
+			keys, keyErr = importKeys(kr, lib.Keys, lib.Settings)
+		}
+		a.post(func() {
+			if err != nil {
+				a.toast(i18n.T("Could not import: %v", err))
+				return
+			}
+			a.updateSettings(func(s *settings.Settings) {
+				lib.Settings.ApplyKeys(s, func(acct string) bool { return keyed[acct] })
+			})
+			if !a.snip.loaded { // the snippets page has not read them: take what the store held
+				a.snip.list, a.snip.loaded = stored, true
+			}
+			snippets := 0
+			if len(lib.Snippets) > 0 {
+				n := time.Now().UnixNano()
+				list, added, updated := snippet.Merge(a.snip.list, lib.Snippets, func() string {
+					n++
+					return strconv.FormatInt(n, 36)
+				})
+				if added+updated > 0 {
+					a.snip.list, snippets = list, added+updated
+					a.saveSnippets()
+				}
+			}
+			a.toast(i18n.T("Imported the settings: %d terms and %d snippets new or updated.", terms, snippets))
+			if len(keys) > 0 {
+				a.loadKeyMasks(keys)
+				msg := i18n.T("Added %d API keys from the file. Delete the file now: it holds them in plain text.", len(keys))
+				if len(keys) == 1 {
+					msg = i18n.T("Added 1 API key from the file. Delete the file now: it holds it in plain text.")
+				}
+				a.toast(msg)
+			}
+			if keyErr != nil {
+				a.toast(i18n.T("Could not save an API key in the Keychain: %v", keyErr))
+			}
 		})
 	})
 }

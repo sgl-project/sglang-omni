@@ -68,6 +68,7 @@ type settingsStorageActions interface {
 	importLibrary()
 	exportSettings(withKeys bool)
 	importSettings()
+	confirmSettingsImport(yes bool)
 	setStorageModelBackup(on bool)
 }
 
