@@ -655,6 +655,7 @@ async def test_concurrency_loads_write_per_point_output_dirs_and_aggregate_repea
         output_dir=tmp_path,
         loads=loads,
         keep_records=records.extend,
+        server_identity={},
     )
 
     expected_dirs = [str(tmp_path / name) for name in point_names]

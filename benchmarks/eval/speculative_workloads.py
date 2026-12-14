@@ -107,14 +107,14 @@ class LoadSettings:
     client_arguments: list[str]
 
 
-def run_client(command: list[str], log_path: Path, *, check: bool) -> None:
+def run_client(command: list[str], log_path: Path, *, check: bool) -> int:
     with open(log_path, "w") as client_log:
-        subprocess.run(
+        return subprocess.run(
             [sys.executable, "-m", *command],
             stdout=client_log,
             stderr=subprocess.STDOUT,
             check=check,
-        )
+        ).returncode
 
 
 def measure_asr(

@@ -51,7 +51,11 @@ async def test_k_uses_generation_wall_time_and_peak_uses_only_tts_repeats(
                 str(log_path.parent / f"c1_r{repeat}"),
             )
 
-    monkeypatch.setattr(speculative_tts, "run_client", transcribe)
+    monkeypatch.setattr(
+        speculative_tts,
+        "run_client",
+        lambda *arguments, **keywords: transcribe(*arguments, **keywords) or 0,
+    )
     settings = LoadSettings(
         concurrencies=[1], repeats=2, warmup=False, max_samples=1, client_arguments=[]
     )

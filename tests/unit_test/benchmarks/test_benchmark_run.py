@@ -726,10 +726,21 @@ def test_run_leaves_the_loads_to_a_task_that_plans_its_own(
         def planned(self, benchmark, options, *, model, concurrencies):
             return {"seed": 7}
 
-        async def measure_loads(self, benchmark, loaded, options, **settings) -> None:
+        async def measure_loads(
+            self,
+            benchmark,
+            loaded,
+            options,
+            *,
+            model,
+            output_dir,
+            loads,
+            keep_records,
+            server_identity,
+        ) -> None:
             calls.append("measure_loads")
-            settings["loads"].append(aggregate_repeats(0, [make_repeat_result(1, 0.4)]))
-            settings["keep_records"]([{"id": "clip"}])
+            loads.append(aggregate_repeats(0, [make_repeat_result(1, 0.4)]))
+            keep_records([{"id": "clip"}])
 
     benchmark = dataclasses.replace(
         BENCHMARKS["asr/seedtts-en"], task=RecordingLadderTask()

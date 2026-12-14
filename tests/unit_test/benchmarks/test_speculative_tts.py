@@ -119,14 +119,18 @@ def test_tts_loads_read_every_repeat_and_keep_generation_timings(
         assert command[command.index("--asr-base-url") + 1] == "http://127.0.0.1:8700"
         assert command[command.index("--asr-model") + 1] == "test-asr"
         assert command[command.index("--asr-concurrency") + 1] == "2"
-        assert check
+        assert not check
         # note (swsqy): ASR latency must never replace the synthesis timings.
         for point_dir in tmp_path.glob("c*"):
             (point_dir / "asr_speed_results.json").write_text(
                 json.dumps({"throughput_qps": 999.0, "latency_p95_s": 999.0})
             )
 
-    monkeypatch.setattr(speculative_tts, "run_client", transcribe)
+    monkeypatch.setattr(
+        speculative_tts,
+        "run_client",
+        lambda *arguments, **keywords: transcribe(*arguments, **keywords) or 0,
+    )
     for concurrency in (1, 4):
         for repeat in range(1, repeats + 1):
             point_name = (
@@ -189,9 +193,7 @@ def test_incomplete_repeat_cannot_hide_behind_valid_repeat(
 ) -> None:
     write_point(tmp_path / "c1_r1", concurrency=1, stream=True, outcome=outcome)
     write_point(tmp_path / "c1_r2", concurrency=1, stream=True)
-    monkeypatch.setattr(
-        speculative_tts, "run_client", lambda *arguments, **keywords: None
-    )
+    monkeypatch.setattr(speculative_tts, "run_client", lambda *arguments, **keywords: 0)
     workload = WORKLOADS["tts-seedtts-en"]
     assert isinstance(workload, TtsWorkload)
     loads = speculative_tts.measure_tts(
@@ -233,9 +235,7 @@ def test_mismatched_quality_samples_fail_instead_of_scoring_another_run(
     quality = json.loads(quality_path.read_text())
     quality["per_sample"][1]["id"] = "another-run"
     quality_path.write_text(json.dumps(quality))
-    monkeypatch.setattr(
-        speculative_tts, "run_client", lambda *arguments, **keywords: None
-    )
+    monkeypatch.setattr(speculative_tts, "run_client", lambda *arguments, **keywords: 0)
     workload = WORKLOADS["tts-seedtts-en"]
     assert isinstance(workload, TtsWorkload)
     with pytest.raises(ValueError, match="inconsistent TTS result coverage"):
@@ -254,6 +254,41 @@ def test_mismatched_quality_samples_fail_instead_of_scoring_another_run(
             asr_concurrency=2,
             leg_dir=tmp_path,
         )
+
+
+@pytest.mark.parametrize("returncode", [1, 2])
+def test_a_score_that_rated_nothing_is_read_but_a_crashed_one_stops_the_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, returncode: int
+) -> None:
+    write_point(tmp_path / "c1", concurrency=1, stream=False)
+    monkeypatch.setattr(
+        speculative_tts, "run_client", lambda *arguments, **keywords: returncode
+    )
+    workload = WORKLOADS["tts-seedtts-en"]
+    assert isinstance(workload, TtsWorkload)
+
+    def measure() -> list[object]:
+        return speculative_tts.measure_tts(
+            workload,
+            LoadSettings(
+                concurrencies=[1],
+                repeats=1,
+                warmup=False,
+                max_samples=2,
+                client_arguments=[],
+            ),
+            port=8700,
+            model_path="test-tts",
+            asr_model_path="test-asr",
+            asr_concurrency=2,
+            leg_dir=tmp_path,
+        )
+
+    if returncode == 1:
+        assert len(measure()) == 1
+    else:
+        with pytest.raises(RuntimeError, match="score exited 2"):
+            measure()
 
 
 @pytest.mark.parametrize(
@@ -356,7 +391,7 @@ def test_sweep_scores_all_legs_on_one_separate_asr_server_and_cleans_up(
                 pass
         else:
             assert command[:3] == ["benchmarks", "score", str(log_path.parent)]
-            assert check
+            assert not check
             assert active_models == ["test-asr"]
             assert command[command.index("--metrics") + 1] == "wer"
             assert command[command.index("--asr-base-url") + 1] == server_url
@@ -374,7 +409,11 @@ def test_sweep_scores_all_legs_on_one_separate_asr_server_and_cleans_up(
                     quality_path.write_text(quality_results.pop(quality_path))
 
     monkeypatch.setattr(speculative_sweep, "managed_omni_server", server)
-    monkeypatch.setattr(speculative_tts, "run_client", client)
+    monkeypatch.setattr(
+        speculative_tts,
+        "run_client",
+        lambda *arguments, **keywords: client(*arguments, **keywords) or 0,
+    )
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setattr(
         sys,

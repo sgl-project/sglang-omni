@@ -175,8 +175,9 @@ class LadderTask(Protocol[SampleT]):
         output_dir: Path,
         loads: list[LoadResult],
         keep_records: Callable[[list[dict[str, JsonValue]]], None],
+        server_identity: dict[str, JsonValue],
     ) -> None:
-        """Measure every load, adding to loads and handing over request records as each repeat finishes."""
+        """Measure every load, adding to loads and handing over request records as each repeat finishes, and fill server_identity while the server is up when options.fingerprint asks for it."""
 
 
 @dataclass(frozen=True, kw_only=True)

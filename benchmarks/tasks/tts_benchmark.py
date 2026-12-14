@@ -15,6 +15,7 @@ from pathlib import Path
 from pydantic import JsonValue
 
 from benchmarks.benchmarker.data import FinishReason
+from benchmarks.benchmarker.fingerprint import collect_server_identity
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.results import (
     Distribution,
@@ -386,6 +387,7 @@ class TtsSeedttsTask:
         output_dir: Path,
         loads: list[LoadResult],
         keep_records: Callable[[list[dict[str, JsonValue]]], None],
+        server_identity: dict[str, JsonValue],
     ) -> None:
         """Generate every load and repeat, each pass in its own directory under output_dir."""
         repeat_count = options.repeats or benchmark.repeats
@@ -448,6 +450,11 @@ class TtsSeedttsTask:
                         result.failed,
                         mixture_failed_requests(results) - result.rejected,
                     )
+                else:
+                    pass
+                if options.fingerprint and not server_identity:
+                    # note (wilsonzheng0327): read while the server is up; a managed one is stopped by the time results are summarized.
+                    server_identity.update(collect_server_identity(options.base_url))
                 else:
                     pass
                 repeats.append(result)

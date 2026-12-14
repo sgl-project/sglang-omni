@@ -123,7 +123,8 @@ def measure_tts(
 ) -> list[LoadMeasurement]:
     """Score saved audio on the running ASR server and read TTS timings."""
     # note (wilsonzheng0327): one score call transcribes every saved pass on the ASR server and writes wer_results.json beside each.
-    run_client(
+    # note (wilsonzheng0327): score exits 1 when a pass transcribed nothing, which the loop below reports as that load's incomplete reason.
+    returncode = run_client(
         [
             "benchmarks",
             "score",
@@ -138,8 +139,14 @@ def measure_tts(
             str(asr_concurrency),
         ],
         leg_dir / "transcribe.log",
-        check=True,
+        check=False,
     )
+    if returncode not in (0, 1):
+        raise RuntimeError(
+            f"score exited {returncode}; see {leg_dir / 'transcribe.log'}"
+        )
+    else:
+        pass
     loads = []
     for concurrency in settings.concurrencies:
         speed_summaries = []
