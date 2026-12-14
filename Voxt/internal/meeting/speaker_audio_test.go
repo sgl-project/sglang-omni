@@ -50,6 +50,53 @@ func (m *voiceTestModel) Push(_ context.Context, pcm []byte) ([]speaker.Frame, e
 }
 func (m *voiceTestModel) Close() error { return nil }
 
+type fixedVoiceFrames []speaker.Frame
+
+func (f fixedVoiceFrames) Push(context.Context, []byte) ([]speaker.Frame, error) { return f, nil }
+func (fixedVoiceFrames) Close() error                                            { return nil }
+
+func TestCaptionTailAcrossCapturePackets(t *testing.T) {
+	const ms = time.Millisecond
+	var frames fixedVoiceFrames
+	for at := time.Duration(0); at < 600*ms; at += 10 * ms {
+		frames = append(frames, speaker.Frame{Start: at, End: at + 10*ms, Scores: [8]float32{0.95}})
+	}
+	continuous := []voiceAnchor{{end: 595 * ms}}
+	paused := []voiceAnchor{{end: 593 * ms}, {input: 593 * ms, end: 595 * ms, padding: true}}
+	for _, tc := range []struct {
+		name               string
+		anchors            []voiceAnchor
+		at                 time.Duration
+		padding            bool
+		until, heard, tail time.Duration
+	}{
+		{"continuous", continuous, 595 * ms, false, 600 * ms, 600 * ms, 10 * ms},
+		{"gap", continuous, 610 * ms, false, 615 * ms, 600 * ms, 5 * ms},
+		{"drain", continuous, 0, true, 595 * ms, 595 * ms, 5 * ms},
+		{"resume", paused, 593 * ms, false, 598 * ms, 598 * ms, 5 * ms},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var v acousticSpeakers
+			r := voiceRun{
+				ctx:     context.Background(),
+				input:   595 * ms,
+				anchors: tc.anchors,
+				update:  func(batch []speaker.Frame) { v.add(batch) },
+			}
+			p := voicePacket{at: tc.at, pcm: make([]byte, asr.BytesPerSecond/200)}
+			if err := r.push(frames, p, tc.padding); err != nil {
+				t.Fatal(err)
+			}
+			if v.slotForRange(0, tc.until+tc.tail) != 0 || v.slotForRange(0, tc.until+tc.tail+1) != -1 {
+				t.Fatalf("expected exactly %v of caption tolerance", tc.tail)
+			}
+			if v.until != tc.until || v.heard[0] != tc.heard {
+				t.Fatalf("until=%v heard=%v", v.until, v.heard[0])
+			}
+		})
+	}
+}
+
 func TestSpeakerQueueIsBoundedWhileModelLoads(t *testing.T) {
 	model := &voiceTestModel{ready: make(chan struct{}), entered: make(chan struct{}, 1)}
 	warnings := make(chan string, 1)

@@ -166,12 +166,22 @@ func (r *voiceRun) push(stream speaker.Stream, p voicePacket, padding bool) erro
 	}
 	var mapped []speaker.Frame
 	for _, f := range frames {
+		first := len(mapped)
+		var inputEnd time.Duration
 		for _, a := range r.anchors {
 			start, end := max(f.Start, a.input), min(f.End, a.end)
 			if a.padding || end <= start {
 				continue
 			}
-			mapped = append(mapped, speaker.Frame{Start: a.at + start - a.input, End: a.at + end - a.input, Scores: f.Scores})
+			// Caption tolerance follows one model frame, not a packet fragment.
+			// Both clocks must be continuous across the cut.
+			at := a.at + start - a.input
+			if n := len(mapped); n > first && inputEnd == start && mapped[n-1].End == at {
+				mapped[n-1].End += end - start
+			} else {
+				mapped = append(mapped, speaker.Frame{Start: at, End: at + (end - start), Scores: f.Scores})
+			}
+			inputEnd = end
 		}
 	}
 	if len(mapped) > 0 && r.ctx.Err() == nil {
