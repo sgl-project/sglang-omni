@@ -39,22 +39,20 @@ def test_vocoder_platform_default_keeps_npu_opt_in(
 
 
 @pytest.mark.parametrize(
-    ("platform", "arch", "expected"),
+    ("platform", "is_gfx942", "expected"),
     [
-        (ROCMOmniPlatform(), "gfx942:sramecc+:xnack-", "1"),
-        (ROCMOmniPlatform(), "gfx950:sramecc+:xnack-", None),
-        (CUDAOmniPlatform(), None, None),
-        (NPUOmniPlatform(), None, None),
+        (ROCMOmniPlatform(), True, "1"),
+        (ROCMOmniPlatform(), False, None),
+        (CUDAOmniPlatform(), True, None),
+        (NPUOmniPlatform(), True, None),
     ],
 )
 def test_gfx942_stages_start_with_a_small_hipblaslt_workspace(
-    monkeypatch: pytest.MonkeyPatch, platform, arch, expected
+    monkeypatch: pytest.MonkeyPatch, platform, is_gfx942, expected
 ) -> None:
-    """On gfx942 every stage process starts with a 1 KiB hipBLASLt workspace, so
-    hipBLASLt cannot pick the split-K kernels that hang on a shared handle; other
-    devices get nothing, and a written value wins."""
+    """On gfx942 every stage process starts with a 1 KiB hipBLASLt workspace, other devices get nothing, and a written value wins."""
     monkeypatch.setattr(qwen3_tts_config, "current_platform", platform)
-    monkeypatch.setattr(qwen3_tts_config, "rocm_gcn_arch_name", lambda: arch)
+    monkeypatch.setattr(qwen3_tts_config, "is_gfx942_supported", lambda: is_gfx942)
     config = Qwen3TTSPipelineConfig(model_path="model")
     for stage in config.stages:
         env = config.resolved_stage_env_defaults(stage.name)
