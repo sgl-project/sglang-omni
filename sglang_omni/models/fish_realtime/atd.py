@@ -47,7 +47,9 @@ ATD_LOOKAHEAD_BYTES = 240 * PCM16_BYTES_PER_SAMPLE
 SERVER_VAD_FRAME_BYTES = VAD_FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE
 BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
 SERVER_VAD_SILENCE_DURATION_MS = 800
-SERVER_VAD_FIELDS = frozenset({"threshold", "prefix_padding_ms", "silence_duration_ms"})
+SERVER_VAD_FIELDS = frozenset(
+    {"threshold", "prefix_padding_ms", "silence_duration_ms", "min_speech_duration_ms"}
+)
 PCM16_FULL_SCALE = 32768
 CONTIGUITY_TOLERANCE_MS = 0.001
 
@@ -103,7 +105,8 @@ class FishAtdHooks(SessionHooks):
             )
         else:
             raise ValueError(
-                "Fish semantic_vad takes no tuning fields; server_vad takes threshold, prefix_padding_ms and silence_duration_ms"
+                "Fish semantic_vad takes no tuning fields; server_vad takes threshold, "
+                "prefix_padding_ms, silence_duration_ms and min_speech_duration_ms"
             )
 
     def set_mode(self, mode: TurnMode | None, vad_config: VADConfig) -> None:

@@ -262,7 +262,7 @@ HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_re
 curl --fail http://127.0.0.1:8000/v1/realtime/capabilities
 ```
 
-Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Select a mode with `session.audio.input.turn_detection` in `session.update`. With `server_vad`, Fish applies `threshold`, `prefix_padding_ms` and `silence_duration_ms`; with `semantic_vad` it rejects any tuning field, such as `eagerness`.
+Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Select a mode with `session.audio.input.turn_detection` in `session.update`. With `server_vad`, Fish applies `threshold`, `prefix_padding_ms`, `silence_duration_ms` and `min_speech_duration_ms`; with `semantic_vad` it rejects any tuning field, such as `eagerness`.
 
 | Value | Turn handling |
 | --- | --- |
@@ -1707,6 +1707,8 @@ python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090
 
 It needs `aiohttp`, serves the page on `--host` (default `127.0.0.1`) and `--port` (default `8080`), and forwards `/v1/realtime` and `/v1/realtime/capabilities` to `--api-base` (default `http://127.0.0.1:8000`). Its settings panel is the [browser demo's](#browser-demo): the system prompt, turn detection (`server_vad` with its silence, `semantic_vad` with its eagerness, as `turn_control` lists them, and a speech threshold from 0 to 1, sent as `threshold` with the chosen type or alone so the profile keeps its own turn mode; a higher threshold lets less background sound count as speech) and one field per key in `sampling_parameters`, labelled for the cascade (`max_new_tokens_per_unit` is the reply token limit). It offers no text-only replies, because its captions and `conversation.item.truncate` follow audio playback. The fields are empty until you fill them, kept per deployment model in this browser, and cleared by Reset to defaults. While they are empty the page sends only `output_modalities` in its `session.update`, so the profile's prompt and turn detection apply; a filled field is sent in the first `session.update` and applies to the next conversation, with sampling fixed for the session as {ref}`Session settings <session-settings>` describes. Its stop button sends `response.cancel`. When a reply is interrupted, by the button or by speaking over it, the page sends `conversation.item.truncate` with the audio it played, and it marks the heard part of the reply from `sglang.response.progress` and the audio it has played, word by word through the stretch being played, at an even pace between two progress points; a cut reply then shows the part the history kept, from `sglang.response.heard`. A long reply's caption grows up to the room under the orb and then scrolls to keep the line being heard in view; the transcript holds the whole reply. When the server grants `skips_screen_blocks`, the caption leaves out a reply's `<screen>` blocks, and a card under it shows the blocks of the latest reply that has played any: a block shows once a `sglang.response.progress` point past its closing tag has played, which is when the history keeps it whole, and after a cut only if its closing tag lies in the prefix the history kept, so a reply cut before or inside its block never shows it. A block the reply leaves open shows once the completed reply's end has played. Once a newer reply has started, the card dims and is labelled as from an earlier reply until that reply shows a block of its own, so a reply without one never seems to own the previous reply's block, and the card's Copy button copies its blocks alone. Otherwise the caption and the transcript show a screen tag as the audio says it, and no card appears. Browsers grant the microphone only to `localhost` or HTTPS pages, so open the page on the same machine or forward its port.
 
+On both pages, **Minimum speech (ms)** sends `min_speech_duration_ms` with the chosen turn mode or on its own. A longer minimum filters out short sounds and delays interruptions.
+
 (an-openai-realtime-client-or-the-session-api)=
 
 **An OpenAI Realtime client or the Session API**
@@ -1801,7 +1803,7 @@ A realtime client sends its settings in `session.update`. The first `session.upd
 | `instructions` | `system_prompt` of every node that has it (the `dialog`) | Any time; applies to the next prompt. At most 65536 characters, else `instructions exceed context or have invalid type`. |
 | `sglang.sampling.temperature` | `temperature` of every node that has it (`openai_chat`), 0 to 2 | Any time; applies to the next reply, a reply in progress keeps its value. |
 | `sglang.sampling.max_new_tokens_per_unit` | `max_tokens` of `openai_chat`, at least 1 | Any time; applies to the next reply, a reply in progress keeps its value. |
-| `audio.input.turn_detection` | `type: server_vad` reaches the session's VAD owner: `threshold`, `prefix_padding_ms`, `silence_duration_ms`; with a fused `turn_detection` node, `type: semantic_vad` and `eagerness` reach that node, and `server_vad` makes it publish VAD boundaries directly | Any time. `null` turns detection off and utterances end only at `input_audio_buffer.commit`; send it in the first `session.update` (see {ref}`Allowed, with consequences <allowed-with-consequences>`). `interrupt_response` is accepted and has no effect. |
+| `audio.input.turn_detection` | `type: server_vad` reaches the session's VAD owner: `threshold`, `prefix_padding_ms`, `silence_duration_ms`, `min_speech_duration_ms`; with a fused `turn_detection` node, `type: semantic_vad` and `eagerness` reach that node, and `server_vad` makes it publish VAD boundaries directly | Any time. `null` turns detection off and utterances end only at `input_audio_buffer.commit`; send it in the first `session.update` (see {ref}`Allowed, with consequences <allowed-with-consequences>`). `interrupt_response` is accepted and has no effect. |
 | `output_modalities` | `["text", "audio"]` or `["text"]` | Any time. |
 
 The realtime endpoint takes no per-node options. A `/v1/session` client sets them, together with the standard fields, as the `params` of its open frame and later as the fields of a `configure` control:
@@ -2029,6 +2031,7 @@ Declared as `vad: {stages: [vad], inputs: [input]}`; reports `speech.started` an
 | `silence_duration_ms` | integer ≥ 0 | `800` | Silence that ends an utterance. |
 | `background_margin_db` | number ≥ 0 or `null` | `6` | A voice this many dB quieter than the last utterance starts no speech, so it neither opens a turn nor interrupts the reply. `null` hears every voice. A session's `turn_detection` does not change it. |
 | `pause_duration_ms` | integer > 0 or `null` | `null` | Silence after which the stage reports `speech.paused`, and speech before the stop then reports `speech.resumed`. A pause not shorter than the silence that ends the utterance reports nothing, and `null` reports none. A session's `turn_detection` does not change it. |
+| `min_speech_duration_ms` | integer 0 to 1000 | `0` | Require consecutive speech, rounded up to whole 32 ms frames. The background margin uses their mean power. At `0` one frame suffices. A longer window delays interruptions. The maximum is half the recognizer's 2000 ms audio lookback. |
 | `max_open_sessions` | integer ≥ 1 | `16` | Sessions the detector holds at once. |
 | `max_concurrency` | integer ≥ 1 | `4` | Sessions it processes at once. |
 
@@ -2047,6 +2050,7 @@ Declared as `turn_detection: {stages: [turn_detection], inputs: ["input:pcm16", 
 | `prefix_padding_ms` | integer ≥ 0 | `300` | Audio before the first speech frame that belongs to the utterance. |
 | `silence_duration_ms` | integer ≥ 0 | `800` | Silence that produces a VAD candidate boundary; the profile sets `160` for semantic scoring. |
 | `background_margin_db` | number ≥ 0 or `null` | `6` | A voice this many dB quieter than the last utterance starts no speech. |
+| `min_speech_duration_ms` | integer 0 to 1000 | `0` | Speech that must last without a pause before it opens a turn, as on the `vad` stage. Speech that resumes a held semantic pause continues the turn from its first frame. |
 | `max_open_sessions` | integer ≥ 1 | `16` | Sessions the node holds at once. |
 | `max_concurrency` | integer ≥ 1 | `4` | Sessions it processes at once. |
 
@@ -2352,6 +2356,8 @@ Control types sent into a Session are `commit` (the utterance ends here), `confi
 
 
 Voice activity detection is a stage node: `sglang_omni.models.vad` hosts one Silero detector per Session in a CPU stage of its own, `vad`, declared with `stages: [vad]`, reading the Session input's audio and controls and publishing `session`. It emits `speech.started` and `speech.stopped` controls whose `t_ms` is the boundary on the input audio timeline, `speech.started` reaching `prefix_padding_ms` before the first speech frame; `commit` resets the detector. With `pause_duration_ms` it also emits `speech.paused` and `speech.resumed`, which stay inside the graph on `vad:session_internal`. A `speech.pause.complete` control from a recognizer shortens the silence that ends the utterance at the pause it names; the detector's frame loop still ends every utterance. Nodes that place utterances read it through a `vad:session` edge. This standalone stage supports server VAD only. Its detector defaults are the stage's `factory` options `threshold`, `prefix_padding_ms` and `silence_duration_ms`; a Session's `turn_detection` overrides them for that Session alone, at open and through `configure`.
+
+The standalone and fused stages also accept `min_speech_duration_ms` as a factory default or per-session setting.
 
 (turn-detection-node)=
 
