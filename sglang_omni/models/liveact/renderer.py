@@ -43,7 +43,6 @@ from sglang_omni.models.speech_video_common.session import (
     SpeechVideoHooks,
 )
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
-from sglang_omni.utils.connection import find_available_port
 from sglang_omni.utils.device import device_guard, resolve_device_spec
 
 logger = logging.getLogger(__name__)
@@ -92,14 +91,12 @@ def load_model(
     return model
 
 
-def init_group(rank: int, world: int, port: int, device: torch.device) -> None:
+def init_group(
+    rank: int, world: int, store: dist.TCPStore, device: torch.device
+) -> None:
     torch.cuda.set_device(device)
     dist.init_process_group(
-        "nccl",
-        init_method=f"tcp://127.0.0.1:{port}",
-        rank=rank,
-        world_size=world,
-        device_id=device,
+        "nccl", store=store, rank=rank, world_size=world, device_id=device
     )
 
 
@@ -119,7 +116,7 @@ def follow(
     conn: Connection,
 ) -> None:
     device = torch.device("cuda", gpu)
-    init_group(rank, world, port, device)
+    init_group(rank, world, dist.TCPStore("127.0.0.1", port, is_master=False), device)
     model = load_model(
         device,
         dist.group.WORLD,
@@ -260,7 +257,9 @@ def create_scheduler(
         pass
     followers = []
     if len(gpus) > 1:
-        port = find_available_port("127.0.0.1")
+        # note (ratish): The store holds its port from here on, so no other process takes it before the followers connect.
+        store = dist.TCPStore("127.0.0.1", 0, is_master=True, wait_for_workers=False)
+        port = store.port
         context = mp.get_context("spawn")
         for rank, gpu in enumerate(gpus[1:], start=1):
             parent, child = context.Pipe()
@@ -285,7 +284,7 @@ def create_scheduler(
             )
             process.start()
             followers.append((process, parent))
-        init_group(0, len(gpus), port, device)
+        init_group(0, len(gpus), store, device)
         model = load_model(
             device,
             dist.group.WORLD,
