@@ -87,11 +87,17 @@ class SessionSettings:
     seed: int | None = None
 
     @classmethod
-    def from_request(cls, request: OmniRequest) -> SessionSettings:
-        """The settings in the request's avatar, whose image is {"media_type", "data"} with data as bytes or base64 text."""
+    def from_request(
+        cls, request: OmniRequest, avatar_settings: tuple[AvatarSetting, ...]
+    ) -> SessionSettings:
+        """The settings in the request's avatar, whose image is {"media_type", "data"} with data as bytes or base64 text; a field outside avatar_settings is refused."""
         avatar = request.params.get("avatar", {})
         if not isinstance(avatar, dict):
             raise ValueError("avatar must be an object")
+        elif unrendered := sorted(set(avatar) - set(avatar_settings)):
+            raise ValueError(
+                f"this stage does not render by avatar settings {unrendered}"
+            )
         else:
             image = avatar.get("image")
             prompt = avatar.get("prompt")
@@ -201,7 +207,7 @@ class SpeechVideoHooks(SessionHooks):
         self.thread: threading.Thread | None = None
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        settings = SessionSettings.from_request(request)
+        settings = SessionSettings.from_request(request, self.renderer.avatar_settings)
         with self.lock:
             prepared = self.renderer.prepare_state(settings)
             state = prepared.result() if prepared.done() else PREPARING

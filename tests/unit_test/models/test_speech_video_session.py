@@ -794,7 +794,37 @@ def test_a_sessions_avatar_reaches_its_renderer_from_the_request():
 )
 def test_a_session_whose_avatar_is_malformed_is_refused_at_its_open(avatar):
     with pytest.raises(ValueError, match="avatar"):
-        SessionSettings.from_request(OmniRequest(None, params={"avatar": avatar}))
+        SessionSettings.from_request(
+            OmniRequest(None, params={"avatar": avatar}), ("image", "prompt", "seed")
+        )
+
+
+def test_a_session_that_sets_an_avatar_field_its_stage_does_not_render_by_is_refused_at_its_open():
+    """A stage that renders by no avatar field refuses a Session that sets a valid picture, and opens one that sets no avatar."""
+    renderer = ScriptedRenderer()
+    renderer.avatar_settings = ()
+    hooks = video_hooks(renderer)
+    try:
+        with pytest.raises(ValueError, match="'image'"):
+            hooks.open(
+                SessionIdentity("pictured"),
+                OmniRequest(
+                    None,
+                    params={
+                        "avatar": {
+                            "image": {
+                                "media_type": "image/png",
+                                "data": picture_bytes("PNG"),
+                            }
+                        }
+                    },
+                ),
+            )
+        assert SessionIdentity("pictured") not in hooks.sessions
+        hooks.open(SessionIdentity("plain"), OmniRequest(None))
+        assert list(hooks.sessions) == [SessionIdentity("plain")]
+    finally:
+        stop(hooks, renderer)
 
 
 def test_a_failed_preparation_fails_its_session_at_its_first_chunk():
