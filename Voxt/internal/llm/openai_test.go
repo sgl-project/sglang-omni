@@ -112,6 +112,68 @@ func TestOpenAIChat(t *testing.T) {
 	}
 }
 
+func TestOpenAIErrorWithOKStatus(t *testing.T) {
+	const quota = `{"error":{"type":"insufficient_quota","code":"429"}}`
+	for _, tc := range []struct {
+		name   string
+		reply  http.HandlerFunc
+		stream bool
+	}{
+		{"body", jsonReply(200, json.RawMessage(quota)), false},
+		{"event", sse("data: " + quota + "\n\n"), true},
+		{"body instead of events", jsonReply(200, json.RawMessage(quota)), true},
+		{"answer", jsonReply(200, oaText(quota)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, tc.reply)
+			c := &Client{Backend: NewOpenAI(presetAt(t, "openai", f.srv.URL), "sk-test", f.srv.Client()), Sleep: noSleep, Meter: &Meter{}}
+			req := Request{Skill: SkillTranscribeEnhance, Messages: msgs("spoken")}
+			if tc.stream {
+				req.OnDelta = func(string) {}
+			}
+			resp, err := c.Chat(t.Context(), req)
+			if Code(err) != CodeRateLimited || resp.Text != "" || len(f.requests()) != 1 {
+				t.Fatalf("response %+v, error %v, requests %d", resp, err, len(f.requests()))
+			}
+			if records := c.Meter.Snapshot(); len(records) != 1 || records[0].Failures != 1 {
+				t.Fatalf("usage %+v", records)
+			}
+		})
+	}
+}
+
+func TestCleanupJSON(t *testing.T) {
+	const quota = `{"error":{"type":"insufficient_quota","code":429}}`
+	for _, tc := range []struct {
+		name, input, answer string
+		skill               Skill
+		wantCode            string
+	}{
+		{"tagged error", "spoken", "<output>" + quota + "</output>", SkillTranscribeEnhance, CodeRateLimited},
+		{"server error", "spoken", `{"error":{"message":"busy","type":"server_error","code":null}}`, SkillTranscribeEnhance, CodeServer},
+		{"account", "spoken", `{"error":{"type":"invalid_request_error","code":"account_deactivated"}}`, SkillTranscribeEnhance, CodeAuth},
+		{"numeric status", "spoken", `{"error":{"message":"invalid request","code":400}}`, SkillTranscribeEnhance, CodeBadRequest},
+		{"previous block", "<before>" + quota + "</before>\n<input>spoken</input>", quota, SkillTranscribeEnhance, CodeRateLimited},
+		{"dictated envelope", "<input>\n" + quota + "\n</input>", `{ "error": {"code": 429, "type": "insufficient_quota"} }`, SkillTranscribeEnhance, ""},
+		{"ordinary JSON", "error message try again", `{"error":{"message":"try again"}}`, SkillTranscribeEnhance, ""},
+		{"other fields", "spoken", `{"error":{"type":"server_error"},"retries":2}`, SkillTranscribeEnhance, ""},
+		{"quoted in prose", "spoken", "Example: " + quota, SkillTranscribeEnhance, ""},
+		{"rewrite", "write an example", quota, SkillRewrite, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Client{Backend: &fakeBackend{steps: []step{text(tc.answer)}}}
+			resp, err := c.Chat(t.Context(), Request{Skill: tc.skill, Messages: msgs(tc.input)})
+			wantText := tc.answer
+			if tc.wantCode != "" {
+				wantText = ""
+			}
+			if Code(err) != tc.wantCode || resp.Text != wantText {
+				t.Fatalf("text %q, error %v", resp.Text, err)
+			}
+		})
+	}
+}
+
 // TestOpenAIRelaxesGeneration: a rejected temperature or top_p that came
 // from the setup's settings (or its Extra Body) is dropped too; a rejection
 // naming something the body does not carry is not retried.

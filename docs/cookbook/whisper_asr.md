@@ -54,10 +54,9 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   -F response_format=json
 ```
 
-The Python client and the SSE delta stream follow the same shape as every other
-ASR pipeline; see [ASR Model Usage](../basic_usage/asr.md). Streaming accepts
-the `json` and `text` formats only, and a stream request runs as one engine
-request, so `stream=true` is bounded by the 30-second mel window.
+On a multilingual checkpoint, the request detects the source language. Pass a known language as a code, such as `-F language=en`, to skip detection.
+
+See [ASR Model Usage](../basic_usage/asr.md) for the Python client and SSE events. Streaming accepts `json` and `text`. The transcript uses a single audio window, so `stream=true` is bounded by the 30-second mel window.
 
 ## Translate Audio
 
@@ -82,7 +81,7 @@ The table lists only Whisper-specific behavior. For the shared fields `file`, `m
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `language` | string | unset | Optional source-language hint; on translations this is a SGLang-Omni extension |
+| `language` | string | unset | Source-language code such as `fr`. Omit for detection on multilingual checkpoints. On translations this is an SGLang-Omni extension |
 | `prompt` | string | unset | Optional text used as Whisper prev-context conditioning. Only the last 223 prompt tokens are kept (224 prev-context tokens including `<\|startofprev\|>`); the prompt must not contain Whisper special tokens |
 | `response_format` | string | `json` | Use `srt` or `vtt` for a single, non-streamed clip with model-derived timestamps. Streaming accepts `json` and `text` |
 | `repetition_penalty` | float | `1.0` | Transcription only. Values above 1 penalize previously seen tokens. Accepts values greater than 0 and at most 2. |
@@ -92,12 +91,14 @@ The table lists only Whisper-specific behavior. For the shared fields `file`, `m
 | `beam_search_length_penalty` | float | `1.0` | Beam search length penalty, from -10 to 10; `0` ranks hypotheses by their raw log-probability |
 | `beam_search_early_stopping` | string | `false` | When beam search stops: `false`, `true` or `never` |
 | `return_no_speech_prob` | bool | `false` | Return `sglext.no_speech_prob` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
-| `return_language_probability` | bool | `false` | Return `sglext.language_probability` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
+| `return_language_probability` | bool | `false` | Request `sglext.language_probability` and `sglext.language` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
 
 The serving route selects the internal `task` from the endpoint (`transcribe`
 or `translate`); it is not a public form field. The route uses the ASR stage
 default unless the pipeline is configured another way. For smoke tests, keep
 the request minimal and use `response_format=json`.
+
+A multilingual transcription with no `language` detects it in one greedy decoder step before decoding the transcript. This works with greedy and beam search and with streamed transcription. A split upload with speech detects the language on the first chunk with speech and uses it for every chunk. English-only (`*.en`) checkpoints transcribe in English. In `verbose_json`, Whisper reports the source language by name, such as `french` for `fr`.
 
 Both endpoints return HTTP 400 for streaming subtitles. Transcription also returns HTTP 400 for `srt` or `vtt` when the server splits a long upload. Use `verbose_json` for segment times based on those chunk boundaries.
 
@@ -151,7 +152,7 @@ Beam search returns final transcripts only. These requests return HTTP 400 with 
 
 ## No-Speech and Language Probabilities
 
-Set `return_no_speech_prob=true` and `return_language_probability=true` to get `sglext.no_speech_prob` and `sglext.language_probability`, SGLang-Omni extensions, on greedy and beam requests. The example requests both values with greedy decoding.
+Set `return_no_speech_prob=true` to request `sglext.no_speech_prob`. Set `return_language_probability=true` to request `sglext.language_probability` and the corresponding language name in `sglext.language`. Both flags work with greedy and beam decoding. This greedy example requests both probabilities.
 
 ```bash
 curl -X POST http://localhost:8000/v1/audio/transcriptions \
@@ -167,14 +168,15 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   "text": "...",
   "sglext": {
     "no_speech_prob": 0.0021,
-    "language_probability": 0.9873
+    "language_probability": 0.9873,
+    "language": "english"
   }
 }
 ```
 
-Both come from the decoder's distribution at `<|startoftranscript|>`, computed from the raw logits during prefill, as openai-whisper computes them. `no_speech_prob` is the probability of the no-speech token over the whole vocabulary. `language_probability` is the probability of the request's language over the language tokens alone: the `language` the request names; when unset, English on `/v1/audio/transcriptions` and the detected language on `/v1/audio/translations`; or the detected language on a language-detection request. A request has one value of each, so all hypotheses in `sglext.n_best` share them. A `prompt` sits before `<|startoftranscript|>` and so changes both.
+Whisper reads both probabilities from the raw decoder logits at `<|startoftranscript|>` during prefill. `no_speech_prob` uses the full vocabulary. `language_probability` scores the specified or detected source language over the language tokens. All hypotheses in `sglext.n_best` share these values. A `prompt` precedes `<|startoftranscript|>` and changes both.
 
-`json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`. Either field returns HTTP 400 with `stream=true` and with audio long enough to be split into chunks, because each chunk has its own values.
+`json` and `verbose_json` carry these fields on both endpoints when the model reports them. Either flag returns HTTP 400 with `stream=true`. On transcription, both flags also return HTTP 400 when the upload is split into chunks.
 
 ## Ascend NPU
 
