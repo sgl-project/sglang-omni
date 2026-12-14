@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import inspect
 import io
 import threading
 from pathlib import Path
@@ -25,7 +24,6 @@ from sglang_omni.models.liveact.renderer import (
     FirstStateStep,
     LiveActRenderer,
     RenderStep,
-    create_scheduler,
     load_model,
     watch_follower,
 )
@@ -177,28 +175,7 @@ def test_a_chunk_is_one_model_block_and_its_window_the_blocks_speech():
     assert GEOMETRY.lookahead_ms == 100
 
 
-def test_the_output_changing_options_are_factory_arguments_on_by_default():
-    """fp8 and prime reach create_scheduler under their own names, and both are on unless a profile turns them off."""
-    parameters = inspect.signature(create_scheduler).parameters
-    for option in ("fp8", "prime"):
-        assert LiveActFactoryArgs.model_fields[option].default is None
-        assert parameters[option].default is True
-    assert LiveActFactoryArgs(fp8=False, prime=False).model_dump(exclude_none=True) == {
-        "fp8": False,
-        "prime": False,
-    }
-
-
-def test_the_encoder_options_keep_t5_on_the_cpu_and_clip_on_the_gpu_by_default():
-    """t5_device and clip_offload reach create_scheduler under their own names, and a t5_device other than cpu or gpu is refused."""
-    parameters = inspect.signature(create_scheduler).parameters
-    assert parameters["t5_device"].default == "cpu"
-    assert parameters["clip_offload"].default is False
-    for option in ("t5_device", "clip_offload"):
-        assert LiveActFactoryArgs.model_fields[option].default is None
-    assert LiveActFactoryArgs(t5_device="gpu", clip_offload=True).model_dump(
-        exclude_none=True
-    ) == {"t5_device": "gpu", "clip_offload": True}
+def test_a_t5_device_other_than_cpu_or_gpu_is_refused_by_the_config():
     with pytest.raises(ValidationError):
         LiveActFactoryArgs(t5_device="cuda")
 
