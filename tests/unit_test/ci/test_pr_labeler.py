@@ -31,31 +31,18 @@ async function* fileIterator() {
     yield {data};
   }
 }
-const contentRequests = [];
 const github = {
   paginate: {iterator: () => fileIterator()},
   rest: {
     pulls: {get: async () => ({data: pullRequest})},
-    repos: {getContent: async request => {
-      contentRequests.push(request);
-      if (input.codeowners === null) throw new Error('404 Not Found');
-      return {data: {
-        type: 'file', encoding: 'base64',
-        content: input.encodedContent ?? Buffer.from(input.codeowners).toString('base64'),
-      }};
-    }},
     issues: {
       addLabels: async request => {added = request.labels},
       removeLabel: async request => {removed.push(request.name)},
     },
   },
 };
-const messages = [];
-const warnings = [];
 const outputs = {};
 const core = {
-  info: text => messages.push(text),
-  warning: text => warnings.push(text),
   setOutput: (name, value) => {outputs[name] = String(value)},
 };
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -66,7 +53,7 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     core
   );
   process.stdout.write(JSON.stringify({
-    contentRequests, messages, warnings, outputs,
+    outputs,
     added: added.sort(),
     removed: removed.sort(),
   }));
@@ -82,10 +69,7 @@ def labeler_script() -> str:
 class LabelerResult(TypedDict):
     added: list[str]
     removed: list[str]
-    messages: list[str]
-    warnings: list[str]
     outputs: dict[str, str]
-    contentRequests: list[dict[str, str]]
 
 
 def run_labeler(
@@ -93,20 +77,18 @@ def run_labeler(
     title: str,
     branch: str,
     files: list[dict[str, str]],
+    changed_file_count: int | None = None,
     existing_labels: list[str] | None = None,
     action: str = "opened",
     association: str | None = "MEMBER",
-    login: str = "author",
-    default_branch: str = "main",
-    codeowners: str | None = "",
-    encoded_content: str | None = None,
     draft: bool = False,
 ) -> LabelerResult:
     pull_request = {
         "number": 42,
+        "changed_files": (
+            len(files) if changed_file_count is None else changed_file_count
+        ),
         "author_association": association,
-        "user": {"login": login},
-        "base": {"repo": {"default_branch": default_branch}},
         "draft": draft,
         "title": title,
         "head": {"ref": branch},
@@ -117,8 +99,6 @@ def run_labeler(
         "pullRequest": pull_request,
         "files": files,
         "action": action,
-        "codeowners": codeowners,
-        "encodedContent": encoded_content,
     }
     result = subprocess.run(
         ["node", "-e", NODE_RUNNER],
@@ -166,7 +146,7 @@ def run_labeler(
             "neutral",
             [{"filename": "docs/foo.md", "status": "modified"}],
             None,
-            ["documentation", "run-lint-only"],
+            ["documentation"],
         ),
         (
             "docs plus code",
@@ -271,7 +251,7 @@ def run_labeler(
             "neutral",
             [{"filename": "docs/foo.md", "status": "modified"}],
             ["documentation"],
-            ["run-lint-only"],
+            [],
         ),
     ],
 )
@@ -331,93 +311,32 @@ def test_edited_title_still_adds_category_label() -> None:
     assert result["removed"] == []
 
 
-@pytest.mark.parametrize("association", ["OWNER", "MEMBER", "COLLABORATOR"])
-def test_repository_role_skips_codeowners_lookup(association: str) -> None:
-    result = run_labeler(
-        title="[Fix] Typo",
-        branch="feature",
-        files=[{"filename": "README.md"}],
-        association=association,
-    )
-    assert result["added"] == ["bug", "documentation", "run-lint-only"]
-    assert result["contentRequests"] == []
-
-
-@pytest.mark.parametrize(
-    ("association", "default_branch"),
-    [("FIRST_TIME_CONTRIBUTOR", "main"), ("CONTRIBUTOR", "main"), ("NONE", "stable")],
-)
-def test_individual_codeowner_on_default_branch(
-    association: str, default_branch: str
-) -> None:
-    result = run_labeler(
-        title="Typo",
-        branch="feature",
-        files=[{"filename": "README.md"}],
-        association=association,
-        login="frankleeeee",
-        default_branch=default_branch,
-        codeowners="docs/* @other @FrankLeeeee # reviewers",
-    )
-    assert result["added"] == ["documentation", "run-lint-only"]
-    assert result["contentRequests"] == [
-        {
-            "owner": "example",
-            "repo": "example",
-            "path": ".github/CODEOWNERS",
-            "ref": default_branch,
-        }
-    ]
-
-
 @pytest.mark.parametrize(
     "association",
     [
-        "FIRST_TIME_CONTRIBUTOR",
-        "FIRST_TIMER",
+        "OWNER",
+        "MEMBER",
+        "COLLABORATOR",
         "CONTRIBUTOR",
+        "FIRST_TIME_CONTRIBUTOR",
         "NONE",
-        "MANNEQUIN",
-        "UNKNOWN",
         None,
     ],
 )
-def test_external_author_receives_triage_only(association: str | None) -> None:
+def test_classification_never_selects_ci_for_any_author(
+    association: str | None,
+) -> None:
     result = run_labeler(
-        title="[Fix] Typo",
+        title="[Fix][run-mac-ci][run-asr-ci][ci-approved] Typo",
         branch="feature",
         files=[{"filename": "README.md"}],
         association=association,
-        codeowners="# @author\n@author @other\n* @author/team author@example.com # @author",
     )
     assert result["added"] == ["bug", "documentation"]
-    assert any("untrusted" in message for message in result["messages"])
-    assert any(
-        "Suppressed" in message and "run-lint-only" in message
-        for message in result["messages"]
-    )
+    assert result["outputs"]["ci_label_changed"] == "false"
 
 
-@pytest.mark.parametrize(
-    ("codeowners", "encoded_content"),
-    [(None, None), ("", "KiBAYXV0aG9yCg==!"), ("", "KiBAYXV0aG9yCv8=")],
-)
-def test_unreadable_codeowners_preserves_triage(
-    codeowners: str | None, encoded_content: str | None
-) -> None:
-    result = run_labeler(
-        title="[Fix] Typo",
-        branch="feature",
-        files=[{"filename": "README.md"}],
-        association="NONE",
-        codeowners=codeowners,
-        encoded_content=encoded_content,
-    )
-    assert result["added"] == ["bug", "documentation"]
-    assert result["warnings"]
-
-
-def test_trusted_draft_receives_triage_only() -> None:
+def test_draft_receives_triage_only() -> None:
     result = run_labeler(
         title="[Fix] Typo",
         branch="feature",
@@ -425,6 +344,52 @@ def test_trusted_draft_receives_triage_only() -> None:
         draft=True,
     )
     assert result["added"] == ["bug", "documentation"]
+
+
+@pytest.mark.parametrize(
+    ("action", "path", "labels"),
+    [
+        ("opened", "playground/README.md", ["run-lint-only"]),
+        ("edited", "src/code.py", ["documentation", "run-lint-only"]),
+        ("synchronize", "sglang_omni_mlx/native/README.md", ["run-lint-only"]),
+    ],
+)
+def test_labeler_preserves_manual_lint_selection(
+    action: str, path: str, labels: list[str]
+) -> None:
+    result = run_labeler(
+        title="Update example",
+        branch="feature",
+        files=[{"filename": path}],
+        action=action,
+        existing_labels=labels,
+    )
+    assert result["added"] == []
+    assert result["removed"] == []
+    assert result["outputs"]["ci_label_changed"] == "false"
+
+
+@pytest.mark.parametrize(
+    ("files", "file_count", "labels"),
+    [
+        ([{"filename": "docs/example.md"}], 2, []),
+        ([{"filename": "src/code.py"}], 2, ["documentation", "run-lint-only"]),
+        ([], 0, ["documentation", "run-lint-only"]),
+    ],
+)
+def test_incomplete_or_empty_diff_does_not_change_documentation_or_lint_labels(
+    files: list[dict[str, str]], file_count: int, labels: list[str]
+) -> None:
+    result = run_labeler(
+        title="Sync changes",
+        branch="feature",
+        files=files,
+        changed_file_count=file_count,
+        action="synchronize",
+        existing_labels=labels,
+    )
+    assert result["added"] == []
+    assert result["removed"] == []
 
 
 def test_rename_from_code_removes_stale_lint_label() -> None:
@@ -438,7 +403,7 @@ def test_rename_from_code_removes_stale_lint_label() -> None:
                 "status": "renamed",
             }
         ],
-        existing_labels=["run-lint-only"],
+        existing_labels=["documentation", "run-lint-only"],
         action="synchronize",
         association="NONE",
     )
@@ -463,7 +428,7 @@ def test_ci_label_change_output_tracks_run_lint_only_and_refresh_uses_repo_flag(
     workflow = yaml.safe_load(WORKFLOW_PATH.read_text())
     refresh_step = workflow["jobs"]["label"]["steps"][1]
 
-    assert docs_result["outputs"]["ci_label_changed"] == "true"
+    assert docs_result["outputs"]["ci_label_changed"] == "false"
     assert docs_result["outputs"]["pr_number"] == "42"
     assert triage_only_result["outputs"]["ci_label_changed"] == "false"
     assert '--repo "${GITHUB_REPOSITORY}"' in refresh_step["run"]
