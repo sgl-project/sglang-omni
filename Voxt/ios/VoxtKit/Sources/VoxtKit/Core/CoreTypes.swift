@@ -242,6 +242,14 @@ public struct AudioCleanReport: Codable, Equatable, Sendable {
     public var gainDB: Double
     public var limited: Int
     public var clipped: Int
+    public var denoiseBypassed: Bool
+    public var denoiseWetMix: Double
+    public var denoiseTrigger: String?
+    public var vadSidechain: Bool
+    public var preFloorDB: Double
+    public var preSNRDB: Double
+    public var postSNRDB: Double
+    public var noiseDropDB: Double
 
     public init(
         highPass: Bool = true,
@@ -251,7 +259,15 @@ public struct AudioCleanReport: Codable, Equatable, Sendable {
         peakDB: Double = -120,
         gainDB: Double = 0,
         limited: Int = 0,
-        clipped: Int = 0
+        clipped: Int = 0,
+        denoiseBypassed: Bool = true,
+        denoiseWetMix: Double = 0,
+        denoiseTrigger: String? = nil,
+        vadSidechain: Bool = false,
+        preFloorDB: Double = -120,
+        preSNRDB: Double = 0,
+        postSNRDB: Double = 0,
+        noiseDropDB: Double = 0
     ) {
         self.highPass = highPass
         self.level = level
@@ -261,6 +277,14 @@ public struct AudioCleanReport: Codable, Equatable, Sendable {
         self.gainDB = gainDB
         self.limited = limited
         self.clipped = clipped
+        self.denoiseBypassed = denoiseBypassed
+        self.denoiseWetMix = denoiseWetMix
+        self.denoiseTrigger = denoiseTrigger
+        self.vadSidechain = vadSidechain
+        self.preFloorDB = preFloorDB
+        self.preSNRDB = preSNRDB
+        self.postSNRDB = postSNRDB
+        self.noiseDropDB = noiseDropDB
     }
 }
 

@@ -1,6 +1,10 @@
 package dsp
 
-import "math"
+import (
+	"math"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp/gtcrn"
+)
 
 // DefaultRate is the rate used when a caller passes rate <= 0.
 const DefaultRate = 16000
@@ -13,10 +17,12 @@ const minDB = -120.0
 // Params tune the processing; a zero field takes its default (Defaults()).
 // Levels are dBFS, gains dB.
 type Params struct {
-	// HighPassOff and LevelOff turn one stage off (troubleshooting; the
-	// settings have one switch for both).
-	HighPassOff, LevelOff bool
-	HighPassHz            float64 // the high-pass corner: 80
+	// HighPassOff, DenoiseOff, and LevelOff turn one stage off (troubleshooting;
+	// the settings have one switch for all).
+	HighPassOff, DenoiseOff, LevelOff bool
+	HighPassHz                        float64 // the high-pass corner: 80
+	// Denoise tunes the SNR-gated Observation Addition GTCRN stage.
+	Denoise gtcrn.AdaptiveConfig
 	// TargetDB is the speech level (the RMS of its frames) a quiet voice
 	// is raised to, by at most MaxGainDB: -23 and 12. Speech louder than
 	// LoudDB is lowered to it, by at most MaxCutDB: -12 and 6. Speech in
@@ -42,6 +48,7 @@ type Params struct {
 func Defaults() Params {
 	return Params{
 		HighPassHz:  DefaultHighPassHz,
+		Denoise:     gtcrn.DefaultAdaptiveConfig(),
 		TargetDB:    -23,
 		MaxGainDB:   12,
 		LoudDB:      -12,
@@ -77,6 +84,7 @@ func (p Params) Resolved() Params {
 		}
 	}
 	pos(&p.HighPassHz, d.HighPassHz, 1000)
+	p.Denoise = p.Denoise.Resolved()
 	neg(&p.TargetDB, d.TargetDB)
 	pos(&p.MaxGainDB, d.MaxGainDB, 40)
 	neg(&p.LoudDB, d.LoudDB)
@@ -133,6 +141,15 @@ type Report struct {
 	// Limited counts the samples the limiter turned down, Clipped those
 	// the high-pass clamped.
 	Limited, Clipped int
+	// Denoise telemetry from the SNR-gated GTCRN stage.
+	DenoiseBypassed bool
+	DenoiseWetMix   float64
+	DenoiseTrigger  string
+	VADSidechain    bool
+	PreFloorDB      float64
+	PreSNRDB        float64
+	PostSNRDB       float64
+	NoiseDropDB     float64
 }
 
 func dbToGain(db float64) float64 { return math.Pow(10, db/20) }

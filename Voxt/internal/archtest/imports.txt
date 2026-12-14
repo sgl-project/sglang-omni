@@ -26,6 +26,7 @@ dict store
 dictation asr
 dictation helper/proto
 dictation local
+dsp dsp/gtcrn
 dsp vad
 fileasr asr
 fileasr meeting
