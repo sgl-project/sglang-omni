@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import inspect
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,9 @@ from sglang_omni.models.liveact.node import (
 )
 from sglang_omni.models.liveact.renderer import (
     GEOMETRY,
+    FirstStateStep,
     LiveActRenderer,
+    RenderStep,
     create_scheduler,
     load_model,
 )
@@ -261,31 +264,72 @@ class AvatarModel:
 
 class Pipe:
     def __init__(self) -> None:
-        self.sent: list[tuple[str, int, AvatarEncoding | None]] = []
+        self.sent: list[FirstStateStep | RenderStep | None] = []
 
-    def send(self, message: tuple[str, int, AvatarEncoding | None]) -> None:
-        self.sent.append(message)
+    def send(self, step: FirstStateStep | RenderStep | None) -> None:
+        self.sent.append(step)
+
+
+class OtherGpuProcess:
+    """Stands in for the other GPU's process: it runs until the test lets it exit with a code."""
+
+    pid = 4242
+
+    def __init__(self) -> None:
+        self.exited = threading.Event()
+        self.exitcode: int | None = None
+
+    def join(self, timeout: float | None = None) -> None:
+        self.exited.wait(timeout)
+
+    def exit(self, code: int) -> None:
+        self.exitcode = code
+        self.exited.set()
 
 
 def test_a_sessions_avatar_is_encoded_on_the_first_gpu_and_the_other_gets_its_encoding():
     """The other GPU is sent the prompt's encoding, not the context made from it, and a Session that sets nothing sends none."""
     model, pipe = AvatarModel(), Pipe()
-    liveact = LiveActRenderer(model, [(None, pipe)])
+    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)])
     assert liveact.prepare_state(SessionSettings(prompt="smile", seed=7)).result() == 7
     assert liveact.prepare_state(SessionSettings()).result() == 42
     assert model.encoded == [(None, "smile")]
-    assert [(method, seed) for method, seed, _ in pipe.sent] == [
-        ("first_state", 7),
-        ("first_state", 42),
-    ]
-    assert pipe.sent[0][2] is model.avatars[0]
-    assert pipe.sent[1][2] is None and model.avatars[1] is None
+    assert [step.seed for step in pipe.sent] == [7, 42]
+    assert pipe.sent[0].avatar is model.avatars[0]
+    assert pipe.sent[1].avatar is None and model.avatars[1] is None
 
 
 def test_a_session_whose_avatar_fails_to_encode_fails_its_first_state_alone():
     model, pipe = AvatarModel(ValueError("broken portrait")), Pipe()
-    liveact = LiveActRenderer(model, [(None, pipe)])
+    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)])
     prepared = liveact.prepare_state(SessionSettings(image=b"png"))
     assert str(prepared.exception(timeout=5)) == "broken portrait"
     assert pipe.sent == [] and model.avatars == []
     assert liveact.prepare_state(SessionSettings()).result() == 42
+
+
+class SlowAvatarModel(AvatarModel):
+    """Its encoding waits for the test, as T5 takes seconds on the CPU."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.encoding = threading.Event()
+        self.release = threading.Event()
+
+    def encode_avatar(self, image: bytes | None, prompt: str | None) -> AvatarEncoding:
+        self.encoding.set()
+        assert self.release.wait(5)
+        return super().encode_avatar(image, prompt)
+
+
+def test_a_session_opened_during_another_ones_encoding_takes_its_first_state_after_it():
+    """Every GPU takes first states in the order their Sessions opened, so a Session that closed while its avatar was encoding does not replace the next one's."""
+    model, pipe = SlowAvatarModel(), Pipe()
+    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)])
+    closed = liveact.prepare_state(SessionSettings(prompt="smile", seed=7))
+    assert model.encoding.wait(5)
+    current = liveact.prepare_state(SessionSettings())
+    model.release.set()
+    assert (closed.result(5), current.result(5)) == (7, 42)
+    assert [step.seed for step in pipe.sent] == [7, 42]
+    assert model.avatars[1] is None

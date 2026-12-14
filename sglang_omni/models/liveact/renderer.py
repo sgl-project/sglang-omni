@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
 import time
-from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 
@@ -61,6 +60,22 @@ WARMUP_CHUNKS = 2
 # Note (Junnan Li): The authors' two-GPU code splits a block over at most two GPUs.
 MAX_GPUS = 2
 FOLLOWER_EXIT_TIMEOUT_S = 5.0
+
+
+@dataclass(frozen=True, kw_only=True)
+class FirstStateStep:
+    """The step every GPU runs when a Session opens."""
+
+    seed: int
+    avatar: AvatarEncoding | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class RenderStep:
+    """The step every GPU runs for a chunk."""
+
+    state: LiveActState
+    speech: np.ndarray
 
 
 def load_model(
@@ -134,9 +149,11 @@ def follow(
     )
     # Note (Junnan Li): This GPU drops the encoders it loaded for the stage's prompt and portrait, so their memory goes back.
     torch.cuda.empty_cache()
-    while (message := conn.recv()) is not None:
-        method, *args = message
-        getattr(model, method)(*args)
+    while (step := conn.recv()) is not None:
+        if isinstance(step, FirstStateStep):
+            model.first_state(step.seed, step.avatar)
+        else:
+            model.render(step.state, step.speech)
     dist.destroy_process_group()
 
 
@@ -152,20 +169,32 @@ class LiveActRenderer(ChunkRenderer):
         self.followers = followers
         self.geometry = GEOMETRY
         # Note (Junnan Li): A thread's first chunk on the GPU pays its setup, so every chunk runs on the thread the warm-up ran on.
+        # note (ratish): The thread also sends each step to the other GPUs as it starts it, so they run the steps in this GPU's order.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
-        # Note (Junnan Li): The other GPUs run steps in the order sent, which must be this GPU's order.
-        self.order = threading.Lock()
         self.idle_picture = b""
 
-    def on_gpus(self, method: str, run: Callable, *args) -> Future:
-        with self.order:
-            for _, conn in self.followers:
-                conn.send((method, *args))
-            return self.device_thread.submit(run, *args)
+    def tell_followers(self, step: FirstStateStep | RenderStep) -> None:
+        for _, conn in self.followers:
+            conn.send(step)
+
+    def prepare(self, settings: SessionSettings) -> LiveActState:
+        seed = SEED if settings.seed is None else settings.seed
+        with device_guard(self.model.device):
+            if settings.image is None and settings.prompt is None:
+                avatar = None
+            else:
+                avatar = self.model.encode_avatar(settings.image, settings.prompt)
+            # Note (Junnan Li): Only this GPU encodes avatars, so the others are sent the first-state step after the encoding, in order with the steps sent meanwhile.
+            self.tell_followers(FirstStateStep(seed=seed, avatar=avatar))
+            return self.model.first_state(seed, avatar)
+
+    def prepare_state(self, settings: SessionSettings) -> Future[LiveActState]:
+        return self.device_thread.submit(self.prepare, settings)
 
     def render_jpegs(
         self, state: LiveActState, speech: np.ndarray
     ) -> tuple[LiveActState, list[bytes]]:
+        self.tell_followers(RenderStep(state=state, speech=speech))
         with device_guard(self.model.device):
             next_state, frames = self.model.render(state, speech)
             assert frames is not None
@@ -177,51 +206,13 @@ class LiveActRenderer(ChunkRenderer):
             data[start:end].tobytes() for start, end in zip(offsets[:-1], offsets[1:])
         ]
 
-    def encode_avatar(self, image: bytes | None, prompt: str | None) -> AvatarEncoding:
-        with device_guard(self.model.device):
-            return self.model.encode_avatar(image, prompt)
-
-    def first_state(self, seed: int, avatar: AvatarEncoding | None) -> LiveActState:
-        with device_guard(self.model.device):
-            return self.model.first_state(seed, avatar)
-
-    def prepare_state(self, settings: SessionSettings) -> Future[LiveActState]:
-        seed = SEED if settings.seed is None else settings.seed
-        if settings.image is None and settings.prompt is None:
-            return self.on_gpus("first_state", self.first_state, seed, None)
-        else:
-            prepared: Future[LiveActState] = Future()
-
-            def pass_on(first: Future[LiveActState]) -> None:
-                if first.exception() is not None:
-                    prepared.set_exception(first.exception())
-                else:
-                    prepared.set_result(first.result())
-
-            # Note (Junnan Li): Only this GPU encodes avatars, so the others are sent the first-state step after the encoding, in order with the steps sent meanwhile.
-            def first_state_on_gpus(encoded: Future[AvatarEncoding]) -> None:
-                if encoded.exception() is not None:
-                    prepared.set_exception(encoded.exception())
-                else:
-                    self.on_gpus(
-                        "first_state", self.first_state, seed, encoded.result()
-                    ).add_done_callback(pass_on)
-
-            self.device_thread.submit(
-                self.encode_avatar, settings.image, settings.prompt
-            ).add_done_callback(first_state_on_gpus)
-            return prepared
-
     def render(
         self, state: RendererState, speech: np.ndarray
     ) -> tuple[LiveActState, list[bytes]]:
         assert isinstance(state, LiveActState)
-        next_state, jpegs = self.on_gpus(
-            "render", self.render_jpegs, state, speech
-        ).result()
-        return next_state, jpegs
+        return self.device_thread.submit(self.render_jpegs, state, speech).result()
 
-    def close(self) -> None:
+    def stop_followers(self) -> None:
         for _, conn in self.followers:
             conn.send(None)
         # Note (Junnan Li): A follower's destroy_process_group returns only once this one's has, so the group goes first.
@@ -229,6 +220,10 @@ class LiveActRenderer(ChunkRenderer):
             dist.destroy_process_group()
         else:
             pass
+
+    def close(self) -> None:
+        # note (ratish): The stop is a step of its own on the device thread, so a chunk being rendered ends on every GPU first.
+        self.device_thread.submit(self.stop_followers).result()
         for process, _ in self.followers:
             process.join(FOLLOWER_EXIT_TIMEOUT_S)
 
@@ -350,4 +345,10 @@ def create_scheduler(
     return scheduler
 
 
-__all__ = ["GEOMETRY", "LiveActRenderer", "create_scheduler"]
+__all__ = [
+    "GEOMETRY",
+    "FirstStateStep",
+    "LiveActRenderer",
+    "RenderStep",
+    "create_scheduler",
+]
