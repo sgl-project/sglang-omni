@@ -31,7 +31,8 @@ services:
     # The prefill CUDA graphs cover the 16 to 512 tokens a cascade turn adds, so no turn waits for a Triton compile, and the decode graphs cover up to 16 replies at once, as many as the FDB CI's sessions; the guide explains the sizes.
     command: [bash, examples/streaming_cascade/inkling_chat_service.sh, serve, --model-path, thinkingmachines/Inkling-2-Mini, --revision, b85c3cfa615fc413cc9af3379f491b963f3b586a, --reasoning-parser, inkling, --tool-call-parser, inkling2, --enable-multimodal, --speculative-algorithm, DSPARK, --tp, "1", --port, "8003", --mem-fraction-static, "0.70", --cuda-graph-bs-prefill, "16", "32", "64", "128", "256", "512", --cuda-graph-bs-decode, "1", "2", "4", "8", "12", "16"]
     port: 8003
-    env: {CUDA_VISIBLE_DEVICES: "0"}
+    # note (wenyao): Inkling's first Marlin build can push chat past the readiness timeout.
+    env: {CUDA_VISIBLE_DEVICES: "0", NVCC_APPEND_FLAGS: "--split-compile=4"}
 
 session_nodes:
   vad:
