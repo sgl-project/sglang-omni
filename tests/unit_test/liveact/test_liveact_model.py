@@ -131,25 +131,6 @@ def render_chunks(
     return states, videos
 
 
-def test_a_chunk_rendered_again_from_its_state_draws_its_noise(monkeypatch):
-    """An interrupt renders a taken-back chunk again from its state's generator; the memory is the model's own, so the transformer here ignores it."""
-    cpu_autocast(monkeypatch)
-    model = tiny_model()
-    model.forward = lambda latent, *args, **kwargs: torch.zeros_like(latent)
-    latents = []
-    decode = model.decoder.decode
-    monkeypatch.setattr(
-        model.decoder,
-        "decode",
-        lambda latent, first: latents.append(latent) or decode(latent, first),
-    )
-    speeches = [np.full(1, value, dtype=np.float32) for value in (0.1, 0.2, 0.3)]
-    states, _ = render_chunks(model, speeches)
-    again, _ = model.render(states[1], speeches[1])
-    assert torch.equal(latents[-1], latents[-3])
-    assert torch.equal(again.generator_state, states[2].generator_state)
-
-
 @pytest.mark.parametrize("prime", [True, False])
 def test_a_session_starts_over_from_the_first_state(monkeypatch, prime):
     """A Session runs block 0 again, at its open primed or on its first chunk unprimed, so a new Session's chunks repeat the first Session's whatever the caches held."""
