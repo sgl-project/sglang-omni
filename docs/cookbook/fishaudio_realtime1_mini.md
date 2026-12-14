@@ -1,6 +1,6 @@
 # Fish Audio Realtime1-Mini
 
-Realtime1-Mini answers spoken questions over the `/v1/realtime` WebSocket. Its audio turn detector (ATD) finds the end of a question. The Thinker takes the audio directly and [S2-Pro](fishaudio_s2_pro.md) streams the spoken reply.
+Realtime1-Mini answers spoken questions over the `/v1/realtime` WebSocket. By default, its audio turn detector (ATD) decides when the caller has finished speaking. The Thinker takes the audio directly and [S2-Pro](fishaudio_s2_pro.md) streams the spoken reply.
 
 ## Install and download checkpoints
 
@@ -10,7 +10,7 @@ Follow the [CUDA installation guide](../get_started/installation.md) on Linux. R
 uv pip install "descript-audiotools==0.7.2" "descript-audio-codec==1.0.0" aiohttp
 hf download fishaudio/realtime1-mini-atd --revision fee6a6865cf7e67ce69be070df2f5f5c3444e647 --local-dir checkpoints/realtime1-mini-atd
 hf download fishaudio/realtime1-mini-thinker --revision a7149256b4280cd635a27247e3a4d7706090442a --local-dir checkpoints/realtime1-mini-thinker
-hf download fishaudio/s2-pro --local-dir checkpoints/s2-pro
+hf download fishaudio/s2-pro --revision 1de9996b6be38b745688de084d87a5633f714e4e --local-dir checkpoints/s2-pro
 ```
 
 Review the checkpoint code before enabling `trust_checkpoint_code`. Both ATD and the Thinker execute Python from the local ATD directory.
@@ -62,7 +62,9 @@ CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 sgl-omni serve \
 curl -fsS http://127.0.0.1:8000/v1/realtime/capabilities
 ```
 
-Expect `"interaction":"turn_based"` and `"turn_control":["semantic_vad",null]`. Send 16 kHz mono PCM16 and play the 24 kHz reply. Use `{"type":"semantic_vad"}` without overrides or set `session.audio.input.turn_detection` to `null` and send `input_audio_buffer.commit` after each utterance.
+Expect `"interaction":"turn_based"` and `"turn_control":["semantic_vad","server_vad",null]`. Send 16 kHz mono PCM16 and play the 24 kHz reply.
+
+Set `session.audio.input.turn_detection` to `{"type":"semantic_vad"}` for ATD (default) or `{"type":"server_vad"}` for Silero. Neither accepts overrides. Manual turns are available through the API only. Set the field to `null` and send `input_audio_buffer.commit` after each utterance.
 
 To talk to the server in a browser, start the realtime playground at `http://localhost:8080`.
 
@@ -72,9 +74,10 @@ python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 
 ## Latency and limitations
 
-In an earlier run on two H200s with native reasoning enabled and `max_tokens=512`, the local client received the first audio a median of 1.72 s after sending the last voiced input packet (range 1.54–1.98 s, 16 answered turns). Five additional turns timed out.
+An earlier run on two H200s used ATD, native reasoning and `max_tokens=512`. The local client received the first audio a median of 1.72 s after sending the last voiced input packet (range 1.54–1.98 s, 16 answered turns). Five additional turns timed out.
 
-- ATD missed the same synthetic restaurant reservation question after earlier turns in five sessions. The checkpoint reproduced the miss offline. Use manual turns if the detector misses speech.
+- ATD missed the same synthetic restaurant reservation question after earlier turns in five sessions. The checkpoint reproduced the miss offline. If ATD misses speech, select **Silence ends the turn (server VAD)** under **Turn detection** before starting a call.
+- Silero ends a turn after 800 ms of silence. A long pause can split a question. A brief acknowledgment or speaker echo can interrupt a reply. Use headphones to reduce echo.
 - The dialog requests up to 2,048 tokens. With reasoning enabled, the Thinker can use the entire budget before producing any speech.
 - The example admits one session, commits at 60 seconds of speech and retains four exchanges. Each Thinker request includes the retained audio. Long histories can exceed the engine context.
 - Interruptions cancel replies. The session cannot track exactly which words the listener heard. See the [full-duplex guide](../developer_reference/full_duplex_guide.md#turn-based-fish-realtime1-mini) for turn handling and the reference Thinker.

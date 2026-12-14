@@ -237,7 +237,7 @@ Set a character prompt in `session.instructions` and upload a reference voice as
 
 [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) connects an audio turn detector (ATD) to the Thinker and S2-Pro. The cookbook covers checkpoint downloads, GPU placement and the browser demo.
 
-The Session graph accepts 40 ms units of 16 kHz mono PCM16. ATD evaluates 320 ms at a time, including during playback.
+The Session graph accepts 40 ms units of 16 kHz mono PCM16. By default, ATD evaluates 320 ms at a time, including during playback.
 
 - A backchannel during playback leaves the reply alone. A barge-in cancels it.
 - An eager end starts a private draft. Resumed speech discards it. Only a committed turn reaches the speaker.
@@ -264,7 +264,13 @@ HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_re
 curl --fail http://127.0.0.1:8000/v1/realtime/capabilities
 ```
 
-Expect `interaction: turn_based`, `native_full_duplex: false` and `supports_cancel: true`. When `supports_turn_detection_overrides` is false, send only `{"type":"semantic_vad"}`. For manual turns, set `turn_detection` to `null` and send `input_audio_buffer.commit`.
+Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Fish sets `supports_turn_detection_overrides` to `false`. Select a mode with `session.audio.input.turn_detection` in `session.update`.
+
+| Value | Turn handling |
+| --- | --- |
+| `{"type":"semantic_vad"}` (default) | Fish ATD decides when to start, draft and commit a reply. |
+| `{"type":"server_vad"}` | Silero ends a turn after 800 ms of silence. Long pauses can split a turn. Detected speech during playback, including echo, can interrupt the reply. |
+| `null` (API only) | Send `input_audio_buffer.commit` after each utterance. |
 
 Each non-streaming `POST /v1/chat/completions` includes whole-utterance `input_audio` WAV parts. The Thinker returns speakable text in `message.content`. The example has no ASR stage, persistent Thinker KV cache or tool execution.
 
@@ -548,7 +554,7 @@ These server events do not replace `response.done`. They cannot recall bytes alr
 
 | Server | Page |
 | --- | --- |
-| Native models and the Qwen3-Omni Session graph | `python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080` |
+| Session graphs for native models, Fish Realtime1-Mini and Qwen3-Omni | `python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080` |
 | Streaming cascade | `python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090` |
 | Qwen3-Omni speech pipeline | `playground/qwen-omni/realtime` |
 
