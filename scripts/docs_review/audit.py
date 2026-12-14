@@ -16,13 +16,13 @@ from scripts.docs_review.models import (
     Finding,
     ReviewBundle,
 )
-from scripts.docs_review.policy import CONTRIBUTOR_CHECKLIST, PERFORMANCE_EVIDENCE
+from scripts.docs_review.policy import (
+    CONTRIBUTOR_CHECKLIST,
+    PERFORMANCE_CLAIM,
+    PERFORMANCE_EVIDENCE,
+)
 
 CHECKLIST_HEADING = "## Contributor checklist"
-PERFORMANCE_CLAIM = re.compile(
-    r"(faster|speedup|speed-up|\d+(?:\.\d+)?\s*x|\d+(?:\.\d+)?\s*%)",
-    re.IGNORECASE,
-)
 SPEECH_WORKLOAD = re.compile(r"\b(tts|asr|speech|seedtts)\b", re.IGNORECASE)
 REQUIRED_CHECKLIST_FIELDS = (
     "Purpose",
@@ -52,7 +52,7 @@ PERFORMANCE_DETAIL_FIELDS = (
 
 def audit_bundle(bundle: ReviewBundle) -> list[Finding]:
     findings: list[Finding] = []
-    if bundle.reviewed_paths:
+    if bundle.reviewed_paths and bundle.pull_request_text is not None:
         findings.extend(audit_checklist(bundle))
     else:
         pass
@@ -65,8 +65,11 @@ def interpret_checks(
     return [interpret_check(check, head_commit_sha) for check in checks]
 
 
-def author_confirmation_statement(pull_request_text: str) -> str:
-    fields = parse_checklist(pull_request_text)
+def author_confirmation_statement(pull_request_text: str | None) -> str:
+    if pull_request_text is None:
+        return "Checklist verification skipped because the PR description was not supplied."
+    else:
+        fields = parse_checklist(pull_request_text)
     if fields is None or "Reviewed the final diff" not in fields:
         return "not provided"
     else:
@@ -93,6 +96,7 @@ def parse_checklist(pull_request_text: str) -> dict[str, str] | None:
 
 
 def audit_checklist(bundle: ReviewBundle) -> list[Finding]:
+    assert bundle.pull_request_text is not None
     fields = parse_checklist(bundle.pull_request_text)
     findings: list[Finding] = []
     if fields is None:
@@ -101,7 +105,7 @@ def audit_checklist(bundle: ReviewBundle) -> list[Finding]:
                 bundle,
                 "Contributor checklist is missing.",
                 "A maintainer cannot see what the author reviewed or ran.",
-                "Paste the contributor checklist from CONTRIBUTING.md. This is a follow-up, not a rejection.",
+                "Fill in the contributor checklist from the PR template. This is a follow-up, not a rejection.",
             )
         )
         return findings
@@ -267,17 +271,17 @@ def anchored_finding(
     impact: str,
     suggested_fix: str,
 ) -> Finding:
-    file_path, quote = citation_anchor(bundle)
+    file_path, line_number, quote = citation_anchor(bundle)
     return Finding(
         rule_id=rule_id,
         file_path=file_path,
-        line_start=1,
-        line_end=1,
+        line_start=line_number,
+        line_end=line_number,
         quote=quote,
         claim=claim,
         evidence_file_path=file_path,
-        evidence_line_start=1,
-        evidence_line_end=1,
+        evidence_line_start=line_number,
+        evidence_line_end=line_number,
         evidence_quote=quote,
         impact=impact,
         suggested_fix=suggested_fix,
@@ -286,18 +290,20 @@ def anchored_finding(
     )
 
 
-def citation_anchor(bundle: ReviewBundle) -> tuple[str, str]:
+def citation_anchor(bundle: ReviewBundle) -> tuple[str, int, str]:
     for collected in bundle.files:
         if (
             collected.file_path in bundle.reviewed_paths
+            and collected.change != "trusted_base"
             and collected.content.splitlines()
         ):
-            return collected.file_path, collected.content.splitlines()[0]
+            start = collected.excerpts[0].line_start if collected.excerpts else 1
+            return collected.file_path, start, collected.content.splitlines()[0]
         else:
             pass
     for collected in bundle.files:
         if collected.file_path == "scope.txt" and collected.content.splitlines():
-            return collected.file_path, collected.content.splitlines()[0]
+            return collected.file_path, 1, collected.content.splitlines()[0]
         else:
             pass
-    return "scope.txt", "No documentation files in scope."
+    return "scope.txt", 1, "No documentation files in scope."
