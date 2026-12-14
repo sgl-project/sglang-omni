@@ -92,7 +92,7 @@ def spoken_reply(choice: dict) -> str:
         raise ValueError("invalid Fish reply")
     else:
         pass
-    # Note (wenyao): The Thinker may prefill the opening tag or return already parsed text.
+    # Note (wenyao): The Thinker may prefill <think> or return already parsed text.
     final = text.rpartition("</think>")[2]
     tags = ("think", "tool", "function", "parameter")
     lowered = final.lower()
@@ -433,7 +433,7 @@ class FishDialog(StreamComponent):
             else:
                 pass
             if self.publication is not None:
-                # Note (wenyao): A client interrupt can cancel publication while input is still open.
+                # Note (wenyao): Awaiting publication directly would propagate a client interrupt to the input processor.
                 await asyncio.wait({self.publication})
                 if self.publication is not None and not self.publication.cancelled():
                     self.publication.result()
