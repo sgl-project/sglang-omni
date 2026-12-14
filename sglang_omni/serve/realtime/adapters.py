@@ -65,7 +65,7 @@ class OutputConverter(Protocol):
 
 
 class CoordinatorAdapter(InteractionAdapter):
-    """Publish unit output after success, or publish audio as it arrives when enabled."""
+    """Publish unit output after success, or stream audio/EOS outputs as they arrive when enabled."""
 
     def __init__(
         self,
@@ -75,6 +75,7 @@ class CoordinatorAdapter(InteractionAdapter):
         output_converter: OutputConverter,
         input_sample_rate_hz: int | None = None,
         atomic_consumption: bool = False,
+        stream_eos_outputs: bool = False,
         deliver_partial_audio: bool = False,
         defer_output_conversion: bool = False,
         limits: SessionLimits | None = None,
@@ -97,10 +98,12 @@ class CoordinatorAdapter(InteractionAdapter):
         self.session_identity: SessionIdentity | None = None
         self.output_reader_task: asyncio.Task[None] | None = None
         self.active_unit: Unit | None = None
-        self.unit_completion: asyncio.Future[int] | None = None
+        self.active_input_sequence: int | None = None
+        self.unit_completion: asyncio.Future[None] | None = None
         self.unit_output_events: list[OutputEvent] = []
         self.unit_output_bytes = 0
         self.unit_output_count = 0
+        self.stream_eos_outputs = stream_eos_outputs
         self.deliver_partial_audio = deliver_partial_audio
         self.defer_output_conversion = defer_output_conversion
         self.deferred_outputs: list[OutputChunk] = []
@@ -112,6 +115,9 @@ class CoordinatorAdapter(InteractionAdapter):
     def set_limits(self, runtime_limits: RuntimeLimits) -> None:
         self.cleanup_timeout_s = runtime_limits.cleanup_timeout_s
         self.limits = pipeline_limits_with_idle_backup(self.limits, runtime_limits)
+
+    async def build_open_request(self, config: SessionConfiguration) -> OmniRequest:
+        return self.request_builder(config)
 
     async def open(
         self, session_id: str, config: SessionConfiguration, emit: OutputSink
@@ -130,7 +136,7 @@ class CoordinatorAdapter(InteractionAdapter):
         self.input_channels = config["audio"]["input"]["format"].get("channels", 1)
         self.output_sink = emit
         self.session_identity = await self.client.open_session(
-            self.request_builder(config),
+            await self.build_open_request(config),
             limits=self.limits,
             session_id=session_id,
         )
@@ -177,10 +183,7 @@ class CoordinatorAdapter(InteractionAdapter):
                         await self.output_sink(PluginChunk.from_output(output, None))
                     else:
                         pass
-                elif (
-                    self.active_unit is None
-                    or output.input_seq != self.active_unit.pipeline_sequence
-                ):
+                elif output.input_seq != self.active_input_sequence:
                     continue
                 elif output.kind == "input_done":
                     for deferred_output in self.deferred_outputs:
@@ -192,7 +195,7 @@ class CoordinatorAdapter(InteractionAdapter):
                         self.unit_completion is not None
                         and not self.unit_completion.done()
                     ):
-                        self.unit_completion.set_result(self.active_unit.real_samples)
+                        self.unit_completion.set_result(None)
                     else:
                         pass
                 elif self.defer_output_conversion:
@@ -210,7 +213,16 @@ class CoordinatorAdapter(InteractionAdapter):
                     self.deferred_output_bytes += output_size_bytes
                 else:
                     audio_prefix_count = self.queue_output_events(output)
-                    if audio_prefix_count:
+                    if (
+                        self.stream_eos_outputs
+                        and self.active_unit is not None
+                        and self.active_unit.eos
+                    ):
+                        eos_events = list(self.unit_output_events)
+                        self.unit_output_events.clear()
+                        for event in eos_events:
+                            await self.output_sink(event, self.active_unit)
+                    elif audio_prefix_count:
                         audio_prefix = self.unit_output_events[:audio_prefix_count]
                         del self.unit_output_events[:audio_prefix_count]
                         for event in audio_prefix:
@@ -239,15 +251,7 @@ class CoordinatorAdapter(InteractionAdapter):
                 await self.output_sink(TurnFailure("server_error", code, str(exc)))
 
     async def process(self, unit: Unit) -> int:
-        assert (
-            self.session_identity is not None and self.input_sample_rate_hz is not None
-        )
-        if self.reader_error is not None:
-            raise self.reader_error
-        else:
-            pass
-        self.active_unit = unit
-        self.unit_completion = asyncio.get_running_loop().create_future()
+        assert self.input_sample_rate_hz is not None
         start_ms = samples_to_ms(unit.start_sample, self.input_sample_rate_hz)
         end_ms = samples_to_ms(
             unit.start_sample + unit.real_samples, self.input_sample_rate_hz
@@ -265,8 +269,23 @@ class CoordinatorAdapter(InteractionAdapter):
             format="pcm16" if self.input_channels == 1 else PCM16_STEREO,
             eos=unit.eos,
         )
+        await self.process_chunk(timed_chunk, unit)
+        return unit.real_samples
+
+    async def process_chunk(
+        self, timed_chunk: TimedChunk, unit: Unit | None = None
+    ) -> None:
+        """Wait for input_done even when publishing EOS audio incrementally."""
+        assert self.session_identity is not None
+        if self.reader_error is not None:
+            raise self.reader_error
+        else:
+            pass
+        self.active_input_sequence = timed_chunk.seq
+        self.active_unit = unit
+        self.unit_completion = asyncio.get_running_loop().create_future()
         try:
-            ready_observation = unit.ready_observation
+            ready_observation = unit.ready_observation if unit is not None else None
             await self.client.append_session(
                 self.session_identity,
                 timed_chunk,
@@ -279,8 +298,9 @@ class CoordinatorAdapter(InteractionAdapter):
                     ready_observation.run_id if ready_observation is not None else None
                 ),
             )
-            return await self.unit_completion
+            await self.unit_completion
         finally:
+            self.active_input_sequence = None
             self.active_unit = None
             self.unit_completion = None
             self.reset_unit_outputs()
