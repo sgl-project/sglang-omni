@@ -230,7 +230,7 @@ Only the Thinker's routed experts are quantized. Attention, dense layers, the au
 | None (weight-only) | W4A16 grouped GEMM | W4A16 grouped GEMM |
 | Dynamic group-32 MXFP4 | W4A16 fallback | Native W4A4 grouped GEMM |
 
-**Runtime.** Follow the [Intel XPU installation](../other_platforms/installation_xpu.md) with an SGLang build that includes [sgl-project/sglang#35441](https://github.com/sgl-project/sglang/pull/35441). The pinned SGLang release does not load this layout.
+**Runtime.** Follow the [Intel XPU installation](../other_platforms/installation_xpu.md) with an SGLang build that includes [sgl-project/sglang#35441](https://github.com/sgl-project/sglang/pull/35441). The pinned SGLang release does not load this layout. Native W4A4 on CRI also requires a CRI-enabled `sglang-kernel-xpu` build that provides `torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm`.
 
 **Launch.** Start from the [multi-XPU text-only launch](../other_platforms/installation_xpu.md#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel) and add:
 
