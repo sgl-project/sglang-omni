@@ -7,6 +7,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+from pydantic import TypeAdapter
+
+from sglang_omni.audio.segmentation import MinimumSpeechDurationMs
 from sglang_omni.audio.vad import StreamingVAD, VADConfig, VADEvent
 from sglang_omni.models.vad.node import TURN_DETECTION_FIELDS
 from sglang_omni.proto.request import OmniRequest, StagePayload
@@ -48,6 +51,8 @@ SPEECH_EVENTS = {
     VADEvent.SPEECH_RESUMED: SPEECH_RESUMED,
 }
 
+MINIMUM_SPEECH_DURATION_MS = TypeAdapter(MinimumSpeechDurationMs)
+
 
 class SpeechDetector(Protocol):
     """Frame-level detection over 16 kHz PCM; sample offsets reset with the detector."""
@@ -57,7 +62,9 @@ class SpeechDetector(Protocol):
     last_speech_offset: int
     samples_consumed: int
 
-    def boundaries(self, pcm: bytes) -> list[tuple[str, int]]: ...
+    def boundaries(
+        self, pcm: bytes, *, is_turn_open: bool
+    ) -> list[tuple[str, int]]: ...
 
     def mark_pause_complete(
         self, last_speech_offset: int, silence_duration_ms: int
@@ -67,10 +74,10 @@ class SpeechDetector(Protocol):
 
 
 class SileroSpeechDetector(StreamingVAD):
-    def boundaries(self, pcm: bytes) -> list[tuple[str, int]]:
+    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[str, int]]:
         return [
             (SPEECH_EVENTS[emit.event_type], emit.sample_offset)
-            for emit in self.process(pcm)
+            for emit in self.process(pcm, is_turn_open=is_turn_open)
         ]
 
 
@@ -90,7 +97,11 @@ def turn_detection_config(
         return replace(
             config,
             **{
-                field: turn_detection[field]
+                field: (
+                    MINIMUM_SPEECH_DURATION_MS.validate_python(turn_detection[field])
+                    if field == "min_speech_duration_ms"
+                    else turn_detection[field]
+                )
                 for field in TURN_DETECTION_FIELDS
                 if turn_detection.get(field) is not None
                 and not (
@@ -167,7 +178,7 @@ class DetectorSession:
             return []
         else:
             assert isinstance(chunk.payload, bytes)
-            return self.process_pcm(chunk.payload)
+            return self.process_pcm(chunk.payload, is_turn_open=False)
 
     def validate_audio_chunk(
         self,
@@ -221,13 +232,15 @@ class DetectorSession:
             pass
         return sample_count
 
-    def process_pcm(self, pcm: bytes) -> list[tuple[str, float]]:
+    def process_pcm(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[str, float]]:
         if not pcm or not self.is_enabled:
             return []
         else:
             return [
                 (event, self.boundary_ms(sample_offset))
-                for event, sample_offset in self.detector.boundaries(pcm)
+                for event, sample_offset in self.detector.boundaries(
+                    pcm, is_turn_open=is_turn_open
+                )
             ]
 
     def mark_pause_complete(self, pause_ms: float, silence_duration_ms: int) -> None:
@@ -340,6 +353,7 @@ def create_scheduler(
     silence_duration_ms: int = VADConfig.silence_duration_ms,
     background_margin_db: float | None = VADConfig.background_margin_db,
     pause_duration_ms: int | None = VADConfig.pause_duration_ms,
+    min_speech_duration_ms: int = VADConfig.min_speech_duration_ms,
     max_open_sessions: int = NODE_STAGE_MAX_OPEN_SESSIONS,
     max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
 ) -> SessionScheduler:
@@ -349,6 +363,7 @@ def create_scheduler(
         silence_duration_ms=silence_duration_ms,
         background_margin_db=background_margin_db,
         pause_duration_ms=pause_duration_ms,
+        min_speech_duration_ms=min_speech_duration_ms,
     )
     return SessionScheduler(
         VADHooks(config, SileroSpeechDetector),
