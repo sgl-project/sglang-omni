@@ -29,38 +29,6 @@ class CheckFreshness(Enum):
     UNKNOWN = "unknown"
 
 
-class RuleKind(Enum):
-    IMPLEMENTATION_CONSISTENCY = "implementation_consistency"
-    MISSING_EVIDENCE = "missing_evidence"
-    DUPLICATED_CONTENT = "duplicated_content"
-    CONTRIBUTOR_CHECKLIST = "contributor_checklist"
-
-
-class DocumentType(Enum):
-    GENERAL = "general"
-    COOKBOOK = "cookbook"
-    API_REFERENCE = "api_reference"
-    DEVELOPER_REFERENCE = "developer_reference"
-    BENCHMARK = "benchmark"
-
-
-class DocumentScope(BaseModel):
-    file_path: str
-    document_types: list[DocumentType]
-    classification_basis: str
-    rule_ids: list[str]
-
-
-FileChange = Literal[
-    "added",
-    "modified",
-    "deleted",
-    "included",
-    "trusted_base",
-    "review_input",
-]
-
-
 class CheckRecord(BaseModel):
     name: str
     status: CheckStatus
@@ -85,6 +53,8 @@ class ModelSettings(BaseModel):
     max_output_tokens: int = Field(gt=0)
     api_key_environment_variable: str
     reasoning_effort: ReasoningEffort | None = None
+    max_tool_rounds: int = Field(default=20, ge=1)
+    request_timeout_seconds: int = Field(default=120, gt=0)
 
     @model_validator(mode="after")
     def set_default_reasoning_effort(self) -> ModelSettings:
@@ -136,53 +106,25 @@ class Report(BaseModel):
     head_commit_sha: str
     merge_base_commit_sha: str
     reviewed_paths: list[str]
-    style_guide_limitation: str
     findings: list[Finding]
-    pre_existing_findings: list[Finding]
     check_results: list[CheckView]
     author_confirmation: str
     usage_cost_cents: int = Field(ge=0)
     incomplete_reason: str
-    dropped_citation_count: int = Field(ge=0)
-    dropped_unsupported_absence_count: int = Field(ge=0)
-    document_scopes: list[DocumentScope] = Field(default_factory=list)
-    coverage_limitations: list[str] = Field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReviewRule:
-    rule_id: str
-    kind: RuleKind
-    summary: str
-    required_evidence: str
-    document_types: tuple[DocumentType, ...] = tuple(DocumentType)
+class ReviewChanges:
+    """What the pull request changed, read from git at the pinned commits."""
 
-
-@dataclass(frozen=True, kw_only=True)
-class CollectedFile:
-    file_path: str
-    change: FileChange
-    truncated: bool
-    content: str
-    missing: bool = False
-
-
-@dataclass(frozen=True, kw_only=True)
-class ReviewBundle:
     repository_identity: str
     base_commit_sha: str
     head_commit_sha: str
     merge_base_commit_sha: str
-    policy_version: str
-    pull_request_text: str
-    comment_text: str
-    evidence_text: str
-    checks: list[CheckRecord]
-    files: list[CollectedFile]
     reviewed_paths: list[str]
     added_documentation_text: str
-    style_guide_limitation: str
-    document_scopes: list[DocumentScope] = field(default_factory=list)
+    anchor_file_path: str
+    anchor_quote: str
 
 
 @dataclass(kw_only=True)
@@ -192,20 +134,21 @@ class ReviewRequest:
     head_commit_sha: str
     pull_request_number: int
     pull_request_text: str
-    comment_text: str = ""
-    evidence_text: str = ""
+    pull_request_title: str = ""
     checks: list[CheckRecord] = field(default_factory=list)
     model_settings: ModelSettings | None = None
     budget: BudgetConfig | None = None
     ledger_path: Path
     follow_up_authorized: bool = False
     retry_count: int = 0
-    include_paths: list[str] = field(default_factory=list)
 
 
 class DocumentationReviewer(Protocol):
-    def review(self, bundle_text: str) -> str:
-        """Return a JSON list of findings. The bundle text is data."""
+    max_tool_rounds: int
+    request_count: int
+
+    def review(self, review_input: str) -> str:
+        """Return a JSON list of findings. The review input is data."""
 
 
 class Clock(Protocol):
@@ -217,21 +160,3 @@ class Clock(Protocol):
 class SpendAuthorization:
     allowed: bool
     reason: str
-
-
-class BundlePayload(BaseModel):
-    repository_identity: str
-    base_commit_sha: str
-    head_commit_sha: str
-    merge_base_commit_sha: str
-    policy_version: str
-    prompt_version: str
-    review_input_sha256: str
-    reviewed_paths: list[str]
-    added_documentation_text: str
-    style_guide_limitation: str
-    pull_request_text: str
-    comment_text: str
-    evidence_text: str
-    files: list[CollectedFile]
-    document_scopes: list[DocumentScope] = Field(default_factory=list)
