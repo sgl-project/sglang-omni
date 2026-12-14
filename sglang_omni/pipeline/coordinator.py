@@ -618,7 +618,7 @@ class Coordinator(SessionGraphRunner):
             pass
 
         if replica_bindings is None:
-            replica_bindings = assign_replica_bindings(
+            replica_bindings = request.replica_bindings or assign_replica_bindings(
                 self.logical_process_plan, self.binding_policy, request_id
             )
         else:
