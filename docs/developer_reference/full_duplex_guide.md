@@ -985,7 +985,9 @@ Each level is one row:
 | `RTF p90` | Turn-based only. The time from a reply's first to its last audio arrival over the audio before the last chunk. Native profiles show `-`, because a native reply comes out one unit per input unit and its factor stays near 1 whatever the load |
 | `meets targets` | `yes`, or the targets the level misses |
 
-A level meets the targets when no session failed, no session was denied or rejected admission, no input pacing was violated, and, for native profiles, the unit miss rate is at most 1%, or, for turn-based profiles, the reply RTF p90 is below 1. A turn-based server's unit receipts track input intake, so it is judged by how fast its replies stream. The capacity is the highest level below the first one that misses; when every recorded level meets the targets, the capacity is at least the highest one and a higher level has to be recorded.
+A level misses its targets on any session failure, admission denial or rejection, `--end-wait` expiry or input pacing violation. Native profiles also require a unit miss rate of at most 1%. Turn-based profiles require reply RTF p90 below 1 because unit receipts measure only input intake.
+
+Capacity is the highest level below the first one that misses. If every level meets the targets, record a higher level to find the limit.
 
 HTTP 503 and in-session rejection share `ADMISSION_RETRIES` retries after the initial attempt, with an `ADMISSION_BACKOFF_S` backoff (currently 3 retries and 0.25 seconds). These constants are defined in `benchmarks/duplex/client.py`. The manifest records the policy as `config.transport.admission_retries` and `admission_backoff_s`. In-session backoff can end early on abort. The recorder keeps the original rejection events; clean exhaustion is classified by replay rather than emitting an artificial runtime error. Interrupted or incomplete traces do not establish clean exhaustion. Older recordings used separate budgets for the two transports despite the same manifest field name, so replaying a mixed-retry recording under the shared-budget rule can change its verdict.
 
@@ -1113,8 +1115,8 @@ python -m benchmarks.eval.benchmark_duplex_reference export \
 Two `record` options set the end of input, and the manifest records them under `config.end_of_input`:
 
 - `--tail-silence S` streams S seconds of zero PCM16 after each input and before `sglang.input_audio.end`, so a reply still open at the input end can finish under continuing input. The export and the serving report's unit counts cover only the input; a reply that starts in the tail is still scored.
-- `--end-wait S` waits at most S seconds after `sglang.input_audio.end` for `sglang.input_audio.drained`; without it only `--timeout` bounds that wait.
-  - On expiry the client records an `end_wait` row naming the open replies and sends `session.close`. Those replies end `cancelled/client_closed` and count as unfinished; the session still passes.
+- `--end-wait S` waits at most S seconds after `sglang.input_audio.end` for `sglang.input_audio.drained`. By default only `--timeout` bounds this wait. Legacy profiles have no drain receipt and reject this option.
+  - On expiry the client records an `end_wait` row naming the open replies and sends `session.close`. Those replies count as unfinished. The recording can still pass protocol checks, but the concurrency level misses a serving target.
   - The serving report counts them in `sessions_closed_at_end_wait` and `replies_open_at_end_wait`.
   - A variant whose input, tail and end wait reach `--timeout` is not recorded and counts as invalid.
 
@@ -1160,8 +1162,8 @@ python -m benchmarks.eval.benchmark_duplex_reference export \
 ```
 
 - `--turn-detection` is required. These endpoints accept only `server_vad`, configured by `threshold`, `prefix_padding_ms` and `silence_duration_ms`. A session fails unless `session.updated` echoes the type under `session.audio.input.turn_detection`. The manifest records the setting under `config.turn_based`.
-- The session ends like a native one: `sglang.input_audio.end` at the input end, then `session.close` after `sglang.input_audio.drained`. The server first answers the utterance still open at the input end, so `--timeout` must cover the longest input plus that answer.
-- A response may end `completed` with reason `stop` or `empty_turn`, or `cancelled` with reason `interrupted`. Each cancellation needs its own earlier `input_audio_buffer.speech_started`, but not one during the response, because the server can create the reply it cancels after that event. Any `error` fails the session. `supports_truncate` may take either value.
+- After the input and any `--tail-silence`, the client sends `sglang.input_audio.end`. It closes after `sglang.input_audio.drained` or when `--end-wait` expires. By default, `--timeout` must cover the input and the server's answer to the last utterance.
+- Completed replies end with `stop` or `empty_turn`. Each `cancelled/interrupted` reply needs its own earlier `input_audio_buffer.speech_started`, which can precede the reply itself. After an end-wait close, replies can end `cancelled/client_closed`. Any `error` fails the session. `supports_truncate` may take either value.
 - The cut point differs from the legacy rule. These endpoints send no `output_audio_buffer.cleared`, so simulated playout and the export do not cut at `speech_started`; they drop queued audio when a `response.done` with status `cancelled` arrives. As for the legacy protocol, the export records `barge_in_cuts` and marks a session eligible only when its protocol verdict is `pass`.
 - v1.0 recordings export the same way: `benchmark_duplex_v10 reference-export --trace-format realtime-turn-based-pcm16-v1` resamples the 24 kHz audio to 16 kHz and keeps only sessions whose protocol verdict is `pass`.
 

@@ -293,7 +293,7 @@ async def run_samples(
         )
     else:
         pass
-    protocol = profile_protocol(profile, turn_detection)
+    protocol = profile_protocol(profile, turn_detection, end_wait_s)
     legacy = protocol == "legacy"
     legacy_config = (
         {
@@ -317,7 +317,7 @@ async def run_samples(
     end_of_input = {
         "tail_silence_s": tail_silence_s,
         "end_wait_s": end_wait_s,
-        "rule": END_OF_INPUT_RULE,
+        "rule": LEGACY_TRANSPORT["session_end"] if legacy else END_OF_INPUT_RULE,
     }
     variants = VARIANTS if variants is None else variants
     dataset_root = dataset_root.resolve()
@@ -473,11 +473,7 @@ async def run_samples(
                             else ""
                         )
                         + (f" plus legacy tail {legacy_tail_s}s" if legacy else "")
-                        + (
-                            f" plus end wait {end_wait_s}s"
-                            if end_wait_s and not legacy
-                            else ""
-                        )
+                        + (f" plus end wait {end_wait_s}s" if end_wait_s else "")
                         + f" is not below timeout {timeout_s}s"
                     )
                     continue

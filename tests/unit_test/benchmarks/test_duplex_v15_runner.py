@@ -425,6 +425,7 @@ def test_an_end_wait_close_passes_the_variant_and_is_scored(tmp_path: Path) -> N
     assert level["sessions_closed_at_end_wait"] == 2
     assert level["replies_open_at_end_wait"] == 2
     assert level["replies"] == 2
+    assert "no sessions closed at end wait" in level["unmet_targets"]
 
 
 def test_run_samples_attempts_the_clean_variant_after_overlap_failures(

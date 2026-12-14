@@ -413,6 +413,7 @@ def summarize_level(run_dir: Path, playback_reserve_s: float) -> dict[str, JsonV
                 ("no failed sessions", sessions_failed > 0),
                 ("no admission denials", sessions_with_http_denials > 0),
                 ("no admission rejections", sessions_with_admission_rejections > 0),
+                ("no sessions closed at end wait", bool(end_wait_closes)),
                 ("no input pacing violations", load["input_pacing_violations"] > 0),
                 pacing_target,
             )

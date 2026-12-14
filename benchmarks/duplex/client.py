@@ -61,12 +61,9 @@ LEGACY_TRANSPORT: dict[str, JsonValue] = {
     "session_end": "input end + tail, then a no-op session.update liveness probe; "
     "the socket closes after its session.updated without session.close",
 }
-# note (luojiaxuan): A turn-based server answers the utterance still open at the
-# input end before it drains, so only the session deadline bounds that wait.
 TURN_BASED_TRANSPORT: dict[str, JsonValue] = {
-    "session_end": "sglang.input_audio.end at the input end, then session.close "
-    "after sglang.input_audio.drained, which follows the server's answer to the "
-    "last utterance; config.end_of_input sets the tail and bounds that wait",
+    "session_end": "sglang.input_audio.end after the input and any tail silence, "
+    "then session.close after sglang.input_audio.drained or end_wait_s expiry",
 }
 END_OF_INPUT_RULE = (
     "tail_silence_s of zero PCM16 after the input, then EOS, then at most end_wait_s "
@@ -83,14 +80,20 @@ class TurnDetection(BaseModel):
 
 
 def profile_protocol(
-    profile: ProfileName, turn_detection: TurnDetection | None
+    profile: ProfileName,
+    turn_detection: TurnDetection | None,
+    end_wait_s: float | None = None,
 ) -> Protocol:
-    """The protocol profile records; every protocol but native takes turn_detection."""
+    """Check the recording options against the profile's protocol."""
     protocol = PROFILES[profile].protocol
     if (protocol != "native") != (turn_detection is not None):
         raise ValueError(
             "turn_detection is required by legacy-protocol profiles and turn-based "
             "profiles and rejected by native ones"
+        )
+    elif protocol == "legacy" and end_wait_s is not None:
+        raise ValueError(
+            "--end-wait requires a drain receipt. Use --legacy-tail instead."
         )
     else:
         return protocol
@@ -297,7 +300,7 @@ async def run_session(
         raise ValueError("Input must be nonempty PCM16")
     else:
         pass
-    protocol = profile_protocol(profile, turn_detection)
+    protocol = profile_protocol(profile, turn_detection, end_wait_s)
     legacy = protocol == "legacy"
     requested_type = turn_detection.type if turn_detection is not None else None
     configure: dict[str, JsonValue]

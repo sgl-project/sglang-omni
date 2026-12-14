@@ -116,10 +116,8 @@ def add_protocol_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--end-wait",
         type=float,
-        help="Most seconds to wait after the input end for the server to finish "
-        "before closing; on expiry the session closes anyway and the replies still "
-        "open count as unfinished; without it only the session timeout bounds that "
-        "wait",
+        help="Maximum seconds to wait for the drain receipt on native or turn-based "
+        "profiles. Replies still open at expiry count as unfinished.",
     )
 
 

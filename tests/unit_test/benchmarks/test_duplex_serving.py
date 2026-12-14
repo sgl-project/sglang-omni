@@ -639,6 +639,27 @@ def test_turn_based_level_is_judged_by_reply_real_time_factor(tmp_path: Path) ->
     assert level["unmet_targets"] == ["reply real-time factor p90 below 1"]
 
 
+def test_end_wait_expiry_limits_turn_based_capacity(tmp_path: Path) -> None:
+    """A fast reply hid a missing drain when no replies remained open."""
+    run_dir = record_run(
+        tmp_path / "run",
+        1,
+        [("pass", [])],
+        profile="turn-based",
+        reply_audio_s=[102.8, 103.0],
+    )
+    run_path = run_dir / "run.json"
+    run = json.loads(run_path.read_text())
+    run["samples"][0]["variants"]["input"]["end_wait"] = {
+        "end_wait_s": 1.0,
+        "open_response_ids": [],
+    }
+    run_path.write_text(json.dumps(run))
+    report = serving_report([run_dir], PLAYBACK_RESERVE_S)
+    assert report["levels"][0]["unmet_targets"] == ["no sessions closed at end wait"]
+    assert report["max_concurrency_meeting_targets"] is None
+
+
 @pytest.mark.parametrize("dataset", ["v1.0", "v1.5"])
 def test_sweep_records_every_level_then_reports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset: str
