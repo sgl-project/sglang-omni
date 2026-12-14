@@ -358,10 +358,24 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Whether the remote speech service set up needs a key this iPhone has not got.
+    /// Whether the remote speech service set up needs a key this iPhone has
+    /// not got. A preset's key is optional only for a server on this device
+    /// (providers.SpeechKeyOptional): at its usual cloud address it needs one.
     var speechNeedsKey: Bool {
-        guard settings.speech.engine == .remote, let p = speechPreset, p.keyOptional != true else { return false }
+        guard settings.speech.engine == .remote, let p = speechPreset else { return false }
+        if p.keyOptional == true && Self.isLoopback(settings.speech.endpoint) { return false }
         return (keys.key(KeyAccount.speech(p.id)) ?? "").isEmpty
+    }
+
+    /// Whether endpoint's host is this device, as core.IsLoopback.
+    static func isLoopback(_ endpoint: String) -> Bool {
+        guard var host = URL(string: endpoint.trimmingCharacters(in: .whitespaces))?.host?.lowercased() else { return false }
+        host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
+        if host == "localhost" || host.hasSuffix(".localhost") { return true }
+        var v4 = in_addr(), v6 = in6_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 { return UInt32(bigEndian: v4.s_addr) >> 24 == 127 }
+        if inet_pton(AF_INET6, host, &v6) == 1 { return withUnsafeBytes(of: v6) { Array($0) } == [UInt8](repeating: 0, count: 15) + [1] }
+        return false
     }
 
     /// Whether the language model service set up needs a key this iPhone has not got.

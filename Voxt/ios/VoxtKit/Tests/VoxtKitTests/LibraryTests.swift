@@ -112,14 +112,43 @@ import Testing
         let m = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
         let first = Task { try await m.exportLibrary() }
         while !m.exportingLibrary { await Task.yield() } // the first is writing
-        let second = Task { try await m.exportLibrary() }
-        for _ in 0..<50 { await Task.yield() } // the second has asked
-        core.open() // never a hang: an overlapping second would now finish
-        await #expect(throws: CoreError.self) { try await second.value }
+        let ended = Flag()
+        let second = Task {
+            defer { ended.set = true }
+            return try await m.exportLibrary()
+        }
+        // Until the second has been refused or has reached the core: a state, not a count of yields.
+        while !core.isWaiting(2), !ended.set { await Task.yield() }
+        core.open() // an overlapping second (no guard) would now finish, not hang
+        do {
+            _ = try await second.value
+            Issue.record("the second export ran while the first was writing")
+        } catch let e as CoreError {
+            #expect(e.message == "an export is already running")
+        }
         _ = try await first.value
         #expect(!m.exportingLibrary)
         _ = try await m.exportLibrary()
         #expect(core.writes == 2, "the refused one wrote nothing")
+    }
+
+    /// A speech service whose key is optional needs one at its usual cloud
+    /// address; only a server on this device does without (providers.SpeechKeyOptional).
+    @Test func speechKeyIsOptionalOnlyOnThisDevice() async {
+        let m = AppModel(core: VoxtCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        await m.loadCatalogues()
+        m.settings.speech.engine = .remote
+        for preset in m.speechPresets where preset.keyOptional == true {
+            m.settings.speech.preset = preset.id
+            m.settings.speech.endpoint = ""
+            #expect(m.speechNeedsKey, "\(preset.id) at its cloud address")
+            m.settings.speech.endpoint = "http://127.0.0.1:8080/v1/audio/transcriptions"
+            #expect(!m.speechNeedsKey, "\(preset.id) on this device")
+        }
+        #expect(m.speechPresets.contains { $0.keyOptional == true })
+        for (url, local) in [("http://localhost:1/x", true), ("http://[::1]:1/x", true), ("http://127.1.2.3/x", true), ("https://api.openai.com/v1", false), ("", false)] {
+            #expect(AppModel.isLoopback(url) == local, "\(url)")
+        }
     }
 
     /// A Mac language model the iPhone cannot use (ChatGPT sign-in) leaves
@@ -218,6 +247,9 @@ final class GatedLibraryCore: CoreService, @unchecked Sendable {
     private var opened = false
     private(set) var writes = 0
 
+    /// Whether n writes are waiting for open().
+    func isWaiting(_ n: Int) -> Bool { lock.withLock { waiting.count >= n } }
+
     func open() {
         lock.withLock {
             opened = true
@@ -256,3 +288,5 @@ func says(_ msg: String?, _ key: String) -> Bool {
         text.replacingOccurrences(of: "%(\\d\\$)?[@d]", with: "\u{0}", options: .regularExpression).split(separator: "\u{0}").allSatisfy { msg.contains($0) }
     }
 }
+
+@MainActor final class Flag { var set = false }
