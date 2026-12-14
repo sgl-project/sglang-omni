@@ -662,7 +662,7 @@ ZE_AFFINITY_MASK=0 sgl-omni serve \
   --host 0.0.0.0 --port 8000
 ```
 
-For SOAR, use its single-request config:
+SOAR and base support continuous batching and their config defaults to 8 request slots. On the 24 GB B60 used for validation, reduce the config to the tested single request:
 
 **Launch**
 
@@ -670,13 +670,13 @@ For SOAR, use its single-request config:
 ZE_AFFINITY_MASK=0 sgl-omni serve \
   --model-path dots-studio/dots.tts-soar \
   --config examples/configs/dots_tts_soar.yaml \
+  --latent_engine.engine.max_running_requests 1 \
+  --latent_engine.engine.cuda_graph_max_bs 1 \
   --allowed-local-media-path docs/_static/audio \
   --host 0.0.0.0 --port 8000
 ```
 
-For base, use the same command with
-`--model-path dots-studio/dots.tts-base`. Base and SOAR require
-`max_running_requests=1`; continuous batching is MF-only.
+For base, use the same command with `--model-path dots-studio/dots.tts-base`. At the default 8 slots and 500 generation patches, the SOAR acoustic pools require 35.38 GiB on the fallback backend, plus 15% admission headroom; use a larger device or lower the slot count or generation length.
 
 The `disable_cuda_graph` and `cuda_graph_max_bs` config names also control
 SGLang backbone decode graphs on XPU. The configs enable them; use

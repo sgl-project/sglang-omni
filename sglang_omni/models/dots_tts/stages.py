@@ -507,7 +507,7 @@ def create_sglang_latent_engine_executor(
     precision: str = "bfloat16",
     optimize: bool = True,
     max_generate_length: int = 500,
-    num_steps: int = 4,
+    num_steps: int | None = None,
     device: str | None = None,
     gpu_id: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
@@ -539,6 +539,8 @@ def create_vocoder_executor(
     gpu_id: int | None = None,
     optimize: bool = True,
     enable_streaming_audio_vae_cuda_graph: bool = True,
+    enable_incremental_audio_vae: bool = True,
+    stream_intake_max: int | None = None,
     vocoder_merge_steps: int = 4,
     max_batch_size: int = 4,
     max_batch_wait_ms: int = 2,
@@ -571,6 +573,8 @@ def create_vocoder_executor(
         codec,
         optimize=optimize,
         enable_streaming_audio_vae_cuda_graph=enable_streaming_audio_vae_cuda_graph,
+        enable_incremental_audio_vae=enable_incremental_audio_vae,
+        stream_intake_max=stream_intake_max,
         merge_steps=vocoder_merge_steps,
         max_batch_size=max_batch_size,
         max_batch_wait_ms=max_batch_wait_ms,
@@ -578,17 +582,21 @@ def create_vocoder_executor(
     )
     # note (guozhihao-224): allocate the slot pool at setup so OOM / shape
     # mismatch surface before readiness, not on the first live chunk.
-    vocoder.ensure_slot_pool()
+    pool = vocoder.ensure_slot_pool()
     backend = (
-        f"{vocoder.cuda_graph_count} step CUDA graphs"
-        if vocoder.cuda_graph_count
-        else "eager step"
+        f"{vocoder.cuda_graph_count} incremental CUDA graphs"
+        if pool.incremental is not None
+        else (
+            f"{vocoder.cuda_graph_count} step CUDA graphs"
+            if vocoder.cuda_graph_count
+            else "eager step"
+        )
     )
     logger.info(
         f"dots.tts vocoder backend: slot-pooled streaming, {backend} "
         f"(optimize={optimize}, merge_steps={vocoder.merge_steps}, "
         f"stream_slots={vocoder.stream_slots}, batch_size={max_batch_size}, "
-        f"stream_batch_cap={vocoder.stream_chunk_batch_max}, wait_ms={max_batch_wait_ms})"
+        f"intake={vocoder.stream_chunk_batch_max}, step_batch_max={vocoder.step_batch_max}, wait_ms={max_batch_wait_ms})"
     )
     return vocoder
 
