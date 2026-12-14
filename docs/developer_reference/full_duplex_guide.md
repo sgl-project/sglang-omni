@@ -7,6 +7,7 @@ SGLang-Omni serves live voice conversations on `/v1/realtime` with three interac
 | Strategy | How the conversation works | Reference system | GPUs | Launch | Benchmark `ENGINE` | CI label |
 | --- | --- | --- | --- | --- | --- | --- |
 | Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, and Haru | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [Haru](#native-full-duplex-haru) | `minicpmo` (default) | `run-native-duplex` |
+| Turn-based | ATD detects turns, the Thinker answers from audio, and S2-Pro speaks | Fish Realtime1-Mini | 2 H200 | [Fish Realtime1-Mini](#turn-based-fish-realtime1-mini) | — | — |
 | Turn-based | One omni model answers each user turn; the server's VAD ends the turn, and speaking over a reply interrupts it | Qwen3-Omni-30B-A3B-Instruct | 2 H100 or 1 H200 | [Qwen3-Omni](#turn-based-qwen3-omni) | `qwen3-omni` | `run-turn-based-duplex` |
 | Cascaded | Separate ASR, LLM and TTS services, composed by the server with VAD, conversation history, turn taking and interruption | Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS-12Hz-1.7B-Base | 1 or 2, by profile | [Streaming cascade](#streaming-cascade) | `cascade` | `run-cascaded-duplex` |
 
@@ -24,6 +25,7 @@ Then add what the strategy needs:
 | Native: PersonaPlex | `pyloudnorm`, only for recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated: accept the license and `hf auth login` first) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
 | Native: Haru | `haru-speech==0.1.1` (the `haru` extra) | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
+| Turn-based: Fish Realtime1-Mini | S2-Pro codec dependencies | [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
 
@@ -233,6 +235,55 @@ The server warms up `max_sessions` sessions before reporting ready. The WebSocke
 Set a character prompt in `session.instructions` and upload a reference voice as a base64 PCM16 WAV in `session.sglang.reference_audio`. `session.sglang.sampling` accepts `temperature`, `top_k`, `top_p`, `guidance_scale`, `seed`, `speak_first`, `eop_bias`, and `dry`. With `speak_first` enabled, the server sends the initial audio frame after `session.updated`.
 
 `response.cancel` ends the current response. The next input frame continues the same model session and starts a new response.
+
+### Turn-Based: Fish Realtime1-Mini
+
+[Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) connects an audio turn detector (ATD) to the Thinker and S2-Pro. The cookbook covers checkpoint downloads, GPU placement and the browser demo.
+
+The Session graph accepts 40 ms units of 16 kHz mono PCM16. By default, ATD evaluates 320 ms at a time, including during playback.
+
+- A backchannel during playback leaves the reply alone. A barge-in cancels it.
+- An eager end starts a private draft. Resumed speech discards it. Only a committed turn reaches the speaker.
+- A confirmed end, a client commit, end of input or the utterance limit can commit an open turn.
+
+Use trusted local checkpoints. From the repository root, export the native Thinker's text weights once and serve them alongside its audio encoder.
+
+```bash
+python -m sglang_omni.models.fish_realtime.export_text --model-path checkpoints/realtime1-mini-thinker --output checkpoints/realtime1-mini-thinker-srt
+HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_realtime/thinker.yaml --thinker.factory.trust_checkpoint_code true --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
+```
+
+The native voice profile skips extended reasoning. The Transformers reference Thinker uses reasoning and can serve the same endpoint without the text export.
+
+```bash
+HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 python -m sglang_omni.models.fish_realtime.thinker --model-path checkpoints/realtime1-mini-thinker --atd-path checkpoints/realtime1-mini-atd --trust-checkpoint-code --port 8003
+```
+
+Start S2-Pro in a separate terminal. Once both services answer `GET /v1/models`, start the Session server. For remote services, change the two `base_url` fields in the profile. S2-Pro must be able to read `session_nodes.tts.reference_audio_path` on its own host to use the same voice for every sentence.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 sgl-omni serve --config examples/configs/s2pro_tts.yaml --model-path checkpoints/s2-pro --model-name fishaudio/s2-pro --host 127.0.0.1 --port 8005
+HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_realtime/session.yaml --model-path "$PWD/checkpoints/realtime1-mini-thinker" --fish_atd.factory.checkpoint_dir "$PWD/checkpoints/realtime1-mini-atd" --fish_atd.factory.trust_checkpoint_code true --enable-realtime --host 127.0.0.1 --port 8000
+curl --fail http://127.0.0.1:8000/v1/realtime/capabilities
+```
+
+Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Fish sets `supports_turn_detection_overrides` to `false`. Select a mode with `session.audio.input.turn_detection` in `session.update`.
+
+| Value | Turn handling |
+| --- | --- |
+| `{"type":"semantic_vad"}` (default) | Fish ATD decides when to start, draft and commit a reply. |
+| `{"type":"server_vad"}` | Silero ends a turn after 800 ms of silence. Long pauses can split a turn. Detected speech during playback, including echo, can interrupt the reply. |
+| `null` (API only) | Send `input_audio_buffer.commit` after each utterance. |
+
+Each non-streaming `POST /v1/chat/completions` includes whole-utterance `input_audio` WAV parts. The Thinker returns speakable text in `message.content`. The example has no ASR stage, persistent Thinker KV cache or tool execution.
+
+Playback runs from commit to delivery of the terminal event in the graph. On cancellation, clients must discard buffered audio. The session omits interrupted assistant text from history because it has no sample-accurate playback acknowledgment.
+
+To compare detector events, timestamps and PCM with the checkpoint's reference before starting the services, run the opt-in GPU test.
+
+```bash
+HF_HUB_OFFLINE=1 FISH_ATD_TRUST_CHECKPOINT_CODE=1 FISH_ATD_CHECKPOINT_DIR="$PWD/checkpoints/realtime1-mini-atd" python -m pytest -q tests/test_model/test_fish_realtime_atd_golden.py
+```
 
 ### Turn-Based: Qwen3-Omni
 
@@ -510,7 +561,7 @@ These server events do not replace `response.done`. They cannot recall bytes alr
 
 | Server | Page |
 | --- | --- |
-| Native models and the Qwen3-Omni Session graph | `python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080` |
+| Session graphs for native models, Fish Realtime1-Mini and Qwen3-Omni | `python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080` |
 | Streaming cascade | `python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090` |
 | Qwen3-Omni speech pipeline | `playground/qwen-omni/realtime` |
 
