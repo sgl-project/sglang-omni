@@ -83,6 +83,49 @@ func TestPlainRetranscriptionRejectsUncertainPauseRows(t *testing.T) {
 	}
 }
 
+func TestReprocessJoinsAdjacentCaptionsByOneSpeaker(t *testing.T) {
+	ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 2, []string{"local"}, []string{"new words"})
+	old := []store.MeetingSegment{
+		{Source: store.SegmentSystem, EndMS: 1000, Speaker: "s7", Text: "one"},
+		{Source: store.SegmentSystem, Idx: 1, StartMS: 1000, EndMS: 2000, Speaker: "s7", Text: "two", Final: true},
+	}
+	if err := repo.AppendSegments(ctx, mt.Seq, old); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(cfg)
+	if err := m.RenameSpeakers(ctx, mt.ID, map[string]string{"s7": "Pat"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reprocess(ctx, mt.ID); err != nil {
+		t.Fatal(err)
+	}
+	saved, rows, err := repo.Meeting(ctx, mt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := labeledSystemTrack(rows)
+	if len(remote) != 1 || remote[0].Text != "new words" || remote[0].Speaker != "s7" || speakerNames(saved.Speakers)["s7"] != "Pat" {
+		t.Fatalf("retranscribed rows: %+v, names: %s", rows, saved.Speakers)
+	}
+}
+
+func TestPlainRetranscriptionRejectsUncertainJoins(t *testing.T) {
+	for _, next := range []store.MeetingSegment{
+		{StartMS: 999, Speaker: "s7", Text: "overlap"},
+		{StartMS: 1001, Speaker: "s7", Text: "gap"},
+		{StartMS: 1000, Speaker: "s2", Text: "reply"},
+		{StartMS: 1000, Speaker: "s7", Text: " "},
+	} {
+		next.Source, next.EndMS = store.SegmentSystem, 2000
+		old := []store.MeetingSegment{{Source: store.SegmentSystem, EndMS: 1000, Speaker: "s7", Text: "old"}, next}
+		got := []Segment{{End: 2 * time.Second, Text: "new"}}
+		keepLiveSpeakers(got, SourceSystem, old, nil)
+		if got[0].Speaker != "" {
+			t.Errorf("joined across %+v: %q", next, got[0].Speaker)
+		}
+	}
+}
+
 func TestReprocessSpeakerBoundary(t *testing.T) {
 	old := []store.MeetingSegment{
 		{Source: store.SegmentSystem, Speaker: "s7", EndMS: 60000, Final: true},

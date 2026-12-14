@@ -57,13 +57,22 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 	// Plain ASR supplies new words but no speaker slots. A pause commits
 	// text before ASR Final, independently of speaker confirmation.
 	if !slices.ContainsFunc(segments, func(s Segment) bool { return s.Speaker != "" }) {
-		for i := range turns {
-			if !turns[i].Final && strings.TrimSpace(turns[i].Text) == "" {
-				turns[i].Speaker = ""
+		// Live captions split mid-sentence at eight seconds. Join only
+		// touching intervals of the same voice in this scratch timeline.
+		joined := turns[:0]
+		for _, turn := range turns {
+			if turn.End <= turn.Start || (!turn.Final && strings.TrimSpace(turn.Text) == "") {
+				turn.Speaker = ""
 			}
+			n := len(joined)
+			if n > 0 && joined[n-1].End == turn.Start && joined[n-1].Speaker == turn.Speaker && speakerNumber(turn.Speaker) != 0 {
+				joined[n-1].End = turn.End
+				continue
+			}
+			joined = append(joined, turn)
 		}
 		for i, s := range segments {
-			segments[i].Speaker = coveringSpeaker(s.Start, s.End, turns)
+			segments[i].Speaker = coveringSpeaker(s.Start, s.End, joined)
 		}
 		return
 	}
