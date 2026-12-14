@@ -36,7 +36,7 @@ CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 sgl-omni serve \
 
 ### S2-Pro on GPU 1
 
-The session sends each sentence to S2-Pro separately. To keep the same voice across sentences and turns, it sends the bundled synthetic Vivian recording and its transcript with every request. Start S2-Pro from the repository root so it can read `examples/streaming_cascade/voices/vivian.wav`.
+The session sends each sentence to S2-Pro separately. To keep the same voice across sentences and turns, every request includes the path to the bundled synthetic Vivian recording and its transcript. Start S2-Pro from the repository root so it can read `examples/streaming_cascade/voices/vivian.wav`.
 
 To change the voice, set `reference_audio_path` and `reference_text` under `session_nodes.tts` in `examples/fish_realtime/session.yaml`. Use a recording you have permission to use and its exact transcript. Without a reference, `voice: default` can sound like a different speaker from one sentence to the next.
 
