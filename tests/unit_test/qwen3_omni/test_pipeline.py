@@ -20,9 +20,12 @@ import torch
 import typer
 from PIL import Image
 from sglang.srt.arg_groups.overrides import resolution_result
-from sglang.srt.layers.rotary_embedding.mrope_rope_index import (
-    get_rope_index_qwen3_omni,
+from sglang.srt.disaggregation.mode import DisaggregationMode
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
 )
+from sglang.srt.multimodal.mrope_rope_index import get_rope_index_qwen3_omni
 from tokenizers.normalizers import NFC
 
 import sglang_omni.models.qwen3_omni.bootstrap as qwen_bootstrap
@@ -1246,7 +1249,6 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
     has_draft: bool,
 ) -> None:
     from sglang.srt.arg_groups import model_override_base
-    from sglang.srt.utils import hf_transformers_utils
 
     from sglang_omni.model_runner import thinker_model_runner
     from sglang_omni.models.qwen3_omni import bootstrap, request_builders
@@ -1347,9 +1349,7 @@ def test_qwen_thinker_cuda_graph_capture_lifecycle(
         "init_sglang_cuda_graphs",
         fake_init_sglang_cuda_graphs,
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     ordinary_request_builder = Mock()
     ordinary_result_adapter = Mock()
     ordinary_stream_builder = Mock()
@@ -1462,7 +1462,6 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from sglang.srt.arg_groups import model_override_base
-    from sglang.srt.utils import hf_transformers_utils
 
     from sglang_omni.models.qwen3_omni import bootstrap, request_builders
     from sglang_omni.models.qwen3_omni import (
@@ -1539,9 +1538,7 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
         lambda runner, *, operator_selected: events.append("attest")
         or attest_calls.append((runner, operator_selected)),
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     monkeypatch.setattr(
         request_builders,
         "make_thinker_scheduler_adapters",
@@ -1588,8 +1585,6 @@ def test_qwen_thinker_enables_and_attests_breakable_prefill_graphs(
 def test_qwen_talker_enables_and_attests_breakable_prefill_graphs(
     monkeypatch: pytest.MonkeyPatch, prefill_backend: str, execution_mode: str
 ) -> None:
-    from sglang.srt.utils import hf_transformers_utils
-
     from sglang_omni.models.qwen3_omni import (
         bootstrap,
         request_builders,
@@ -1672,9 +1667,7 @@ def test_qwen_talker_enables_and_attests_breakable_prefill_graphs(
             (runner, operator_selected, len(graph_init_samplers))
         ),
     )
-    monkeypatch.setattr(
-        hf_transformers_utils, "get_tokenizer", lambda *a, **k: object()
-    )
+    monkeypatch.setattr(bootstrap, "get_tokenizer", lambda *a, **k: object())
     ordinary_request_builder = Mock()
     ordinary_result_adapter = Mock()
     ordinary_chunk_handler = Mock()
@@ -3031,7 +3024,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     )
     scheduler = object.__new__(OmniScheduler)
     scheduler.outbox = Queue()
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
     scheduler.pending_stream_ingress = {}
     scheduler.deferred_request_payloads = {}
     scheduler.dirty_deferred_request_ids = set()
@@ -3043,15 +3036,20 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 2 * checkpoint_context
     init_sync_request_build_state(scheduler)
+    scheduler.disaggregation_mode = DisaggregationMode.NULL
+    scheduler.tree_cache = SimpleNamespace(
+        supports_prefix_sharing=lambda: True,
+        window_checkpoint_interval=lambda: 0,
+    )
     scheduler.request_builder = lambda payload: talker
 
     with get_context().override_server_args():
         scheduler.process_input_requests([new_stage_payload(talker.req.rid)])
 
     assert scheduler.outbox.empty()
-    assert scheduler.waiting_queue == [talker.req]
+    assert list(scheduler.waiting_queue) == [talker.req]
     assert talker.max_new_tokens == (
-        scheduler.max_req_len - len(talker.req.origin_input_ids) - 1
+        scheduler.max_req_len - len(talker.req.origin_input_ids) + 1
     )
 
 
@@ -3461,7 +3459,7 @@ def test_a_linear_block_thinker_applies_repetition_penalty_and_dflash_min_p_in_v
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
         create_infrastructure,
     )
-    monkeypatch.setattr("sglang.srt.utils.hf_transformers_utils.get_tokenizer", Mock())
+    monkeypatch.setattr(qwen_bootstrap, "get_tokenizer", Mock())
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
         lambda *args, **kwargs: SimpleNamespace(

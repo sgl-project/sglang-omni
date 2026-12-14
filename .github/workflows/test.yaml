@@ -30,7 +30,7 @@ jobs:
     name: unit-test-accelerator
     runs-on: [self-hosted, h100]
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -68,7 +68,13 @@ jobs:
         run: |
           source omni/bin/activate
           export PYTHONPATH=$PWD
-          if [ -f scripts/ci/utils/run_accelerator_unit_tests.py ]; then
+          if [ -f scripts/ci/utils/run_accelerator_unit_tests.py ] && [ -f scripts/ci/utils/run_parallel_accelerator_pytest.py ]; then
+            bash .github/scripts/run_flaky_pytest.sh \
+              "${OMNI_CI_PYTHON}" -m scripts.ci.utils.run_accelerator_unit_tests \
+              --runner-module scripts.ci.utils.run_parallel_accelerator_pytest \
+              --partition-model-file .github/unit_test_accelerator_durations.json
+          elif [ -f scripts/ci/utils/run_accelerator_unit_tests.py ]; then
+            # note (0xtoward): PRs branched before the xdist runner lack run_parallel_accelerator_pytest.py and serial tags.
             bash .github/scripts/run_flaky_pytest.sh \
               "${OMNI_CI_PYTHON}" -m scripts.ci.utils.run_accelerator_unit_tests \
               --partition-model-file .github/unit_test_accelerator_durations.json

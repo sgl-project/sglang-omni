@@ -37,6 +37,8 @@ python -m sglang_omni.cli serve \
   --enable-realtime --port 8000
 ```
 
+For Intel GPUs, follow the [MIBURI XPU recipe](../other_platforms/installation_xpu.md#miburi-speech-to-speech-with-body-motion-single-xpu): the speech backbone fills most of a 24 GB card, so that launch raises the speech stage's memory budget on the command line.
+
 On one H100 the server was ready in 70–81 s. Check readiness in another terminal:
 
 ```bash

@@ -55,12 +55,13 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 			return
 		}
 		s.mu.Lock()
-		finished, ended, audio, start, t, policy := s.finished, s.ended, s.audio, pc.done, pc.tuning, pc.policy
+		finished, ended, start, t, policy := s.finished, s.ended, pc.done, pc.tuning, pc.policy
+		pending := s.audio[start-s.audioStart:]
 		s.mu.Unlock()
 		if policy != lookedPolicy {
 			looked, lookedPolicy = 0, policy
 		}
-		total := len(audio) / 2
+		total := (start + len(pending)) / 2
 		from := start / 2
 		if finished || ended || planningContext.Err() != nil {
 			return
@@ -69,7 +70,7 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 			continue
 		}
 		looked = total
-		cut, ok := s.findCut(planningContext, audio[start:], t)
+		cut, ok := s.findCut(planningContext, pending, t)
 		if !ok {
 			continue
 		}
@@ -99,7 +100,7 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 			}
 		}
 		s.mu.Unlock()
-		piece := audio[start : start+cut*2]
+		piece := pending[:cut*2]
 		end := (start + cut*2) / 2
 		begin := time.Now()
 		var r finalResult
@@ -135,6 +136,13 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		}
 		s.mu.Lock()
 		pc.done += len(piece)
+		committed := pc.done - s.audioStart
+		if tail := s.audio[committed:]; committed >= len(tail) {
+			// Copy at most as many bytes as we release. Readers may
+			// still hold snapshots of the old backing array.
+			s.audio = append([]byte(nil), tail...)
+			s.audioStart = pc.done
+		}
 		pc.texts = append(pc.texts, r.text)
 		if pc.language == "" {
 			pc.language = cmp.Or(language, r.language)
@@ -145,7 +153,8 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		pc.activePieceDone = nil
 		// The text so far is final: the session can start its clean-up of
 		// it instead of waiting for Stop (the Final repeats it as its prefix).
-		s.emit(asr.Event{Kind: asr.EventPiece, Text: joinParts(pc.texts)})
+		// Duration is the audio it covers, from the stream's start.
+		s.emit(asr.Event{Kind: asr.EventPiece, Text: joinParts(pc.texts), Result: asr.Result{Duration: time.Duration(pc.done/2) * time.Second / sampleRate}})
 		s.mu.Unlock()
 		looked = 0
 		select { // the rest may hold another piece already
@@ -153,7 +162,7 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		default:
 		}
 		s.a.rt.logf("info", "%s: piece %d of the recording, %v of audio from %v, in %v", s.a.spec.ID, n,
-			asr.Duration(piece, sampleRate).Round(10*time.Millisecond), asr.Duration(audio[:start], sampleRate).Round(10*time.Millisecond), took.Round(time.Millisecond))
+			asr.Duration(piece, sampleRate).Round(10*time.Millisecond), (time.Duration(from) * time.Second / sampleRate).Round(10*time.Millisecond), took.Round(time.Millisecond))
 	}
 }
 
@@ -191,35 +200,28 @@ func padPiece(pcm []byte, t *ASRTuning) []byte {
 }
 
 // findCut is where the next piece of pending (the audio not yet
-// recognised, PCM16) ends, in samples: the middle of the longest pause
-// of at least PauseMin between PieceMin and PieceMax into it (Silero's;
-// without it, or when it fails, none is found), else, once pending
-// reaches PieceMax, the quietest CutWindow there. False: wait for more
+// recognised, PCM16) ends, in samples (vad.PieceEnd); the speech in it is
+// Silero's, unknown without it or when it fails. False: wait for more
 // audio.
 func (s *live) findCut(planningContext context.Context, pending []byte, t ASRTuning) (int, bool) {
-	total := len(pending) / 2
-	from, to := samplesOf(t.PieceMin), min(total, samplesOf(t.PieceMax))
+	from, to := samplesOf(t.PieceMin), min(len(pending)/2, samplesOf(t.PieceMax))
 	if to <= from {
 		return 0, false
 	}
+	speech := []vad.Segment{{Start: 0, End: to - from}}
 	if s.a.vad != nil {
 		vadContext, cancel := context.WithTimeout(planningContext, 15*time.Second)
 		segs, err := s.a.vad.Speech(vadContext, pending[from*2:to*2], sampleRate)
 		cancel()
 		if err == nil {
-			if at, ok := vad.LongestPause(segs, to-from, samplesOf(t.PauseMin), to == total); ok {
-				return from + at, true
-			}
+			speech = segs
 		} else if planningContext.Err() != nil {
 			return 0, false
 		} else {
 			s.a.rt.logf("warning", "%s: looking for a pause to cut the recording at: %v", s.a.spec.ID, err)
 		}
 	}
-	if total < samplesOf(t.PieceMax) {
-		return 0, false
-	}
-	return quietest(pending, from, to, max(samplesOf(t.CutWindow), 1)), true
+	return vad.PieceEnd(pending, speech, from, samplesOf(t.PieceMax), samplesOf(t.PauseMin), samplesOf(t.CutWindow))
 }
 
 // EnableEarlyPieces changes only this stream's policy. It can shorten the

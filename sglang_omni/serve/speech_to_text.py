@@ -66,6 +66,8 @@ class SpeechToTextForm:
     max_new_tokens: int | None
     stream: bool
     return_spec_tokens_details: bool
+    return_no_speech_prob: bool
+    return_language_probability: bool
     beam_width: int | None
     beam_search_diversity_rate: float | None
     beam_search_diversity_mode: str | None = None
@@ -84,6 +86,8 @@ async def parse_speech_to_text_form(
     max_new_tokens: int | None = Form(default=None, ge=1),
     stream: bool = Form(default=False),
     return_spec_tokens_details: bool = Form(default=False),
+    return_no_speech_prob: bool = Form(default=False),
+    return_language_probability: bool = Form(default=False),
     # The upper bound is the endpoints' 400, not a form 422.
     beam_width: int | None = Form(default=None, ge=1),
     beam_search_diversity_rate: float | None = Form(default=None, allow_inf_nan=False),
@@ -104,6 +108,8 @@ async def parse_speech_to_text_form(
         max_new_tokens=max_new_tokens,
         stream=stream,
         return_spec_tokens_details=return_spec_tokens_details,
+        return_no_speech_prob=return_no_speech_prob,
+        return_language_probability=return_language_probability,
         beam_width=beam_width,
         beam_search_diversity_rate=beam_search_diversity_rate,
         beam_search_diversity_mode=beam_search_diversity_mode,
@@ -247,6 +253,27 @@ def build_speech_to_text_generate_request(
 build_transcription_generate_request = build_speech_to_text_generate_request
 
 
+def build_language_detection_request(
+    *,
+    audio_bytes: bytes,
+    filename: str | None,
+    content_type: str | None,
+    model: str,
+) -> GenerateRequest:
+    """One greedy decoder step whose output is the spoken language's code."""
+    return build_speech_to_text_generate_request(
+        audio_bytes=audio_bytes,
+        filename=filename,
+        content_type=content_type,
+        model=model,
+        language=None,
+        prompt=None,
+        temperature=None,
+        max_new_tokens=1,
+        detect_language=True,
+    )
+
+
 async def detect_speech_language(
     client: Client,
     *,
@@ -257,16 +284,11 @@ async def detect_speech_language(
     request_id: str,
 ) -> str | None:
     """Identify the spoken language with one greedy decoder step."""
-    gen_req = build_speech_to_text_generate_request(
+    gen_req = build_language_detection_request(
         audio_bytes=audio_bytes,
         filename=filename,
         content_type=content_type,
         model=model,
-        language=None,
-        prompt=None,
-        temperature=None,
-        max_new_tokens=1,
-        detect_language=True,
     )
     try:
         result = await client.completion(gen_req, request_id=f"{request_id}-lang")

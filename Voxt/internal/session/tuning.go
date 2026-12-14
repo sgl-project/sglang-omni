@@ -55,7 +55,7 @@ func (r *run) clean() cleanTuning {
 		turnsAfter: time.Duration(or(t.EarlyCleanAfterSec, int(earlyCleanAfter/time.Second))) * time.Second, separateParts: t.SeparateParts,
 		carrySentence:  t.CarrySentence,
 		liveBlockChars: or(t.LiveBlockChars, compose.PieceChars), contextChars: or(t.LiveContextChars, compose.PieceChars),
-		headPauseMS: or(t.HeadPauseMS, headHangover), headAsks: or(t.HeadAsks, headAsks), headKeep: or(t.HeadKeep, headKeep),
+		headPauseMS: or(t.HeadPauseMS, headHangover), headAsks: or(t.HeadAsks, HeadAsks), headKeep: or(t.HeadKeep, headKeep),
 		liveMaxTerms: or(t.LiveMaxTerms, compose.GlossaryAllUpTo), liveOnLocalLLM: t.LiveOnLocalLLM,
 	}
 }

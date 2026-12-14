@@ -1,0 +1,3 @@
+/* English, Voxt's development region, takes the permission prompts of
+   Info.plist (mygo.json, macos.infoPlist) as they are. This folder lists
+   English among the bundle's localizations, beside zh-Hans.lproj. */

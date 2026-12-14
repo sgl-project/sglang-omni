@@ -193,6 +193,7 @@ def test_residency_cycles_restore_values_without_replacing_tied_parameters() -> 
 
 
 @pytest.mark.accelerator
+@pytest.mark.serial
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch_memory_saver is None,
     reason="CUDA and torch_memory_saver are required",

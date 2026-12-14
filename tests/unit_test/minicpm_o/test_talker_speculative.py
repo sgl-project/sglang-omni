@@ -312,11 +312,10 @@ def test_verify_rows_count_the_drafts_before_them(dtype: torch.dtype) -> None:
 @pytest.mark.accelerator
 @pytest.mark.parametrize("is_all_greedy", [False, True], ids=["mixed", "all-greedy"])
 @pytest.mark.parametrize("is_compiled", [False, True], ids=["eager", "compiled"])
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 def test_target_distribution_matches_the_native_sampler(
-    dtype: torch.dtype, is_compiled: bool, is_all_greedy: bool
+    is_compiled: bool, is_all_greedy: bool
 ) -> None:
-    """Verification preserves the head-dtype rounding of the plain sampler's distribution."""
+    """Verification draws from the plain sampler's distribution on the fp32 logits the talker hands both."""
     require_cuda()
     torch.manual_seed(21)
     device = torch.device("cuda")
@@ -339,7 +338,7 @@ def test_target_distribution_matches_the_native_sampler(
         state.is_all_greedy.fill_(True)
     else:
         pass
-    logits = (torch.randn(4, SAMPLER_VOCAB_SIZE, device=device) * 3).to(dtype)
+    logits = torch.randn(4, SAMPLER_VOCAB_SIZE, device=device) * 3
     logits[3].zero_()
     logits[3, SAMPLER_VOCAB_SIZE - 2] = ROUNDING_TIE_LOGIT
     native_distribution = sample_native_distribution(
@@ -764,7 +763,8 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
         rows = torch.tensor([slot for _, slot, _, _ in requests])
         prompt_lengths = torch.full_like(rows, 12)
         with get_context().override_server_args(
-            enable_deterministic_inference=deterministic
+            enable_deterministic_inference=deterministic,
+            speculative_algorithm="DSPARK",
         ):
             batch = ScheduleBatch(
                 reqs=[
@@ -1002,7 +1002,7 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
         device=device.type,
         attn_backend=SimpleNamespace(needs_cpu_seq_lens=False),
         decode_cuda_graph_runner=SimpleNamespace(can_run_graph=Mock(return_value=True)),
-        kv_index_translator=None,
+        runner_ids=None,
         forward=replay_draft,
     )
     graphs = ExactAcceptGraphs(
@@ -1011,7 +1011,6 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
         rows=rows,
         draft_tokens=hook.out,
         shaped_draft_logits=hook.corrected_out,
-        target_logits_dtype=dtype,
         fallback=accept_block,
         backend=current_platform.get_device_graph_backend(device),
         device=device,
@@ -1051,7 +1050,7 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
                 positions_2d=verify_positions[:count],
                 verify_cache_loc=verify_cache_slots[:count].flatten(),
                 verify_cache_loc_2d=verify_cache_slots[:count],
-                kv_loc_plan=kv_location_plan,
+                iteration_ids=kv_location_plan,
             ),
             bs=count,
             device=device.type,
@@ -1110,10 +1109,7 @@ def test_seeded_padded_replays_follow_the_current_requests(dtype: torch.dtype) -
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_accept_graphs_replay_the_greedy_verify_on_the_folded_block(
-    dtype: torch.dtype,
-) -> None:
+def test_accept_graphs_replay_the_greedy_verify_on_the_folded_block() -> None:
     require_cuda()
     device = torch.device("cuda")
     torch.manual_seed(4)
@@ -1130,7 +1126,6 @@ def test_accept_graphs_replay_the_greedy_verify_on_the_folded_block(
         rows=rows,
         draft_tokens=draft_tokens_buffer,
         shaped_draft_logits=shaped_buffer,
-        target_logits_dtype=dtype,
         fallback=accept_block,
         backend=current_platform.get_device_graph_backend(device),
         device=device,
@@ -1146,7 +1141,7 @@ def test_accept_graphs_replay_the_greedy_verify_on_the_folded_block(
     )
     base_logits = torch.randn(3, gamma, VOCAB_SIZE, device=device)
     previous = torch.tensor([3, 1, 2], device=device)
-    target_logits = torch.randn(3 * (gamma + 1), VOCAB_SIZE, device=device, dtype=dtype)
+    target_logits = torch.randn(3 * (gamma + 1), VOCAB_SIZE, device=device)
     target_logits[0].fill_(-9.0)
     target_logits[0, 1] = 0.58984375
     target_logits[0, 3] = 1.0
@@ -1228,10 +1223,7 @@ def test_accept_graphs_replay_the_greedy_verify_on_the_folded_block(
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
-def test_accept_graphs_keep_the_native_batch_branch_when_slots_change(
-    dtype: torch.dtype,
-) -> None:
+def test_accept_graphs_keep_the_native_batch_branch_when_slots_change() -> None:
     """A padded replay follows the real batch's greedy flag after both load and gather."""
     require_cuda()
     torch.manual_seed(7)
@@ -1258,12 +1250,11 @@ def test_accept_graphs_keep_the_native_batch_branch_when_slots_change(
         rows=sampling_rows,
         draft_tokens=draft_buffer,
         shaped_draft_logits=proposal_buffer,
-        target_logits_dtype=dtype,
         fallback=accept_block,
         backend=current_platform.get_device_graph_backend(device),
         device=device,
     )
-    logits = torch.zeros(count, SAMPLER_VOCAB_SIZE, dtype=dtype, device=device)
+    logits = torch.zeros(count, SAMPLER_VOCAB_SIZE, device=device)
     logits[:, distinct_token] = ROUNDING_TIE_LOGIT
     target_logits = logits.repeat_interleave(gamma + 1, dim=0)
     slots = TalkerSlotState.allocate(
@@ -1337,7 +1328,6 @@ def test_accept_graphs_follow_loaded_native_sorting_metadata(
         rows=rows,
         draft_tokens=tokens,
         shaped_draft_logits=proposal,
-        target_logits_dtype=torch.bfloat16,
         fallback=accept_block,
         backend=current_platform.get_device_graph_backend(device),
         device=device,
@@ -1372,7 +1362,7 @@ def test_accept_graphs_follow_loaded_native_sorting_metadata(
                 max_top_k=state.max_top_k,
                 need_top_filtering=state.need_top_filtering,
             )
-        logits = torch.zeros(count, vocab, dtype=torch.bfloat16, device=device)
+        logits = torch.zeros(count, vocab, device=device)
         logits[:, distinct_token] = ROUNDING_TIE_LOGIT
         if mode == "unfiltered":
             logits[1].fill_(float("-inf"))

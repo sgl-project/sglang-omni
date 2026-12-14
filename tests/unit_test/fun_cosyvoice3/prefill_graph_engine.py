@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import copy
 import dataclasses
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from sglang_omni.models.fun_cosyvoice3.sglang_model import (
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.utils.port_claim import claim_tcp_port
 
 HIDDEN_SIZE = 128
 TEXT_VOCAB_SIZE = 1000
@@ -197,6 +199,7 @@ def main() -> None:
     parser.add_argument("--checkpoint-directory", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args()
+    os.environ["MASTER_PORT"] = str(claim_tcp_port())
     write_synthetic_checkpoint(arguments.checkpoint_directory)
     engine_builder_module.CosyVoice3Tokenizer = UnusedPreprocessingModel
     engine_builder_module.SpeechTokenizerV3 = UnusedPreprocessingModel

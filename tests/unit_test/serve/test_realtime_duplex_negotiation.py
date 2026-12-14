@@ -23,6 +23,16 @@ IMAGE_CAPABILITIES = Capabilities(
     input_modalities=("audio", "image"), image_frames_per_unit=FRAMES_BY_SLICES
 )
 REFERENCE = {"media_type": "audio/wav", "data": wav_reference()}
+DELEGATE_TOOL: JsonObject = {
+    "type": "function",
+    "name": "delegate",
+    "description": "Hand a task to the client.",
+    "parameters": {
+        "type": "object",
+        "properties": {"task": {"type": "string"}},
+        "required": ["task"],
+    },
+}
 
 
 def build_negotiation(
@@ -56,6 +66,7 @@ def test_empty_update_grants_deployment_defaults() -> None:
     }
     assert granted["native_full_duplex"] is True
     assert granted["client_commit"] is False
+    assert granted["supports_priority_output_control"] is False
     assert granted["native_unit_ms"] == 20
     assert granted["microturn_ms"] is None
     assert granted["limits"] == asdict(limits)
@@ -123,6 +134,29 @@ def test_requested_microturn_is_rejected_without_failing_the_update() -> None:
     ]
 
 
+def test_priority_output_control_is_explicit_and_admission_only() -> None:
+    negotiation = build_negotiation(
+        Capabilities(
+            output_modalities=("text", "audio"),
+            max_granted_modalities=2,
+            supports_priority_output_control=True,
+        )
+    )
+    config, granted = negotiation.negotiate(
+        {}, "CREATED", {"sglang": {"priority_output_control": True}}
+    )
+
+    assert config["sglang"]["priority_output_control"] is True
+    assert granted["supports_priority_output_control"] is True
+    with pytest.raises(ProtocolError) as exc_info:
+        negotiation.negotiate(
+            config,
+            "OPEN",
+            {"sglang": {"priority_output_control": False}},
+        )
+    assert exc_info.value.code == "invalid_state"
+
+
 @pytest.mark.parametrize(
     ("patch", "code", "param"),
     [
@@ -154,6 +188,11 @@ def test_requested_microturn_is_rejected_without_failing_the_update() -> None:
             "session.sglang.reference_audio",
         ),
         (
+            {"sglang": {"priority_output_control": True}},
+            "not_applicable",
+            "session.sglang.priority_output_control",
+        ),
+        (
             {"sglang": {"max_slice_nums": 1}},
             "not_applicable",
             "session.sglang.max_slice_nums",
@@ -163,6 +202,7 @@ def test_requested_microturn_is_rejected_without_failing_the_update() -> None:
             "invalid_request",
             "session.sglang.max_slice_nums",
         ),
+        ({"tool_choice": "required"}, "not_applicable", "session.tool_choice"),
     ],
 )
 def test_unsupported_configuration_is_rejected(
@@ -212,6 +252,30 @@ def test_a_session_picks_only_a_voice_the_deployment_lists() -> None:
             "not_applicable",
             "session.sglang.voice",
         )
+
+
+def test_a_session_takes_tools_that_name_only_the_functions_it_calls() -> None:
+    """The session refused every update that declared tools, as OpenAI Realtime clients send them with the rest of their settings, so such a client could not configure it."""
+    negotiation = build_negotiation(Capabilities(function_names=("delegate",)))
+    current, _ = negotiation.negotiate(
+        {}, "CREATED", {"tools": [DELEGATE_TOOL], "tool_choice": "auto"}
+    )
+    described_again = {**DELEGATE_TOOL, "description": "Run a task."}
+
+    config, _ = negotiation.negotiate(current, "OPEN", {"tools": [described_again]})
+    with pytest.raises(ProtocolError) as exc_info:
+        negotiation.negotiate(
+            current,
+            "OPEN",
+            {"tools": [DELEGATE_TOOL, {"type": "function", "name": "get_weather"}]},
+        )
+
+    assert current["tools"] == [DELEGATE_TOOL]
+    assert config["tools"] == [described_again]
+    assert (exc_info.value.code, exc_info.value.param) == (
+        "not_applicable",
+        "session.tools",
+    )
 
 
 def test_open_session_merges_patch_into_current_configuration() -> None:

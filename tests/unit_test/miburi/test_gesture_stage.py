@@ -6,162 +6,37 @@ import numpy as np
 import pytest
 import torch
 
-from sglang_omni.models.miburi.architecture import (
-    SPEECH_AUDIO_CODEBOOKS,
-    GestureLMSpec,
-    MotionCodecSpec,
-)
+from sglang_omni.models.miburi.architecture import SPEECH_AUDIO_CODEBOOKS
 from sglang_omni.models.miburi.batching import GestureBatch
-from sglang_omni.models.miburi.components.gesture_model import GestureModel
-from sglang_omni.models.miburi.components.motion_codec import MotionCodec
 from sglang_omni.models.miburi.formats import (
-    EXPRESSION_FEATURES,
     FEATURES_PER_FRAME,
     MOTION,
     POSE_FEATURES,
     ROOT_FEATURES,
     SMPLX_MOTION,
 )
-from sglang_omni.models.miburi.loading import GestureRuntime, GestureSampling
-from sglang_omni.models.miburi.motion import ROOT_START_POSITION_M, BodyPartMasks
-from sglang_omni.models.miburi.stages import GestureHooks
+from sglang_omni.models.miburi.loading import GestureRuntime
+from sglang_omni.models.miburi.motion import ROOT_START_POSITION_M
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import SessionAppend, SessionContext
-
-CODEBOOK_SIZE = 16
-TEXT_VOCAB = 32
-AUDIO_VOCAB = 16
-TINY_LM = GestureLMSpec(
-    codebooks_per_part=(2, 2, 1),
-    codebook_size=CODEBOOK_SIZE,
-    dim=32,
-    codebook_dim=8,
-    condition_dim=16,
-    text_vocab=TEXT_VOCAB,
-    audio_vocab=AUDIO_VOCAB,
-    ffn_dim=84,
-    temporal_layers=1,
-    depth_layers=1,
-    num_speakers=4,
+from tests.unit_test.fixtures.miburi import (
+    LOUD,
+    ROOT_TRANSLATION,
+    SILENT,
+    TINY_LM,
+    agent_frames,
+    append,
+    rows,
+    run_session,
+    tiny_gesture,
+    warmed_hooks,
 )
-CODEC_FEATURES = (43 * 6, 9 * 6 + 3 + 4, 6 + 100)
-ROOT_TRANSLATION = POSE_FEATURES + EXPRESSION_FEATURES
-LOUD = 1.0
-SILENT = 0.0
-
-
-def tiny_codec(features: int, codebooks: int) -> MotionCodec:
-    codec = MotionCodec(
-        MotionCodecSpec(
-            features=features,
-            codebooks=codebooks,
-            num_layers=1,
-            num_heads=2,
-            dim=32,
-            codebook_dim=8,
-            # Note (Junnan Li): A random LM can sample the pad code on codebook 0, so the codec needs a row for it.
-            codebook_size=CODEBOOK_SIZE + 1,
-            ffn_dim=64,
-            n_filters=8,
-            residual_blocks=1,
-        )
-    )
-    for layer in codec.quantizer.vq.layers:
-        # Note (Junnan Li): A fresh codebook is all zeros, which would decode every code to the same motion.
-        layer.codebook.embedding_sum.normal_()
-    return codec
 
 
 @pytest.fixture(scope="module")
 def gesture() -> GestureRuntime:
-    torch.manual_seed(0)
-    return GestureRuntime(
-        model=GestureModel(TINY_LM),
-        codecs=tuple(
-            tiny_codec(features, codebooks)
-            for features, codebooks in zip(
-                CODEC_FEATURES, TINY_LM.codebooks_per_part, strict=True
-            )
-        ),
-        sampling=GestureSampling(
-            cfg_coef=1.3,
-            temporal_temperature=0.9,
-            temporal_top_p=0.8,
-            depth_temperature=0.9,
-            depth_top_p=0.95,
-        ),
-        speaker_id=1,
-        idle_upper_codes=torch.randint(0, CODEBOOK_SIZE, (1, 2, 30)),
-        idle_face_codes=torch.randint(0, CODEBOOK_SIZE, (1, 1, 5)),
-        masks=BodyPartMasks.smplx(),
-        motion_fps=25.0,
-        device=torch.device("cpu"),
-    )
-
-
-def warmed_hooks(gesture: GestureRuntime, max_open_sessions: int) -> GestureHooks:
-    hooks = GestureHooks(gesture, max_open_sessions)
-    hooks.warm_up_serving_thread()
-    return hooks
-
-
-def agent_frames(seed: int, energies: list[float]) -> list[dict[str, list]]:
-    generator = torch.Generator().manual_seed(seed)
-    text_ids = torch.randint(0, TEXT_VOCAB, (len(energies),), generator=generator)
-    codes = torch.randint(0, AUDIO_VOCAB, (len(energies), 8), generator=generator)
-    bounds = [(0, 2)] + [(start, start + 1) for start in range(2, len(energies))]
-    return [
-        {
-            "text_ids": text_ids[start:end].tolist(),
-            "audio_codes": codes[start:end].tolist(),
-            "audio_energy": energies[start:end],
-        }
-        for start, end in bounds
-    ]
-
-
-def append(
-    hooks: GestureHooks,
-    identity: SessionIdentity,
-    seq: int,
-    frames: dict[str, list],
-    emitted: list[TimedChunk],
-    *,
-    eos: bool = False,
-) -> None:
-    hooks.append(
-        TimedChunk(
-            "speech_tokens", 0.0, 80.0 * len(frames["text_ids"]), seq, frames, eos=eos
-        ),
-        StagePayload(
-            request_id=f"{identity.id}-{seq}", request=OmniRequest(inputs=None), data={}
-        ),
-        SessionContext(
-            session_identity=identity, cancelled=threading.Event(), emit=emitted.append
-        ),
-    )
-
-
-def run_session(
-    hooks: GestureHooks, name: str, seed: int, units: list[dict[str, list]]
-) -> list[TimedChunk]:
-    identity = SessionIdentity(name)
-    hooks.open(identity, OmniRequest(inputs=None, params={"seed": seed}))
-    emitted: list[TimedChunk] = []
-    for seq, frames in enumerate(units):
-        append(hooks, identity, seq, frames, emitted)
-    hooks.close(identity)
-    return emitted
-
-
-def rows(chunks: list[TimedChunk]) -> np.ndarray:
-    return np.concatenate(
-        [
-            np.frombuffer(chunk.payload, "<f4").reshape(-1, FEATURES_PER_FRAME)
-            for chunk in chunks
-        ]
-    )
+    return tiny_gesture(torch.device("cpu"))
 
 
 def test_each_agent_frame_gives_one_80_ms_motion_chunk_on_the_frame_clock(gesture):

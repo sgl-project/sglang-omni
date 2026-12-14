@@ -135,12 +135,14 @@ def test_whisper_prefill_replay_preserves_encoder_metadata(
         encoder_lens_cpu=None,
         encoder_cached=None,
         encoder_out_cache_loc=None,
+        rids=None,
     )
     live_batch = SimpleNamespace(
         forward_mode=forward_mode,
         encoder_lens_cpu=[7, 5],
         encoder_cached=[False, True],
         encoder_out_cache_loc=torch.tensor([11, 12, 13]),
+        rids=["first", "second"],
     )
     monkeypatch.setattr(
         WhisperPrefillCudaGraphRunner.__mro__[1],
@@ -154,6 +156,7 @@ def test_whisper_prefill_replay_preserves_encoder_metadata(
     assert replay_batch.encoder_lens_cpu == live_batch.encoder_lens_cpu
     assert replay_batch.encoder_cached == live_batch.encoder_cached
     assert replay_batch.encoder_out_cache_loc is live_batch.encoder_out_cache_loc
+    assert replay_batch.rids == live_batch.rids
 
 
 @pytest.mark.parametrize(

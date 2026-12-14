@@ -65,8 +65,15 @@ class MinPDFlashWorker(DFlashWorkerV2):
         prefix_lens: torch.Tensor,
         bs: int,
         target_predict: torch.Tensor | None = None,
+        cutoff_verify_lens: torch.Tensor | None = None,
+        verify_shard: torch.Tensor | None = None,
     ) -> tuple[
-        torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor | None,
+        torch.Tensor | None,
     ]:
         # A selector or LiLiCorr draft samples its candidates, so SGLang's verify keeps them.
         selector_sample = self._selector_sample  # noqa: leading-underscore
@@ -85,6 +92,8 @@ class MinPDFlashWorker(DFlashWorkerV2):
                 prefix_lens=prefix_lens,
                 bs=bs,
                 target_predict=target_predict,
+                cutoff_verify_lens=cutoff_verify_lens,
+                verify_shard=verify_shard,
             )
         else:
             pass
@@ -112,5 +121,6 @@ class MinPDFlashWorker(DFlashWorkerV2):
             commit_lengths,
             bonus,
             committed_tokens,
+            None,
             None,
         )

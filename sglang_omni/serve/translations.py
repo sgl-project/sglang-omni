@@ -82,6 +82,14 @@ def register_translations(app: FastAPI) -> None:
                 f"{TRANSLATIONS_ENDPOINT}.",
                 param="beam_width",
             )
+        elif form.stream and (
+            form.return_no_speech_prob or form.return_language_probability
+        ):
+            return invalid_request(
+                "return_no_speech_prob and return_language_probability come with "
+                "the final translation; set stream=false",
+                param="stream",
+            )
         else:
             pass
 
@@ -179,6 +187,9 @@ def register_translations(app: FastAPI) -> None:
         except HTTPException as exc:
             return http_exception_response(exc, param=None)
 
+        adapter = speech_to_text.resolve_speech_to_text_adapter(
+            getattr(app.state, "architectures", None)
+        )
         try:
             # note (Junnan Li): verbose_json keeps transcription parity: with no
             # segment-timestamp channel, the shared adapter emits one placeholder
@@ -188,14 +199,28 @@ def register_translations(app: FastAPI) -> None:
                 response_format=form.response_format,
                 endpoint_path=TRANSLATIONS_ENDPOINT,
                 task="translate",
-                language=language,
+                language=adapter.reported_language(language),
                 audio_bytes=audio_bytes,
                 architectures=getattr(app.state, "architectures", None),
                 duration_s=duration_s,
                 response_formats=TRANSLATION_RESPONSE_FORMATS,
                 finish_reason=result.finish_reason,
                 sglext=build_sglext(
-                    form.return_spec_tokens_details, result.spec_tokens_details
+                    form.return_spec_tokens_details,
+                    result.spec_tokens_details,
+                    no_speech_prob=(
+                        result.no_speech_prob if form.return_no_speech_prob else None
+                    ),
+                    language_probability=(
+                        result.language_probability
+                        if form.return_language_probability
+                        else None
+                    ),
+                    language=(
+                        adapter.reported_language(result.language or language)
+                        if form.return_language_probability
+                        else None
+                    ),
                 ),
             )
         except HTTPException as exc:
