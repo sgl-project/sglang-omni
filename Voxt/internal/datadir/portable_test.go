@@ -1,6 +1,7 @@
 package datadir
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -111,6 +112,21 @@ func TestWritePortableKeys(t *testing.T) {
 	}
 	if len(got.Keys) != 2 || got.Keys["llm.deepseek"] != "sk-1" || got.Keys["asr.aliyun"] != "sk-2" {
 		t.Fatalf("keys = %v", got.Keys)
+	}
+
+	// Imported as a whole library, the file leaves its keys behind.
+	dir := t.TempDir()
+	if err := StageImport(ctx, dir, file); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, importedDB+"*")) // the database and any journal beside it
+	for _, f := range files {
+		if b, err := os.ReadFile(f); err != nil || bytes.Contains(b, []byte("sk-1")) {
+			t.Fatalf("%s still holds an API key (%v)", filepath.Base(f), err)
+		}
+	}
+	if len(files) == 0 {
+		t.Fatal("nothing staged")
 	}
 }
 
