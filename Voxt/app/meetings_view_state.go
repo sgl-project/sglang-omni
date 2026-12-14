@@ -162,7 +162,7 @@ type meetingDetailStateInput struct {
 	// FinishingSince: when this meeting began finishing, while it does.
 	FinishingSince time.Time
 	AudioReady     bool
-	MTDInstalled   bool // the diarizer that labels the other side as Speaker 1–4
+	MTDInstalled   bool // MOSS labels remote speakers after the meeting.
 	ReadingFont    string
 	Playback       meetingPlaybackStateInput
 }
@@ -236,7 +236,6 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		CanContinue:    stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing,
 		DeleteDisabled: input.MeetingActive && stored.Status == store.MeetingRecording,
 		HasTranscript:  len(input.Segments) > 0,
-		SpeakerHelp:    stored.Status == store.MeetingDone && stored.Mode == store.MeetingModeMeeting && !input.MTDInstalled && !meetingHasNumberedSpeaker(input.Segments),
 		ReadingFont:    input.ReadingFont,
 		Playback: meetingPlaybackViewState{
 			Available: input.AudioReady, Playing: input.Playback.Playing, Highlight: input.Playback.Highlight,
@@ -271,6 +270,8 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		state.Segments = append(state.Segments, meetingSegmentViewStateFromStore(translator, segment, names))
 	}
 	state.Voices = meetingVoices(translator, input.Segments, names)
+	state.SpeakerHelp = stored.Status == store.MeetingDone && stored.Mode == store.MeetingModeMeeting &&
+		!input.MTDInstalled && len(state.Voices) == 0
 	return state
 }
 
@@ -281,7 +282,7 @@ func meetingVoices(translator *i18n.Translator, segments []store.MeetingSegment,
 	seen := map[string]bool{}
 	for _, segment := range segments {
 		id := segment.Speaker
-		if seen[id] || len(id) < 2 || id[0] != 's' || strings.TrimLeft(id[1:], "0123456789") != "" {
+		if seen[id] || !meeting.IsNumberedSpeaker(id) {
 			continue
 		}
 		seen[id] = true
@@ -415,17 +416,6 @@ func meetingViewSpeakerText(translator *i18n.Translator, speaker string, names m
 	default:
 		return label
 	}
-}
-
-// meetingHasNumberedSpeaker reports whether a diarizer already labelled
-// the other side (speakers s1–s4).
-func meetingHasNumberedSpeaker(segments []store.MeetingSegment) bool {
-	for _, seg := range segments {
-		if len(seg.Speaker) == 2 && seg.Speaker[0] == 's' && seg.Speaker[1] >= '1' && seg.Speaker[1] <= '4' {
-			return true
-		}
-	}
-	return false
 }
 
 // meetingNameParts splits text at the names of numbered voices (two runes

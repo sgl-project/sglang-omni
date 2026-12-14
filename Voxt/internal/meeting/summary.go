@@ -141,23 +141,21 @@ func SpeakerLabel(speaker string, names map[string]string) string {
 	if n := strings.TrimSpace(names[speaker]); n != "" {
 		return n
 	}
-	if speaker == "me" {
-		return "Me"
-	}
 	switch speaker {
+	case "me":
+		return "Me"
 	case "":
 		return "Them"
-	default:
-		// "~3" is a tentative number (speaker_frames.go): shown the same.
-		for _, prefix := range []string{"s", "~"} {
-			if n, ok := strings.CutPrefix(speaker, prefix); ok {
-				if _, err := strconv.Atoi(n); err == nil {
-					return "Speaker " + n
-				}
-			}
-		}
-		return speaker
 	}
+	// Preview numbers look like confirmed ones but cannot be renamed.
+	id := speaker
+	if n, ok := strings.CutPrefix(speaker, "~"); ok {
+		id = "s" + n
+	}
+	if IsNumberedSpeaker(id) {
+		return "Speaker " + id[1:]
+	}
+	return speaker
 }
 
 // TranscriptRecord formats segments for summary prompts (Voxt 1.x llmInputText).

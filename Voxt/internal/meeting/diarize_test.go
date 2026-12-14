@@ -275,11 +275,10 @@ func TestMTDSpeakerNumbers(t *testing.T) {
 			t.Errorf("mtdSpeaker(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if got := SpeakerLabel("s5", nil); got != "Speaker 5" {
-		t.Errorf("SpeakerLabel(s5) = %q", got)
-	}
-	if got := SpeakerLabel("", nil); got != "Them" {
-		t.Errorf("SpeakerLabel(\"\") = %q", got)
+	for id, want := range map[string]string{"s5": "Speaker 5", "s11": "Speaker 11", "~3": "Speaker 3", "": "Them", "s+5": "s+5", "s0": "s0", "s01": "s01"} {
+		if got := SpeakerLabel(id, nil); got != want {
+			t.Errorf("SpeakerLabel(%q) = %q, want %q", id, got, want)
+		}
 	}
 }
 

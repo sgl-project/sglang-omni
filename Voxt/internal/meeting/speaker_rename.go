@@ -8,6 +8,11 @@ import (
 	"strings"
 )
 
+// IsNumberedSpeaker reports whether a voice has a confirmed, renameable ID.
+func IsNumberedSpeaker(voice string) bool {
+	return speakerNumber(voice) != 0
+}
+
 func speakerNumber(voice string) int {
 	number, ok := strings.CutPrefix(voice, "s")
 	n, err := strconv.Atoi(number)
@@ -25,7 +30,7 @@ func (m *Manager) RenameSpeakers(ctx context.Context, id string, names map[strin
 	}
 	clean := map[string]string{}
 	for voice, name := range names {
-		if speakerNumber(voice) == 0 {
+		if !IsNumberedSpeaker(voice) {
 			continue // No self, tentative or unnumbered labels.
 		}
 		clean[voice] = cleanSpeakerName(name)
