@@ -17,6 +17,7 @@ from sglang_omni.proto.streams import PCM16, control_type
 from sglang_omni.scheduling.session import SessionContext
 
 
+@pytest.mark.accelerator
 @pytest.mark.skipif(
     os.environ.get("FISH_ATD_TRUST_CHECKPOINT_CODE") != "1"
     or not os.environ.get("FISH_ATD_CHECKPOINT_DIR"),

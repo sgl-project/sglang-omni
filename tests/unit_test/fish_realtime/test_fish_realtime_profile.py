@@ -2,7 +2,6 @@
 """The Fish turn-based profile wires raw input and reply controls exactly once."""
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -20,8 +19,7 @@ from sglang_omni.proto.streams import (
     TRUNCATE,
 )
 from sglang_omni.serve.realtime.session_bridge import capabilities_of
-
-PROFILE = Path(__file__).resolve().parents[3] / "examples/fish_realtime/session.yaml"
+from tests.unit_test.fixtures.fish_realtime_fakes import PROFILE
 
 
 def test_fish_profile_is_turn_based_and_has_one_speech_owner():

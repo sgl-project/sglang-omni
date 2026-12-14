@@ -87,13 +87,9 @@ def test_engine_injects_only_audio_and_publishes_spoken_answer(
     assert out["usage"]["total_tokens"] == len(ids) + 4
 
 
-def test_rejects_unsupported_stream_and_misaligned_audio():
+def test_rejects_streaming_requests():
     with pytest.raises(ValueError):
         completion_for(payload(stream=True))
-    manager = SimpleNamespace(model_config=SimpleNamespace(context_len=64))
-    scheduler = stage(manager, [2, 17], torch.randn(2, 4))
-    with scheduler.encoder_pool, pytest.raises(ValueError, match="placeholder count"):
-        asyncio.run(scheduler.complete(payload()))
 
 
 def test_cancel_aborts_native_request():

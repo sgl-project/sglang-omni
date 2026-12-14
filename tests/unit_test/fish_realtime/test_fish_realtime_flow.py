@@ -20,20 +20,35 @@ from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
+    COMMIT,
     CONFIGURE,
     INTERRUPT,
     PCM16,
     PCM_F32,
+    SEGMENTATION_MODE,
     SERVER_VAD,
-    SESSION_CONTROL,
     TEXT_DELTA,
     TURN_DONE,
+    TURN_INTERRUPTED,
     control_type,
     edge_event,
     is_interrupted_reply,
 )
 from sglang_omni.scheduling.session import SessionContext
-from tests.unit_test.fish_realtime.test_fish_realtime_profile import PROFILE
+from tests.unit_test.fixtures.fish_realtime_fakes import (
+    PROFILE,
+    DialogSession,
+    FakeThinker,
+    atd_chunk,
+    audio_frames,
+    events,
+    internal_chunk,
+    pcm_chunk,
+    texts,
+)
+
+ATD_FIRST_FRAME_MS = 335
+ATD_FRAME_MS = 320
 
 
 @pytest.mark.parametrize("select_at", ["open", "configure"])
@@ -203,118 +218,104 @@ async def test_pcm_to_eager_draft_commit_and_speech():
 
 @pytest.mark.asyncio
 async def test_resumed_speech_retracts_draft_and_barge_in_retires_one_reply():
+    """Resumed speech cancels the eager draft and keeps it out of history; a backchannel leaves the reply alone and a new turn interrupts it once."""
     config = ConfigManager.from_file(str(PROFILE)).config.component_graph()
-    dialog = COMPONENTS.build(config.node("dialog").component)
-    output = []
-    dialog.emit = output.append
-    started = asyncio.Event()
-    cancelled = asyncio.Event()
-    prompts = []
-
-    async def chat(messages):
-        prompts.append(messages)
-        if len(prompts) == 1:
-            started.set()
-            try:
-                await asyncio.Future()
-            finally:
-                cancelled.set()
-        return "Second answer.", False
-
-    dialog.complete = chat
-
-    async def token(name):
-        await dialog.handle(
-            TimedChunk(
-                "control",
-                dialog.end_ms,
-                0,
-                0,
-                {
-                    "type": "fish.atd",
-                    "token": f"<|user_{name}|>",
-                    "t_ms": dialog.end_ms,
-                },
-                format="session_internal",
-            )
+    thinker = FakeThinker("Second answer.", hold_first=True)
+    async with DialogSession(thinker, config.node("dialog").component) as session:
+        await session.send(
+            pcm_chunk(0, 20),
+            atd_chunk("user_turn_taken", 20),
+            atd_chunk("user_turn_end_eager", 20),
         )
+        await thinker.requests(1)
+        await session.send(atd_chunk("user_turn_resumed", 20))
+        assert thinker.cancelled.is_set()
+        await session.send(pcm_chunk(20, 20), atd_chunk("user_turn_end", 40))
+        await session.until_text()
+        await session.send(atd_chunk("user_backchannel", 40))
+        assert not events(session.outputs, TURN_INTERRUPTED)
+        await session.send(atd_chunk("user_turn_taken", 40))
+    assert len(events(session.outputs, TURN_INTERRUPTED)) == 1
+    assert texts(session.outputs) == ["Second answer."]
+    answered = thinker.prompts[1]
+    assert [message["role"] for message in answered] == ["system", "user"]
+    assert audio_frames(answered[-1]) == 640
 
-    try:
-        await dialog.handle(TimedChunk("audio", 0, 20, 0, bytes(640), format=PCM16))
-        await token("turn_taken")
-        await token("turn_end_eager")
-        await asyncio.wait_for(started.wait(), 1)
-        await token("turn_resumed")
-        assert cancelled.is_set() and not dialog.active and not dialog.history
-        await dialog.handle(TimedChunk("audio", 20, 20, 1, bytes(640), format=PCM16))
-        await token("turn_end")
-        await asyncio.wait_for(dialog.publication, 1)
-        assert len(prompts) == 2 and dialog.active
-        audio = prompts[-1][-1]["content"][0]["input_audio"]["data"]
-        with wave.open(io.BytesIO(base64.b64decode(audio))) as source:
-            assert source.getnframes() == 640
-        await token("backchannel")
-        assert dialog.active and not dialog.speaking
-        await token("turn_taken")
-        assert not dialog.active and dialog.speaking
-        assert sum(control_type(c) == "turn.interrupted" for c in output) == 1
-        assert sum(c.format == TEXT_DELTA for c in output) == 1
-    finally:
-        await dialog.close()
+
+class RecordingAtdEngine:
+    """Stands in for the ATD model and records the playback state of each 320 ms decision."""
+
+    def __init__(self) -> None:
+        self.playing: list[bool] = []
+
+    def reset(self) -> None:
+        pass
+
+    def step(self, samples: object, playing: bool = False) -> SimpleNamespace:
+        self.playing.append(playing)
+        return SimpleNamespace(decoded_token="<|background_user_silent|>")
 
 
 @pytest.mark.asyncio
 async def test_client_cancel_reaches_atd_when_playback_stop_is_fenced():
+    """A client cancel fences the dialog's own playback stop, so ATD learns of the stop from the interrupt and ignores the cancelled turn's late events."""
     config = ConfigManager.from_file(str(PROFILE)).config
     graph = config.session_graph()
-    dialog = COMPONENTS.build(config.component_graph().node("dialog").component)
-    detector = FishAtdHooks(SimpleNamespace(reset=lambda: None))
+    engine = RecordingAtdEngine()
+    detector = FishAtdHooks(engine)
     identity = SessionIdentity("fish-cancel", 0)
     detector.open(identity, OmniRequest(inputs=None))
-    fenced = None
-    delivered = []
+    context = SessionContext(
+        session_identity=identity, cancelled=threading.Event(), emit=lambda chunk: None
+    )
+    fenced_turns: list[int] = []
+    delivered: list[TimedChunk] = []
 
-    def route(chunk):
-        if fenced is not None and is_interrupted_reply(chunk, fenced):
-            return
-        for target, _ in graph.control_targets("dialog", edge_event(chunk)):
-            if target == "fish_atd":
-                detector.control(identity, chunk)
-                delivered.append(chunk)
+    def atd_hears_playback() -> bool:
+        if engine.playing:
+            start_ms = ATD_FIRST_FRAME_MS + ATD_FRAME_MS * (len(engine.playing) - 1)
+            duration_ms = ATD_FRAME_MS
+        else:
+            start_ms, duration_ms = 0, ATD_FIRST_FRAME_MS
+        detector.append(pcm_chunk(start_ms, duration_ms), SimpleNamespace(), context)
+        return engine.playing[-1]
 
-    async def chat(messages):
-        return "Answer.", False
+    class RoutedSession(DialogSession):
+        def record(self, chunk: TimedChunk) -> None:
+            super().record(chunk)
+            if fenced_turns and is_interrupted_reply(chunk, fenced_turns[0]):
+                return
+            else:
+                pass
+            for target, _ in graph.control_targets("dialog", edge_event(chunk)):
+                if target == "fish_atd":
+                    detector.control(identity, chunk)
+                    delivered.append(chunk)
+                else:
+                    pass
 
-    dialog.emit = route
-    dialog.complete = chat
+    dialog_config = config.component_graph().node("dialog").component
     try:
-        dialog.automatic = False
-        await dialog.handle(TimedChunk("audio", 0, 20, 0, bytes(640), format=PCM16))
-        await dialog.commit()
-        assert detector.playing
-        first_start = delivered[-1]
-        fenced = first_start.turn
-        cancel = TimedChunk(
-            "control",
-            20,
-            0,
-            0,
-            {"type": INTERRUPT},
-            format=SESSION_CONTROL,
-            turn=fenced,
-        )
-        await dialog.control(cancel)
-        assert [control_type(event) for event in delivered] == [
-            "fish.playback",
-            INTERRUPT,
-        ]
-        assert not detector.playing
-        detector.control(identity, first_start)
-        assert not detector.playing
-        await dialog.handle(TimedChunk("audio", 20, 20, 1, bytes(640), format=PCM16))
-        await dialog.commit()
-        detector.control(identity, cancel)
-        assert detector.playing and detector.turn == fenced + 1
+        async with RoutedSession(FakeThinker(), dialog_config) as session:
+            await session.send(
+                internal_chunk(SEGMENTATION_MODE, enabled=False),
+                pcm_chunk(0, 20),
+                control_chunk(COMMIT, 20),
+            )
+            assert atd_hears_playback()
+            first_start = delivered[-1]
+            fenced_turns.append(first_start.turn)
+            cancel = control_chunk(INTERRUPT, 20, turn=first_start.turn)
+            await session.control(cancel)
+            assert [control_type(event) for event in delivered] == [
+                "fish.playback",
+                INTERRUPT,
+            ]
+            assert not atd_hears_playback()
+            detector.control(identity, first_start)
+            assert not atd_hears_playback()
+            await session.send(pcm_chunk(20, 20), control_chunk(COMMIT, 40))
+            detector.control(identity, cancel)
+            assert atd_hears_playback()
     finally:
         detector.close(identity)
-        await dialog.close()

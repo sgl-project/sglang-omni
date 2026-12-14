@@ -1,266 +1,180 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Turn boundaries and reply delivery for Fish Realtime."""
-
-import base64
-import io
-import wave
+"""Turn boundaries and reply delivery for Fish Realtime, seen from the dialog's inputs, outputs and Thinker requests."""
 
 import pytest
 
-from sglang_omni.models.streaming_cascade.fish_dialog import (
-    FishDialog,
-    FishDialogConfig,
-    spoken_reply,
-)
-from sglang_omni.proto.session import TimedChunk
+from sglang_omni.models.streaming_cascade.base import control_chunk
+from sglang_omni.models.streaming_cascade.fish_dialog import FishDialogConfig
 from sglang_omni.proto.streams import (
     COMMIT,
-    PCM16,
     REPLY_TRUNCATED,
-    SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
+    SPEECH_STARTED,
     SPEECH_STOPPED,
     TURN_DONE,
-    control_type,
+    TURN_INTERRUPTED,
+    TURN_STARTED,
+)
+from tests.unit_test.fixtures.fish_realtime_fakes import (
+    DialogSession,
+    FakeThinker,
+    atd_chunk,
+    audio_frames,
+    events,
+    pcm_chunk,
+    texts,
 )
 
 
-def make_dialog() -> FishDialog:
-    config = FishDialogConfig(
-        kind="fish_audio_dialog", base_url="http://fish/v1", model="fish"
-    )
-    return FishDialog(config)
-
-
-def pcm_chunk(start_ms: float, duration_ms: float, payload: bytes) -> TimedChunk:
-    return TimedChunk("audio", start_ms, duration_ms, 0, payload, format=PCM16)
-
-
-async def atd(dialog: FishDialog, token: str, t_ms: float = 0.0, playing: bool = False):
-    await dialog.handle(
-        TimedChunk(
-            "control",
-            t_ms,
-            0,
-            0,
-            {
-                "type": "fish.atd",
-                "token": f"<|{token}|>",
-                "t_ms": t_ms,
-                "playing": playing,
-            },
-            format=SESSION_CONTROL_INTERNAL,
-        )
+def dialog_config(**settings: object) -> FishDialogConfig:
+    return FishDialogConfig(
+        kind="fish_audio_dialog", base_url="http://fish/v1", model="fish", **settings
     )
 
 
-def nframes(wav_b64: str) -> int:
-    with wave.open(io.BytesIO(base64.b64decode(wav_b64))) as source:
-        return source.getnframes()
-
-
-def sent_nframes(messages: list) -> int:
-    return nframes(messages[-1]["content"][0]["input_audio"]["data"])
-
-
-def test_spoken_reply_keeps_answer_cut_at_token_budget():
-    assert (
-        spoken_reply({"finish_reason": "length", "message": {"content": "answer"}})
-        == "answer"
-    )
-    assert spoken_reply({"finish_reason": "length", "message": {"content": ""}}) == ""
+def event_times_ms(outputs: list, event: str) -> list[float]:
+    return [chunk.payload["t_ms"] for chunk in events(outputs, event)]
 
 
 @pytest.mark.asyncio
-async def test_truncated_reply_flags_turn_done():
-    dialog = make_dialog()
-    output: list[TimedChunk] = []
-    dialog.emit = output.append
-
-    async def chat(messages):
-        return "answer", True
-
-    dialog.complete = chat
-    try:
-        await atd(dialog, "user_turn_taken", 0)
-        await dialog.handle(pcm_chunk(0, 20, bytes(640)))
-        await atd(dialog, "user_turn_end", 20)
-        await dialog.publication
-        done = [
-            c
-            for c in output
-            if control_type(c) == TURN_DONE and c.format == SESSION_CONTROL_INTERNAL
-        ]
-        assert len(done) == 1 and done[0].payload.get(REPLY_TRUNCATED) is True
-    finally:
-        await dialog.close()
-
-
-@pytest.mark.asyncio
-async def test_confirmed_end_without_taken_commits_candidate_speech():
-    dialog = make_dialog()
-    prompts: list[list] = []
-
-    async def chat(messages):
-        prompts.append(messages)
-        return "hi", False
-
-    dialog.emit = lambda chunk: None
-    dialog.complete = chat
-    try:
-        await dialog.handle(pcm_chunk(0, 20, bytes(640)))
-        await atd(dialog, "background_user_speak", 20)
-        assert not dialog.speaking
-        await atd(dialog, "user_turn_end", 20)
-        await dialog.publication
-        assert len(prompts) == 1 and dialog.active
-    finally:
-        await dialog.close()
-
-
-@pytest.mark.asyncio
-async def test_forced_end_reissues_full_audio_while_confirmed_end_reuses_draft():
-    async def run(end_token: str | None) -> tuple[list[int], int]:
-        dialog = make_dialog()
-        sent: list[int] = []
-
-        async def chat(messages):
-            sent.append(sent_nframes(messages))
-            return "ok", False
-
-        dialog.emit = lambda chunk: None
-        dialog.complete = chat
-        try:
-            await atd(dialog, "user_turn_taken", 0)
-            await dialog.handle(pcm_chunk(0, 20, bytes(640)))
-            await atd(dialog, "user_turn_end_eager", 20)
-            await dialog.request
-            await dialog.handle(pcm_chunk(20, 20, bytes(640)))
-            if end_token is None:
-                await dialog.handle(
-                    TimedChunk(
-                        "control", 40, 0, 0, {"type": COMMIT}, format=SESSION_CONTROL
-                    )
-                )
-            else:
-                await atd(dialog, end_token, 40)
-            await dialog.publication
-            return sent, nframes(dialog.history[-1].audio)
-        finally:
-            await dialog.close()
-
-    forced_sent, forced_history = await run(None)
-    assert forced_sent[-1] == 640 and forced_history == 640
-    confirmed_sent, confirmed_history = await run("user_turn_end")
-    assert confirmed_sent == [320] and confirmed_history == 640
-
-
-@pytest.mark.asyncio
-async def test_automatic_commit_ignores_residual_lookback():
-    dialog = make_dialog()
-
-    async def chat(messages):
-        return "x", False
-
-    dialog.emit = lambda chunk: None
-    dialog.complete = chat
-    try:
-        await atd(dialog, "user_turn_taken")
-        await dialog.handle(pcm_chunk(0, 20, bytes(640)))
-        await atd(dialog, "user_turn_end", 20)
-        await dialog.publication
-        await dialog.handle(pcm_chunk(20, 40, bytes(1280)))
-        await dialog.handle(
-            TimedChunk("control", 60, 0, 0, {"type": COMMIT}, format=SESSION_CONTROL)
+async def test_reply_cut_at_token_budget_is_spoken_and_flagged():
+    """A reply the Thinker cut at max_tokens is still spoken, and its turn.done says it was truncated."""
+    thinker = FakeThinker("answer", finish_reason="length")
+    async with DialogSession(thinker) as session:
+        await session.send(
+            atd_chunk("user_turn_taken", 0),
+            pcm_chunk(0, 20),
+            atd_chunk("user_turn_end", 20),
         )
-        assert dialog.turn == 1 and dialog.active and dialog.reply == "x"
-    finally:
-        await dialog.close()
+        await session.until(TURN_DONE, chunk_format=SESSION_CONTROL_INTERNAL)
+    done = events(session.outputs, TURN_DONE, SESSION_CONTROL_INTERNAL)
+    assert [chunk.payload.get(REPLY_TRUNCATED) for chunk in done] == [True]
+    assert texts(session.outputs) == ["answer"]
 
 
 @pytest.mark.asyncio
-async def test_playback_backchannel_is_ignored_even_when_active_was_cleared():
-    """A late playback backchannel and silent end must not start a second reply."""
-    dialog = make_dialog()
+async def test_confirmed_end_without_taken_answers_the_heard_speech():
+    """ATD can confirm an end without reporting the turn start; the speech it heard is still answered."""
+    thinker = FakeThinker("hi")
+    async with DialogSession(thinker) as session:
+        await session.send(pcm_chunk(0, 20), atd_chunk("background_user_speak", 20))
+        assert not events(session.outputs, SPEECH_STARTED)
+        await session.send(atd_chunk("user_turn_end", 20))
+        await session.until_text()
+    assert event_times_ms(session.outputs, SPEECH_STARTED) == [0]
+    assert thinker.frames() == [320]
+    assert texts(session.outputs) == ["hi"]
 
-    async def chat(messages):
-        return "r", False
 
-    dialog.emit = lambda chunk: None
-    dialog.complete = chat
-    try:
-        await atd(dialog, "user_turn_taken", 0)
-        await dialog.handle(pcm_chunk(0, 20, bytes(640)))
-        await atd(dialog, "user_turn_end", 20)
-        await dialog.publication
-        assert dialog.active
-        await dialog.handle(
-            TimedChunk(
-                "control", 20, 0, 0, {"type": TURN_DONE}, format=SESSION_CONTROL, turn=1
-            )
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("end", "turn_frames"), [("commit", [320, 640]), ("user_turn_end", [320])]
+)
+async def test_forced_end_reissues_full_audio_while_confirmed_end_reuses_draft(
+    end: str, turn_frames: list[int]
+) -> None:
+    """An eager draft heard 20 of 40 ms. A forced commit asks again with all of it, a confirmed end keeps the draft's answer, and history keeps all 40 ms either way."""
+    thinker = FakeThinker()
+    async with DialogSession(thinker) as session:
+        await session.send(
+            atd_chunk("user_turn_taken", 0),
+            pcm_chunk(0, 20),
+            atd_chunk("user_turn_end_eager", 20),
         )
-        await dialog.handle(pcm_chunk(20, 20, bytes(640)))
-        await atd(dialog, "user_backchannel", 40, playing=True)
-        assert not dialog.speaking
+        await thinker.requests(1)
+        ending = (
+            control_chunk(COMMIT, 40)
+            if end == "commit"
+            else atd_chunk("user_turn_end", 40)
+        )
+        await session.send(pcm_chunk(20, 20), ending)
+        await session.until_text()
+        assert thinker.frames() == turn_frames
+        await session.send(
+            atd_chunk("user_turn_taken", 40),
+            pcm_chunk(40, 20),
+            atd_chunk("user_turn_end", 60),
+        )
+        await thinker.requests(len(turn_frames) + 1)
+    history = thinker.prompts[-1][1:-1]
+    assert [message["role"] for message in history] == ["user"]
+    assert audio_frames(history[0]) == 640
+
+
+@pytest.mark.asyncio
+async def test_client_commit_after_a_reply_ignores_residual_lookback():
+    """In ATD mode a client commit must not turn the unclaimed lookback audio after a reply into a second question."""
+    thinker = FakeThinker()
+    async with DialogSession(thinker) as session:
+        await session.send(
+            atd_chunk("user_turn_taken", 0),
+            pcm_chunk(0, 20),
+            atd_chunk("user_turn_end", 20),
+        )
+        await session.until_text()
+        await session.send(pcm_chunk(20, 40), control_chunk(COMMIT, 60))
+    assert len(thinker.prompts) == 1
+    assert len(events(session.outputs, TURN_STARTED)) == 1
+    assert not events(session.outputs, TURN_INTERRUPTED)
+
+
+@pytest.mark.asyncio
+async def test_playback_backchannel_is_ignored_even_after_playback_finished():
+    """TTS can finish a reply before ATD reports a backchannel heard during playback; that backchannel and the silence after it start no second reply."""
+    thinker = FakeThinker()
+    async with DialogSession(thinker) as session:
+        await session.send(
+            atd_chunk("user_turn_taken", 0),
+            pcm_chunk(0, 20),
+            atd_chunk("user_turn_end", 20),
+        )
+        await session.until_text()
+        await session.send(
+            control_chunk(TURN_DONE, 20, turn=1),
+            pcm_chunk(20, 20),
+            atd_chunk("user_backchannel", 40, playing=True),
+        )
         for start_ms, token in [(40, "background_user_silent"), (60, "user_turn_end")]:
-            await dialog.handle(pcm_chunk(start_ms, 20, bytes(640)))
-            await atd(dialog, token, start_ms + 20)
-        assert dialog.turn == 1 and not dialog.active
-    finally:
-        await dialog.close()
+            await session.send(pcm_chunk(start_ms, 20), atd_chunk(token, start_ms + 20))
+    assert len(thinker.prompts) == 1
+    assert len(events(session.outputs, SPEECH_STARTED)) == 1
 
 
 @pytest.mark.asyncio
 async def test_idle_backchannel_turn_ends_on_silence_timeout():
-    dialog = make_dialog()
-    prompts: list[list] = []
-
-    async def chat(messages):
-        prompts.append(messages)
-        return "y", False
-
-    dialog.emit = lambda chunk: None
-    dialog.complete = chat
-    try:
-        await atd(dialog, "user_backchannel", 0, playing=False)
-        assert dialog.speaking and dialog.backchannel_turn
-        await dialog.handle(pcm_chunk(0, 20, bytes(640)))
-        for frame in range(dialog.config.backchannel_silence_chunks):
-            assert dialog.request is None
-            await atd(dialog, "background_user_silent", 20 + frame)
-        await dialog.publication
-        assert len(prompts) == 1 and not dialog.backchannel_turn and dialog.active
-    finally:
-        await dialog.close()
+    """ATD starts no silence timeout after a backchannel heard while idle, so the dialog ends that turn after backchannel_silence_chunks silent decisions."""
+    thinker = FakeThinker()
+    config = dialog_config(backchannel_silence_chunks=3)
+    async with DialogSession(thinker, config) as session:
+        await session.send(atd_chunk("user_backchannel", 0), pcm_chunk(0, 20))
+        for t_ms in (20, 21, 22):
+            await session.send(atd_chunk("background_user_silent", t_ms))
+        await session.until_text()
+    assert event_times_ms(session.outputs, SPEECH_STARTED) == [0]
+    assert event_times_ms(session.outputs, SPEECH_STOPPED) == [22]
+    assert thinker.frames() == [320]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tail_ms", [40, 320])
 async def test_utterance_limit_forces_full_reply(tail_ms: int) -> None:
-    """Speech reaching the limit must retire an eager draft and keep the session open."""
-    dialog = make_dialog()
-    dialog.config.max_utterance_seconds = 1
-    events: list[TimedChunk] = []
-    dialog.emit = events.append
-
-    async def chat(messages):
-        return str(sent_nframes(messages)), False
-
-    dialog.complete = chat
-    try:
-        await atd(dialog, "user_turn_taken")
-        await dialog.handle(pcm_chunk(0, 960, bytes(30720)))
-        await atd(dialog, "user_turn_end_eager", 960)
-        await dialog.handle(pcm_chunk(960, tail_ms, bytes(32 * tail_ms)))
-        await dialog.publication
-        assert dialog.reply == "16000"
-        assert [c.t_start_ms for c in events if control_type(c) == SPEECH_STOPPED] == [
-            1000
-        ]
+    """Speech reaching the limit retires an eager draft, answers exactly the limit, and keeps the session open."""
+    thinker = FakeThinker(echo_frames=True)
+    config = dialog_config(max_utterance_seconds=1)
+    async with DialogSession(thinker, config) as session:
+        await session.send(
+            atd_chunk("user_turn_taken", 0),
+            pcm_chunk(0, 960),
+            atd_chunk("user_turn_end_eager", 960),
+            pcm_chunk(960, tail_ms),
+        )
+        await session.until_text()
         frame_end_ms = 960 + tail_ms
-        await atd(dialog, "background_user_speak", frame_end_ms)
-        await dialog.handle(pcm_chunk(frame_end_ms, 320, bytes(10240)))
-        await atd(dialog, "user_turn_end", frame_end_ms + 320)
-        assert dialog.turn == 1 and dialog.active
-    finally:
-        await dialog.close()
+        await session.send(
+            atd_chunk("background_user_speak", frame_end_ms),
+            pcm_chunk(frame_end_ms, 320),
+            atd_chunk("user_turn_end", frame_end_ms + 320),
+        )
+    assert texts(session.outputs) == ["16000"]
+    assert event_times_ms(session.outputs, SPEECH_STOPPED) == [1000]
+    assert len(events(session.outputs, TURN_STARTED)) == 1
