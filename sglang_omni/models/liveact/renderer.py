@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import io
 import logging
 import os
 import threading
@@ -26,6 +27,7 @@ from sglang_omni.models.liveact.model import (
     AvatarEncoding,
     LiveActModel,
     LiveActState,
+    portrait_pixels,
 )
 from sglang_omni.models.liveact.node import (
     AVATAR_SETTINGS,
@@ -252,6 +254,19 @@ class LiveActRenderer(ChunkRenderer):
         return next_state, [
             data[start:end].tobytes() for start, end in zip(offsets[:-1], offsets[1:])
         ]
+
+    def idle_picture_for(self, settings: SessionSettings) -> bytes:
+        """The stage's idle picture, or the Session's own picture framed as its portrait is."""
+        if settings.image is None:
+            return self.idle_picture
+        else:
+            pixels = portrait_pixels(
+                Image.open(io.BytesIO(settings.image)),
+                self.model.width,
+                self.model.height,
+            )
+            picture = ((pixels[0, :, 0] + 1) * 127.5).round().to(torch.uint8)
+            return encode_jpeg(picture, quality=JPEG_QUALITY).numpy().tobytes()
 
     def render(
         self, state: RendererState, speech: np.ndarray

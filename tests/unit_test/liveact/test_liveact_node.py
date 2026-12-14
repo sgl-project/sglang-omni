@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import inspect
+import io
 import threading
 from pathlib import Path
 
@@ -245,6 +246,27 @@ def test_a_sessions_first_state_is_drawn_from_its_seed_or_42():
     assert liveact.prepare_state(SessionSettings(seed=7)).result() == 7
     assert liveact.prepare_state(SessionSettings()).result() == 42
     assert model.seeds == [7, 42]
+
+
+def test_a_sessions_own_picture_is_its_idle_picture_at_the_stages_frame_size():
+    """A Session with its own picture shows it, cropped to the stage's frame, until its first reply, and one without shows the stage's."""
+
+    class Model:
+        device = torch.device("cpu")
+        width = 64
+        height = 96
+
+    liveact = LiveActRenderer(Model(), [], threading.Event())
+    liveact.idle_picture = b"stage-picture"
+    image = io.BytesIO()
+    Image.new("RGB", (300, 100), "red").save(image, format="PNG")
+    picture = liveact.idle_picture_for(SessionSettings(image=image.getvalue()))
+    assert picture != liveact.idle_picture
+    with Image.open(io.BytesIO(picture)) as shown:
+        assert (shown.format, shown.size) == ("JPEG", (64, 96))
+        red, green, blue = shown.convert("RGB").getpixel((32, 48))
+    assert red > 240 and green < 16 and blue < 16
+    assert liveact.idle_picture_for(SessionSettings()) == b"stage-picture"
 
 
 class AvatarModel:

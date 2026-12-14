@@ -127,6 +127,10 @@ class ChunkRenderer:
         """The state a Session's first chunk renders from."""
         raise NotImplementedError
 
+    def idle_picture_for(self, settings: SessionSettings) -> bytes:
+        """The picture a Session shows until its first reply."""
+        return self.idle_picture
+
     def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
         """The state a Session's first chunk renders from, for its settings; a renderer that prepares it on its device completes the Future there, and the Session's chunks wait for it, its open does not."""
         prepared: Future[RendererState] = Future()
@@ -146,6 +150,7 @@ class SpeechSession:
     # note (ratish): The renderer's state after the Session's last chunk; the session stores it and only the renderer reads it.
     state: RendererState
     prepared: Future[RendererState]
+    idle_picture: bytes
     emit: ChunkEmitter | None = None
     fail: Callable[[BaseException], None] | None = None
     # Note (Junnan Li): Nothing else of the Session is published while a chunk renders, so its output stays in timeline order.
@@ -194,7 +199,6 @@ class SpeechVideoHooks(SessionHooks):
         self.speech_sample_rate_hz = speech_sample_rate_hz
         self.input_sample_rate_hz = input_sample_rate_hz
         self.frame_samples = self.geometry.frame_samples
-        self.idle_picture = renderer.idle_picture
         self.render_lead = timeline_sample(render_lead_ms)
         self.max_output_lead = timeline_sample(max_output_lead_ms)
         self.tail = timeline_sample(tail_ms)
@@ -208,6 +212,7 @@ class SpeechVideoHooks(SessionHooks):
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         settings = SessionSettings.from_request(request, self.renderer.avatar_settings)
+        idle_picture = self.renderer.idle_picture_for(settings)
         with self.lock:
             prepared = self.renderer.prepare_state(settings)
             state = prepared.result() if prepared.done() else PREPARING
@@ -215,6 +220,7 @@ class SpeechVideoHooks(SessionHooks):
                 replies=ReplyTrack.at_rate(self.speech_sample_rate_hz),
                 state=state,
                 prepared=prepared,
+                idle_picture=idle_picture,
             )
             if self.thread is None:
                 self.thread = threading.Thread(
@@ -466,7 +472,7 @@ class SpeechVideoHooks(SessionHooks):
     ) -> None:
         # Note (Junnan Li): An empty frame keeps the previous picture, so the Session's first picture cannot be one.
         if not jpeg and not session.shown:
-            jpeg = self.idle_picture
+            jpeg = session.idle_picture
         else:
             pass
         session.shown = session.shown or bool(jpeg)

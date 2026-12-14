@@ -83,7 +83,9 @@ class Clock:
 
 
 class Session:
-    def __init__(self, hooks, name: str = "session") -> None:
+    def __init__(
+        self, hooks, name: str = "session", params: dict[str, object] | None = None
+    ) -> None:
         self.hooks = hooks
         self.identity = SessionIdentity(name)
         self.outputs: list[TimedChunk] = []
@@ -93,7 +95,7 @@ class Session:
         self.context = SessionContext(
             session_identity=self.identity, cancelled=threading.Event(), emit=self.emit
         )
-        hooks.open(self.identity, OmniRequest(None))
+        hooks.open(self.identity, OmniRequest(None, params=params or {}))
         hooks.attach_output_error_handler(self.identity, self.fail)
         hooks.attach_output_stream(self.identity, self.emit)
 
@@ -181,6 +183,28 @@ def test_while_the_agent_is_silent_the_node_publishes_held_frames_after_one_idle
     )
     assert [chunk.payload for chunk in session.outputs] == [IDLE] + [b""] * 9
     assert renderer.windows == []
+
+
+class PicturedRenderer(ScriptedRenderer):
+    def idle_picture_for(self, settings: SessionSettings) -> bytes:
+        return IDLE if settings.prompt is None else settings.prompt.encode()
+
+
+def test_a_sessions_first_picture_is_its_own_idle_picture():
+    """A Session's first picture is the one its renderer gives for the Session's settings, not the stage's."""
+    renderer = PicturedRenderer()
+    hooks = video_hooks(renderer)
+    own = Session(hooks, "own", params={"avatar": {"prompt": "own-picture"}})
+    plain = Session(hooks, "plain")
+    try:
+        own.user(0)
+        plain.user(0)
+        own.wait_outputs(5)
+        plain.wait_outputs(5)
+        assert [chunk.payload for chunk in own.outputs] == [b"own-picture"] + [b""] * 4
+        assert [chunk.payload for chunk in plain.outputs] == [IDLE] + [b""] * 4
+    finally:
+        stop(hooks, renderer)
 
 
 def test_a_reply_starts_a_render_lead_past_the_cursor_and_its_chunks_render_ahead_once_their_audio_is_in(
