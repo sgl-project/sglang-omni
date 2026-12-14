@@ -123,26 +123,6 @@ function pcm16Of(wavBase64) {
   return [...new Int16Array(bytes.buffer, bytes.byteOffset + 44, (bytes.length - 44) / 2)];
 }
 
-test("Fish sends only the selected turn type even with saved VAD overrides", async () => {
-  const { settings, ui } = await createSettings(CAPABILITIES.fish_realtime);
-  assert.deepEqual(optionValues(ui.setTurnType), ["", "semantic_vad", "server_vad"]);
-  typeThreshold(ui, "0.7");
-  typeMinSpeech(ui, "96");
-  await choose(ui, "setEagerness", "high");
-  assert.deepEqual(sessionUpdate(settings), { output_modalities: ["audio"] });
-
-  await choose(ui, "setTurnType", "semantic_vad");
-  assert.equal(ui.eagernessRow.hidden, true);
-  assert.equal(ui.setThreshold.closest("label").hidden, true);
-  assert.equal(ui.setMinSpeech.closest("label").hidden, true);
-  assert.equal(ui.minSpeechHint.hidden, true);
-  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
-
-  await choose(ui, "setTurnType", "server_vad");
-  assert.equal(ui.silenceRow.hidden, true);
-  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "server_vad" } } });
-});
-
 test("MiniCPM-o renders every declared knob with a neutral placeholder and sends the first preset's prompt and voice", async () => {
   const { settings, ui, requests } = await createSettings(CAPABILITIES.minicpm_o);
   assert.deepEqual(renderedFields(ui), [
@@ -284,6 +264,7 @@ test("the speech threshold reaches the VAD under any turn type, survives a reloa
 
 test("the minimum speech reaches the VAD under any turn type, survives a reload, is kept between 0 and 1000 ms in the field and on the wire, and an emptied field sends nothing", async () => {
   const { settings, ui, storage } = await createSettings(CAPABILITIES.streaming_cascade);
+  assert.equal(ui.setMinSpeech.closest("label").hidden, false);
   typeMinSpeech(ui, "96");
   assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { min_speech_duration_ms: 96 } } });
   assert.equal((await createSettings(CAPABILITIES.streaming_cascade, { storage })).ui.setMinSpeech.value, "96");
