@@ -297,6 +297,7 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 	}{
 		{name: "without MTD", want: true},
 		{name: "with MTD", installed: true},
+		{name: "preview never confirmed", speaker: "~5", want: true},
 		{name: "speaker 5 in the transcript", speaker: "s5"},
 		{name: "speaker 11 in the transcript", speaker: "s11"},
 	} {
@@ -316,9 +317,8 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.speaker != "" {
-				if err := repo.AppendSegments(ctx, stored.Seq, []store.MeetingSegment{
-					{Source: store.SegmentSystem, Speaker: tc.speaker, Text: "Hello", EndMS: 1000},
-				}); err != nil {
+				line := meeting.Segment{Source: meeting.SourceSystem, Speaker: tc.speaker, Text: "Hello", End: time.Second, Final: true}
+				if err := repo.AppendSegments(ctx, stored.Seq, []store.MeetingSegment{line.Row()}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -330,8 +330,8 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 				t.Fatalf("guidance visible %v, want %v (%q)", ok, tc.want, firstTexts(tt))
 			}
 			if tc.speaker != "" {
-				if _, ok := tt.Find("Speaker " + tc.speaker[1:]); !ok {
-					t.Fatalf("no numbered speaker in transcript (%q)", firstTexts(tt))
+				if _, ok := tt.Find("Speaker " + tc.speaker[1:]); ok != strings.HasPrefix(tc.speaker, "s") {
+					t.Fatalf("unexpected speaker label for %q: %q", tc.speaker, firstTexts(tt))
 				}
 			}
 			if tc.want {

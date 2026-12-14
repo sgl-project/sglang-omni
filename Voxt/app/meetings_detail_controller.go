@@ -90,6 +90,10 @@ func (a *app) loadMeetingDetail(id string) {
 			}
 			detail.audioReady = audioReady
 			a.rebuildMeetingDetail()
+			// A live confirmation can arrive while the store read is in flight.
+			if stored.Status == store.MeetingRecording && a.meetSnap.ID == id && a.meetSnap.State.Active() {
+				a.followMeetingSegments(a.meetSnap.Segments)
+			}
 		})
 	})
 }
@@ -114,9 +118,13 @@ func (a *app) followMeeting(snapshot, previous meeting.Snapshot) {
 		detail.meeting.Speakers = meetingSpeakerNames(snapshot.Speakers)
 		a.rebuildMeetingDetail()
 	}
-	if slices.Equal(snapshot.Segments, previous.Segments) {
-		return
+	if !slices.Equal(snapshot.Segments, previous.Segments) {
+		a.followMeetingSegments(snapshot.Segments)
 	}
+}
+
+func (a *app) followMeetingSegments(segments []meeting.Segment) {
+	detail := a.mv.detail
 	if a.mv.detailView == nil {
 		a.rebuildMeetingDetail()
 	}
@@ -124,23 +132,36 @@ func (a *app) followMeeting(snapshot, previous meeting.Snapshot) {
 	if detail.segmentIndex == nil {
 		detail.segmentIndex = make(map[int]int, len(detail.segments))
 	}
-	for _, segment := range snapshot.Segments {
+	names := meetingViewSpeakerNameMap(detail.meeting.Speakers)
+	newVoice := false
+	for _, segment := range segments {
 		if index, ok := detail.segmentIndex[segment.StoreIdx]; ok {
-			if detail.segments[index].Translation != segment.Translation {
-				detail.segments[index].Translation = segment.Translation
-				if view != nil {
-					view.Segments[index].Translation = segment.Translation
-				}
+			row := &detail.segments[index]
+			if segment.Translation != "" && row.Translation != segment.Translation {
+				row.Translation = segment.Translation
+				view.Segments[index].Translation = segment.Translation
 			}
+			if row.Speaker != "" || !meeting.IsNumberedSpeaker(segment.Speaker) {
+				continue
+			}
+			row.Speaker = segment.Speaker
+			view.Segments[index] = meetingSegmentViewStateFromStore(a.mv.translator, *row, names)
 		} else {
 			stored := segment.Row()
+			stored.Translation = segment.Translation
 			detail.segments = append(detail.segments, stored)
 			detail.segmentIndex[stored.Idx] = len(detail.segments) - 1
-			if view != nil {
-				view.Segments = append(view.Segments, meetingSegmentViewStateFromStore(a.mv.translator, stored, meetingViewSpeakerNameMap(detail.meeting.Speakers)))
-				view.HasTranscript = true
-			}
+			view.Segments = append(view.Segments, meetingSegmentViewStateFromStore(a.mv.translator, stored, names))
+			view.HasTranscript = true
 		}
+		if meeting.IsNumberedSpeaker(segment.Speaker) && !slices.ContainsFunc(view.Voices, func(v meetingVoiceViewState) bool {
+			return v.ID == segment.Speaker
+		}) {
+			newVoice = true
+		}
+	}
+	if newVoice {
+		view.Voices = meetingVoices(a.mv.translator, detail.segments, names)
 	}
 }
 
