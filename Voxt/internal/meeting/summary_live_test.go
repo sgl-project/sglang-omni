@@ -129,6 +129,84 @@ func TestSummaryWhileRecordingMissesATrack(t *testing.T) {
 	}
 }
 
+func TestLiveSummaryUsesFinalSpeakers(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, first, named, want string
+		reuse                          bool
+	}{
+		{"renumbered", "append", "s2", "", "Speaker 2：I will call", false},
+		{"lost label", "notes", "", "", "Them：I will call", false},
+		{"renamed", "notes", "s1", "s1", "Pat：I will call", false},
+		{"tail name", "append", "s1", "s2", "Pat：Thanks", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			m, repo, _ := correctFixture(t,
+				store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, Speaker: tc.first, EndMS: 1000, Text: "I will call"},
+				store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, Speaker: "s2", StartMS: 360000, EndMS: 361000, Text: "Thanks"},
+			)
+			chat := &liveSumChat{}
+			m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+			m.cfg.Tuning = func() settings.MeetingTuning {
+				return settings.MeetingTuning{SummaryLive: tc.mode, SummaryLiveMinutes: 5}
+			}
+			m.cfg.correctOverlap = m.startCorrectOverlap("m")
+			m.feedCorrection("m", []Segment{
+				{Source: SourceSystem, Speaker: "s1", Text: "I will call"},
+				{Source: SourceSystem, Speaker: "s2", Start: 6 * time.Minute, Text: "Thanks"},
+			})
+			if tc.named != "" {
+				if err := m.RenameSpeakers(ctx, "m", map[string]string{tc.named: "Pat"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.correctAndSummarize(ctx, "m")
+			if len(chat.sums) != 2 || !strings.Contains(lastMessage(chat.sums[0]), "Speaker 1：I will call") {
+				t.Fatal("missing live summary of the first speaker")
+			}
+			last := chat.sums[1]
+			if (len(last.Messages) > 1) != tc.reuse || !strings.Contains(lastMessage(last), tc.want) {
+				t.Fatalf("final request has %d messages, want reuse=%v and %q", len(last.Messages), tc.reuse, tc.want)
+			}
+			mt, rows, err := repo.Meeting(ctx, "m")
+			sum, ok := ParseStoredSummary(mt.Summary)
+			if err != nil || !ok || !strings.Contains(sum.Body, "part 2") || strings.Contains(sum.Body, "part 1") != tc.reuse {
+				t.Fatalf("unexpected saved summary: %q, %v", sum.Body, err)
+			}
+			if len(rows) != 2 || rows[0].Speaker != tc.first || (tc.named != "" && speakerNames(mt.Speakers)[tc.named] != "Pat") {
+				t.Fatalf("unexpected saved summary or speakers: %q, %v, %v", sum.Body, rows, err)
+			}
+		})
+	}
+}
+
+func TestLiveSummaryChecksOnlyLinesSent(t *testing.T) {
+	first := Segment{Source: SourceSystem, Speaker: "s1", Text: "I will call"}
+	late := Segment{Source: SourceSystem, Speaker: "s2", Text: "I will email"}
+	last := Segment{Source: SourceMic, Speaker: "me", Start: 6 * time.Minute, Text: "Thanks"}
+	for name, final := range map[string][]Segment{
+		"late turn at same millisecond": {first, late, last},
+		"removed turn":                  {last},
+		"changed words":                 {{Source: SourceSystem, Speaker: "s1", Text: "I won't call"}, last},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := correctFixture(t)
+			m.cfg.Tuning = func() settings.MeetingTuning {
+				return settings.MeetingTuning{SummaryLive: "notes", SummaryLiveMinutes: 5}
+			}
+			o := m.startCorrectOverlap("m")
+			defer o.cancel()
+			chat := &liveSumChat{}
+			o.sum.feed([]Segment{first, last})
+			o.sum.advance(chat, nil)
+			o.sum.feed([]Segment{late})
+			if _, ok := o.sum.finish(t.Context(), chat, final, nil, 0, nil); ok || len(chat.sums) != 1 {
+				t.Fatalf("reused a stale turn: %d requests", len(chat.sums))
+			}
+		})
+	}
+}
+
 // TestSummaryLiveMinutesTuned: the parts asked while it records are
 // SummaryLiveMinutes long, 10 minutes when unset.
 func TestSummaryLiveMinutesTuned(t *testing.T) {

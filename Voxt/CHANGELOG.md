@@ -7,6 +7,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Added
 - **Live speaker labels**: In Meetings, download or reuse the local model to see numbered voices as people speak. The MOSS setting still controls labels after the meeting.
 - **Speaker names**: Name a speaker during or after a meeting. New summaries, follow-up questions and exports use the names you saved.
+- **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
 - **Optional voiceprint matching**: With your permission and a local CAM++ model, Voxt can match remote voices across parts of one meeting after transcription. This is off by default and turns off when you quit. Voxt does not save or upload voiceprints.
 - **Speaker names on retranscription**: When MOSS restarts numbering partway through a meeting, Voxt checks each part against earlier speaker turns before reusing a saved name.
 
@@ -23,6 +24,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 新增
 - **实时说话人编号**：在会议设置里下载或复用本机模型，开会时就能看到不同人的编号。会后是否用 MOSS 分人仍由原来的设置控制。
 - **说话人姓名**：会中和会后都能给说话人改名。新生成的摘要、追问回答和导出内容会使用你保存的姓名。
+- **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。
 - **可选的声纹匹配**：经你确认并选择本机的 CAM++ 模型后，Voxt 可以在转录完成后比对同一场会议中不同段落的远端声音。此功能默认关闭，退出后自动关闭。Voxt 不保存或上传声纹。
 - **重新转录时保留说话人姓名**：如果 MOSS 中途重新编号，Voxt 会逐段核对原来的发言时间，确认对应关系后再沿用已保存的姓名。
 
