@@ -308,11 +308,8 @@ class StreamingVAD:
                     del self.run_frame_powers[:-window_frames]
                     if len(self.run_frame_powers) < window_frames:
                         pass
-                    elif (
-                        is_turn_open is not True
-                        and self.is_background(
-                            sum(self.run_frame_powers) / window_frames
-                        )
+                    elif is_turn_open is not True and self.is_background(
+                        sum(self.run_frame_powers) / window_frames
                     ):
                         pass
                     else:
@@ -395,9 +392,7 @@ class StreamingVAD:
     def finish_utterance(self) -> None:
         """Finalize the admitted utterance's speech power."""
         if self.utterance_frames:
-            self.reference_db = power_db(
-                self.utterance_power / self.utterance_frames
-            )
+            self.reference_db = power_db(self.utterance_power / self.utterance_frames)
         else:
             pass
 
