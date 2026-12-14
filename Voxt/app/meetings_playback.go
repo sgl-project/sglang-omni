@@ -28,7 +28,7 @@ func meetingPlaybackBar(c *ui.Context, state meetingPlaybackViewState, meetingID
 }
 
 // meetingSegment is a transcript line; a click seeks the audio to its start.
-func meetingSegment(c *ui.Context, row meetingSegmentViewState, highlight int, meetingID string, actions meetingsActions) {
+func meetingSegment(c *ui.Context, row meetingSegmentViewState, highlight int, meetingID, font string, actions meetingsActions) {
 	t := c.Theme()
 	colors := tok(t)
 	button := ui.ButtonBase(c.Key("mt-seg-" + strconv.Itoa(row.Index))).Padding(px(t, sp2)).Gap(px(t, sp3)).AlignItems(ui.Start).Radius(px(t, radiusControl)).
@@ -51,14 +51,14 @@ func meetingSegment(c *ui.Context, row meetingSegmentViewState, highlight int, m
 			if row.Me {
 				speaker.TextColor(colors.AccentInk)
 			}
-			ui.Text(c, row.Text)
+			readingFont(ui.Text(c, row.Text), font)
 			if row.Translation != "" {
 				// Apart from what was said: a bar, a label, then the text.
 				ui.Row(c).Gap(px(t, 8)).Margin(px(t, 2), 0, 0, 0).AlignItems(ui.Stretch).Children(func() {
 					ui.Box(c).Width(px(t, 2)).Radius(1).Background(colors.AccentSoft).Shrink(0)
 					ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 1)).Children(func() {
 						ui.Text(c, i18n.T("Translation")).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(colors.Text3)
-						ui.Text(c, row.Translation).TextColor(colors.Text2)
+						readingFont(ui.Text(c, row.Translation).TextColor(colors.Text2), font)
 					})
 				})
 			}

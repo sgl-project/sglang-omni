@@ -7,6 +7,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/reveal"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -95,6 +96,6 @@ func cardTextHeight(a *app, card *sessionCardViewState) (int, bool) {
 	}
 	view := &a.ov.projection.view
 	width := max(layout.CardSizes[whole.SizeStep].W, layout.AnswerW) // the test's fixed sizes
-	height, _, exact := sessionOverlayCardBodyHeight(view.SessionID, &whole, measure, a.sessionOverlayPreviewHeights(view), 1<<20, 0, width, a.prefs.Overlay.Dark)
+	height, _, exact := sessionOverlayCardBodyHeight(view.SessionID, &whole, measure, a.sessionOverlayPreviewHeights(view), 1<<20, 0, width, a.prefs.Overlay.Dark, settings.ResolveFont(a.prefs.Appearance.Font))
 	return height, exact
 }
