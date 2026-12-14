@@ -349,10 +349,19 @@ public final class AppModel: ObservableObject {
             if languageModelNeedsKey, let name = preset?.name {
                 lines.append(L("Enter the API key for %@ in Settings → Language models: keys stay on each device.", name))
             }
+            if speechNeedsKey, let name = speechPreset?.name {
+                lines.append(L("Enter the API key for %@ in Settings → Speech models: keys stay on each device.", name))
+            }
             libraryMessage = lines.joined(separator: "\n\n")
         } catch {
             libraryMessage = L("Could not import the settings: %@", error.localizedDescription)
         }
+    }
+
+    /// Whether the remote speech service set up needs a key this iPhone has not got.
+    var speechNeedsKey: Bool {
+        guard settings.speech.engine == .remote, let p = speechPreset, p.keyOptional != true else { return false }
+        return (keys.key(KeyAccount.speech(p.id)) ?? "").isEmpty
     }
 
     /// Whether the language model service set up needs a key this iPhone has not got.

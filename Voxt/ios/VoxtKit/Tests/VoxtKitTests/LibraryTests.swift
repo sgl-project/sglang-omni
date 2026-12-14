@@ -58,8 +58,9 @@ import Testing
         #expect(to.settings.general.mainLanguage == "zh")
         #expect(to.settings.speech.engine == .remote && to.settings.speech.preset == "aliyun")
         #expect(to.settings.dictionary.terms.map(\.term) == ["SGLang"] && to.settings.snippets.count == 1)
-        #expect(to.languageModelNeedsKey)
+        #expect(to.languageModelNeedsKey && to.speechNeedsKey)
         #expect(to.libraryMessage?.contains("DeepSeek") == true, "\(to.libraryMessage ?? "")")
+        #expect(says(to.libraryMessage, "Enter the API key for %@ in Settings → Speech models: keys stay on each device."), "\(to.libraryMessage ?? "")")
     }
 
     /// A file snippet whose trigger is one of this iPhone's to dictation
@@ -101,17 +102,24 @@ import Testing
         m.pendingLibrary = l
         m.confirmLibrary()
         #expect(m.settings.general.mainLanguage == "ja")
-        #expect(m.libraryMessage?.contains("Imported the settings") == true && m.libraryMessage?.contains("Could not save an API key") == true, "\(m.libraryMessage ?? "")")
+        #expect(says(m.libraryMessage, "Imported the settings: %d terms and %d snippets new or updated.") && says(m.libraryMessage, "Could not save an API key in the Keychain: %@"), "\(m.libraryMessage ?? "")")
     }
 
-    /// Exports run one at a time: the second, while the first writes, is refused.
+    /// Exports run one at a time: a second, while the first is still
+    /// writing, is refused, and once the first is done the next one runs.
     @Test func exportsDoNotOverlap() async throws {
-        let m = AppModel(core: VoxtCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        let core = GatedLibraryCore()
+        let m = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
         let first = Task { try await m.exportLibrary() }
+        while !m.exportingLibrary { await Task.yield() } // the first is writing
         let second = Task { try await m.exportLibrary() }
-        let done = [await first.result, await second.result].filter { if case .success = $0 { true } else { false } }
-        #expect(done.count == 1)
+        for _ in 0..<50 { await Task.yield() } // the second has asked
+        core.open() // never a hang: an overlapping second would now finish
+        await #expect(throws: CoreError.self) { try await second.value }
+        _ = try await first.value
         #expect(!m.exportingLibrary)
+        _ = try await m.exportLibrary()
+        #expect(core.writes == 2, "the refused one wrote nothing")
     }
 
     /// A Mac language model the iPhone cannot use (ChatGPT sign-in) leaves
@@ -145,7 +153,7 @@ import Testing
         #expect(keys.key("llm.deepseek") == "sk-llm")
         #expect(keys.key(KeyAccount.speech) == "sk-mine", "this iPhone's own key was replaced")
         #expect(!to.languageModelNeedsKey)
-        #expect(to.libraryMessage?.contains("Added 1 API key from") == true, "\(to.libraryMessage ?? "")")
+        #expect(says(to.libraryMessage, "Added 1 API key from the file. Delete the file now: it holds it in plain text."), "\(to.libraryMessage ?? "")")
     }
 
     /// A service this iPhone keeps a key for keeps its address (its usual
@@ -200,5 +208,51 @@ import Testing
         await m.openLibrary(bad)
         #expect(m.settings == before)
         #expect(m.libraryMessage?.isEmpty == false)
+    }
+}
+
+/// A core whose library writes wait until open() is called.
+final class GatedLibraryCore: CoreService, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var opened = false
+    private(set) var writes = 0
+
+    func open() {
+        lock.withLock {
+            opened = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    func writeLibrary(_ library: Library, to path: String) async throws {
+        await withCheckedContinuation { c in
+            lock.withLock {
+                if opened { c.resume() } else { waiting.append(c) }
+            }
+        }
+        lock.withLock { writes += 1 }
+    }
+
+    private let fake = FakeCore()
+    func process(_ request: ProcessRequest) async throws -> ProcessResult { try await fake.process(request) }
+    func transcribe(_ request: SpeechRequest) async throws -> SpeechResult { try await fake.transcribe(request) }
+    func testProvider(_ provider: CoreProvider) async throws -> TestResult { try await fake.testProvider(provider) }
+    func testSpeech(_ provider: SpeechProvider) async throws -> TestResult { try await fake.testSpeech(provider) }
+    func presets() async throws -> [Preset] { try await fake.presets() }
+    func speechPresets() async throws -> [SpeechPreset] { try await fake.speechPresets() }
+    func languages() async throws -> [Language] { try await fake.languages() }
+}
+
+/// msg holds key's message in English or in Chinese, its arguments aside:
+/// AppModelTests switches the app's language while these tests run.
+func says(_ msg: String?, _ key: String) -> Bool {
+    guard let msg else { return false }
+    let zhFile = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Sources/VoxtUI/Resources/zh-Hans.lproj/Localizable.strings")
+    let zh = NSDictionary(contentsOf: zhFile)?[key] as? String
+    return [key, zh].compactMap { $0 }.contains { text in
+        text.replacingOccurrences(of: "%(\\d\\$)?[@d]", with: "\u{0}", options: .regularExpression).split(separator: "\u{0}").allSatisfy { msg.contains($0) }
     }
 }
