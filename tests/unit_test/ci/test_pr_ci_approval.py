@@ -2088,7 +2088,9 @@ def test_preview_docs_dispatches_only_for_authorized_commands_with_a_docs_build(
         "docs-check.yaml": SimpleNamespace(
             get_runs=lambda **query: [docs_run] if query == docs_check_query else []
         ),
-        "docs-preview.yaml": SimpleNamespace(create_dispatch=create_dispatch),
+        "pr-documentation-labeler.yml": SimpleNamespace(
+            create_dispatch=create_dispatch
+        ),
     }
     repository.get_workflow = workflows.__getitem__  # type: ignore[attr-defined]
     repository.default_branch = "main"  # type: ignore[attr-defined]
@@ -2105,7 +2107,7 @@ def test_preview_docs_dispatches_only_for_authorized_commands_with_a_docs_build(
     assert result is expected
     assert len(dispatches) == dispatch_count
     if expected:
-        assert dispatches == [("main", {"pr_number": "42"})]
+        assert dispatches == [("main", {"pr_number": "42", "preview_docs": "true"})]
         assert comment.reactions == ["+1"]
         assert pull_request.comments == []
     else:

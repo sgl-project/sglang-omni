@@ -26,19 +26,35 @@ name: Docs Preview
 # pull request code, treats the artifact as hostile (see
 # .github/scripts/docs_preview.sh) and takes every number, sha and label from
 # the GitHub API, not from the artifact.
+#
+# How it is started: the repository's Actions execution-protection policy
+# names the workflow files that may run on pull_request_target and allows
+# workflow_run nowhere, so every run this file started on its own events
+# failed at startup with "Event ... is not allowed to trigger Actions
+# workflows". This file is therefore a reusable workflow that Label pull
+# requests (pr-documentation-labeler.yml), which the policy allows, calls on
+# every pull request event it receives and on the dispatch that /preview-docs
+# sends it. Docs Check starts from the same push as that event, so the decide
+# job waits for the Docs Check run of the head to finish before it deploys.
 
 on:
-  workflow_run:
-    workflows: [Docs Check]
-    types: [completed]
-  pull_request_target:
-    types: [labeled, unlabeled, closed]
-  workflow_dispatch:
+  workflow_call:
     inputs:
       pr_number:
-        description: Pull request to deploy a preview for (sent by /preview-docs)
+        description: The pull request
         required: true
         type: number
+      trigger:
+        description: >-
+          What happened: update (opened, reopened, pushed to or marked ready
+          for review), labeled, unlabeled, closed, or manual (/preview-docs)
+        required: true
+        type: string
+      label:
+        description: The label that was added or removed, for labeled and unlabeled
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -50,7 +66,7 @@ jobs:
   decide:
     name: decide - which preview action to take
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -64,11 +80,24 @@ jobs:
       - name: Resolve the pull request and the candidate action
         id: resolve
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          TRIGGER: ${{ inputs.trigger }}
+          LABEL: ${{ inputs.label }}
+          # Docs Check builds the base and the head in a few minutes; the wait
+          # also ends when the head moves on, since a later call handles it.
+          DOCS_CHECK_WAIT_MINUTES: "20"
+          DOCS_CHECK_POLL_SECONDS: "30"
         with:
           script: |
             const { owner, repo } = context.repo;
             const docsLabel = process.env.DOCS_LABEL;
             const approvalLabel = process.env.APPROVAL_LABEL;
+            const trigger = process.env.TRIGGER;
+            const number = Number(process.env.PR_NUMBER);
+            const label = process.env.LABEL;
+            const waitMs = Number(process.env.DOCS_CHECK_WAIT_MINUTES) * 60 * 1000;
+            const pollMs = Number(process.env.DOCS_CHECK_POLL_SECONDS) * 1000;
             const trusted = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
             // `deploy-if-approved` and `remove-unless-approved` wait for the
             // ci-approved check in the next steps; the other values are final.
@@ -88,22 +117,68 @@ jobs:
               });
               return data.artifacts.some((a) => a.name === 'docs-html' && !a.expired);
             };
-            // The newest successful Docs Check run of this head that built a
-            // preview. A pull request that leaves docs/ unchanged uploads none.
-            const docsBuildRun = async (headSha) => {
+            // The Docs Check runs of this head, newest first.
+            const docsCheckRuns = async (headSha) => {
               const { data } = await github.rest.actions.listWorkflowRuns({
                 owner,
                 repo,
                 workflow_id: 'docs-check.yaml',
                 head_sha: headSha,
                 event: 'pull_request',
-                status: 'success',
-                per_page: 5,
+                per_page: 10,
               });
-              for (const run of data.workflow_runs) {
-                if (await hasDocsArtifact(run.id)) return run.id;
+              return data.workflow_runs;
+            };
+            // The newest successful Docs Check run of this head that built a
+            // preview. A pull request that leaves docs/ unchanged uploads none.
+            const docsBuildRun = async (headSha) => {
+              for (const run of await docsCheckRuns(headSha)) {
+                if (run.conclusion === 'success' && (await hasDocsArtifact(run.id))) return run.id;
               }
               return undefined;
+            };
+            // Docs Check uploads a build only when docs/ changed, so a pull
+            // request that leaves it alone has nothing to wait for.
+            const changesDocs = async (pull) => {
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: pull.number,
+                per_page: 100,
+              });
+              return files.some(
+                (f) => f.filename.startsWith('docs/') || f.previous_filename?.startsWith('docs/')
+              );
+            };
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            // Docs Check starts from the same push as the event that called this
+            // workflow. Wait until every Docs Check run of the head has settled;
+            // give up when none appears, the head moves, or the wait runs out.
+            const stillRunning = new Set(['queued', 'in_progress', 'requested', 'pending', 'waiting']);
+            const awaitDocsCheck = async (headSha) => {
+              const now = Date.now();
+              const deadline = now + waitMs;
+              const noRunDeadline = now + Math.min(waitMs, 3 * 60 * 1000);
+              for (;;) {
+                const runs = await docsCheckRuns(headSha);
+                if (runs.length > 0 && runs.every((run) => !stillRunning.has(run.status))) {
+                  return true;
+                }
+                if (runs.length === 0 && Date.now() >= noRunDeadline) {
+                  core.info(`No Docs Check run exists for ${headSha}.`);
+                  return false;
+                }
+                if (Date.now() >= deadline) {
+                  core.info(`Docs Check has not finished for ${headSha} within the wait.`);
+                  return false;
+                }
+                const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+                if (pull.head.sha !== headSha) {
+                  core.info(`The head moved to ${pull.head.sha}; a later call handles it.`);
+                  return false;
+                }
+                await sleep(pollMs);
+              }
             };
             const decide = (candidate, pull, runId) => {
               core.info(`${candidate}: pull request #${pull?.number ?? '-'}`);
@@ -115,86 +190,45 @@ jobs:
               if (runId) core.setOutput('run_id', String(runId));
             };
 
-            if (context.eventName === 'workflow_run') {
-              const run = context.payload.workflow_run;
-              if (run.event !== 'pull_request' || run.conclusion !== 'success') {
-                return decide('none');
-              }
-              // The payload lists no pull request when the head is in a fork,
-              // and the commit lookup returns nothing for a fork commit, so
-              // list the open pull requests whose head is the run's branch.
-              const headOwner = run.head_repository?.owner?.login;
-              const { data: pulls } =
-                headOwner && run.head_branch
-                  ? await github.rest.pulls.list({
-                      owner,
-                      repo,
-                      state: 'open',
-                      head: `${headOwner}:${run.head_branch}`,
-                      per_page: 100,
-                    })
-                  : { data: [] };
-              const pull = pulls.find(
-                (p) =>
-                  p.state === 'open' &&
-                  p.head.sha === run.head_sha &&
-                  p.head.repo?.full_name === run.head_repository?.full_name &&
-                  p.base.repo.full_name === `${owner}/${repo}`
-              );
-              if (!pull) {
-                core.info(`No open pull request has head ${run.head_sha}.`);
-                return decide('none');
-              }
-              if (!(await hasDocsArtifact(run.id))) {
-                core.info('The run uploaded no docs-html artifact; docs/ is unchanged.');
-                return decide('none', pull);
-              }
-              return decide(candidateFor(pull), pull, run.id);
-            }
+            // Every number, sha and label comes from the API, not from the caller.
+            const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
 
-            if (context.eventName === 'workflow_dispatch') {
-              // Only the slash command handler, after checking the commenter's
-              // permission, and people with write access can dispatch this.
-              const number = Number(context.payload.inputs.pr_number);
-              const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
-              if (pull.state !== 'open' || pull.base.repo.full_name !== `${owner}/${repo}`) {
-                core.info(`Pull request #${number} is not open here.`);
-                return decide('none', pull);
-              }
-              const runId = await docsBuildRun(pull.head.sha);
-              if (!runId) {
-                core.info('No successful Docs Check build with a docs-html artifact for this head.');
-                return decide('none', pull);
-              }
-              return decide('deploy', pull, runId);
-            }
-
-            const pull = context.payload.pull_request;
-            const label = context.payload.label?.name;
-            if (context.payload.action === 'closed') {
+            if (trigger === 'closed') {
               return decide('remove', pull);
             }
-            if (label !== docsLabel && label !== approvalLabel) {
+            if (pull.state !== 'open') {
+              core.info(`Pull request #${number} is not open.`);
               return decide('none', pull);
             }
-            if (context.payload.action === 'unlabeled') {
+            if (trigger === 'unlabeled') {
+              if (label !== docsLabel && label !== approvalLabel) {
+                return decide('none', pull);
+              }
               const candidate = candidateFor(pull);
               if (candidate === 'deploy') return decide('none', pull);
               return decide(candidate === 'deploy-if-approved' ? 'remove-unless-approved' : 'remove', pull);
             }
-            // labeled by a person; labels the bot adds raise no event, so an
-            // approval granted by /approve-ci deploys with the next Docs Check
-            // run or with /preview-docs.
-            if (pull.state !== 'open') {
+            if (trigger === 'labeled' && label !== docsLabel && label !== approvalLabel) {
               return decide('none', pull);
             }
-            const candidate = candidateFor(pull);
+
+            // update, labeled by a person, or manual. The slash command handler
+            // checked the commenter's permission before it dispatched manual.
+            const candidate = trigger === 'manual' ? 'deploy' : candidateFor(pull);
             if (candidate === 'none') {
               return decide('none', pull);
             }
-            const runId = await docsBuildRun(pull.head.sha);
+            if (!(await changesDocs(pull))) {
+              core.info('docs/ is unchanged; there is no preview to deploy.');
+              return decide('none', pull);
+            }
+            const headSha = pull.head.sha;
+            if (!(await awaitDocsCheck(headSha))) {
+              return decide('none', pull);
+            }
+            const runId = await docsBuildRun(headSha);
             if (!runId) {
-              core.info('No successful Docs Check build for this head yet; the next run deploys.');
+              core.info('No successful Docs Check build with a docs-html artifact for this head.');
               return decide('none', pull);
             }
             return decide(candidate, pull, runId);
