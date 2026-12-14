@@ -196,16 +196,13 @@ def cgroup_memory_limits_and_usage(
     else:
         pass
 
+    v1_files = ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")
     limits_and_usage: list[tuple[int, int]] = []
-    for relative, controller_root, limit_name, usage_name, cache_name in (
-        (v2_path, cgroup_root, "memory.max", "memory.current", "inactive_file"),
-        (
-            v1_memory_path,
-            cgroup_root / "memory",
-            "memory.limit_in_bytes",
-            "memory.usage_in_bytes",
-            "total_inactive_file",
-        ),
+    # A v1 memory hierarchy is mounted at memory/ or, alone, at the cgroup root itself.
+    for relative, controller_root, (limit_name, usage_name, cache_name) in (
+        (v2_path, cgroup_root, ("memory.max", "memory.current", "inactive_file")),
+        (v1_memory_path, cgroup_root / "memory", v1_files),
+        (v1_memory_path, cgroup_root, v1_files),
     ):
         parts = relative_cgroup_path(relative).parts
         for part_count in range(len(parts), -1, -1):

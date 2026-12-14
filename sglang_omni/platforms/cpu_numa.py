@@ -284,13 +284,17 @@ class NumaPlacementPlan:
         source_env = env if env is not None else os.environ
         topology = read_numa_nodes(f"leaving {THREADS_BIND_ENV} unset")
         if not topology:
-            return {}
+            return self.kv_worker_count_env()
         else:
             pass
         if source_env.get(THREADS_BIND_ENV):
             self.claim_explicit_nodes(process_name, source_env)
             nodes = bound_nodes(source_env)
-            return self.memory_share_env(process_name, nodes) if nodes else {}
+            return (
+                self.memory_share_env(process_name, nodes)
+                if nodes
+                else self.kv_worker_count_env()
+            )
         else:
             pass
 
@@ -312,6 +316,13 @@ class NumaPlacementPlan:
             THREADS_BIND_ENV: topology[node],
             **self.memory_share_env(process_name, [node]),
         }
+
+    def kv_worker_count_env(self) -> dict[str, str]:
+        """The KV-worker count alone, for a process left unbound: a container limit is still shared by every KV worker."""
+        if self.kv_process_names:
+            return {KV_WORKER_COUNT_ENV: str(len(self.kv_process_names))}
+        else:
+            return {}
 
     def memory_share_env(
         self, process_name: str, nodes: Sequence[int]

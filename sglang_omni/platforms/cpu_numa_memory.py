@@ -80,6 +80,11 @@ def process_node_bytes(nodes: list[int]) -> int:
         return total_kibibytes * 1024
     except (OSError, ValueError):
         pass
+    return process_resident_bytes()
+
+
+def process_resident_bytes() -> int:
+    """Resident memory of this process, from /proc/self/status."""
     with open("/proc/self/status") as status_file:
         for line in status_file:
             if line.startswith("VmRSS:"):

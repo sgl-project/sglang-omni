@@ -140,6 +140,8 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
     total_gpu_memory_fraction: float | None = None
     kv_cache_bytes: int | None = None
     mem_fraction_static_explicit: bool = False
+    # Container cap on the budget SGLang splits between the hybrid state pool and the KV pool.
+    native_budget_cap_bytes: int | None = dataclasses.field(default=None, init=False)
 
     def _profile_available_bytes(self, pre_model_load_memory: float) -> int:
         """Profile KV-cache headroom for colocated SGLang AR stages.
@@ -240,15 +242,25 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             # SGLang reads the host's free memory, not a container limit. On CPU the limit
             # only ever lowers the size SGLang chose for the fraction the user passed.
             def capped_bytes() -> int:
-                native_bytes = KVCacheConfigurator._profile_available_bytes(
-                    self, pre_model_load_memory
+                cgroup_available_bytes = self.cgroup_budget_bytes(
+                    cpu_numa_memory.process_resident_bytes()
                 )
-                cgroup_available_bytes = self.cgroup_budget_bytes()
-                return (
-                    native_bytes
-                    if cgroup_available_bytes is None
-                    else min(native_bytes, cgroup_available_bytes)
-                )
+                # The cap goes in before SGLang carves the hybrid state pool and draft ring out of the budget.
+                self.native_budget_cap_bytes = cgroup_available_bytes
+                try:
+                    native_bytes = KVCacheConfigurator._profile_available_bytes(
+                        self, pre_model_load_memory
+                    )
+                    cap_applied = self.native_budget_cap_bytes is None
+                finally:
+                    self.native_budget_cap_bytes = None
+                if cgroup_available_bytes is None or cap_applied:
+                    return native_bytes
+                else:
+                    draft_ring_bytes = (
+                        self._dflash_draft_kv_ring_bytes()
+                    )  # noqa: leading-underscore  # upstream name
+                    return min(native_bytes, cgroup_available_bytes - draft_ring_bytes)
 
             return self.shared_budget(capped_bytes)
         else:
@@ -305,6 +317,21 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             f"available_for_kv={format_bytes_gib(kv_bytes)}"
         )
         return kv_bytes
+
+    def _handle_max_mamba_cache(  # noqa: leading-underscore  # upstream name
+        self, total_rest_memory: float
+    ) -> float:
+        """Upstream hybrid state sizing, over a budget a pending container cap lowers first."""
+        if self.native_budget_cap_bytes is not None:
+            total_rest_memory = min(
+                total_rest_memory, self.native_budget_cap_bytes / (1 << 30)
+            )
+            self.native_budget_cap_bytes = None
+        else:
+            pass
+        return KVCacheConfigurator._handle_max_mamba_cache(  # noqa: leading-underscore  # upstream name
+            self, total_rest_memory
+        )
 
     def free_gpu_memory_bytes(self) -> int:
         return free_gpu_memory_bytes(self.device, self.gpu_id)

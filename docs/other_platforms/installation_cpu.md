@@ -217,4 +217,8 @@ the stages it sets with `env={"SGLANG_OMNI_CPU_MEM_FRACTION_STATIC_SET": "1"}`. 
 tensor-parallel rank of a stage is not bound to NUMA nodes, the stage keeps SGLang's own sizing too. SGLang reads the host's free memory,
 not a container limit, so under a cgroup memory limit the limit × the fraction you
 passed, minus what the container already holds and divided among the KV workers,
-only ever lowers that size. Tensor-parallel ranks still use the smallest result.
+only ever lowers that size. The cap bounds the hybrid state pool and draft KV ring
+together with the KV cache, and a stage `gpu_memory_fraction` is charged with the
+process's resident memory. Workers left unbound (for example with
+`SGLANG_CPU_OMP_THREADS_BIND=all`) still split the container among all KV workers.
+Tensor-parallel ranks still use the smallest result.

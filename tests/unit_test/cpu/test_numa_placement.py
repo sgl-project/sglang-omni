@@ -1092,7 +1092,7 @@ def test_explicit_static_fraction_keeps_sglang_sizing(
         total_gpu_memory_fraction=declared,
         mem_fraction_static_explicit=explicit,
         profile_available_bytes_from_numa_nodes=lambda: numa_bytes,
-        cgroup_budget_bytes=lambda: cgroup_bytes,
+        cgroup_budget_bytes=lambda _process_memory=0: cgroup_bytes,
         shared_budget=lambda compute: compute(),
         _dflash_draft_kv_ring_bytes=lambda: 0,
     )
@@ -1102,6 +1102,93 @@ def test_explicit_static_fraction_keeps_sglang_sizing(
     result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
 
     assert result == expected
+
+
+@pytest.mark.parametrize(
+    ("hybrid", "expected_gib"),
+    [
+        # The state pool takes half of the 40 GiB cap rather than of the 100 GiB SGLang saw.
+        (True, 20 - 5),
+        # Without a state pool the draft ring still comes out of the cap.
+        (False, 40 - 5),
+    ],
+    ids=["hybrid_state_sized_under_the_cap", "draft_ring_inside_the_cap"],
+)
+def test_container_cap_bounds_the_pools_sglang_sizes_first(
+    monkeypatch, hybrid, expected_gib
+) -> None:
+    gib = 1 << 30
+
+    def native(configurator, _pre_model_load_memory) -> int:
+        rest_gib = 100
+        if configurator.mambaish_config is not None:
+            rest_gib = configurator._handle_max_mamba_cache(
+                rest_gib
+            )  # noqa: leading-underscore  # upstream name
+        else:
+            pass
+        return (
+            int(rest_gib * gib) - configurator._dflash_draft_kv_ring_bytes()
+        )  # noqa: leading-underscore
+
+    monkeypatch.setattr(runner.KVCacheConfigurator, "_profile_available_bytes", native)
+    monkeypatch.setattr(
+        runner.KVCacheConfigurator,
+        "_handle_max_mamba_cache",
+        lambda _self, rest_gib: rest_gib / 2,
+    )
+    configurator = SimpleNamespace(
+        kv_cache_bytes=None,
+        device="cpu",
+        mambaish_config=object() if hybrid else None,
+        total_gpu_memory_fraction=None,
+        mem_fraction_static_explicit=True,
+        cgroup_budget_bytes=lambda _process_memory=0: 40 * gib,
+        shared_budget=lambda compute: compute(),
+        _dflash_draft_kv_ring_bytes=lambda: 5 * gib,
+    )
+    configurator._handle_max_mamba_cache = (
+        functools.partial(  # noqa: leading-underscore
+            runner.OmniKVCacheConfigurator._handle_max_mamba_cache,
+            configurator,  # noqa: leading-underscore
+        )
+    )
+
+    result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
+
+    assert result == expected_gib * gib
+    assert configurator.native_budget_cap_bytes is None
+
+
+def test_unbound_stage_fraction_charges_resident_memory_to_the_container(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        runner.KVCacheConfigurator, "_profile_available_bytes", lambda *_a: 100
+    )
+    monkeypatch.setattr(cpu_numa_memory, "process_resident_bytes", lambda: 20)
+    charged = []
+
+    def cgroup_budget_bytes(process_memory: int = 0) -> int:
+        charged.append(process_memory)
+        return 50
+
+    configurator = SimpleNamespace(
+        kv_cache_bytes=None,
+        device="cpu",
+        mambaish_config=None,
+        total_gpu_memory_fraction=0.4,
+        mem_fraction_static_explicit=False,
+        profile_available_bytes_from_numa_nodes=lambda: None,
+        cgroup_budget_bytes=cgroup_budget_bytes,
+        shared_budget=lambda compute: compute(),
+        _dflash_draft_kv_ring_bytes=lambda: 0,
+    )
+
+    assert (
+        runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0) == 50
+    )
+    assert charged == [20]
 
 
 def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
@@ -1128,8 +1215,9 @@ def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
         mambaish_config=None,
         total_gpu_memory_fraction=None,
         mem_fraction_static_explicit=True,
-        cgroup_budget_bytes=lambda: 40,
+        cgroup_budget_bytes=lambda _process_memory=0: 40,
         min_across_tp_ranks=runner.OmniKVCacheConfigurator.min_across_tp_ranks,
+        _dflash_draft_kv_ring_bytes=lambda: 0,
     )
     configurator.shared_budget = functools.partial(
         runner.OmniKVCacheConfigurator.shared_budget, configurator
@@ -1160,7 +1248,7 @@ def test_explicit_static_fraction_failing_rank_still_joins_the_reduction(
         lambda tensor, op, group: reductions.append(tensor.item()),
     )
 
-    def no_headroom() -> int:
+    def no_headroom(_process_memory: int = 0) -> int:
         raise RuntimeError("no headroom")
 
     configurator = SimpleNamespace(
@@ -1227,6 +1315,20 @@ def test_env_map_of_a_logical_stage_beats_the_stage_gpus_of_its_replicas(
     platform.plan_process_placement(specs)
 
     assert platform.numa_plan.effective_numa_map({_MAP: "talker=2"}) == {"talker": (2,)}
+
+
+@pytest.mark.parametrize(
+    "topology", [{0: "0-3", 1: "4-7"}, {}], ids=["all", "no_topology"]
+)
+def test_unbound_kv_workers_still_learn_how_many_share_the_container(
+    monkeypatch, topology
+) -> None:
+    monkeypatch.setattr(cpu_numa, "read_numa_nodes", lambda _reason: topology)
+    plan = cpu_numa.NumaPlacementPlan(kv_process_names=frozenset({"thinker", "talker"}))
+
+    assert plan.threads_bind_env(
+        process_name="thinker", stage_names=["thinker"], env={_BIND: "all"}
+    ) == {cpu_numa_memory.KV_WORKER_COUNT_ENV: "2"}
 
 
 def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:
@@ -1307,6 +1409,19 @@ def test_cgroup_v1_memory_is_read_from_the_memory_controller(tmp_path) -> None:
     assert cpu_utils.cgroup_memory_limits_and_usage(
         cgroup_root=tmp_path, proc_self_cgroup=proc
     ) == [(100, 40)]
+
+
+def test_cgroup_v1_memory_mounted_at_the_cgroup_root_is_read(tmp_path) -> None:
+    leaf = tmp_path / "x"
+    leaf.mkdir()
+    (leaf / "memory.limit_in_bytes").write_text("100")
+    (leaf / "memory.usage_in_bytes").write_text("60")
+    proc = tmp_path / "proc_cgroup"
+    proc.write_text("3:memory:/x\n")
+
+    assert cpu_utils.cgroup_memory_limits_and_usage(
+        cgroup_root=tmp_path, proc_self_cgroup=proc
+    ) == [(100, 60)]
 
 
 def test_serve_reads_the_stage_gpus_the_command_line_sets() -> None:
