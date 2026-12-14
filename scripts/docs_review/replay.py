@@ -5,7 +5,9 @@ A replay case pins a pull request to the revision a human reviewed, the
 materials that existed at the review cutoff, and the defects the human
 review found. The reviewer sees only those materials. Its findings are
 matched to the labeled defects by file, rule and line overlap, and the
-result is scored with the evaluation module.
+result is scored with the evaluation module. The summary records the
+model, its settings and the prompt and policy versions, so a run is a
+named baseline that a later run can be compared with.
 """
 
 from __future__ import annotations
@@ -323,10 +325,57 @@ def run_replay(
     (output_directory / "evaluation.json").write_text(
         evaluation.model_dump_json(indent=2) + "\n", encoding="utf-8"
     )
+    baseline = describe_baseline(results, model_settings)
+    (output_directory / "baseline.json").write_text(
+        json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
+    )
     (output_directory / "replay.md").write_text(
-        render_replay(results, evaluation), encoding="utf-8"
+        render_replay(results, evaluation, baseline), encoding="utf-8"
     )
     return ReplayRun(results=results, evaluation=evaluation, samples=samples)
+
+
+def render_baseline(baseline: dict[str, object]) -> list[str]:
+    if baseline["model_name"] is None:
+        model = "No model configured; every replay is incomplete."
+    else:
+        model = (
+            f"Model `{baseline['model_name']}` at `{baseline['endpoint_url']}`, "
+            f"{baseline['max_output_tokens']} output tokens at most"
+        )
+        if baseline["reasoning_effort"] is not None:
+            model += f", reasoning effort `{baseline['reasoning_effort']}`"
+        model += "."
+    versions = []
+    for label, key in (("Prompt", "prompt_versions"), ("Policy", "policy_versions")):
+        values = baseline[key]
+        assert isinstance(values, list)
+        rendered = ", ".join(f"`{value}`" for value in values) or "-"
+        versions.append(f"{label}: {rendered}")
+    return ["## Baseline", "", model, "", *versions]
+
+
+def describe_baseline(
+    results: list[CaseResult], model_settings: ModelSettings | None
+) -> dict[str, object]:
+    """Name what produced the figures, so two runs can be told apart.
+
+    The API key is read from the environment and never recorded.
+    """
+    baseline: dict[str, object] = {
+        "model_name": model_settings.model_name if model_settings else None,
+        "endpoint_url": model_settings.endpoint_url if model_settings else None,
+        "max_output_tokens": (
+            model_settings.max_output_tokens if model_settings else None
+        ),
+        "reasoning_effort": (
+            model_settings.reasoning_effort if model_settings else None
+        ),
+        "prompt_versions": sorted({r.report.prompt_version for r in results}),
+        "policy_versions": sorted({r.report.policy_version for r in results}),
+        "case_count": len(results),
+    }
+    return baseline
 
 
 def write_case_output(directory: Path, result: CaseResult) -> None:
@@ -339,8 +388,14 @@ def write_case_output(directory: Path, result: CaseResult) -> None:
     )
 
 
-def render_replay(results: list[CaseResult], evaluation: EvaluationReport) -> str:
+def render_replay(
+    results: list[CaseResult],
+    evaluation: EvaluationReport,
+    baseline: dict[str, object],
+) -> str:
     lines = ["# Documentation review replay", ""]
+    lines.extend(render_baseline(baseline))
+    lines.append("")
     complete = [result for result in results if result.complete]
     incomplete = [result for result in results if not result.complete]
     lines.append(
