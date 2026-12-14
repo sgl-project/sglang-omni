@@ -5,18 +5,28 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
 )
 
+// speakerHold is the clear speech needed to persist a number. Short replies
+// can have a preview but return to Others unless the voice speaks again.
 const speakerHold = 3 * time.Second
-const liveHold = 600 * time.Millisecond
+
+const previewHold = 600 * time.Millisecond
+
+// speakerTentative is how long a voice without its number keeps a tentative
+// one after it was last heard: a short reply ("yes") goes back to Others.
+const speakerTentative = 20 * time.Second
 
 type acousticSpeakers struct {
 	frames     []speaker.Frame
 	slots      map[int]string
 	heard      map[int]time.Duration
+	numbers    map[int]string
+	last       map[int]time.Duration
 	until      time.Duration
 	pausedAt   time.Duration
 	acceptFrom time.Duration
@@ -48,6 +58,8 @@ func (v *acousticSpeakers) add(frames []speaker.Frame) (crossed int, at time.Dur
 	if v.slots == nil {
 		v.slots = map[int]string{}
 		v.heard = map[int]time.Duration{}
+		v.numbers = map[int]string{}
+		v.last = map[int]time.Duration{}
 	}
 	for _, f := range frames {
 		if f.End <= f.Start || f.Start < v.until || f.Start < v.acceptFrom {
@@ -63,16 +75,19 @@ func (v *acousticSpeakers) add(frames []speaker.Frame) (crossed int, at time.Dur
 			v.runStart = f.Start
 		}
 		v.runSlot = slot
-		threshold := v.runStart + liveHold
+		threshold := v.runStart + previewHold
 		if slot >= 0 && v.runStart >= v.pausedAt && f.Start < threshold && threshold <= f.End {
 			crossed, at = slot, threshold
 		}
 		v.frames = append(v.frames, f)
 		v.until = f.End
+		if slot >= 0 {
+			v.last[slot] = f.End
+		}
 		if slot >= 0 && v.slots[slot] == "" {
 			v.heard[slot] += f.End - f.Start
 			if v.heard[slot] >= speakerHold {
-				v.slots[slot] = "s" + strconv.Itoa(len(v.slots)+1)
+				v.slots[slot] = "s" + v.number(slot)
 			}
 		}
 	}
@@ -88,6 +103,15 @@ func (v *acousticSpeakers) add(frames []speaker.Frame) (crossed int, at time.Dur
 		v.frames = slices.Clone(v.frames[first:])
 	}
 	return
+}
+
+func (v *acousticSpeakers) labelFor(start, end time.Duration) (string, bool) {
+	slot := v.slotForRange(start, end)
+	// A completed line needs less speech than a preview. Never reserve a number here.
+	if n := v.numbers[slot]; n != "" && v.slots[slot] == "" && v.last[slot] >= v.until-speakerTentative {
+		return "~" + n, true
+	}
+	return v.slots[slot], false
 }
 
 // slotForRange is the voice a line belongs to. Among the line's clearly heard
@@ -139,11 +163,27 @@ func (v *acousticSpeakers) slotForRange(start, end time.Duration) int {
 	return -1
 }
 
+// Once shown, a number belongs to one model slot for the meeting. A gap
+// after a short reply is preferable to showing that number on another voice.
+func (v *acousticSpeakers) number(slot int) string {
+	if v.numbers[slot] == "" {
+		v.numbers[slot] = strconv.Itoa(len(v.numbers) + 1)
+	}
+	return v.numbers[slot]
+}
+
 func (v *acousticSpeakers) liveLabel() string {
-	if v.runSlot < 0 || v.runStart < v.pausedAt || v.until-v.runStart < liveHold {
+	if v.runSlot < 0 || v.runStart < v.pausedAt || v.until-v.runStart < previewHold {
 		return ""
 	}
-	return v.slots[v.runSlot]
+	return v.displayLabel(v.runSlot)
+}
+
+func (v *acousticSpeakers) displayLabel(slot int) string {
+	if id := v.slots[slot]; id != "" {
+		return id
+	}
+	return "~" + v.number(slot)
 }
 
 // segmentSpeakerWriter changes only the speaker column; text corrections and
@@ -170,7 +210,7 @@ func (m *Manager) observeVoiceFrames(id string, frames []speaker.Frame) {
 		label := m.acoustic.liveLabel()
 		m.snap.SpeakerAt = m.acoustic.until
 		if label == "" && crossed >= 0 {
-			label = m.acoustic.slots[crossed]
+			label = m.acoustic.displayLabel(crossed)
 			m.snap.SpeakerAt = at
 		}
 		m.snap.LiveSpeakers = map[Source]string{SourceMic: "me", SourceSystem: label}
@@ -179,11 +219,14 @@ func (m *Manager) observeVoiceFrames(id string, frames []speaker.Frame) {
 	segments := slices.Clone(m.snap.Segments)
 	for i := range segments {
 		seg := &segments[i]
-		if seg.Source != SourceSystem || seg.Speaker != "" {
+		if seg.Source != SourceSystem || seg.Speaker != "" && !strings.HasPrefix(seg.Speaker, "~") {
 			continue
 		}
-		id := m.acoustic.slots[m.acoustic.slotForRange(seg.Start, seg.End)]
-		if id == "" {
+		id, tentative := m.acoustic.labelFor(seg.Start, seg.End)
+		if tentative || id == "" {
+			// Shown only: a tentative number is never stored, and goes
+			// back to Others when its voice turns out a short reply.
+			seg.Speaker = id
 			continue
 		}
 		seg.Speaker = id
@@ -249,6 +292,10 @@ func (m *Manager) speakerStopped(id, msg string) {
 	}
 	m.snap.SpeakerFailed = true
 	m.snap.LiveSpeakers = nil
+	m.snap.Segments = slices.Clone(m.snap.Segments)
+	for i, seg := range m.snap.Segments {
+		m.snap.Segments[i].Speaker = seg.confirmedSpeaker()
+	}
 	m.updateSpeakerProblemLocked()
 	s := m.snap
 	m.mu.Unlock()

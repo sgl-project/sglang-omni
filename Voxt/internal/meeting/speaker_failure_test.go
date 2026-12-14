@@ -61,8 +61,8 @@ func TestFailedSpeakerRunDoesNotRestartOrLoseConfirmedNames(t *testing.T) {
 			if stage == "push" {
 				m.mu.Lock()
 				m.snap.Speakers = map[string]string{"s1": "Pat"}
-				m.snap.Segments = []Segment{{Speaker: "s1"}, {}}
-				m.snap.LiveSpeakers = map[Source]string{SourceSystem: "s1"}
+				m.snap.Segments = []Segment{{Speaker: "s1"}, {Speaker: "~2"}}
+				m.snap.LiveSpeakers = map[Source]string{SourceSystem: "~2"}
 				m.mu.Unlock()
 				run.offer(0, make([]byte, 6400))
 			}
@@ -123,5 +123,13 @@ func TestFailedSpeakerRunDoesNotRestartOrLoseConfirmedNames(t *testing.T) {
 				t.Fatalf("failure leaked into next recording: %+v", s)
 			}
 		})
+	}
+}
+
+func TestExportStripsOnlyTentativeSpeaker(t *testing.T) {
+	input := []Segment{{Start: time.Second, Speaker: "~1", Text: "Yes", Translation: "是"}, {Speaker: "s2"}, {Speaker: "me"}}
+	got := SegmentsForExport(input)
+	if got[0] != (ExportSegment{Start: time.Second, Text: "Yes", Translation: "是"}) || got[1].Speaker != "s2" || got[2].Speaker != "me" || input[0].Speaker != "~1" {
+		t.Fatalf("export changed the caption or published a preview: %+v", got)
 	}
 }

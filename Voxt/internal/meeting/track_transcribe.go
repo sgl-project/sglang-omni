@@ -331,7 +331,7 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		return
 	}
 	if seg.Source == SourceSystem && seg.Speaker == "" && !m.snap.SpeakerFailed {
-		seg.Speaker = m.acoustic.slots[m.acoustic.slotForRange(seg.Start, seg.End)]
+		seg.Speaker, _ = m.acoustic.labelFor(seg.Start, seg.End)
 	}
 	idx := m.segIdx
 	m.segIdx++
@@ -366,7 +366,7 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		labels := map[int]string{}
 		if m.seq == seq {
 			for _, current := range m.snap.Segments {
-				if current.StoreIdx == seg.StoreIdx && current.Speaker != "" {
+				if current.StoreIdx == seg.StoreIdx && current.confirmedSpeaker() != "" {
 					labels[current.StoreIdx] = current.Speaker
 				}
 			}
@@ -379,12 +379,19 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 	}()
 }
 
+func (s Segment) confirmedSpeaker() string {
+	if strings.HasPrefix(s.Speaker, "~") {
+		return "" // A preview belongs to the snapshot, never the transcript.
+	}
+	return s.Speaker
+}
+
 // Row is the line as the store keeps it.
 func (s Segment) Row() store.MeetingSegment {
 	return store.MeetingSegment{
 		Idx:     s.StoreIdx,
 		Source:  toSegmentSource(s.Source),
-		Speaker: s.Speaker,
+		Speaker: s.confirmedSpeaker(),
 		StartMS: s.Start.Milliseconds(),
 		EndMS:   s.End.Milliseconds(),
 		Text:    s.Text,

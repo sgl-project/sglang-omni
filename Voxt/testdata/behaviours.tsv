@@ -199,6 +199,12 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryL
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsWriteShort	none
 Live meeting speaker labels	L	TestManagerSpeakersWhileRecording	none
 Live meeting speaker labels	E	TestEvalMeetingLiveSpeakers	Short similar female voices can merge; more real meetings needed
+Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
+Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
+Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
+Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none
+Meeting preview restarts after pause	L	TestLivePreviewCannotSpanPause	none
 Meeting speaker labels on unsure first lines	L	TestUnsureFramesDoNotHideAVoice	A voice the model splits in two keeps two numbers
 Meeting speaker names by hand	L	TestRenameSpeakersDuringAndAfter	none
 Meeting summary names in speaker colours	L	TestMeetingNamePartsColourSpeakers	A name the summary spells differently stays plain

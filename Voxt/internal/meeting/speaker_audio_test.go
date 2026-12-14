@@ -242,7 +242,7 @@ func TestLiveSpeakersFollowTheSharedSystemTrack(t *testing.T) {
 		}
 	})
 	select {
-	case system.input <- make([]byte, 4*asr.BytesPerSecond):
+	case system.input <- make([]byte, asr.BytesPerSecond):
 	case <-time.After(2 * time.Second):
 		t.Fatal("the original system capture stopped")
 	}
@@ -284,7 +284,7 @@ func TestLiveSpeakerSettingChangesDuringCapture(t *testing.T) {
 	}
 	frame := speaker.Frame{End: time.Second, Scores: [8]float32{.95}}
 	m.observeVoiceFrames(id, []speaker.Frame{frame})
-	if got := m.Current().LiveSpeakers[SourceSystem]; got != "" {
+	if got := m.Current().LiveSpeakers[SourceSystem]; got != "~1" {
 		t.Fatalf("initial preview = %q", got)
 	}
 	prefs.LiveSpeakers = false
@@ -304,9 +304,9 @@ func TestLiveSpeakerSettingChangesDuringCapture(t *testing.T) {
 	if m.acoustic.until != time.Second || len(m.Current().LiveSpeakers) != 0 {
 		t.Fatal("an old callback crossed the disabled interval")
 	}
-	frame.Start, frame.End = 3*time.Second, 5*time.Second
+	frame.Start, frame.End = 3*time.Second, 4*time.Second
 	m.observeVoiceFrames(id, []speaker.Frame{frame})
-	if m.Current().LiveSpeakers[SourceSystem] != "s1" {
+	if m.Current().LiveSpeakers[SourceSystem] != "~1" {
 		t.Fatal("new audio did not recover the original number")
 	}
 }
