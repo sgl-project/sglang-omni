@@ -61,6 +61,18 @@ def avatar_image(image: object) -> bytes:
     return check_avatar_image(data, image["media_type"])
 
 
+def params_without_avatar_image(params: dict[str, object]) -> dict[str, object]:
+    """The params with the avatar's picture left out and every other setting kept."""
+    avatar = params.get("avatar")
+    if isinstance(avatar, dict) and "image" in avatar:
+        return {
+            **params,
+            "avatar": {key: value for key, value in avatar.items() if key != "image"},
+        }
+    else:
+        return params
+
+
 __all__ = [
     "AVATAR_IMAGE_FORMATS",
     "AvatarSetting",
@@ -69,4 +81,5 @@ __all__ = [
     "avatar_image",
     "check_avatar_image",
     "decode_avatar_image",
+    "params_without_avatar_image",
 ]

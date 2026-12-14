@@ -16,6 +16,7 @@ from sglang_omni.pipeline.replicas import ReplicaTopology, expand_replica_stages
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
 from sglang_omni.proto.messages import AbortMessage
 from sglang_omni.proto.request import RequestState
+from sglang_omni.proto.session import SESSION_METADATA_KEY, TimedChunk
 from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 from tests.unit_test.pipeline.helpers import stage
 
@@ -1073,6 +1074,73 @@ def test_session_operation_keeps_stage_error_when_abort_fails() -> None:
                 timeout=1,
             )
         assert coordinator.completion_futures == {}
+
+    asyncio.run(run())
+
+
+def test_a_sessions_avatar_picture_reaches_its_owner_only_with_its_open() -> None:
+    """An append after a Session opens with an avatar picture carries the Session's params without the picture."""
+
+    class CompletingControlPlane(RecordingCoordinatorControlPlane):
+        def __init__(self, coordinator: Coordinator) -> None:
+            super().__init__()
+            self.coordinator = coordinator
+            self.completions: list[asyncio.Task] = []
+
+        async def submit_to_stage(self, stage: str, endpoint: str, msg) -> None:
+            await super().submit_to_stage(stage, endpoint, msg)
+            if msg.data.request.metadata[SESSION_METADATA_KEY]["operation"] != "read":
+                self.completions.append(
+                    asyncio.create_task(
+                        self.coordinator.handle_completion(
+                            CompleteMessage(msg.request_id, stage, True, result={})
+                        )
+                    )
+                )
+            else:
+                pass
+
+    async def run() -> None:
+        coordinator = Coordinator(
+            "inproc://complete",
+            "inproc://abort",
+            entry_stage="preprocess",
+        )
+        control_plane = CompletingControlPlane(coordinator)
+        coordinator.control_plane = control_plane
+        coordinator.register_stage("preprocess", "inproc://preprocess")
+        await coordinator.start()
+        picture = {"media_type": "image/png", "data": b"picture"}
+        identity = await coordinator.open_session(
+            OmniRequest(
+                None,
+                {
+                    "instructions": "Be terse.",
+                    "avatar": {"image": picture, "prompt": "smile", "seed": 7},
+                },
+            ),
+            stages=["preprocess"],
+        )
+        await coordinator.append_session(
+            identity, TimedChunk("audio", 0, 20, 0, b"\x00" * 640)
+        )
+        for _ in range(100):
+            if len(control_plane.submitted) >= 3:
+                break
+            else:
+                await asyncio.sleep(0.01)
+        params = {
+            msg.data.request.metadata[SESSION_METADATA_KEY]["operation"]: (
+                msg.data.request.params
+            )
+            for _, _, msg in control_plane.submitted
+        }
+        assert params["open"]["avatar"]["image"] == picture
+        assert params["append"] == {
+            "instructions": "Be terse.",
+            "avatar": {"prompt": "smile", "seed": 7},
+        }
+        await coordinator.close_session(identity)
 
     asyncio.run(run())
 
