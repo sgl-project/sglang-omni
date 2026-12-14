@@ -139,7 +139,6 @@ class Capabilities:
     supports_priority_output_control: bool = False
     input_channels: tuple[int, ...] = (1,)
     output_channels: tuple[int, ...] = (1,)
-    supports_turn_detection_overrides: bool = True
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -225,11 +224,6 @@ class Capabilities:
             supports_sampling_updates=self.supports_sampling_updates,
             skips_screen_blocks=self.skips_screen_blocks,
         )
-
-        if not self.supports_turn_detection_overrides:
-            granted["supports_turn_detection_overrides"] = False
-        else:
-            pass
 
         if self.supports_natural_finish:
             granted["supports_natural_finish"] = True

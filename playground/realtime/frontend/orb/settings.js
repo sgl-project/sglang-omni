@@ -176,10 +176,6 @@ export class Settings {
     return (this.capabilities && this.capabilities.sampling_parameters) || [];
   }
 
-  get supportsTurnOverrides() {
-    return this.capabilities?.supports_turn_detection_overrides !== false;
-  }
-
   get turnTypes() {
     return ((this.capabilities && this.capabilities.turn_control) || []).filter((type) => type in TURN_TYPE_LABELS);
   }
@@ -223,7 +219,6 @@ export class Settings {
     const { type, silenceMs, eagerness, threshold } = this.state.turn;
     if (!this.turnTypes.length) return null;
     const detection = this.turnTypes.includes(type) ? { type } : {};
-    if (!this.supportsTurnOverrides) return detection.type ? detection : null;
     const silenceDurationMs = parseInt(silenceMs, 10);
     if (detection.type === "server_vad" && Number.isFinite(silenceDurationMs)) detection.silence_duration_ms = silenceDurationMs;
     if (detection.type === "semantic_vad" && EAGERNESS_LEVELS.includes(eagerness)) detection.eagerness = eagerness;
@@ -307,12 +302,10 @@ export class Settings {
     ui.turnRow.hidden = !turnTypes.length;
     ui.setTurnType.replaceChildren(new Option("Deployment default", ""), ...turnTypes.map((type) => new Option(TURN_TYPE_LABELS[type], type)));
     ui.setTurnType.value = turnType;
-    ui.silenceRow.hidden = !this.supportsTurnOverrides || turnType !== "server_vad";
+    ui.silenceRow.hidden = turnType !== "server_vad";
     ui.setSilence.value = this.state.turn.silenceMs;
-    ui.eagernessRow.hidden = !this.supportsTurnOverrides || turnType !== "semantic_vad";
+    ui.eagernessRow.hidden = turnType !== "semantic_vad";
     ui.setEagerness.value = this.state.turn.eagerness;
-    ui.setThreshold.closest("label").hidden = !this.supportsTurnOverrides;
-    ui.thresholdHint.hidden = !this.supportsTurnOverrides;
     ui.setThreshold.value = this.state.turn.threshold ?? "";
     const image = this.capabilities && this.capabilities.input_image_format;
     ui.sliceRow.hidden = !image || !(image.max_slice_nums > 1);

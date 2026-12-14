@@ -1,106 +1,95 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Load the Fish Thinker text backbone into native SGLang straight from the
-original checkpoint, with no on-disk export.
+"""Serve the Fish Thinker text backbone with native SGLang straight from the original checkpoint.
 
-The exported SRT checkpoint produced by ``export_text`` only differs from the
-original Fish Realtime Thinker checkpoint in three ways: a flattened
-``qwen3_5_moe_text`` config, the ``model.language_model.*`` weight keys renamed
-to ``model.*`` and the ``audio_encoder.*`` / ``mtp.*`` tensors dropped. None of
-that touches the weight bytes, so it can happen in memory while SGLang streams
-the original safetensors.
-
-This module registers, inside the SGLang process (including the spawned
-scheduler subprocess, via the ``sglang.srt.plugins`` entry point), a config class
-and a model class that do exactly that. Both are inert unless
-``FISH_THINKER_SRT_INMEMORY`` is set, so TTS / Drama 3 processes that also carry
-``model_type == "fish_omni"`` checkpoints are never affected.
+The checkpoint differs from a native Qwen3.5 MoE text checkpoint only in its nested config and weight names, so both are mapped in memory. The sglang.srt.plugins entry point loads this module in every SGLang process, and it registers nothing unless FISH_THINKER_SRT_INMEMORY is set.
 """
 
-from __future__ import annotations
-
+import json
 import os
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
+import sglang.srt.configs.model_config as model_config
+import sglang.srt.hf_transformers as hf_transformers
+import sglang.srt.hf_transformers.config as hf_config
 import torch
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
-from transformers import AutoConfig
+from sglang.srt.models.qwen3_5_text import Qwen3_5MoeForCausalLM
+from sglang.srt.models.registry import ModelRegistry
+from transformers import AutoConfig, PretrainedConfig
 
 from sglang_omni.models.fishaudio_drama3.text_config import (
     checked_text_config,
     fish_text_kwargs,
 )
 
-# Per-process switch. create_scheduler sets it before sglang.Engine spawns the
-# scheduler subprocess, which inherits os.environ under the "spawn" start method.
+# note (wenyao): create_scheduler sets this before sglang.Engine spawns the scheduler, which inherits the environment.
 ACTIVATION_ENV = "FISH_THINKER_SRT_INMEMORY"
-
 FISH_MODEL_TYPE = "fish_omni"
 FISH_TEXT_MODEL_TYPE = "fish_omni_text"
-# What the backbone must look like to every SGLang code path that keys on the
-# text config: identical to an exported SRT checkpoint.
-NATIVE_TEXT_MODEL_TYPE = Qwen3_5MoeTextConfig.model_type  # "qwen3_5_moe_text"
+NATIVE_TEXT_MODEL_TYPE = Qwen3_5MoeTextConfig.model_type
 NATIVE_TEXT_ARCH = "Qwen3_5MoeForCausalLM"
-
-_LANGUAGE_MODEL_PREFIX = "model.language_model."
-
-# Top-level Fish fields that are not text-backbone kwargs; dropped before the
-# native config init so only Qwen3.5 MoE text fields reach it.
-_FISH_TOP_LEVEL_EXTRAS = (
-    "audio_encoder_config",
-    "audio_decoder_config",
-    "audio_pad_token_id",
-    "semantic_start_token_id",
-    "semantic_end_token_id",
-    "fish_schema_version",
-    "fish_audio_frontend",
-    "transformers_version",
+LANGUAGE_MODEL_PREFIX = "model.language_model."
+AUDIO_ENCODER_PREFIX = "audio_encoder."
+MTP_PREFIX = "mtp."
+FISH_TOP_LEVEL_FIELDS = frozenset(
+    {
+        "audio_encoder_config",
+        "audio_decoder_config",
+        "audio_pad_token_id",
+        "semantic_start_token_id",
+        "semantic_end_token_id",
+        "fish_schema_version",
+        "fish_audio_frontend",
+        "transformers_version",
+        "model_type",
+        "architectures",
+    }
 )
+NATIVE_GET_CONFIG = hf_config.get_config
 
 
 class FishThinkerBackboneConfig(Qwen3_5MoeTextConfig):
-    """The Fish Thinker's text backbone, read directly from ``model_type``
-    ``fish_omni`` but presented to SGLang as a native ``qwen3_5_moe_text``."""
+    """The fish_omni Thinker config, presented to SGLang as a native qwen3_5_moe_text config."""
 
     model_type = FISH_MODEL_TYPE
-    # Qwen3_5TextConfig sets base_config_key="text_config", which makes
-    # transformers extract the nested text_config sub-dict (bypassing this
-    # class). The full Fish config.json must reach __init__, so disable it.
-    # (No type annotations here: transformers v5 turns annotated class
-    # attributes into kw_only dataclass fields, which rejects mutable defaults.)
+    # note (wenyao): an empty base_config_key keeps transformers from passing only the nested text_config to this class.
     base_config_key = ""
 
-    def __init__(self, text_config: object = None, **kwargs: object) -> None:
-        if isinstance(text_config, Mapping):
-            raw = dict(text_config)
-            declared = raw.get("model_type")
-            if declared == FISH_TEXT_MODEL_TYPE:
-                flat = fish_text_kwargs(raw)
-            elif declared == NATIVE_TEXT_MODEL_TYPE:
-                flat = {k: v for k, v in raw.items() if k != "model_type"}
-            else:
-                raise ValueError(
-                    f"text_config.model_type={declared!r}; expected "
-                    f"{FISH_TEXT_MODEL_TYPE!r} or {NATIVE_TEXT_MODEL_TYPE!r}"
-                )
-            # Validate the flattened layout exactly as the exporter does.
-            checked_text_config(dict(flat))
-            flat.pop("mtp_num_hidden_layers", None)
-            top = {
-                key: value
-                for key, value in kwargs.items()
-                if key not in _FISH_TOP_LEVEL_EXTRAS
-                and key not in ("model_type", "architectures")
-            }
-            # Fish repeats eos/pad in both scopes; top-level wins, no dup kwargs.
-            super().__init__(**{**flat, **top})
-        else:
-            # A flat round-trip (e.g. a serialized dict reload).
+    def __init__(
+        self, text_config: Mapping[str, object] | None = None, **kwargs: object
+    ) -> None:
+        if text_config is None:
             kwargs.pop("model_type", None)
             super().__init__(**kwargs)
+        else:
+            declared_type = text_config.get("model_type")
+            if declared_type == FISH_TEXT_MODEL_TYPE:
+                text_kwargs = fish_text_kwargs(text_config)
+            elif declared_type == NATIVE_TEXT_MODEL_TYPE:
+                text_kwargs = {
+                    name: value
+                    for name, value in text_config.items()
+                    if name != "model_type"
+                }
+            else:
+                raise ValueError(
+                    f"text_config.model_type={declared_type!r}; expected "
+                    f"{FISH_TEXT_MODEL_TYPE!r} or {NATIVE_TEXT_MODEL_TYPE!r}"
+                )
+            checked_text_config(dict(text_kwargs))
+            text_kwargs.pop("mtp_num_hidden_layers", None)
+            top_level = {
+                name: value
+                for name, value in kwargs.items()
+                if name not in FISH_TOP_LEVEL_FIELDS
+            }
+            # note (wenyao): Fish repeats eos and pad in both scopes, and the top-level values win.
+            super().__init__(**{**text_kwargs, **top_level})
         self.model_type = NATIVE_TEXT_MODEL_TYPE
         self.architectures = [NATIVE_TEXT_ARCH]
-        if getattr(self, "torch_dtype", None) is None:
-            self.torch_dtype = torch.bfloat16
+        if self.dtype is None:
+            self.dtype = torch.bfloat16
         else:
             pass
 
@@ -108,119 +97,85 @@ class FishThinkerBackboneConfig(Qwen3_5MoeTextConfig):
 def remap_fish_weights(
     weights: Iterable[tuple[str, torch.Tensor]],
 ) -> Iterable[tuple[str, torch.Tensor]]:
-    """Rename text keys and drop the encoder / MTP tensors, streaming-safe."""
+    """Rename the text weights to native names and drop the audio encoder and MTP weights."""
     for name, weight in weights:
-        if name.startswith(("audio_encoder.", "mtp.")):
+        if name.startswith((AUDIO_ENCODER_PREFIX, MTP_PREFIX)):
             continue
-        elif name.startswith(_LANGUAGE_MODEL_PREFIX):
-            yield "model." + name[len(_LANGUAGE_MODEL_PREFIX) :], weight
+        elif name.startswith(LANGUAGE_MODEL_PREFIX):
+            yield "model." + name.removeprefix(LANGUAGE_MODEL_PREFIX), weight
         else:
             yield name, weight
 
 
-def native_text_model_cls() -> type:
-    from sglang.srt.models.qwen3_5_text import Qwen3_5MoeForCausalLM
+class FishThinkerForCausalLM(Qwen3_5MoeForCausalLM):
+    """Native Qwen3.5 MoE backbone that reads the original Fish weight names."""
 
-    return Qwen3_5MoeForCausalLM
-
-
-def build_fish_text_model_cls() -> type:
-    base = native_text_model_cls()
-
-    class FishThinkerForCausalLM(base):  # type: ignore[valid-type, misc]
-        """Native Qwen3.5 MoE backbone that reads original Fish weight names."""
-
-        def load_weights(self, weights):
-            return super().load_weights(remap_fish_weights(weights))
-
-    return FishThinkerForCausalLM
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+        return super().load_weights(remap_fish_weights(weights))
 
 
-def is_fish_thinker_dir(model: object) -> bool:
-    if not isinstance(model, str):
-        return False
-    else:
-        pass
-    config_path = os.path.join(model, "config.json")
-    if not os.path.isfile(config_path):
+def is_fish_thinker_dir(model: str) -> bool:
+    config_path = Path(model) / "config.json"
+    if not config_path.is_file():
         return False
     else:
         pass
     try:
-        import json
-
-        with open(config_path, encoding="utf-8") as config_file:
-            raw = json.load(config_file)
+        checkpoint_config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return (
-        raw.get("model_type") == FISH_MODEL_TYPE
-        and raw.get("audio_decoder_config") is None
-        and isinstance(raw.get("audio_encoder_config"), Mapping)
-        and isinstance(raw.get("text_config"), Mapping)
+        checkpoint_config.get("model_type") == FISH_MODEL_TYPE
+        and checkpoint_config.get("audio_decoder_config") is None
+        and isinstance(checkpoint_config.get("audio_encoder_config"), Mapping)
+        and isinstance(checkpoint_config.get("text_config"), Mapping)
     )
 
 
-def install_get_config_patch() -> None:
-    """Force the Fish Thinker directory to resolve to the backbone config.
-
-    The native "hf" parser collapses this checkpoint to its bare text sub-config
-    (dropping ``architectures``), so wrap ``get_config`` where every reader binds
-    it and rebuild from the original config.json via our class.
-    """
-    import sglang.srt.configs.model_config as model_config_mod
-    import sglang.srt.hf_transformers as hf_pkg
-    import sglang.srt.hf_transformers.config as hf_config_mod
-
-    original = hf_config_mod.get_config
-    if getattr(original, "fish_patched", False):
-        return
+def fish_get_config(
+    model: str,
+    trust_remote_code: bool,
+    revision: str | None = None,
+    model_override_args: dict[str, object] | None = None,
+    model_config_parser: str = "auto",
+    **kwargs: object,
+) -> PretrainedConfig:
+    """Rebuild a Fish Thinker config from its config.json, which the native parser reduces to text_config."""
+    config = NATIVE_GET_CONFIG(
+        model,
+        trust_remote_code,
+        revision=revision,
+        model_override_args=model_override_args,
+        model_config_parser=model_config_parser,
+        **kwargs,
+    )
+    if not is_fish_thinker_dir(model):
+        return config
     else:
         pass
-
-    def patched_get_config(model, *args, **kwargs):
-        config = original(model, *args, **kwargs)
-        if not is_fish_thinker_dir(model):
-            return config
-        else:
-            pass
-        import json
-
-        with open(os.path.join(model, "config.json"), encoding="utf-8") as config_file:
-            raw = json.load(config_file)
-        rebuilt = FishThinkerBackboneConfig.from_dict(raw)
-        overrides = kwargs.get("model_override_args")
-        for key, value in (overrides or {}).items():
-            setattr(rebuilt, key, value)
-        return rebuilt
-
-    patched_get_config.fish_patched = True
-    for module in (hf_config_mod, hf_pkg, model_config_mod):
-        if getattr(module, "get_config", None) is not None:
-            module.get_config = patched_get_config
-        else:
-            pass
+    checkpoint_config = json.loads((Path(model) / "config.json").read_text("utf-8"))
+    rebuilt = FishThinkerBackboneConfig.from_dict(checkpoint_config)
+    for name, value in (model_override_args or {}).items():
+        setattr(rebuilt, name, value)
+    return rebuilt
 
 
 def register_backbone() -> None:
-    from sglang.srt.models.registry import ModelRegistry
-
     AutoConfig.register(FISH_MODEL_TYPE, FishThinkerBackboneConfig, exist_ok=True)
-    # In the Thinker process the only model is this backbone, so swapping the
-    # native class for the renaming subclass is safe and keeps every config and
-    # architecture based detection on the native qwen3_5_moe_text path.
-    ModelRegistry.models[NATIVE_TEXT_ARCH] = build_fish_text_model_cls()
-    install_get_config_patch()
+    # note (wenyao): the Thinker process serves only this backbone, so the renaming subclass can replace the native class.
+    ModelRegistry.models[NATIVE_TEXT_ARCH] = FishThinkerForCausalLM
+    for module in (hf_config, hf_transformers, model_config):
+        module.get_config = fish_get_config
 
 
 def enable_inmemory_fish_backbone() -> None:
-    """Activate in-memory loading for this process and its spawned children."""
+    """Activate in-memory loading for this process and the SGLang processes it spawns."""
     os.environ[ACTIVATION_ENV] = "1"
     register_backbone()
 
 
 def register_fish_thinker_backbone() -> None:
-    """SGLang general-plugin entry point; runs early in every SGLang process."""
+    """SGLang general-plugin entry point, run early in every SGLang process."""
     if os.environ.get(ACTIVATION_ENV):
         register_backbone()
     else:

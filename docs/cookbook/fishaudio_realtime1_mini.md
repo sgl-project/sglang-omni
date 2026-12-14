@@ -104,4 +104,4 @@ An earlier run on two H200s used ATD, native reasoning and `max_tokens=512`. The
 - Silero ends a turn after 800 ms of silence. A long pause can split a question. A brief acknowledgment or speaker echo can interrupt a reply. Use headphones to reduce echo.
 - The dialog requests up to 2,048 tokens. With reasoning enabled, the Thinker can use the entire budget before producing any speech.
 - The example admits one session, commits at 60 seconds of speech and retains four exchanges. Each Thinker request includes the retained audio. Long histories can exceed the engine context.
-- Interruptions cancel replies. The session cannot track exactly which words the listener heard. See the [full-duplex guide](../developer_reference/full_duplex_guide.md#turn-based-fish-realtime1-mini) for turn handling and the reference Thinker.
+- Interruptions cancel replies. The session cannot track exactly which words the listener heard. See the [full-duplex guide](../developer_reference/full_duplex_guide.md#turn-based-fish-realtime1-mini) for turn handling.

@@ -246,18 +246,13 @@ The Session graph accepts 40 ms units of 16 kHz mono PCM16. By default, ATD eval
 - An eager end starts a private draft. Resumed speech discards it. Only a committed turn reaches the speaker.
 - A confirmed end, a client commit, end of input or the utterance limit can commit an open turn.
 
-Use trusted local checkpoints. From the repository root, export the native Thinker's text weights once and serve them alongside its audio encoder.
+Use trusted local checkpoints. From the repository root, serve the Thinker. Its text backbone loads in memory from the original checkpoint, next to its audio encoder.
 
 ```bash
-python -m sglang_omni.models.fish_realtime.export_text --model-path checkpoints/realtime1-mini-thinker --output checkpoints/realtime1-mini-thinker-srt
 HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_realtime/thinker.yaml --thinker.factory.trust_checkpoint_code true --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
 ```
 
-The native voice profile skips extended reasoning. The Transformers reference Thinker uses reasoning and can serve the same endpoint without the text export.
-
-```bash
-HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 python -m sglang_omni.models.fish_realtime.thinker --model-path checkpoints/realtime1-mini-thinker --atd-path checkpoints/realtime1-mini-atd --trust-checkpoint-code --port 8003
-```
+The voice profile skips extended reasoning. Add `--thinker.factory.enable_thinking true` to enable it.
 
 Start S2-Pro in a separate terminal. Once both services answer `GET /v1/models`, start the Session server. For remote services, change the two `base_url` fields in the profile. S2-Pro must be able to read `session_nodes.tts.reference_audio_path` on its own host to use the same voice for every sentence.
 
@@ -267,7 +262,7 @@ HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_re
 curl --fail http://127.0.0.1:8000/v1/realtime/capabilities
 ```
 
-Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Fish sets `supports_turn_detection_overrides` to `false`. Select a mode with `session.audio.input.turn_detection` in `session.update`.
+Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Select a mode with `session.audio.input.turn_detection` in `session.update`. Fish rejects tuning fields such as `threshold`, `eagerness` or `silence_duration_ms`.
 
 | Value | Turn handling |
 | --- | --- |

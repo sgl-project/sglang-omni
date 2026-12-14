@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Drive a single preloaded Fish ATD reference engine on the microphone clock."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +9,12 @@ from typing import Literal, Protocol
 import numpy as np
 
 from sglang_omni.audio.vad import VAD_FRAME_SAMPLES, StreamingVAD, VADConfig, VADEvent
+from sglang_omni.models.fish_realtime.atd_node import (
+    FISH_ATD_DECISION,
+    FISH_ATD_USER_TURN_END,
+    FISH_ATD_USER_TURN_TAKEN,
+    FISH_PLAYBACK,
+)
 from sglang_omni.models.fish_realtime.checkpoint import atd_module, atd_package
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -19,10 +23,6 @@ from sglang_omni.proto.streams import (
     COMMIT,
     CONFIGURE,
     CONTROL,
-    FISH_ATD_DECISION,
-    FISH_ATD_USER_TURN_END,
-    FISH_ATD_USER_TURN_TAKEN,
-    FISH_PLAYBACK,
     INTERRUPT,
     PCM16,
     PCM16_BYTES_PER_SAMPLE,
@@ -60,7 +60,7 @@ class ChunkResult(Protocol):
 class StreamingEngine(Protocol):
     def reset(self) -> None: ...
 
-    def step(self, pcm_new: np.ndarray, playing: bool = False) -> ChunkResult: ...
+    def step(self, samples: np.ndarray, playing: bool = False) -> ChunkResult: ...
 
 
 class FishAtdHooks(SessionHooks):
@@ -263,7 +263,7 @@ class FishAtdHooks(SessionHooks):
             else:
                 pass
 
-        # Note (wenyao): ATD sees 15 ms of STFT lookahead that belongs to the dialog's next frame.
+        # note (wenyao): ATD sees 15 ms of STFT lookahead that belongs to the dialog's next frame.
         if self.server_vad is not None:
             frame_bytes, lookahead_bytes = SERVER_VAD_FRAME_BYTES, 0
         else:

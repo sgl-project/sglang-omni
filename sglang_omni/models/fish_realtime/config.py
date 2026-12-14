@@ -18,8 +18,48 @@ from sglang_omni.models.fish_realtime.atd_node import (
     FishAtdStageConfig,
     fish_atd_stage,
 )
+from sglang_omni.models.streaming_cascade.base import (
+    ComponentConfig,
+    probe_openai_service,
+)
+from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
-from sglang_omni.proto.streams import TRUNCATE, SessionPorts
+from sglang_omni.proto.streams import (
+    PCM16,
+    SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
+    TEXT_DELTA,
+    TRUNCATE,
+    SessionPorts,
+)
+
+
+class FishDialogConfig(ComponentConfig):
+    """OpenAI-compatible base_url includes the API prefix, typically /v1."""
+
+    kind: Literal["fish_audio_dialog"] = "fish_audio_dialog"
+    base_url: str = Field(pattern=r"^https?://[^/]+")
+    model: str = Field(min_length=1)
+    api_key_env: str = "FISH_THINKER_API_KEY"
+    system_prompt: str = "Answer the caller concisely in their language."
+    temperature: float = Field(default=0.6, ge=0, le=2)
+    max_tokens: int = Field(default=2048, ge=1, le=2048)
+    max_utterance_seconds: int = Field(default=60, ge=1, le=120)
+    max_history_turns: int = Field(default=4, ge=1, le=16)
+    lookback_ms: int = Field(default=960, ge=320, le=3200)
+    # note (wenyao): ATD never starts its silence timeout after an idle backchannel.
+    backchannel_silence_chunks: int = Field(default=6, ge=1, le=64)
+
+
+# note (wenyao): the pipeline config registry imports this module, so the kind exists before a Fish session config is parsed.
+COMPONENTS.register(
+    FishDialogConfig,
+    "sglang_omni.models.fish_realtime.dialog.FishDialog",
+    consumes=frozenset({PCM16, SESSION_CONTROL, SESSION_CONTROL_INTERNAL}),
+    produces=frozenset({TEXT_DELTA, SESSION_CONTROL, SESSION_CONTROL_INTERNAL}),
+    opens_turns=True,
+    probe=probe_openai_service,
+)
 
 
 class FishRealtimePipelineConfig(StreamingCascadePipelineConfig):
@@ -44,7 +84,6 @@ class FishRealtimePipelineConfig(StreamingCascadePipelineConfig):
 
 class FishThinkerFactoryArgs(FactoryArgs):
     enable_thinking: StrictBool | None = None
-    text_path: str | None = None
     atd_path: str | None = None
     trust_checkpoint_code: StrictBool = False
 
