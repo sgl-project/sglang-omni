@@ -257,6 +257,51 @@ async def test_a_service_already_serving_is_reused_not_started() -> None:
             assert not is_serving(initializing.port)
 
 
+@pytest.mark.parametrize(
+    ("user_id_offset", "is_holder_visible", "refusal"),
+    [
+        (1, True, "is already served by uid {user_id}"),
+        (0, False, "is already served by a process this launcher cannot see"),
+        (0, True, None),
+    ],
+    ids=["another user", "another container", "this user"],
+)
+@pytest.mark.asyncio
+async def test_a_service_another_user_runs_is_not_reused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    user_id_offset: int,
+    is_holder_visible: bool,
+    refusal: str | None,
+) -> None:
+    """A second launch on a shared node used the service another user ran on the profile's port."""
+    port = free_port()
+    user_id = os.geteuid() + user_id_offset
+    # note (wenyao): The kernel's socket table, with the port's listener and another user's on the next port.
+    (tmp_path / "net").mkdir()
+    (tmp_path / "net" / "tcp").write_text(
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        f"   0: 0100007F:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 {user_id:5d}        0 7851 1 0000000000000000 100 0 0 10 0\n"
+        f"   1: 00000000:{port ^ 1:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 {user_id + 7:5d}        0 8467 1 0000000000000000 100 0 0 10 0\n"
+    )
+    if is_holder_visible:
+        (tmp_path / "4242" / "fd").mkdir(parents=True)
+        (tmp_path / "4242" / "fd" / "3").symlink_to("socket:[7851]")
+    else:
+        pass
+    async with asyncio.timeout(15):
+        async with ServiceProcesses([fake_service("a", port)]):
+            monkeypatch.setattr(services_module, "PROC_ROOT", tmp_path)
+            second_launch = ServiceProcesses([fake_service("a", port)])
+            if refusal is None:
+                async with second_launch as services:
+                    assert services.started == []
+            else:
+                message = f"service 'a': :{port} " + refusal.format(user_id=user_id)
+                with pytest.raises(RuntimeError, match=message):
+                    await second_launch.__aenter__()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("device_sets", "predecessor", "unrelated"),

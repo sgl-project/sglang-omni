@@ -9,6 +9,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Literal
 
 from sglang_omni.config.schema import ServiceConfig
@@ -20,6 +21,8 @@ READY_PATH = "/v1/models"
 READY_TIMEOUT_S = 600.0
 POLL_INTERVAL_S = 1.0
 STOP_GRACE_S = 15.0
+PROC_ROOT = Path("/proc")
+LISTEN_STATE = "0A"
 
 
 def is_serving(port: int) -> bool:
@@ -30,6 +33,55 @@ def is_serving(port: int) -> bool:
             return response.status == 200
     except (urllib.error.URLError, TimeoutError):
         return False
+
+
+def foreign_listener(port: int) -> str | None:
+    """Name who serves a port, unless a process of this user that the launcher can see does.
+
+    Where the kernel lists no socket owners, the owner is unknown and the result is None.
+    """
+    socket_tables = [
+        table
+        for table in (PROC_ROOT / "net" / "tcp", PROC_ROOT / "net" / "tcp6")
+        if table.exists()
+    ]
+    if not socket_tables:
+        return None
+    else:
+        pass
+    user_id_by_socket_inode: dict[str, int] = {}
+    for table in socket_tables:
+        for row in table.read_text().splitlines()[1:]:
+            columns = row.split()
+            local_port = int(columns[1].rpartition(":")[2], 16)
+            if columns[3] == LISTEN_STATE and local_port == port:
+                user_id_by_socket_inode[columns[9]] = int(columns[7])
+            else:
+                pass
+    foreign_user_ids = set(user_id_by_socket_inode.values()) - {os.geteuid()}
+    if foreign_user_ids:
+        return f"uid {min(foreign_user_ids)}"
+    else:
+        pass
+    # note (wenyao): Another user's descriptors are unreadable, and a process or a descriptor can go away during the scan.
+    visible_descriptor_links: set[str] = set()
+    for process_directory in PROC_ROOT.glob("[0-9]*"):
+        try:
+            descriptors = list((process_directory / "fd").iterdir())
+        except OSError:
+            descriptors = []
+        for descriptor in descriptors:
+            try:
+                visible_descriptor_links.add(os.readlink(descriptor))
+            except OSError:
+                pass
+    if user_id_by_socket_inode and all(
+        f"socket:[{inode}]" in visible_descriptor_links
+        for inode in user_id_by_socket_inode
+    ):
+        return None
+    else:
+        return "a process this launcher cannot see"
 
 
 class ServiceProcesses:
@@ -187,6 +239,13 @@ class ServiceProcesses:
 
     async def start(self, service: ServiceConfig) -> None:
         if await asyncio.to_thread(is_serving, service.port):
+            stranger = await asyncio.to_thread(foreign_listener, service.port)
+            if stranger is not None:
+                raise RuntimeError(
+                    f"service {service.name!r}: :{service.port} is already served by {stranger}, and a launch reuses only this user's own services; give the profile other ports, or remove the entry from services to use that one"
+                )
+            else:
+                pass
             logger.info("service %r already serving on :%d", service.name, service.port)
             return
         else:
