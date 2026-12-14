@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr2682-r1",
+    "pull_request_number": 2682,
+    "base_commit_sha": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+    "head_commit_sha": "122355563314e3df9a268099d5046ba92e80dc8d",
+    "review_cutoff_time": "2026-10-23T04:01:21Z",
+    "split": "calibration",
+    "title": "[Perf][PersonaPlex] Capture Depformer frame generation with CUDA graphs",
+    "merged_at": "2026-10-24T18:00:42Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4355953762",
+        "rule_id": null,
+        "file_path": "docs/cookbook/personaplex.md",
+        "line_start": 91,
+        "line_end": 91,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Conditional on a later change and a main-branch bullet absent at head.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2682#discussion_r4355953762"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-10T10:20:22Z",
+        "body": "## Motivation\r\n\r\nOn GB300 with the current deterministic operators:\r\n* One complete B=1 frame executes **1,506 short GPU kernels**. \r\n* The profiled timeline spends approximately **92%** of its time between GPU activities. \r\n\r\nCapturing the complete frame reduces host submission overhead across all eight codebooks while preserving request-local sampling and batching.\r\n\r\n## Modifications\r\n\r\n- Capture all eight DepFormer codebooks, attention, sampling and forced-code selection in one graph, using reusable KV/output buffers and batch buckets 1/2/4/8/16/32.\r\n- Generate sampling noise outside capture in request-local RNG order, avoid drawing for padded rows, and clone output codes so later replay cannot overwrite retained frames. \r\n- Support mixed sampling layouts and eager fallback.\r\n- Support DepFormer Graph configuration.\r\n- Add correctness coverage for graph execution and batch-shape consistency.\r\n\r\n## Related Issues\r\n\r\nImplements **P1-1** of #2458.\r\n\r\n## Benchmark & Profiling\r\n\r\n### Environment\r\n\r\n| Setting | Value |\r\n|---|---|\r\n| Hardware | One NVIDIA GB300 |\r\n| Weights / dtype | `nv-community/personaplex-7b-v1`, BF16 |\r\n| DepFormer sampling | Temperature 0.8, top-k 250 |\r\n\r\n### Core path\r\n\r\nTested on complete step, measuring **100 synchronized wall-time samples per mode and batch size**, after 20 warmup steps; ON/OFF measurement order alternates. The representative input row is replicated for larger batches with independent request-local generators. Graph capture is excluded. \r\n\r\n| Actual B | OFF mean step (ms) | ON mean step (ms) | Mean speedup |\r\n|---:|---:|---:|---:|\r\n| 1 | 37.358 | 4.334 | 8.62\u00d7 |\r\n| 2 | 37.866 | 4.685 | 8.08\u00d7 |\r\n| 4 | 38.018 | 4.858 | 7.83\u00d7 |\r\n| 8 | 39.534 | 5.285 | 7.48\u00d7 |\r\n| 16 | 39.775 | 5.982 | 6.65\u00d7 |\r\n| 32 | 40.948 | 7.340 | 5.58\u00d7 |\r\n\r\nCold capture includes graph capture and the first replay, measured with 20 fresh graph runners per batch size.\n\n| Actual B | Cold mean (ms) | Cold p50 (ms) | Cold p95 (ms) |\n|---:|---:|---:|---:|\n| 1 | 177.406 | 159.902 | 246.007 |\n| 2 | 176.451 | 157.669 | 247.851 |\n| 4 | 178.112 | 156.247 | 253.443 |\n| 8 | 182.774 | 157.601 | 273.913 |\n| 16 | 175.780 | 157.990 | 236.374 |\n| 32 | 177.740 | 159.216 | 277.876 |\n\n### End-to-end performance\r\n\r\n| C | N | OFF mean (s) | ON mean (s) | OFF p95 (s) | ON p95 (s) | OFF req/s | ON req/s | Throughput gain |\r\n|---:|---:|---:|---:|---:|---:|---:|---:|---:|\r\n| 1 | 8 | 12.881 | 3.085 | 13.025 | 3.089 | 0.0776 | 0.3239 | 4.17\u00d7 |\r\n| 2 | 8 | 12.374 | 3.419 | 12.474 | 3.424 | 0.1616 | 0.5845 | 3.62\u00d7 |\r\n| 4 | 8 | 13.752 | 3.847 | 13.769 | 3.884 | 0.2907 | 1.0383 | 3.57\u00d7 |\r\n| 8 | 16 | 14.521 | 5.251 | 14.745 | 5.769 | 0.5505 | 1.5207 | 2.76\u00d7 |\r\n| 16 | 32 | 18.028 | 7.750 | 18.087 | 9.161 | 0.8866 | 2.0596 | 2.32\u00d7 |\r\n| 32 | 64 | 21.595 | 11.084 | 22.640 | 11.263 | 1.4790 | 2.8771 | 1.95\u00d7 |\r\n\r\nMultiply req/s by 20 for input-audio seconds processed per second. Each cell is one measured run; the p95 values at low C are based on eight requests. C=8/16/32 encountered 1/1/2 new small-bucket captures during measurement, respectively; their cost is included.\r\n\r\n\r\n\r\n## Accuracy Test\n\nCompared the default non-deterministic path on NVIDIA GB300 with BF16 and the real PersonaPlex checkpoint:\n\n- No Padding + Eager\n- Padding + Eager\n- Padding + CUDA Graph\n\nCovered batch sizes `1, 3\u21924, 5/7\u21928, 9/15\u219216, 17/31\u219232`, totaling 8,800 request frames and 70,400 sampled codes per comparison.\n\n| Comparison | Mean abs logit diff | Max abs logit diff | Min logit cosine | Code match |\n|---|---:|---:|---:|---:|\n| No Padding Eager vs. Padding Eager | 9.78e-5 | 0.125 | 0.999938 | 99.34% |\n| Padding Eager vs. Padding CUDA Graph | \u2014 | \u2014 | \u2014 | 100% |\n\nAll request-local RNG states matched. Padding remains within the `cosine \u2265 0.9999` and `code match \u2265 99%` tolerances; CUDA Graph introduces no additional code difference.\r\n\r\n## Checklist\r\n\r\n- [x] Format code according to pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings as needed.\r\n- [x] Provide throughput / latency benchmarks and accuracy evaluation results.\r\n- [ ] For reviewers: If you have not contributed to this PR and only assist with merging main, remove yourself as a co-author when merging.\r\n\r\n## CI\r\n\r\nCI runs on self-hosted GPU runners and requires a maintainer to add the `run-ci` label; local results do not imply GitHub CI has passed.\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2682#discussion_r4355953762"
+  }
+]

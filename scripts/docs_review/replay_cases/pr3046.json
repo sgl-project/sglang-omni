@@ -1,0 +1,136 @@
+[
+  {
+    "sample_id": "pr3046-r1",
+    "pull_request_number": 3046,
+    "base_commit_sha": "3d7d2c3066346cc7bd06c3bda21dc28c0627c04e",
+    "head_commit_sha": "d51a4e96e05e128569861a37c0c3ead26be73155",
+    "review_cutoff_time": "2026-10-23T03:40:09Z",
+    "split": "calibration",
+    "title": "[NPU] Enable PersonaPlex streaming decode graphs on Ascend",
+    "merged_at": "2026-10-28T08:21:36Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4355854508",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_npu.md",
+        "line_start": 153,
+        "line_end": 166,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Hard line-wrap style preference.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3046#discussion_r4355854508"
+      },
+      {
+        "defect_id": "c4355859544",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_npu.md",
+        "line_start": 155,
+        "line_end": 155,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Question about why the section was added; no asserted problem.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3046#discussion_r4355859544"
+      },
+      {
+        "defect_id": "c4355868539",
+        "rule_id": null,
+        "file_path": "docs/cookbook/personaplex.md",
+        "line_start": 94,
+        "line_end": 94,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Asks for a hyperlink on the term aclnn.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3046#discussion_r4355868539"
+      },
+      {
+        "defect_id": "c4355881465",
+        "rule_id": null,
+        "file_path": "docs/cookbook/personaplex.md",
+        "line_start": 17,
+        "line_end": 17,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Rewording suggestion; same content split into two paragraphs.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3046#discussion_r4355881465"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-22T06:12:07Z",
+        "body": "The NPU platform now opts into the codec decode graphs. Capturing Mimi's decoder needs one more step: torch_npu rejects aclop operators during stream capture, and Mimi's Conv1d and ConvTranspose1d are lowered to aclop Conv2D and Conv2DTranspose. Disabling internal formats for the capture selects aclnn, and the documented default is restored afterwards.\r\n\r\nThe option is process-global, so a concurrent capture in another thread would see internal formats disabled. The LM backbone capture and the codec capture run sequentially today; keep that order, or serialize the captures if it changes.\r\n\r\nTests cover the capture-time toggle, its restoration on failure, and the platform policy. The NPU installation guide and the PersonaPlex cookbook document the backbone flag and the graph behavior.\r\n\r\n<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\r\n\r\n## Motivation\r\n\r\n<!-- Explain the purpose of this PR and the goals it aims to achieve. -->\r\n\r\nPersonaPlex's Mimi decoder runs its streaming decode eagerly on Ascend NPU. The decode step is graph-safe, but torch_npu refuses aclop operators while a stream capture is active. Mimi's `nn.Conv1d` and `nn.ConvTranspose1d` are lowered to aclop `Conv2D` and `Conv2DTranspose`, so the capture fails with:\r\n\r\n```\r\nRuntimeError: Cannot run aclop operators during NPU graph capture. Current working aclop is Conv2D. If you need this call to be captured, please try to set torch.npu.config.allow_internal_format = False. If still fail, the operator needs aclnn implementation and please file an issue.\r\n```\r\n\r\nThe NPU platform currently returns `False` from `enable_codec_decode_graph()`, so the Mimi decode graphs stay off. This PR opts the platform in and makes the capture select the aclnn path.\r\n\r\n## Modifications\r\n\r\n<!-- Describe the changes made in this PR. -->\r\n\r\n- `sglang_omni/platforms/npu.py`: `enable_codec_decode_graph()` returns `True`.\r\n- `sglang_omni/platforms/device_graph.py`: `NpuDeviceGraphBackend.capture` sets `torch.npu.config.allow_internal_format = False` before the capture and restores the documented default in a `finally`.\r\n- `tests/unit_test/platforms/test_device_graph.py`: the NPU capture test checks the option is off inside the capture and restored after; a new test checks the restoration when the capture body raises.\r\n- `tests/unit_test/test_platforms.py`: check the NPU platform opts in.\r\n- `docs/cookbook/personaplex.md` and `docs/get_started/installation_npu.md`: document the NPU backbone flag and the graph behavior.\r\n\r\nThe `allow_internal_format` switch is process-global and has no getter, so the capture restores `True` (the documented default, and what SGLang's NPU backend sets at startup). The LM backbone capture and the codec capture run sequentially today; if they ever run concurrently, the other capture would see internal formats disabled. Keep the order, or serialize the captures if it\r\nchanges.\r\n\r\n## Related Issues\r\n\r\n<!-- Link to any related issues here. e.g. \"Fixes #123\" or \"Closes #456\" -->\r\n\r\n## Accuracy Test\r\n\r\n<!-- If this PR affects model-side code (e.g., kernels, model architecture), please provide accuracy test results. Ref: https://docs.sglang.io/docs/developer_guide/evaluating_new_models -->\r\n\r\n- Unit tests: 36 passed, 2 skipped. The only failure is the pre-existing  `test_each_backend_uses_the_keyword_its_torch_context_declares`, because the  Ascend torch build has no `torch.xpu.graph`; it is unrelated to this change.\r\n- End-to-end on Ascend 910 (CANN 9.0.0): the service captures both the backbone  NPU graph and the Mimi decode graphs.  Full-Duplex-Bench v1.0: 727 samples across five subsets, two graphs, seed 42424242, voice NATF2, and the task's official prompt. Zero failures. The table compares the two-graph output with NVIDIA's published values (\u2193 lower is  better, \u2191 higher is better):\r\n\r\n| Metric | NVIDIA | This PR (two graphs) |\r\n| --- | --- | --- |\r\n| Pause Handling (Candor) TOR\u2193 | **0.431** | 0.6157 |\r\n| Pause Handling (Synthetic) TOR\u2193 | **0.358** | 0.5839 |\r\n| Smooth Turn Taking TOR\u2191 | 0.908 | **0.9916** |\r\n| Smooth Turn Taking Latency\u2193 | 0.170 | **0.1676** |\r\n| Backchannel TOR\u2193 | **0.273** | 0.4545 |\r\n| Backchannel Frequency\u2191 | 0.042 | **0.0842** |\r\n| Backchannel JSD\u2193 | **0.662** | 0.7291 |\r\n| User Interruption TOR\u2191 | 0.950 | **0.960** |\r\n| User Interruption Latency\u2193 | 0.240 | **0.2221** |\r\n| User Interruption GPT-4o\u2191 | **4.290** | not run |\r\n| User Interruption SSIM (WavLM)\u2191 | **0.650** | not run |\r\n\r\nFour metrics match, five differ, and two have no local data. The captured Mimi output is bit-identical to eager (5/5 audio SHA256; operator max|\u0394| = 0). The backbone graph changes numerics, as it does on CUDA, so the two-graph configuration is not expected to be bit-identical to eager. On the backchannel subset the TOR also moved from the previous Mimi-only baseline: 0.291 with the old code, 0.400 with Mimi-only on the current code, and 0.4545 with both graphs. The code/stack update accounts for most of that change; the backbone graph adds the smaller remainder.\r\n\r\n- The NPU image used for the run ships torch 2.10; the `_POOL_HANDLE` import was shimmed locally for that run. The shim is not part of this change, and the  repository pins torch 2.13.\r\n\r\n## Benchmark & Profiling\r\n\r\n<!-- If this PR is expected to impact performance, please provide benchmark and profiling results. Ref: https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling -->\r\n\r\n60 stratified samples (20 x 8-12 s, 20 x 15-20 s, 20 x 25-31 s), one request at a time, Ascend 910:\r\n\r\n| Configuration | Corpus RTF | Per frame |\r\n| --- | --- | --- |\r\n| Graphs off | 0.9603 | 76.8 ms |\r\n| Mimi only | 0.8813 | 70.5 ms |\r\n| Backbone only | 0.7877 | 63.0 ms |\r\n| Both | 0.7580 | 60.6 ms |\r\n\r\nThe Mimi graph is 8.2% faster than eager, and both graphs together are 21.1% faster than graphs off. Capture costs about 1.4-13.4 s for the backbone graph and 16-20 s for the Mimi graphs at startup, depending on load.\r\n\r\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\r\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\r\n\r\n## CI\r\n\r\nLint, Test Layout, Docs Check, Rust Router and the NPU image build run on GitHub-hosted runners for every PR, and `lint` must pass before merging. The rest of CI runs on self-hosted runners, starts only after lint passes, and requires a maintainer to add CI labels. Once labeled, every subsequent push re-triggers CI as long as the labels remain. Draft PRs are skipped even if labeled.\r\n\r\n- `run-all-ci` runs every stage below.\r\n- `run-lint-only` runs lint only. The self-hosted gates succeed and run no tests. Use `/tag-and-rerun-ci lint` to add it. It does not turn off a stage label that is also present.\r\n- A stage label runs one stage: `run-asr-ci`, `run-tts-ci`, `run-mps-ci` and `run-omni-ci` on H100, `run-intel-cpu-ci` (Intel Xeon), `run-intel-xpu-ci` (Intel GPU) and `run-mac-ci` (Apple Silicon). The hardware stages still skip a PR that touches none of their paths.\r\n- Any stage label also runs the H100 unit tests.\r\n- `run-unit-test-ci-only` runs just the H100 unit tests after shared setup when no other stage labels or `run-all-ci` are present. Use `/tag-and-rerun-ci unit-test` to add it and re-run completed CI.\r\n- A model label picks the model of every selected stage that accepts it. It does not select a stage. Without one, a selected stage draws its model at random. Keep at most one model label per stage.\r\n  - ASR: `run-fun-asr-nano-2512`, `run-qwen3-asr-1.7b`, `run-whisper-large-v3`\r\n  - TTS and MPS: `run-higgs-tts-3-4b`, `run-moss-tts-local-transformer-v1.5`. `run-mps-ci` is the only MPS stage label. With both stage labels, one model label selects that model for both. With only `run-tts-ci`, MPS does not run.\r\n  - TTS: `run-qwen3-tts-12hz-1.7b-base`, `run-qwen3-tts-12hz-1.7b-customvoice` (label only, never drawn), `run-fun-cosyvoice3-0.5b-2512`\r\n  - Omni: `run-qwen3-omni-30b-a3b-instruct`, `run-minicpm-o-4.5`\r\n\r\nUse `/tag-and-rerun-ci` with short targets, for example `/tag-and-rerun-ci tts asr` or `/tag-and-rerun-ci qwen3-tts qwen3-asr`. Use `/tag-and-rerun-full-ci` for all stages, with optional model targets. Bare `/tag-and-rerun-ci` and full GitHub label arguments are not accepted. Existing stage selections stay enabled. Use `/rerun-failed-ci` to retry failed jobs.\r\n\r\nThe rules live in `.github/scripts/resolve_ci_labels.py`, and [docs/developer_reference/ci_labels.md](https://github.com/sgl-project/sglang-omni/blob/main/docs/developer_reference/ci_labels.md) describes what every stage covers.\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3046#discussion_r4355854508"
+  },
+  {
+    "sample_id": "pr3046-r2",
+    "pull_request_number": 3046,
+    "base_commit_sha": "3d7d2c3066346cc7bd06c3bda21dc28c0627c04e",
+    "head_commit_sha": "ba2bab048041fc70bd16be2b050ef5de009879c4",
+    "review_cutoff_time": "2026-10-23T11:14:05Z",
+    "split": "calibration",
+    "title": "[NPU] Enable PersonaPlex streaming decode graphs on Ascend",
+    "merged_at": "2026-10-28T08:21:36Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4358914561",
+        "rule_id": null,
+        "file_path": "docs/cookbook/personaplex.md",
+        "line_start": 19,
+        "line_end": 19,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Duplicate sentence within the same page; reviewer marked nit.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3046#discussion_r4358914561"
+      },
+      {
+        "defect_id": "c4358977241",
+        "rule_id": null,
+        "file_path": "docs/cookbook/personaplex.md",
+        "line_start": 96,
+        "line_end": 96,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Placement preference: move Ascend guidance to the NPU guide.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3046#discussion_r4358977241"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-22T06:12:07Z",
+        "body": "The NPU platform now opts into the codec decode graphs. Capturing Mimi's decoder needs one more step: torch_npu rejects aclop operators during stream capture, and Mimi's Conv1d and ConvTranspose1d are lowered to aclop Conv2D and Conv2DTranspose. Disabling internal formats for the capture selects aclnn, and the documented default is restored afterwards.\r\n\r\nThe option is process-global, so a concurrent capture in another thread would see internal formats disabled. The LM backbone capture and the codec capture run sequentially today; keep that order, or serialize the captures if it changes.\r\n\r\nTests cover the capture-time toggle, its restoration on failure, and the platform policy. The NPU installation guide and the PersonaPlex cookbook document the backbone flag and the graph behavior.\r\n\r\n<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\r\n\r\n## Motivation\r\n\r\n<!-- Explain the purpose of this PR and the goals it aims to achieve. -->\r\n\r\nPersonaPlex's Mimi decoder runs its streaming decode eagerly on Ascend NPU. The decode step is graph-safe, but torch_npu refuses aclop operators while a stream capture is active. Mimi's `nn.Conv1d` and `nn.ConvTranspose1d` are lowered to aclop `Conv2D` and `Conv2DTranspose`, so the capture fails with:\r\n\r\n```\r\nRuntimeError: Cannot run aclop operators during NPU graph capture. Current working aclop is Conv2D. If you need this call to be captured, please try to set torch.npu.config.allow_internal_format = False. If still fail, the operator needs aclnn implementation and please file an issue.\r\n```\r\n\r\nThe NPU platform currently returns `False` from `enable_codec_decode_graph()`, so the Mimi decode graphs stay off. This PR opts the platform in and makes the capture select the aclnn path.\r\n\r\n## Modifications\r\n\r\n<!-- Describe the changes made in this PR. -->\r\n\r\n- `sglang_omni/platforms/npu.py`: `enable_codec_decode_graph()` returns `True`.\r\n- `sglang_omni/platforms/device_graph.py`: `NpuDeviceGraphBackend.capture` sets `torch.npu.config.allow_internal_format = False` before the capture and restores the documented default in a `finally`.\r\n- `tests/unit_test/platforms/test_device_graph.py`: the NPU capture test checks the option is off inside the capture and restored after; a new test checks the restoration when the capture body raises.\r\n- `tests/unit_test/test_platforms.py`: check the NPU platform opts in.\r\n- `docs/cookbook/personaplex.md` and `docs/get_started/installation_npu.md`: document the NPU backbone flag and the graph behavior.\r\n\r\nThe `allow_internal_format` switch is process-global and has no getter, so the capture restores `True` (the documented default, and what SGLang's NPU backend sets at startup). The LM backbone capture and the codec capture run sequentially today; if they ever run concurrently, the other capture would see internal formats disabled. Keep the order, or serialize the captures if it\r\nchanges.\r\n\r\n## Related Issues\r\n\r\n<!-- Link to any related issues here. e.g. \"Fixes #123\" or \"Closes #456\" -->\r\n\r\n## Accuracy Test\r\n\r\n<!-- If this PR affects model-side code (e.g., kernels, model architecture), please provide accuracy test results. Ref: https://docs.sglang.io/docs/developer_guide/evaluating_new_models -->\r\n\r\n- Unit tests: 36 passed, 2 skipped. The only failure is the pre-existing  `test_each_backend_uses_the_keyword_its_torch_context_declares`, because the  Ascend torch build has no `torch.xpu.graph`; it is unrelated to this change.\r\n- End-to-end on Ascend 910 (CANN 9.0.0): the service captures both the backbone  NPU graph and the Mimi decode graphs.  Full-Duplex-Bench v1.0: 727 samples across five subsets, two graphs, seed 42424242, voice NATF2, and the task's official prompt. Zero failures. The table compares the two-graph output with NVIDIA's published values (\u2193 lower is  better, \u2191 higher is better):\r\n\r\n| Metric | NVIDIA | This PR (two graphs) |\r\n| --- | --- | --- |\r\n| Pause Handling (Candor) TOR\u2193 | **0.431** | 0.6157 |\r\n| Pause Handling (Synthetic) TOR\u2193 | **0.358** | 0.5839 |\r\n| Smooth Turn Taking TOR\u2191 | 0.908 | **0.9916** |\r\n| Smooth Turn Taking Latency\u2193 | 0.170 | **0.1676** |\r\n| Backchannel TOR\u2193 | **0.273** | 0.4545 |\r\n| Backchannel Frequency\u2191 | 0.042 | **0.0842** |\r\n| Backchannel JSD\u2193 | **0.662** | 0.7291 |\r\n| User Interruption TOR\u2191 | 0.950 | **0.960** |\r\n| User Interruption Latency\u2193 | 0.240 | **0.2221** |\r\n| User Interruption GPT-4o\u2191 | **4.290** | not run |\r\n| User Interruption SSIM (WavLM)\u2191 | **0.650** | not run |\r\n\r\nFour metrics match, five differ, and two have no local data. The captured Mimi output is bit-identical to eager (5/5 audio SHA256; operator max|\u0394| = 0). The backbone graph changes numerics, as it does on CUDA, so the two-graph configuration is not expected to be bit-identical to eager. On the backchannel subset the TOR also moved from the previous Mimi-only baseline: 0.291 with the old code, 0.400 with Mimi-only on the current code, and 0.4545 with both graphs. The code/stack update accounts for most of that change; the backbone graph adds the smaller remainder.\r\n\r\n- The NPU image used for the run ships torch 2.10; the `_POOL_HANDLE` import was shimmed locally for that run. The shim is not part of this change, and the  repository pins torch 2.13.\r\n\r\n## Benchmark & Profiling\r\n\r\n<!-- If this PR is expected to impact performance, please provide benchmark and profiling results. Ref: https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling -->\r\n\r\n60 stratified samples (20 x 8-12 s, 20 x 15-20 s, 20 x 25-31 s), one request at a time, Ascend 910:\r\n\r\n| Configuration | Corpus RTF | Per frame |\r\n| --- | --- | --- |\r\n| Graphs off | 0.9603 | 76.8 ms |\r\n| Mimi only | 0.8813 | 70.5 ms |\r\n| Backbone only | 0.7877 | 63.0 ms |\r\n| Both | 0.7580 | 60.6 ms |\r\n\r\nThe Mimi graph is 8.2% faster than eager, and both graphs together are 21.1% faster than graphs off. Capture costs about 1.4-13.4 s for the backbone graph and 16-20 s for the Mimi graphs at startup, depending on load.\r\n\r\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\r\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\r\n\r\n## CI\r\n\r\nLint, Test Layout, Docs Check, Rust Router and the NPU image build run on GitHub-hosted runners for every PR, and `lint` must pass before merging. The rest of CI runs on self-hosted runners, starts only after lint passes, and requires a maintainer to add CI labels. Once labeled, every subsequent push re-triggers CI as long as the labels remain. Draft PRs are skipped even if labeled.\r\n\r\n- `run-all-ci` runs every stage below.\r\n- `run-lint-only` runs lint only. The self-hosted gates succeed and run no tests. Use `/tag-and-rerun-ci lint` to add it. It does not turn off a stage label that is also present.\r\n- A stage label runs one stage: `run-asr-ci`, `run-tts-ci`, `run-mps-ci` and `run-omni-ci` on H100, `run-intel-cpu-ci` (Intel Xeon), `run-intel-xpu-ci` (Intel GPU) and `run-mac-ci` (Apple Silicon). The hardware stages still skip a PR that touches none of their paths.\r\n- Any stage label also runs the H100 unit tests.\r\n- `run-unit-test-ci-only` runs just the H100 unit tests after shared setup when no other stage labels or `run-all-ci` are present. Use `/tag-and-rerun-ci unit-test` to add it and re-run completed CI.\r\n- A model label picks the model of every selected stage that accepts it. It does not select a stage. Without one, a selected stage draws its model at random. Keep at most one model label per stage.\r\n  - ASR: `run-fun-asr-nano-2512`, `run-qwen3-asr-1.7b`, `run-whisper-large-v3`\r\n  - TTS and MPS: `run-higgs-tts-3-4b`, `run-moss-tts-local-transformer-v1.5`. `run-mps-ci` is the only MPS stage label. With both stage labels, one model label selects that model for both. With only `run-tts-ci`, MPS does not run.\r\n  - TTS: `run-qwen3-tts-12hz-1.7b-base`, `run-qwen3-tts-12hz-1.7b-customvoice` (label only, never drawn), `run-fun-cosyvoice3-0.5b-2512`\r\n  - Omni: `run-qwen3-omni-30b-a3b-instruct`, `run-minicpm-o-4.5`\r\n\r\nUse `/tag-and-rerun-ci` with short targets, for example `/tag-and-rerun-ci tts asr` or `/tag-and-rerun-ci qwen3-tts qwen3-asr`. Use `/tag-and-rerun-full-ci` for all stages, with optional model targets. Bare `/tag-and-rerun-ci` and full GitHub label arguments are not accepted. Existing stage selections stay enabled. Use `/rerun-failed-ci` to retry failed jobs.\r\n\r\nThe rules live in `.github/scripts/resolve_ci_labels.py`, and [docs/developer_reference/ci_labels.md](https://github.com/sgl-project/sglang-omni/blob/main/docs/developer_reference/ci_labels.md) describes what every stage covers.\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T03:40:09Z",
+        "body": "ping1jing2 commented on docs/get_started/installation_npu.md:166:\n\nCould we avoid this style of docs writing? Line breaks should only be used when they\u2019re actually needed, such as at the end of a paragraph. please reorganize the whole documentation"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T03:41:11Z",
+        "body": "ping1jing2 commented on docs/get_started/installation_npu.md:155:\n\nwhy do we need to add this part in `installation_npu.md\u200e`"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T03:43:12Z",
+        "body": "ping1jing2 commented on docs/cookbook/personaplex.md:94:\n\nplease add official superlink for aclnn, it's a new word some users"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T03:46:02Z",
+        "body": "ping1jing2 commented on docs/cookbook/personaplex.md:17:\n\nplease optimze the this documentation, below is just a draft reference.\n\n```suggestion\nEverything runs on one GPU. On an H200 the LM engine reserves `mem_fraction_static=0.3` and the two Mimi instances stay under 1 GB each. This value is a fraction of total device memory, so a smaller-memory device can need a higher fraction to fit the model weights.\n\nIt's ok to run it on Ascend NPU hardware, the only difference thing is set `--lm.engine.disable_cuda_graph false` in luanch command.\n```"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3046#discussion_r4358914561"
+  }
+]

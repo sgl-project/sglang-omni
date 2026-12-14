@@ -1,0 +1,39 @@
+[
+  {
+    "sample_id": "pr4057-r1",
+    "pull_request_number": 4057,
+    "base_commit_sha": "52aab78e85f15da0e85d1dbdee3bfe6ffc7cbc84",
+    "head_commit_sha": "225f20091b57b654291e5ec9291fa65e932368a2",
+    "review_cutoff_time": "2026-11-25T05:08:13Z",
+    "split": "held_out",
+    "title": "[XPU] Serve Nemotron Transcribe on Intel XPU",
+    "merged_at": "2026-11-25T09:51:11Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4690639436",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/nemotron_transcribe.md",
+        "line_start": 15,
+        "line_end": 38,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "The settings table (line 38) gives mm_embedding_cache_size_bytes a default of 0, but the code default is None, resolving to 512 MiB per rank above one rank, as the XPU recipe states.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4057#discussion_r4690639436"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-16T06:17:35Z",
+        "body": "## Motivation\n\nNemotron Transcribe 30B-A4B could not serve on Intel XPU. Its 62.9 GiB of bf16 weights need tensor parallelism on 24 GB cards, and the stage factory declared no tensor-parallel parameters, so the launcher's rank injection raised `TypeError` before any weight loaded. Sharding then deadlocked the first request.\n\n## Modifications\n\n- Declare `tp_rank`, `tp_size` and `nccl_port` on the stage factory, hand the ranks to the infrastructure hooks alongside #3885's speculative-decoding flag, and pass `tp_size` through the server args. An explicit `tp_size` of 1 resolves exactly as omitting it did, so the single-device path is unchanged.\n- Keep the pre-LM audio encoder single-rank. It defers admission until that rank's own encode resolves, which is a rank-local event, so above one rank the ranks admitted a request in different steps and its first all-reduce never paired up. Above one rank each rank now encodes inside the forward, where every rank is in step.\n- Give the dropped encoder a 512 MiB embedding cache and log the drop, because encoding in the forward re-encodes the whole upload on every prefill chunk. The stage no longer writes a zero budget, so an operator value reaches the cache unchanged and `--asr.factory.mm_embedding_cache_size_bytes 0` still turns the cache off. One rank keeps the stock zero default.\n- Document the four-card XPU recipe in the XPU installation guide and link it from the cookbook.\n\nNo CUDA, ROCm, NPU, MPS or CPU file is touched.\n\n## Related Issues\n\nRoadmap #1588.\n\n## Accuracy Test\n\nFour Arc Pro B60 cards (24 GB each), `torch 2.14.0+xpu`, SGLang 0.5.23, bf16, `--asr.tp_size 4 --mem-fraction-static 0.75`. Re-measured on this branch rebased onto `52aab78e8`, with #3885's MTP draft merged, with the cards selected through `--asr.gpu` alone and no `ZE_AFFINITY_MASK`.\n\n| Case | Result |\n| --- | --- |\n| `tests/data/query_to_cars.wav`, `response_format=json` | `How many cars are there in the picture?` |\n| `verbose_json`, `text`, `stream=true` | Transcript, segments and SSE deltas all correct |\n| 100 utterances of `pipecat-ai/stt-benchmark-data`, concurrency 1 | corpus WER 1.27%, RTFx 18.99, latency mean 0.511 s |\n| 100 utterances, concurrency 4 | corpus WER 1.18%, RTFx 34.37, latency mean 1.118 s |\n| Perception embeddings, XPU bf16 vs CPU fp32 | cosine 0.999923, relative mean error 1.26% |\n| 18 min clip over 4 prefill chunks, default cache vs an explicit `0` | 7.90 s vs 12.60 s, identical transcript |\n| `pytest tests/unit_test/nemotron_transcribe` | 105 passed, 4 skipped |\n\nWeights occupy 16.11 GiB per rank, including each rank's copy of the perception encoder; the mamba cache takes 0.74 GiB and the KV cache 378101 tokens. Decode graphs capture batch sizes 1 to 64. Triton compiles and tunes the decoder's mamba kernels over the first requests of a cold `~/.cache/sglang/triton` (108 to 232 s), after which a 5 s clip answers in 0.28 s.\n\n## Benchmark & Profiling\n\nThroughput is in the table above. This PR adds no CUDA-path work, so CUDA performance is unchanged.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n\n## Limitations\n\n- Encoder compilation and encoder graphs (`--asr.factory.compile_perception`, `--asr.factory.perception_cuda_graphs`) stay off, their CUDA default. They are untested here.\n- TP widths other than 4, the FP8 checkpoint and `/v1/realtime` are untested on XPU.\n\ncc: @siju-samuel\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4057#discussion_r4690639436"
+  }
+]

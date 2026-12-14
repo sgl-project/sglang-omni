@@ -1,0 +1,82 @@
+[
+  {
+    "sample_id": "pr3428-r1",
+    "pull_request_number": 3428,
+    "base_commit_sha": "96e99a8cce041ad5c841e244d4c1df68dab1fbda",
+    "head_commit_sha": "5c656bc9800a2dc421c627f1db654eeb10ddcab0",
+    "review_cutoff_time": "2026-12-01T08:52:59Z",
+    "split": "held_out",
+    "title": "[Feature] Let MiniCPM-o replies finish naturally after input end",
+    "merged_at": "2026-12-06T18:57:19Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4751451424",
+        "rule_id": null,
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 428,
+        "line_end": 429,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Request for an optional rationale paragraph; no asserted error.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3428#discussion_r4751451424"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-02T04:34:31Z",
+        "body": "## Motivation\r\n\r\nFixes #3362. In a native MiniCPM-o realtime session, client input end can cut a reply that is still speaking. The client currently has to send padding audio to let the reply finish first.\r\n\r\n## Modifications\r\n\r\n- Add opt-in `sglang.finish_mode: \"natural\"` and a bounded `max_tail_units` setting, with the existing `input_end` behavior as the default.\r\n- After input drains, feed at most `max_tail_units` one-second silence units to the native pipeline. Stop early when the model closes its reply; then close the input stream.\r\n- Distinguish an input-end cut (`incomplete/input_end`) from a tail cap or token budget (`incomplete/max_output_tokens`) and a natural stop (`completed/stop`).\r\n- Add protocol, WebSocket, adapter, reason-mapping, padded-final-unit, mid-tail cancellation, and duplicate input-end regression tests; document the settings and event order.\r\n\r\n## Related Issues\r\n\r\nFixes #3362.\r\n\r\n## Accuracy Test\r\n\r\nLocal CPU-only validation passed: 87 realtime negotiation/WebSocket tests, 21 MiniCPM-o session tests, and 6 response-reason tests on an earlier commit. On the current head, all 65 realtime runtime tests passed with a temporary `sglang.utils.LazyImport` compatibility shim. The new MiniCPM-o mid-tail cancellation test also passed using isolated CPU imports of the production adapter definitions; normal collection of that module is blocked locally by missing model dependencies (`whisper` and GPU imports). One model-stage test was excluded from the earlier shim run. A full MiniCPM-o model run on Linux/GPU CI is still needed.\r\n\r\n## Benchmark & Profiling\r\n\r\nNo model benchmark was run locally. The additional one-second units run only for sessions opting into natural finish and are bounded by `max_tail_units` (default 60, maximum 120); generation stops earlier when the model completes.\r\n\r\n## Checklist\r\n\r\n- [x] Check formatting of changed Python files. Black, compilation, and direct Python hook checks passed. `pre-commit run --all-files` could not complete on this host because `cargo` is absent and three custom hooks ran under host Python 3.9 (which lacks `Path.is_relative_to`); the remaining applicable hooks passed.\r\n- [x] Add unit tests.\r\n- [x] Update documentation.\r\n- [ ] Provide model-level accuracy and latency results from Linux/GPU CI."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-02T05:37:16Z",
+        "body": "ruiling-smartbear commented:\n\nI noticed that `finish_tail()` can stop on a previous reply's closed state. After one reply finishes, subsequent input may produce only listening outputs, leaving `output_converter.reply` pointing to that closed reply. Ending input with `finish_mode=\"natural\"` then skips all tail silence and sends EOS before the next reply can start.\n\nReproduced in an adapter-level test with controlled model outputs: natural finish skipped the second reply, while adding client-side silence allowed it to complete. Could the stop condition distinguish a previous completed reply from completion of the reply to the latest input?\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-05T04:51:04Z",
+        "body": "yihong-w commented:\n\nHey @ruiling-smartbear , I updated pr on your comment. Could you take a look?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-05T09:45:27Z",
+        "body": "ruiling-smartbear commented:\n\nThanks for the update! \ud83d\udc33 I rechecked `90d28ec`: the original completed-reply/listening-input case is fixed. I still reproduced two functional edge cases worth addressing:\r\n\r\n1. **An empty EOS marker can consume the entire tail budget after the reply has already completed.** In [the completion check](https://github.com/sgl-project/sglang-omni/blob/90d28ec952c6b15cb4a807783325744390db76ef/sglang_omni/models/minicpm_o/session_adapters.py#L575-L599), `last_unit.index` is N+1 when input end arrives after the final full unit N has been processed. A reply completed at N then fails the comparison, despite there being no newer user audio. With subsequent listening-only outputs and cap=3, the real SessionRuntime + CoordinatorAdapter path appends `[(0, false), (1, false), (2, false), (3, false), (4, true)]` (index, EOS), instead of `[(0, false), (1, true)]`. This case passes on `e94d072` and fails on the current head. If the model keeps listening, the default means 60 unnecessary inference units\u2014not necessarily 60 seconds of wall time. Could both completion comparisons use the last **real** input index for empty EOS?\r\n\r\n2. **An older cancelled reply still suppresses a delayed reply to newer input.** [The unconditional `reply.is_cancelled` check](https://github.com/sgl-project/sglang-omni/blob/90d28ec952c6b15cb4a807783325744390db76ef/sglang_omni/models/minicpm_o/session_adapters.py#L570-L580) remains true after that reply closes. In a cancel \u2192 cancelled completion \u2192 newer input with listening-only output \u2192 input-end sequence, natural finish skips all tail silence and sends empty EOS before the next reply starts. With controlled outputs, client-side silence allows the second reply to finish; natural finish produces only the first reply's cancelled completion. This variant remains from the previous revision. Please distinguish cancellation of the current reply from a retained older cancelled reply.\r\n\r\nValidation scope: 87 negotiation/WebSocket tests passed. The CPU boundary harness executes unchanged adapter definitions loaded via AST to avoid GPU imports, with real shared runtime/client code and controlled model outputs; the two cases above fail while their controls pass. I have not run GPU/model inference.\r\n\r\nBut I'm not the owner of this area and haven't studied MiniCPM-o deeply, so please also ask the relevant owner or a maintainer familiar with this pipeline to review the change and its model-level behavior when she/he is available\uff5e\u2764\ufe0f\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-09T05:52:52Z",
+        "body": "izhl commented:\n\nThanks @yihong-w for taking this on \u2014 as the author of #3362 I'm glad to see\nthe design take shape: opt-in finish_mode, a bounded max_tail_units, and the\nthree-way reason split. Keeping the Ended ack before finish_tail() also\nmatches our gateway/client contract: sglang.input_audio.ended is an\ninput-boundary ack, not turn completion.\n\nMeasurements from a MiniCPM-o 4.5 deployment behind a Go realtime gateway.\nThe production A/B and local replay use the same 12.9 s question WAV (the\nlocal replay also inserted the same PCB image each round); the board-side\nreport is 16 live spoken rounds. All three characterize the pre-PR baseline\nin #3362, not this PR's behavior (main was 65b6e70d as of our 2026-11-09\ncheck; the gateway hop differs between production and local replay).\n\n- Board-side QT client (imageTailMs=5000, tailMs=1000; measured appended\n  silence 5 s/turn): 5/14 (36%) half replies; half rounds have text_done\n  within 0\u20131 s of audio_end, complete rounds finish 3\u20136 s before it\n  (16-round report, 2026-11-04).\n- Direct A/B (2026-11-06): fixed 6 s padding (approximating 5 s + 1 s)\n  2/6 half (33%) vs client-side event-driven close 1/4 (25%); the remaining\n  one had negative end\u2192text_done and natural_done \u2014 the model ended its own\n  turn mid-sentence.\n- Controlled local replay (2026-11-09, 5 s padding, real upstream): default\n  path 5/5 half \u2014 4 with incomplete/max_output_tokens, end\u2192text_done\n  +273\u2026+298 ms (ack +2\u2026+4 ms), and 1 with completed/stop whose text_done\n  came 12.4 s BEFORE audio_end and still ended mid-sentence. With our\n  connection-level opt-in (smart_end=1 \u2014 ours, separate from this PR: it\n  defers EndInput and pads silence gateway-side), 0/5 half by text\n  completeness; end\u2192text_done\n  +2.5\u2026+37 s in four rounds and \u22124.6 s in one; triggers 4\u00d7 text_done /\n  1\u00d7 no_output; no gateway errors (one round still reported\n  incomplete/max_output_tokens despite a complete sentence). Per-round\n  results, a trigger-log excerpt (both reconstructed from that run's output)\n  and the probe script are in our gateway repo, available on request.\n\nTwo notes for review, neither blocking:\n\n1. The completed/stop half-sentence and the 1/4 residual are model-initiated\n   turn_eos cases the three reasons here do not attribute \u2014 a fourth case.\n   We'll file a follow-up once this lands rather than widen this PR. This is\n   separate from what test_the_reply_status_follows_the_last_units_speech\n   covers: there a cut last unit now reports incomplete/max_output_tokens,\n   whereas in our case there is no speech cut at all and the model ends its\n   own turn mid-sentence with completed/stop.\n2. ff85d14's last_real_input_unit_index and is_open/is_cancelled conditions,\n   plus test_empty_input_end_after_a_completed_reply_skips_tail_silence and\n   test_cancelled_previous_reply_does_not_skip_the_next_reply_tail, appear to\n   target the two cases @ruiling-smartbear raised. We haven't run them and\n   their recheck was against 90d28ec, so a fresh pass on ff85d14 may still\n   be useful \u2014 we defer to their judgement. Two narrow questions:\n   (a) Reply.last_delivered_unit reads delivered_units[-1] and the\n       natural-tail cancelled branch uses it. The constructor path appears\n       to append the first delivered unit in the same branch, so an empty\n       list looks unreachable \u2014 is there a restore/kept-reply path where it\n       is not?\n   (b) test_input_is_final_after_end covers a duplicate end after `drained`;\n       is the earlier window, while finish_tail() is still feeding tail\n       units, covered as well? Clients do emit duplicates and our gateway\n       ignores them.\n   No action needed from this comment.\n\nOn the checklist item \"model-level accuracy and latency results from\nLinux/GPU CI\": we have a MiniCPM-o 4.5 GPU host, the replay probe\n(test/omni/board_replay.py) and the local gateway runner. The immediate-end\nand padded-end arms are ready; the natural-finish arm needs a direct\n/v1/realtime client sending `sglang.finish_mode: \"natural\"` in session.update\n(our gateway does not yet carry that field), which we'd add once a build is\navailable. With a container or runner from this branch we can report reply\ncompletion, reason distribution, end\u2192text_done latency and tail-unit\nconsumption on real model inference. We can't build GPU images on the current\nMac host. Happy to help whenever convenient \u2014 not blocking this PR.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-14T19:05:58Z",
+        "body": "ruiling-smartbear commented:\n\nHi @yihong-w, thanks for the update! I rechecked `9456156`, and the two sequences I reported are both fixed. Two small things I noticed along the way, in case they are useful:\n\n1. Cancel \u2192 one more real unit \u2192 input end still skips the tail, so that short barge-in gets no reply. The cancelled completion lands on that unit, so `completed_input_unit_index >= last_real_input_unit_index` holds. This was already the case before this PR.\n2. Cancel \u2192 no further speech \u2192 input end now seems to run the whole `max_tail_units` (60 by default), since the thinker holds listen until it hears the user. I only read the code for this one and have not run the model, so I may be wrong.\n\nHappy to leave it to you whether these belong in this PR or a follow-up. Thanks again for the fixes!"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-23T05:10:02Z",
+        "body": "yihong-w commented:\n\nI tested `9456156` with MiniCPM-o 4.5 on an RTX PRO 6000 under Ubuntu/WSL2. Across three paired replays, `natural` finished the answer all three times. The default `input_end` cut it short all three times.\n\nEach session received the same recorded question (\u201cCan you name three planets in our solar system?\u201d) followed by one second of silence and then `sglang.input_audio.end`. I used greedy sampling, set `max_tail_units=12` for natural finish, and ran natural finish first in the second pair.\n\n| Finish mode | Transcript result | Input end to `response.done` (pairs 1, 2, 3) |\n| --- | --- | --- |\n| `input_end` | 0/3 complete. Every transcript ended at \u201cSure, here are three\u201d. | 4.057 s, 0.253 s, 0.262 s |\n| `natural` | 3/3 complete. Every transcript named Earth, Mars, and Jupiter. | 1.334 s, 1.361 s, 1.262 s |\n\nAll six responses reported `completed/stop`, including the three truncated answers. I scored completion from the transcript.\n\nFor reproducibility, I built the PR\u2019s pinned image, disabled expandable CUDA allocator segments for the speech worker, and used host shared memory for inter-stage transfers because CUDA IPC failed on this WSL2 host. The timings describe this single-prompt setup. The separate question about tail-unit consumption after cancellation with no further speech is still open."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-23T05:12:46Z",
+        "body": "yihong-w commented:\n\n@izhl @ruiling-smartbear,  I\u2019ve since [posted the real-GPU replay results](https://github.com/sgl-project/sglang-omni/pull/3428#issuecomment-7092172548): natural finish completed the answer in all three runs, while the default cut it short in all three. Your questions about tail consumption after cancellation with no further speech is still open. I\u2019d suggest tracking that as a follow-up. If you\u2019re comfortable with that scope, could you give the PR a final review and approve it? Thanks!"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-23T06:27:38Z",
+        "body": "ruiling-smartbear commented:\n\nThanks @yihong-w! I rechecked `0990be7`: the merge leaves the PR's changes identical to `9456156`, and the realtime and MiniCPM-o unit tests pass locally. The cancel-then-silence case only affects the opt-in natural mode and is capped by `max_tail_units`, so a follow-up seems reasonable to me. Minor: the `else: pass` in `finish_tail` can be dropped. I can't decide on approval or merging, though."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-23T07:45:37Z",
+        "body": "yihong-w commented:\n\nThanks for checking @ruiling-smartbear ! I'll find maintainer to help merge the PR.\r\nRemoving else: pass leaves a bare if, and this repository\u2019s if-else-required pre-commit hook rejects that pattern, even when the if body exits early."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3428#discussion_r4751451424"
+  }
+]

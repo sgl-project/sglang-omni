@@ -1,0 +1,55 @@
+[
+  {
+    "sample_id": "pr2578-r1",
+    "pull_request_number": 2578,
+    "base_commit_sha": "4a3e962a94278ab6f145122765ea9e87d33c6b60",
+    "head_commit_sha": "eec876ef7f2cce69f778b24c5ae8da2eb521d48c",
+    "review_cutoff_time": "2026-10-06T20:41:16Z",
+    "split": "calibration",
+    "title": "[Docs] Add Nemotron 3.5 ASR guidance on Intel GPU",
+    "merged_at": "2026-10-07T09:01:08Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4200229982",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_xpu.md",
+        "line_start": 153,
+        "line_end": 153,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Trim validation hardware sentence; content not wrong",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2578#discussion_r4200229982"
+      },
+      {
+        "defect_id": "c4200230008",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_xpu.md",
+        "line_start": 171,
+        "line_end": 171,
+        "accepted_rule_ids": [
+          "NO_DUPLICATED_SHARED_CONTENT"
+        ],
+        "kind": "nit",
+        "note": "Trim transcript/bf16 detail, keep cookbook link; style preference",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2578#discussion_r4200230008"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-06T18:06:46Z",
+        "body": "## Motivation\r\n\r\nDocument the validated Intel XPU serving path for `nvidia/nemotron-3.5-asr-streaming-0.6b`, validated with complete-file transcription.\r\n\r\n## Modifications\r\n\r\n- Add a single-XPU Nemotron 3.5 ASR recipe to the Intel GPU installation page, with the stock FP32 server command and a transcription request using the cookbook's reference recording.\r\n- Document the tested BF16 dtype option and the scope of the validation.\r\n- Include Nemotron in the supported-model and single-card lists.\r\n- Add one link from the Nemotron cookbook to the Intel GPU recipe.\r\n\r\nThe existing model implementation and XPU dependencies already support this path; this PR changes only documentation.\r\n\r\n## Accuracy Test\r\n\r\nServing validation was performed on October 6, 2026, during the model enabling run, before preparing this documentation PR:\r\n\r\n| Item | Configuration / result |\r\n| --- | --- |\r\n| Checkpoint | `nvidia/nemotron-3.5-asr-streaming-0.6b` |\r\n| Device | One Intel Arc Pro B60, 24 GB, selected with `ZE_AFFINITY_MASK=0` |\r\n| SGLang-Omni | `2060a346f3056c58d364331845d7931090e8d898`, without local model source changes |\r\n| SGLang | `94602c9c2b7cbdb8efd5c52802dac6a1c180089e` |\r\n| PyTorch | `2.13.0+xpu` |\r\n| Input | `tests/data/query_to_cars.wav`, 4.62 seconds |\r\n| Endpoint | `/v1/audio/transcriptions` |\r\n| Stock FP32 | HTTP 200; \u201cHow many cars are there in the picture?\u201d |\r\n| BF16 | HTTP 200; the same expected transcript |\r\n\r\nValidation of this documentation patch:\r\n\r\n- Full-repository pre-commit checks passed, with formatter workers bounded for the container's file-descriptor limit.\r\n- Both added shell examples passed `bash -n`.\r\n- Documentation link targets, the heading anchor, and the reference audio path were checked.\r\n- `git diff --check` passed.\r\n\r\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- Unit tests are not needed for this documentation-only change.\r\n- Serving validation results and their scope are recorded above.\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-06T18:18:44Z",
+        "body": "yao-matrix commented:\n\n@Ratish1, pls help take a look, thx."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2578#discussion_r4200229982"
+  }
+]

@@ -1,0 +1,95 @@
+[
+  {
+    "sample_id": "pr3199-r1",
+    "pull_request_number": 3199,
+    "base_commit_sha": "4f78b63840ba7649068f07c98419c849f17530ba",
+    "head_commit_sha": "79a716b6e4031989078158fd4a5eb69bfd832460",
+    "review_cutoff_time": "2026-11-07T15:20:50Z",
+    "split": "calibration",
+    "title": "[NPU] Add a shared Qwen3-ASR Ascend 910 deployment example",
+    "merged_at": "2026-11-11T10:32:56Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4502451194",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 164,
+        "line_end": 164,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Mismatch only after rebase; head and base both pin SGLang 0.5.22 in pyproject_npu.toml.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3199#discussion_r4502451194"
+      },
+      {
+        "defect_id": "c4502451197",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 169,
+        "line_end": 176,
+        "accepted_rule_ids": [
+          "NO_DUPLICATED_SHARED_CONTENT"
+        ],
+        "kind": "nit",
+        "note": "Redundant env vars in the launch command; simplification request.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3199#discussion_r4502451197"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-26T03:07:13Z",
+        "body": "## Summary\n\nQwen3-ASR already has runtime support, but `examples/configs` lacks dedicated Ascend NPU deployment examples for its 0.6B and 1.7B models. This PR adds both YAML files so users can select the appropriate example directly, with environment and startup instructions, configuration-consumer tests, and recognition validation results.\n\n- Add `qwen3_asr_0_6b_npu.yaml` and `qwen3_asr_1_7b_npu.yaml`.\n- Add a short Ascend NPU section to the existing cookbook, including local-checkpoint usage.\n- Verify that each YAML reaches worker startup and engine construction with the intended settings.\n\n## Validation\n\nTested on an Ascend910_9362 (64 GiB), driver 25.5.1, CANN 9.0/A3, PyTorch/TorchNPU 2.10.0 and SGLang 0.5.22. Both examples use eager LM decode/prefill, with encoder graphs and asynchronous decode enabled.\n\nRecognition evaluation uses the complete SeedTTS EN/ZH splits from `zhaochenyang20/seed-tts-eval-arrow@27f4c1adee83b5b29b7c4b375f6b976324bda308`, spoken `ref_text`, concurrency 4, one pass, no benchmark warmup and the default 2 GiB serving cache.\n\n| Model | Source / hardware / backend | English WER, 1088 records | Chinese CER, 2020 records | Unexpected failures / empty / skipped |\n| --- | --- | ---: | ---: | --- |\n| Qwen3-ASR-0.6B, BF16 | This PR / Ascend910_9362 / TorchNPU | 1.6041% (212/13216) | 1.0309% (344/33370) | 0 / 0 / 0 |\n| Qwen3-ASR-0.6B, BF16 | [#3099: M6 HTTP context](https://github.com/sgl-project/sglang-omni/pull/3099) / Apple M6 / Torch MPS | 1.5436% | Not reported | Not separately reported |\n| Qwen3-ASR-1.7B, BF16 | This PR / Ascend910_9362 / TorchNPU | 1.2031% (159/13216) | 0.5993% (200/33370) | 0 / 0 / 0 |\n| Qwen3-ASR-1.7B, BF16 | [#1213](https://github.com/sgl-project/sglang-omni/pull/1213) / RTX 5090 / CUDA | 1.2182% (sweep maximum) | 0.6113% (sweep maximum) | Not separately reported; skipped = 0 |\n\nExternal rows are quality references with different hardware, software and evaluation schedules; the RTX 5090 EN/ZH maxima need not share a test cell. Our record counts include repeated audio: 666 unique EN and 1010 unique ZH audio hashes.\n\nRecognition results are retained from the matching runtime and example files published as `635c463` (0.6B) and `e040d677` (1.7B). Each model also passed 13 endpoint checks: 10 successful nonempty responses and 3 expected HTTP400 rejections, including recovery after invalid input. All 8 official-sample responses per model met CER <= 0.1.\n\n- Retained configuration-consumer tests: both profiles passed on the recorded evaluation revisions. Integration CI after merging current `main` awaits a maintainer-applied CI label.\n- Changed-file pre-commit checks passed. Full-repository hooks encounter the existing Windows `CLAUDE.md` EOF issue and unavailable `cargo`.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3199#discussion_r4502451194"
+  },
+  {
+    "sample_id": "pr3199-r2",
+    "pull_request_number": 3199,
+    "base_commit_sha": "bde20b4fa06da5cecffa40cd9551a8f017ba197c",
+    "head_commit_sha": "c34ac3391015bbf71fa4a7ace0dbb0ebc4f8accf",
+    "review_cutoff_time": "2026-11-09T16:40:37Z",
+    "split": "calibration",
+    "title": "[NPU] Add a shared Qwen3-ASR Ascend 910 deployment example",
+    "merged_at": "2026-11-11T10:32:56Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4515294023",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 34,
+        "line_end": 34,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Prefers linking instead of hard-coding SGLang/CANN versions.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3199#discussion_r4515294023"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-26T03:07:13Z",
+        "body": "## Changes\n\n- Add `examples/configs/qwen3_asr_ascend910.yaml` for Ascend 910. It defaults to Qwen3-ASR-1.7B. Use `--model-path Qwen/Qwen3-ASR-0.6B` to select 0.6B.\n- Add the launch command and a link to the Ascend NPU installation guide in the Qwen3-ASR cookbook.\n\nThe example uses eager LM decode and prefill because targeted checks reproduced truncated transcriptions with LM graphs enabled on both model sizes.\n\n## Validation\n\nOn Ascend910_9362 with SGLang 0.5.23 and CANN 9.1.0, four fixed English/Chinese clips were tested twice per model and graph setting, for 32 requests. Disabling LM graphs restored the medium-length transcriptions, with English/Chinese edit counts of 1/0 for 0.6B and 0/0 for 1.7B in each repeat. Both short clips had zero edits throughout. This was a targeted regression check.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-07T15:20:50Z",
+        "body": "siju-samuel commented on docs/cookbook/qwen3_asr.md:164:\n\nMain now pins NPU to SGLang 0.5.23 on the CANN 9.1.0 image, and `install_npu.sh` rejects any other release, so after the rebase this line names a stack users can't install. Re-validate on 0.5.23 or drop the version claim?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-07T15:20:51Z",
+        "body": "siju-samuel commented on docs/cookbook/qwen3_asr.md:172:\n\n`ASCEND_USE_FIA` already defaults to False in SGLang, the queue variables are covered by the pipeline default, `OMP_NUM_THREADS=4` contradicts the install guide's 8, and `PYTHONPATH`/`ASCEND_WORK_PATH` are local setup. Could this be a plain `sgl-omni serve --config ...` like the Qwen3-TTS NPU section, without the line 181 note?"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3199#discussion_r4515294023"
+  }
+]

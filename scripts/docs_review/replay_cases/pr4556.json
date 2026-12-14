@@ -1,0 +1,39 @@
+[
+  {
+    "sample_id": "pr4556-r1",
+    "pull_request_number": 4556,
+    "base_commit_sha": "42b5b8cc1a71c8eacfad66ce49b6bf8bd9a4003e",
+    "head_commit_sha": "72214b202da0251db4a93a978f1af678797b7f5d",
+    "review_cutoff_time": "2026-11-24T04:15:38Z",
+    "split": "calibration",
+    "title": "[Speculative][MiniCPM-o] Serve repetition_penalty and greedy min_p under the thinker draft",
+    "merged_at": "2026-11-24T06:52:02Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4675441758",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/qwen3_omni.md",
+        "line_start": 349,
+        "line_end": 349,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "'When sampling' scopes all four settings, but a greedy Qwen3-Omni request with repetition_penalty=1.2 is still rejected since the thinker has no speculative repetition-penalty handler; only min_p has the greedy exception.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4556#discussion_r4675441758"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-24T00:51:18Z",
+        "body": "## Motivation\n\n#2941's \"No new failures\" gate for serving MiniCPM-o's thinker draft by default requires every request a server without the draft accepts to succeed with it. A probe of 23 chat and `/generate` requests against the registry's DSpark draft (`Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm`) found three options that succeed without the draft and get HTTP 400 with it:\n\n- `repetition_penalty`, greedy or sampled;\n- `min_p`, greedy or sampled, on chat and `/generate`;\n- `seed` with sampling.\n\nThis PR fixes `repetition_penalty` and greedy `min_p`, both exactly:\n\n- SGLang's DFlash and DSpark verify do not apply `repetition_penalty`. The shared exact verify penalty (#3989, through #4045) does, through `SpeculativeTargetWorker`, which MiniCPM-o's thinker verify already goes through for its logits hooks. Qwen3-ASR, MOSS-TD, Fun-ASR and Ming-3.0-asr-tiny already use it.\n- A greedy request decodes the most likely token, which `min_p` never drops, so `min_p` cannot change a greedy request's output with or without a draft. The scheduler refused it anyway.\n\nSampled `seed` is #4307. Sampled `min_p` stays refused: SGLang's DSpark verify applies `top_k` and `top_p` in its own sampler, and a `min_p` mask applied to the logits before it does not keep the same tokens when `top_p` is below 1.\n\n## Modifications\n\n- `sglang_omni/models/minicpm_o/bootstrap.py`: under DFlash or DSpark on CUDA, the thinker runner names `\"verify_logits\"` as its `repetition_penalty` owner. EAGLE3 keeps refusing the penalty, because its tree verify rows are not one linear block per request.\n- `sglang_omni/scheduling/omni_scheduler.py`: speculative admission refuses `min_p` only when the request samples (`top_k` other than 1), as it already does for `seed`. This applies to every model with a draft.\n- Tests:\n  - `tests/unit_test/minicpm_o/test_thinker_model_runner.py`: the thinker scheduler sets the owner for DFlash and DSpark on CUDA only. The two linear-draft cases fail without the change.\n  - `tests/unit_test/pipeline/test_scheduler.py`: a greedy `min_p` request is admitted.\n- Docs: the MiniCPM-o and Qwen3-Omni cookbooks' Sampling bullets.\n\n## Related Issues\n\n#2941 (MiniCPM-o: No new failures). Follows #3989 and #4045. Sampled `seed` is #4307.\n\n## Accuracy Test\n\nTwo H100s, one server per GPU, SGLang 0.5.23, main 42b5b8cc with this change, MiniCPM-o text output (`--text-only`) with the Omni CI's thinker settings. The draft server adds `--thinker.engine.speculative_algorithm DSPARK --thinker.engine.speculative_draft_model_path Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm`. Both servers ran at the same time.\n\n**Request options.** 23 requests: greedy, `temperature`, `top_p` with `top_k`, `min_p` and `repetition_penalty` (each greedy and sampled), `seed` (greedy, sampled, `top_k=1`, streamed), `max_tokens=1`, `max_completion_tokens`, `stop`, streaming, `frequency_penalty`, `presence_penalty`, `logprobs`, `return_spec_tokens_details`, `modalities`, and three `/generate` requests.\n\n| Request | No draft | Draft on main | Draft with this change |\n|---|---:|---:|---:|\n| `repetition_penalty`, greedy and sampled | 200 | 400 | 200 |\n| `min_p`, greedy | 200 | 400 | 200 |\n| `min_p`, sampled; `/generate` with `min_p` | 200 | 400 | 400 |\n| `seed`, sampled | 200 | 400 | 400 |\n| `/generate` with its default `return_logprob` | 501 | 400 | 400 |\n| The other 15 | 200 | 200 | 200 |\n\n`frequency_penalty`, `presence_penalty` and `logprobs` are not chat completion fields, so the server ignores them on both sides.\n\n**Exactness.** 100 chat prompts, greedy, one request at a time, 128 tokens each.\n\n| Comparison | Answers equal |\n|---|---:|\n| Draft vs no draft, no penalty | 100 / 100 |\n| Draft vs no draft, both `repetition_penalty=1.2` | 100 / 100 |\n| Draft vs no draft, both 2.0 | 100 / 100 |\n| No draft, 1.2 or 2.0 vs no penalty | 0 / 100 |\n| Draft, 1.2 or 2.0 vs no penalty | 0 / 100 |\n| No draft, `min_p` 0.05 or 0.3 vs none | 100 / 100 |\n| Draft, `min_p` 0.05 or 0.3 vs none | 100 / 100 |\n\n- The penalty changes every answer, and the draft follows the penalized output exactly.\n- Greedy `min_p` changes no answer on either server.\n- A MiniCPM-o server without the draft does not always reproduce another such server's greedy text. In the `min_p` run, a freshly started no-draft server matched the earlier one on 7 of 100 prompts, while the draft servers matched each other on 100. So the `min_p` check compares each server with itself.\n\n## Benchmark & Profiling\n\nNo speed change: the penalty applies only to penalized requests, and the admission check runs once per request.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4556#discussion_r4675441758"
+  }
+]

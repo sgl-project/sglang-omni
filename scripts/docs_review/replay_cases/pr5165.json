@@ -1,0 +1,63 @@
+[
+  {
+    "sample_id": "pr5165-r1",
+    "pull_request_number": 5165,
+    "base_commit_sha": "8730239c62a5ba8e1415441c5e86075be7464799",
+    "head_commit_sha": "da94bdde3190b217d645d47b99d11b2944afcaee",
+    "review_cutoff_time": "2026-12-10T05:14:57Z",
+    "split": "held_out",
+    "title": "[Intel-CPU][FlashHead] Serve FlashHead on Intel CPU",
+    "merged_at": "2026-12-11T12:37:04Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4867784094",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/flashhead.md",
+        "line_start": 117,
+        "line_end": 117,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "defect",
+        "note": "The Intel CPU section reports timings but gives no launch path: the page's only command is the cascade this paragraph rules out and the stage cannot be served alone; add the command used or state no CPU launch exists.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5165#discussion_r4867784094"
+      },
+      {
+        "defect_id": "c4867784102",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/flashhead.md",
+        "line_start": 111,
+        "line_end": 115,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "The text says the CPU wheel set leaves out diffusers so it must be installed first, but the CPU Docker image's base lmsysorg/sglang:v1.0.0-xeon installs .[diffusion] with diffusers==0.37.0; only the manual install lacks it.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5165#discussion_r4867784102"
+      },
+      {
+        "defect_id": "c4867784112",
+        "rule_id": "CLAIMS_HAVE_EVIDENCE",
+        "file_path": "docs/cookbook/flashhead.md",
+        "line_start": 125,
+        "line_end": 125,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Table row should say the 27-35 s figure is a median spread, not a per-chunk bound",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5165#discussion_r4867784112"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-10T03:44:47Z",
+        "body": "## Motivation\n\nFlashHead Lite's stage was only ever run on CUDA, and nothing recorded whether it works on an Intel CPU host. It does, unchanged: the stage holds no accelerator code of its own, takes its device from the platform layer, and renders real 512x512 talking-head frames on CPU. This records that, guards the one wiring decision CPU depends on, and names the single thing a stock CPU install still lacks.\n\nNo source file under `sglang_omni/` changes. CUDA and XPU behaviour is therefore untouched by construction.\n\n## Modifications\n\n| Area | Finding | Change |\n|---|---|---|\n| Device selection | `create_scheduler` already builds the model on `resolve_device_spec(None, gpu_id)`, which drops the profile's GPU index on CPU | New CPU case asserts it, so a hardcoded accelerator or a kept index cannot land |\n| Transformer, VAE, wav2vec2 | All three load and run on CPU in bf16; the module calls no `torch.cuda`, no `CUDAGraph`, no stream, sync, autocast or memory API | none needed |\n| `torch.compile(mode=\"reduce-overhead\")` | Only the graph replay the mode asks for is CUDA-only; on CPU inductor still compiles, and it is measurably faster than eager | none, deliberately kept |\n| Dependency | `diffusers`, which the LTX-Video VAE is loaded through, is absent from `pyproject_cpu.toml` and from every CPU extra | documented in the cookbook; see Related Issues |\n\n`docs/cookbook/flashhead.md` gains an Intel CPU section with the dependency step and the measured CPU numbers.\n\n## Related Issues\n\nA stock CPU install cannot import the stage at all: `sglang_omni/models/flashhead/model.py` imports `AutoencoderKLLTXVideo` from `diffusers`, which `pyproject_cpu.toml` does not declare and which no CPU extra pulls in (`sglang-cpu` gates its own `diffusers==0.37.0` behind a `diffusion` extra, and `transformers`, `accelerate` and `modelscope` gate theirs behind test or CV extras). The fix is one line in `pyproject_cpu.toml`, which #5147, #5153 and #5157 all modify, so it is deliberately left out here and the cookbook documents `pip install diffusers==0.37.0` instead. `diffusers` declares no torch dependency, so installing it cannot replace the CPU torch build.\n\nBecause of that gap the new CPU case skips in the CPU image lane and runs in Omni CI's CPU partition, where `diffusers` is present.\n\nZero files overlap #5147, #5153, #5155 or #5157.\n\n## Accuracy Test\n\nIntel Xeon 6980P (2 sockets x 128 cores, 1 TB RAM, AMX bf16), torch 2.14.0+cpu, sglang 1.0.0, `SGLANG_USE_CPU_ENGINE=1`, `Soul-AILab/SoulX-FlashHead-1_3B` at `74d8168` (Model_Lite transformer and VAE_LTX) and `facebook/wav2vec2-base-960h` at `22aad52`, bf16, portrait a public-domain NASA astronaut photograph, reply a 3.84 s 24 kHz recording.\n\nDriven through the stage's own factory and session hooks, `create_scheduler` then `open` / `attach_output_stream` / `append` (user `pcm16`, reply `pcm_f32le`, `turn.done`):\n\n| Case | Result |\n|---|---|\n| Stage construction with the profile's `gpu: 1` | model, transformer, VAE and wav2vec2 parameters all on `cpu`, dtype bf16 |\n| Warm-up, the factory's two chunks | 79.0 s for the model load and both chunks, no error, no error |\n| `jpeg_frame` published through the stage interface | 125 chunks on the port, 121 non-empty: the portrait held over the 5 leading silent frames, then 120 rendered frames |\n| Frame geometry | every frame 512x512 RGB, modality video, 40.0 ms each (25 fps), t_start 0 to 4960 ms, turn 1 while the reply plays and none outside it |\n| Consecutive chunks, previous-frame overlap | 5 consecutive chunks, 24.0 to 26.6 s each; consecutive mean absolute pixel difference 2.40/255 overall, 3.11 to 4.35 at the 4 chunk boundaries against a within-chunk p95 of 3.52 and max of 4.07, so no seam where a chunk's 9 carried frames join |\n| Frames decode and are neither blank nor static | all 121 decode as 512x512 RGB with finite pixels, mean 153.6 to 154.9, 121 distinct payloads and 0 identical consecutive pairs |\n| Peak resident memory | 10.8 GB |\n\nPiecewise, eager, on the same host: portrait preprocessing gives uint8 `(1, 3, 1, 512, 512)`; wav2vec2 gives finite `(200, 12, 768)` features from 8 s of 16 kHz speech, windowed to `(1, 33, 5, 12, 768)`; one transformer step gives finite `(1, 128, 5, 16, 16)` flow; VAE decode gives finite `(1, 3, 33, 512, 512)`; `encode_jpeg` returns 24 frames.\n\nUnit tests, `SGLANG_USE_CPU_ENGINE=1 pytest tests/unit_test/flashhead tests/unit_test/cpu -m \"not accelerator\"`: 37 passed, 1 deselected before this change; 38 passed, 1 deselected after. The new case was confirmed to fail on an injected regression (building the model on `cuda:1`) and to pass once reverted. `scripts/check_doc_style.py` passes.\n\n## Benchmark & Profiling\n\nRender time per 960 ms chunk is 24 to 39 s once warm, a median of 27 to 35 s, about 30x real time, so a reply's frames arrive long after its voice and the realtime cascade and playground still need an accelerator. Nothing on an accelerator path changed, so no CUDA or XPU benchmark applies.\n\nInterleaved same-process A/B over four chunks per arm, run eager, compiled, eager, compiled, to check that keeping `torch.compile` on CPU is right:\n\n| Arm | Renderer init | First chunk | Steady median |\n|---|---|---|---|\n| eager | 7.6 s | 66.0 s | 42.7 s |\n| compiled | 3.9 s | 46.9 s | 35.0 s |\n| eager | 7.2 s | 53.4 s | 49.1 s |\n| compiled | 4.4 s | 43.4 s | 27.0 s |\n\nCompiled wins every arm, so the stage keeps compiling on CPU. Each path is reproducible run to run (identical JPEG digests across its two arms), and compiled output differs from eager, as inductor fusion changes bf16 rounding. The host was shared with other jobs throughout, which is why the two eager medians differ by 6 s; the comparison is interleaved for that reason, and the absolute numbers are functional, not tuned.\n\n## Contributor checklist\n\n- Purpose: record and guard FlashHead Lite avatar rendering on Intel CPU, which works with no source change, and name the missing CPU dependency.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files docs/cookbook/flashhead.md tests/unit_test/cpu/test_flashhead_cpu.py` \u2014 passed; `scripts/check_doc_style.py` \u2014 passed; `SGLANG_USE_CPU_ENGINE=1 pytest tests/unit_test/flashhead tests/unit_test/cpu -m \"not accelerator\"` \u2014 38 passed, 1 deselected\n- Untested: the bundled realtime cascade on CPU, which needs Qwen3-ASR, Inkling-2-Mini, Qwen3-TTS and the forced aligner and is out of scope; `sgl-omni serve` with the stage alone, which the cascade config refuses because the `speech_video` node reads the `tts` and `dialog` nodes; more than one open Session on CPU; interruption behaviour on CPU; any accelerator run of this branch.\n- Performance:\n  - Baseline commit: 8730239c6\n  - Head commit: da94bdde3\n  - Before: 42.7 s and 49.1 s per 960 ms chunk, eager\n  - After: 35.0 s and 27.0 s per 960 ms chunk, compiled\n  - Unit: seconds per 960 ms rendering chunk (24 frames), median of 4\n  - Command: `python probe3_compile_ab.py {eager,compiled} 4`, run eager, compiled, eager, compiled in one script\n  - Hardware: 1x Intel Xeon 6980P host, 2 sockets x 128 cores, 1 TB RAM, AMX bf16\n  - Software: torch 2.14.0+cpu, sglang 1.0.0, diffusers 0.37.0, transformers 5.19.0, `SGLANG_USE_CPU_ENGINE=1`\n  - Model: `Soul-AILab/SoulX-FlashHead-1_3B` at `74d8168`, Model_Lite, bf16\n  - Dataset: one public-domain portrait and one 3.84 s 24 kHz reply recording; no standard avatar benchmark exists in this repository\n  - Config: 512x512, 25 fps, 33 generated frames per chunk with 9 carried, `render_lead_ms` 350, `tail_ms` 200, `max_open_sessions` 1\n  - Load: one Session, one chunk at a time\n  - Repeats: 2 arms per mode, 4 chunks per arm\n  - Raw results: eager 66.0/53.3/42.7/40.3 s and 53.4/46.2/49.1/53.5 s; compiled 46.9/38.8/35.0/35.0 s and 43.4/27.0/28.2/24.2 s\n  - Quality: every chunk's 24 frames decode as 512x512 RGB JPEG with finite, non-blank pixels; each mode's JPEG digests are identical across its two arms\n  - Conditions comparable: yes\n  - Baseline choice: this measurement only decides whether to keep `torch.compile` on CPU, so the baseline is the same stage in the same process with the compile wrappers replaced by the modules themselves. No repository benchmark covers avatar rendering, and SeedTTS and the omni and full-duplex benchmarks do not exercise this stage.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5165#discussion_r4867784094"
+  }
+]

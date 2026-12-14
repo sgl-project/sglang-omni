@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr4426-r1",
+    "pull_request_number": 4426,
+    "base_commit_sha": "c15bfc80bf873fb339dfc576658d060412653cb5",
+    "head_commit_sha": "9a59c6656efb1b99db42f3cf0c4b8b5e8c9a7ced",
+    "review_cutoff_time": "2026-12-02T08:11:44Z",
+    "split": "held_out",
+    "title": "[NPU] Add A2 Docker image builds",
+    "merged_at": "2026-12-07T02:38:48Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4766514666",
+        "rule_id": null,
+        "file_path": "docs/other_platforms/installation_npu.md",
+        "line_start": 38,
+        "line_end": 48,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Question about CANN version choice; no doc problem asserted",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4426#discussion_r4766514666"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-21T03:37:48Z",
+        "body": "## Motivation\n\nRestore ARM64 Ascend A2 / 910B image builds for SGLang v0.5.23, which publishes A3 and 950 images but no A2 image.\n\n## Modifications\n\n- For A2 only, download the Dockerfile from the configured SGLang release, add the MemFabric 910B-to-A2 mapping, and build it with DEVICE_TYPE=910b, the shared CANN version, and the configured SGLang tag. CANN and other dependencies use the release Dockerfile's own defaults.\n- Pass that base through a local OCI layout to the existing Omni build. The A3/950 configuration outputs, base-image digests, build, publication, cache and summary logic stay unchanged.\n- Add one A2 matrix entry and its consistency check. Document A3, A2 / 910B and 950 / A5 installation with CANN 9.1.0 image tags; keep the A2 and 950 instructions collapsed by default.\n\nThe NPU manifest, shared Omni Dockerfile, nightly workflow and source installer are unchanged. No additional version pins or configuration fields are introduced.\n\n## Validation\n\n- 34 NPU configuration and installer tests passed.\n- Full repository pre-commit checks, actionlint, shell syntax and diff checks passed.\n- Downloaded and patched the release Dockerfile, then verified that the 910B-to-A2 mapping is its only change.\n- Compared against the PR base to verify that removing the A2 additions restores the original workflow and configuration reader byte for byte.\n- All three ARM64 image builds passed at 60ca16d9a. [NPU build run](https://github.com/sgl-project/sglang-omni/actions/runs/45100143873). The subsequent commit only updates the installation guide.\n- The Docker installation section rendered successfully with Sphinx/MyST. Browser checks confirmed that A2 and 950 default to collapsed, expand correctly and contain rendered pull/start commands; A3 remains expanded.\n\nPhysical 910B inference and communication have not been validated. The upstream recipe skips MemFabric acc_offload on A2 and currently uses an ARM64 Triton download URL signed through March 29, 2027.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4426#discussion_r4766514666"
+  }
+]

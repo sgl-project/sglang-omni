@@ -1,0 +1,103 @@
+[
+  {
+    "sample_id": "pr2606-r1",
+    "pull_request_number": 2606,
+    "base_commit_sha": "abba158ef8f88ed987c0045ccacd6186e1cfe38b",
+    "head_commit_sha": "86d459009b71c1214af1ea3b7c153b7bf50cde1e",
+    "review_cutoff_time": "2026-10-08T13:20:31Z",
+    "split": "calibration",
+    "title": "[Docs] Add Qwen3-TTS variants and AuK XPU launch recipes",
+    "merged_at": "2026-10-08T14:59:48Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4219443598",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_xpu.md",
+        "line_start": 202,
+        "line_end": 202,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Question about the 0.60 choice; no error asserted.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4219443598"
+      },
+      {
+        "defect_id": "c4219443612",
+        "rule_id": null,
+        "file_path": "docs/cookbook/auk.md",
+        "line_start": 30,
+        "line_end": 30,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Wording alignment with the other XPU pointer sentences.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4219443612"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-07T21:21:24Z",
+        "body": "## Motivation\r\n\r\nExtend the Intel XPU installation guide with explicit launch and request examples for Qwen3-TTS CustomVoice and VoiceDesign, plus AuK and AuK-Flash.\r\n\r\n## Checklist\r\n\r\n- [x] Update documentation and cookbook link.\r\n- [x] Check launch configurations, Bash syntax, request JSON, and `git diff --check`.\r\n- [x] Run `pre-commit run --all-files`."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-07T21:23:23Z",
+        "body": "yao-matrix commented:\n\n@Ratish1 , pls take a look, thx very much."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4219443598"
+  },
+  {
+    "sample_id": "pr2606-r2",
+    "pull_request_number": 2606,
+    "base_commit_sha": "a093c7a2542fc513d0d850ed090bf9d900e945b5",
+    "head_commit_sha": "39a24505949f2f4f47221d39eccaf8507d0431b3",
+    "review_cutoff_time": "2026-10-08T14:46:38Z",
+    "split": "calibration",
+    "title": "[Docs] Add Qwen3-TTS variants and AuK XPU launch recipes",
+    "merged_at": "2026-10-08T14:59:48Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4220435660",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/get_started/installation_xpu.md",
+        "line_start": 15,
+        "line_end": 15,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Support-status note omits AuK/AuK-Flash; reviewer marked nit.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4220435660"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-07T21:21:24Z",
+        "body": "## Motivation\r\n\r\nExtend the Intel XPU installation guide with explicit launch and request examples for Qwen3-TTS CustomVoice and VoiceDesign, plus AuK and AuK-Flash.\r\n\r\n## Checklist\r\n\r\n- [x] Update documentation and cookbook link.\r\n- [x] Check launch configurations, Bash syntax, request JSON, and `git diff --check`.\r\n- [x] Run `pre-commit run --all-files`."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-07T21:23:23Z",
+        "body": "yao-matrix commented:\n\n@Ratish1 , pls take a look, thx very much."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-08T13:20:31Z",
+        "body": "Ratish1 commented on docs/get_started/installation_xpu.md:202:\n\nwhy 0.60 here? the base example above runs with the default 0.85 on the same card, so what goes wrong at the default for customvoice and voicedesign?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-08T13:20:31Z",
+        "body": "Ratish1 commented on docs/cookbook/auk.md:30:\n\nnit: same wording as the other xpu pointers:\n\n```suggestion\nFor Intel GPUs, follow the [AuK XPU recipe](../get_started/installation_xpu.md#auk-speech-generation-and-editing-single-xpu).\n```"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2606#discussion_r4220435660"
+  }
+]

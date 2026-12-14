@@ -1,0 +1,39 @@
+[
+  {
+    "sample_id": "pr4051-r1",
+    "pull_request_number": 4051,
+    "base_commit_sha": "34961b7df8fbd050d8e1e1bc9d82fbd165eb8566",
+    "head_commit_sha": "de98d29cba6019006ff6656d63874aa00ff78fe7",
+    "review_cutoff_time": "2026-11-24T05:10:30Z",
+    "split": "calibration",
+    "title": "[XPU] Serve YuE2 on Intel XPU",
+    "merged_at": "2026-11-24T13:15:37Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4675781710",
+        "rule_id": null,
+        "file_path": "docs/other_platforms/installation_xpu.md",
+        "line_start": 752,
+        "line_end": 752,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "nit",
+        "note": "Missing blank line before **Launch**; support-status list also omits YuE2",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4051#discussion_r4675781710"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-16T05:35:40Z",
+        "body": "## Motivation\n\nYuE2 cannot start on Intel XPU. Both stage factories raise `ValueError: YuE2 serving requires a CUDA device` for any other accelerator, and the acoustic stage trims the allocator through `torch.cuda.empty_cache()`, a silent no-op off CUDA, between flow matching and VAE decoding where the code depends on it.\n\nSame-GPU AR weight sharing is a third blocker. `leader_export` aliases a tensor only when `t.is_cuda`, so on XPU the AR stage would serialize 3.3 GiB of weights into its handle file and the acoustic stage would copy them into broadcast placeholder views.\n\n## Modifications\n\n| File | Why |\n| --- | --- |\n| `models/yue2/engine_builder.py` | The AR gate rejects CPU instead of every non-CUDA device |\n| `models/yue2/stages.py` | Same gate for the acoustic stage, so `cuda_device` becomes `accelerator_device` |\n| `models/yue2/runtime.py` | Trim the allocator of the device the stage holds, not `torch.cuda` |\n| `models/yue2/config.py` | Hand out a share directory only where a tensor reduces to an IPC handle |\n| `tests/unit_test/yue2/test_yue2.py` | Pin both arms of that sharing policy |\n| `tests/test_model/test_yue2.py` | Run the real-checkpoint cases on the host accelerator; fused kernels stay CUDA |\n| `docs/other_platforms/installation_xpu.md`, `docs/cookbook/yue2.md` | XPU recipe and its pointer |\n\nThe sharing policy reads `current_platform.device_type != \"cuda\"` rather than a new platform hook, because it is exactly the shared weight-share path's own `t.is_cuda` alias predicate: ROCm reports `cuda` and keeps sharing, while MUSA, NPU, XPU and MPS load their own copy. CUDA behaviour is unchanged, and no vendor platform file is touched.\n\n## Related Issues\n\nIntel XPU support roadmap: #1588.\n\n## Accuracy Test\n\nOne Intel Arc Pro B60 (24 GB), torch 2.14.0+xpu, sglang 0.5.23, `m-a-p/YuE2-3B@8f24312f` and `m-a-p/YuE2-Vae@152733a1`.\n\n| Case | Result |\n| --- | --- |\n| `cot` full, melody with `cfg_scale` 1.5, off, external ABC | 200, 48 kHz stereo, 491,456 samples (budget x 1920 - 64), finite, audible and distinct per mode |\n| seed 42 repeated | byte-identical WAV in four of five runs, across two servers, two cards and with or without a visibility mask; one run returned a different take of the same length |\n| seed 7 | differs from seed 42 |\n| two concurrent requests | both 200 |\n| missing `instructions`, then a 25,000-token budget | 400 and 400 |\n| 1500-token song | 36.28 s of audio, `X-Finish-Reason: stop` |\n| five 256-token repeats | 11.5 s each, identical peak and RMS, no memory growth |\n| `pytest tests/unit_test/yue2` | 76 passed, 4 skipped (CUDA fused kernels) |\n| `YUE2_MODEL_PATH=... pytest tests/test_model/test_yue2.py` | 6 passed, 2 skipped in one invocation on a 24 GB card |\n| `pytest tests/unit_test/xpu` | 8 passed |\n| `SGLANG_OMNI_PLATFORM_SPEC=...CPUOmniPlatform` with the checkpoint set | all 8 real-checkpoint cases skip |\n\n## Benchmark & Profiling\n\nDecode replays the captured XPU graph in 220 of 248 batches, the rest being prefills, at 73-75 tok/s. The 1500-token song takes 24.5 s for 36.28 s of audio. Both stages on one card hold about 21 GB of 24 GB, so `--yue2_acoustic.gpu 1` splits them when the card is shared.\n\ncc: @siju-samuel\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4051#discussion_r4675781710"
+  }
+]

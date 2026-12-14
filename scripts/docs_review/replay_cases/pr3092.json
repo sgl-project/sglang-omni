@@ -1,0 +1,42 @@
+[
+  {
+    "sample_id": "pr3092-r1",
+    "pull_request_number": 3092,
+    "base_commit_sha": "6b6329afb04960b0f595f674d87f94934243c007",
+    "head_commit_sha": "0d3a713f11759e5a9a7ff2f30777d319a8a64d5d",
+    "review_cutoff_time": "2026-10-25T19:56:45Z",
+    "split": "calibration",
+    "title": "[Docs] List the expected pip check output and the alignment worker requirements",
+    "merged_at": "2026-10-25T22:54:50Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4372187923",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/get_started/troubleshooting.md",
+        "line_start": 39,
+        "line_end": 39,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The command runs .github/scripts/check_omni_installed_requirements.py, which a PyPI install does not provide; the doc needs a source checkout step or an installed entry point.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3092#discussion_r4372187923"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-23T06:45:00Z",
+        "body": "## Motivation\n\nA bare `pip check` fails on every CUDA install. #2970 noted the qwen-tts, descript-audiotools and decord lines without saying whether they matter, so a user cannot tell a known line from a real conflict.\n\n## Modifications\n\n- `troubleshooting.md` lists every line `uv pip check` and `pip check` print on each CUDA install path and why the code still runs. Two lines were not in #2970's list: grpcio-health-checking and grpcio-reflection, pulled in by SGLang, want protobuf 7 while our override keeps 6.x. They fail at import, but nothing imports them. The decord line comes from a cp36 tag in its WHEEL file. Also notes on `--prerelease=allow` and the glibc 2.34 floor.\n- `.github/scripts/check_omni_installed_requirements.py` runs the same comparison and exits 1 only on a line outside that table. Like pip, it reads only the first copy of a distribution on sys.path. It is not wired into CI: the CI venv inherits 8 more lines from the SGLang base image, and those need a maintainer's call first.\n\n## Related Issues\n\nPart of #2994 (E2). Follows #2970.\n\n## Accuracy Test\n\n- `tests/test_ci/test_check_omni_installed_requirements.py`: 4 passed. On main it fails at collection because the script does not exist.\n- Clean Python 3.12 venvs on an H200 node (core, core with qwen-tts, each extra, everything): `uv pip check` prints 3 to 7 lines, all in the table, and the script exits 0 in each.\n- The code behind each line runs. Qwen3-TTS CustomVoice in the CI image returned a 4.8 s wav, `import dac` passes, and MiniCPM-o's video frontend decodes through decord on Python 3.12.\n\n## Benchmark & Profiling\n\nNot applicable, no runtime code changed.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-24T21:12:48Z",
+        "body": "dyyfk commented:\n\n1. pip's distribution finder skips every copy after the first on sys.path, and the script took the last. 784554e9a now reads only the first copy for both the requirement and the wheel tag checks, and 5b9577aee adds a test with transformers installed twice that fails on the previous script.\n2. #3060 is already merged, so 0d3a713f1 drops the worker requirements file and this PR's edits to the cascade doc instead. The PR now covers only the expected pip check output and the checker script.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3092#discussion_r4372187923"
+  }
+]

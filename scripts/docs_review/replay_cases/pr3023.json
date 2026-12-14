@@ -1,0 +1,87 @@
+[
+  {
+    "sample_id": "pr3023-r1",
+    "pull_request_number": 3023,
+    "base_commit_sha": "455d4e1a08cdda6e3e465de37ae0156cd7361ff7",
+    "head_commit_sha": "ea4694a3dd881f3c8d74b3a031ec902ed5dcc677",
+    "review_cutoff_time": "2026-10-23T13:51:58Z",
+    "split": "calibration",
+    "title": "[Docs] Prepare documentation for style checks",
+    "merged_at": "2026-10-23T16:15:47Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4360262286",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_omni.md",
+        "line_start": 38,
+        "line_end": 51,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Drop all-Yes status column for a sentence; table formatting preference",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3023#discussion_r4360262286"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-21T10:48:17Z",
+        "body": "## Motivation\n\nSupport **D0 (Doc style guide)** in the documentation roadmap #2839 by bringing existing pages into compliance before enforcement is enabled.\n\nExisting documentation contains unlabeled code fences, emoji in a support table, pages missing from the sidebar, and duplicated request examples. Resolve these violations before introducing the documentation style checker in #3024 and enabling automatic enforcement in #3025.\n\n## Modification\n\n- **Code fences**: add `text` to eight unlabeled fences across `docs/basic_usage/process_topology.md`, `docs/design/gpu_radix_hash.md`, and `docs/design/refactor_rfc.md`.\n- **Support table**: replace emoji checkmarks with `Yes` in `docs/cookbook/qwen3_omni.md`.\n- **`docs/index.rst`**: add TTS model integration under Developer Reference. Leave the other pages unchanged.\n- **`docs/cookbook/fishaudio_s2_pro.md`**: replace two duplicated curl examples with links to the general TTS guide, which retains the complete examples.\n\n## Navigation\n\n- **In the sidebar:** `developer_reference/tts_model_integration.md`, under Developer Reference.\n- **Not in the sidebar:** `get_started/apiserver_quickstart.md` and `basic_usage/python_router.md`. Both files and their text stay. The quickstart remains linked from installation and API server design. Removing the Python router implementation is a separate PR.\n- **Not in the sidebar:** `developer_reference/mlx.md`. Sphinx excludes that redirect placeholder. The published MLX page is already `mlx/index.md`.\n\n## Notes\n\n- **Roadmap:** contributes to D0 in #2839. The two Fish Audio example replacements also contribute to D8 deduplication; broader streaming consolidation remains separate.\n- **Merge order: #3023 \u2192 #3024 \u2192 #3025.** This is the documentation-only prerequisite; checker implementation and CI activation are reviewed separately.\n- The Fish Audio cookbook edits are limited to the two duplicated blocks to avoid overlapping the separate streaming cleanup.\n- **Validation:** heading and style scans passed. `doc-heading-structure` and `doc-style` pre-commit hooks passed. A Sphinx HTML build lists TTS model integration in the sidebar and does not list the API server quickstart, Python router, or MLX redirect. The build still reports existing warnings, including `toc.not_included` for pages intentionally left out of the sidebar."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T07:53:40Z",
+        "body": "fengxiaohu commented:\n\n@Ratish1  you can fisrt  removed the Python Router  markdown document then approve this PR\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3023#discussion_r4360262286"
+  },
+  {
+    "sample_id": "pr3023-r2",
+    "pull_request_number": 3023,
+    "base_commit_sha": "455d4e1a08cdda6e3e465de37ae0156cd7361ff7",
+    "head_commit_sha": "3ad93f13b9b480881f5e7f6416fd4938df3430dd",
+    "review_cutoff_time": "2026-10-23T14:57:01Z",
+    "split": "calibration",
+    "title": "[Docs] Prepare documentation for style checks",
+    "merged_at": "2026-10-23T16:15:47Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4360919152",
+        "rule_id": null,
+        "file_path": "docs/cookbook/fishaudio_s2_pro.md",
+        "line_start": 74,
+        "line_end": 74,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Open question about doc structure and reverting; no asserted error.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3023#discussion_r4360919152"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-21T10:48:17Z",
+        "body": "## Motivation\n\nSupport **D0 (Doc style guide)** in the documentation roadmap #2839 by bringing existing pages into compliance before enforcement is enabled.\n\nExisting documentation contains unlabeled code fences, emoji in a support table, pages missing from the sidebar, and duplicated request examples. Resolve these violations before introducing the documentation style checker in #3024 and enabling automatic enforcement in #3025.\n\n## Modification\n\n- **Code fences**: add `text` to eight unlabeled fences across `docs/basic_usage/process_topology.md`, `docs/design/gpu_radix_hash.md`, and `docs/design/refactor_rfc.md`.\n- **Support table**: replace emoji checkmarks with `Yes` in `docs/cookbook/qwen3_omni.md`.\n- **`docs/index.rst`**: add TTS model integration under Developer Reference. Leave the other pages unchanged.\n- **`docs/cookbook/fishaudio_s2_pro.md`**: replace two duplicated curl examples with links to the general TTS guide, which retains the complete examples.\n\n## Navigation\n\n- **In the sidebar:** `developer_reference/tts_model_integration.md`, under Developer Reference.\n- **Not in the sidebar:** `get_started/apiserver_quickstart.md` and `basic_usage/python_router.md`. Both files and their text stay. The quickstart remains linked from installation and API server design. Removing the Python router implementation is a separate PR.\n- **Not in the sidebar:** `developer_reference/mlx.md`. Sphinx excludes that redirect placeholder. The published MLX page is already `mlx/index.md`.\n\n## Notes\n\n- **Roadmap:** contributes to D0 in #2839. The two Fish Audio example replacements also contribute to D8 deduplication; broader streaming consolidation remains separate.\n- **Merge order: #3023 \u2192 #3024 \u2192 #3025.** This is the documentation-only prerequisite; checker implementation and CI activation are reviewed separately.\n- The Fish Audio cookbook edits are limited to the two duplicated blocks to avoid overlapping the separate streaming cleanup.\n- **Validation:** heading and style scans passed. `doc-heading-structure` and `doc-style` pre-commit hooks passed. A Sphinx HTML build lists TTS model integration in the sidebar and does not list the API server quickstart, Python router, or MLX redirect. The build still reports existing warnings, including `toc.not_included` for pages intentionally left out of the sidebar."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T07:53:40Z",
+        "body": "fengxiaohu commented:\n\n@Ratish1  you can fisrt  removed the Python Router  markdown document then approve this PR\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T13:51:58Z",
+        "body": "Ratish1 commented on docs/cookbook/qwen3_omni.md:51:\n\nis the status column really required here, if we already support everything in this table, do we think we can just write a line on top of this table instead?. "
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3023#discussion_r4360919152"
+  }
+]

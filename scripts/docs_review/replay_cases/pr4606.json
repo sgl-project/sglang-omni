@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr4606-r1",
+    "pull_request_number": 4606,
+    "base_commit_sha": "92d72512197f9a0a4ef0583f8ea789cf50f316be",
+    "head_commit_sha": "94bb4fccc55aa45281a60d33f0cb0e4e9c8808b7",
+    "review_cutoff_time": "2026-11-25T22:25:28Z",
+    "split": "held_out",
+    "title": "[Whisper] Beam search with N-best output",
+    "merged_at": "2026-11-27T21:17:34Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4701592610",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/design/whisper_beam_search.md",
+        "line_start": 69,
+        "line_end": 71,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Implementation map names sglang_omni/models/whisper_asr/beam_search.py, which does not exist; selection and the group live in scheduling/beam_search.py, masks in whisper_asr/beam_rules.py, and partial suppression in text_streaming.py, not OmniScheduler.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4606#discussion_r4701592610"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-25T01:33:36Z",
+        "body": "## Motivation\n\nBaseten serves Whisper large-v2, large-v3 and full-weight fine-tunes for streaming ASR on TensorRT-LLM and wants to move to SGLang-Omni. Their final transcripts need beam search with an N-best: `beam_width=5`, all five hypotheses returned, an optional TensorRT-LLM style `beam_search_diversity_rate`, and greedy and beam requests on one server (about 14 greedy partial decodes per beam-5 final). This PR adds beam search with N-best output for Whisper ASR.\n\n## Modifications\n\n- `beam_width` (1 to 16) and `beam_search_diversity_rate` on Whisper stage requests and on `/v1/audio/transcriptions`. The response keeps the best hypothesis in `text` and returns every hypothesis, best first, in `sglext.n_best` as `{text, cum_logprob, score, finish_reason}`; `cum_logprob` is raw and `score` is length-normalized.\n- `sglang_omni/scheduling/beam_search.py`: `OmniBeamCoordinator`, a subclass of SGLang's `BeamCoordinator`, reuses its beam groups (a leader request plus member rows that ride the decode batch and share KV on fork). Selection and termination follow Hugging Face `generate`: log-softmax of the raw logits, then the masks; the top 2k candidates; a stop finishes only within the top k ranks; `early_stopping=False`; `length_penalty=1.0`. The diversity rate adds `rate * (rank_within_parent % beam_width)` to the ranking only.\n- `sglang_omni/models/whisper_asr/beam_rules.py`: Whisper's `suppress_tokens`, `begin_suppress_tokens` and timestamp rules for every beam before selection. Timestamp state is kept per beam on the device and follows each survivor's parent.\n- `ModelRunner` captures the logits before sampling and selects and relays the beam rows' next tokens after it; SGLang's own hooks for this live in its TP worker and scheduler, which omni's runner replaces.\n- Member rows take their leader's `encoder_lens` (decode allocation adds `encoder_lens` to `seq_lens` row by row), so cross-attention reads the leader's encoder KV. Each request runs the encoder once and holds one pre-LM cache entry.\n- `OmniScheduler` validates and attaches the beam group at admission, runs a batch that holds a live beam group synchronously (the async-decode lookahead gate that timestamped requests already use), and copies the N-best into the request data at finish.\n- Rejected with HTTP 400: `beam_width > 16`, `temperature > 0`, `detect_language`, `stream=true`, audio long enough to be split into chunks, `/v1/audio/translations`, and speculative-decoding servers. `srt` and `vtt` stay plain text and return the best hypothesis only.\n- Docs: a Beam Search section in the Whisper cookbook and a design note, `docs/design/whisper_beam_search.md`.\n- Test fakes in `tests/unit_test/pipeline/test_scheduler.py` and `tests/unit_test/pipeline/test_async_decode.py` gain the `beam_group` and `beam_search` fields that the real request objects carry.\n\n## Related Issues\n\nPart of #4331. Beam requests return final transcripts only: `stream=true` with `beam_width > 1` returns HTTP 400, so streamed partials stay greedy and the beam N-best comes with the final transcript. Streaming beam partials, beam search over chunked long audio, and the B200 performance numbers are not in this PR.\n\n## Accuracy Test\n\n- CPU unit tests: on a tiny model, the N-best, its order and its scores equal Hugging Face `generate(num_beams=k, num_return_sequences=k)` across 24 configurations that cover early stopping and the length limit; the diversity bonus reorders candidates and leaves log-probs raw; a stop ranked past `beam_width` does not finish; per-beam Whisper masks equal Transformers' Whisper logits processors through reparenting; member rows carry their leader's encoder length; request validation and the HTTP response schema.\n- GPU parity on one RTX 4090 D (whisper-large-v3 in fp16, 8 Common Voice English clips, beam 5, `max_new_tokens=160`), against Hugging Face beam search with Whisper's suppress, begin-suppress and timestamp processors:\n\n  | Mode | Top hypothesis equal | 5-best same set | 5-best same order | Max score gap | Max cum log-prob gap |\n  |---|---|---|---|---|---|\n  | Without timestamps | 8/8 | 8/8 | 7/8 | 0.0011 | 0.018 |\n  | With timestamps | 8/8 | 8/8 | 8/8 | 0.0026 | 0.039 |\n\n  The one order difference swaps two hypotheses whose scores differ by 0.0006. Transformers 5.19's Whisper `generate(num_beams=5, num_return_sequences=5)` returns five copies of its top hypothesis, so the N-best reference is `GenerationMixin.generate` with the same processors; its top hypothesis matches the stock call.\n- Mixed traffic on the same GPU: 8 beam-5 requests and 112 greedy requests in flight together. Every greedy transcript equals its lone run (112/112), and the beam N-best equals its lone run on 7/8 clips; the eighth swaps the same near-tied pair.\n- HTTP end to end with `sgl-omni serve --model-path openai/whisper-large-v3` on the same GPU: a `beam_width=5` request for one clip returned 200 with five `sglext.n_best` entries (`text`, `cum_logprob`, `score`, `finish_reason`) whose texts, order, scores and cumulative log-probs equal the in-process run of that clip. A greedy request on the same server returned the same transcript as its in-process run, without `sglext`. A `beam_width=5` request with `stream=true` returned 400.\n\n## Benchmark & Profiling\n\nNo performance numbers are in this PR. B200 numbers will follow, including the cost of the synchronous step when a beam group is in the batch.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4606#discussion_r4701592610"
+  }
+]

@@ -1,0 +1,48 @@
+[
+  {
+    "sample_id": "pr4884-r1",
+    "pull_request_number": 4884,
+    "base_commit_sha": "09e6554806008f8db56f41965ad46b703f442c13",
+    "head_commit_sha": "c2936e0180e19f0f038bf6330b7cfb7290a52fa8",
+    "review_cutoff_time": "2026-12-02T05:41:58Z",
+    "split": "held_out",
+    "title": "[XPU] Serve FireRedTTS3 on Intel XPU",
+    "merged_at": "2026-12-03T08:38:15Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4765260304",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/other_platforms/installation_xpu.md",
+        "line_start": 709,
+        "line_end": 709,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The example request pairs ref_voice.wav with the placeholder text 'reference transcript'; the Base model prefixes that text to the prompt, so the request must carry the clip's real transcript from the cookbook.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4884#discussion_r4765260304"
+      },
+      {
+        "defect_id": "c4765260323",
+        "rule_id": null,
+        "file_path": "docs/cookbook/firered_tts3.md",
+        "line_start": 34,
+        "line_end": 34,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Paragraph layout: give the XPU pointer its own paragraph.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4884#discussion_r4765260323"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-01T17:49:21Z",
+        "body": "## Motivation\r\n\r\nFireRedTTS3 could not start on Intel XPU. The `preprocessing` / `reference_encode` / `talker` / `vocoder` factories raised unless `torch.cuda.is_available()`, and the flow-loop capture asked for a CUDA device by name, so the talker died at construction with \"FireRedTTS3 talker requires CUDA\".\r\n\r\n## Modifications\r\n\r\n- `stages.py`: each stage now checks the resolved device's own runtime instead of CUDA's, so a stage placed on an accelerator this host actually has starts, and a CPU placement still fails loudly.\r\n- `flow_graph_resources.py`: the whole-loop capture goes through `current_platform.get_device_graph_backend(...)`, which already resolves the graph type and the capture keywords per accelerator. The graph pool and capture stream are resolved on the first capture rather than in the constructor, so building a runner no longer reaches the accelerator runtime.\r\n- `flow_graph.py` / `engine_builder.py`: the capture device types are an **allowlist** (`cuda`, `xpu`). CUDA \u2014 and ROCm, whose device type is `cuda` \u2014 behave exactly as before; MUSA and Ascend NPU present graph backends this loop has not been measured on, so they keep the existing eager path. A denylist would have enabled them silently.\r\n- Docs: an XPU recipe in `installation_xpu.md` (the Base config's `mem_fraction_static: 0.20` leaves no KV cache on a 24 GB card) and a pointer to it from the cookbook.\r\n\r\nNo CUDA-only kernel, cuDNN plan, compiled-flow cache or SM120 path is enabled off CUDA; each one keeps its existing gate and stays inactive on XPU.\r\n\r\n## Related Issues\r\n\r\nPart of #1588. \r\n\r\n## Accuracy Test\r\n\r\n`FireRedTeam/FireRedTTS3-Base-HF`, one Arc Pro B60, voice cloning from `docs/_static/audio/ref_voice.wav`, transcribed back with a local Whisper-large-v3.\r\n\r\n| Case | Result |\r\n|---|---|\r\n| `/v1/audio/speech`, Chinese cloning | 24 kHz mono WAV, 8.0-8.3 s, transcribes to the input text (`\u514b\u9686` sometimes rendered as a homophone by the ASR) |\r\n| Streaming PCM (`stream: true`) | 28-31 chunks, same text and duration |\r\n| English cloning + `stage_params.talker` | 200-patch cap honoured, speech intelligible |\r\n| Concurrency 4 | 30.6 s of audio in 3.4 s wall; transcripts in the same homophone band as the same four seeds run sequentially |\r\n| Missing reference / `language: Auto` | HTTP 400, as on CUDA |\r\n| Graph replay vs eager, same inputs | fp32 max abs err 7e-7, bf16 1e-2 (bf16 ULP scale) |\r\n\r\n`tests/unit_test/firered_tts3` + `tests/unit_test/platforms` + `tests/unit_test/xpu`: 350 passed, 47 skipped (accelerator-marked). `pre-commit run` clean. The three cases in the new `tests/unit_test/xpu/test_firered_tts3_flow_graph.py` were each confirmed to fail on the mutation they guard.\r\n\r\n**Known limitation:** unlike the CUDA path, a fixed `seed` is not bit-exact on XPU. fp32 GEMMs whose K or N is 3072 \u2014 the DiT feed-forward shapes \u2014 are not bit-reproducible run to run on this stack (up to 3.8e-5), and the stop head turns that into a different patch count. Only the Base checkpoint was served; Instruct and Speaker are untested on XPU.\r\n\r\n## Benchmark & Profiling\r\n\r\nOne fixed Chinese cloning request, warm service, streaming path, arms interleaved on two quiet cards of the same host:\r\n\r\n| Metric | flow graphs on | flow graphs off |\r\n|---|---:|---:|\r\n| RTF, concurrency 1 | 0.36-0.38 | 1.49-1.77 |\r\n| Time to first chunk | 212-333 ms | 372-403 ms |\r\n\r\nStartup captures the five batch buckets in 33-43 s on a warm torch-inductor cache, 96 s cold, for +32 MiB reserved.\r\n\r\n## Contributor checklist\r\n\r\n- Purpose: start the FireRedTTS3 stages on Intel XPU and record its Euler flow loop through the platform's device graph backend.\r\n- Reviewed the final diff: yes\r\n- Checks: `pre-commit run --all-files` \u2014 25 hooks passed or skipped; only `rustfmt sglang-omni-router` failed, with `cargo: command not found` on this host (no Rust file is touched). `pytest tests/unit_test/firered_tts3 tests/unit_test/platforms tests/unit_test/xpu` \u2014 350 passed, 47 skipped.\r\n- Untested: CUDA, ROCm, MUSA and NPU hosts (none available here); the Instruct and Speaker checkpoints; the WebSocket speech-streaming endpoint.\r\n- Performance:\r\n  - Baseline commit: this branch with `stages.talker.factory.flow_cuda_graph: false`, which is the behaviour before the change on XPU.\r\n  - Head commit: c2936e018\r\n  - Before: RTF 1.49-1.77, time to first chunk 372-403 ms\r\n  - After: RTF 0.36-0.38, time to first chunk 212-333 ms\r\n  - Unit: RTF (wall seconds per second of generated audio); milliseconds\r\n  - Command: `POST /v1/audio/speech` with `\"stream\": true, \"response_format\": \"pcm\"`, one fixed Chinese cloning request against `docs/_static/audio/ref_voice.wav`\r\n  - Hardware: 1x Intel Arc Pro B60 (23.9 GiB) per arm, two cards of one host\r\n  - Software: torch 2.14.0+xpu, sglang 0.5.23, sglang-kernel-xpu 0.5.0\r\n  - Model: FireRedTeam/FireRedTTS3-Base-HF\r\n  - Dataset: single fixed utterance, not a benchmark set\r\n  - Config: `examples/configs/firered_tts3_base.yaml` plus `--talker.engine.mem_fraction_static 0.45`\r\n  - Load: concurrency 1\r\n  - Repeats: 5 per arm, arms interleaved\r\n  - Raw results: on 0.378 0.373 0.370 0.368 0.372; off 1.770 1.490 1.550 1.527 1.526\r\n  - Quality: both arms transcribe back to the input text with a local Whisper-large-v3; no omission, repetition or cut-off tail observed\r\n  - Conditions comparable: yes\r\n  - Baseline choice: SeedTTS does not apply to a graph-on/graph-off comparison of one fixed request, so the same request serves as its own baseline.\r\n\r\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\r\n\r\ncc: @siju-samuel\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4884#discussion_r4765260304"
+  }
+]

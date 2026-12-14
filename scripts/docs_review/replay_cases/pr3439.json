@@ -1,0 +1,243 @@
+[
+  {
+    "sample_id": "pr3439-r1",
+    "pull_request_number": 3439,
+    "base_commit_sha": "5e57101b7387e059d3e35437f5612b7f3e9d5b28",
+    "head_commit_sha": "5fcf8e6813f268ef09077a0c104ada698d3cf198",
+    "review_cutoff_time": "2026-11-11T07:31:05Z",
+    "split": "calibration",
+    "title": "[Feat][NPU] ZONOS2: Basic functional support on Ascend NPU @ Ascend910_9362",
+    "merged_at": "2026-11-24T08:38:07Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4535146450",
+        "rule_id": null,
+        "file_path": "docs/cookbook/zonos2.md",
+        "line_start": 104,
+        "line_end": 123,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Unexplained revert request of line wrapping and name casing.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4535146450"
+      },
+      {
+        "defect_id": "c4535159267",
+        "rule_id": "NO_DUPLICATED_SHARED_CONTENT",
+        "file_path": "docs/cookbook/zonos2.md",
+        "line_start": 253,
+        "line_end": 253,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Wants version mapping linked to installation_npu.md instead of repeated.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4535159267"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-02T12:14:52Z",
+        "body": "## Motivation\r\n\r\n`ZONOS2` could not serve on Ascend NPU with its stock settings: two platform capabilities it asks for are missing.\r\n\r\n1. **fp8 MoE experts.** No fp8 expert kernel is registered for the Ascend SoCs this backend targets, so the quantized weight path fails while loading.\r\n2. **`torch.compile`.** The `torch_npu` inductor backend cannot compile the ZONOS2 graphs, so startup aborts at compile time.\r\n\r\nBoth requests reach the platform through capability flags, so the port only has to answer those two flags, and the existing bf16 / eager fallbacks apply. A third change removes the per-norm kernel decomposition that the decode step pays for on every layer.\r\n\r\n## Modifications\r\n\r\n1. `[NPU] Declare fp8 MoE and torch.compile unsupported for ZONOS2` - `platforms/npu.py` answers `supports_fp8_moe()` and `enable_zonos2_torch_compile()` with `False`, which selects bf16 experts and eager sampling in `engine_builder` while the decode NPU graph keeps carrying the backbone launches. `tests/unit_test/test_platforms.py` gains one case asserting both flags, so a later platform change cannot silently re-enable fp8 or compile.\r\n2. `[NPU] Add the ZONOS2 cookbook notes for Ascend NPU` - `docs/cookbook/zonos2.md` gains the NPU install variant (the DAC codec packages install with `--no-deps`, because `descript-audiotools` pins `protobuf<3.20` and would downgrade the image's `protobuf`) and splits `Known Limitations` into `All platforms` / `CUDA` / `Ascend NPU`, the same layout as the other cookbook pages.\r\n\r\n3. `[NPU] Fold RMSNorm into the fused NPU kernels on ZONOS2` - `models/zonos2/fused_norm.py` dispatches `rms_norm` / `add_rms_norm` to `npu_rms_norm` / `npu_add_rms_norm` on NPU and to `F.rms_norm` everywhere else; the no-affine gamma tensor is cached per device, width and dtype, so it is allocated before graph capture instead of inside the captured region. The router's bias add becomes `torch.add(..., alpha=bias_sign)`, so scaling it no longer costs a kernel of its own.\n\nCUDA and XPU paths are untouched: both flags are read only through `current_platform`, their defaults elsewhere stay as they are, and the fused norm only engages when the tensor sits on NPU.\r\n\r\n## Related Issues\r\n\r\n#775\r\n\r\n## Accuracy Test\r\n\r\nThe EN full set of Seed-TTS-Eval with reference audio scores **1.432% WER** non-streaming (1.366% once the single utterance above 50% WER is excluded), and **1.08-1.26%** across the three streaming modes on the same corpus metric. The cookbook publishes 1.7% for the CUDA configuration.\r\n\r\n<details>\r\n<summary>Setup, scoring and the run</summary>\r\n\r\nDataset `zhaochenyang20/seed-tts-eval-arrow` (revision `27f4c1ade`), `--ref-format references`, all 1088 EN utterances at concurrency 16. Transcribed with `Qwen/Qwen3-ASR-1.7B` (snapshot `7278e1e7`) and scored with `jiwer.process_words` plus the whisper `EnglishTextNormalizer`. All four runs use the same ASR and normalizer; the corpus column excludes utterances above 50% WER so the streaming and non-streaming rows sit on one scale.\n\n| Config | Requests ok / all / skipped | WER (corpus, excl. >50%) | WER per-utterance mean | Utterances above 50% WER |\n|---|---|---|---|---|\n| non-streaming | 1088 / 1088 / 0 | 1.37% | 1.40% | 1 |\n| streaming, `stream_emit_chunk_frames=32` (default) | 1088 / 1088 / 0 | 1.23% | 1.37% | 3 |\n| streaming, `stream_emit_chunk_frames=1` | 1088 / 1088 / 0 | 1.26% | 1.20% | 0 |\n| streaming, `stream_emit_chunk_frames=32` with a 24-row first chunk | 1088 / 1088 / 0 | 1.08% | 1.11% | 1 |\n\nThe non-streaming corpus micro-average including its single outlier is 1.432% (`wer_corpus=0.0143180`), against the cookbook's <2% threshold for EN. Streaming returns PCM rather than WAV, so its audio differs from the non-streaming run; the streaming rows are separate measurement points, not deltas against the non-streaming row.\n\nThe GPU number is the cookbook's published H100 result for a configuration that runs fp8 experts and `torch.compile`, so it is a directional reference rather than a same-protocol baseline.\n\nBoth the accuracy and the throughput below were measured with the fused RMSNorm enabled.\r\n\r\nImage `swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang:main-cann9.1.0-a3`: CANN 9.1.0, torch 2.10.0, torch_npu 2.10.0.post6, sglang 0.5.22. One `Ascend910_9362` (61.27 GiB) with `ASCEND_RT_VISIBLE_DEVICES=2`, weights and HF cache under `/workspace/models`, offline.\r\n\r\n```bash\r\nsource /usr/local/Ascend/ascend-toolkit/set_env.sh\r\n\r\n# The DAC codec packages, installed without their pins.\r\npip install --no-deps \"descript-audiotools==0.7.2\" \"descript-audio-codec==1.0.0\" \\\r\n  argbind julius pyloudnorm pystoi torch-stoi flatten-dict randomname ffmpy fire \\\r\n  markdown2 importlib_resources tensorboard tensorboard-data-server absl-py Markdown Werkzeug\r\n\r\n# TTS on device 2, scoring ASR on device 3.\r\nASCEND_RT_VISIBLE_DEVICES=2 HF_HOME=/workspace/models HF_HUB_OFFLINE=1 \\\r\n  sgl-omni serve --model-path /workspace/models/zonos2 --host 0.0.0.0 --port 18001 &\r\n\r\npython3 -m benchmarks.eval.benchmark_tts_seedtts --generate-only --use-existing-server \\\r\n  --host 127.0.0.1 --port 18001 --model Zyphra/zonos2 \\\r\n  --meta zhaochenyang20/seed-tts-eval-arrow --ref-format references --lang en \\\r\n  --max-concurrency 16 --output-dir /workspace/eval/zonos2_en\r\n\r\nASCEND_RT_VISIBLE_DEVICES=3 HF_HOME=/workspace/models HF_HUB_OFFLINE=1 \\\r\n  sgl-omni serve --model-path \"$SNAP_QWEN3_ASR\" --host 0.0.0.0 --port 18002 \\\r\n  --mem-fraction-static 0.7 --asr.engine.disable_decode_cuda_graph true &\r\n\r\npython3 -m benchmarks.eval.benchmark_tts_seedtts --transcribe-only --use-existing-server \\\r\n  --output-dir /workspace/eval/zonos2_en --lang en --port 18002 \\\r\n  --asr-model-path Qwen/Qwen3-ASR-1.7B\r\n```\r\n\r\n</details>\r\n\r\n## Benchmark & Profiling\n\nAt concurrency 16 the deployment serves **1.407 req/s** non-streaming (11.278 s mean / 16.961 s p95, RTF 3.024) and **1.26\u20131.34 req/s** in the three streaming modes, with time to first audio around 2.3 s, on a single Ascend 910 card. A single non-streaming request runs at RTF 1.060.\n\n<details>\n<summary>Setup, protocol and the numbers</summary>\n\nThe protocol was fixed before the first measurement: all 1088 EN utterances, concurrency 16, 16 warmup requests (the script default), one round, client-side end-to-end latency including queueing, `rtf = latency / audio duration`, and `ttfa` taken from `audio_ttfp_s`. The single-request point is 12 fixed texts with 3 warmups. The streaming rows use the same protocol with `--stream`, which sends PCM and collects the first-audio timestamps.\n\n| Config | Requests ok / all / failed | Throughput | Latency mean / p95 (s) | RTF mean | TTFA mean / p95 (s) | WER (corpus, excl >50%) |\n|---|---|---|---|---|---|---|\n| non-streaming | 1088 / 1088 / 0 | 1.407 req/s | 11.278 / 16.961 | 3.024 | not applicable | 1.37% |\n| streaming, `stream_emit_chunk_frames=32` (default) | 1088 / 1088 / 0 | 1.312 req/s | 12.129 / 17.901 | 3.239 | 2.272 / 2.572 | 1.23% |\n| streaming, `stream_emit_chunk_frames=1` | 1088 / 1088 / 0 | 1.255 req/s | 12.679 / 18.786 | 3.412 | 2.385 / 2.653 | 1.26% |\n| streaming, `stream_emit_chunk_frames=32` with a 24-row first chunk | 1088 / 1088 / 0 | 1.337 req/s | 11.907 / 17.766 | 3.189 | 3.254 / 3.566 | 1.08% |\n\nFor the same four rows the cookbook publishes 6.2 req/s at RTF 0.69 (non-streaming), 4.6 req/s at RTF 0.92 (`stream_emit_chunk_frames=1`), 5.6 req/s at RTF 0.77 (adaptive 24\u219232) and 6.2 req/s at RTF 0.69 (2-GPU) on H100 with fp8 experts and `torch.compile`. That is different hardware and a different quantization path, so those numbers are directional references, not ratios this port is held to. The 2-GPU `multi_gpu` topology is not measured here: this port targets the single-card colocated pipeline.\n\nDecode NPU graphs capture over batch sizes `[1, 2, 4, 8, 16]` (3.28 s, 0.44 GB). A non-streaming request returns a 44.1 kHz WAV (2.12 s, 187,436 bytes); a streaming request returns PCM with `X-Sample-Rate: 44100`. `python -m pytest tests/unit_test/test_platforms.py tests/unit_test/test_zonos2_fused_norm.py -q` passes.\n\n</details>\n\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4535146450"
+  },
+  {
+    "sample_id": "pr3439-r2",
+    "pull_request_number": 3439,
+    "base_commit_sha": "5e57101b7387e059d3e35437f5612b7f3e9d5b28",
+    "head_commit_sha": "dbe38d9aa5cddc19a350e0d41d981818abf353d5",
+    "review_cutoff_time": "2026-11-18T14:12:55Z",
+    "split": "calibration",
+    "title": "[Feat][NPU] ZONOS2: Basic functional support on Ascend NPU @ Ascend910_9362",
+    "merged_at": "2026-11-24T08:38:07Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4615322495",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/zonos2.md",
+        "line_start": 30,
+        "line_end": 36,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "defect",
+        "note": "The NPU install applies --no-deps to every listed package including argbind, so docstring-parser is never installed and import dac fails; override only the descript-audiotools protobuf pin and let uv resolve the rest.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4615322495"
+      },
+      {
+        "defect_id": "c4615322542",
+        "rule_id": null,
+        "file_path": "docs/cookbook/zonos2.md",
+        "line_start": 249,
+        "line_end": 249,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Link target moved on main; still resolves at this head",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4615322542"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-02T12:14:52Z",
+        "body": "## Motivation\r\n\r\n`ZONOS2` could not serve on Ascend NPU with its stock settings: two platform capabilities it asks for are missing.\r\n\r\n1. **fp8 MoE experts.** No fp8 expert kernel is registered for the Ascend SoCs this backend targets, so the quantized weight path fails while loading.\r\n2. **`torch.compile`.** The `torch_npu` inductor backend cannot compile the ZONOS2 graphs, so startup aborts at compile time.\r\n\r\nBoth requests reach the platform through capability flags, so the port only has to answer those two flags, and the existing bf16 / eager fallbacks apply. A third change removes the per-norm kernel decomposition that the decode step pays for on every layer.\r\n\r\n## Modifications\r\n\r\n1. `[NPU] Declare fp8 MoE and torch.compile unsupported for ZONOS2` - `platforms/npu.py` answers `supports_fp8_moe()` and `enable_zonos2_torch_compile()` with `False`, which selects bf16 experts and eager sampling in `engine_builder` while the decode NPU graph keeps carrying the backbone launches. `tests/unit_test/test_platforms.py` gains one case asserting both flags, so a later platform change cannot silently re-enable fp8 or compile.\r\n2. `[NPU] Add the ZONOS2 cookbook notes for Ascend NPU` - `docs/cookbook/zonos2.md` gains the NPU install variant (the DAC codec packages install with `--no-deps`, because `descript-audiotools` pins `protobuf<3.20` and would downgrade the image's `protobuf`) and splits `Known Limitations` into `All platforms` / `CUDA` / `Ascend NPU`, the same layout as the other cookbook pages.\r\n\r\n3. `[NPU] Fold RMSNorm into the fused NPU kernels on ZONOS2` - `models/zonos2/fused_norm.py` dispatches `rms_norm` / `add_rms_norm` to `npu_rms_norm` / `npu_add_rms_norm` on NPU and to `F.rms_norm` everywhere else; the no-affine gamma tensor is cached per device, width and dtype, so it is allocated before graph capture instead of inside the captured region. The router's bias add becomes `torch.add(..., alpha=bias_sign)`, so scaling it no longer costs a kernel of its own.\n\nCUDA and XPU paths are untouched: both flags are read only through `current_platform`, their defaults elsewhere stay as they are, and the fused norm only engages when the tensor sits on NPU.\r\n\r\n## Related Issues\r\n\r\n#775\r\n\r\n## Accuracy Test\r\n\r\nThe EN full set of Seed-TTS-Eval with reference audio scores **1.432% WER** non-streaming (1.366% once the single utterance above 50% WER is excluded), and **1.08-1.26%** across the three streaming modes on the same corpus metric. The cookbook publishes 1.7% for the CUDA configuration.\r\n\r\n<details>\r\n<summary>Setup, scoring and the run</summary>\r\n\r\nDataset `zhaochenyang20/seed-tts-eval-arrow` (revision `27f4c1ade`), `--ref-format references`, all 1088 EN utterances at concurrency 16. Transcribed with `Qwen/Qwen3-ASR-1.7B` (snapshot `7278e1e7`) and scored with `jiwer.process_words` plus the whisper `EnglishTextNormalizer`. All four runs use the same ASR and normalizer; the corpus column excludes utterances above 50% WER so the streaming and non-streaming rows sit on one scale.\n\n| Config | Requests ok / all / skipped | WER (corpus, excl. >50%) | WER per-utterance mean | Utterances above 50% WER |\n|---|---|---|---|---|\n| non-streaming | 1088 / 1088 / 0 | 1.37% | 1.40% | 1 |\n| streaming, `stream_emit_chunk_frames=32` (default) | 1088 / 1088 / 0 | 1.23% | 1.37% | 3 |\n| streaming, `stream_emit_chunk_frames=1` | 1088 / 1088 / 0 | 1.26% | 1.20% | 0 |\n| streaming, `stream_emit_chunk_frames=32` with a 24-row first chunk | 1088 / 1088 / 0 | 1.08% | 1.11% | 1 |\n\nThe non-streaming corpus micro-average including its single outlier is 1.432% (`wer_corpus=0.0143180`), against the cookbook's <2% threshold for EN. Streaming returns PCM rather than WAV, so its audio differs from the non-streaming run; the streaming rows are separate measurement points, not deltas against the non-streaming row.\n\nThe GPU number is the cookbook's published H100 result for a configuration that runs fp8 experts and `torch.compile`, so it is a directional reference rather than a same-protocol baseline.\n\nBoth the accuracy and the throughput below were measured with the fused RMSNorm enabled.\r\n\r\nImage `swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang:main-cann9.1.0-a3`: CANN 9.1.0, torch 2.10.0, torch_npu 2.10.0.post6, sglang 0.5.22. One `Ascend910_9362` (61.27 GiB) with `ASCEND_RT_VISIBLE_DEVICES=2`, weights and HF cache under `/workspace/models`, offline.\r\n\r\n```bash\r\nsource /usr/local/Ascend/ascend-toolkit/set_env.sh\r\n\r\n# The DAC codec packages, installed without their pins.\r\npip install --no-deps \"descript-audiotools==0.7.2\" \"descript-audio-codec==1.0.0\" \\\r\n  argbind julius pyloudnorm pystoi torch-stoi flatten-dict randomname ffmpy fire \\\r\n  markdown2 importlib_resources tensorboard tensorboard-data-server absl-py Markdown Werkzeug\r\n\r\n# TTS on device 2, scoring ASR on device 3.\r\nASCEND_RT_VISIBLE_DEVICES=2 HF_HOME=/workspace/models HF_HUB_OFFLINE=1 \\\r\n  sgl-omni serve --model-path /workspace/models/zonos2 --host 0.0.0.0 --port 18001 &\r\n\r\npython3 -m benchmarks.eval.benchmark_tts_seedtts --generate-only --use-existing-server \\\r\n  --host 127.0.0.1 --port 18001 --model Zyphra/zonos2 \\\r\n  --meta zhaochenyang20/seed-tts-eval-arrow --ref-format references --lang en \\\r\n  --max-concurrency 16 --output-dir /workspace/eval/zonos2_en\r\n\r\nASCEND_RT_VISIBLE_DEVICES=3 HF_HOME=/workspace/models HF_HUB_OFFLINE=1 \\\r\n  sgl-omni serve --model-path \"$SNAP_QWEN3_ASR\" --host 0.0.0.0 --port 18002 \\\r\n  --mem-fraction-static 0.7 --asr.engine.disable_decode_cuda_graph true &\r\n\r\npython3 -m benchmarks.eval.benchmark_tts_seedtts --transcribe-only --use-existing-server \\\r\n  --output-dir /workspace/eval/zonos2_en --lang en --port 18002 \\\r\n  --asr-model-path Qwen/Qwen3-ASR-1.7B\r\n```\r\n\r\n</details>\r\n\r\n## Benchmark & Profiling\n\nAt concurrency 16 the deployment serves **1.407 req/s** non-streaming (11.278 s mean / 16.961 s p95, RTF 3.024) and **1.26\u20131.34 req/s** in the three streaming modes, with time to first audio around 2.3 s, on a single Ascend 910 card. A single non-streaming request runs at RTF 1.060.\n\n<details>\n<summary>Setup, protocol and the numbers</summary>\n\nThe protocol was fixed before the first measurement: all 1088 EN utterances, concurrency 16, 16 warmup requests (the script default), one round, client-side end-to-end latency including queueing, `rtf = latency / audio duration`, and `ttfa` taken from `audio_ttfp_s`. The single-request point is 12 fixed texts with 3 warmups. The streaming rows use the same protocol with `--stream`, which sends PCM and collects the first-audio timestamps.\n\n| Config | Requests ok / all / failed | Throughput | Latency mean / p95 (s) | RTF mean | TTFA mean / p95 (s) | WER (corpus, excl >50%) |\n|---|---|---|---|---|---|---|\n| non-streaming | 1088 / 1088 / 0 | 1.407 req/s | 11.278 / 16.961 | 3.024 | not applicable | 1.37% |\n| streaming, `stream_emit_chunk_frames=32` (default) | 1088 / 1088 / 0 | 1.312 req/s | 12.129 / 17.901 | 3.239 | 2.272 / 2.572 | 1.23% |\n| streaming, `stream_emit_chunk_frames=1` | 1088 / 1088 / 0 | 1.255 req/s | 12.679 / 18.786 | 3.412 | 2.385 / 2.653 | 1.26% |\n| streaming, `stream_emit_chunk_frames=32` with a 24-row first chunk | 1088 / 1088 / 0 | 1.337 req/s | 11.907 / 17.766 | 3.189 | 3.254 / 3.566 | 1.08% |\n\nFor the same four rows the cookbook publishes 6.2 req/s at RTF 0.69 (non-streaming), 4.6 req/s at RTF 0.92 (`stream_emit_chunk_frames=1`), 5.6 req/s at RTF 0.77 (adaptive 24\u219232) and 6.2 req/s at RTF 0.69 (2-GPU) on H100 with fp8 experts and `torch.compile`. That is different hardware and a different quantization path, so those numbers are directional references, not ratios this port is held to. The 2-GPU `multi_gpu` topology is not measured here: this port targets the single-card colocated pipeline.\n\nDecode NPU graphs capture over batch sizes `[1, 2, 4, 8, 16]` (3.28 s, 0.44 GB). A non-streaming request returns a 44.1 kHz WAV (2.12 s, 187,436 bytes); a streaming request returns PCM with `X-Sample-Rate: 44100`. `python -m pytest tests/unit_test/test_platforms.py tests/unit_test/test_zonos2_fused_norm.py -q` passes.\n\n</details>\n\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-11T07:31:05Z",
+        "body": "ping1jing2 commented on docs/cookbook/zonos2.md:123:\n\nplease revert this changes"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-11T07:32:29Z",
+        "body": "ping1jing2 commented on docs/cookbook/zonos2.md:253:\n\nplease delete these specific version and redirect to `installation_npu.md`, because we will continue to change software mapping"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4615322495"
+  },
+  {
+    "sample_id": "pr3439-r3",
+    "pull_request_number": 3439,
+    "base_commit_sha": "5e57101b7387e059d3e35437f5612b7f3e9d5b28",
+    "head_commit_sha": "da3c614d4dc5a6caad5a3a0853cbaade6d49977d",
+    "review_cutoff_time": "2026-11-20T14:19:00Z",
+    "split": "calibration",
+    "title": "[Feat][NPU] ZONOS2: Basic functional support on Ascend NPU @ Ascend910_9362",
+    "merged_at": "2026-11-24T08:38:07Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4643518129",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/zonos2.md",
+        "line_start": 20,
+        "line_end": 35,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "defect",
+        "note": "The two codec install blocks read as sequential, so an Ascend user runs the unrestricted install first and downgrades protobuf before the override step; they must be presented as alternatives with Ascend running only the override command.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4643518129"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-02T12:14:52Z",
+        "body": "## Motivation\r\n\r\n`ZONOS2` could not serve on Ascend NPU with its stock settings: two platform capabilities it asks for are missing.\r\n\r\n1. **fp8 MoE experts.** No fp8 expert kernel is registered for the Ascend SoCs this backend targets, so the quantized weight path fails while loading.\r\n2. **`torch.compile`.** The `torch_npu` inductor backend cannot compile the ZONOS2 graphs, so startup aborts at compile time.\r\n\r\nBoth requests reach the platform through capability flags, so the port only has to answer those two flags, and the existing bf16 / eager fallbacks apply. A third change removes the per-norm kernel decomposition that the decode step pays for on every layer.\r\n\r\n## Modifications\r\n\r\n1. `[NPU] Declare fp8 MoE and torch.compile unsupported for ZONOS2` - `platforms/npu.py` answers `supports_fp8_moe()` and `enable_zonos2_torch_compile()` with `False`, which selects bf16 experts and eager sampling in `engine_builder` while the decode NPU graph keeps carrying the backbone launches. `tests/unit_test/test_platforms.py` gains one case asserting both flags, so a later platform change cannot silently re-enable fp8 or compile.\r\n2. `[NPU] Add the ZONOS2 cookbook notes for Ascend NPU` - `docs/cookbook/zonos2.md` gains the NPU install variant (the DAC codec packages install with `--no-deps`, because `descript-audiotools` pins `protobuf<3.20` and would downgrade the image's `protobuf`) and splits `Known Limitations` into `All platforms` / `CUDA` / `Ascend NPU`, the same layout as the other cookbook pages.\r\n\r\n3. `[NPU] Fold RMSNorm into the fused NPU kernels on ZONOS2` - `models/zonos2/fused_norm.py` dispatches `rms_norm` / `add_rms_norm` to `npu_rms_norm` / `npu_add_rms_norm` on NPU and to `F.rms_norm` everywhere else; the no-affine gamma tensor is cached per device, width and dtype, so it is allocated before graph capture instead of inside the captured region. The router's bias add becomes `torch.add(..., alpha=bias_sign)`, so scaling it no longer costs a kernel of its own.\n\nCUDA and XPU paths are untouched: both flags are read only through `current_platform`, their defaults elsewhere stay as they are, and the fused norm only engages when the tensor sits on NPU.\r\n\r\n## Related Issues\r\n\r\n#775\r\n\r\n## Accuracy Test\r\n\r\nThe EN full set of Seed-TTS-Eval with reference audio scores **1.432% WER** non-streaming (1.366% once the single utterance above 50% WER is excluded), and **1.08-1.26%** across the three streaming modes on the same corpus metric. The cookbook publishes 1.7% for the CUDA configuration.\r\n\r\n<details>\r\n<summary>Setup, scoring and the run</summary>\r\n\r\nDataset `zhaochenyang20/seed-tts-eval-arrow` (revision `27f4c1ade`), `--ref-format references`, all 1088 EN utterances at concurrency 16. Transcribed with `Qwen/Qwen3-ASR-1.7B` (snapshot `7278e1e7`) and scored with `jiwer.process_words` plus the whisper `EnglishTextNormalizer`. All four runs use the same ASR and normalizer; the corpus column excludes utterances above 50% WER so the streaming and non-streaming rows sit on one scale.\n\n| Config | Requests ok / all / skipped | WER (corpus, excl. >50%) | WER per-utterance mean | Utterances above 50% WER |\n|---|---|---|---|---|\n| non-streaming | 1088 / 1088 / 0 | 1.37% | 1.40% | 1 |\n| streaming, `stream_emit_chunk_frames=32` (default) | 1088 / 1088 / 0 | 1.23% | 1.37% | 3 |\n| streaming, `stream_emit_chunk_frames=1` | 1088 / 1088 / 0 | 1.26% | 1.20% | 0 |\n| streaming, `stream_emit_chunk_frames=32` with a 24-row first chunk | 1088 / 1088 / 0 | 1.08% | 1.11% | 1 |\n\nThe non-streaming corpus micro-average including its single outlier is 1.432% (`wer_corpus=0.0143180`), against the cookbook's <2% threshold for EN. Streaming returns PCM rather than WAV, so its audio differs from the non-streaming run; the streaming rows are separate measurement points, not deltas against the non-streaming row.\n\nThe GPU number is the cookbook's published H100 result for a configuration that runs fp8 experts and `torch.compile`, so it is a directional reference rather than a same-protocol baseline.\n\nBoth the accuracy and the throughput below were measured with the fused RMSNorm enabled.\r\n\r\nImage `swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang:main-cann9.1.0-a3`: CANN 9.1.0, torch 2.10.0, torch_npu 2.10.0.post6, sglang 0.5.22. One `Ascend910_9362` (61.27 GiB) with `ASCEND_RT_VISIBLE_DEVICES=2`, weights and HF cache under `/workspace/models`, offline.\r\n\r\n```bash\r\nsource /usr/local/Ascend/ascend-toolkit/set_env.sh\r\n\r\n# The DAC codec packages, installed without their pins.\r\npip install --no-deps \"descript-audiotools==0.7.2\" \"descript-audio-codec==1.0.0\" \\\r\n  argbind julius pyloudnorm pystoi torch-stoi flatten-dict randomname ffmpy fire \\\r\n  markdown2 importlib_resources tensorboard tensorboard-data-server absl-py Markdown Werkzeug\r\n\r\n# TTS on device 2, scoring ASR on device 3.\r\nASCEND_RT_VISIBLE_DEVICES=2 HF_HOME=/workspace/models HF_HUB_OFFLINE=1 \\\r\n  sgl-omni serve --model-path /workspace/models/zonos2 --host 0.0.0.0 --port 18001 &\r\n\r\npython3 -m benchmarks.eval.benchmark_tts_seedtts --generate-only --use-existing-server \\\r\n  --host 127.0.0.1 --port 18001 --model Zyphra/zonos2 \\\r\n  --meta zhaochenyang20/seed-tts-eval-arrow --ref-format references --lang en \\\r\n  --max-concurrency 16 --output-dir /workspace/eval/zonos2_en\r\n\r\nASCEND_RT_VISIBLE_DEVICES=3 HF_HOME=/workspace/models HF_HUB_OFFLINE=1 \\\r\n  sgl-omni serve --model-path \"$SNAP_QWEN3_ASR\" --host 0.0.0.0 --port 18002 \\\r\n  --mem-fraction-static 0.7 --asr.engine.disable_decode_cuda_graph true &\r\n\r\npython3 -m benchmarks.eval.benchmark_tts_seedtts --transcribe-only --use-existing-server \\\r\n  --output-dir /workspace/eval/zonos2_en --lang en --port 18002 \\\r\n  --asr-model-path Qwen/Qwen3-ASR-1.7B\r\n```\r\n\r\n</details>\r\n\r\n## Benchmark & Profiling\n\nAt concurrency 16 the deployment serves **1.407 req/s** non-streaming (11.278 s mean / 16.961 s p95, RTF 3.024) and **1.26\u20131.34 req/s** in the three streaming modes, with time to first audio around 2.3 s, on a single Ascend 910 card. A single non-streaming request runs at RTF 1.060.\n\n<details>\n<summary>Setup, protocol and the numbers</summary>\n\nThe protocol was fixed before the first measurement: all 1088 EN utterances, concurrency 16, 16 warmup requests (the script default), one round, client-side end-to-end latency including queueing, `rtf = latency / audio duration`, and `ttfa` taken from `audio_ttfp_s`. The single-request point is 12 fixed texts with 3 warmups. The streaming rows use the same protocol with `--stream`, which sends PCM and collects the first-audio timestamps.\n\n| Config | Requests ok / all / failed | Throughput | Latency mean / p95 (s) | RTF mean | TTFA mean / p95 (s) | WER (corpus, excl >50%) |\n|---|---|---|---|---|---|---|\n| non-streaming | 1088 / 1088 / 0 | 1.407 req/s | 11.278 / 16.961 | 3.024 | not applicable | 1.37% |\n| streaming, `stream_emit_chunk_frames=32` (default) | 1088 / 1088 / 0 | 1.312 req/s | 12.129 / 17.901 | 3.239 | 2.272 / 2.572 | 1.23% |\n| streaming, `stream_emit_chunk_frames=1` | 1088 / 1088 / 0 | 1.255 req/s | 12.679 / 18.786 | 3.412 | 2.385 / 2.653 | 1.26% |\n| streaming, `stream_emit_chunk_frames=32` with a 24-row first chunk | 1088 / 1088 / 0 | 1.337 req/s | 11.907 / 17.766 | 3.189 | 3.254 / 3.566 | 1.08% |\n\nFor the same four rows the cookbook publishes 6.2 req/s at RTF 0.69 (non-streaming), 4.6 req/s at RTF 0.92 (`stream_emit_chunk_frames=1`), 5.6 req/s at RTF 0.77 (adaptive 24\u219232) and 6.2 req/s at RTF 0.69 (2-GPU) on H100 with fp8 experts and `torch.compile`. That is different hardware and a different quantization path, so those numbers are directional references, not ratios this port is held to. The 2-GPU `multi_gpu` topology is not measured here: this port targets the single-card colocated pipeline.\n\nDecode NPU graphs capture over batch sizes `[1, 2, 4, 8, 16]` (3.28 s, 0.44 GB). A non-streaming request returns a 44.1 kHz WAV (2.12 s, 187,436 bytes); a streaming request returns PCM with `X-Sample-Rate: 44100`. `python -m pytest tests/unit_test/test_platforms.py tests/unit_test/test_zonos2_fused_norm.py -q` passes.\n\n</details>\n\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-11T07:31:05Z",
+        "body": "ping1jing2 commented on docs/cookbook/zonos2.md:123:\n\nplease revert this changes"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-11T07:32:29Z",
+        "body": "ping1jing2 commented on docs/cookbook/zonos2.md:253:\n\nplease delete these specific version and redirect to `installation_npu.md`, because we will continue to change software mapping"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T14:12:55Z",
+        "body": "Ratish1 commented on docs/cookbook/zonos2.md:30:\n\n`--no-deps` applies to `argbind` too, so this skips `docstring-parser`, which `import dac` needs. override only the `descript-audiotools` protobuf pin and let uv resolve the rest, keeping the installed ascend torch and torchaudio versions."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T14:12:55Z",
+        "body": "Ratish1 commented on docs/cookbook/zonos2.md:249:\n\nnit: main moved the ascend guide to `../other_platforms/installation_npu.md`. point this link there when updating the branch."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-19T13:09:15Z",
+        "body": "Ratish1 commented:\n\nCan you fix the lint @sanqiannianyiqian "
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-20T02:18:26Z",
+        "body": "sanqiannianyiqian commented:\n\n> Can you fix the lint [@sanqiannianyiqian](https://github.com/sanqiannianyiqian)\n\nfixed"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4643518129"
+  },
+  {
+    "sample_id": "pr3439-r4",
+    "pull_request_number": 3439,
+    "base_commit_sha": "5e57101b7387e059d3e35437f5612b7f3e9d5b28",
+    "head_commit_sha": "9f19c57846df7eb50d12456750ada24d247aa437",
+    "review_cutoff_time": "2026-11-23T19:05:10Z",
+    "split": "calibration",
+    "title": "[Feat][NPU] ZONOS2: Basic functional support on Ascend NPU @ Ascend910_9362",
+    "merged_at": "2026-11-24T08:38:07Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4670597705",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/zonos2.md",
+        "line_start": 246,
+        "line_end": 246,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Phrases defaults as fixed constraints; reviewer marked nit.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4670597705"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-02T12:14:52Z",
+        "body": "## Motivation\r\n\r\n`ZONOS2` could not serve on Ascend NPU with its stock settings: two platform capabilities it asks for are missing.\r\n\r\n1. **fp8 MoE experts.** No fp8 expert kernel is registered for the Ascend SoCs this backend targets, so the quantized weight path fails while loading.\r\n2. **`torch.compile`.** The `torch_npu` inductor backend cannot compile the ZONOS2 graphs, so startup aborts at compile time.\r\n\r\nBoth requests reach the platform through capability flags, so the port only has to answer those two flags, and the existing bf16 / eager fallbacks apply. A third change removes the per-norm kernel decomposition that the decode step pays for on every layer.\r\n\r\n## Modifications\r\n\r\n1. `[NPU] Declare fp8 MoE and torch.compile unsupported for ZONOS2` - `platforms/npu.py` answers `supports_fp8_moe()` and `enable_zonos2_torch_compile()` with `False`, which selects bf16 experts and eager sampling in `engine_builder` while the decode NPU graph keeps carrying the backbone launches. `tests/unit_test/test_platforms.py` gains one case asserting both flags, so a later platform change cannot silently re-enable fp8 or compile.\r\n2. `[NPU] Add the ZONOS2 cookbook notes for Ascend NPU` - `docs/cookbook/zonos2.md` gains the NPU install variant (the DAC codec packages install with `--no-deps`, because `descript-audiotools` pins `protobuf<3.20` and would downgrade the image's `protobuf`) and splits `Known Limitations` into `All platforms` / `CUDA` / `Ascend NPU`, the same layout as the other cookbook pages.\r\n\r\n3. `[NPU] Fold RMSNorm into the fused NPU kernels on ZONOS2` - `models/zonos2/fused_norm.py` dispatches `rms_norm` / `add_rms_norm` to `npu_rms_norm` / `npu_add_rms_norm` on NPU and to `F.rms_norm` everywhere else; the no-affine gamma tensor is cached per device, width and dtype, so it is allocated before graph capture instead of inside the captured region. The router's bias add becomes `torch.add(..., alpha=bias_sign)`, so scaling it no longer costs a kernel of its own.\n\nCUDA and XPU paths are untouched: both flags are read only through `current_platform`, their defaults elsewhere stay as they are, and the fused norm only engages when the tensor sits on NPU.\r\n\r\n## Related Issues\r\n\r\n#775\r\n\r\n## Accuracy Test\r\n\r\nThe EN full set of Seed-TTS-Eval with reference audio scores **1.432% WER** non-streaming (1.366% once the single utterance above 50% WER is excluded), and **1.08-1.26%** across the three streaming modes on the same corpus metric. The cookbook publishes 1.7% for the CUDA configuration.\r\n\r\n<details>\r\n<summary>Setup, scoring and the run</summary>\r\n\r\nDataset `zhaochenyang20/seed-tts-eval-arrow` (revision `27f4c1ade`), `--ref-format references`, all 1088 EN utterances at concurrency 16. Transcribed with `Qwen/Qwen3-ASR-1.7B` (snapshot `7278e1e7`) and scored with `jiwer.process_words` plus the whisper `EnglishTextNormalizer`. All four runs use the same ASR and normalizer; the corpus column excludes utterances above 50% WER so the streaming and non-streaming rows sit on one scale.\n\n| Config | Requests ok / all / skipped | WER (corpus, excl. >50%) | WER per-utterance mean | Utterances above 50% WER |\n|---|---|---|---|---|\n| non-streaming | 1088 / 1088 / 0 | 1.37% | 1.40% | 1 |\n| streaming, `stream_emit_chunk_frames=32` (default) | 1088 / 1088 / 0 | 1.23% | 1.37% | 3 |\n| streaming, `stream_emit_chunk_frames=1` | 1088 / 1088 / 0 | 1.26% | 1.20% | 0 |\n| streaming, `stream_emit_chunk_frames=32` with a 24-row first chunk | 1088 / 1088 / 0 | 1.08% | 1.11% | 1 |\n\nThe non-streaming corpus micro-average including its single outlier is 1.432% (`wer_corpus=0.0143180`), against the cookbook's <2% threshold for EN. Streaming returns PCM rather than WAV, so its audio differs from the non-streaming run; the streaming rows are separate measurement points, not deltas against the non-streaming row.\n\nThe GPU number is the cookbook's published H100 result for a configuration that runs fp8 experts and `torch.compile`, so it is a directional reference rather than a same-protocol baseline.\n\nBoth the accuracy and the throughput below were measured with the fused RMSNorm enabled.\r\n\r\nImage `swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang:main-cann9.1.0-a3`: CANN 9.1.0, torch 2.10.0, torch_npu 2.10.0.post6, sglang 0.5.22. One `Ascend910_9362` (61.27 GiB) with `ASCEND_RT_VISIBLE_DEVICES=2`, weights and HF cache under `/workspace/models`, offline.\r\n\r\n```bash\r\nsource /usr/local/Ascend/ascend-toolkit/set_env.sh\r\n\r\n# The DAC codec packages, installed without their pins.\r\npip install --no-deps \"descript-audiotools==0.7.2\" \"descript-audio-codec==1.0.0\" \\\r\n  argbind julius pyloudnorm pystoi torch-stoi flatten-dict randomname ffmpy fire \\\r\n  markdown2 importlib_resources tensorboard tensorboard-data-server absl-py Markdown Werkzeug\r\n\r\n# TTS on device 2, scoring ASR on device 3.\r\nASCEND_RT_VISIBLE_DEVICES=2 HF_HOME=/workspace/models HF_HUB_OFFLINE=1 \\\r\n  sgl-omni serve --model-path /workspace/models/zonos2 --host 0.0.0.0 --port 18001 &\r\n\r\npython3 -m benchmarks.eval.benchmark_tts_seedtts --generate-only --use-existing-server \\\r\n  --host 127.0.0.1 --port 18001 --model Zyphra/zonos2 \\\r\n  --meta zhaochenyang20/seed-tts-eval-arrow --ref-format references --lang en \\\r\n  --max-concurrency 16 --output-dir /workspace/eval/zonos2_en\r\n\r\nASCEND_RT_VISIBLE_DEVICES=3 HF_HOME=/workspace/models HF_HUB_OFFLINE=1 \\\r\n  sgl-omni serve --model-path \"$SNAP_QWEN3_ASR\" --host 0.0.0.0 --port 18002 \\\r\n  --mem-fraction-static 0.7 --asr.engine.disable_decode_cuda_graph true &\r\n\r\npython3 -m benchmarks.eval.benchmark_tts_seedtts --transcribe-only --use-existing-server \\\r\n  --output-dir /workspace/eval/zonos2_en --lang en --port 18002 \\\r\n  --asr-model-path Qwen/Qwen3-ASR-1.7B\r\n```\r\n\r\n</details>\r\n\r\n## Benchmark & Profiling\n\nAt concurrency 16 the deployment serves **1.407 req/s** non-streaming (11.278 s mean / 16.961 s p95, RTF 3.024) and **1.26\u20131.34 req/s** in the three streaming modes, with time to first audio around 2.3 s, on a single Ascend 910 card. A single non-streaming request runs at RTF 1.060.\n\n<details>\n<summary>Setup, protocol and the numbers</summary>\n\nThe protocol was fixed before the first measurement: all 1088 EN utterances, concurrency 16, 16 warmup requests (the script default), one round, client-side end-to-end latency including queueing, `rtf = latency / audio duration`, and `ttfa` taken from `audio_ttfp_s`. The single-request point is 12 fixed texts with 3 warmups. The streaming rows use the same protocol with `--stream`, which sends PCM and collects the first-audio timestamps.\n\n| Config | Requests ok / all / failed | Throughput | Latency mean / p95 (s) | RTF mean | TTFA mean / p95 (s) | WER (corpus, excl >50%) |\n|---|---|---|---|---|---|---|\n| non-streaming | 1088 / 1088 / 0 | 1.407 req/s | 11.278 / 16.961 | 3.024 | not applicable | 1.37% |\n| streaming, `stream_emit_chunk_frames=32` (default) | 1088 / 1088 / 0 | 1.312 req/s | 12.129 / 17.901 | 3.239 | 2.272 / 2.572 | 1.23% |\n| streaming, `stream_emit_chunk_frames=1` | 1088 / 1088 / 0 | 1.255 req/s | 12.679 / 18.786 | 3.412 | 2.385 / 2.653 | 1.26% |\n| streaming, `stream_emit_chunk_frames=32` with a 24-row first chunk | 1088 / 1088 / 0 | 1.337 req/s | 11.907 / 17.766 | 3.189 | 3.254 / 3.566 | 1.08% |\n\nFor the same four rows the cookbook publishes 6.2 req/s at RTF 0.69 (non-streaming), 4.6 req/s at RTF 0.92 (`stream_emit_chunk_frames=1`), 5.6 req/s at RTF 0.77 (adaptive 24\u219232) and 6.2 req/s at RTF 0.69 (2-GPU) on H100 with fp8 experts and `torch.compile`. That is different hardware and a different quantization path, so those numbers are directional references, not ratios this port is held to. The 2-GPU `multi_gpu` topology is not measured here: this port targets the single-card colocated pipeline.\n\nDecode NPU graphs capture over batch sizes `[1, 2, 4, 8, 16]` (3.28 s, 0.44 GB). A non-streaming request returns a 44.1 kHz WAV (2.12 s, 187,436 bytes); a streaming request returns PCM with `X-Sample-Rate: 44100`. `python -m pytest tests/unit_test/test_platforms.py tests/unit_test/test_zonos2_fused_norm.py -q` passes.\n\n</details>\n\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-11T07:31:05Z",
+        "body": "ping1jing2 commented on docs/cookbook/zonos2.md:123:\n\nplease revert this changes"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-11T07:32:29Z",
+        "body": "ping1jing2 commented on docs/cookbook/zonos2.md:253:\n\nplease delete these specific version and redirect to `installation_npu.md`, because we will continue to change software mapping"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T14:12:55Z",
+        "body": "Ratish1 commented on docs/cookbook/zonos2.md:30:\n\n`--no-deps` applies to `argbind` too, so this skips `docstring-parser`, which `import dac` needs. override only the `descript-audiotools` protobuf pin and let uv resolve the rest, keeping the installed ascend torch and torchaudio versions."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T14:12:55Z",
+        "body": "Ratish1 commented on docs/cookbook/zonos2.md:249:\n\nnit: main moved the ascend guide to `../other_platforms/installation_npu.md`. point this link there when updating the branch."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-19T13:09:15Z",
+        "body": "Ratish1 commented:\n\nCan you fix the lint @sanqiannianyiqian "
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-20T02:18:26Z",
+        "body": "sanqiannianyiqian commented:\n\n> Can you fix the lint [@sanqiannianyiqian](https://github.com/sanqiannianyiqian)\n\nfixed"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-20T14:19:00Z",
+        "body": "Ratish1 commented on docs/cookbook/zonos2.md:26:\n\nmake the two codec installs alternatives. point ascend users to the npu install guide in prerequisites and tell them to run only the protobuf-override command. the unrestricted command above can downgrade protobuf before they reach this step."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4670597705"
+  }
+]

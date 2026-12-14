@@ -1,0 +1,49 @@
+[
+  {
+    "sample_id": "pr3203-r1",
+    "pull_request_number": 3203,
+    "base_commit_sha": "39fbbbfed68715710917130654b115d3d514b768",
+    "head_commit_sha": "162d6d2430add91113495f104fea1fe802081234",
+    "review_cutoff_time": "2026-11-01T17:23:41Z",
+    "split": "calibration",
+    "title": "[Speculative][Qwen3-ASR] Add DFlash decoding for Qwen3-ASR-1.7B",
+    "merged_at": "2026-11-02T02:48:13Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4436620748",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 7,
+        "line_end": 17,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "nit",
+        "note": "Section placement, imprecise greedy-only wording, and listing options the endpoint never exposes",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3203#discussion_r4436620748"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-26T05:36:51Z",
+        "body": "## Motivation\r\n\r\nEnable speculative decoding for Qwen3-ASR-1.7B in the speech-model roadmap (#2941), using the published `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` checkpoint. This adds a single-CUDA-GPU ASR integration to the shared speculative runtime.\r\n\r\n## Modifications\r\n\r\n- Adapt the draft checkpoint while preserving its trained output head, reduced-vocabulary mapping, auxiliary hidden-state selection, and attention configuration. Use the mapped proposals in both eager execution and CUDA graphs.\r\n- Connect the ASR target model to DFlash verification and use synchronous speculative scheduling while retaining target graph configuration. Own and clean up the temporary checkpoint configuration with the ASR stage.\r\n- Correct zero-delta ASR MRoPE positions for verification batches, including partial batches; add regression coverage and usage/benchmark documentation.\r\n- Add a pinned Wilson draft launch configuration and update the cookbook serving example.\r\n\r\n```text\r\naudio -> ASR encoder -> target hidden states -> DFlash + vocabulary mapping\r\n                              ^                           |\r\n                              +--- target verification <--+\r\n                                            |\r\n                                    committed ASR tokens\r\n```\r\n\r\nInitial scope is the matching 1.7B target/draft on one CUDA GPU, with an eight-position verification block. EAGLE3, DSpark, and realtime input sessions are not qualified by this PR.\r\n\r\n## Related Issues\r\n\r\nPart of #2941.\r\n\r\n## Benchmarking\r\n\r\nDataset: SeedTTS EN\r\n\r\nShared Settings: Paramaeters: `max_running_requests=16`, `pre_lm_cache_max_entries=1` and `mm_embedding_cache_size_bytes=0`; Hardware and version:  H100 80 GB, BF16, SGLang 0.5.22, PyTorch 2.14.1+cu130 and Transformers 5.19.0\r\n\r\nbenchmarking order: Six fresh-server visits ran in the order **A1 \u2192 Matty1 \u2192 Wilson1 \u2192 Wilson2 \u2192 Matty2 \u2192 A2** on the same 256 distinct SeedTTS EN recordings; Base A is ordinary decoding; Matty uses `mattymchen/Qwen3-ASR-1.7B-speculator.dflash` and Wilson uses `wilsonzheng0327/Qwen3-ASR-1.7B-dflash`. Every visit received 256 c16 substantial warmup requests and, at c1/c8/c16, 32 adjacent shape warmups before each 256-request timed leg. \r\n\r\n| Concurrency | Metric | Base A: run 1 / 2 | Matty: run 1 / 2 | Mean change vs A | Wilson: run 1 / 2 | Mean change vs A |\r\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\r\n| c1 | Mean throughput (requests/s) | 14.62 / 14.98 | 24.72 / 25.19 | +68.6% | 26.53 / 26.53 | +79.2% |\r\n| c1 | Mean latency (ms) | 67.80 / 66.18 | 39.81 / 39.07 | -41.1% | 37.07 / 37.15 | -44.6% |\r\n| c8 | Mean throughput (requests/s) | 71.26 / 75.85 | 115.39 / 115.90 | +57.2% | 127.24 / 125.17 | +71.6% |\r\n| c8 | Mean latency (ms) | 110.70 / 103.62 | 67.34 / 67.70 | -37.0% | 60.82 / 61.97 | -42.7% |\r\n| c16 | Mean throughput (requests/s) | 111.41 / 110.94 | 119.06 / 139.16 | +16.1% | 136.58 / 142.17 | +25.4% |\r\n| c16 | Mean latency (ms) | 140.99 / 138.31 | 130.48 / 110.19 | -13.8% | 113.71 / 109.87 | -20.0% |\r\n\r\n**WER Result**: Base 1.3721%, Matty 1.4048%, Wilson 1.3721%.\r\n\r\n## Checklist\r\n\r\n- [x] Format code with pre-commit.\r\n- [x] Add unit tests.\r\n- [x] Update documentation and usage examples.\r\n- [x] Provide throughput/latency benchmarks and accuracy results.\r\n\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-31T17:16:08Z",
+        "body": "WilsonZheng0327 commented:\n\nThanks for the PR! Could you test out `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` beside `mattymchen/Qwen3-ASR-1.7B-speculator.dflash`? I trained one for both 1.7B and 0.6B, which I'm using in #3285 "
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-31T20:12:06Z",
+        "body": "wirybeaver commented:\n\nAdd @WilsonZheng0327 as the co-author as the Draft model trained by him performed better on throughput and Corpus WER."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3203#discussion_r4436620748"
+  }
+]

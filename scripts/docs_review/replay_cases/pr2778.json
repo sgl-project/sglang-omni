@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr2778-r1",
+    "pull_request_number": 2778,
+    "base_commit_sha": "fa4e6d1f1b4c962ecc223e1422f6e879f5ce1141",
+    "head_commit_sha": "7670abe4e8517fbdcf04e318754e6d56adeaeb1c",
+    "review_cutoff_time": "2026-10-14T00:31:42Z",
+    "split": "calibration",
+    "title": "[Perf][Fish-S2-Pro] Skip unused quantizer reconstruction and pack waveforms",
+    "merged_at": "2026-10-17T02:05:14Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4265532073",
+        "rule_id": null,
+        "file_path": "docs/benchmarks/fish_s2_pro_runtime.md",
+        "line_start": 3,
+        "line_end": 3,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Request for a new benchmark run; the doc states no new measurement is claimed.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2778#discussion_r4265532073"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-13T16:22:04Z",
+        "body": "## Motivation\n\nCPU reference encoding reconstructs quantizer outputs that callers discard, allocates intermediate Snake/padding tensors, and serializes waveforms through Python sample lists. Keep the same reference codes while reducing that work and transporting packed waveform bytes.\n\n**Historical C39 improved non-streaming C16 throughput by 68.82% and streaming throughput by 63.67%. These are complete-candidate results, not a fresh GPU measurement of this upstream port.**\n\n## OpenRSI-Index / RSI-Harness provenance\n\nThis work was developed and evaluated by an autonomous research agent using [RSI-Harness](https://github.com/OpenRSI-Foundation/OpenRSI-Index/tree/main/RSI-Harness), from the [SGLang-Omni TTS runtime task, OpenRSI proposal #154](https://github.com/OpenRSI-Foundation/OpenRSI-Index/discussions/154). Original source: `1523543056bf334bc2f4d69db23aad0a002cedf2`. This port starts from upstream `fa4e6d1f1b4c962ecc223e1422f6e879f5ce1141` and preserves newer runtime code. The benchmark document records the retained submission, source inventory hash, full metric tables and evidence links.\n\n## Modifications\n\n- Add a code-only quantizer path for inference; preserve the full forward path for training and extra-argument calls.\n- Reuse private CPU Snake temporaries and, on eligible AVX2/AVX512 inputs, owned padding storage for the adjacent convolution. Fall back when gradients, mutation, hooks or geometry invalidate reuse.\n- Skip zero-width convolution padding; use typed waveform transport and preserve packed waveform fields in the shared no-chunks streaming fallback.\n- Adjust the bounded preprocessing thread budget while respecting explicit OMP overrides. On glibc, set the preprocessing process's mmap threshold to 64 MiB for temporary-buffer reuse.\n- Cover exact reference codes, unchanged inputs, waveform sizes, mutation/hook fallback and both streaming result paths.\n\n## Related Issues\n\nUses the current shared audio-vocoder scheduler and CPU-plan policy; no obsolete scheduler from the research snapshot is restored.\n\n## Accuracy Test\n\n| Model | Mode | Pristine WER | Candidate WER |\n| --- | --- | ---: | ---: |\n| Fish S2 Pro | Non-streaming C16 | 1.0243% | 1.0662% |\n| Fish S2 Pro | Streaming C16 | 1.0801% | 1.0438% |\n\nThe preprocessing allocator setting affects the process. CPU thread and allocation benefits depend on workload and host topology. C45 did not replace the scored C39 candidate.\n\n## Benchmark & Profiling\n\n| Model / retained candidate | Mode | Pristine requests/s | Candidate requests/s | Change |\n| --- | --- | ---: | ---: | ---: |\n| Fish S2 Pro / C39 / agent-10 | Non-streaming C16 | 2.6643 | 4.4980 | +68.82% |\n| Fish S2 Pro / C39 / agent-10 | Streaming C16 | 2.6680 | 4.3667 | +63.67% |\n\n| Model | Mean streaming first audio (ms), pristine \u2192 candidate | Streaming C50 (%), pristine \u2192 candidate |\n| --- | ---: | ---: |\n| Fish S2 Pro | 5363.30 \u2192 2812.40 | 100.00 \u2192 100.00 |\n\nHistorical protocol: one H200, 16 physical CPU cores on one NUMA node, 128 GiB host memory; SGLang 0.5.20 and PyTorch 2.13.0+cu130. Full SeedTTS EN (1,088 requests), native order, concurrency 16, seeds 42/43/44 for each mode. Each candidate has six complete runs (6,528 scored requests plus 96 excluded TTS warmups), zero scored failures or skips, and all 27 prescribed gates passing. Engine admission/decode limits were 64/64; token cap 2,048. Independent original-source Qwen3-ASR-1.7B scored the generated WAVs. Values, including percentiles, are arithmetic means of the three per-run summaries. No run was dropped from these summaries.\n\nSee [the benchmark document](https://github.com/Zhuofeng-Li/sglang-omni/blob/30fbf86da860feb21b37bd7699e1bad9f7e9470a/docs/benchmarks/fish_s2_pro_runtime.md) for full metrics, every prescribed throughput repetition and evidence. The 3% performance tolerance and 2% WER cap governed historical admission; they do not imply byte identity or universal production gains.\n\n## Validation\n\n- Normal package imports with Python 3.12.11, PyTorch 2.13.0, SGLang 0.5.21 and the Fish codec dependencies on macOS.\n- `python -m pytest tests/unit_test/fishaudio_s2_pro -q`: **144 passed, 3 skipped**.\n- `pre-commit run --all-files` and `git diff --check`: passed.\n- The CPU math/guard tests run locally; x86 automatic fast-path selection, glibc allocator behavior and GPU cases require their respective platforms. No new x86/H200 speed measurement is claimed.\n\n## Checklist\n\n- [x] Full pre-commit checks passed, including Rust formatting.\n- [x] Add unit tests.\n- [x] Update benchmark documentation.\n- [x] Provide historical throughput, latency and accuracy results with source attribution.\n- [x] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nThe device CI gates currently report failure because the required `run-ci` label is absent; the downstream device tests are skipped. Maintainer CI authorization/labeling is still needed. No upstream GPU CI result is claimed. The existing historical full GPU runs are reused; this port has not been rebenchmarked on GPU.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2778#discussion_r4265532073"
+  }
+]

@@ -1,0 +1,44 @@
+[
+  {
+    "sample_id": "pr2535-r1",
+    "pull_request_number": 2535,
+    "base_commit_sha": "bcd56ea98ebc06e4a9dc83aef6345c9e2b6c4a14",
+    "head_commit_sha": "e2cb69aa0846a247a36b885e132165f2c45c0d73",
+    "review_cutoff_time": "2026-10-06T18:55:50Z",
+    "split": "calibration",
+    "title": "[Scheduling] Batch session appends across sessions",
+    "merged_at": "2026-10-07T07:31:00Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4199277938",
+        "rule_id": "ARCHITECTURE_CONSISTENCY",
+        "file_path": "docs/developer_reference/pipeline.md",
+        "line_start": 125,
+        "line_end": 125,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "defect",
+        "note": "Doc says a failed append ends only that session; with BatchedSessionHooks an exception from append_batch ends every session in that call, only a state-budget failure is per-session.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2535#discussion_r4199277938"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-04T19:30:23Z",
+        "body": "## Motivation\n\nA session stage runs one unit of one session per call, even when its model can process the units of several sessions together. Under concurrent sessions, the per-unit latency of the stage grows with the number of sessions.\n\n## Modifications\n\n- `BatchedSessionHooks.append_batch` runs one unit of each ready session in one call. `SessionScheduler` batches only for hooks of this class; other hooks keep the old behaviour.\n- Each session keeps its arrival order. A call never holds two units of the same session. Opens and closes run alone.\n- Each unit gets its own result or error. A session over `max_state_bytes_per_session` fails only its own unit.\n- If an append fails, the stage closes that session, so a later unit of the session does not run on the state that the failed unit left.\n- `gather_window_ms` (default 0) lets an idle stage wait for more appends before a call. The wait ends when the window ends, when every open session has an append, or when the batch holds an open or a close. A stage with a backlog does not wait.\n- `docs/developer_reference/pipeline.md` gains a `SessionScheduler` subsection.\n- The unit tests cover each rule above. The gather-window tests use a scripted inbox and a stepped clock, with no thread and no sleep.\n\n## Related Issues\n\n## Accuracy Test\n\nThis change does not alter model output or performance. No stage uses `BatchedSessionHooks` in this change.\n\n## Benchmark & Profiling\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-05T09:43:17Z",
+        "body": "charliechenye commented:\n\nOne concern about the failure semantics here:\r\n\r\n> If an append fails, the stage closes that session, so a later unit of the session does not run on the state that the failed unit left.\r\n\r\nThis is the conservative/safe behavior if an append may partially mutate retained state, but I wonder if it is too strong as a generic `SessionScheduler` contract.\r\n\r\nA single Unit failure does not necessarily imply that the whole persistent session is unrecoverable. For some hooks/models, the intended behavior may be:\r\n\r\n```text\r\nU3 append fails\r\n\u2192 return an error for U3\r\n\u2192 retire/advance U3 in the scheduler\r\n\u2192 U4, U5, ... continue normally\r\n```\r\n\r\nwhile for other stateful hooks a failed append really does poison the retained state and the session must be closed.\r\n\r\nSo it seems like there are two separate concerns:\r\n\r\n```text\r\nscheduler ordering:\r\n  a failed Unit must settle so later Units are not blocked\r\n\r\nstate recovery policy:\r\n  should this Unit failure also invalidate the whole session?\r\n```\r\n\r\nWould it make sense to leave the second decision to the hook/model instead of unconditionally closing the session in `SessionScheduler`?\r\n\r\nFor example, this could eventually be expressed as a recoverable-vs-fatal exception/disposition, or another hook-level policy. I don't have a strong preference on the API yet; my main concern is avoiding baking `append failure == session failure` into the generic scheduler abstraction.\r\n\r\nThis came up while testing same-session Unit pipeline overlap: once multiple Units can be resident in different stages, request-local failure vs session-fatal failure becomes an important semantic distinction independent of batching."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2535#discussion_r4199277938"
+  }
+]

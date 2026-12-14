@@ -1,0 +1,25 @@
+[
+  {
+    "sample_id": "qwen3-tts-shared-usage-links",
+    "pull_request_number": 3920,
+    "base_commit_sha": "3c0de2adaf3a3e2c3d3c4de0b8bcb13d0a9c484d",
+    "head_commit_sha": "bd0f12b5f55ac85040b1ecfd25dc9a40311544de",
+    "review_cutoff_time": "2026-11-19T07:27:00Z",
+    "split": "held_out",
+    "title": "",
+    "merged_at": null,
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-12T17:38:15Z",
+        "body": "## Motivation\n\nThe Qwen3-TTS cookbook repeats non-streaming and streaming requests already covered by the TTS Model Usage guide, making the examples harder to keep in sync.\n\n## Modifications\n\n- Link the first synthesis and streaming examples to TTS Model Usage.\n- Simplify Common options while retaining Qwen3-TTS-specific behavior and existing anchors.\n- Update the Apple Silicon guide to point directly to the shared CustomVoice request.\n\n## Related Issues\n\nFollow-up to #3737.\n\n## Accuracy Test\n\nNot applicable; documentation-only change.\n\n## Benchmark & Profiling\n\nNot applicable; documentation-only change.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [ ] Add unit tests. Not applicable; documentation-only change.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed. Not applicable; documentation-only change.\n\n## Validation\n\n- `pre-commit run --all-files` passed.\n- Sphinx HTML build succeeded; warnings matched the unmodified `main` baseline.\n- Inspected the Markdown preview and checked links and anchors in the generated Sphinx HTML.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3920"
+  }
+]

@@ -1,0 +1,52 @@
+[
+  {
+    "sample_id": "pr2677-r1",
+    "pull_request_number": 2677,
+    "base_commit_sha": "55de99e62849d7f9167dc014606d4bff9480e4a3",
+    "head_commit_sha": "f47bf4f1d76df619b218ca3084f910cb9d4c0364",
+    "review_cutoff_time": "2026-10-12T16:56:52Z",
+    "split": "calibration",
+    "title": "[Docs] Add TTS, ASR and MiniCPM-o offline benchmark runbooks",
+    "merged_at": "2026-10-12T22:10:37Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4250459038",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/asr_bench.md",
+        "line_start": 194,
+        "line_end": 194,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "defect",
+        "note": "The health wait only bounds the curl loop; the launcher's 600 s SGLANG_OMNI_STARTUP_TIMEOUT default can kill the server first and the loop keeps waiting. The step needs a raised timeout and a PID exit check.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2677#discussion_r4250459038"
+      },
+      {
+        "defect_id": "c4250459046",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/tts_bench.md",
+        "line_start": 199,
+        "line_end": 199,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "defect",
+        "note": "HF_HUB_OFFLINE=1 does not stop CosyVoice's ModelScope downloads of its text-normalization assets; the runbook must cache them and check the frontend, otherwise runs silently score with normalization disabled.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2677#discussion_r4250459046"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-10T06:57:20Z",
+        "body": "## Motivation\n\nTTS, ASR and MiniCPM-o offline benchmarks need reproducible instructions that a person can follow one command at a time. These pages follow the measurement focus of `full_duplex_bench.md` and keep optimization acceptance policy separate.\n\n## Modifications\n\n- Add `docs/developer_reference/tts_bench.md` for four seed-tts workloads at concurrency 16 (Qwen3-TTS Base and CustomVoice, MOSS-TTS v1.5 and Fun-CosyVoice3).\n- Add `docs/developer_reference/asr_bench.md` for the SeedTTS ASR models and MOSS-Transcribe-Diarize datasets.\n- Add `docs/developer_reference/omni_offline_bench.md` for MiniCPM-o 4.5 Video-AMME Talker, seed-tts voice cloning and the corresponding CI commands.\n- Provide setup, server startup, benchmark commands, result fields and units, sample coverage checks, repeated measurements and measurement caveats.\n- Record model and dataset revisions where supported. ASR also records loaded dataset fingerprints for private datasets that the client cannot pin.\n- Use the `*_bench.md` naming convention and register all three pages in `docs/index.rst`.\n\n## Related Issues\n\nFollows #2668. Reference results link to #2580, #1883, #1887, #1888, #1941, #1886 and #2532.\n\n## Accuracy Test\n\n- Checked Bash syntax in all 61 command blocks and parsed the embedded Python heredocs.\n- Exercised the ASR summaries with complete results, a missing run, a missing workload, short sample coverage and an empty results directory.\n- Exercised the MiniCPM-o summaries with complete results, a missing WAV, a missing score, duplicate sample IDs, empty audio and NaN audio.\n- Pre-commit passed for the four changed files.\n- The Sphinx HTML build succeeded. No warning referenced these three pages. Existing documentation warnings remain.\n\n## Benchmark & Profiling\n\nNo model generation or GPU benchmark was run for this documentation change. The reference results come from the CI runs and issues linked in the pages.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nThis change is limited to documentation. The CPU and documentation workflows can validate the published update. No GPU benchmark was run locally.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2677#discussion_r4250459038"
+  }
+]

@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr3573-r1",
+    "pull_request_number": 3573,
+    "base_commit_sha": "cf5d3ad2e0aae572523a492a5e1d769f9e4f1283",
+    "head_commit_sha": "4f60339b99e2815ccecbe90aef66e4e78a2051e0",
+    "review_cutoff_time": "2026-11-14T17:24:08Z",
+    "split": "held_out",
+    "title": "[Fix] MiniMax Music 3: preserve CFG pairs across queue ordering and KV admission",
+    "merged_at": "2026-11-26T17:12:54Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4574855622",
+        "rule_id": null,
+        "file_path": "docs/other_platforms/installation_npu.md",
+        "line_start": 263,
+        "line_end": 269,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Placement preference: move the launch command to the cookbook.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3573#discussion_r4574855622"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-06T04:39:27Z",
+        "body": "## Motivation\n\nBuild on the Ascend NPU support in [#3805](https://github.com/sgl-project/sglang-omni/pull/3805) and add CFG-pair admission and KV-capacity handling for long Music3 requests. This branch inherits #3805's device-entry and documentation changes; our additional production change is confined to the Music3 scheduler.\n\nThe underlying prefill adder can stop between the conditional and unconditional rows when input or KV limits are reached. Admission also needs to account for the full requested generation: Music3's audio feedback cannot be reconstructed by ordinary token-only retraction. A request that fits in an empty pool should wait when capacity is temporarily occupied; one whose complete CFG pair cannot fit should receive a capacity error before either row is queued.\n\n## Modifications\n\n- **`sglang_omni/models/minimax_music3/scheduler.py`**: Individual-row budget checks can split CFG pairs or overcommit KV during long generation. Account for page-aligned input costs, apply the first-input exception to the complete pair, and reserve full generation capacity, including remaining decode capacity for running rows. Defer temporarily blocked pairs and reject permanently oversized pairs. Preserve the parent callback's `session_capacity_checked` and `decode_path` arguments.\n- **`tests/unit_test/minimax_music3/test_scheduler.py`**: Add regression cases that reproduce these failures on unmodified #3805 and verify the corrected admission, reservation, waiting and rejection behavior. Also cover normal short-request batching and the real enqueue callback contract.\n- **`tests/unit_test/minimax_music3/test_serial_offload.py`**: The existing scheduler fixture lacks the allocator/cache inputs required by the new capacity checks. Supply those dependencies so the existing serial-offload ownership test continues to exercise the scheduler; no serial-offload production behavior is changed.\n\n## Validation\n\nA is unmodified #3805 (`07238d6`); B is that revision plus this scheduling patch. Both are evaluated with the same frozen 58-case CPU suite and SGLang 0.5.23. The following **12 failing cases on #3805 pass with the fix**:\n\n| Regression | Cases | #3805 without fix | #3805 + fix |\n| --- | ---: | --- | --- |\n| Long-song admission with full decode reservation | 2 | Fail: admits five rows, splitting a CFG pair | Pass: admits one complete pair whose full generation fits; defers the remaining pairs |\n| Remaining KV reservation for running long requests | 2 | Fail: admits the next pair while the running pair still needs the space | Pass: defers the next pair, then admits it after the running allocation is released |\n| First-input and page-aligned prefill budget boundaries | 4 | Fail: admits one or three rows, splitting a pair | Pass: admits two paired rows and restores the original input budget |\n| Empty-pool capacity check | 2 | Fail: returns no capacity error for an oversized pair | Pass: returns a full-pair capacity error; a merely busy pool defers instead of rejecting |\n| Capacity rejection through the real enqueue entry point | 2 | Fail: queues both rows of a pair that cannot fit | Pass: reports the capacity error before either row enters the queue |\n\nThese cases cover page sizes 16 and 128; the prefill boundary cases also use two input budgets. Results for the complete suite:\n\n| Version | Passed | Failed | CUDA-only skipped |\n| --- | ---: | ---: | ---: |\n| #3805 without fix | 42 | 12 | 4 |\n| #3805 + fix | 54 | 0 | 4 |\n\nThe tests use the real KV allocator, prefill adder and enqueue entry point, with an isolated driver for part of the prefill path and explicit allocation release in the waiting test. The four CUDA-only skips are not passes. B's CPU result is reused from an earlier #3805 revision with identical relevant source and tests; only documentation changed between those revisions.\n\nAdditional NPU checks found exact PCM agreement for all four requests completed by both versions, covering two inputs and two seeds each. Existing short-request runs of the same candidate on a separate host observed eight CFG pairs running concurrently.\n\n**Eight-request NPU comparison:** We reused the original #3805 results and replayed the same eight requests with the fix on the same Ascend NPU. Both runs used the same inputs and seeds, client concurrency of 4, and a 9,000-frame cap.\n\n| Version | Completed | Failed |\n| --- | ---: | --- |\n| #3805 | 4/8 | Four HTTP 500 responses reporting a one-row CFG batch |\n| #3805 + fix | 8/8 | None |\n\nAll four requests that returned CFG errors on #3805 completed with HTTP 200 and natural termination with the fix. The four requests completed by both versions produced byte-identical WAV and PCM. An earlier run of the fix on this host lost its AR worker to `-9`. The exit did not recur in this replay, and its original cause remains unknown.\n\nBoth NPU arms use the same device, checkpoint and dependencies, 4 GiB KV, `max_running_requests=16`, and explicit `compile_acoustic=False`, with AR/RVQ graphs and deterministic inference enabled. This preserves the acoustic compilation code default; deterministic inference is enabled equally in both arms, unlike #3805's documented example.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3573#discussion_r4574855622"
+  }
+]

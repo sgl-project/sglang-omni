@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr3524-r1",
+    "pull_request_number": 3524,
+    "base_commit_sha": "b287191d2310753e8774aa9a9f9a177bc7bb7aef",
+    "head_commit_sha": "82ad48ca0018115973f566cf8b18954391383ae6",
+    "review_cutoff_time": "2026-12-08T04:23:54Z",
+    "split": "held_out",
+    "title": "[XPU] Capture the Qwen3-ASR encoder graph when served, and test it in XPU CI",
+    "merged_at": "2026-12-09T07:16:40Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4835916645",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/ci_labels.md",
+        "line_start": 198,
+        "line_end": 198,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The XPU CI sentence lists only the device layer, dots.tts and Qwen3-ASR tests and filters; omni-xpu-ci.yaml at this commit also runs miburi, FireRedTTS3, Ming-3 TTS and audio and Nemotron 3.5 ASR tests and filters.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3524#discussion_r4835916645"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-05T03:42:19Z",
+        "body": "## Motivation\n\nQwen3-ASR captures its audio encoder graph through the platform graph backend since #1911, and the parity case that PR added (`test_graph_matches_eager_tower`) does run on Intel XPU. But no Qwen3-ASR module is in the XPU CI unit step, so nothing guards that path per pull request, and what only the served path decides is untested on any accelerator: that `init_encoder_graphs` reaches the XPU backend at all, and that the host-planned encode replays what the eager tower computes, repeatedly, for clip lengths that fill no whole chunk or attention window.\n\nThis is the first Qwen-family model in the XPU unit lane.\n\n## Modifications\n\n- `tests/unit_test/qwen3_asr/test_xpu_adaptation.py`, a new XPU-only module with 13 `accelerator`-marked cases and no checkpoint: a seeded random audio tower stands in for the weights, captured once per module, and every case skips unless the host is an Intel XPU, so the CUDA and NPU lanes are unaffected.\n- `.github/workflows/omni-xpu-ci.yaml`: the new module in both the unit-test pytest list and the `check-changes` path filter, so a PR touching only this file selects the lane.\n- `docs/developer_reference/ci_labels.md`: the XPU CI paragraph names the new module.\n\n| Case | Guards |\n|---|---|\n| `test_init_encoder_graphs_captures_every_bucket_on_an_xpu_tower` | The engine's entry point resolves the XPU backend and every bucket captures, none falling back to eager |\n| `test_planned_audio_feature_replays_what_the_eager_tower_computes` | The served host-planned encode returns the tower's own values, on device, in bf16, finite |\n| `test_one_captured_bucket_serves_repeated_inputs_without_leaking` | Three different inputs through one captured graph; each matches eager; the first result stays bitwise intact and no bucket is recaptured |\n| `test_a_clip_that_fills_no_whole_chunk_or_window_matches_eager[99,101,507,799,800,801]` | Tail padding, valid-row gather, output length, and the window split at 801 frames, with 800 as the aligned control |\n| `test_the_same_token_count_split_at_other_clip_boundaries_matches_eager` | `[300,500]` then `[400,400]`: same token count, different window boundaries, earlier result intact |\n| `test_frames_the_mask_excludes_cannot_reach_the_output` | 507 valid plus 93 masked frames; sentinel `1e4` and `0.0` give bit-identical output |\n| `test_float32_features_reach_the_bfloat16_tower` | float32 CPU features convert at the planner and still match eager |\n| `test_replaying_another_bucket_leaves_the_first_bucket_result_intact` | Bucket 128, then 213, then 128; both earlier results bitwise intact |\n\nNo source, CUDA test or NPU test is touched.\n\n## Accuracy Test\n\nArc Pro B60, torch 2.14.0+xpu, sglang 0.5.23. Replay matched the eager tower exactly (`max|difference| = 0.0`) for bf16, float32 and mask-padded inputs; the budget is 2% of the eager output's peak. Activations peak at 2.95 against a bf16 maximum of 3.39e38, nothing saturates and every tensor is finite.\n\n13 passed in 18.2 s. The XPU unit lane's full module list with this file appended: 141 passed, 27 skipped, 45.2 s. Full `tests/unit_test/qwen3_asr`: 233 passed, 4 skipped. Reversed case order also passes, and without an XPU all 13 skip (`cpu has no device streams`) and none is selected by the CPU lane's `-m \"not benchmark and not accelerator\"`.\n\nEach case was verified by mutating the implementation and reverting:\n\n| Mutation | Result |\n|---|---|\n| Re-add the pre-#1911 `is_cuda()` gate to `init_encoder_graphs` | the graph cases fail, the rest of the suite stays green |\n| Select the NPU runner for every non-CUDA device | every bucket's capture fails |\n| Drop the `.clone()` from `runner.run` | only the three retained-output cases fail |\n| Drop the replay's `hidden_states` copy | every parity case fails |\n| Drop the replay's window-boundary copy | the window-sensitive cases fail |\n| Drop the tail chunk from the host plan | the non-aligned lengths fail, 800 stays green |\n| Take the frame count from the tensor width instead of the mask | only the mask case fails |\n| Drop the attention-window split | only the 801 case fails |\n| `plan_mel_chunks` with float32 instead of the tower's dtype | every parity case fails |\n\nGitHub Actions has not run this: the XPU job needs the self-hosted `intel-omni-bmg` runner and a maintainer's label.\n\n## Benchmark & Profiling\n\nNot applicable: tests only. Measured out of tree for context, one-off capture 1.36 s, and per request `runner.run` 0.107 ms median against `planned_audio_feature` 4.204 ms, so host planning and the convolution preamble dominate the served cost rather than the replay.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\ncc: @siju-samuel\n\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3524#discussion_r4835916645"
+  }
+]

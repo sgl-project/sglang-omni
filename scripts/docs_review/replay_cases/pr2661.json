@@ -1,0 +1,40 @@
+[
+  {
+    "sample_id": "pr2661-r1",
+    "pull_request_number": 2661,
+    "base_commit_sha": "38060520f3d1f30c83cdec4db0a65e57094def29",
+    "head_commit_sha": "e66197d946892a94bc23f53c71a66e1dd50211ad",
+    "review_cutoff_time": "2026-10-10T03:26:26Z",
+    "split": "calibration",
+    "title": "[Perf] [PersonaPlex] Run one Depformer pass per batch, with per-request sampling",
+    "merged_at": "2026-10-10T21:54:14Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4236211076",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/personaplex.md",
+        "line_start": 90,
+        "line_end": 90,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE",
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "defect",
+        "note": "The bullet implies a seed reproduces a reply at any batch size; with max_running_requests above 1 the shared bf16 depformer pass rounds differently, so a seeded reply repeats exactly only with one request in flight.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2661#discussion_r4236211076"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-09T15:17:56Z",
+        "body": "**For reviewers:** This PR depends on #2478, whose branch lives in another fork. Use the [review-only draft PR](https://github.com/EdwardZhang1108/sglang-omni/pull/1/files) to see this PR's changes separately. This remains the upstream contribution and will be rebased onto main after #2478 merges.\n\n## Motivation\n\nAfter #2478, `spell_frames` still runs separate Depformer passes for seeded requests and adjacent groups with different audio sampling settings. N seeded requests therefore require N passes per frame.\n\nThe hidden states, KV cache and forced codes are already independent per row. This PR runs one Depformer pass per batch and handles per-request sampling inside the sampler.\n\n## Modifications\n\n- Add per-row generators to `sample_token`. Each seeded row consumes its own random stream; adjacent unseeded rows retain shared draws from the default generator.\n- Call `Depformer.generate` once per batch. Group adjacent rows by temperature and top-k only when sampling. Forced steps continue consuming noise.\n- Add tests for mixed sampling, row reordering, request completion/abort and new requests joining. Update the PersonaPlex batching documentation.\n\nScheduling is unchanged: a single request runs immediately without waiting for a batch.\n\n## Related Issues\n\nPart of #2458 (P2-2).\n\n## Accuracy Test\n\n- **Unit tests:** 110 PersonaPlex tests passed on CPU and H100. Scaled-down CPU tests preserve batch-one frames and non-view operation order; H100 batch-one profiling records 1569 CUDA operations per pass in both arms.\n- **Seeded sampling:** With fixed logits, seeded rows in an eight-row mixed CUDA batch match standalone sampling over 200 steps across three temperature/top-k configurations.\n- **Real-weight batch comparison:** Eight requests run 64 frames with rotating row order and two unseeded requests leaving halfway through. Of six deterministic requests, three match their standalone runs throughout; three differ in one frame each and match thereafter. Generator states remain aligned at the first differing pick. The first numerical difference is a batch-shape-sensitive `rms_norm_f32` reduction, differing by one BF16 ULP.\n- **Full-pipeline output comparison:** Seeded requests at concurrency 1/2 match #2478 byte-for-byte in audio and text (19/19). At concurrency 4, 10/16 match; at concurrency 8, 3/16 match. In the mixed concurrency-8 case, all four greedy requests and one of four seeded requests match. Unseeded outputs are not compared because they use the default generator.\n\nSeeded random streams are preserved, but higher-concurrency outputs are not guaranteed identical. Batch-shape numerical differences and different request completion times can both affect generation. No E2E A/A comparison was run to separate these effects.\n\n## Benchmark & Profiling\n\n**Setup:** One Modal H100 80GB SXM, BF16, PyTorch 2.13.0+cu130, SGLang 0.5.20, `nvidia/personaplex-7b-v1` at `fdaf4090`.\n\n**Depformer \u2014 one frame for N requests.** Real weights; mean of 50 iterations after 10 warmup iterations. Profiling runs separately. For these seeded and mixed workloads, #2478 dispatches one pass per request.\n\n| N | Seeded, #2478 | Seeded, this PR | Mixed, #2478 | Mixed, this PR |\n|---|---:|---:|---:|---:|\n| 1 | 11.97 ms | 11.96 ms | 13.18 ms | 13.16 ms |\n| 2 | 26.24 ms | 13.31 ms | 24.24 ms | 12.36 ms |\n| 4 | 52.53 ms | 13.46 ms | 51.17 ms | 14.49 ms |\n| 8 | 105.86 ms | 13.78 ms | 95.79 ms | 14.77 ms |\n| 16 | 210.42 ms | 14.24 ms | 191.88 ms | 17.25 ms |\n\nAt N = 8, frame processing is 7.68\u00d7 faster for seeded requests and 6.48\u00d7 for mixed settings. Seeded CUDA operations fall from eight passes of 1569 operations to one pass of 1625 operations, including per-row noise draws.\n\n**Full pipeline.** Both arms run in one container, candidate first, with `max_running_requests=8` and `mem_fraction_static=0.5`. Each phase uses 16 requests drawn from three recordings tiled to at least 30 seconds; seeded concurrency 1 uses three requests. Mixed settings cycle default, greedy, seeded and top-k 50.\n\n| Workload | #2478 audio-s/s | This PR audio-s/s | Observed speedup | RTF, #2478 / PR |\n|---|---:|---:|---:|---:|\n| Seeded, concurrency 1 | 0.86 | 0.90 | 1.05\u00d7 | 1.16 / 1.11 |\n| Seeded, concurrency 2 | 1.02 | 1.28 | 1.26\u00d7 | 1.96 / 1.56 |\n| Seeded, concurrency 4 | 1.16 | 1.81 | 1.55\u00d7 | 3.41 / 2.19 |\n| Seeded, concurrency 8 | 1.25 | 2.37 | 1.91\u00d7 | 6.35 / 3.36 |\n| Mixed, concurrency 8 | 1.22 | 2.36 | 1.94\u00d7 | 6.49 / 3.37 |\n| Unseeded default, concurrency 8 (control) | 2.53 | 2.44 | 0.97\u00d7 | 3.15 / 3.27 |\n\nAt concurrency 8, seeded and mixed throughput approaches the candidate's unseeded control rate. Peak GPU memory is about 43 GB in both arms.\n\nThese are single-run observations without A/A or repeated, balanced A/B measurements. The unseeded control is about 3% slower, and the small concurrency-1 difference is not established as an improvement. Absolute throughput is specific to this host; the measurements do not establish a noise bound or isolate the causes of output differences.\n\n## Checklist\n\n- [ ] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2661#discussion_r4236211076"
+  }
+]

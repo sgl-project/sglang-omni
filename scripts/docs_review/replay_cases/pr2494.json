@@ -1,0 +1,113 @@
+[
+  {
+    "sample_id": "pr2494-r1",
+    "pull_request_number": 2494,
+    "base_commit_sha": "7a65bdd09029e3e0af8993c9a7d7e126191029db",
+    "head_commit_sha": "4c777fee5ee1d8945b9da6b815662a591b05b7d5",
+    "review_cutoff_time": "2026-10-05T09:31:04Z",
+    "split": "calibration",
+    "title": "[XPU] Enable dots.tts base, mf, and soar on Intel GPU",
+    "merged_at": "2026-10-06T11:24:49Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4182536430",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_xpu.md",
+        "line_start": 217,
+        "line_end": 219,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Suggests a code change; the doc caveat is accurate at this commit.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2494#discussion_r4182536430"
+      },
+      {
+        "defect_id": "c4182536711",
+        "rule_id": "NO_DUPLICATED_SHARED_CONTENT",
+        "file_path": "docs/cookbook/dots_tts.md",
+        "line_start": 24,
+        "line_end": 26,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Reviewer-labeled nit: B60 detail repeats the XPU page; one line suffices.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2494#discussion_r4182536711"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-02T20:37:38Z",
+        "body": "## Summary\n\nEnable the dots.tts family on Intel XPU through its shared SGLang-Omni pipeline:\n\n- `dots-studio/dots.tts-base`\n- `dots-studio/dots.tts-mf`\n- `dots-studio/dots.tts-soar`\n\n\n## Problems addressed\n\n- The XPU dependency manifest omitted `dots.tts`, causing import failures.\n- The latent-engine and vocoder factories required CUDA availability even when serving on XPU.\n- Flow-head and acoustic-tail autocast only covered CUDA, causing Float/BFloat16 mismatches on XPU.\n- Per-request RNG handling treated non-CUDA accelerators as CPU generators, causing an XPU/CPU RNG-state size mismatch in the flow-matching path.\n\n## Changes\n\n- Pin `dots.tts==0.2.1` in `pyproject_xpu.toml`, matching the other platform manifests.\n- Resolve the device for codec loading in the reference-encoder and vocoder factories after the availability guard passes.\n- Enable fp16/bf16 autocast on XPU in the flow head and acoustic DiT tail.\n- Save and restore accelerator RNG state through `torch.get_device_module`, with the matching `device_type` passed to `torch.random.fork_rng`. Retain the CPU RNG branch.\n\n- Preserve explicit `device=\"cpu\"` reference encoding when neither accelerator is available; retain the accelerator availability check for other requests.\n\n## Documentation\n\n- Add the three checkpoints to the Intel XPU installation guide and support list.\n- Document the B60 launch recipes: four MF request slots, and one base/SOAR request slot; include the reference-audio request, backbone graph settings, and XPU acoustic-pool memory behavior.\n- Link the dots.tts cookbook to the XPU recipe and clarify the scope of CUDA memory guidance.\n\n## Verification\n\nThe original checkpoint enabling runs used Intel Arc Pro B60, one card per server, torch 2.13.0+xpu, and SGLang v0.5.20. Each serving script sent a voice-cloning request with reference audio and its transcript. The requested output text was \"Have a nice day and enjoy south california sunshine.\"\n\n| Checkpoint | Serving configurations | Result |\n| --- | --- | --- |\n| `dots-studio/dots.tts-base` | SOAR config with backbone decode graph; eager backbone decode; fully eager | 3/3 passed; faster-whisper/base matched the requested text, alignment 0.95 |\n| `dots-studio/dots.tts-mf` | Eager and XPU graph backbone decode, `max_running_requests=4` | 2/2 passed; faster-whisper/base matched the requested text, alignment 0.95 |\n| `dots-studio/dots.tts-soar` | Stock SOAR config, `num_steps=10`, backbone decode graph | 1/1 passed; faster-whisper/base matched the requested text, alignment 0.97 |\n\nThe two existing CPU reference-encoder factory tests passed with both CUDA and XPU availability probes mocked to false. All repository pre-commit checks passed.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-02T21:27:42Z",
+        "body": "yao-matrix commented:\n\n@Ratish1, pls help take a look, thx very much."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2494#discussion_r4182536430"
+  },
+  {
+    "sample_id": "pr2494-r2",
+    "pull_request_number": 2494,
+    "base_commit_sha": "531ac8a2ac7ededc9f8e3616c170e4705109eacc",
+    "head_commit_sha": "688fe513713da984fbe04acbb9e6de011065b4ef",
+    "review_cutoff_time": "2026-10-05T17:33:54Z",
+    "split": "calibration",
+    "title": "[XPU] Enable dots.tts base, mf, and soar on Intel GPU",
+    "merged_at": "2026-10-06T11:24:49Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4186894296",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/dots_tts.md",
+        "line_start": 73,
+        "line_end": 73,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Doc says startup logs free memory on CUDA and XPU, but allocate_pools calls torch.cuda.mem_get_info only when the device is cuda, so on XPU the log never shows free memory.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2494#discussion_r4186894296"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-02T20:37:38Z",
+        "body": "## Summary\r\n\r\nEnable the dots.tts family on Intel XPU through its shared SGLang-Omni pipeline:\r\n\r\n- `dots-studio/dots.tts-base`\r\n- `dots-studio/dots.tts-mf`\r\n- `dots-studio/dots.tts-soar`\r\n\r\n\r\n## Problems addressed\r\n\r\n- The XPU dependency manifest omitted `dots.tts`, causing import failures.\r\n- The latent-engine and vocoder factories required CUDA availability even when serving on XPU.\r\n- Flow-head and acoustic-tail autocast only covered CUDA, causing Float/BFloat16 mismatches on XPU.\r\n- Per-request RNG handling treated non-CUDA accelerators as CPU generators, causing an XPU/CPU RNG-state size mismatch in the flow-matching path.\r\n\r\n## Changes\r\n\r\n- Pin `dots.tts==0.2.1` in `pyproject_xpu.toml`, matching the other platform manifests.\r\n- Admit XPU in the latent-engine and vocoder factories. Restore main's concrete-device reference-encoder guard, preserving explicit CPU and automatic CPU selection while rejecting unavailable CUDA.\r\n- Enable fp16/bf16 autocast on non-CPU devices in the flow head and acoustic DiT tail.\r\n- Keep rotary position calculations in fp32 under XPU autocast before creating the single-stream DiT solver.\r\n- Save and restore accelerator RNG state through `torch.get_device_module`, with the matching `device_type` passed to `torch.random.fork_rng`. Retain the CPU RNG branch.\r\n- Check acoustic-pool memory through the selected device module on CUDA and XPU, rejecting oversized pools before allocation without silently changing capacity.\r\n- Run the shared single-stream rematerialization test on the host accelerator with `require_device_streams` and `pytest.mark.accelerator`; add XPU RoPE, memory-admission, and RNG regression coverage to the existing test modules.\r\n- Run the DotsTTS flow-head and tail tests in XPU CI.\r\n\r\n## Documentation\r\n\r\n- Add the three checkpoints to the Intel XPU installation guide and support list.\r\n- Document the B60 launch recipes: four MF request slots, and one base/SOAR request slot; include the reference-audio request, backbone graph settings, and XPU acoustic-pool memory admission.\r\n- Link the dots.tts cookbook to the XPU recipe and describe memory admission on both CUDA and XPU.\r\n- Rebase onto current main and preserve its Qwen3-TTS codec-decoding documentation while resolving the XPU guide conflict.\r\n\r\n## Co-authors\r\n- @AnuSajikumar6264: Incorporates the fp32 RoPE guard, XPU acoustic-pool memory admission, and regression tests from @AnuSajikumar6264's #2412. \r\n\r\n## Verification\r\n\r\nThe original checkpoint enabling runs used Intel Arc Pro B60, one card per server, torch 2.13.0+xpu, and SGLang v0.5.20. Each serving script sent a voice-cloning request with reference audio and its transcript. The requested output text was \"Have a nice day and enjoy south california sunshine.\"\r\n\r\n| Checkpoint | Serving configurations | Result |\r\n| --- | --- | --- |\r\n| `dots-studio/dots.tts-base` | SOAR config with backbone decode graph; eager backbone decode; fully eager | 3/3 passed; faster-whisper/base matched the requested text, alignment 0.95 |\r\n| `dots-studio/dots.tts-mf` | Eager and XPU graph backbone decode, `max_running_requests=4` | 2/2 passed; faster-whisper/base matched the requested text, alignment 0.95 |\r\n| `dots-studio/dots.tts-soar` | Stock SOAR config, `num_steps=10`, backbone decode graph | 1/1 passed; faster-whisper/base matched the requested text, alignment 0.97 |\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-02T21:27:42Z",
+        "body": "yao-matrix commented:\n\n@Ratish1, pls help take a look, thx very much."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-05T09:31:04Z",
+        "body": "Ratish1 commented on docs/get_started/installation_xpu.md:219:\n\n#2412 runs this precheck on xpu too through mem_get_info, which turns the oversized-pool oom into the startup admission error; bringing that over through the device module would let this caveat go."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-05T09:31:06Z",
+        "body": "Ratish1 commented on docs/cookbook/dots_tts.md:26:\n\nnit: the b60 detail is on the xpu page already, so one line like the other cookbooks is enough here:\n\n```suggestion\nFor Intel GPUs, follow the [dots.tts XPU recipe](../get_started/installation_xpu.md#dotstts-text-to-speech-single-xpu).\n```"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-05T14:16:16Z",
+        "body": "Ratish1 commented:\n\nthanks for enabling dots.tts on xpu. #2412 from @AnuSajikumar6264 targets the same three checkpoints and has pieces this pr is missing: the rope fp32 guard under xpu autocast, the xpu acoustic-pool memory gate, and tests for those and the seed replay. can we add them as a co-author and bring that code in here, so one pr carries it all?,  also could you  rebase on main for the docs conflict."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-05T16:58:17Z",
+        "body": "yao-matrix commented:\n\n@Ratish1 , already merged the missing logics from https://github.com/sgl-project/sglang-omni/pull/2412 from @AnuSajikumar6264, and added @AnuSajikumar6264 as co-author, pls help take another look, thx."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2494#discussion_r4186894296"
+  }
+]

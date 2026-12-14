@@ -1,0 +1,44 @@
+[
+  {
+    "sample_id": "pr4751-r1",
+    "pull_request_number": 4751,
+    "base_commit_sha": "d1e437f52878e37fc22749e659a1fc58955d5db5",
+    "head_commit_sha": "4b5bedf11426a5f78f8cd61693c40495e63e5c3b",
+    "review_cutoff_time": "2026-11-29T21:06:17Z",
+    "split": "held_out",
+    "title": "[Docs] Add the H200 high-load throughput of the Whisper speculative config's encoder batch 2",
+    "merged_at": "2026-11-30T05:46:44Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4733175791",
+        "rule_id": null,
+        "file_path": "docs/cookbook/whisper_asr.md",
+        "line_start": 146,
+        "line_end": 146,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "nit",
+        "note": "Explanation attributes batch-2 gain to the draft; the no-draft legs also improved.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4751#discussion_r4733175791"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-27T18:42:25Z",
+        "body": "## Motivation\n\nFollow-up to the review on #4619: the cookbook's `--config` command now runs the encoder at batch 2, but the throughput table next to it was measured at batch 8, and the estimated cost of batch 2 at high load (about 8 ms of encoder time per clip against 6.5 ms) was not measured. Measured on one H200, batch 2 is faster at c32 and c64, not slower.\n\n## Modifications\n\n- `docs/cookbook/whisper_asr.md`: add the draft's fresh-audio c32/c64 throughput and p95 with batch 2 next to batch 8, and drop the claim that 8 \"keeps the encoder fast enough at high concurrency without a draft\", which the same card does not support (numbers below). The pipeline default is unchanged; changing it would be a separate PR.\n\n## Related Issues\n\n#2941 (P8.8), #4619\n\n## Accuracy Test\n\nCorpus WER 0.0365 in every leg (pipecat STT, 999 of 1,000 clips scored), 0.0138 on SeedTTS EN; no failed requests.\n\n## Benchmark & Profiling\n\nOne H200 (node-radixark-16-0000), main d1e437f52, the cookbook table's dataset and passes: pipecat-ai/stt-benchmark-data 1,000 English clips, encoder cache at one entry (`pre_lm_cache_max_entries: 1`) and radix cache off (`disable_radix_cache: true`), one warmup and one measured pass per concurrency, no streaming. Server: `examples/configs/whisper_large_v3_speculative.yaml` with `pre_lm_max_batch_size` set per leg; client: `python -m benchmarks.eval.benchmark_asr_stt_benchmark --model-path openai/whisper-large-v3 --concurrencies 32,64 --repeats 1 --warmup`. Draft legs in order 8, 2, 2, 8:\n\n| Draft | c32 req/s | c32 p95 (s) | c64 req/s | c64 p95 (s) |\n|---|---:|---:|---:|---:|\n| batch 8 | 71.6, 70.7 | 0.631, 0.635 | 76.4, 77.8 | 1.141, 1.158 |\n| batch 2 | 82.7, 82.3 | 0.555, 0.573 | 92.1, 91.3 | 1.007, 1.033 |\n\nDraft batch 8 is within 3% of the existing table (69.4 / 77.2 req/s).\n\nWithout the draft, same card, legs 8, 2, 8, 2 (the first 8 leg ran c32/c64 only, so c96 and SeedTTS have one batch-8 value), also at c96, plus a CI-like pass (1,088 SeedTTS EN clips at c96 after a warmup, encoder cache off, so stricter than CI):\n\n| No draft | c32 req/s | c64 req/s | c96 req/s | SeedTTS EN c96 req/s |\n|---|---:|---:|---:|---:|\n| batch 8 | 61.5, 62.0 | 73.5, 71.1 | 61.7 | 95.0 |\n| batch 2 | 66.3, 65.8 | 79.6, 80.9 | 71.2, 73.5 | 102.4, 104.8 |\n\nBatch 2 is faster without the draft too. This PR does not change the pipeline default; that would be a separate code change.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\n- [ ] Add unit tests. (Docs only.)\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## Contributor checklist\n\n- Purpose: Add the measured high-load throughput of the speculative config's encoder batch 2 and remove an unsupported claim about batch 8.\n- Reviewed the final diff: yes\n- Checks: pre-commit run --files docs/cookbook/whisper_asr.md \u2014 passed\n- Untested: no-draft batch 2 on the CI H100 runner; repeated audio and c1/c8 with batch 2.\n- Performance:\n  - Baseline commit: d1e437f52 with `pre_lm_max_batch_size: 8`\n  - Head commit: d1e437f52 with `pre_lm_max_batch_size: 2` (the shipped speculative config plus the cache overrides above); this PR changes docs only\n  - Before: 71.6 / 70.7 req/s at c32, 76.4 / 77.8 at c64 (draft)\n  - After: 82.7 / 82.3 req/s at c32, 92.1 / 91.3 at c64 (draft)\n  - Unit: requests per second; p95 latency in seconds\n  - Command: as in Benchmark & Profiling\n  - Hardware: 1x H200\n  - Software: sglang-omni main d1e437f52\n  - Model: openai/whisper-large-v3 with wilsonzheng0327/Whisper-large-v3-distil-draft\n  - Dataset: pipecat-ai/stt-benchmark-data, 1,000 English clips\n  - Config: examples/configs/whisper_large_v3_speculative.yaml, encoder cache at one entry, radix cache off\n  - Load: concurrency 32 and 64\n  - Repeats: two legs per setting, ABBA\n  - Raw results: result.json per leg, kept locally; available on request\n  - Quality: corpus WER 0.0365 in every leg, no failures\n  - Conditions comparable: yes\n  - Baseline choice: pipecat STT to match the cookbook table this sentence sits next to\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-27T19:04:28Z",
+        "body": "HaolingPu commented:\n\n@WilsonZheng0327 This is the c32/c64 follow-up you asked for on #4619. Batch 2 is faster on H200, so the cookbook paragraph now gives those numbers and drops the batch-8 claim. Could you take a look and add a CI label? Docs only, so `run-lint-only` should be enough."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4751#discussion_r4733175791"
+  }
+]

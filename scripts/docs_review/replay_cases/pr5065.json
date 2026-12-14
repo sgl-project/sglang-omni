@@ -1,0 +1,39 @@
+[
+  {
+    "sample_id": "pr5065-r1",
+    "pull_request_number": 5065,
+    "base_commit_sha": "03f84fd7e3938294f500e2456b78f9b70745b04d",
+    "head_commit_sha": "8440b45bddc50739aafcfcf026f7d0a968f5db82",
+    "review_cutoff_time": "2026-12-07T15:55:21Z",
+    "split": "held_out",
+    "title": "[XPU] Enable Fish Audio Drama 3 on Intel XPU",
+    "merged_at": "2026-12-08T04:04:59Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4827979404",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/other_platforms/installation_xpu.md",
+        "line_start": 775,
+        "line_end": 775,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "defect",
+        "note": "The text claims the second pip command carries every other dependency the two packages declare, but descript-audiotools also declares ipython, rich and matplotlib, and rich is imported at module scope on import dac.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5065#discussion_r4827979404"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-07T06:11:25Z",
+        "body": "## Motivation\r\n\r\nFish Audio Drama 3 does not serve on Intel XPU. The XPU manifest names none of the dependencies its codec loader needs, and the GDN prefill CUDA graphs lose the device during capture, so a server following the [cookbook](https://sgl-project.github.io/sglang-omni/cookbook/fishaudio_drama3.html) never starts.\r\n\r\n## Modifications\r\n\r\n- Document the codec packages as a model-specific install instead of an XPU manifest extra. `descript-audiotools==0.7.2` declares `protobuf<3.20` while the manifest's `onnx>=1.18.0` needs `protobuf>=4.25.1`, so naming them as an extra makes the whole XPU install unresolvable. The cap is stale: the only protobuf use in the package is a function-local import inside its optional ViSQOL metric, and the `tensorboard` it depends on itself requires `protobuf>=6.31.1`. The guide installs the two packages with `--no-deps` and then names every other dependency they declare, so nothing needed at runtime is omitted and the XPU stack keeps its protobuf. `pyproject_xpu.toml` is unchanged.\r\n- Gate the GDN prefill graphs on a new `supports_graph_captured_gdn_extend()` platform hook, `True` everywhere except XPU. The captured extend pads unused chunk rows past the end of every sequence so the boundary checks skip them; on Level Zero those block pointers lose the device instead. Drama 3 now reports the platform as the reason it turned the graphs off, and an explicit `--tts_engine.factory.gdn_prefill_cuda_graphs false` keeps its own reason.\r\n- Document the four-card recipe in the Intel XPU guide. The 37.0 GiB of engine weights need `--tts_engine.tp_size 4`, and the vocoder needs a larger share than its 0.15 default because 0.15 of a 24 GB card leaves fewer padded frames than one `max_new_tokens=2048` request.\r\n- Add `tests/unit_test/fishaudio_drama3/test_xpu_gdn_prefill_graph_gate.py` and register it in the XPU lane.\r\n\r\nNo CUDA, NPU or CPU behaviour changes: the hook defaults to the current behaviour and only XPU overrides it.\r\n\r\n## Related Issues\r\n\r\nFollows #1588.\r\n\r\n## Accuracy Test\r\n\r\nServed on 8x Intel Arc Pro B60 (23.91 GiB each), torch 2.14.0+xpu, SGLang 0.5.23, engine TP=4 on four cards with preprocessing and the vocoder on their own. Checkpoint `fishaudio/drama-3@78e5ab79e49aa9a25abe8799eff2c4d73a1c3216` with the pinned `fishaudio/s2-pro@1de9996b6be38b745688de084d87a5633f714e4e` codec. Generated audio transcribed with a local Whisper large-v3.\r\n\r\n| Request | Result | Audio | Transcript |\r\n| --- | --- | --- | --- |\r\n| `/v1/audio/speech` plain | 200 | 1.115 s, 44.1 kHz mono, finite | `Hello, how are you?` \u2014 matches the input |\r\n| `references` voice cloning | 200 | 3.111 s, finite | `Get the trust fund to the bank early.` \u2014 matches the input |\r\n| `stream` with `pcm` | 200 | 1.997 s, finite | `Streaming, check one, two, three.` \u2014 matches the input |\r\n\r\nBlock-FP8 experts load as `quant=bsgemm-moe`, 9.69 GiB per rank. Prefill, first-frame, reference-encode and vocoder window graphs all capture on XPU. The codebook samplers, the fused tower layers and the codec transformer run their PyTorch paths and log that at startup, as on any non-CUDA platform.\r\n\r\n| Check | Result |\r\n| --- | --- |\r\n| `pre-commit run --files` on the changed files | passed |\r\n| `tests/unit_test/fishaudio_drama3/test_xpu_gdn_prefill_graph_gate.py` | 5 passed |\r\n| `tests/unit_test/fishaudio_drama3/` | 643 passed, 15 failed, 188 skipped; the same 15 fail unchanged on `main` in this environment, which has no CUDA |\r\n| `tests/unit_test/test_platforms.py`, `tests/unit_test/xpu/test_device_layer.py` | 45 passed |\r\n| `tests/unit_test/xpu/test_install_script.py` | 3 passed |\r\n| `pip install --dry-run -e .` on the XPU manifest | resolves |\r\n| `pip install --dry-run` of the two documented codec commands | resolves, and leaves torch, numpy and protobuf untouched |\r\n\r\n## Benchmark & Profiling\r\n\r\nNot a performance change. For reference, on an otherwise idle host a 74-character request returned 4.83 to 5.39 s of audio in 2.41 to 2.69 s of wall time over three runs. Resident memory was 18.38 GiB per engine rank (20.12 GiB on rank 0), 2.77 GiB for preprocessing and 3.79 GiB for the vocoder.\r\n\r\n## Known limitations\r\n\r\n- `drama-3-int4` stays CUDA-only: its dense layers need GPTQ-Marlin, which has no XPU kernel.\r\n- The GDN prefill graphs stay off on XPU, so prefill replays without the captured linear-attention extend.\r\n- Untested: concurrency above one request, the `previous_takes` editing path, and the Docker image, which was not rebuilt.\r\n\r\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\r\n\r\ncc: @siju-samuel\r\n\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5065#discussion_r4827979404"
+  }
+]

@@ -1,0 +1,93 @@
+[
+  {
+    "sample_id": "pr2865-r1",
+    "pull_request_number": 2865,
+    "base_commit_sha": "bcd0d8c6831c146b4f0a5bd726b8062f777543e4",
+    "head_commit_sha": "cfb8d4a8c2beca0a965b44fea0588220899ea5d7",
+    "review_cutoff_time": "2026-10-23T02:06:43Z",
+    "split": "calibration",
+    "title": "[NPU] Configure per-stream host queues for Qwen3-ASR",
+    "merged_at": "2026-10-26T14:21:46Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4355416885",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 24,
+        "line_end": 35,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Hard line-wrap style preference.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2865#discussion_r4355416885"
+      },
+      {
+        "defect_id": "c4355467231",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 24,
+        "line_end": 29,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Requests a why/what/limitations ordering; content not wrong.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2865#discussion_r4355467231"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-16T03:32:29Z",
+        "body": "## Motivation\r\n\r\nQwen3-ASR pre-LM encoding and decoding submit work on separate NPU streams, but a shared host task queue can couple their submission and cause stalls. Configure per-stream host queues before worker startup.\r\n\r\n## Modifications\r\n\r\n- Default `PER_STREAM_QUEUE=1` for the Qwen3-ASR NPU pipeline while respecting explicit environment settings.\r\n- Reject incompatible queue or launch-blocking settings when pre-LM encoding and encoder/decode graphs are enabled.\r\n- Add configuration tests and document the runtime requirements.\r\n\r\nRelated: #2160.\r\n\r\n## Testing\r\n\r\nLocal configuration checks passed."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2865#discussion_r4355416885"
+  },
+  {
+    "sample_id": "pr2865-r2",
+    "pull_request_number": 2865,
+    "base_commit_sha": "bcd0d8c6831c146b4f0a5bd726b8062f777543e4",
+    "head_commit_sha": "797747ad87deb61d6434993d622754c94a9a9046",
+    "review_cutoff_time": "2026-10-23T11:29:09Z",
+    "split": "calibration",
+    "title": "[NPU] Configure per-stream host queues for Qwen3-ASR",
+    "merged_at": "2026-10-26T14:21:46Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4359031830",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 22,
+        "line_end": 30,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Placement preference: move the Ascend section to the NPU guide.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2865#discussion_r4359031830"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-16T03:32:29Z",
+        "body": "## Motivation\r\n\r\nQwen3-ASR pre-LM encoding and decoding submit work on separate NPU streams, but a shared host task queue can couple their submission and cause stalls. Configure per-stream host queues before worker startup.\r\n\r\n## Modifications\r\n\r\n- Default `PER_STREAM_QUEUE=1` for the Qwen3-ASR NPU pipeline while respecting explicit environment settings.\r\n- Reject incompatible queue or launch-blocking settings when pre-LM encoding and encoder/decode graphs are enabled.\r\n- Add configuration tests and document the runtime requirements.\r\n\r\nRelated: #2160.\r\n\r\n## Testing\r\n\r\nLocal configuration checks passed."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T02:06:43Z",
+        "body": "ping1jing2 commented on docs/cookbook/qwen3_asr.md:35:\n\nCould we avoid this style of docs writing? Line breaks should only be used when they\u2019re actually needed, such as at the end of a paragraph."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T02:17:13Z",
+        "body": "ping1jing2 commented on docs/cookbook/qwen3_asr.md:29:\n\nYou explain **what we should do or choose for these vars**, but i still suggest to add **why we need to add these vars** first, then **what we should do in usual cases** and **limitation/restriction of special cases**"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2865#discussion_r4359031830"
+  }
+]

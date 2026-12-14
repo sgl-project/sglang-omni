@@ -1,0 +1,39 @@
+[
+  {
+    "sample_id": "pr4915-r1",
+    "pull_request_number": 4915,
+    "base_commit_sha": "681d45ba65e81c4653666b2764181af8da47d18f",
+    "head_commit_sha": "98a334aad4c7bb572aa56e9ae8f715fb661a95f5",
+    "review_cutoff_time": "2026-12-02T16:56:05Z",
+    "split": "held_out",
+    "title": "[Speculative] Return acceptance statistics for chunked long-audio transcriptions",
+    "merged_at": "2026-12-03T02:11:42Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4773101187",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 344,
+        "line_end": 344,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "nit",
+        "note": "Reviewer-labeled optional nit: clarify plain-fallback chunks add nothing to sums.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4915#discussion_r4773101187"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-02T09:01:22Z",
+        "body": "## Motivation\r\n\r\n#2941 P0.13 notes that per-request acceptance statistics do not cover chunked long audio, and the Qwen3-ASR and Whisper cookbooks say so: \"Audio long enough to be transcribed in chunks returns none.\"\r\n\r\nA non-streamed upload longer than `audio_chunking.max_audio_clip_s` (30 s by default) is transcribed as one engine request per chunk. Every chunk's result carries `spec_tokens_details`, but `transcribe_audio_chunks` kept only the text and the finish reason. So on one server with a draft, `return_spec_tokens_details=true` returns `sglext.spec_tokens_details` for a 20 s clip and no `sglext` at all for a 40 s one, with nothing in the response to say why. Long audio is where decoding dominates and the draft gains the most, so it is the case where a client most wants the number.\r\n\r\n## Modifications\r\n\r\n- `sglang_omni/serve/transcriptions.py`: `transcribe_audio_chunks` returns the kept chunks' statistics summed, next to the texts and the finish reason, and `assemble_chunked_response` puts them in `sglext` on `json` and `verbose_json` when the request asks. `chunked_spec_tokens_details` does the sum:\r\n  - `spec_verify_ct`, `spec_num_correct_drafts` and `spec_num_proposed_drafts` add up.\r\n  - `spec_correct_drafts_histogram` adds element-wise. A request's histogram only grows to the most drafts one of its verifies accepted, so chunks differ in length and the shorter ones are padded.\r\n  - `spec_accept_length` is the upload's output tokens over its verifies. Each chunk reports tokens over verifies, so the sum weights each chunk by its `spec_verify_ct`; a plain mean of chunk means would overweight short chunks.\r\n  - `spec_accept_rate` and `spec_num_proposed_drafts` are left out when any chunk leaves them out, as a single request does under an adaptive draft width.\r\n  - A chunk with no statistics (silent, or decoded without a verify) adds nothing, and an upload whose chunks all report none returns no `sglext`, as before.\r\n  - A chunk retried without context (Whisper's degenerate-loop retry) counts its kept decode only, the same rule `finish_reason` already follows.\r\n- `docs/cookbook/qwen3_asr.md`, `docs/cookbook/whisper_asr.md`: the acceptance paragraph says what a chunked upload returns. The Fun-ASR and MOSS-TD cookbooks carry the same sentence, but neither model declares `allow_audio_chunking`, so they are left as they are.\r\n- `tests/unit_test/serve/test_openai_api.py`: four tests, below.\r\n\r\nNo engine, scheduler or draft code changes. A server without a draft, a request without the flag, and `response_format=text` return what they did.\r\n\r\n## Related Issues\r\n\r\n#2941 (P0.13, \"Chunked long audio is not covered per request\"). Follows #3492, #3672 and #4373.\r\n\r\n## Accuracy Test\r\n\r\nNot applicable: the change only reads statistics the engine already produces and does not touch decoding.\r\n\r\nUnit tests, run on macOS (CPU) against SGLang 0.5.23 installed from source:\r\n\r\n```bash\r\npython -m pytest tests/unit_test/serve/test_openai_api.py -q\r\n```\r\n\r\n| Tree | Result |\r\n|---|---|\r\n| main (`681d45ba`) | 230 passed, 2 skipped, 1 failed |\r\n| this PR | 237 passed, 2 skipped, 1 failed |\r\n\r\nThe one failure on both trees is `test_long_m4a_is_probed_and_chunked`, which needs TorchCodec to decode m4a and my local environment does not have it. The 7 new cases:\r\n\r\n- `test_chunked_transcription_sums_its_chunks_spec_tokens_details`: three chunks, one with a longer histogram and one reporting none; the upload's accept length is 17 tokens over 5 verifies (3.4), not the 3.25 mean of the chunk means.\r\n- `test_chunked_spec_tokens_details_omit_the_rate_a_chunk_does_not_report`: one chunk without a proposed count drops the rate fields for the upload.\r\n- `test_chunked_spec_tokens_details_count_a_retried_chunk_once`: a Whisper chunk retried without context reports the retry's statistics only.\r\n- `test_long_audio_returns_spec_tokens_details_only_when_requested`: through `POST /v1/audio/transcriptions`, for `json` and `verbose_json`, with and without the flag.\r\n\r\nWith the `transcriptions.py` change reverted, the 5 cases that expect statistics fail and the 2 that expect none pass.\r\n\r\nNot run: a live server with a draft. I have not yet sent a long upload to a GPU server and compared `sglext` with the per-chunk values in the scheduler log.\r\n\r\n## Benchmark & Profiling\r\n\r\nNot applicable. The sum runs once per upload over at most a few hundred small dicts.\r\n\r\n## Checklist\r\n\r\n- [x] Format your code according with pre-commit.\r\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\r\n- [x] Add unit tests.\r\n- [x] Update documentation / docstrings / example tutorials as needed.\r\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\r\n\r\n## Contributor checklist\r\n\r\n- Purpose: Return summed speculative decoding statistics for chunked long-audio transcriptions, and say so in the two cookbooks that said none are returned.\r\n- Reviewed the final diff: Yes\r\n- Checks: `pre-commit run --files docs/cookbook/qwen3_asr.md docs/cookbook/whisper_asr.md sglang_omni/serve/transcriptions.py tests/unit_test/serve/test_openai_api.py` \u2014 passed; `python -m pytest tests/unit_test/serve/test_openai_api.py -q` \u2014 237 passed, 2 skipped, 1 failed (`test_long_m4a_is_probed_and_chunked`, fails the same way on main without TorchCodec)\r\n- Untested: a live GPU server with a draft; `pre-commit run --all-files` (ran on the changed files only)\r\n- Performance: not applicable"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4915#discussion_r4773101187"
+  }
+]

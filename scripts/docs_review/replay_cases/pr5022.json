@@ -1,0 +1,42 @@
+[
+  {
+    "sample_id": "pr5022-r1",
+    "pull_request_number": 5022,
+    "base_commit_sha": "e5b99aba7fa6a59ae33706ba431b872233e5c324",
+    "head_commit_sha": "7817983b9643cd6e93866fc4b8ef4a8357143e73",
+    "review_cutoff_time": "2026-12-07T00:27:30Z",
+    "split": "held_out",
+    "title": "[Speculative] Apply presence_penalty exactly in verify, and accept it on the chat API",
+    "merged_at": "2026-12-10T07:55:29Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4819693756",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/basic_usage/omni.md",
+        "line_start": 370,
+        "line_end": 370,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The presence_penalty row says it is served 'including under a draft', but Ming-3.0-audio-flash's DFlash draft, Qwen3-Omni's wider EAGLE3 tree and non-CUDA drafts refuse it with HTTP 400; name the exception.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5022#discussion_r4819693756"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-05T20:11:13Z",
+        "body": "```\r\n## Motivation\r\n\r\nSupport `presence_penalty` under speculative decoding. SGLang's existing penalizers do not track the exact token history of each verify row.\r\n\r\nPresence penalty only requires token membership, allowing it to reuse the committed history and draft-prefix logic from repetition penalty. `frequency_penalty` remains unsupported.\r\n\r\n## Modifications\r\n\r\n- Add row-wise presence penalty using committed tokens and preceding draft tokens.\r\n- Apply presence penalty before repetition penalty, matching SGLang's operation order.\r\n- Transfer penalty ownership on the speculative path while preserving native penalization on plain decode.\r\n- Handle retained output history during re-prefill after retraction.\r\n- Expose `presence_penalty` through the chat API for Qwen3-Omni, MiniCPM-o, and Ming-3.0-audio-flash.\r\n- Preserve backward compatibility of client `SamplingParams` positional arguments.\r\n- Fix a pre-existing `array(\"q\")` padding error in speculative history restoration.\r\n- Keep compact DSpark and `frequency_penalty` unsupported.\r\n\r\n## Related Issues\r\n\r\n- #2941\r\n- #4850\r\n- #4087\r\n\r\n## Accuracy Test\r\n\r\n### Unit Tests\r\n\r\nA100-SXM4-80GB, commit `3c6124a2`.\r\n\r\n| Test | Result |\r\n|---|---|\r\n| Sampler and history tests | 13 passed |\r\n| Four affected test files | 481 passed, 2 skipped |\r\n| Full unit suite | 15,375 passed, 38 failed, 414 skipped, 2 errors |\r\n| Isolated failure reruns (branch and merge base) | 12 failed, 23 passed on both |\r\n\r\nNo branch-specific failures were reproduced in the isolated reruns. Both revisions also reproduced the same two collection errors.\r\n\r\nCoverage includes FP32/BF16, positive and negative penalties, combined presence and repetition penalties, retained history, out-of-vocabulary tokens, and API parameter propagation.\r\n\r\nClient positional compatibility was separately verified on `7817983b`; pytest has not been rerun on this commit.\r\n\r\n### End-to-End Tests\r\n\r\nQwen3-Omni-30B-A3B-Instruct, A100 PCIe, earlier branch revision.\r\n\r\nThree prompts with `presence_penalty` values of -0.5, 0.0, and 0.5.\r\n\r\n| Test | Plain | DFlash | EAGLE3 |\r\n|---|---|---|---|\r\n| Greedy requests completed | 9/9 | 9/9 | 9/9 |\r\n| Sampled requests completed | 9/9 | 9/9 | 9/9 |\r\n| Speculative verification exercised | N/A | 9/9 | 9/9 |\r\n| Output changed with penalty 0.5 | 2/3 | 2/3 | 2/3 |\r\n\r\n- **Greedy comparison:** DFlash and EAGLE3 matched 9/9; both matched plain decode 6/9. Differences also occurred at zero penalty. Exact output parity is not established.\r\n- **Ownership transfer:** Negative control confirmed that SGLang's native presence penalty was disabled when speculative verification took ownership.\r\n- **Forced retraction:** 9/9 requests completed across 37 retraction events and 825 verify steps, with no HTTP 500 or logged runtime errors.\r\n\r\n### Remaining Validation\r\n\r\n- CI and E2E tests on the latest commit.\r\n- Logits-level parity after retraction.\r\n- MiniCPM-o and Ming-3.0-audio-flash E2E smoke tests.\r\n- Sampled output equivalence and validation on additional hardware.\r\n\r\n## Benchmark & Profiling\r\n\r\nNo performance measurements or claims.\r\n\r\n## Checklist\r\n\r\n- [x] Pre-commit checks passed.\r\n- [x] Added unit tests.\r\n- [x] Updated documentation and docstrings as needed.\r\n- [ ] Latest revision CI and E2E validation.\r\n- [ ] Throughput and latency benchmarks, if required.\r\n```"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-06T01:26:36Z",
+        "body": "Zheyuan-Lin commented:\n\n@WilsonZheng0327 The PR is ready for review. Could you help add the appropriate CI labels and take a look when you have a chance? Thanks!"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5022#discussion_r4819693756"
+  }
+]

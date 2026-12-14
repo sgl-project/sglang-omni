@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr4474-r1",
+    "pull_request_number": 4474,
+    "base_commit_sha": "ab052241c106ee42f0db6fa30807cc8d3e1216e8",
+    "head_commit_sha": "79f8ebbbdb82699d81d2d326789aaa40375bce05",
+    "review_cutoff_time": "2026-11-22T19:55:11Z",
+    "split": "calibration",
+    "title": "[Speculative][Ming3-ASR] Serve sampled and penalized requests under the DSpark draft",
+    "merged_at": "2026-11-23T21:44:20Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4659729118",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/ming3_asr.md",
+        "line_start": 20,
+        "line_end": 20,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Doc lists top_p among sampling controls that run under the draft, but the transcription form forwards only temperature and repetition_penalty, so top_p is silently ignored.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4474#discussion_r4659729118"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-22T08:27:28Z",
+        "body": "Stacked on #4406, which serves Ming-3.0-asr-tiny from a Hugging Face model ID. Only the last commit is new; review it after #4406.\n\n## Motivation\n\n#2941's \"No new failures\" gate for turning Ming-3.0-asr-tiny's DSpark draft on by default requires every request a server without the draft accepts to succeed with it. A 25-request probe of the transcription API found five that do not:\n\n- three set `temperature` to 0.7 (alone, with `seed`, and with `top_p`) and get HTTP 400 \"DSpark decoding requires temperature=0\", from Ming's own request builder;\n- two set `repetition_penalty` (streamed and not) and get HTTP 400 \"Speculative decoding does not support repetition_penalty\".\n\nSGLang's DSpark worker verifies sampled requests itself: it keeps per-request temperatures and a greedy mask through the draft proposal and the accept step. Its verify does not apply `repetition_penalty`. The shared exact verify penalty (#3989) does, through `SpeculativeTargetWorker`, which DSpark verify goes through as DFlash does.\n\n## Modifications\n\n- `sglang_omni/models/ming3_asr/stages.py`:\n  - drops the `temperature=0` refusal under DSpark;\n  - names `\"verify_logits\"` as the runner's `repetition_penalty` owner under DSpark, as Qwen3-ASR, MOSS-TD and Fun-ASR do under DFlash.\n- `tests/unit_test/ming3_asr/test_ming3_asr_pipeline.py`: the DSpark factory test builds a sampled, penalized request and checks the owner.\n\n## Related Issues\n\n#2941 (Ming-3.0-asr-tiny: No new failures). Follows #3660, which added DSpark greedy-only, and #3989, which added the shared verify penalty.\n\n## Accuracy Test\n\nOne H100 per server, SGLang 0.5.23, this branch, the registry's DSpark draft (`wirybeaver/Ming-3.0-asr-tiny-dspark@3c4d61f6b0`) against `disable_speculative_decoding`. The two servers ran at the same time on the node's two GPUs. Clips are SeedTTS reference audio: the first 400 unique English and 300 unique Chinese.\n\n**Request options.** The same 25 requests get the same status from both servers:\n- response formats, streaming, `language`;\n- `temperature`, `seed` with `temperature`, `top_p`;\n- `repetition_penalty`, streamed and not;\n- `max_new_tokens`, including 10M, and audio past the length limit.\n\n`seed` has no effect with or without the draft, because the transcription endpoint does not pass it to the model.\n\n**`repetition_penalty`.** Counts are transcripts whose normalized text differs.\n\n| Comparison | EN, 1 request | EN, 8 requests | ZH, 1 request |\n|---|---:|---:|---:|\n| Draft vs no draft, no penalty (the noise floor) | 0 / 400 | 3 / 400 | 0 / 300 |\n| Draft vs no draft, both `repetition_penalty=1.2` | 1 / 400 | 4 / 400 | 0 / 300 |\n| Draft vs no draft, both 2.0 | 6 / 400 | | |\n| No draft, 1.2 vs no penalty | 15 / 400 | | 2 / 300 |\n| Draft, 1.2 vs no penalty | 14 / 400 | | 2 / 300 |\n| No draft, 2.0 vs no penalty | 140 / 400 | | |\n| Draft, 2.0 vs no penalty | 141 / 400 | | |\n\n- The draft follows the penalized output. It differs from the penalized server without the draft about as often as the two servers differ with no penalty, while the penalty itself changes 15 and 140 transcripts.\n- English WER at 2.0 is 6.30% without the draft and 6.39% with it. At 1.2 it is 1.36% and 1.32%; with no penalty, 1.25% on both.\n\n**`temperature=0.7`.** Sampled transcripts vary between runs, so each side ran six English and four Chinese passes, at 4 concurrent requests:\n\n| Split | No draft, per pass | Mean | Draft, per pass | Mean |\n|---|---|---:|---|---:|\n| EN WER | 1.25, 1.31, 1.29, 1.61, 1.67, 1.63% | 1.46% | 1.71, 1.65, 1.54, 1.52, 1.44, 1.50% | 1.56% |\n| ZH CER | 0.62, 0.72, 0.79, 0.85% | 0.75% | 0.83, 0.81, 0.59, 0.74% | 0.74% |\n\n- The draft is within the run-to-run spread without it.\n- Greedy WER is 1.25% EN and 0.53% ZH on both servers.\n- No request failed.\n\n## Benchmark & Profiling\n\nSame runs:\n\n| Request | No draft | Draft |\n|---|---:|---:|\n| EN, greedy, 1 request | 8.2 req/s | 10.1 |\n| EN, `repetition_penalty=1.2`, 1 request | 9.9 | 11.5 |\n| EN, `repetition_penalty=1.2`, 8 requests | 28.1 | 34.4 |\n| EN, `temperature=0.7`, 4 requests | 13.0\u201318.8 | 15.8\u201327.0 |\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4474#discussion_r4659729118"
+  }
+]

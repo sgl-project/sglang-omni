@@ -1,0 +1,57 @@
+[
+  {
+    "sample_id": "pr3491-r1",
+    "pull_request_number": 3491,
+    "base_commit_sha": "f9fa6947514799645adbeae9878d31f5f824cb73",
+    "head_commit_sha": "ad476f77b0199608855efad4ff6c365b464e8c72",
+    "review_cutoff_time": "2026-11-04T06:03:03Z",
+    "split": "calibration",
+    "title": "[Speculative][P0.16] Let one engine setting turn off a stage's draft",
+    "merged_at": "2026-11-04T19:26:00Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4464185908",
+        "rule_id": null,
+        "file_path": "docs/developer_reference/config.md",
+        "line_start": 95,
+        "line_end": 98,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "nit",
+        "note": "Asks to state the engine.speculative_* precondition; current text is accurate.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3491#discussion_r4464185908"
+      },
+      {
+        "defect_id": "c4464189213",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 175,
+        "line_end": 175,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "nit",
+        "note": "Clarity: show the full command and the sweep's settings.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3491#discussion_r4464189213"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-04T03:32:25Z",
+        "body": "## Motivation\n\n#2941 turns drafts on by default for each model that passes its gates, and Qwen3-ASR is the first. A draft can still lose at high concurrency: on SeedTTS clips on one H200, Qwen3-ASR's DFlash draft gives no speedup at c32 and is about 10% slower at c64. Users at such a load need one setting that turns the draft off. Today they would have to clear `speculative_algorithm`, the draft path, its revision and the block size one by one. Clearing only `speculative_algorithm` does not work for every model, because Fun-CosyVoice3 turns DSpark on from the draft path alone.\n\n## Modifications\n\n- `EngineArgs.disable_speculative_decoding`: when true, `EngineArgs.overrides()` drops every `speculative_*` key from the stage's `engine` block, whether the model's defaults, a config file or a CLI flag set it. The key itself never reaches SGLang `ServerArgs`. Every model with a draft reads it from these keys, so the switch works for each of them.\n- Test: with `qwen3_asr_1_7b_dflash.yaml`, adding `--asr.engine.disable_speculative_decoding true` hands the Qwen3-ASR factory the same overrides minus the `speculative_*` keys.\n- Docs: how to turn the draft off in the Qwen3-ASR cookbook, and the rule in `config.md`.\n\n```bash\nsgl-omni serve \\\n  --config examples/configs/qwen3_asr_1_7b_dflash.yaml \\\n  --asr.engine.disable_speculative_decoding true\n```\n\nNo model names a draft in its defaults yet. P5.8 adds Qwen3-ASR's at a pinned revision and checks the pin in its own test.\n\n## Related Issues\n\nP0.16 in #2941. Needed by P5.7 and P5.8.\n\n## Accuracy Test\n\nNot needed: with the switch off, nothing changes.\n\n## Benchmark & Profiling\n\nNot needed: config only.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-04T05:30:24Z",
+        "body": "HaolingPu commented:\n\n@WilsonZheng0327 This is P0.16. `--<stage>.engine.disable_speculative_decoding true` drops every `speculative_*` key from that stage's engine block, whichever source set it, so users can turn a default-on draft off at the loads where it loses, as discussed in #2941.\r\n\r\nTwo questions:\r\n1. P0.16 also has a preset name its draft at a pinned revision. No preset names a draft yet, so I'd add Qwen3-ASR's pinned draft in P5.8, where it turns on, with a test that checks the pin. Is that split fine, or should the pin come in this PR?\r\n2. P5.4, from my #2941 comment: should I add exact sampled verification for DFlash, so requests with `temperature` above 0 keep the draft, or wait for P0.8 to run them plain?\r\n\r\nCould you also add `run-unit-test-ci-only`? The change is config only."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3491#discussion_r4464185908"
+  }
+]

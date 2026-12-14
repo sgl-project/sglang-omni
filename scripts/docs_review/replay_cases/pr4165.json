@@ -1,0 +1,83 @@
+[
+  {
+    "sample_id": "pr4165-r1",
+    "pull_request_number": 4165,
+    "base_commit_sha": "60c4399c923b5aa4538cb53a5eac949fc7596646",
+    "head_commit_sha": "7fbad7d6f3010cd769c58f0b8f5f43b07aca54e2",
+    "review_cutoff_time": "2026-11-20T07:03:03Z",
+    "split": "calibration",
+    "title": "[Perf][CI][ARK-ASR] Reduce DFlash admission latency, add ASR CI and default DFlash",
+    "merged_at": "2026-11-21T18:53:27Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4639471410",
+        "rule_id": null,
+        "file_path": "docs/cookbook/arkasr.md",
+        "line_start": 27,
+        "line_end": 28,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Paragraph ordering and a missing blank line before line 28.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4165#discussion_r4639471410"
+      },
+      {
+        "defect_id": "c4639471415",
+        "rule_id": "CLAIMS_HAVE_EVIDENCE",
+        "file_path": "docs/cookbook/arkasr.md",
+        "line_start": 137,
+        "line_end": 148,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE",
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "defect",
+        "note": "Section states the 0.5 ms coalescing default, but its table and closest-case figures come from the earlier 4 ms sweep and link closed #4109; the record should be the final 0.5 ms H100 results.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4165#discussion_r4639471415"
+      },
+      {
+        "defect_id": "c4639471423",
+        "rule_id": null,
+        "file_path": "docs/cookbook/arkasr.md",
+        "line_start": 102,
+        "line_end": 131,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Audience and placement of the reproduction recipe; redundant default setting.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4165#discussion_r4639471423"
+      },
+      {
+        "defect_id": "c4639471430",
+        "rule_id": null,
+        "file_path": "docs/cookbook/arkasr.md",
+        "line_start": 357,
+        "line_end": 358,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Join two lines into one prose line per style guide.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4165#discussion_r4639471430"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-17T19:51:41Z",
+        "body": "## Motivation\n\nReduce ARK-ASR DFlash request admission latency, add ARK-ASR to the SeedTTS ASR CI stage and enable its pinned DFlash draft by default on CUDA. This covers P9.3, P9.5 and P9.6 in #2941. It includes the change from #4109, now closed, with the prefill window set to 0.5 ms from H100 measurements.\n\n## Modifications\n\n- Add the pinned `ark` preset to ASR CI, including model downloads, explicit label selection and random model selection.\n- Use the shared draft selector on CUDA at TP=1, including pinned model specifications and native Hugging Face cache snapshots. Preserve explicit overrides and `--asr.engine.disable_speculative_decoding true`.\n- Resolve a pinned target before passing it to Transformers. Use four request-build workers and a 0.5 ms prefill-coalescing window for synchronous ARK DFlash.\n- Enforce accuracy and speed thresholds from five complete two-H100 runs, using the existing worst-of-N references and 10% slack.\n\n## Accuracy Test\n\n233 relevant unit tests and full pre-commit pass. Calibration used two H100 workers, the Rust router, c96, 192 warmup requests and all 1,088 EN / 2,020 ZH SeedTTS rows per run. All five runs completed: 15,540 measured requests, no failures or skips. Worst corpus error was 1.1123% EN WER and 0.8810% ZH CER.\n\nCalibration used a fixed cpuset (`2-25,66-89`). All five rounds passed the existing 2-core contention limit; the maximum was 1.45 foreign cores.\n\nThree fresh runs with all nine recalibrated thresholds enforced also pass: another 9,324 measured requests without failures or skips. EN throughput is 374.5\u2013384.7 samples/s against a 337.279 floor; E2E p95 is 365.2\u2013381.5 ms against a 418 ms ceiling. EN WER is 1.1123%; ZH CER is 0.8690\u20130.8750%.\n\n## Benchmark & Profiling\n\nAll 20 required streaming comparisons pass on the final 0.5 ms default: EN/ZH, prefix cache off/on, c1/c2/c4/c8/c16. The complete c1\u2013c64 sweeps cover 281,568 measured requests with no failures or skips. Each comparison uses one H100 worker and ABBA order, with one discarded warmup and three measured passes per leg. Reported p95 values are means of six measured pass p95s per side.\n\nBoth sides use BF16, greedy streaming, SGLang 0.5.23, PyTorch 2.14.1+cu130 and torch.compile off, at the current cap of 32 running requests. Placement is fixed within each comparison: EN GPU 1 / CPUs `16-25,80-89`; ZH GPU 0 / CPUs `2-15,66-79`. The c1 gain exceeds the spread between each side's two legs on all four workloads.\n\n| Workload / prefix cache | c1 throughput gain | Worst TTFT p95 delta, c1\u2013c16 | Throughput range, c1\u2013c16 | Worst E2E p95 ratio, c1\u2013c16 |\n|---|---:|---:|---:|---:|\n| EN / off | 2.29x | +0.17 ms | 1.42\u20132.29x | 0.772x |\n| EN / on | 2.36x | +2.62 ms | 1.43\u20132.36x | 0.748x |\n| ZH / off | 2.11x | +2.00 ms | 1.38\u20132.11x | 0.828x |\n| ZH / on | 2.12x | +3.02 ms | 1.42\u20132.12x | 0.791x |\n\nAll six independent focused ZH c4/c8/c16 comparisons also pass with the cache off/on: maximum TTFT p95 delta +2.53 ms, 72,720 measured requests, no failures. The 0.5 ms window retains batching while leaving first-text margin.\n\nHigher-load reports are below; c32/c64 are outside the c1\u2013c16 default-on gates. At c32, three workloads have a later TTFT p95; cached EN also raises E2E p95 by 5.20%. At c64, the throughput gain includes the no-draft collapse at the current cap of 32; the cap change remains separate in #4083.\n\n| Workload / prefix cache | c | Throughput ratio | TTFT p95 delta | E2E p95 ratio |\n|---|---:|---:|---:|---:|\n| EN / off | 32 | 1.14x | +11.67 ms | 0.894x |\n| EN / off | 64 | 1.90x | -63.52 ms | 0.632x |\n| EN / on | 32 | 1.14x | +11.08 ms | 1.052x |\n| EN / on | 64 | 1.97x | -20.80 ms | 0.640x |\n| ZH / off | 32 | 1.19x | +6.68 ms | 0.958x |\n| ZH / off | 64 | 1.83x | -67.35 ms | 0.619x |\n| ZH / on | 32 | 1.20x | +4.40 ms | 0.953x |\n| ZH / on | 64 | 1.84x | -25.62 ms | 0.616x |\n\n## Checklist\n\n- [x] Run `pre-commit run --all-files`.\n- [x] Add regression tests and update documentation.\n- [x] Complete final-default calibration, enforce thresholds and add ARK to random CI selection.\n- [x] Pass three fresh runs with all CI thresholds enforced.\n- [x] Finish the full streaming regression.\n\nMaintainer CI selection: `run-ark-asr-3b` alone (after #4193 it runs SeedTTS ASR on ARK-ASR without MOSS-TD). The label needs to be created in the repository; the author does not have label permissions.\n\n\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T07:23:50Z",
+        "body": "ruiling-smartbear commented:\n\n@WilsonZheng0327 could you review this for P9.5 and P9.6 in #2941? It is stacked on #4109 (P9.3). CI needs `run-asr-ci` plus a new `run-ark-asr-3b` label, which I cannot create."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-19T18:38:42Z",
+        "body": "ruiling-smartbear commented:\n\nUpdate: #4109 is now closed and folded into this PR, so it covers P9.3, P9.5 and P9.6 in #2941."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4165#discussion_r4639471410"
+  }
+]

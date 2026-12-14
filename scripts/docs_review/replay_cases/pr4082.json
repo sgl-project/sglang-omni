@@ -1,0 +1,82 @@
+[
+  {
+    "sample_id": "pr4082-r1",
+    "pull_request_number": 4082,
+    "base_commit_sha": "2a66cb083b6bacf38fe163eaca0e48cf4861a1c3",
+    "head_commit_sha": "d23e6a0beaa97066b9bb572330e16c3b2d459ed5",
+    "review_cutoff_time": "2026-11-18T17:41:52Z",
+    "split": "calibration",
+    "title": "[Speculative][Fun-CosyVoice3] Serve the Apache-2.0 DSpark draft by default in the registry",
+    "merged_at": "2026-11-21T16:46:12Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4618331841",
+        "rule_id": "CLAIMS_HAVE_EVIDENCE",
+        "file_path": "docs/cookbook/fun_cosyvoice3.md",
+        "line_start": 364,
+        "line_end": 373,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE",
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "The within-5% first-audio p95 claim (+1.9% EN c16) has no linked sweep.json or full command and the model card reports +6.0% at the same load; scope it to this sweep.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4082#discussion_r4618331841"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-16T20:04:27Z",
+        "body": "## Motivation\n\nThe draft registry serves SpeechSpec's [`yuekai/cosyvoice3_llm_dspark`](https://huggingface.co/yuekai/cosyvoice3_llm_dspark) for Fun-CosyVoice3. That draft states no license (#2941 P1.9), so Fun-CosyVoice3 cannot turn it on by default.\n\n[`wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark) is a DSpark draft with the same shape: 7 speech tokens per step, drafted from three of the LLM's hidden layers. It is licensed Apache-2.0 and was trained on English and Chinese voice-cloning requests, with targets taken from this server's own sampler. On one H200 it is faster than SpeechSpec's draft at every load from 1 to 16 concurrent requests on both languages, and it passes Not worse on both.\n\n## Modifications\n\n- `sglang_omni/speculative/draft_registry.py`: the Fun-CosyVoice3 DSPARK entry now points to the new draft at `695fbc9d88a99389cbe70a26b81c5fc404dcc83a`, with license `apache-2.0`.\n- `examples/configs/fun_cosyvoice3_dspark.yaml` and `docs/developer_reference/tts_bench.md`: name the new draft.\n- `docs/cookbook/fun_cosyvoice3.md`:\n  - The speculative decoding section serves the new draft and adds an H200 comparison of both drafts.\n  - It still documents SpeechSpec's draft, with its path and revision.\n  - The older LLM-only throughput table is now labelled as SpeechSpec's.\n- `tests/unit_test/fun_cosyvoice3/test_speculative.py`: the override test uses the new path.\n\nSpeechSpec's draft still works with the same flags, given its path and `speculative_draft_model_revision 0b1b28dbb751bac3b74eea5dcc11e0570c91563b`.\n\n## Related Issues\n\nPart of #2941 (P1.9).\n\n## Accuracy Test\n\nWER and CER are taken per leg, at each load from 1 to 16 concurrent requests, on 400 SeedTTS utterances per language with the default sampling (temperature 0.7):\n\n| Language | Without a draft | This draft | SpeechSpec's draft |\n|---|---|---|---|\n| English WER | 1.10\u20131.36% | 1.21\u20131.43%, and one pass at 1.92% (2 concurrent requests) | 1.18\u20131.44% |\n| Chinese CER | 0.20\u20130.27% | 0.18\u20130.29% | 0.19\u20130.26% |\n\n## Benchmark & Profiling\n\nSetup:\n- One H200, SGLang 0.5.23, main at 229fcd798. The tree also had #4042, which changes only the DFlash draft loader and MOSS-TD.\n- Each draft was passed by path and ran on its own GPU of one node, against its own server without a draft.\n- Command: `python -m benchmarks.eval.speculative_sweep --workload tts-seedtts-en` (or `tts-seedtts-zh`).\n- Streamed, two passes per load, A B B A on fresh servers.\n\nGain over the same server without a draft:\n\n| Language | Draft | 1 | 2 | 4 | 8 | 16 | Accepted per verify |\n|---|---|---:|---:|---:|---:|---:|---:|\n| English | This draft | 1.41x | 1.42x | 1.35x | 1.29x | 1.19x | 2.95 |\n| English | SpeechSpec | 1.15x | 1.14x | 1.13x | 1.11x | 1.08x | 2.21 |\n| Chinese | This draft | 1.54x | 1.51x | 1.43x | 1.36x | 1.22x | 3.10 |\n| Chinese | SpeechSpec | 1.47x | 1.44x | 1.39x | 1.31x | 1.21x | 2.98 |\n\nThroughput:\n- This draft is 10\u201325% faster than SpeechSpec's on English (+24, +25, +20, +17 and +10% at 1, 2, 4, 8 and 16 requests).\n- On Chinese it is 0.6\u20134% faster (+2.8, +4.2, +3.6, +3.5 and +0.6%).\n- The two servers without a draft agree within 1%.\n\nFirst audio p95 with this draft, against no draft:\n\n| Language | 1 | 2 | 4 | 8 | 16 |\n|---|---:|---:|---:|---:|---:|\n| English | -9.4% | -10.7% | -5.6% | -1.4% | +1.9% |\n| Chinese | -11.3% | -12.4% | -8.1% | -0.3% | +4.2% |\n\nWith SpeechSpec's draft, first audio p95 is within 2% of no draft at every load on English, and 3.3% higher at 16 requests on Chinese.\n\nAbove 16 requests, outside the Not worse window, the vocoder dominates:\n- This draft runs at 1.04x and 1.08x at 32 and 64 requests on English, and 1.06x and 1.11x on Chinese.\n- At 32 requests, first audio is 12.3% (English) and 10.7% (Chinese) later than without a draft.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n\nTests on one H200: `tests/unit_test/fun_cosyvoice3`, `tests/unit_test/speculative/test_draft_registry.py` and `tests/unit_test/config` gave 495 passed. Two example configs failed, `drama3_tts.yaml` and `minicpm_o_npu.yaml`; they fail the same way on main, because the `dac` package is missing on that node.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4082#discussion_r4618331841"
+  },
+  {
+    "sample_id": "pr4082-r2",
+    "pull_request_number": 4082,
+    "base_commit_sha": "2a66cb083b6bacf38fe163eaca0e48cf4861a1c3",
+    "head_commit_sha": "bf35627282a718c51163fcfc2ac72f9f0312dde6",
+    "review_cutoff_time": "2026-11-19T07:43:08Z",
+    "split": "calibration",
+    "title": "[Speculative][Fun-CosyVoice3] Serve the Apache-2.0 DSpark draft by default in the registry",
+    "merged_at": "2026-11-21T16:46:12Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4625713599",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/fun_cosyvoice3.md",
+        "line_start": 377,
+        "line_end": 381,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "defect",
+        "note": "The speculative_sweep example omits CUDA_VISIBLE_DEVICES; parse_args exits with 'set CUDA_VISIBLE_DEVICES to the one GPU the sweep owns' unless exactly one GPU is set, so the command needs a CUDA_VISIBLE_DEVICES=0 prefix.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4082#discussion_r4625713599"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-16T20:04:27Z",
+        "body": "## Motivation\n\nThe draft registry serves SpeechSpec's [`yuekai/cosyvoice3_llm_dspark`](https://huggingface.co/yuekai/cosyvoice3_llm_dspark) for Fun-CosyVoice3. That draft states no license (#2941 P1.9), so Fun-CosyVoice3 cannot turn it on by default.\n\n[`wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark) is a DSpark draft with the same shape: 7 speech tokens per step, drafted from three of the LLM's hidden layers. It is licensed Apache-2.0 and was trained on English and Chinese voice-cloning requests, with targets taken from this server's own sampler. On one H200 it is faster than SpeechSpec's draft at every load from 1 to 16 concurrent requests on both languages, and in the sweep below it passes Not worse on both.\n\n## Modifications\n\n- `sglang_omni/speculative/draft_registry.py`:\n  - Adds the new draft at `695fbc9d88a99389cbe70a26b81c5fc404dcc83a`, with license `apache-2.0`.\n  - SpeechSpec's entry stays, pinned at `0b1b28dbb751bac3b74eea5dcc11e0570c91563b` and off by default. A config or command that names only its path keeps that revision.\n- `examples/configs/fun_cosyvoice3_dspark.yaml` and `docs/developer_reference/tts_bench.md`: name the new draft.\n- `docs/cookbook/fun_cosyvoice3.md`:\n  - The speculative decoding section serves the new draft and adds an H200 comparison of both drafts, with the sweep command and its `sweep.json` files.\n  - It keeps a command for SpeechSpec's draft.\n  - The older LLM-only throughput table is now labelled as SpeechSpec's.\n- `tests/unit_test/speculative/test_draft_registry.py`:\n  - Registry entries are keyed by draft repo as well, as in #4042.\n  - A new test checks that a config naming only SpeechSpec's path keeps `0b1b28d`.\n- `tests/unit_test/fun_cosyvoice3/test_speculative.py`: the override test uses the new path.\n\n## Related Issues\n\nPart of #2941 (P1.9).\n\n## Accuracy Test\n\nWER and CER are taken per leg, at each load from 1 to 16 concurrent requests, on 400 SeedTTS utterances per language with the default sampling (temperature 0.7):\n\n| Language | Without a draft | This draft | SpeechSpec's draft |\n|---|---|---|---|\n| English WER | 1.10\u20131.36% | 1.21\u20131.43%, and one pass at 1.92% (2 concurrent requests) | 1.18\u20131.44% |\n| Chinese CER | 0.20\u20130.27% | 0.18\u20130.29% | 0.19\u20130.26% |\n\n## Benchmark & Profiling\n\nSetup:\n- One H200, SGLang 0.5.23, main at 229fcd798. The tree also had #4042, which changes only the DFlash draft loader and MOSS-TD.\n- Each draft was passed by path and ran on its own GPU of one node, against its own server without a draft.\n- Command: `python -m benchmarks.eval.speculative_sweep --draft-config examples/configs/fun_cosyvoice3_dspark.yaml --workload tts-seedtts-en --output-dir results/fun_cosyvoice3_dspark_en --repeats 2 --max-samples 400 -- --stream`. For Chinese the workload is `tts-seedtts-zh`, and the same config file naming SpeechSpec's path gives its rows.\n- Streamed, two passes per load, A B B A on fresh servers.\n- Each sweep's `sweep.json` and `summary.md` are in [`evals/2026-11-16_h200`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark/tree/de7228f28739fd63086fbe461b7694cd0ec5be2a/evals/2026-11-16_h200).\n\nGain over the same server without a draft:\n\n| Language | Draft | 1 | 2 | 4 | 8 | 16 | Accepted per verify |\n|---|---|---:|---:|---:|---:|---:|---:|\n| English | This draft | 1.41x | 1.42x | 1.35x | 1.29x | 1.19x | 2.95 |\n| English | SpeechSpec | 1.15x | 1.14x | 1.13x | 1.11x | 1.08x | 2.21 |\n| Chinese | This draft | 1.54x | 1.51x | 1.43x | 1.36x | 1.22x | 3.10 |\n| Chinese | SpeechSpec | 1.47x | 1.44x | 1.39x | 1.31x | 1.21x | 2.98 |\n\nThroughput:\n- This draft is 10\u201325% faster than SpeechSpec's on English (+24, +25, +20, +17 and +10% at 1, 2, 4, 8 and 16 requests).\n- On Chinese it is 0.6\u20134% faster (+2.8, +4.2, +3.6, +3.5 and +0.6%).\n- The two servers without a draft agree within 1%.\n\nFirst audio p95 with this draft, against no draft:\n\n| Language | 1 | 2 | 4 | 8 | 16 |\n|---|---:|---:|---:|---:|---:|\n| English | -9.4% | -10.7% | -5.6% | -1.4% | +1.9% |\n| Chinese | -11.3% | -12.4% | -8.1% | -0.3% | +4.2% |\n\nWith SpeechSpec's draft, first audio p95 is within 2% of no draft at every load on English, and 3.3% higher at 16 requests on Chinese.\n\nAn earlier run of the same command on 2026-11-14 ([summaries](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark/tree/de7228f28739fd63086fbe461b7694cd0ec5be2a/evals/2026-11-14_h200)) measured +6.0% on English and +2.7% on Chinese at 16 requests with this draft, and +5.4% on Chinese with SpeechSpec's. At that load, first audio lands on either side of 5% from run to run for both drafts. From 1 to 8 requests, neither run is more than 1.8% higher with either draft.\n\nAbove 16 requests, outside the Not worse window, the vocoder dominates:\n- This draft runs at 1.04x and 1.08x at 32 and 64 requests on English, and 1.06x and 1.11x on Chinese.\n- At 32 requests, first audio is 12.3% (English) and 10.7% (Chinese) later than without a draft.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n\nTests on one H200: `tests/unit_test/fun_cosyvoice3`, `tests/unit_test/speculative/test_draft_registry.py` and `tests/unit_test/config` gave 508 passed. Two example configs failed, `drama3_tts.yaml` and `minicpm_o_npu.yaml`; they fail the same way on main, because the `dac` and `onnx` packages are missing on that node.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T17:41:52Z",
+        "body": "AkazaAkane commented on docs/cookbook/fun_cosyvoice3.md:364:\n\nCould you link the `sweep.json` behind the +1.9% EN c16 first-audio p95 result and include the full command (`--draft-config`, `--output-dir`, `--repeats 2 --max-samples 400 -- --stream`)? The [model card](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark#results) reports +6.0% at the same load. Please scope the 5% claim to this sweep."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4082#discussion_r4625713599"
+  }
+]

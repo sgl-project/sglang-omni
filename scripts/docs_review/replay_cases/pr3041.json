@@ -1,0 +1,68 @@
+[
+  {
+    "sample_id": "pr3041-r1",
+    "pull_request_number": 3041,
+    "base_commit_sha": "e9ba96dc2c62c034c7292bbeb63cea56751350b3",
+    "head_commit_sha": "10fca1027ee09b6f22909c44171e9975108d7782",
+    "review_cutoff_time": "2026-11-02T00:41:53Z",
+    "split": "calibration",
+    "title": "[MiniCPM-o] Add thinker speculative decoding for text and speech",
+    "merged_at": "2026-11-02T17:29:27Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4438041729",
+        "rule_id": null,
+        "file_path": "docs/cookbook/minicpm_o.md",
+        "line_start": 99,
+        "line_end": 99,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Asks for Video-MME parity evidence before approval; PR validation question, not a doc assertion",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3041#discussion_r4438041729"
+      },
+      {
+        "defect_id": "c4438899626",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/minicpm_o.md",
+        "line_start": 113,
+        "line_end": 113,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "The scheduling bullet says mixed chunks are turned off under speculative decoding; the Thinker stage refuses an explicit enable_mixed_chunk with an error, while only async decode is silently turned off.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3041#discussion_r4438899626"
+      },
+      {
+        "defect_id": "c4438899800",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/minicpm_o.md",
+        "line_start": 112,
+        "line_end": 112,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "The sampling bullet says requests with penalties, min_p or logprobs are rejected; a one-token request with those options is accepted because the runner's own sampler draws its token.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3041#discussion_r4438899800"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-22T01:53:33Z",
+        "body": "## Motivation\n\nMiniCPM-o 4.5's thinker is a Qwen3-8B backbone, so SGLang's V2 draft workers can serve it a DSpark, DFlash or EAGLE3 draft. With the DSpark draft trained on on-policy MiniCPM-o answers (`Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm`, block 7), the text thinker decodes 1.80\u00d7 faster at c1 on one H200. Speech output keeps working: the talker conditions on the thinker's hidden row of every committed token, and the speculative thinker hands it the target's rows, not the draft's.\n\n## Modifications\n\n- The thinker accepts SGLang V2 draft workers (EAGLE3, DFlash, DSpark), with the layer capture the drafts read.\n- The target worker gives every verify row the logits hooks of a runner that declares them (codec suppression and MiniCPM-o's length_penalty), which plain decode applies to its one row.\n- With speech output, the thinker keeps every verify and prefill row in fixed buffers that CUDA graph replay rewrites, and the scheduler hands the talker the rows of the tokens each step commits, for the requests that ask for audio. Prefill resets a request's rows.\n- The thinker stage admits only the algorithms this recipe validated, each with a draft path, mixed chunk off and max_seq_len within the draft's own context. Speech output admits drafts that verify one linear block per request (EAGLE3 with topk 1, DFlash, DSpark); startup checks the hidden buffers against the running requests and the draft width before capturing graphs. DSpark runs static verify in the synchronous loop, and sampled DFlash/DSpark verification refuses a request seed on a runner whose verify ignores it. A request that asks for one token is sampled by the runner itself, so no draft limit applies to it.\n- The cookbook documents the recipe.\n- Tests cover the per-row logits hooks, the committed-row hand-off after verify and prefill (supplied text across prefill chunks included), a text request keeping no rows on a speech server, the startup checks and the refused sampling options.\n\n```text\nMiniCPM-o thinker\n  +-- Prefill --> target features --> Draft proposes a token block\n                                      |\n                                      v\n                               Target verifies the block\n                                 +-- Logits + runner hooks\n                                 |     +-- Accept / reject\n                                 |           +-- Committed text tokens\n                                 |\n                                 +-- Target hidden rows\n                                       +-- Keep rows for committed tokens\n\nCommitted text tokens\n  +-- Text output\n  +-- Paired with their target hidden rows --> Talker --> Speech\n```\n\nCompact verify (#3163) and the overlap loop of #3030, which needs a per-request hidden FIFO for speech, are follow-ups.\n\n## Accuracy\n\nGreedy text equals the non-speculative thinker token for token on 80/80 MT-Bench first turns at c1. Speech (Seed-TTS English voice clone, c16, 1,088 sentences, one run per arm): WER 1.61% with the draft against 1.47% without; over the samples at most 50% WER both are 1.37%.\n\n## Benchmark\n\nSGLang 0.5.22, static verify, synchronous loop. Each arm and round starts a fresh server, two rounds in alternating order, means. For speech the two arms of a round ran side by side on two H200s and swapped GPUs in the second round, after a warm-up pass over the full set:\n\n```bash\npython -m sglang_omni.cli serve --model-path openbmb/MiniCPM-o-4_5 --port 8000 [--text-only] \\\n  --thinker.engine.speculative_algorithm DSPARK \\\n  --thinker.engine.speculative_draft_model_path Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm \\\n  --thinker.engine.speculative_dspark_block_size 7\n```\n\n| | no draft | DSpark-mm block 7 | |\n|---|---:|---:|---:|\n| text, MT-Bench c1 tok/s | 200 | **361** | 1.80\u00d7 |\n| text, MT-Bench c16 tok/s | 2196 | **3164** | +44% |\n| speech, c1 latency (100 sentences) | 0.329 s | **0.259 s** | \u221221% |\n| speech, c16 req/s (1,088 sentences) | 15.8 | **19.1** | +21% |\n\nAcceptance length 3.06 (text) / 6.11 (speech): speech accepts more because the thinker re-reads the sentence it is asked to speak. A block wider than 7 adds only 0.05\u20130.08 accepted tokens per verify on dialogue while every step costs more, so the recipe uses block 7.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-25T21:04:39Z",
+        "body": "charliechenye commented:\n\npending #3120 and #3121. Please rebase after these two. Thank you so much for the amazing work."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3041#discussion_r4438041729"
+  }
+]

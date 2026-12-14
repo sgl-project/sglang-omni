@@ -1,0 +1,57 @@
+[
+  {
+    "sample_id": "pr4694-r1",
+    "pull_request_number": 4694,
+    "base_commit_sha": "9725235249df851281d4dc62a04b2d34b02ac0fe",
+    "head_commit_sha": "3860a1b156d9bcd530f8c179804cecb3275a2f89",
+    "review_cutoff_time": "2026-11-27T17:30:57Z",
+    "split": "held_out",
+    "title": "[Docs] Simplify Qwen3-ASR cookbook and fix realtime WAV input",
+    "merged_at": "2026-11-28T15:35:28Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4722204213",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 191,
+        "line_end": 195,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "nit",
+        "note": "Example receive loop ignores server error events; robustness improvement request",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4694#discussion_r4722204213"
+      },
+      {
+        "defect_id": "c4722230925",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 195,
+        "line_end": 195,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "nit",
+        "note": "Non-blocking suggestion to raise on error events in the example loop",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4694#discussion_r4722230925"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-26T15:34:38Z",
+        "body": "## Motivation\n\nThe Qwen3-ASR cookbook combines basic deployment and API usage with extensive benchmark tables, scheduling internals, and capacity calculations. Duplicate startup commands and overlapping realtime headings make the main usage path harder to scan. The vocabulary-biasing subsection also contains unrelated request parameters, and the long-audio introduction does not clearly distinguish the default chunk size from the model's native input limit.\n\nSeveral instructions can mislead users:\n\n- The realtime client reads the entire repository WAV file, including its RIFF header, and sends it as raw PCM. The sample is actually 48 kHz, while the WebSocket endpoint requires mono 16 kHz PCM16.\n- Vocabulary-biasing text both guarantees that unspoken terms will not be inserted and warns that irrelevant terms can introduce recognition errors.\n- DFlash sampling and fallback descriptions blur CUDA/NPU differences. The NPU instructions suggest plain fallback even though the current scheduler restricts it to CUDA.\n\n## Modification\n\n- **Simplify deployment and usage:** remove the duplicate default startup command, move scheduling details out of Server Configuration, and add a minimal curl transcription request with an explanation of the response.\n- **Align headings and parameters:** merge the overlapping realtime headings into Realtime Transcription (WebSocket), broaden Ascend NPU's heading to match its deployment content, and place the model-specific parameter table directly under Request Parameters. Keep vocabulary-biasing guidance focused on `prompt` and remove its contradictory guarantee.\n- **Clarify limits and platform behavior:** explain default 30-second chunking separately from the native input limit and upload cap; distinguish CUDA sampling/repetition-penalty support from NPU restrictions; remove the unsupported NPU plain-fallback recommendation.\n- **Separate reference material:** move detailed DFlash measurements into a dedicated benchmark report and scheduling, historical concurrency-sweep, and long-audio capacity details into the existing concurrency reference. Link these reports from the cookbook and add the new report to navigation, retaining the measurements and their test conditions.\n- **Fix the realtime example:** add an ffmpeg command to convert the real repository sample to mono 16 kHz PCM16, parse the WAV with Python's `wave` module, validate its format, and send only PCM frames in packets containing 100 ms of audio.\n- **Preserve navigation:** retain legacy browser anchors and update the cookbook and shared ASR guide to reference the renamed realtime heading.\n\n## Validation\n\n- GitHub `build-docs`, `doc-style-test`, and `lint` passed on the latest commit.\n- Local document-heading/style, local-link/legacy-anchor, and whitespace checks passed. The final documentation build has no Qwen3-ASR or shared-ASR-guide link warnings.\n- Executed the documented ffmpeg conversion on the repository sample and verified its output format.\n- Executed a local client-example regression check: the original sends the RIFF header, the revised example sends the exact PCM frames, and incompatible channel counts, sample rates, and bit depths are rejected.\n- Full local pre-commit setup could not complete because dependency fetches stalled; GitHub lint completed successfully.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-26T16:01:01Z",
+        "body": "stevejake007 commented:\n\n@fengxiaohu  "
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4694#discussion_r4722204213"
+  }
+]

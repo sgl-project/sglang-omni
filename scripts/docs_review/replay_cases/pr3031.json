@@ -1,0 +1,50 @@
+[
+  {
+    "sample_id": "pr3031-r1",
+    "pull_request_number": 3031,
+    "base_commit_sha": "6e75cba89c598b41bcadf8d6a761c09e9979ad20",
+    "head_commit_sha": "b5d2dc046fb603ceede8547ba451b4b81a7a3ce6",
+    "review_cutoff_time": "2026-10-24T12:49:30Z",
+    "split": "calibration",
+    "title": "[Docs]Refactor Qwen3 TTS model description for clarity",
+    "merged_at": "2026-10-24T15:36:18Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4367164190",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/qwen3_tts.md",
+        "line_start": 41,
+        "line_end": 44,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "defect",
+        "note": "The 0.6B launch command drops --config examples/configs/qwen3_tts_0_6b.yaml, which changes concurrency 16 to 64, memory fraction 0.70 to 0.85 and makes vocoder decode synchronous; the config flag is needed.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3031#discussion_r4367164190"
+      },
+      {
+        "defect_id": "c4367169082",
+        "rule_id": "COOKBOOK_RECIPE",
+        "file_path": "docs/cookbook/qwen3_tts.md",
+        "line_start": 411,
+        "line_end": 411,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The 1.7B CustomVoice command lacks a backslash after --model-path, so the shell runs --port 8000 as a separate command and the launch fails.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3031#discussion_r4367169082"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-21T14:58:15Z",
+        "body": "## Motivation\r\n\r\nAutomate enforcement of the checks introduced for D0 (Doc style guide) in the documentation roadmap #2839  so future documentation changes are validated consistently.\r\n\r\nThe documentation checker and its regression tests should run automatically as documentation changes. Integrate them into local pre-commit checks and GitHub Actions so violations are reported without GPU dependencies or CI labels.\r\n\r\n## Modifications\r\n\r\n- Revise the document against Reference **D11**. Remove redundant wording, repetitive sentences and ambiguous descriptions. This revision aims to cut generic AI boilerplate: keep writing concise and straightforward, with no empty verbiage.\r\n- Content's other modifications have been not made."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3031#discussion_r4367164190"
+  }
+]

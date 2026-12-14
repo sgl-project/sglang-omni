@@ -1,0 +1,122 @@
+[
+  {
+    "sample_id": "pr3658-r1",
+    "pull_request_number": 3658,
+    "base_commit_sha": "c0776499cd93734de74ad3d2fcc2625a075e835c",
+    "head_commit_sha": "4b1087ad703b281c3cbbd09f7e0fda7a4532f2fa",
+    "review_cutoff_time": "2026-11-08T03:30:30Z",
+    "split": "calibration",
+    "title": "[Docs] Consolidate full-duplex docs",
+    "merged_at": "2026-11-09T23:29:05Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4504873165",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 195,
+        "line_end": 195,
+        "accepted_rule_ids": [
+          "ARCHITECTURE_CONSISTENCY"
+        ],
+        "kind": "defect",
+        "note": "Doc says sglang.sampling in a later session.update applies; with session_h100.yaml the bridge rejects it as unsupported and closes the session with 1011 because the configure edge is missing.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873165"
+      },
+      {
+        "defect_id": "c4504873170",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 211,
+        "line_end": 211,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The truncate description omits the required item_id and content_index 0 fields; a truncate with only audio_end_ms fails validation and ends the session.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873170"
+      },
+      {
+        "defect_id": "c4504873173",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 252,
+        "line_end": 252,
+        "accepted_rule_ids": [
+          "ARCHITECTURE_CONSISTENCY"
+        ],
+        "kind": "defect",
+        "note": "Overriding only llm.base_url still starts the profile's chat service and keeps the Qwen3-4B model name; the chat entry must be removed and both base_url and model set.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873173"
+      },
+      {
+        "defect_id": "c4504873175",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 388,
+        "line_end": 388,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Running setup without ENGINE downloads MiniCPM-o, the default engine; Qwen3-Omni and cascade need ENGINE exported first, and cascade setup does not install the qwen-tts package its tts service needs.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873175"
+      },
+      {
+        "defect_id": "c4504873178",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 424,
+        "line_end": 424,
+        "accepted_rule_ids": [
+          "ARCHITECTURE_CONSISTENCY"
+        ],
+        "kind": "defect",
+        "note": "Doc omits that the recorder requests server_vad with 500 ms silence for qwen3-omni and cascade, and the vad stage table lists 500 as default while the stage factory default is 800.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873178"
+      },
+      {
+        "defect_id": "c4504873181",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 625,
+        "line_end": 625,
+        "accepted_rule_ids": [
+          "ARCHITECTURE_CONSISTENCY"
+        ],
+        "kind": "defect",
+        "note": "Doc says each cascade job takes any GPU pair via CUDA_VISIBLE_DEVICES; the bundled Vivian profile pins its services to GPUs 0 and 1 through service env, overriding the pair.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873181"
+      },
+      {
+        "defect_id": "c4504873185",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 629,
+        "line_end": 640,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Sweep example relies on an unset $FDB_WORK, the port 8000 advice does not fit the cascade (8765) or turn-based recording flags, and the scoring reference breaks for other engines without MODEL_REVISION.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873185"
+      },
+      {
+        "defect_id": "c4504873191",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 935,
+        "line_end": 935,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Sample counts V15_PER_SUBSET and V10_PER_SUBSET are defined in tests/utils/fdb_ci.py, not fdb_ci_config.py, which holds presets and baselines; CI also gates UTMOS and voice similarity means.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873191"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-07T21:34:03Z",
+        "body": "Rewrite docs/developer_reference/full_duplex_guide.md around the three interaction strategies (native full duplex, turn-based, cascaded): how to install, launch, connect to and benchmark each one, with the metric definitions, cascade configuration and Session graph kept as reference.\n\n- Add the turn-based Qwen3-Omni strategy, moved from the Qwen3-Omni cookbook and basic usage pages, which now link to the guide.\n- Document ENGINE (minicpmo, qwen3-omni, cascade) for Full-Duplex-Bench and running the duplex CI locally with FDB_CI_STRATEGY.\n- Remove duplex_load_generator_pacing.md, a one-off investigation record; keep its conclusion under Serving metrics and redirect its old URL.\n- Shorten the H100 capacity campaign to its result and link #2869.\n- Fix in-page links to (label)= targets, which nbsphinx left unresolved (rendered as plain text), by using {ref} roles.\n- Fix stale facts: the shard limit per engine, the old full_duplex_metrics redirect anchor, and link texts that still said Full Duplex Interactive Model.\n\n<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\n\n## Motivation\n\n<!-- Explain the purpose of this PR and the goals it aims to achieve. -->\n\n## Modifications\n\n<!-- Describe the changes made in this PR. -->\n\n## Related Issues\n\n<!-- Link to any related issues here. e.g. \"Fixes #123\" or \"Closes #456\" -->\n\n## Accuracy Test\n\n<!-- If this PR affects model-side code (e.g., kernels, model architecture), please provide accuracy test results. Ref: https://docs.sglang.io/docs/developer_guide/evaluating_new_models -->\n\n## Benchmark & Profiling\n\n<!-- If this PR is expected to impact performance, please provide benchmark and profiling results. Ref: https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling -->\n\n## Checklist\n\n- [ ] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [ ] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nLint, Test Layout, Docs Check and Rust Router run on GitHub-hosted runners for every PR, the NPU image build for PRs that change its Dockerfile, installer, pyproject files or workflows, and `lint` must pass before merging. The rest of CI runs on self-hosted runners, starts only after lint passes, and requires a maintainer to add CI labels. Once labeled, every subsequent push re-triggers CI as long as the labels remain. Draft PRs are skipped even if labeled.\n\n- `run-lint-only` runs lint only. The self-hosted gates succeed and run no tests. Use `/tag-and-rerun-ci lint` to add it. It does not turn off a stage label that is also present.\n- A stage label runs one stage, and there is no label that runs every stage: `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex` and `run-cascaded-duplex` on H100, `run-intel-cpu-ci` (Intel Xeon), `run-intel-xpu-ci` (Intel GPU) and `run-mac-ci` (Apple Silicon). The hardware stages still skip a PR that touches none of their paths.\n- Any stage label also runs the H100 unit tests.\n- `run-unit-test-ci-only` runs just the H100 unit tests after shared setup when no other stage labels are present. Use `/tag-and-rerun-ci unit-test` to add it and re-run completed CI.\n- A model label picks the model of every selected stage that accepts it. It does not select a stage. Without one, a selected stage draws its model at random. Keep at most one model label per stage.\n  - ASR: `run-fun-asr-nano-2512`, `run-qwen3-asr-1.7b`, `run-whisper-large-v3`\n  - TTS and MPS: `run-higgs-tts-3-4b`, `run-moss-tts-local-transformer-v1.5`. `run-mps-ci` is the only MPS stage label. With both stage labels, one model label selects that model for both. With only `run-tts-ci`, MPS does not run.\n  - TTS: `run-qwen3-tts-12hz-1.7b-base`, `run-qwen3-tts-12hz-1.7b-customvoice` (label only, never drawn), `run-fun-cosyvoice3-0.5b-2512`\n  - Omni: `run-qwen3-omni-30b-a3b-instruct`, `run-minicpm-o-4.5`\n\nUse `/tag-and-rerun-ci` with short targets, for example `/tag-and-rerun-ci tts asr` or `/tag-and-rerun-ci qwen3-tts qwen3-asr`. Bare `/tag-and-rerun-ci` and full GitHub label arguments are not accepted. Existing stage selections stay enabled. Use `/rerun-failed-ci` to retry failed jobs.\n\nThe rules live in `.github/scripts/resolve_ci_labels.py`, and [docs/developer_reference/ci_labels.md](https://github.com/sgl-project/sglang-omni/blob/main/docs/developer_reference/ci_labels.md) describes what every stage covers.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3658#discussion_r4504873165"
+  }
+]

@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr3473-r1",
+    "pull_request_number": 3473,
+    "base_commit_sha": "824d6435867effa1ef713d24894fae0fb084ab7c",
+    "head_commit_sha": "2664639da46c6cdcf330bbfa096f302baa4ddb91",
+    "review_cutoff_time": "2026-11-05T18:47:31Z",
+    "split": "calibration",
+    "title": "[NPU] Qwen3 asr dflash npu",
+    "merged_at": "2026-11-13T12:07:23Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4484580149",
+        "rule_id": null,
+        "file_path": "docs/get_started/installation_npu.md",
+        "line_start": 230,
+        "line_end": 230,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Wants model-specific text moved to cookbook; organization preference.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3473#discussion_r4484580149"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-03T13:09:21Z",
+        "body": "## Motivation\r\n\r\nQwen3-ASR's DFlash builder rejects Ascend although the shared SGLang worker already has an Ascend path. Admit one NPU and expose explicit eager and decode-graph examples using the shared reduced-vocabulary draft from merged #3462.\r\n\r\n## Modifications\r\n\r\n- Allow CUDA or Ascend with TP=1, retaining greedy decoding and synchronous scheduling. No new inference worker, graph runner or dependency patch.\r\n- Add BF16 NPU eager and decode-graph examples, with explicit target/draft `ascend` attention and the pinned causal 48k draft. Decode graph request buckets are [1,2]; encoder/prefill graphs and Torch Compile stay disabled. Keep context within the 32768-token attention window.\r\n- Extend existing startup rejection/checkpoint cleanup tests; add CPU storage-reuse and native changed-input/bucket graph replay tests. Select graph capability directly without broadening other models' audio-stream policy.\r\n- Follow #2865: keep only an entry link in the cookbook and put NPU operator instructions in `docs/get_started/installation_npu.md`. Remove the two experimental `VALIDATION.md` handoff files from the PR; retain hardware evidence in the linked comments. Preserve upstream draft-disable and speculative-statistics documentation when merging main.\r\n\r\nCurrent head: `2664639da46c6cdcf330bbfa096f302baa4ddb91`, based on main `824d64358`. Seven changed files, +187/-4. The latest cleanup removes handoff documents, shortens the cookbook and deletes a no-op test branch; inference admission, shared runtime implementation, example settings and NPU dependency versions are unchanged from tested `640b1ceee`.\r\n\r\n## Accuracy Test\r\n\r\n[Full-corpus eager report](https://github.com/sgl-project/sglang-omni/pull/3473#issuecomment-6624822329), using the operator's custom normalization:\r\n\r\n| Corpus | Clips | Baseline (no draft) | Pinned 48k DFlash | Absolute change | Identical transcripts |\r\n|---|---:|---:|---:|---:|---:|\r\n| EN WER | 1088 | 219/13226 (1.6558%) | 220/13226 (1.6634%) | +0.0076 pp | 1086/1088 |\r\n| ZH CER | 2020 | 592/35338 (1.6753%) | 592/35338 (1.6753%) | 0 pp | 1990/2020 |\r\n\r\nEN changes by about +0.0076 percentage points; ZH has the same aggregate error count. This is not a universal zero-regression claim.\r\n\r\n[Pinned-image follow-up on `640b1ceee`](https://github.com/sgl-project/sglang-omni/pull/3473#issuecomment-6652619725): exact manifest-pinned A3 image, SGLang 0.5.23, pinned 48k draft, no source patches (a separately identified msgpack overlay supplies the Omni dependency). Native tests: 81 passed/0 skipped plus focused graph-config test 1 passed, including NPU sampler replay. Eager/graph final token IDs and finish reasons match on 16 EN +16 ZH, including EOS/length truncation and real 2 \u2192 1 \u2192 2 bucket transitions. Graph stability: 100/100 requests, no failures or text drift, clean shutdown. These are operator-reported results; full artifacts remain server-side.\r\n\r\nThe pinned-image follow-up is a separate current-candidate correctness check, not a new full-corpus WER/CER run:\r\n\r\n| Check on `640b1ceee` | Eager reference | Decode graph | Comparison |\r\n|---|---|---|---|\r\n| 16 EN +16 ZH final token IDs | Reference sequences | Same sequences | 32/32 exact match |\r\n| Finish reason on those 32 requests | `stop` | `stop` | 32/32 exact match |\r\n| `max_new_tokens=4` | Four tokens, `length` | Same four tokens, `length` | Exact match |\r\n| Native test suite + focused config | \u2014 | 81 passed/0 skipped +1 passed | NPU replay executed |\r\n| Graph stability | \u2014 | 100/100, no failures/text drift | Cleanup passed |\r\n\r\n## Benchmark & Profiling\r\n\r\n[Existing graph-only A-B-B-A experiment](https://github.com/sgl-project/sglang-omni/pull/3473#issuecomment-6646114210): same die/weights/data, fresh processes, c1, 24 warmup discarded and 1064 measured requests per leg. All four measured transcript lists match. These data belong to `9fa8fe74` on the earlier wheel-based environment; the follow-up recomputed them, not reran performance on the pinned-image candidate.\r\n\r\n| Leg (execution order) | Throughput (req/s) | Mean latency (ms) | p50 (ms) | p95 (ms) | Failures |\r\n|---|---:|---:|---:|---:|---:|\r\n| Eager A1 | 4.727 | 190.5 | 186.3 | 277.7 | 0 |\r\n| Graph B1 | 8.449 | 101.3 | 103.3 | 137.3 | 0 |\r\n| Graph B2 | 8.378 | 101.8 | 103.2 | 139.1 | 0 |\r\n| Eager A2 | 4.528 | 199.8 | 196.6 | 293.8 | 0 |\r\n\r\nReported summary of the two legs in each mode (rounded; p50 below is the mean of the two reported leg medians, not a pooled percentile):\r\n\r\n| Metric | Eager | Decode graph | Comparison |\r\n|---|---:|---:|---:|\r\n| Throughput (req/s) | 4.627 | 8.414 | 1.82\u00d7 throughput |\r\n| Mean latency (ms) | 195.2 | 101.5 | 1.92\u00d7 latency ratio; about 48% lower |\r\n| Mean of leg p50 values (ms) | 191.4 | 103.2 | 1.85\u00d7 latency ratio |\r\n| Round-weighted acceptance length (tokens, including bonus) | 5.498 | 5.498 | Unchanged |\r\n| Reported draft acceptance rate | 64.2% | 64.2% | Unchanged |\r\n\r\nAcceptance length includes the one-bonus-per-round accounting term: approximately 4.498 accepted draft proposals out of seven, plus one bonus. The rate retains the original log-summary convention. This is aggregate accounting, not a per-request/EOS-clipped trace. No high-concurrency speedup is claimed.\r\n\r\n## Validation and scope\r\n\r\nLocal source-isolated checks: 4 passed. Scoped formatting/lint, Python compilation, YAML, underscore/if-else checks and cookbook heading/source-style checks pass. Full native collection is unavailable on local Windows without SGLang; full pre-commit also encounters local `python3` hook and unrelated generated/untracked documentation issues. Formal CI and maintainer review remain merge requirements.\r\n\r\nBounded native evidence is accepted for the opt-in single-device BF16, greedy, synchronous decode-graph scope. Extra runner replay counters and per-token KV traces are non-blocking diagnostic detail; no further hardware retest is requested for those observations. Overlap/async prefill, realtime, TP>1, quantization, non-causal drafts, higher concurrency and longer contexts remain outside this qualification.\r\n\r\nRelated roadmap: #2076.\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3473#discussion_r4484580149"
+  }
+]

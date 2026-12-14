@@ -1,0 +1,48 @@
+[
+  {
+    "sample_id": "pr3527-r1",
+    "pull_request_number": 3527,
+    "base_commit_sha": "efa24ff03fdf121d8fae24dfaae47be66a6782a9",
+    "head_commit_sha": "675063871630c212b15526dbdb7ef2fe8f1944bc",
+    "review_cutoff_time": "2026-11-05T06:23:23Z",
+    "split": "calibration",
+    "title": "[Speculative][P0.8] Add per-request plain decode fallback",
+    "merged_at": "2026-11-09T05:23:41Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4477270844",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 257,
+        "line_end": 257,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Requests additional benchmark runs; the doc already caveats the single pass.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3527#discussion_r4477270844"
+      },
+      {
+        "defect_id": "c4477408863",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_asr.md",
+        "line_start": 186,
+        "line_end": 260,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Section reads as a validation log; move to PR body.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3527#discussion_r4477408863"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-05T04:01:20Z",
+        "body": "## Motivation\n\nLet requests that need ordinary decoding complete on a DFlash-enabled server. This implements [P0.8 of the speculative decoding roadmap](https://github.com/sgl-project/sglang-omni/issues/2941#p0--shared-infrastructure).\n\n## Changes\n\n- Add opt-in per-request fallback for Qwen3-ASR and MOSS-Transcribe-Diarize when sampling options are incompatible with DFlash or the context fits only without the draft KV reserve.\n- Route requests before prefill. Both paths share one target worker and KV pool, with separate decode graphs and prefix-cache namespaces.\n- Coordinate KV recovery across both decode paths to prevent spurious aborts under KV pressure, and keep runnable requests progressing when the other path is blocked on request slots. All implementation changes are in SGLang-Omni.\n- Keep GPU probes in fixture modules and use explicit benchmark parameters and concrete annotations.\n\n## Validation\n\nThe cookbooks record H200 checks for routing, graph replay, cache isolation, cancellation, and KV recovery. The corpus comparisons completed 12,432 Qwen3-ASR requests and 3,280 MOSS-TD requests. A mixed Qwen3-ASR SSE run completed 10,000 requests at concurrency 64 with 5% fallback.\n\nBefore the rebase, **1,170 relevant unit tests and 16 H200 GPU regression cases passed**. The new cases cover shared KV recovery and request-slot blocking for both models in eager and CUDA graph modes. Every request completed, all request and KV slots were recovered, and there were zero false idle steps. The subsequent coding-style cleanup passed pre-commit on the changed files. The full-repository check could not run Rust formatting because `cargo` is unavailable.\n\nProduction capacity and repeat-run performance validation are pending.\n\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3527#discussion_r4477270844"
+  }
+]

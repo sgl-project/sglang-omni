@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr2986-r1",
+    "pull_request_number": 2986,
+    "base_commit_sha": "b658fa671d6a8a01d9b973754300837dff49d22d",
+    "head_commit_sha": "db1497f0fef84f29bd373aca7039ca16bd1a6d4f",
+    "review_cutoff_time": "2026-10-21T05:21:11Z",
+    "split": "calibration",
+    "title": "[Perf][MiniCPM-o] Replay HiFT with padded CUDA graph buckets",
+    "merged_at": "2026-11-12T11:11:49Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4333306566",
+        "rule_id": null,
+        "file_path": "docs/cookbook/minicpm_o.md",
+        "line_start": 90,
+        "line_end": 90,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Design suggestion for HiFT padding, not a doc issue.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2986#discussion_r4333306566"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-20T10:27:16Z",
+        "body": "## Motivation\n\nMiniCPM-o's compiled HiFT decode body still submits its operations on every call. Add opt-in CUDA graph replay for known batch sizes and mel lengths to reduce this launch overhead while preserving each sequence's convolution boundaries.\n\n## Modifications\n\n- Capture the real-valued HiFT decode body at startup, including its compiled form. F0 prediction, excitation, STFT and inverse STFT remain outside capture.\n- Configure exact `(batch_size, mel_frames)` pairs through `hift_cuda_graph_capture_shapes`. The default empty table preserves existing execution; non-CUDA devices skip capture. Missing or incompatible inputs use the original body.\n- Replay only in inference mode, retain exact temporal boundaries without padding, and clone outputs so subsequent replays of the shared graph pool cannot overwrite them. Use the serialized Code2Wav decode stream.\n- Add GPU regression coverage, cookbook instructions and a checkpoint benchmark. This applies to chat speech Code2Wav, not the separate full-duplex vocoder.\n\n## Related Issues\n\nBuilds on the compiled HiFT decode body from #2518.\n\n## Accuracy Test\n\nH100 80GB, PyTorch 2.13.0+cu130:\n\n- Three isolated HiFT regression cases passed: eager-body replay, compiled-body replay, and CPU fallback. Cases cover repeated replay with new inputs, exact-shape misses and retained outputs across shared-pool replays.\n- The full `test_code2wav.py` could not collect because the environment lacks `audioread`. The three test functions were extracted unchanged and executed independently; this is not a full-suite pass.\n- Real MiniCPM-o-4_5 HiFT checkpoint weights, seeded synthetic mel and shared excitation, six shapes, deterministic cuDNN: graph output has maximum absolute difference **0** from the corresponding non-graph body for both eager and compiled execution.\n- Compiled versus eager waveform relative L2 error is 0.266\u20130.289%; graph replay adds no measured difference.\n- Default nondeterministic cuDNN failed the strict eager-versus-eager repeatability check before graph comparison. Deterministic algorithms were used for the reported comparison without relaxing tolerances. No speech-quality or end-to-end serving validation is claimed.\n\n## Benchmark & Profiling\n\nSingle H100 80GB, PyTorch 2.13.0+cu130, real checkpoint weights, fixed synthetic inputs, deterministic cuDNN. Two runs use forward/reverse mode order; each cell has five warmups and 30 synchronized measurements. Values below average the two runs' median wall times. The measured operation is full `HiFTGenerator.decode`, including STFT/iSTFT, excluding F0/source generation and the upstream pipeline.\n\n| Batch \u00d7 mel frames | Eager (ms) | Compile (ms) | Compile + graph (ms) | Reduction vs compile |\n| --- | ---: | ---: | ---: | ---: |\n| 1 \u00d7 64 | 9.97 | 4.52 | 2.26 | 49.9% |\n| 1 \u00d7 100 | 9.98 | 4.51 | 2.42 | 46.3% |\n| 1 \u00d7 237 | 10.06 | 4.83 | 3.21 | 33.5% |\n| 1 \u00d7 400 | 10.11 | 5.55 | 4.03 | 27.3% |\n| 2 \u00d7 100 | 9.98 | 4.58 | 2.80 | 38.8% |\n| 4 \u00d7 100 | 10.21 | 5.73 | 4.19 | 26.8% |\n\nFor these six shapes, compiled capture including warmup took 9.95\u201310.25 s with the compiler cache already populated. Incremental reserved memory for that arm was about 198 MiB; allocator state includes the earlier eager-graph arm, so this is not an isolated production memory estimate. These component timings do not establish end-to-end throughput gains or graph hit rates on natural workloads.\n\nReproduce each order:\n\n```bash\nPYTHONPATH=. CUDA_VISIBLE_DEVICES=0 python benchmarks/benchmark_minicpm_hift_cuda_graph.py \\\n  --checkpoint /path/to/MiniCPM-o-4_5/assets/token2wav/hift.pt \\\n  --output hift-forward.json --iterations 30 --deterministic\n# Repeat with --reverse and a different --output path.\n```\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide component latency measurements and numerical comparisons, with limitations above.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nLocal `pre-commit run --all-files` passed, along with explicit pre-commit checks for the new files. GPU CI and complete Code2Wav integration coverage remain pending.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2986#discussion_r4333306566"
+  }
+]

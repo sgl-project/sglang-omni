@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr5143-r1",
+    "pull_request_number": 5143,
+    "base_commit_sha": "31222290c34a01f77089dd0c2ed9e9750b48a630",
+    "head_commit_sha": "3697c94d14bb3f3d9b9232f9774ade2ae7425165",
+    "review_cutoff_time": "2026-12-09T10:20:06Z",
+    "split": "held_out",
+    "title": "[CI][XPU] Run a model's tests on the Intel GPU when its label comes with run-intel-xpu-ci",
+    "merged_at": "2026-12-09T13:12:55Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4854939984",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/ci_labels.md",
+        "line_start": 188,
+        "line_end": 202,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "Line 188 states no hardware stage has model labels, yet XPU_TEST_PATH_BY_MODEL_LABEL now runs model labels on the Intel GPU as the new paragraph says; line 188 should say they have none of their own and point to XPU CI.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5143#discussion_r4854939984"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-09T10:02:36Z",
+        "body": "## Motivation\n \n`/tag-and-rerun-ci intel-xpu qwen3-asr` runs Qwen3-ASR's SeedTTS ASR job on H100, but on the Intel GPU it runs only the fixed modules in XPU CI's `Run Unit Test` step. XPU CI never learns which model the pull request asked for, so a Qwen3-ASR change is not tested on XPU beyond the one Qwen3-ASR module in that list.\n \n## Modifications\n \n- `.github/scripts/resolve_ci_labels.py`: `XPU_TEST_PATH_BY_MODEL_LABEL` maps a model label to its XPU tests. When the `intel_xpu` stage is selected, the plan writes the paths of the model labels present as `intel_xpu_test_paths`. `run-qwen3-asr-1.7b` maps to `tests/unit_test/qwen3_asr`.\n- `.github/workflows/omni-xpu-ci.yaml`: preflight passes `intel_xpu_test_paths` on, and a new `Run model tests` step runs them in the same container after the unit tests. Without a listed model label the step is skipped.\n- `docs/developer_reference/ci_labels.md` and `.github/pull_request_template.md`: one line each on what a model label adds to XPU CI.\n- `tests/unit_test/scripts/test_xpu_ci_model_labels.py`: 7 cases, all failing on `main`.\n \n| Labels | Before | After |\n|---|---|---|\n| `intel-xpu qwen3-asr` | H100 SeedTTS ASR (qwen3) + XPU unit modules | the same + `tests/unit_test/qwen3_asr` on XPU |\n| `qwen3-asr` | H100 only | unchanged |\n| `asr qwen3-asr` | H100 only | unchanged |\n| `intel-xpu` | XPU unit modules | unchanged |\n \nStage selection is unchanged. The mapping stays outside the stage's `preset_by_model_label` on purpose. `select_stage_names` adds a model label's stages only when none of the stages that accept it is selected. If `intel_xpu` accepted `run-qwen3-asr-1.7b`, selecting `intel-xpu` would stop the label from adding `asr_seedtts`, and `intel-xpu qwen3-asr` would lose its H100 job.\n \nAnother model is one entry in `XPU_TEST_PATH_BY_MODEL_LABEL`. A test checks that every key is a model label and every path exists.\n \n## Related Issues\n \n- #3524 added the Qwen3-ASR encoder graph cases that this step now runs with the rest of the module.\n \n## Accuracy Test\n \n`pytest tests/unit_test/qwen3_asr -v -x`, the command the new step runs, on one Arc Pro B60 with torch 2.14.0+xpu, SGLang 1.0.0 (the version `docker/xpu.Dockerfile` builds) and sglang-kernel-xpu 0.6.0: **236 passed, 4 skipped in 39 s**. All 36 encoder graph cases passed on the card. The 4 skips are CUDA-only cases.\n \nCI scripts: `tests/unit_test/scripts/` and `tests/unit_test/ci/` give 131 passed, 52 skipped. The new file's 7 cases fail on `main`. The step's shell body was run with `docker` stubbed: it passes one path, or several, to `pytest` as separate arguments.\n \n## Benchmark & Profiling\n \nNone. The new step adds about 40 s of pytest to an XPU CI run that carries a listed model label, and nothing to any other run.\n \n## Untested\n \n- The new step on the XPU CI runner. XPU CI runs on `pull_request_target`, so this pull request's own run uses `main`'s workflow and resolver. The first labelled pull request after merge runs the step.\n \n## Checklist\n \n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5143#discussion_r4854939984"
+  }
+]

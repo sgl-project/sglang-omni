@@ -1,0 +1,47 @@
+[
+  {
+    "sample_id": "pr4143-r1",
+    "pull_request_number": 4143,
+    "base_commit_sha": "3b73fdf389d265384db7cd603666c65861f5dd84",
+    "head_commit_sha": "56bda580827785f77a5c69c70a136d2a3dfd246c",
+    "review_cutoff_time": "2026-11-20T06:24:45Z",
+    "split": "calibration",
+    "title": "[Speculative][Ming3-Audio] Opt in to speculative overlap for MTP and DFlash",
+    "merged_at": "2026-11-20T17:27:32Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4639200241",
+        "rule_id": null,
+        "file_path": "docs/cookbook/ming3_audio.md",
+        "line_start": 42,
+        "line_end": 42,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Reviewer-labeled nit: add a sentence on when overlap helps.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4143#discussion_r4639200241"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-17T11:23:45Z",
+        "body": "## Motivation\n\nP10.6 in #2941: MTP and DFlash on the Ming-3.0-audio-flash thinker decode synchronously. The scheduler refuses `enable_async_decode` under a draft unless the runner declares speculative async decode, and the thinker factory did not forward `async_decode_min_batch_size`. The thinker passes the talker only the finished text, so no per-step state has to follow an overlapped verify round. Overlap stays off by default.\n\nP10.5 in the same issue: run each draft past the KV pool, including with overlap on.\n\n## Modifications\n\n- `Ming3AudioModelRunner.supports_speculative_async_decode = True`, so the scheduler accepts overlapped verify rounds.\n- `create_thinker_executor` takes `async_decode_min_batch_size` (default 1) and passes it to `OmniScheduler`. Batches smaller than this stay synchronous.\n- The cookbook states the default and the two flags. `enable_async_decode` remains `false` in `FactoryArgs`.\n\n## Related Issues\n\n#2941 (P10.5, P10.6). Does not close the issue.\n\n## Accuracy Test\n4\u00d7H20, thinker TP4, SGLang 0.5.23. Every leg below finished with 0 request failures and 0 server errors (`Traceback`, `CUDA error`, `illegal memory`). Retraction counts are `#retracted_reqs: 1` log lines divided by 4.\n**50-clip probe.** SeedTTS EN 50 clips, DFlash, `SGLANG_TEST_RETRACT=1` every 3 decode steps, one pass at c1 and c8. About 6 retractions. 50/50, WER 1.04% / 0.74%. Too few retractions to stress the pool; the suites below replace it.\n**50 clips, sync, forced retraction.** SeedTTS EN 50 clips at c4 and c8, 3 repeats. MMSU is 50 English questions, text only, c8, 256-token budget. About half the answers are parseable, so the accuracy figure is noisy.\n| Draft | Retraction | Retractions | SeedTTS | WER across 6 runs | MMSU |\n|---|---|---:|---|---|---|\n| DFlash | off | 0 | 50/50 | 0.74\u20130.89% | 50/50, 24 parseable, 38% |\n| DFlash | on | ~395 | 50/50 | 0.74\u20131.04% | 50/50, 25 parseable, 36% |\n| MTP | off | 0 | 50/50 | 0.89\u20131.04% | 50/50, 25 parseable, 38% |\n| MTP | on | ~429 | 50/50 | 0.74\u20130.89% | 50/50, 24 parseable, 36% |\n\n**50 clips, overlap on, same forced retraction.**\n| Draft | Retractions | SeedTTS | WER across 6 runs | MMSU |\n|---|---:|---|---|---|\n| DFlash | ~449 | 50/50 | 0.74\u20130.89% | 50/50, 25 parseable, 19 correct, 38% |\n| MTP | ~455 | 50/50 | 0.74\u20131.04% | 50/50, 25 parseable, 18 correct, 36% |\n\n**Full SeedTTS EN, 666 unique clips, c1 / c16 / c64, one pass.** Forced retraction is every 3 decode steps. MMSU `text+audio` is 20 clips at c8 and was run only on the retraction legs.\n| Config | Retractions | SeedTTS | WER c1 / c16 / c64 | MMSU text+audio |\n|---|---:|---|---|---|\n| DFlash, sync, no retraction | 0 | 666/666 | 1.20% / 1.21% / 1.22% | \u2014 |\n| DFlash, sync, retraction | ~219 | 666/666 | 1.20% / 1.20% / 1.24% | 20/20 with audio |\n| DFlash, overlap, retraction | ~553 | 666/666 | 1.20% / 1.24% / 1.24% | 20/20 with audio |\n| MTP, sync, no retraction | 0 | 666/666 | 1.19% / 1.20% / 1.22% | \u2014 |\n| MTP, sync, retraction | ~413 | 666/666 | 1.19% / 1.24% / 1.19% | 20/20 with audio |\n| MTP, overlap, retraction | ~982 | 666/666 | 1.19% / 1.20% / 1.22% | 20/20 with audio |\n\n**Real KV-pool exhaustion.** `SGLANG_TEST_RETRACT` unset, `max_total_tokens=1024`, `schedule_conservativeness=0.01`, `max_running_requests=16`. 50 MMSU questions at c16, `max_tokens=384`, with a prompt that asks for a 200-word explanation before the choice, so this accuracy is not comparable to the 36\u201338% rows above. Each leg logged `KV cache pool is full` on all 4 ranks.\n| Config | Pool-full log lines | Completed | MMSU accuracy |\n|---|---:|---|---|\n| DFlash, sync | 4 | 50/50 | 22% |\n| DFlash, overlap | 4 | 50/50 | 22% |\n| MTP, sync | 4 | 50/50 | 20% |\n| MTP, overlap | 4 | 50/50 | 22% |\n\n\n## Benchmark & Profiling\n4\u00d7H20, thinker TP4, SGLang 0.5.23. Overlap off, then on. SeedTTS EN, 666 unique clips, one discarded warmup pass and one timed pass at concurrency 1, 4 and 8. No forced retraction. The transcription endpoint does not stream, so first-output latency was not measured. Each side is a single timed pass.\n\n| Draft | Throughput c1 / c4 / c8 (clips/s) | p95 latency c1 / c4 / c8 | WER c1 / c4 / c8 |\n|---|---|---|---|\n| MTP, off | 6.32 / 14.56 / 20.37 | 174 / 340 / 527 ms | 1.19% / 1.21% / 1.22% |\n| MTP, on | 6.43 / 14.90 / 20.97 (+1.7% / +2.4% / +2.9%) | 172 / 298 / 494 ms | 1.19% / 1.21% / 1.17% |\n| DFlash, off | 7.32 / 15.82 / 24.04 | 164 / 423 / 547 ms | 1.20% / 1.25% / 1.22% |\n| DFlash, on | 7.33 / 15.80 / 23.74 (+0.2% / \u22120.2% / \u22121.2%) | 164 / 332 / 479 ms | 1.20% / 1.17% / 1.22% |\n\nAll four legs completed 666/666 with no server errors. On this set, overlap adds about 2\u20133% transcription throughput for MTP and leaves DFlash within 1%.\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T16:44:09Z",
+        "body": "WilsonZheng0327 commented:\n\nThanks for the PR.\n\nOn P10.6, overlap doesn't show a gain yet: MTP's +1.7\u20132.9% is one pass per side, about the run-to-run spread on this thinker, and DFlash is within 1%. Overlap helped Qwen3-ASR and MOSS-TD only at higher load. Could you run MTP at 16 and 32 running requests, two alternating passes per side? If it doesn't clearly beat sync there, I'd close this, mark P10.5 done with your retraction numbers, and record P10.6 as no gain."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-19T05:12:25Z",
+        "body": "evanderfff123-boop commented:\n\n> Thanks for the PR.\r\n> \r\n> On P10.6, overlap doesn't show a gain yet: MTP's +1.7\u20132.9% is one pass per side, about the run-to-run spread on this thinker, and DFlash is within 1%. Overlap helped Qwen3-ASR and MOSS-TD only at higher load. Could you run MTP at 16 and 32 running requests, two alternating passes per side? If it doesn't clearly beat sync there, I'd close this, mark P10.5 done with your retraction numbers, and record P10.6 as no gain.\r\n\r\nHi @WilsonZheng0327, I ran MTP at `max_running_requests` 16 (`c=16`) and 32 (`c=32`) on 4\u00d7H20 TP4 (SeedTTS EN, 666 unique clips, one warmup + one timed pass per fresh server) in alternating **off / on / on / off** order.\r\n\r\n**Summary (mean of 2 passes per side)**\r\n\r\n| Running cap | Sync (`off`) | Overlap (`on`) | Throughput gain | p95 latency (`off \u2192 on`) |\r\n|---:|---:|---:|---:|---:|\r\n| 16 | 26.13 clips/s | 27.70 clips/s | **+6.0%** | 854 \u2192 805 ms (**\u22125.7%**) |\r\n| 32 | 33.69 clips/s | 35.45 clips/s | **+5.2%** | 1295 \u2192 1134 ms (**\u221212.4%**) |\r\n\r\n**Per-pass breakdown (ABBA)**\r\n\r\n| Running cap | Pass | Mode | Throughput | p95 latency | WER |\r\n|---:|---:|---|---:|---:|---:|\r\n| 16 | 1 | `off` | 26.41 clips/s | 856 ms | 1.21% |\r\n| 16 | 2 | `on` | 27.70 clips/s | 815 ms | 1.22% |\r\n| 16 | 3 | `on` | 27.71 clips/s | 795 ms | 1.21% |\r\n| 16 | 4 | `off` | 25.85 clips/s | 852 ms | 1.24% |\r\n| 32 | 1 | `off` | 34.11 clips/s | 1292 ms | 1.24% |\r\n| 32 | 2 | `on` | 35.61 clips/s | 1134 ms | 1.20% |\r\n| 32 | 3 | `on` | 35.28 clips/s | 1134 ms | 1.24% |\r\n| 32 | 4 | `off` | 33.27 clips/s | 1298 ms | 1.19% |\r\n\r\nAt both 16 and 32 running requests, both `on` passes beat both `off` passes in throughput and p95 latency with zero errors."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4143#discussion_r4639200241"
+  }
+]

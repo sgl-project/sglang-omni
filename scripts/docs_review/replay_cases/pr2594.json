@@ -1,0 +1,52 @@
+[
+  {
+    "sample_id": "pr2594-r1",
+    "pull_request_number": 2594,
+    "base_commit_sha": "85d309fbca53d651272df9a55600bdf5c8867d19",
+    "head_commit_sha": "372e08630b9df525d621d954ab80fed51398b8e5",
+    "review_cutoff_time": "2026-10-25T18:13:39Z",
+    "split": "calibration",
+    "title": "[Perf][PersonaPlex] Fuse Depformer pointwise ops with Triton",
+    "merged_at": "2026-10-28T04:05:48Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4371852219",
+        "rule_id": null,
+        "file_path": "docs/cookbook/personaplex.md",
+        "line_start": 91,
+        "line_end": 97,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Structure preference: fold section into one Known-limitations bullet.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2594#discussion_r4371852219"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-07T11:53:27Z",
+        "body": "<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\r\n\r\n## Motivation\r\n\r\n<!-- Explain the purpose of this PR and the goals it aims to achieve. -->\r\n\r\n## Modifications\r\n\r\n<!-- Describe the changes made in this PR. -->\r\n\r\n## Related Issues\r\n\r\nRelated to #2458 P1-3\r\n\r\n## Accuracy Test\r\n\r\n<!-- If this PR affects model-side code (e.g., kernels, model architecture), please provide accuracy test results. Ref: https://docs.sglang.io/docs/developer_guide/evaluating_new_models -->\r\n\r\n## Benchmark & Profiling\r\n\r\n<!-- If this PR is expected to impact performance, please provide benchmark and profiling results. Ref: https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling -->\r\nMeasured on an RTX 4080 (32 GB) with real PersonaPlex 7B BF16 weights, using the same 15.855-second audio input at concurrency 1. Each variant has 10 measured requests across two pipeline starts; warmup, startup and compilation are excluded.\r\n\r\nAll variants share the PR #2506 runtime baseline. CUDA graphs are disabled. The compile variant uses default Inductor with fullgraph=True on DepformerLayer.step.\r\n\r\n| Implementation | E2E P50 (s) | E2E P99 (s) | First audio P50 (ms) | First audio P99 (ms) | RTF P50 |\r\n|---|---:|---:|---:|---:|---:|\r\n| Eager | 14.705 | 15.033 | 218.4 | 246.2 | 0.927 |\r\n| torch.compile | 12.693 | 12.914 | 205.1 | 219.0 | 0.801 |\r\n| CuTe (this PR) | 12.132 | 12.215 | 201.0 | 210.0 | 0.765 |\r\n\r\nCuTe reduces median E2E latency by 17.50% versus eager and 4.42% versus torch.compile.\r\n\r\nRTF = E2E latency / output audio duration; lower is better. P99 uses linear interpolation over 10 samples and should be treated as a small-sample estimate, not a stable tail-latency measurement.\r\n\r\nCuTe preserves exact text and complete float32 audio across all five validation requests. The compile variant produces different text and audio.\r\n## Checklist\r\n\r\n- [ ] Format your code according with pre-commit.\r\n- [ ] Add unit tests.\r\n- [ ] Update documentation / docstrings / example tutorials as needed.\r\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\r\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\r\n\r\n## CI\r\n\r\nCI runs on self-hosted GPU runners and requires a maintainer to add the\r\n`run-ci` label. Once labeled, every subsequent push re-triggers CI as\r\nlong as the label remains. Use `/tag-and-rerun-ci higgs` or\r\n`/tag-and-rerun-ci moss` or `/tag-and-rerun-ci qwen3-tts` or\r\n`/tag-and-rerun-ci cosyvoice3` to select a TTS CI model, and\r\n`/tag-and-rerun-ci fun-asr`, `/tag-and-rerun-ci qwen3-asr` or\r\n`/tag-and-rerun-ci whisper-asr` to select an ASR CI model. Use\r\n`/tag-and-rerun-ci qwen3-omni` or `/tag-and-rerun-ci minicpmo` to select\r\nthe Omni CI model (Qwen3-Omni by default). One selector from each family\r\ncan be combined, for example `/tag-and-rerun-ci moss fun-asr minicpmo`.\r\nDraft PRs are skipped even if labeled.\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-12T01:14:07Z",
+        "body": "WilsonZheng0327 commented:\n\nThanks for putting this together. Before we go any further, couple things to settle first.\r\n\r\n- Using CuTe DSL isn't a convention in this repo, every other custom kernel is Triton. This would add some maintenance cost. Unless CuTe can do something here that Triton can't, please port this to Triton\r\n- Benchmark need to be run again on newer main. #2607 and #2687 have merged since, ideally on top of #2682 as well. If the gain mostly disappears once the Depformer is graphed, we should land 2682 first and revisit this after."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-12T02:02:27Z",
+        "body": "LiuYuHui commented:\n\nThanks for the suggestions. I will change to Triton, rebase the main branch, and do more benchmarking later."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-25T08:40:41Z",
+        "body": "LiuYuHui commented:\n\nHi @WilsonZheng0327 , I've replaced the CuTe DSL kernels with Triton and rebased this PR onto `main` (`85d309fbc`), which includes #2682.\r\n\r\nI reran the benchmarks on an NVIDIA A800 80GB using BF16.  The results show additional improvements on top of #2682.\r\n\r\n### End-to-end\r\n\r\n| Metric | Main | Triton | Paired latency reduction, median (range) |\r\n|---|---:|---:|---:|\r\n| Concurrency 1: request latency | 3.636 s | 3.280 s | **9.81%** (9.58\u201310.03%) |\r\n| Concurrency 8: group wall time | 4.392 s | 3.986 s | **9.25%** (8.98\u20139.52%) |\r\n\r\n\r\n### Depformer component\r\n\r\nComplete Depformer frames using real weights and synthetic temporal inputs, with CUDA Graphs enabled:\r\n\r\n| Batch size | PyTorch pointwise ops | Triton pointwise ops | Latency reduction |\r\n|---|---:|---:|---:|\r\n| 1 | 4.699 ms | 2.950 ms | **37.23%** |\r\n| 8 | 5.599 ms | 3.577 ms | **36.11%** |\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2594#discussion_r4371852219"
+  }
+]

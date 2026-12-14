@@ -1,0 +1,79 @@
+[
+  {
+    "sample_id": "pr2779-r1",
+    "pull_request_number": 2779,
+    "base_commit_sha": "fa4e6d1f1b4c962ecc223e1422f6e879f5ce1141",
+    "head_commit_sha": "b748fbe25296e49d179060ba969b744880b4a657",
+    "review_cutoff_time": "2026-10-14T00:31:44Z",
+    "split": "calibration",
+    "title": "[Perf][Qwen3-TTS] Reuse Base prefill and vocoder graphs",
+    "merged_at": "2026-10-17T02:04:50Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4265532272",
+        "rule_id": "PERFORMANCE_EVIDENCE",
+        "file_path": "docs/benchmarks/qwen3_tts_base_runtime.md",
+        "line_start": 3,
+        "line_end": 3,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "nit",
+        "note": "Requests paired head/base C16 runs; doc already hedges historical numbers.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2779#discussion_r4265532272"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-13T16:22:09Z",
+        "body": "## Motivation\n\nBase voice-cloning prefills repeatedly dispatch through layers, and whole-utterance vocoding repeats decoder launches for common shapes. Reuse full prefill and exact-shape vocoder graphs, overlap initial decode cohorts, and fence pinned host-index reuse. The two Base sizes share implementation, with the measured size-specific capture/batching policies selected from checkpoint metadata.\n\n**The +44.36% (0.6B) and +26.15% (1.7B) non-streaming gains below are historical complete-candidate measurements. Streaming gains are +7.17% and +6.20%. They are not a new measurement of this combined upstream port.**\n\n## OpenRSI-Index / RSI-Harness provenance\n\nThis work was developed and evaluated by an autonomous research agent using [RSI-Harness](https://github.com/OpenRSI-Foundation/OpenRSI-Index/tree/main/RSI-Harness), from the [SGLang-Omni TTS runtime task, OpenRSI proposal #154](https://github.com/OpenRSI-Foundation/OpenRSI-Index/discussions/154). Original source: `1523543056bf334bc2f4d69db23aad0a002cedf2`. This port starts from upstream `fa4e6d1f1b4c962ecc223e1422f6e879f5ce1141` and preserves newer runtime code. The benchmark document records the retained submission, source inventory hash, full metric tables and evidence links.\n\n## Modifications\n\n- Use full Base prefill graphs: 0.6B covers the 8,192-token prefill budget; 1.7B covers 1,024 tokens. Preserve CustomVoice's 512-token ladder and VoiceDesign/unknown-type defaults.\n- For recognized Base checkpoints, capture exact whole-utterance vocoder shapes. 0.6B preserves native chunk/context boundaries on a separate stream, with two-request/no-wait default batching; explicit overrides win. 1.7B captures 1\u2013256 frames for 1\u20134 requests and retains tokenizer fallback for uncovered shapes.\n- Capture larger shapes first, pipeline initial decode cohorts with bounded outstanding work, and retain modern tail-decoder routing and failure cleanup.\n- Fence each pinned host index slot before reusing it for a later codec-arena upload.\n- Add waveform/context/reference-trim, fallback, model-policy, cancellation and host-buffer reuse coverage.\n\n## Related Issues\n\nRetains the invalid-row transport in #2548, follow-up scheduling in #2400 and tail graphs in #2658. Does not duplicate the separate static-input padding optimization in #2754.\n\n## Accuracy Test\n\n| Model | Mode | Pristine WER | Candidate WER |\n| --- | --- | ---: | ---: |\n| Qwen3-TTS Base 0.6B | Non-streaming C16 | 1.2029% | 1.2420% |\n| Qwen3-TTS Base 0.6B | Streaming C16 | 1.2308% | 1.2755% |\n| Qwen3-TTS Base 1.7B | Non-streaming C16 | 1.0243% | 1.0383% |\n| Qwen3-TTS Base 1.7B | Streaming C16 | 1.0466% | 1.0438% |\n\nThe two historical candidates differ, and the combined port preserves newer upstream scheduling. WER changes remain visible below; these measurements do not establish perceptual or speaker equivalence.\n\n## Benchmark & Profiling\n\n| Model / retained candidate | Mode | Pristine requests/s | Candidate requests/s | Change |\n| --- | --- | ---: | ---: | ---: |\n| Qwen3-TTS Base 0.6B / submission 10 | Non-streaming C16 | 21.3553 | 30.8277 | +44.36% |\n| Qwen3-TTS Base 0.6B / submission 10 | Streaming C16 | 22.5917 | 24.2120 | +7.17% |\n| Qwen3-TTS Base 1.7B / submission 6 | Non-streaming C16 | 21.1670 | 26.7017 | +26.15% |\n| Qwen3-TTS Base 1.7B / submission 6 | Streaming C16 | 22.7613 | 24.1733 | +6.20% |\n\n| Model | Mean streaming first audio (ms), pristine \u2192 candidate | Streaming C50 (%), pristine \u2192 candidate |\n| --- | ---: | ---: |\n| Qwen3-TTS Base 0.6B | 93.07 \u2192 74.00 | 99.66 \u2192 99.94 |\n| Qwen3-TTS Base 1.7B | 89.87 \u2192 75.13 | 99.85 \u2192 99.91 |\n\nHistorical protocol: one H200, 16 physical CPU cores on one NUMA node, 128 GiB host memory; SGLang 0.5.20 and PyTorch 2.13.0+cu130. Full SeedTTS EN (1,088 requests), native order, concurrency 16, seeds 42/43/44 for each mode. Each candidate has six complete runs (6,528 scored requests plus 96 excluded TTS warmups), zero scored failures or skips, and all 27 prescribed gates passing. Engine admission/decode limits were 64/64; token cap 2,048. Independent original-source Qwen3-ASR-1.7B scored the generated WAVs. Values, including percentiles, are arithmetic means of the three per-run summaries. No run was dropped from these summaries.\n\nSee [the benchmark document](https://github.com/Zhuofeng-Li/sglang-omni/blob/3314bc22851f96cb2e19ee1bf4d44cf6749d0a2a/docs/benchmarks/qwen3_tts_base_runtime.md) for full metrics, every prescribed throughput repetition and evidence. The 3% performance tolerance and 2% WER cap governed historical admission; they do not imply byte identity or universal production gains.\n\n## Validation\n\n- Normal package imports with Python 3.12.11, PyTorch 2.13.0 and source-installed SGLang 0.5.21 on macOS.\n- `python -m pytest tests/unit_test/qwen3_tts/test_pipeline.py tests/unit_test/qwen3_tts/test_incremental_codec.py tests/unit_test/utils/test_cuda_staging.py -q`: **377 passed, 25 skipped**.\n- `pre-commit run --all-files` and `git diff --check`: passed.\n- Accelerator-only cases were skipped locally. Graph capture adds startup work and resident memory. No low-concurrency, multilingual or smaller-device performance claim is made.\n\n## Checklist\n\n- [x] Full pre-commit checks passed, including Rust formatting.\n- [x] Add unit tests.\n- [x] Update benchmark documentation.\n- [x] Provide historical throughput, latency and accuracy results with source attribution.\n- [x] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nThe device CI gates currently report failure because the required `run-ci` label is absent; the downstream device tests are skipped. Maintainer CI authorization/labeling is still needed. No upstream GPU CI result is claimed. The existing historical full GPU runs are reused; this port has not been rebenchmarked on GPU.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2779#discussion_r4265532272"
+  },
+  {
+    "sample_id": "pr2779-r2",
+    "pull_request_number": 2779,
+    "base_commit_sha": "fa4e6d1f1b4c962ecc223e1422f6e879f5ce1141",
+    "head_commit_sha": "f1cb73427366ad02811dae66c8166aee76159512",
+    "review_cutoff_time": "2026-10-15T03:50:04Z",
+    "split": "calibration",
+    "title": "[Perf][Qwen3-TTS] Reuse Base prefill and vocoder graphs",
+    "merged_at": "2026-10-17T02:04:50Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4278811467",
+        "rule_id": null,
+        "file_path": "docs/benchmarks/qwen3_tts_base_runtime.md",
+        "line_start": 77,
+        "line_end": 77,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Request for extra seed runs; doc already states single runs",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2779#discussion_r4278811467"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-13T16:22:09Z",
+        "body": "## Motivation\n\nBase voice-cloning prefills repeatedly dispatch through layers, and whole-utterance vocoding repeats decoder launches for common shapes. Reuse full prefill and exact-shape vocoder graphs, overlap initial decode cohorts, and fence pinned host-index reuse. The two Base sizes share implementation, with the measured size-specific capture/batching policies selected from checkpoint metadata.\n\nPaired measurements of this port show non-streaming throughput changes of **+49.97% (0.6B)** and **+23.80% (1.7B)**; streaming changes are **+31.76%** and **+0.73%**. The single-run results below retain the 1.7B WER/SIM regressions and startup cost. Historical three-seed research results remain separately documented.\n\n## OpenRSI-Index / RSI-Harness provenance\n\nThis work was developed and evaluated by an autonomous research agent using [RSI-Harness](https://github.com/OpenRSI-Foundation/OpenRSI-Index/tree/main/RSI-Harness), from the [SGLang-Omni TTS runtime task, OpenRSI proposal #154](https://github.com/OpenRSI-Foundation/OpenRSI-Index/discussions/154). Original source: `1523543056bf334bc2f4d69db23aad0a002cedf2`. This port starts from upstream `fa4e6d1f1b4c962ecc223e1422f6e879f5ce1141` and preserves newer runtime code. The benchmark document records the retained submission, source inventory hash, full metric tables and evidence links.\n\n## Modifications\n\n- Use full Base prefill graphs: 0.6B covers the 8,192-token prefill budget; 1.7B covers 1,024 tokens. Preserve CustomVoice's 512-token ladder and VoiceDesign/unknown-type defaults.\n- For recognized Base checkpoints, capture exact whole-utterance vocoder shapes. 0.6B preserves native chunk/context boundaries on a separate stream, with two-request/no-wait default batching; explicit overrides win. 1.7B captures 1\u2013256 frames for 1\u20134 requests and retains tokenizer fallback for uncovered shapes.\n- Capture larger shapes first, pipeline initial decode cohorts with bounded outstanding work, and retain modern tail-decoder routing and failure cleanup.\n- Fence each pinned host index slot before reusing it for a later codec-arena upload.\n- Add waveform/context/reference-trim, fallback, model-policy, cancellation and host-buffer reuse coverage.\n\n## Related Issues\n\nRetains the invalid-row transport in #2548, follow-up scheduling in #2400 and tail graphs in #2658. Does not duplicate the separate static-input padding optimization in #2754.\n\n## Accuracy Test\n\nCurrent runtime `8becbc36f1fd78b1c3cd99d1b075201326b4e240` versus branch-point base `fa4e6d1f1b4c962ecc223e1422f6e879f5ce1141`; the subsequent `f1cb7342` commit changes documentation only. WER includes the full corpus, including capped/high-WER samples. SIM is WavLM cosine similarity \u00d7100.\n\n| Model | Mode | Base WER (%) | Head WER (%) | Base SIM | Head SIM |\n| --- | --- | ---: | ---: | ---: | ---: |\n| Base 0.6B | Non-streaming C16 | 1.8923 | 1.3816 | 70.1584 | 70.0585 |\n| Base 0.6B | Streaming C16 | 1.5323 | 1.1639 | 70.3511 | 70.4384 |\n| Base 1.7B | Non-streaming C16 | 0.9462 | 1.1387 | 71.5595 | 71.4940 |\n| Base 1.7B | Streaming C16 | 1.1304 | 1.2560 | 71.5773 | 71.1164 |\n\nAll eight cohorts have 1,088 successful generated requests and 1,088 matching successful WER/SIM records, with zero skips. Corpus WER and mean SIM were independently recomputed from per-sample results. The 1.7B WER increases of 0.1926/0.1256 percentage points and lower SIM are retained; these single runs do not establish quality equivalence or statistical significance.\n\n## Benchmark & Profiling\n\n| Model | Mode | Base requests/s | Head requests/s | Change |\n| --- | --- | ---: | ---: | ---: |\n| Base 0.6B | Non-streaming C16 | 21.058 | 31.580 | +49.97% |\n| Base 0.6B | Streaming C16 | 27.073 | 35.671 | +31.76% |\n| Base 1.7B | Non-streaming C16 | 24.430 | 30.245 | +23.80% |\n| Base 1.7B | Streaming C16 | 32.223 | 32.459 | +0.73% |\n\nSame H200 allocation, affinity to 16 physical CPU cores on the GPU-local NUMA node (not exclusive CPU reservation), SGLang 0.5.21, PyTorch 2.13.0+cu130. Full pinned SeedTTS EN, 1,088 requests in native order, C16, seed 42, token cap 2,048, fresh server per mode and 16 excluded warmups. The unchanged branch-point benchmark client and scorers were used for both revisions. SIM used batch 1 uniformly with complete waveforms after batch-8 padding of a long baseline sample exhausted memory.\n\nWarm-cache process-start-to-health observations increased from 179.079 to 248.180 seconds (0.6B) and 138.569 to 306.147 seconds (1.7B). Post-warmup serving-process GPU memory was 126068 \u2192 124386 MiB / 123430 \u2192 124390 MiB for 0.6B non-streaming/streaming, and 126494 \u2192 127638 MiB / 123514 \u2192 124676 MiB for 1.7B. Default KV-cache autosizing was retained, so these totals do not isolate graph allocations. The 1.7B streaming throughput difference is small.\n\n[Full paired protocol, pinned inputs, reproduction commands, startup/memory observations and historical results](https://github.com/sgl-project/sglang-omni/blob/f1cb73427366ad02811dae66c8166aee76159512/docs/benchmarks/qwen3_tts_base_runtime.md). No multilingual, low-concurrency or smaller-device qualification is claimed.\n\n## Validation\n\n- Normal package imports with Python 3.12.11, PyTorch 2.13.0 and source-installed SGLang 0.5.21 on macOS.\n- `python -m pytest tests/unit_test/qwen3_tts/test_pipeline.py tests/unit_test/qwen3_tts/test_incremental_codec.py tests/unit_test/utils/test_cuda_staging.py -q`: **377 passed, 25 skipped**.\n- `pre-commit run --all-files` and `git diff --check`: passed.\n- Real 0.6B tokenizer regression on H200: **4 passed**, with bitwise equality for >300-frame chunking, mixed-length batch 2, reference trimming and graph/eager fallback.\n- Eight complete paired H200 generation/WER/SIM cohorts audited as described above. Graph capture adds startup work; total resident memory includes automatic KV-cache sizing.\n\n## Checklist\n\n- [x] Full pre-commit checks passed, including Rust formatting.\n- [x] Add unit tests.\n- [x] Update benchmark documentation.\n- [x] Provide current paired throughput/WER/SIM, startup/memory and commands, with historical results separately attributed.\n- [x] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nThe required labels are present (`run-ci`, `run-qwen3-tts`). The measured runtime passed its Qwen-specific checks; the documentation commit `f1cb7342` has started a fresh CI cycle and is being tracked. Latest results are in the PR checks; no pending check is claimed as passed.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-14T00:31:44Z",
+        "body": "db-ol commented on docs/benchmarks/qwen3_tts_base_runtime.md:3:\n\nCould you add paired C16 results for this PR's head and its base, covering both Base sizes and both streaming and non-streaming modes, with commands, CPU allocation, throughput, WER and SIM? The selected TTS CI model is 1.7B Base, so it does not exercise the new 0.6B path."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2779#discussion_r4278811467"
+  }
+]

@@ -1,0 +1,59 @@
+[
+  {
+    "sample_id": "pr3516-r1",
+    "pull_request_number": 3516,
+    "base_commit_sha": "824d6435867effa1ef713d24894fae0fb084ab7c",
+    "head_commit_sha": "8e0096240be53600e45dc37dcef7c65c54b8bf41",
+    "review_cutoff_time": "2026-11-05T19:10:36Z",
+    "split": "calibration",
+    "title": "[Speculative][P0.16] Pin every served draft in one registry and check the docs against it",
+    "merged_at": "2026-11-05T21:08:20Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4484839699",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/fun_cosyvoice3.md",
+        "line_start": 361,
+        "line_end": 361,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "nit",
+        "note": "Flag is redundant: builder already fixes block size 7.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3516#discussion_r4484839699"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-04T20:12:03Z",
+        "body": "## Motivation\n\nP5.8 in #2941 turns Qwen3-ASR's draft on by default. Before any model names a draft in its defaults, every draft pin should live in one place, as asked in the review of #3491. On main the drafts are named only in cookbook commands and example configs. Each one carries its own 40-character revision or none, so a new commit on an unpinned draft's Hugging Face repo changes what users load. Nothing checks that these commands agree with each other or with the models' defaults. Fun-CosyVoice3's command names only the draft path and leaves the algorithm and block size to its engine builder.\n\n## Modifications\n\n- `sglang_omni/speculative/draft_registry.py`: `DRAFT_REGISTRY` holds one `PinnedDraft` per model stage and algorithm. Each entry records the target model, stage, algorithm, draft repo, full revision, other `speculative_*` settings, license and `is_default_on`. No two entries share a draft repo.\n- `sglang_omni/config/schema.py`: when a stage names a draft repo from the registry and sets no `speculative_draft_model_revision`, `EngineArgs.overrides()` adds the entry's revision. A revision the stage sets still wins, and a draft outside the registry loads as before. Every engine builder reads the revision from these overrides.\n- Cookbooks and example configs drop the revision. This covers the MOSS-Transcribe-Diarize, Fun-CosyVoice3, Qwen3-Omni (DFlash and EAGLE3) and MiniCPM-o commands and the Qwen3-ASR and Whisper example configs. The Fun-CosyVoice3 command now names `DSPARK` and block size 7, which its engine builder used to fill in.\n- `tests/unit_test/speculative/test_draft_registry.py` checks the following:\n  - Every entry pins a full 40-character revision, and no two entries share a draft repo.\n  - A stage has at most one default-on entry, and only a draft with a license can be on by default.\n  - Every cookbook command and example config that names a draft gives its entry's keys for the same target model once the revision is filled in. One that sets a different revision fails.\n  - Every draft flag in the docs is one the test can read.\n  - Every entry that is off by default is served by a cookbook command or an example config.\n  - The models' defaults turn on exactly the default-on drafts, each for its own model path only.\n  - The revision is filled in only when the stage sets none.\n- `docs/developer_reference/config.md` states these rules.\n\nThe registry starts with the seven drafts main serves, none on by default:\n\n| Model | Stage | Algorithm | Draft | Revision | License |\n|---|---|---|---|---|---|\n| Qwen3-ASR-1.7B | asr | DFLASH | `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` | `d62bd40` | apache-2.0 |\n| MOSS-Transcribe-Diarize | asr | DFLASH | `wilsonzheng0327/MOSS-Transcribe-Diarize-dflash` | `2e3f00b` | apache-2.0 |\n| Whisper large-v3 | asr | STANDALONE | `wilsonzheng0327/Whisper-large-v3-distil-draft` | `2571043` | apache-2.0 |\n| Fun-CosyVoice3-0.5B | tts_engine | DSPARK | `yuekai/cosyvoice3_llm_dspark` | `0b1b28d` | not stated |\n| Qwen3-Omni-30B-A3B | thinker | DFLASH | `yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8` | `47029d7` | not stated |\n| Qwen3-Omni-30B-A3B | thinker | EAGLE3 | `yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio` | `4c197a0` | not stated |\n| MiniCPM-o-4.5 | thinker | DSPARK | `Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm` | `c4c310a` | not stated |\n\nSome drafts had no revision on main: Fun-CosyVoice3, both Qwen3-Omni drafts and MiniCPM-o. They are pinned at their current Hugging Face head, so they load what users get today.\n\nBehavior change: a user who names one of these drafts without a revision used to load the repo's head and now loads the pinned revision.\n\nSome drafts stay out of this PR:\n- Fun-ASR-Nano (#3453) and the MiniCPM-o talker (#3170) add their entries in those PRs.\n- The native MLX runtime already pins its drafts with per-file hashes in `sglang_omni_mlx/native/ci/models.json`, so it stays out of this registry. The registry covers SGLang engine stages only. The two runtimes pin different revisions of the Qwen3-ASR draft: `23a0db8` on MLX and `d62bd40` here.\n- The MiniCPM-o cookbook names `Tengyunw/qwen3_8b_eagle3` only as an example in prose, not in a command, so the test does not check it.\n\n## Related Issues\n\nP0.16 follow-up in #2941, asked for in the review of #3491. P5.8 then turns Qwen3-ASR's entry on.\n\n## Accuracy Test\n\nThe only runtime change is which revision a registry draft loads. I checked it on CPU.\n\n**Each draft through the CLI config merge.** For all seven drafts, I ran the cookbook's flags without a revision through the CLI config merge. The engine builder's `server_args_overrides` then shows:\n- the entry's revision with no revision flag;\n- `main` with `speculative_draft_model_revision main`;\n- no draft keys with `disable_speculative_decoding true`.\n\nBoth example configs resolve to their entry's revision.\n\n**Other unit tests.** I ran the unit tests for the speculative and config packages, the six models' folders, pipeline, serve and cli on macOS. The same tests fail with and without this change, all from the macOS environment.\n\n**Mutations.** The tests turn red on each of these:\n- dropping the fill;\n- letting the fill overwrite an explicit revision;\n- a doc or example config that sets a different revision;\n- two entries that share a draft repo;\n- a model default keyed by config class or by a family substring instead of the model path;\n- a dashed or `--stages.` draft flag the test cannot read;\n- an unlicensed draft turned on.\n\n## Benchmark & Profiling\n\nNot needed: every documented command and example config loads the same draft at the same revision as on main.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-04T20:12:11Z",
+        "body": "HaolingPu commented:\n\n@WilsonZheng0327 This is the registry follow-up from #3491. It goes with the answers I proposed there: entries keyed by stage and algorithm, the four unpinned drafts pinned at their current Hugging Face heads with the license recorded as not stated, and native MLX left out. If you'd answer any of those differently, I'll change it here.\n\nNothing reads the registry at runtime yet. P5.8 turns Qwen3-ASR's entry on and adds its keys to the model's defaults, and the test checks the two agree.\n\nCould you add the unit-test CI label?\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-05T16:20:05Z",
+        "body": "HaolingPu commented:\n\nMerged main. The Whisper large-v3 draft from #3487 made the registry test fail as unpinned, so 37b7a30 adds its entry: STANDALONE, revision `2571043`, `speculative_num_steps` 7, apache-2.0 from its model card, off by default. The algorithm list now includes STANDALONE.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-05T16:28:12Z",
+        "body": "WilsonZheng0327 commented:\n\none more thing: i'd rather not have the full revision sha in every cookbook command, it's really long. since the registry already pins each draft, could EngineArgs.overrides() fill speculative_draft_model_revision from the entry matching speculative_draft_model_path when it isn't set? an explicit revision would still win (for anyone who wants a different version), and a draft that's not in the registry just loads as today. then the docs/configs can drop the revision flag, and the test can check that drafts are unique by path and that a doc never sets a revision that disagrees with its entry."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-05T16:59:04Z",
+        "body": "HaolingPu commented:\n\nDone in 8e00962. When a stage names a draft repo from the registry and has no `speculative_draft_model_revision` key, `EngineArgs.overrides()` adds the entry's revision. A revision the stage sets still wins, and `none` loads the repo's default branch. A draft outside the registry loads as before. Every engine builder reads the revision from these overrides. On CPU, the cookbook flags without a revision reach `server_args_overrides` with the pinned revision for all seven drafts.\n\nThe cookbooks and both example configs drop the revision. The test runs the docs' keys through `EngineArgs.overrides()`, so a doc or config that gives a different revision fails. It also checks that no two entries share a draft repo.\n\nTwo things to know:\n- A user who names one of these drafts without a revision used to load the repo's head and now loads the pinned one.\n- `sgl-omni config resolve` still shows the engine block as written, without the filled revision, because the fill happens when the server args are built. The off switch works the same way. config.md says so.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3516#discussion_r4484839699"
+  }
+]

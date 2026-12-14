@@ -1,0 +1,120 @@
+[
+  {
+    "sample_id": "pr3038-r1",
+    "pull_request_number": 3038,
+    "base_commit_sha": "80a394d69afa2d31cb37f041d4977b8f4e56283d",
+    "head_commit_sha": "f494f755a58444f0e091b1d06a5f5d4571755847",
+    "review_cutoff_time": "2026-11-03T03:57:36Z",
+    "split": "calibration",
+    "title": "[Benchmark] Retry in-session admission rejections in the duplex recorder (C2)",
+    "merged_at": "2026-11-08T09:36:01Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4450762986",
+        "rule_id": null,
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 1286,
+        "line_end": 1286,
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Design opinion on the unit-miss metric definition.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3038#discussion_r4450762986"
+      },
+      {
+        "defect_id": "c4450762991",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/full_duplex_guide.md",
+        "line_start": 1391,
+        "line_end": 1391,
+        "accepted_rule_ids": [
+          "ARCHITECTURE_CONSISTENCY"
+        ],
+        "kind": "defect",
+        "note": "Troubleshooting row says in-session admission_rejected can reflect backend-open errors; at this commit it is raised only from QueueFullError.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3038#discussion_r4450762991"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-22T00:42:11Z",
+        "body": "## Motivation\n\nThe duplex recorder retried HTTP 503 responses before the WebSocket upgrade, but aborted when `session.update` received a non-fatal `admission_rejected` error. The oracle treated that rejection as a protocol failure, and the serving report counted the session as failed.\n\nThis PR adds bounded retries on the same socket and distinguishes sessions that ultimately exhaust admission retries from runtime failures.\n\n## Modifications\n\n- **Recorder:** retry a rejected `session.update` on the same socket, using one shared retry budget across HTTP 503 responses and in-session admission rejections. An abort during backoff stops further retries.\n- **Oracle:** recognize correlated, non-fatal admission rejections and classify exhausted retries as `failure_kind=\"admission_rejected\"`, separately from runtime failures. Exhaustion is determined from the recorded trace without adding a client-side error.\n- **Reporting:** distinguish final rejections, runtime failures, sessions that encounter denials, and denial events, with separate HTTP and in-session counts. Finally rejected sessions remain in the workload denominator, and their expected units count as missed. Preserve admission counts if output reconstruction fails.\n- **Artifacts and reference export:** handle recordings that end before input streaming, retain recovered sessions' export eligibility when their audio windows pass the existing validity checks, and include `oracle_models.py` in the builder fingerprint.\n- **Documentation:** update admission reporting, retry behavior, and concurrency guidance.\n\n## Related Issues\n\n#2994 (C2).\n\n## Accuracy Test\n\nCPU unit tests at `f494f75` (`tests/unit_test/benchmarks/`): 840 passed, 12 skipped on macOS. They cover:\n- the retry;\n- the shared HTTP 503 / in-session budget and its exhaustion;\n- an abort during the backoff;\n- the rejection classification;\n- the serving counts;\n- the reference export.\n\nTorch/Silero/Whisper-dependent coverage remains incomplete. Unit-test CI is pending: the CI gate needs a label such as `run-unit-test-ci-only`.\n\n### Live check\n\nThis compares this PR's recorder with main's on one A100 80 GB. The server ran the streaming cascade profile `qwen3-asr-qwen3-tts-base-clone` with main's server code; only the profile's two memory fractions were changed (see Limits). It ran once with `--max_sessions 4` and once with the default 16. The two recorders took turns against the same server on the same FDB v1.5 `user_interruption` inputs.\n\nC is the recorder's concurrency, and each cell is **main / this PR**. The exact counts were written down before the run, and all of them held.\n\n| Session cap | Level | Sessions | Admitted on the first update | Rejected, then admitted on a re-sent update | Rejected, never admitted | Rejections |\n|---:|---|---:|---|---|---|---|\n| 4 | C=4 | 20 | 20 / 20 | 0 / 0 | 0 / 0 | 0 / 0 |\n| 4 | C=8 | 8 | 4 / 4 | 0 / 0 | 4 / 4 | 4 / 16 |\n| 4 | C=5 | 64 | 4 / 10 | 0 / 6 | 60 / 48 | 60 / 203 |\n| 16 | C=16 | 20 | 20 / 20 | 0 / 0 | 0 / 0 | 0 / 0 |\n| 16 | C=20 | 20 | 16 / 16 | 0 / 0 | 4 / 4 | 4 / 16 |\n\n- **Rejections.** Every rejection was a non-fatal `admission_rejected` (`The request queue is full.`) from the `vad` node, matched to a server log line, and no HTTP 503 occurred. This PR's oracle and serving report count a session that never got admitted as `rejected` (`failure_kind: admission_rejected`) rather than `sessions failed`, and every session admitted on a re-sent update passed.\n- **C=8 and C=20** open the cap plus 4 sessions at once. Admitted sessions last over 13 s and the retries end within 1 s, so both recorders served the same sessions; this PR only adds 12 updates and 12 rejections per run.\n- **C=5** keeps one session waiting over the cap. Re-sent updates took 6 of the 9 slots that freed during a retry. The other 6 extra first-update admissions come from the slower recorder queue (a rejected session holds its slot about 0.9 s instead of 0.1 s). Served sessions per minute stayed the same (15.0 vs 15.7).\n- **Without rejections (C=4 and C=16)** both recorders send the same messages. First-audio latency differed by \u22128 ms and +38 ms, less than the spread between repeated runs of the same recorder (16 and 74 ms). Across 36 other comparisons (FDB timing, judge labels, semantic quality, UTMOS, voice similarity and WER), the recorders separated no more often than chance would (3 of 36).\n- **Log cost.** The server already logs three tracebacks (about 4.4 KB) per rejection, so retries make a rejected session log 4 times as much (the C=5 run: about 1.0 MB vs 0.31 MB).\n\nLimits:\n- **Memory fractions and aligner.** The ASR and TTS services ran at `--mem-fraction-static` 0.12 and 0.22 instead of the profile's 0.08 and 0.12, which did not start on an A100 80 GB in an earlier run. The aligner used its `asr` method.\n- **Recorder version.** The recorders compared are the ones at the time of the run. Since then main's recorder moved its trace writes and post-processing off the pacing loop, and this branch has merged that change; the live check was not rerun.\n- **HTTP 503.** It was not exercised live, because the realtime connection limit of 128 cannot be changed from the command line; the unit tests cover it.\n- **`mean open`.** In this PR's serving report it exceeds the cap at C=5 and C=8, because it counts sockets that are still retrying; at most 4 sessions were admitted at once.\n\n<details><summary>Commands</summary>\n\n```bash\nsgl-omni serve --config <the profile's launch.yaml with ASR 0.12 and TTS 0.22> --enable-realtime --port 8765 \\\n  --session_nodes.aligner.method asr --session_nodes.aligner.alignment_url \"\" [--max_sessions 4]\n\npython -m benchmarks.eval.benchmark_duplex_v15 record --profile turn-based \\\n  --turn-detection '{\"type\": \"server_vad\", \"silence_duration_ms\": 500}' \\\n  --url ws://127.0.0.1:8765/v1/realtime --dataset-root \"$FDB/dataset/v1.5\" --dataset-revision <label> \\\n  --server-revision <server commit> \\\n  --model examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone \\\n  --timeout 230 --concurrency <4|8|5|16|20> --output <run dir> --sample-id user_interruption/<id> ...\n```\n\nSamples: 1\u201310 at C=4, C=16 and C=20; 1\u20134 at C=8; 29\u201360 at C=5. Environment: sglang 0.5.22, torch 2.14.1+cu130, CI image `hongccc/sglang-omni@sha256:06ed306707bcf3d9e9beb5ba7ce66f09a666cac11c23455ece50c34199c0e985`.\n\n</details>\n\n## Benchmark & Profiling\n\nNot applicable: benchmark tooling only.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n\n\n\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-22T05:48:51Z",
+        "body": "ychu824 commented:\n\nTwo design notes for reviewers:\r\n\r\n1. **The retry only covers brief gaps.** A rejected `session.update` is re-sent up to 3 times, 0.25 s apart (about 1 s in total), the same budget as the existing HTTP 503 retry. Under sustained overload no slot frees within that second, so the session still fails. \r\nSo, the design option here is either to **a.** Drop the retry mechanism and only keep the rejection classification or **b.** Retain the retry to relieve the backpressure.\r\n\r\n2. **`admission_rejected` covers more than capacity.** `SessionRuntime.update` maps any exception from `adapter.open` to this one non-fatal code (`sglang_omni/serve/realtime/runtime.py:188-207`). That includes a full stage (`The request queue is full.`), an open timeout (empty message), an owner left unavailable by a failed cleanup, and a configuration error. \r\nOpinion here is to use different error codes to separate the semantic of error apart. Could be filed as a follow up item.\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T01:35:13Z",
+        "body": "ychu824 commented:\n\nHi @AkazaAkane, @mtilyxuegao, this PR of C2 is ready for review. \r\n\r\nThe duplex recorder now retries an in-session `admission_rejected` the way it already retries HTTP 503, the oracle and the reference export no longer treat the rejection itself as a failure, and the serving report counts rejected sessions in their own `rejected` column, separately from failures. The description includes an A100 run against main.\r\n\r\nThe main decision is design note 1 above: keep the retry, or keep only the classification.\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T07:14:05Z",
+        "body": "ychu824 commented:\n\nHi @IcyDesert, this PR overlaps with #3088: both implement C2 by re-sending a rejected `session.update` on the same socket with the HTTP 503 retry budget.\n\nThey differ in what they add around the retry:\n\n- #3088 reports a final admission rejection as its own `failure_kind`, keeps it out of `sessions failed`, shares one retry budget between HTTP 503 and in-session rejection, and bounds the retries in the oracle.\n- This PR keeps the reference-audio window of a session admitted on a re-sent update, so the session can still be scored, and includes an A100 run of the streaming cascade against main: 357 real rejections, and at C=17 two and four sessions were admitted on a re-sent update.\n\nIt's probably best to land one of them. Either I fold the `failure_kind` reporting and the shared budget into this PR, or #3088 takes over the export change and the live-check data from here; whichever lands can credit the other author as co-author.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T11:41:35Z",
+        "body": "IcyDesert commented:\n\n> Hi @IcyDesert, this PR overlaps with #3088: both implement C2 by re-sending a rejected `session.update` on the same socket with the HTTP 503 retry budget.\r\n> \r\n> They differ in what they add around the retry:\r\n> \r\n> * [fix(benchmarks): retry duplex session admission rejection\u00a0#3088](https://github.com/sgl-project/sglang-omni/pull/3088) reports a final admission rejection as its own `failure_kind`, keeps it out of `sessions failed`, shares one retry budget between HTTP 503 and in-session rejection, and bounds the retries in the oracle.\r\n> * This PR keeps the reference-audio window of a session admitted on a re-sent update, so the session can still be scored, and includes an A100 run of the streaming cascade against main: 357 real rejections, and at C=17 two and four sessions were admitted on a re-sent update.\r\n> \r\n> It's probably best to land one of them. Either I fold the `failure_kind` reporting and the shared budget into this PR, or #3088 takes over the export change and the live-check data from here; whichever lands can credit the other author as co-author.\r\n\r\nHi @ychu824, thanks for reaching out and offering co-authorship!\r\n\r\nWhen I claimed C2, I missed the existing PR mention in the discussion, so I started #3088 independently without realizing the overlap.\r\n\r\nSince you already have the A100 setup and live-check results, I\u2019m happy to consolidate the work into your PR. That should make validating the combined implementation more convenient.\r\n\r\nFor reference, #3088 currently includes the following:\r\n\r\n- A shared retry budget across HTTP 503 and in-session admission rejection.\r\n- Separate outcome reporting for sessions that encountered rejection, total rejection events, final admission rejection, and runtime failures. Recovered sessions retain their rejection counts without being classified as final rejections.\r\n- Additional checks and regression tests for pending-update correlation, cancellation diagnostics, unrelated errors being overwritten by a later rejection, and overlapping updates bypassing retry validation.\r\n- Reference-export recovery handling and tests, added since our initial version. Earlier rejections become diagnostics only after a matching successful retry acknowledgment before audio input starts.\r\n\r\nThese are our implementation choices for your reference; we can compare the approaches and decide which parts are useful to bring into #3038. I\u2019m happy to help adapt the changes and review the combined diff. If you\u2019re willing, we could then rerun your live-check scenarios on the integrated version.\r\n\r\nDoes that work for you?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T19:47:26Z",
+        "body": "AkazaAkane commented:\n\n@IcyDesert @ychu824 You can work together/coordinates the work with coauthorship so everyone get credit."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T21:59:21Z",
+        "body": "ychu824 commented:\n\nThanks @IcyDesert, agreed. Let\u2019s consolidate into #3038, with you credited as co-author on the ported/adapted commits. Could you take the lead on bringing these changes into #3038?\r\n\r\n1. **Shared retry budget**: bring over one budget across HTTP 503 and in-session rejection, checked by the oracle. Please retain this PR\u2019s dedicated rejected event and abortable backoff.\r\n\r\n2. **Outcome reporting**: bring over the distinction between affected sessions, final rejections, and runtime failures, plus denial-event totals. I\u2019d retain the HTTP 503 vs. in-session breakdown in JSON. Clean exhaustion should be classified from the trace, including the final 503, with the matching artifact handling. Rejected sessions should still count their expected units as missed.\r\n\r\n3. **Additional checks**: bring over the oracle\u2019s correlation and budget validation. I suggest leaving the extra client-side pending-update tracking and explicit cancellation records out of this consolidation; existing cancellation propagation and cleanup stay.\r\n\r\n4. **Reference export**: retain this PR\u2019s simpler implementation, and add your `oracle_models.py` fingerprint fix to both export entry points.\r\n\r\nI\u2019ll review the integrated diff, rerun the A100 scenarios on the final head, and attach the raw records, including checking that sessions recovered through retries can still be exported and scored. Does that split work for you? Please let me know if you have any different opinion."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-24T05:38:55Z",
+        "body": "mtilyxuegao commented:\n\n@IcyDesert @ychu824 C2 is yours. Please merge it into #3038 and close #3088. Ping me when it's ready for review."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-24T15:08:15Z",
+        "body": "IcyDesert commented:\n\nThanks @ychu824, I\u2019ll take the lead on integrating the changes into #3038 within the scope you outlined.\r\n\r\nThanks @AkazaAkane @mtilyxuegao for coordinating. I\u2019ll close #3088 once the changes are incorporated into #3038, and we\u2019ll ping you when the integrated changes and final-head A100 validation are ready for review.\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-25T02:03:40Z",
+        "body": "IcyDesert commented:\n\n> Thanks @IcyDesert, agreed. Let\u2019s consolidate into #3038, with you credited as co-author on the ported/adapted commits. Could you take the lead on bringing these changes into #3038?\r\n> \r\n> 1. **Shared retry budget**: bring over one budget across HTTP 503 and in-session rejection, checked by the oracle. Please retain this PR\u2019s dedicated rejected event and abortable backoff.\r\n> 2. **Outcome reporting**: bring over the distinction between affected sessions, final rejections, and runtime failures, plus denial-event totals. I\u2019d retain the HTTP 503 vs. in-session breakdown in JSON. Clean exhaustion should be classified from the trace, including the final 503, with the matching artifact handling. Rejected sessions should still count their expected units as missed.\r\n> 3. **Additional checks**: bring over the oracle\u2019s correlation and budget validation. I suggest leaving the extra client-side pending-update tracking and explicit cancellation records out of this consolidation; existing cancellation propagation and cleanup stay.\r\n> 4. **Reference export**: retain this PR\u2019s simpler implementation, and add your `oracle_models.py` fingerprint fix to both export entry points.\r\n> \r\n> I\u2019ll review the integrated diff, rerun the A100 scenarios on the final head, and attach the raw records, including checking that sessions recovered through retries can still be exported and scored. Does that split work for you? Please let me know if you have any different opinion.\r\n\r\nHi @ychu824, I\u2019ve opened ychu824/sglang-omni#10 against your bench/duplex-admission-retry branch with the agreed integration. Please take a look when you have a chance. Once the changes are incorporated, I\u2019ll close #3088."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-25T21:02:58Z",
+        "body": "ychu824 commented:\n\nHey @IcyDesert, thanks for the quick update! Had a few small comments for you, can you help take a look when you have time?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-27T03:18:00Z",
+        "body": "IcyDesert commented:\n\n> Thanks @ychu824, I\u2019ll take the lead on integrating the changes into #3038 within the scope you outlined.\r\n> \r\n> Thanks @AkazaAkane @mtilyxuegao for coordinating. I\u2019ll close #3088 once the changes are incorporated into #3038, and we\u2019ll ping you when the integrated changes and final-head A100 validation are ready for review.\r\n\r\n\r\nhttps://github.com/ychu824/sglang-omni/pull/10 merged, closed https://github.com/sgl-project/sglang-omni/pull/3088. @AkazaAkane "
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-27T04:48:08Z",
+        "body": "ychu824 commented:\n\nHi @mtilyxuegao, the integrated C2 changes (with @IcyDesert) and the final-head A100 live check in the description are ready for review."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-03T02:19:56Z",
+        "body": "ychu824 commented:\n\nHi @IcyDesert, we've granted you push access to our fork. If you have time, feel free to address the latest review comments directly on our `bench/duplex-admission-retry` branch. Thanks!\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-03T02:33:11Z",
+        "body": "IcyDesert commented:\n\n> Hi @IcyDesert, we've granted you push access to our fork. If you have time, feel free to address the latest review comments directly on our `bench/duplex-admission-retry` branch. Thanks!\r\n\r\nThanks @ychu824 for granting access! I\u2019ll address @AkazaAkane\u2019s review comments and push the fixes directly to bench/duplex-admission-retry."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3038#discussion_r4450762986"
+  }
+]

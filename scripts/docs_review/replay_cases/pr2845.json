@@ -1,0 +1,161 @@
+[
+  {
+    "sample_id": "pr2845-r1",
+    "pull_request_number": 2845,
+    "base_commit_sha": "dadfa755b14858cd339c8f3450c2aa1eda361566",
+    "head_commit_sha": "156192e857e7cd53d7652b58b66864d9bd2137cd",
+    "review_cutoff_time": "2026-10-16T21:01:02Z",
+    "split": "calibration",
+    "title": "[Feature] Add native Nemotron Transcribe ASR support",
+    "merged_at": "2026-10-28T04:11:38Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4299307132",
+        "rule_id": null,
+        "file_path": "docs/cookbook/nemotron_transcribe.md",
+        "line_start": 148,
+        "line_end": 151,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "nit",
+        "note": "Prefers default-command results; the table is labeled as the compiled profile.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2845#discussion_r4299307132"
+      },
+      {
+        "defect_id": "c4299320712",
+        "rule_id": null,
+        "file_path": "docs/cookbook/nemotron_transcribe.md",
+        "line_start": 144,
+        "line_end": 144,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE"
+        ],
+        "kind": "nit",
+        "note": "Mention of an unreleased patch reads as a requirement; factual but misleading.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2845#discussion_r4299320712"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-15T12:35:25Z",
+        "body": "Serve consolidated NeMo SpeechLM checkpoints using native PyTorch speech and speaker-fusion encoders with the SGLang NemotronH decoder. Add typed configuration, transcription and SSE adapters, optional compiled encoder CUDA graphs, numerical and replay tests, and a cookbook with validation results.\n\n<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\n\n## Motivation\n\n<!-- Explain the purpose of this PR and the goals it aims to achieve. -->\n\n## Modifications\n\n<!-- Describe the changes made in this PR. -->\n\n## Related Issues\n\n<!-- Link to any related issues here. e.g. \"Fixes #123\" or \"Closes #456\" -->\n\n## Accuracy Test\n\n<!-- If this PR affects model-side code (e.g., kernels, model architecture), please provide accuracy test results. Ref: https://docs.sglang.io/docs/developer_guide/evaluating_new_models -->\n\n## Benchmark & Profiling\n\n<!-- If this PR is expected to impact performance, please provide benchmark and profiling results. Ref: https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling -->\n\n## Checklist\n\n- [ ] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [ ] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nCI runs on self-hosted GPU runners and requires a maintainer to add the\n`run-ci` label. Once labeled, every subsequent push re-triggers CI as\nlong as the label remains. Use `/tag-and-rerun-ci higgs` or\n`/tag-and-rerun-ci moss` or `/tag-and-rerun-ci qwen3-tts` or\n`/tag-and-rerun-ci cosyvoice3` to select a TTS CI model, and\n`/tag-and-rerun-ci fun-asr`, `/tag-and-rerun-ci qwen3-asr` or\n`/tag-and-rerun-ci whisper-asr` to select an ASR CI model. Use\n`/tag-and-rerun-ci qwen3-omni` or `/tag-and-rerun-ci minicpmo` to select\nthe Omni CI model (Qwen3-Omni by default). One selector from each family\ncan be combined, for example `/tag-and-rerun-ci moss fun-asr minicpmo`.\nDraft PRs are skipped even if labeled.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2845#discussion_r4299307132"
+  },
+  {
+    "sample_id": "pr2845-r2",
+    "pull_request_number": 2845,
+    "base_commit_sha": "dadfa755b14858cd339c8f3450c2aa1eda361566",
+    "head_commit_sha": "8af0ee7df9709099d8f51f249bf2fabae8ea4b15",
+    "review_cutoff_time": "2026-10-22T18:06:49Z",
+    "split": "calibration",
+    "title": "[Feature] Add native Nemotron Transcribe ASR support",
+    "merged_at": "2026-10-28T04:11:38Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4351821703",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/nemotron_transcribe.md",
+        "line_start": 33,
+        "line_end": 34,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "Doc says srt and vtt responses carry X-Finish-Reason, but the server rejects srt/vtt with 400 for this model because its adapter has no segment timestamps; only text applies.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2845#discussion_r4351821703"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-15T12:35:25Z",
+        "body": "Serve consolidated NeMo SpeechLM checkpoints using native PyTorch speech and speaker-fusion encoders with the SGLang NemotronH decoder. Add typed configuration, transcription and SSE adapters, optional compiled encoder CUDA graphs, numerical and replay tests, and a cookbook with validation results.\n\n<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\n\n## Motivation\n\n<!-- Explain the purpose of this PR and the goals it aims to achieve. -->\n\n## Modifications\n\n<!-- Describe the changes made in this PR. -->\n\n## Related Issues\n\n<!-- Link to any related issues here. e.g. \"Fixes #123\" or \"Closes #456\" -->\n\n## Accuracy Test\n\n<!-- If this PR affects model-side code (e.g., kernels, model architecture), please provide accuracy test results. Ref: https://docs.sglang.io/docs/developer_guide/evaluating_new_models -->\n\n## Benchmark & Profiling\n\n<!-- If this PR is expected to impact performance, please provide benchmark and profiling results. Ref: https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling -->\n\n## Checklist\n\n- [ ] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [ ] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nCI runs on self-hosted GPU runners and requires a maintainer to add the\n`run-ci` label. Once labeled, every subsequent push re-triggers CI as\nlong as the label remains. Use `/tag-and-rerun-ci higgs` or\n`/tag-and-rerun-ci moss` or `/tag-and-rerun-ci qwen3-tts` or\n`/tag-and-rerun-ci cosyvoice3` to select a TTS CI model, and\n`/tag-and-rerun-ci fun-asr`, `/tag-and-rerun-ci qwen3-asr` or\n`/tag-and-rerun-ci whisper-asr` to select an ASR CI model. Use\n`/tag-and-rerun-ci qwen3-omni` or `/tag-and-rerun-ci minicpmo` to select\nthe Omni CI model (Qwen3-Omni by default). One selector from each family\ncan be combined, for example `/tag-and-rerun-ci moss fun-asr minicpmo`.\nDraft PRs are skipped even if labeled.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-16T21:01:02Z",
+        "body": "rwang5203 commented on docs/cookbook/nemotron_transcribe.md:151:\n\nThe RTFx table comes from a compiled recipe with eight overrides and two autotuning variables, not the shipped defaults. Consider reporting results from the default command and listing the compiled profile as an option."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-16T21:02:39Z",
+        "body": "rwang5203 commented on docs/cookbook/nemotron_transcribe.md:144:\n\nNaming an unreleased SGLang patch reads as a requirement, yet the documented launch never reaches that native MoE path because decoder compilation is rejected. Consider dropping the sentence or stating that the pinned release suffices.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2845#discussion_r4351821703"
+  },
+  {
+    "sample_id": "pr2845-r3",
+    "pull_request_number": 2845,
+    "base_commit_sha": "6108ef2b690d07a3306270e627eb16cd64f4b402",
+    "head_commit_sha": "1f1beaadfa6b8856e1efdb73e48b64ed2ca07254",
+    "review_cutoff_time": "2026-10-24T00:10:48Z",
+    "split": "calibration",
+    "title": "[Feature] Add native Nemotron Transcribe ASR support",
+    "merged_at": "2026-10-28T04:11:38Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4365238792",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/nemotron_transcribe.md",
+        "line_start": 158,
+        "line_end": 159,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "Doc says the pinned SGLang release is 0.5.21, but pyproject.toml at this commit pins sglang==0.5.22.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2845#discussion_r4365238792"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-15T12:35:25Z",
+        "body": "Serve consolidated NeMo SpeechLM checkpoints using native PyTorch speech and speaker-fusion encoders with the SGLang NemotronH decoder. Add typed configuration, transcription and SSE adapters, optional compiled encoder CUDA graphs, numerical and replay tests, and a cookbook with validation results.\n\n<!-- Thank you for your contribution! We appreciate it. The following guidelines will help improve your pull request and facilitate feedback. If anything is unclear, don't hesitate to submit your pull request and ask the maintainers for assistance. -->\n\n## Motivation\n\nServe consolidated NeMo SpeechLM Nemotron Transcribe checkpoints through `/v1/audio/transcriptions` with a native encoder and the SGLang NemotronH decoder. A transcript that hits the response token budget stays HTTP 200 and reports that it stopped on `length`.\n\n## Modifications\n\n- Add native Nemotron Transcribe ASR: log-mel frontend, speech and speaker-fusion encoders, NemotronH decoding, request validation, text streaming, and the cookbook.\n- Shared speech-to-text behavior, for every ASR model: a truncated response now reports the token-budget stop. `json` and `verbose_json` include `\"finish_reason\": \"length\"`. `text` sets `X-Finish-Reason: length`. `srt` and `vtt` set that same header when the model can produce segment timestamps; models without that capability still reject those formats with HTTP 400. A stream puts the reason on `transcript.text.done`. A normal stop stays off the response.\n- Chunked Whisper and Qwen3-ASR uploads use the same report. `length` is returned when any kept chunk stops on the token budget. A retried chunk keeps the retry's reason.\n\n## Related Issues\n\n<!-- Link to any related issues here. e.g. \"Fixes #123\" or \"Closes #456\" -->\n\n## Accuracy Test\n\n<!-- If this PR affects model-side code (e.g., kernels, model architecture), please provide accuracy test results. Ref: https://docs.sglang.io/docs/developer_guide/evaluating_new_models -->\n\n## Benchmark & Profiling\n\n<!-- If this PR is expected to impact performance, please provide benchmark and profiling results. Ref: https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling -->\n\n## Checklist\n\n- [ ] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [ ] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nCI runs on self-hosted GPU runners and requires a maintainer to add the\n`run-ci` label. Once labeled, every subsequent push re-triggers CI as\nlong as the label remains. Use `/tag-and-rerun-ci higgs` or\n`/tag-and-rerun-ci moss` or `/tag-and-rerun-ci qwen3-tts` or\n`/tag-and-rerun-ci cosyvoice3` to select a TTS CI model, and\n`/tag-and-rerun-ci fun-asr`, `/tag-and-rerun-ci qwen3-asr` or\n`/tag-and-rerun-ci whisper-asr` to select an ASR CI model. Use\n`/tag-and-rerun-ci qwen3-omni` or `/tag-and-rerun-ci minicpmo` to select\nthe Omni CI model (Qwen3-Omni by default). One selector from each family\ncan be combined, for example `/tag-and-rerun-ci moss fun-asr minicpmo`.\nDraft PRs are skipped even if labeled.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-16T21:01:02Z",
+        "body": "rwang5203 commented on docs/cookbook/nemotron_transcribe.md:151:\n\nThe RTFx table comes from a compiled recipe with eight overrides and two autotuning variables, not the shipped defaults. Consider reporting results from the default command and listing the compiled profile as an option."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-16T21:02:39Z",
+        "body": "rwang5203 commented on docs/cookbook/nemotron_transcribe.md:144:\n\nNaming an unreleased SGLang patch reads as a requirement, yet the documented launch never reaches that native MoE path because decoder compilation is rejected. Consider dropping the sentence or stating that the pinned release suffices.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-22T18:06:49Z",
+        "body": "rwang5203 commented on docs/cookbook/nemotron_transcribe.md:34:\n\nThis model rejects `srt` and `vtt` with a 400 for lack of segment timestamps, so these lines promise a header those formats never return. Consider naming only `text` here."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-22T18:08:25Z",
+        "body": "rwang5203 commented:\n\nThe description is still the template, yet this PR adds `finish_reason` and `X-Finish-Reason` to truncated responses from every speech-to-text model. Could you note that shared change under Modifications so other ASR maintainers see it?"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-23T22:23:42Z",
+        "body": "yhayarannvidia commented:\n\nNoted. Modifications now calls out the shared speech-to-text change: truncated responses from every ASR model report finish_reason and X-Finish-Reason, including chunked Whisper and Qwen3-ASR uploads."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2845#discussion_r4365238792"
+  }
+]

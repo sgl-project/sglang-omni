@@ -1,0 +1,53 @@
+[
+  {
+    "sample_id": "pr4381-r1",
+    "pull_request_number": 4381,
+    "base_commit_sha": "cbefbdf4c2774b3adf26b0bb2acffd924868f3bf",
+    "head_commit_sha": "326a5a8330312dda81447c9b75b3b3d1969ebf76",
+    "review_cutoff_time": "2026-11-23T11:15:46Z",
+    "split": "held_out",
+    "title": "[NPU] Nemotron 3.5 ASR: eager execution and realtime session limits",
+    "merged_at": "2026-12-06T06:22:09Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4665044210",
+        "rule_id": null,
+        "file_path": "docs/cookbook/nemotron3_5_asr.md",
+        "line_start": 64,
+        "line_end": 64,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Command formatting with line breaks.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4381#discussion_r4665044210"
+      },
+      {
+        "defect_id": "c4671388507",
+        "rule_id": "NO_DUPLICATED_SHARED_CONTENT",
+        "file_path": "docs/other_platforms/installation_npu.md",
+        "line_start": 263,
+        "line_end": 266,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Model example repeats the cookbook; installation page scope preference.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4381#discussion_r4671388507"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-20T11:38:45Z",
+        "body": "### Motivation\n\n`nvidia/nemotron-3.5-asr-streaming-0.6b` runs on CUDA and has an XPU recipe,\nbut it cannot serve on Ascend NPU:\n\n- `Nemotron3_5ASRModelRunner` and `NemotronEncoderStatePool` gate on\n  `supports_device_streams`, which deliberately excludes `npu`. The streaming\n  path then skips its synchronization point, so measured window time is\n  under-reported even though transcripts stay correct.\n- The realtime adapter fell back to `SessionLimits()` (30 s operation timeout,\n  16 pending chunks). The first NPU window includes one-off TBE compilation and\n  can exceed 30 s, so the session aborts before producing audio.\n\n### Modifications\n\n- `models/nemotron3_5_asr/model_runner.py`, `encoder_state_pool.py`: use\n  `has_device_streams` so NPU synchronizes through `torch.npu.synchronize`\n  (same convention as `arkasr/encoder_cuda_graph.py` and `qwen3_tts`).\n- `models/nemotron3_5_asr/realtime.py`: pass the shared native audio-session\n  limits (`REALTIME_OPERATION_TIMEOUT_S` = 300 s, 64 pending chunks) to the\n  adapter and the deployment.\n- `examples/configs/nemotron3_5_asr_npu.yaml`: NPU example with\n  `dtype: bfloat16` and `enable_encoder_cuda_graph: false`.\n- Docs: NPU section in `docs/cookbook/nemotron3_5_asr.md` and\n  `docs/other_platforms/installation_npu.md`.\n- Tests: NPU stream-synchronization and realtime-limit coverage.\n\n### Related Issues\n\n- Refs #4310 (NPU roadmap for this model), #1597, #2076.\n- #4385 tracks the vendor/HF inference path that returns blank transcripts on\n  most clips. It reproduces on CPU and NPU alike and is not caused by this PR.\n\n### Accuracy Test\n\nThis PR does not claim transcript accuracy. What was verified on 1x Ascend\n910B4 (A2, 32 GB HBM), driver 25.5.1, CANN 9.2.1, Python 3.11.18,\ntorch 2.9.0+cpu / torch_npu 2.9.0, sglang 0.5.23\n(`pyproject_npu.toml`), transformers 5.19.0, triton-ascend 3.2.0:\n\n| Path | dtype | Result |\n|---|---|---|\n| `model.generate()` | fp32 / bf16 | pass |\n| in-process streaming (`Nemotron3_5ASRModelRunner`) | fp32 / bf16 | `What is happening in this video` |\n| server `POST /v1/audio/transcriptions` | fp32 / bf16 | HTTP 200 |\n| server `/v1/realtime` | fp32 / bf16 | `final='What is happening in this video'` (bf16: three sessions) |\n| `tests/unit_test/nemotron3_5_asr` | - | 58 passed, 5 skipped (re-run after the rebase) |\n\nRealtime lifecycle checks against the live server: slot reuse (A, empty B, A),\ninterleaved sessions, mid-stream disconnect/reconnect and socket-close\ncancellation all pass. FLEURS parity is blocked: the HF path blanks 13/16\nclips on NPU and 9/16 on CPU, while a NeMo-Speech.cpp `q8_0` GGUF reference\ntranscribes all 16, so the failure is in the vendor path, not the device.\n\n### Benchmark & Profiling\n\nEager, fp32, 5.06 s of audio (15 windows of 320 ms), single process, 910B4:\n\n| Concurrency | First window | Steady median | Steady p95 | Aggregate RTF |\n|---|---|---|---|---|\n| c1 | 14.37 s (cold compile) | 0.0758 s | 0.0811 s | 4.1x |\n| c2 | 0.58 s (new batch shape) | 0.0711 s | 0.0775 s | 7.9x |\n| c4 | 0.082 s (cache warm) | 0.0698 s | 0.0762 s | 13.5x |\n\nSteady window cost is flat from c1 to c4; peak host RSS for the in-process\nrunner (including weights) was 4.6 GB. No throughput claim beyond these\nnumbers: encoder graph capture is not enabled on NPU.\n\n### Limitations / follow-ups\n\n- Eager only. A capture probe (`GRAPH_CAPTURE_DEVICE_TYPES` + `\"npu\"`,\n  `NpuDeviceGraphBackend`) fails at `AclmdlRICaptureEnd` 107025 (\"capture model\n  contains a stream that was not joined to the origin stream\"). Module bisect:\n  conv/FFN/positional encoding/projectors capture, the SDPA attention path does\n  not, `eager` attention does; the full encoder then hits a host\u2194device copy\n  (`aclrtMemcpy` 107030). The decoder LSTM is outside the captured region and is\n  not the blocker. NPU graph capture stays a separate change.\n- 910B4 (A2) is the test SKU, not 910B3 and not the A3 reference in #2076.\n- Closing the socket during the *first-window* compile leaves the stage inside\n  an uninterruptible TBE compile; the next session can hit\n  `session_open_timeout` (30 s) and then recovers. `response.cancel` is not\n  implemented for native transcription sessions. Documented, not fixed here.\n- First-window latency includes TBE compilation. Keep\n  `TBE_PARALLEL_COMPILER=0`, `TBE_OP_PARALLEL_COMPILER=0` and\n  `MAX_COMPILE_CORE_NUMBER=1` unless the kernel cache is prewarmed.\n\n### Checklist\n\n- [x] Formatted according to pre-commit.\n- [x] Unit tests added.\n- [x] Docs / example config updated.\n- [x] Benchmark and accuracy context provided above.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-21T08:59:00Z",
+        "body": "hereisaway commented:\n\nRebased onto main@a9e5996 (ae62c57) and re-ran\ntests/unit_test/nemotron3_5_asr: 58 passed, 5 skipped. The PR description now\nincludes the eager latency numbers, the realtime lifecycle checks, and the\nNPU graph-capture result.\n\nCI is currently waiting on workflow approval (action_required), so lint has\nnot run yet. @ping1jing2 could you take a look, or approve the workflow runs\nwhen you have a moment?\n\nIf you would rather review the two fixes separately, I can split\nhas_device_streams and the realtime session limits into two PRs."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4381#discussion_r4665044210"
+  }
+]

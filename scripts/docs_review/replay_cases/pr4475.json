@@ -1,0 +1,52 @@
+[
+  {
+    "sample_id": "pr4475-r1",
+    "pull_request_number": 4475,
+    "base_commit_sha": "8bde8f7f4b3ec2676abc9ef453a197ae9b6fbbc2",
+    "head_commit_sha": "e28e5e897298b78e6e7d47386079d29f262aeeaf",
+    "review_cutoff_time": "2026-11-24T04:15:23Z",
+    "split": "calibration",
+    "title": "[Speculative][Ming3-ASR] Serve the DSpark draft by default",
+    "merged_at": "2026-11-24T07:10:54Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4675440205",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/ming3_asr.md",
+        "line_start": 20,
+        "line_end": 20,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "The doc says a model path with an @<revision> pin serves with the DSpark draft; Ming's preprocessing factory passes the whole repo@revision string to cached_file as the repo ID, so startup fails.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4475#discussion_r4675440205"
+      },
+      {
+        "defect_id": "c4675440209",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/ming3_asr.md",
+        "line_start": 20,
+        "line_end": 20,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "The doc says a copy outside the Hugging Face cache serves without the draft; the matcher checks path components, so a copy under /models/models--inclusionAI--Ming-3.0-asr-tiny/ still enables DSpark and needs the explicit opt-out.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4475#discussion_r4675440209"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-22T08:27:36Z",
+        "body": "## Motivation\n\n#2941: Ming-3.0-asr-tiny serves with its DSpark draft by default once the draft passes every gate. With #4406 and #4474 (both merged), the gates stand as follows:\n\n| Gate | Result |\n|---|---|\n| Gain | 1.31x at 1 request on SeedTTS EN and 1.16x on ZH, H100 (below); 1.27x and 1.13x on H200 (#3660) |\n| Accuracy | Ming-3.0-asr-tiny has no CI stage, so accuracy is the measured parity: WER and CER are the same with and without the draft in every run below, from 1 to 96 requests |\n| Not worse | H100 paired runs of the registry default pass from 1 to 16 requests on SeedTTS EN and ZH: throughput 1.13\u20131.34x, p95 latency 0.68\u20130.92x, and first text p95 at most +1.6 ms (ZH, 16 requests) (below). Two H200s, the same method on the #4406 branch with the draft set explicitly: first text p95 \u22120.7 / \u221220.6 / \u221216.9 / +9.2 ms (+2.6%) on EN and +1.0 / \u22126.8 / \u221223.4 / \u221211.4 ms on ZH at 1 / 4 / 8 / 16 requests |\n| No new failures | 25 request options get the same status with and without the draft, and no request fails in any run below |\n| Guarded | Not applicable: Ming-3.0-asr-tiny has no CI stage, so no CI thresholds change |\n\n## Modifications\n\n- `sglang_omni/speculative/draft_registry.py`: the Ming-3.0-asr-tiny DSpark entry sets `is_default_on=True`.\n  - `sgl-omni serve` then adds the draft on one CUDA GPU for `inclusionAI/Ming-3.0-asr-tiny`, as for Qwen3-ASR, MOSS-TD, Fun-ASR and ARK-ASR.\n  - The NEXTN (MTP) entry stays opt-in.\n- `tests/unit_test/speculative/test_draft_registry.py`: the CI prefetch test now requires a default-on draft in `omni-ci.yaml` only for a model CI downloads. CI serves Ming-3.0-asr-tiny in no job, so it downloads neither the target nor the draft.\n- `docs/cookbook/ming3_asr.md`: the DSpark section says when the draft is on and how to turn it off.\n\n## Related Issues\n\n#2941 (Ming-3.0-asr-tiny). Follows #4406 and #4474.\n\n## Accuracy Test\n\n**At 96 requests, two H100 workers behind the Rust router.** `ASR_CI_MODEL=ming pytest tests/test_model/test_asr_ci_seedtts.py` from an earlier head of this branch that had a Ming preset (1,088 English and 2,020 Chinese samples), with the DSpark entry's default on and off, on a shared host on 11-22 (other tenants used 4\u20135 of the 28 pinned cores):\n\n| | Passes | Throughput | Mean latency | p95 latency | EN WER | ZH CER |\n|---|---:|---:|---:|---:|---:|---:|\n| No draft | 2 | 66.2\u201380.2/s | 1.14\u20131.42 s | 1.83\u20132.47 s | 1.12\u20131.13% | 0.56% |\n| Draft | 5 | 62.8\u201377.5/s | 1.21\u20131.49 s | 1.99\u20133.08 s | 1.12\u20131.13% | 0.55\u20130.58% |\n\nFive more draft passes in CI's image on a quiet host on 11-23 gave 1.13\u20131.14% EN WER and 0.55\u20130.57% ZH CER at 86\u2013108 samples/s. At 96 requests the draft is level with no draft within the host's spread.\n\n**Request options, from 1 to 8 requests, H100, one server per side at once:**\n- Greedy: EN WER 1.25% on both sides at 1 request, and 1.27% without the draft against 1.25% with it at 8; ZH CER 0.53% on both sides.\n- `repetition_penalty` 1.2 and 2.0: the penalty changes 15 and 140 of 400 EN transcripts without the draft, and 14 and 141 with it.\n- `temperature` 0.7, one sampled run per side: EN 1.57% \u2192 1.44%, ZH 0.55% \u2192 0.76%. Over 4\u20136 runs per side on 11-22: EN 1.46% \u2192 1.56% and ZH 0.75% \u2192 0.74% on average, so a single sampled run moves this much on either side.\n\nFrom 1 to 16 requests, WER and CER are in the paired runs below.\n\n## Benchmark & Profiling\n\n**Setup.** Two H100s on one quiet host (load average 8\u201313 of 128 cores), SGLang 0.5.23, this change on #4474:\n\n- One server with `disable_speculative_decoding: true` and one with no speculative settings, which gets the registry default, start at the same moment, one per GPU, and their clients run at the same time.\n- The GPUs swap every round. Each side is pinned to half of the GPUs' NUMA node.\n- Each client is `python -m benchmarks.eval.benchmark_asr_seedtts --unique-audio --stream --warmup --repeats 2`.\n  - EN: 666 clips per pass.\n  - ZH: the first 666.\n  - Ming's thinker keeps no prefix cache, so a repeated prompt costs the same as a new one.\n- 4 rounds, so 8 passes per cell.\n\nEach cell is the mean over passes of first text p95, draft minus no draft, then the draft's throughput ratio and p95 latency ratio:\n\n| c | EN first text p95 | EN throughput | EN p95 latency | ZH first text p95 | ZH throughput | ZH p95 latency |\n|---:|---:|---:|---:|---:|---:|---:|\n| 1 | \u22120.9 ms (\u22121.6%) | 1.31x | 0.76x | \u22121.2 ms (\u22122.0%) | 1.16x | 0.92x |\n| 4 | \u221222.4 ms (\u221212.4%) | 1.34x | 0.75x | \u221210.7 ms (\u22126.6%) | 1.13x | 0.87x |\n| 8 | \u221211.7 ms (\u22125.2%) | 1.31x | 0.76x | \u221212.2 ms (\u22125.7%) | 1.16x | 0.86x |\n| 16 | \u22122.5 ms (\u22120.8%) | 1.34x | 0.68x | +1.6 ms (+0.9%) | 1.13x | 0.85x |\n\nNotes on the runs:\n\n- The limit is max(5%, 5 ms).\n- ZH at 16 requests is the noisiest cell. Its passes range from \u221229.5 to +25.9 ms (stdev 19.6), and two of the eight are above +5%.\n- The lowest single-pass throughput ratio is 1.07x (ZH, 16 requests).\n- EN WER is 1.12\u20131.19% without the draft and 1.12\u20131.20% with it; ZH CER is 0.52\u20130.56% and 0.50\u20130.56%. No request failed.\n- Earlier runs on 11-22, on a loaded host (load average 30\u201380) with 2\u20133 rounds each, point the same way. Their cells nearest the limit were EN at 4 requests (+17.0 ms over 6 passes, carried by one +64.8 ms pass; +8.9 ms, +4.7%, over all 12) and ZH at 16 (+11.2 ms, +5.4%, over 4 passes; \u221231.7 ms over all 10).\n\n**Tried and dropped.** Starting each request's build on arrival under the draft (`early_request_builds`, as for ARK-ASR in #4465) made ZH first text later: +20.7 ms at 4 requests and +29.4 ms at 16 over two rounds. Ming's request build runs the audio encoder on the GPU, so this change leaves builds as they are.\n\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4475#discussion_r4675440205"
+  }
+]

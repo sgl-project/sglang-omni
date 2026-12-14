@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr4193-r1",
+    "pull_request_number": 4193,
+    "base_commit_sha": "ad6b54ab1a49dc8bc6ba2bc20c7219555428ff89",
+    "head_commit_sha": "936e77415a7257d96d90c9b863076d0ecfc49e53",
+    "review_cutoff_time": "2026-11-18T17:25:21Z",
+    "split": "calibration",
+    "title": "[CI] Let an ASR model label select its own ASR job",
+    "merged_at": "2026-11-18T20:45:38Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4618132125",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/ci_labels.md",
+        "line_start": 182,
+        "line_end": 182,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The opening paragraph still says a model label never selects a stage, but ASR model labels now select the ASR job and keep Omni CI selected when the last stage label is removed.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4193#discussion_r4618132125"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-18T01:35:57Z",
+        "body": "## Motivation\n\nASR CI runs two independent jobs: MOSS-TD multi-speaker, which always serves MOSS-Transcribe-Diarize, and SeedTTS ASR, which serves Fun-ASR-Nano, Qwen3-ASR or Whisper. A model label never selects a stage today, so a change to one ASR model needs `run-asr-ci` plus its model label, and that also runs MOSS-TD multi-speaker on a second two-GPU lane for about 12 minutes, which tells the change nothing. #4166 (Qwen3-ASR thresholds only) is an example.\n\nThis PR lets an ASR model label select the ASR job that tests its model. `run-asr-ci` still runs both jobs. Other suites keep today's rule; TTS and MPS have the same pattern (Higgs serving stress, the native MPS jobs) and are a follow-up.\n\n## Modifications\n\n| Labels | Today | With this PR |\n| --- | --- | --- |\n| `run-qwen3-asr-1.7b` (or Fun-ASR, Whisper) | Gate fails: no stage label | PR Test, then SeedTTS ASR on that model |\n| `run-moss-transcribe-diarize` (new) | \u2014 | PR Test, then MOSS-TD multi-speaker |\n| `run-asr-ci` (with or without a SeedTTS model label) | Both jobs | Same |\n| `run-tts-ci` + `run-qwen3-asr-1.7b` | TTS; the ASR label is ignored with a warning | TTS and SeedTTS ASR |\n| Any other suite's model label alone, e.g. `run-minicpm-o-4.5` | Gate fails | Same |\n\n- `.github/scripts/resolve_ci_labels.py`: ASR is two stages, `asr_multi_speaker` and `asr_seedtts`, both selected by `run-asr-ci`. A stage marked `is_selected_by_model_label` (only these two) is also selected by one of its model labels, so `select_workflows`, the PR Test decision and the gate all see it. The `/tag-and-rerun-ci` target map moves here from the slash handler, next to the other label rules.\n- `scripts/ci/utils/slash_command_handler.py`: uses that map. `asr` adds `run-asr-ci`; `qwen3-asr`, `fun-asr`, `whisper-asr` and the new `moss-td-asr` add only their model label. Other targets are unchanged.\n- `.github/workflows/omni-ci.yaml`: preflight exports `run_asr_multi_speaker`, `run_asr_seedtts` and `asr_seedtts_ci_model`, and `asr-ci` passes two booleans, as `duplex-ci` does.\n- `.github/workflows/test-asr-ci.yaml`: the jobs drop their stage numbers (`MOSS-TD multi-speaker`, `SeedTTS ASR`; ids `moss-td-multi-speaker`, `seedtts`) and each runs only when selected. The inputs default to true. Lint is the only required check, so the renamed checks break no branch protection.\n- Docs: the ASR section, label rules and examples in `docs/developer_reference/ci_labels.md`, the CI section of the PR template, `docs/developer_reference/asr_bench.md` and the `asr_ci_config.py` docstring.\n\nRepository labels (admin): create `run-moss-transcribe-diarize`, and after merge update the descriptions of `run-asr-ci`, `run-fun-asr-nano-2512`, `run-qwen3-asr-1.7b` and `run-whisper-large-v3`, which say the label does not select a stage.\n\n## Related Issues\n\n#4165 (ARK-ASR) adds a fourth SeedTTS model and a test asserting that `run-ark-asr-3b` alone fails the gate. Under this PR that label alone runs SeedTTS ASR on ARK-ASR, so whichever PR lands second updates that expectation.\n\n## Accuracy Test\n\nNot applicable: no model, test or threshold logic changes.\n\n## Benchmark & Profiling\n\nNot applicable. Checked on a Linux host at main `ad6b54ab1a` with this patch:\n\n- `pre-commit run --files` on the changed files: passed.\n- actionlint on both workflows: no findings apart from the custom `h100` runner label, the same as main.\n- `resolve_ci_labels.py resolve` on `[\"run-qwen3-asr-1.7b\"]` gives `run_asr_seedtts=true`, `asr_seedtts_ci_model=qwen3`, `run_asr_multi_speaker=false`, `run_self_hosted=true`; `workflows-to-cancel` on the same labels keeps Omni CI.\n- The slash handler imports with PyGithub.\n\nEnd to end: labeling this PR with only `run-qwen3-asr-1.7b` should run PR Test and `ASR CI / SeedTTS ASR`, with `ASR CI / MOSS-TD multi-speaker` skipped.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [ ] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed. Not applicable.\n\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4193#discussion_r4618132125"
+  }
+]

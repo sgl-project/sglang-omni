@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr5081-r1",
+    "pull_request_number": 5081,
+    "base_commit_sha": "4c9e486a1d1b0e5811d0a4024864bdcff4b6b7a5",
+    "head_commit_sha": "5cb05be109b58677ec39a0304b257d37563de823",
+    "review_cutoff_time": "2026-12-08T07:24:03Z",
+    "split": "held_out",
+    "title": "[Docs][NPU] Add Ascend launch instructions to eight model cookbooks",
+    "merged_at": "2026-12-08T07:36:13Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4837296211",
+        "rule_id": null,
+        "file_path": "docs/cookbook/qwen3_omni.md",
+        "line_start": 31,
+        "line_end": 31,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Prefers an HF repo id over a local weights path in the example.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5081#discussion_r4837296211"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-07T11:41:29Z",
+        "body": "## Motivation\n\nEight models with Ascend support lacked an NPU heading in their cookbook table of contents. Qwen3-TTS kept its NPU recipe on a platform subpage, for example, and MiniCPM-o linked to the installation guide.\n\n## Modifications\n\nAdd an Ascend NPU section to each of the eight model pages.\n\n| Model | Source for the instructions |\n| --- | --- |\n| Qwen3-TTS | The 0.6B Base launch command in the [cookbook at #2285](https://github.com/sgl-project/sglang-omni/blob/e5af475ea8e89504a6065442461ad6f9d421568c/docs/cookbook/qwen3_tts.md#ascend-npu-baseline) and the 1.7B Base NPU configuration used by #2323 and #2285. The latter reports a benchmark client command for an existing TTS server. |\n| Qwen3-Omni | The accuracy run in #1476, with the legacy flags translated to dotted CLI options. The Thinker runs on devices 2 and 3, the Talker on 1, and the encoders and Code2Wav on 0. Both graph switches stay off. |\n| Fish Audio S2-Pro | The launch command in #1691, including the local media directory. |\n| MiniCPM-o | The speech server command and NPU YAML from #2769. |\n| MOSS-Transcribe-Diarize | Promote the existing Ascend NPU label to a heading so it appears in the table of contents. The command and notes from #3932 are unchanged. |\n| Higgs TTS and Voxtral TTS | #1721 and #1725 report single-device runs without full launch commands. Both NPU sections repeat the exact server commands from the cookbooks at those merge commits. |\n| Ming-Omni | The example follows #1692 for Thinker TP=4 on NPUs 0\u20133, image encoder TP=2 and Talker on NPU 10. The image encoder uses example IDs 4 and 5 from the [vision TP instructions](https://github.com/sgl-project/sglang-omni/blob/6a2e8d70dbd6d5bc9c145bc59f37158821e4b9a7/docs/cookbook/ming_omni.md#vision-encoder-tensor-parallelism). #1692 did not record those two IDs. |\n\n## Related Issues\n\nRelated to #1597.\n\n## Validation\n\nThe HTML build produced an Ascend NPU heading on 20 model pages. I checked the eight new sections and their links, compared the shell commands with their sources, and checked shell syntax.\n\nI ran all eight inline launch commands through the Omni CLI with the NPU platform selected. The checks used local checkpoint metadata for model discovery and mocked `launch_server` before worker startup. Configuration and stage placement passed for all eight commands. I verified the Ming-Omni stage assignments and checked that Qwen3-Omni resolves to the original device assignments, port 8000 and both graph switches off.\n\n## Contributor checklist\n\n- Purpose: Make Ascend settings easy to find in each model cookbook and preserve the documented launch options.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files <changed Markdown files>` and `git diff --cached --check` passed. `python -m pytest tests/unit_test/scripts/test_check_doc_style*.py -q` passed all 141 tests. `make -C docs html SPHINXOPTS=\"-E -a\"` succeeded with 38 warnings, the same count as the base commit.\n- Untested: Model loading, live inference and end-to-end requests on Ascend hardware.\n- Performance: not applicable"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5081#discussion_r4837296211"
+  }
+]

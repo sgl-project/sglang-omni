@@ -1,0 +1,52 @@
+[
+  {
+    "sample_id": "pr4879-r1",
+    "pull_request_number": 4879,
+    "base_commit_sha": "3ca67c18c90233017d7f6aae9a1d6cd70e2319a8",
+    "head_commit_sha": "82620a5ca419b8c50a6b4b65f4fba167a481fa2c",
+    "review_cutoff_time": "2026-12-02T17:07:47Z",
+    "split": "held_out",
+    "title": "[MiniCPM-o] Honor request seeds in Talker DSpark decoding",
+    "merged_at": "2026-12-06T23:51:41Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4773235500",
+        "rule_id": null,
+        "file_path": "docs/cookbook/minicpm_o.md",
+        "line_start": 120,
+        "line_end": 120,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "nit",
+        "note": "Reviewer calls the seed sentence accurate but asks to scope it; cause still under investigation",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4879#discussion_r4773235500"
+      },
+      {
+        "defect_id": "c4773235530",
+        "rule_id": null,
+        "file_path": "docs/cookbook/minicpm_o.md",
+        "line_start": 120,
+        "line_end": 120,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "nit",
+        "note": "Duplicate of c4773235500; scoping request pending the DSpark-off rerun",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/4879#discussion_r4773235530"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-01T09:47:02Z",
+        "body": "## Motivation\n\nMiniCPM-o Talker DSpark rejects sampled codec requests with a seed once they can enter speculation. The target already honors the seed on prefill. The folded proposal and exact verifier then draw from the process RNG, so admission previously had to reject the request. This change carries the seed through those rounds, including CUDA graph replay.\n\n## Modifications\n\n- Key the proposal exponential race, acceptance uniforms, and residual or bonus race by request seed and the number of **committed codec tokens**. The three draws use the existing independent DSpark salts. The verifier retains the Talker's sliding repetition window, suppression and EOS floor at each draft position.\n- Refill the graph's native noise buffers at the end of each replay. Before the next replay, overwrite only the explicitly seeded rows, or the rows seeded by deterministic inference. An entirely unseeded batch issues no seeded hash or scatter. A slot reused by an unseeded request consumes fresh native noise.\n- Keep native full-sort behavior for a filtered batch carrying a seed. For unfiltered seeded sampling, preserve the target head's rounding of log weights. The Talker cookbook now documents the supported request option.\n\n## Accuracy Test\n\n| Check | Result |\n| --- | --- |\n| Two Talker test files, CPU | 36 passed |\n| The same files, accelerator partition on one RTX A6000 | 47 passed |\n| Padded folded draft and exact-accept CUDA graph replay | Passed in FP32, BF16 and FP16 |\n| Checkpoint codec head and Markov weights, fixed synthetic hidden states | Identical seeded proposals, accepted lengths and bonus tokens across five batch layouts in all three dtypes |\n\nThe regression vectors cover rejection at each draft position, full acceptance, seed zero, unrelated global RNG draws and seeded-to-unseeded lane reuse. A scheduler-level test filters and merges real SGLang batches and reuses a cancelled request's slot. On the base implementation the seeded vectors failed in all three precisions.\n\n```bash\npython -m pytest -q -m 'not accelerator' tests/unit_test/minicpm_o/test_talker_speculative.py tests/unit_test/minicpm_o/test_talker_model_runner.py\npython -m pytest -q -m accelerator tests/unit_test/minicpm_o/test_talker_speculative.py tests/unit_test/minicpm_o/test_talker_model_runner.py\n```\n\nThe A6000 ran PyTorch 2.14.1+cu130, SGLang 0.5.23 and Triton 3.8.0.\n\n### Full-service checkpoint repeatability on RTX A6000\n\nThe MiniCPM-o-4.5 speech service ran the real 7-proposal Talker DSpark checkpoint with folded draft and target verify CUDA graphs. Across two fresh service starts, two separate `/v1/audio/speech` requests per start with `seed=0` produced the same **80 codec tokens**, including after an intervening unseeded request. Each of those four responses used **21 verify rounds**, accepting **58 of 147 proposed draft tokens**. With the same text and `seed=91237`, the first codec token changed.\n\nThe public `/v1/audio/speech/batch` endpoint exercised **27 mixed decode rounds**. Thinker conditioning bytes changed between the single-request and batched runs and the codec streams first differed at token 8. A second run capped Thinker concurrency at one and reproduced the exact same conditioning bytes. The seeded row shared **18 decode rounds** with unseeded traffic and the codec streams still first differed at token 12. The fixed-logit tests above cover sampler replay across batch layouts. The full checkpoint has demonstrated single-request repeatability. Exact mixed-batch waveform and codec replay remain unverified. Repeated single-request WAV responses were 3.2 s with different PCM bytes. Code2Wav uses its separate vocoder noise stream.\n\n## Benchmark & Profiling\n\nThe concurrency 1\u201316 ABBA sweep and downstream speech quality scoring are in progress. The default-on decision remains tracked in #2941.\n\n## Related Issues\n\n- #2941 (P7.5, MiniCPM-o Talker)\n- #4843 (MiniCPM-o tracking)\n- #3170 (initial Talker DSpark support)\n\n## Contributor checklist\n\n- Purpose: Honor request seeds during MiniCPM-o Talker DSpark proposal and verification.\n- Reviewed the final diff: yes\n- Checks: CPU and A6000 results above. `pre-commit run --all-files` passed.\n- Untested: Mixed-batch checkpoint replay differs at token 12 in a matched-conditioning run. The ABBA throughput, latency and speech-quality sweep is pending.\n- Performance: not applicable to the correctness claim.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4879#discussion_r4773235500"
+  }
+]

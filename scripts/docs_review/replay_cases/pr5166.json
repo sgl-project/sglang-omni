@@ -1,0 +1,53 @@
+[
+  {
+    "sample_id": "pr5166-r1",
+    "pull_request_number": 5166,
+    "base_commit_sha": "8730239c62a5ba8e1415441c5e86075be7464799",
+    "head_commit_sha": "ee8589820b61b0fcb9971acacf16ee12a6d67ca6",
+    "review_cutoff_time": "2026-12-10T05:15:20Z",
+    "split": "held_out",
+    "title": "[XPU] Enable FlashHead avatar rendering on Intel XPU",
+    "merged_at": "2026-12-10T17:33:27Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4867786718",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/other_platforms/installation_xpu.md",
+        "line_start": 940,
+        "line_end": 940,
+        "accepted_rule_ids": [
+          "CLAIMS_HAVE_EVIDENCE"
+        ],
+        "kind": "defect",
+        "note": "The text says to leave render_lead_ms at its 960 ms default, but the bundled profile sets render_lead_ms: 350, so the user must pass --flashhead.factory.render_lead_ms 960; the profile's max_open_sessions: 2 also cannot keep time on this card.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5166#discussion_r4867786718"
+      },
+      {
+        "defect_id": "c4867786725",
+        "rule_id": "CLAIMS_HAVE_EVIDENCE",
+        "file_path": "docs/cookbook/flashhead.md",
+        "line_start": 60,
+        "line_end": 60,
+        "accepted_rule_ids": [
+          "DOCS_MATCH_CODE",
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "'Runs on whatever accelerator the host provides' overclaims: only XPU was validated and the current encode_jpeg gate still fails on ROCm; a one-line pointer to the XPU recipe is accurate.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5166#discussion_r4867786725"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-10T03:55:34Z",
+        "body": "## What this enables\n\nThe `flashhead` stage renders a talking head from one portrait and the agent's reply audio, publishing one 512x512 JPEG per frame at 25 fps on the `jpeg_frame` port. On Intel XPU it rendered a chunk and then published nothing. This makes it render and publish frames there, and leaves the CUDA path untouched.\n\n## The one gap\n\n| | |\n|---|---|\n| Symptom | `RuntimeError: encode_jpeg ... Input tensor should be on CPU`, raised per chunk, so the stage published no frame |\n| Cause | `FlashHeadRenderer.draw` hands the chunk's frames to `torchvision.io.encode_jpeg` where they were rendered; torchvision encodes on the device through nvjpeg alone |\n| Fix | the frames move to the host before the encoder on every device but CUDA, where they stay and the call is unchanged |\n\nEverything else was already device-generic and needed no change: the stage resolves its card through `resolve_device_spec`, the transformer and the LTX-Video VAE load in bfloat16 and the wav2vec2 encoder in float32 on the device, and the float64 rotary tables, `torch.Generator` state carried in `FlashHeadState`, and both `torch.compile` targets all work on XPU.\n\n## CUDA assumptions checked and left alone\n\n`torch.compile(mode=\"reduce-overhead\")` compiles on XPU, but Inductor declines to record the graph (`skipping cudagraphs due to multiple devices: device(type='xpu', index=N)`), so the compiled kernels carry the gain on their own. Over two interleaved rounds a chunk took p50 547 and 684 ms under `reduce-overhead`, 575 and 651 ms under `mode=\"default\"`, and 900 and 948 ms eager, so compiling is worth about 1.6x and the two modes do not separate. The mode is therefore left as it is rather than branched per device.\n\n## Files\n\n| File | Change |\n|---|---|\n| `sglang_omni/models/flashhead/renderer.py` | encode the chunk's frames on the host off CUDA (+7/-4) |\n| `tests/unit_test/flashhead/test_flashhead_xpu.py` | new: the frames reach the encoder on a device it can encode on |\n| `.github/workflows/omni-xpu-ci.yaml` | run that case in the XPU unit lane and add it to the paths filter |\n| `docs/other_platforms/installation_xpu.md` | a FlashHead section with the measurements below |\n| `docs/cookbook/flashhead.md` | one paragraph on what differs off CUDA |\n\n## Model assets\n\n`Soul-AILab/SoulX-FlashHead-1_3B` at `74d81686a7bd750b276ec1ade295bc4077c5868a`, of which the stage reads `Model_Lite/` (5.7 GiB) and `VAE_LTX/` (1.6 GiB), and `facebook/wav2vec2-base-960h` at `22aad52d435eb6dbaf354bdad9b0da84ce7d6156`. No new dependency: `diffusers==0.37.0` and `torchvision` are already in `pyproject_xpu.toml`.\n\n## Device placement\n\nTransformer and LTX-Video VAE bfloat16 on the card, wav2vec2 float32 on the card, rotary tables float64 on the card, portrait decode/scale/crop on the CPU in Pillow, JPEG encode on the CPU (CUDA keeps nvjpeg).\n\n## Validation on one Arc Pro B60 23.91 GiB, torch 2.14.0+xpu\n\nDriving the real `create_scheduler` and its Session hooks, the stage alone on the card:\n\n| Check | Result |\n|---|---|\n| Frames | a 5.4 s reply published 145 JPEGs carrying its turn, all 512x512, 40.0 ms apart, first at the reply's start plus the render lead |\n| Pixels | finite, in range, a coherent face; chunks differ frame to frame by 1.6 to 2.6/255 |\n| Interruption | an interrupt mid-reply published one further frame of that turn, then held the picture, no error |\n| Two Sessions | a second Session rendered 73 frames of its own reply while the first kept serving |\n| Repeated chunks | 20 consecutive chunks, 24 frames each; reserved memory moved 0.000 MiB over 8 further chunks |\n| Stage ready | 24.5 s warm Inductor cache (12.0 s the two warm-up chunks), 197 s cold (143 s the warm-up) |\n| Chunk latency | p50 561 to 571 ms, p95 569 to 592 ms over three runs of 20 chunks, so RTF 0.58 to 0.60 for a 960 ms chunk |\n| Memory | 3.99 GiB held, 9.67 GiB peak allocated, 10.93 GiB reserved |\n\n## XPU CI\n\n`tests/unit_test/flashhead/test_flashhead_xpu.py` joins the XPU unit lane. It needs no checkpoint: a stub model hands the renderer its chunk from the device, and the case asserts the frames reach the encoder on a device it can encode on, that the chunk publishes `CHUNK_FRAMES` decodable 512x512 JPEGs in render order, and that the carried state stays on the device. It is red on the pre-fix code with the `encode_jpeg` error and green after, and it passes on CUDA hosts too, where `require_device_streams` gives a CUDA device and the frames stay there.\n\n## Known limitations\n\n- The bundled profile's `render_lead_ms: 350` is below the 561 ms p50 this card needs, so leave `render_lead_ms` at its 960 ms default here.\n- A chunk re-rendered from the same state and speech is not bit-identical on this card. The transformer, the VAE and all of `generate` reproduce bit for bit given the same audio; the wav2vec2 encoder does not, varying by about 5e-7 in float32 run to run, which the four diffusion steps carry to 1.4/255 mean and 36/255 max pixel difference over three renders. The existing CUDA-graph case's contract still holds: `generate` is bit-exact.\n- **The full cascade was not tested.** Inkling-2-Mini holds 64.4 GB on its own card in that profile, against 23.91 GiB on a B60, so only the stage was validated. The profile's forced-alignment worker has no XPU path and runs on the CPU.\n- No CUDA card on this host, so CUDA was not re-measured; the diff is a no-op there, since the only new branch does nothing when the device is CUDA.\n\n## Contributor checklist\n\n- Purpose: make the existing FlashHead stage render and publish frames on Intel XPU.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files <the five files>` \u2014 passed. `pytest tests/unit_test/flashhead/` \u2014 16 passed, 1 skipped (the CUDA-graph case). The 4 failures in `tests/unit_test/models/test_musetalk_node.py` and the 6 in `test_flashhead_node.py` before `onnxruntime` was installed reproduce on unmodified `main` in this environment and touch no file in this diff.\n- Untested: the bundled cascade profile, and CUDA (no card here).\n- Performance: see the table above; this change adds no CUDA work and claims no CUDA speed difference.\n\ncc: @siju-samuel\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5166#discussion_r4867786718"
+  }
+]

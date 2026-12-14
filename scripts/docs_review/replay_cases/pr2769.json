@@ -1,0 +1,42 @@
+[
+  {
+    "sample_id": "pr2769-r1",
+    "pull_request_number": 2769,
+    "base_commit_sha": "b651c63907cf8add98d771ce2c533d99eda3c305",
+    "head_commit_sha": "02e5debd8bd6b934a9203113f282982755a87eba",
+    "review_cutoff_time": "2026-10-26T15:35:18Z",
+    "split": "calibration",
+    "title": "[Feat][NPU] MiniCPM-o: Support MiniCPM-o (vision, video, speech, full-duplex) on Ascend NPU",
+    "merged_at": "2026-10-27T11:01:30Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4379174794",
+        "rule_id": null,
+        "file_path": "docs/cookbook/minicpm_o.md",
+        "line_start": 28,
+        "line_end": 28,
+        "accepted_rule_ids": [],
+        "kind": "nit",
+        "note": "Placement request: move Ascend-specific setup to the NPU install guide.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/2769#discussion_r4379174794"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-13T12:16:39Z",
+        "body": "Enable the MiniCPM-o omni pipeline on Ascend NPU: text chat, vision (MMMU),\nvideo (Video-MME), TTS, voice cloning, and full-duplex. The pipeline already\nflows through SGLang's platform layer, so mostly the generic router/graph-pool\nhandles plus a few speech ops needed fixes.\n\n1. comm/router: resolve NPU tensor placement in tensor_devices(); torch_npu\n   reports is_cuda=True for NPU tensors, so check the device type before\n   is_cuda. This is the generic fix that all stages (incl. vision) rely on.\n2. token2wav/vocoder: on NPU decode the reference audio via\n   load_with_torchaudio (soundfile fallback) because torchcodec cannot load in\n   NPU images; CUDA/XPU keep torchaudio.load.\n3. models/minicpm_o/components/code2wav: accept \"npu\" as a valid device.\n4. models/minicpm_o/stages: run the image/audio encoders on a dedicated\n   persistent NPU stream and synchronize before downstream stages consume the\n   output, so encoder host syncs do not wait on AR decode graphs.\n5. models/minicpm_o/talker_model_runner: skip sampling graph capture on NPU\n   (boolean-index sampling cannot be captured); AR decode graphs stay enabled.\n6. tests: allow NPU in the code2wav device gate; add the talker runner NPU\n   capture regression test.\n7. examples/configs: add minicpm_o_npu.yaml (thinker + talker + code2wav).\n8. docs: document the Ascend NPU setup in the MiniCPM-o cookbook.\n\n## Motivation\n\nMiniCPM-o 4.5 is a full omni model (vision, video, speech in/out, full-duplex).\nThis PR makes the sglang-omni MiniCPM-o pipeline run on Ascend NPU\n(Ascend 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6, SGLang 0.5.22\nNPU build). The pipeline already flows through SGLang's platform abstraction,\nso only a few device-agnostic gaps plus the speech-output ops needed fixing.\n\n## Modifications\n\n- comm/router: `tensor_devices()` gains an NPU branch in the existing\n  device-type chain (torch_npu reports `is_cuda=True` for NPU tensors);\n  CUDA/CPU/MUSA/XPU unchanged.\n- token2wav/vocoder: NPU-only -- reference-audio decode via\n  `load_with_torchaudio` (torchcodec -> soundfile fallback); CUDA/XPU keep\n  `torchaudio.load` unchanged.\n- models/minicpm_o/components/code2wav: accept `\"npu\"`.\n- models/minicpm_o/stages: encoders run on a dedicated NPU stream\n  (`wait_stream` + `synchronize` around the call); non-NPU keeps the eager path.\n- models/minicpm_o/talker_model_runner: NPU skips sampling-graph capture so the\n  AR decode graphs can be captured and replayed.\n- tests/unit_test/minicpm_o/test_code2wav.py: allow NPU in the device gate.\n- tests/unit_test/minicpm_o/test_talker_model_runner.py: NPU capture regression\n  test.\n- examples/configs: add `minicpm_o_npu.yaml`.\n- docs/cookbook/minicpm_o.md: add the Ascend NPU setup section.\n\n## Related Issues\n\n<!-- Link related issues, e.g. Fixes #NNN -->\n\n## Accuracy Test\n\nAscend 910 / CANN 9.1.0; thresholds are the repo's\n`tests/test_model/omni_ci_config.py` values (H100-calibrated).\n\n| Mode | Result | Threshold |\n|---|---|---|\n| MMMU (vision) | 68.0% | >=64% |\n| MMMU talker (20) | acc 80.0% / WER 17.5%\u2020 | >=0.60 / <=0.324 |\n| MMSU (speech) | 53.30% | >=53.3% |\n| MMSU talker (40) | acc 55-58% / WER 2.6%\u2020 | >=0.60 / <=0.027 |\n| Chat + voice cloning | corpus WER 1.06% | <=2.15% |\n| Video-MME | 70.0% | >=0.64 |\n| Video-MME talker | acc 65.0% / WER 6.83% | >=0.55 / <=0.0789 |\n| Full-duplex (FDB v1.5, 48 pairs x 3) | pass; C_RESUME 88.9%; semantic 65.9% | -- |\n\nNotes (voice cloning, CI uses the 50-sample `seedtts-50` set at c=16 for both\nWER and speed): under the exact CI setup (seedtts-50, voice_clone, 1.7B ASR) the\nNPU gives `WER<50%` corpus ~0.7-1.4% and 1-2 samples with >50% WER (gate: <=1).\nThese small-sample numbers fluctuate run-to-run (e.g. two runs: 0.72% / 2 bad vs\n1.43% / 1 bad) because NPU greedy generation is numerically non-deterministic\n(identical config yields different text on ~6/20 samples); on the full 1088-set\nthe NPU is stable (WER 2.57%, >50% rate 1.4%, better than the CI's <=2% rate).\nTreat the 50-sample TTS result as representing a good-quality but slightly\nboundary-flaky point, not a hard fail.\n\nNotes: Video-AMME (video + **spoken** question) lands at 60.0% (threshold 0.66)\non the 50-sample set. A control that replaces the spoken question with its\ntranscript gives 62% vs 60%, so this is the subset's difficulty under\nH100-calibrated thresholds, not the port (the \"video+audio -> text\" input path\nis untouched by these changes). Video-AMME-talker is gated on 10 samples\n(`MAX_SAMPLES = 10` in the CI test); there the NPU gives acc **70.0% (7/10)**,\nmatching the H100 CI, so the accuracy gate is met. Its WER gate is only 0.0041\n(0.41% reference vs 6.31% for Video-MME-talker); the NPU WER under the CI's\n10-sample cut is 0.81% (faster-whisper proxy).\n\n> \u2020 WER is a CPU `faster-whisper` (int8) proxy transcription, not the CI's\n> Qwen3-ASR; values are indicative only.\n\n## Benchmark & Profiling\n\nSpeed is not yet calibrated for NPU; the repo gates are H100 P95 references, so\nthey are not met on NPU (expected for a different platform):\n\n| Mode | NPU (throughput / latency) | H100-derived gate |\n|---|---|---|\n| Video-MME | 0.36 qps / 38.9 s | >=0.62 qps / <=21.7 s |\n| MMMU | 0.14 qps / 27.2 s | >=1.99 qps / <=6.4 s |\n| TTS / voice cloning (seedtts-50, c=16) | ~3.1 qps / ~5.4 s / RTF ~1.3 | >=10.9 qps / <=1.3 s |\n\nOn the SGLang 0.5.22 NPU build a 2.3 s TTS reply takes 0.81 s and a\nvoice-cloned reply 0.87 s in steady state.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.  <!-- code2wav device gate + talker runner NPU capture test -->\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n- [ ] For reviewers: If you haven't made any contributions to this PR and are only assisting with merging the main branch, please remove yourself as a co-author when merging the PR.\n\n## CI\n\nCI runs on self-hosted GPU runners and requires a maintainer to add the\n`run-ci` label. Once labeled, every subsequent push re-triggers CI as\nlong as the label remains. Use `/tag-and-rerun-ci higgs` or\n`/tag-and-rerun-ci moss` or `/tag-and-rerun-ci qwen3-tts` or\n`/tag-and-rerun-ci cosyvoice3` to select a TTS CI model, and\n`/tag-and-rerun-ci fun-asr`, `/tag-and-rerun-ci qwen3-asr` or\n`/tag-and-rerun-ci whisper-asr` to select an ASR CI model. Use\n`/tag-and-rerun-ci qwen3-omni` or `/tag-and-rerun-ci minicpmo` to select\nthe Omni CI model (Qwen3-Omni by default). One selector from each family\ncan be combined, for example `/tag-and-rerun-ci moss fun-asr minicpmo`.\nDraft PRs are skipped even if labeled.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-26T02:17:32Z",
+        "body": "sanqiannianyiqian commented:\n\nUpdated the docs for the review: `docs/cookbook/minicpm_o.md` now has an \"Ascend NPU\" section with the launch command, the `minicpm_o_npu.yaml` configuration, and the validated environment (Ascend 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6 / SGLang 0.5.22)."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2769#discussion_r4379174794"
+  }
+]

@@ -1,0 +1,44 @@
+[
+  {
+    "sample_id": "pr3492-r1",
+    "pull_request_number": 3492,
+    "base_commit_sha": "7190291d1e590e14a458da8d1de83ec2cec0ed25",
+    "head_commit_sha": "e1f63ab433b3f1e3bc7917f68b61e5561af6fd1a",
+    "review_cutoff_time": "2026-11-04T16:51:53Z",
+    "split": "calibration",
+    "title": "[Speculative] Return acceptance length per request",
+    "merged_at": "2026-11-05T01:47:09Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4470519603",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/cookbook/qwen3_omni.md",
+        "line_start": 182,
+        "line_end": 182,
+        "accepted_rule_ids": [
+          "COOKBOOK_RECIPE"
+        ],
+        "kind": "defect",
+        "note": "Bullet says the acceptance metric is reported including on speech responses, but Qwen3-Omni accepts a Thinker draft only when served with --text-only, so speech responses never carry it.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/3492#discussion_r4470519603"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-04T04:25:51Z",
+        "body": "## Motivation\n\nP0.13 of #2941: acceptance length is only visible as a scheduler log line. This returns it per request, following SGLang's `return_spec_tokens_details` flag, field names and formulas.\n\n## Modifications\n\n- The scheduler builds `spec_tokens_details` for each finished speculative request from the counters SGLang already keeps on `Req` (`spec_accept_length = len(output_ids_through_stop) / spec_verify_ct`, plus accept rate, draft counts and histogram).\n- Opt-in with `return_spec_tokens_details: true`; responses without it are unchanged.\n  - Chat: `sglext.spec_tokens_details`.\n  - Speech: `X-SGLang-Omni-Spec-*` headers on buffered audio, `sglext` on `speech.audio.done` and the raw PCM outcome.\n  - Transcriptions: `sglext` on `json`, `verbose_json` and `transcript.text.done`. SGLang has no counterpart; added for the Qwen3-ASR and MOSS DFlash drafts. Chunked long audio is not covered.\n- Wired through Fun-CosyVoice3, Qwen3-Omni, MiniCPM-o, Qwen3-ASR and MOSS-Transcribe-Diarize, and documented in their cookbooks.\n\n## Related Issues\n\nPart of #2941 (P0.13).\n\n## Accuracy Test\n\nNo model-side change. Verified end-to-end on H100 (H200 for Qwen3-Omni) for all five models with their cookbook drafts: the returned `spec_accept_length` agrees with the scheduler's `accept len` log, and responses without the flag are unchanged.\n\n## Benchmark & Profiling\n\nN/A. Decoding is unchanged.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-04T06:33:37Z",
+        "body": "detemmienation commented:\n\n> Thanks for the PR. Most of it looks good\r\n> \r\n> The description says the five cookbooks document the flag, but no docs file is in the diff. Could you add it to each cookbook: the request field, where chat, speech and transcriptions return it, and that chunked long-audio transcriptions return no details?\r\n\r\nThe cookbook notes were missing from the first push; they are in 436ed4c7."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3492#discussion_r4470519603"
+  }
+]
