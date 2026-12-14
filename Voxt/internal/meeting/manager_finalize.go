@@ -12,9 +12,29 @@ import (
 // ErrNoRecording means a finished meeting kept no recording to transcribe again.
 var ErrNoRecording = errors.New("meeting: no recording kept")
 
-// Reprocess reruns the final transcription pass for a stored meeting.
+func (m *Manager) releaseFinalPass(id string) {
+	m.mu.Lock()
+	delete(m.finalizing, id)
+	m.mu.Unlock()
+}
+
+// Reprocess reruns the final transcription pass unless it is already running.
 func (m *Manager) Reprocess(ctx context.Context, id string) error {
-	mt, _, err := m.cfg.Store.Meeting(ctx, id)
+	m.mu.Lock()
+	if m.finalizing[id] {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.id == id && m.state.Active() {
+		m.mu.Unlock()
+		return ErrBusy
+	}
+	m.finalizing[id] = true
+	cfg := m.cfg
+	m.mu.Unlock()
+	defer m.releaseFinalPass(id)
+
+	mt, _, err := cfg.Store.Meeting(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -27,29 +47,37 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		return ErrNoRecording // its transcript stays as it is
 	}
 	mt.Status = store.MeetingFinishing
-	if err := m.cfg.Store.UpdateMeeting(ctx, mt); err != nil {
+	if err := cfg.Store.UpdateMeeting(ctx, mt); err != nil {
 		return err
 	}
-	if m.id == id {
-		m.mu.Lock()
+	m.mu.Lock()
+	current := m.id == id
+	if current {
 		m.snap.State = StateFinishing
 		m.snap.Stage = StageTranscribing
 		m.snap.Progress = 0
-		m.snap.Since = m.cfg.Now()
-		m.mu.Unlock()
-		m.notify(m.Current())
+		m.snap.Since = cfg.Now()
 	}
-	err = FinalizePass(ctx, m.cfg, mt, m.finalizeProgress(id))
+	s := m.snap
+	m.mu.Unlock()
+	if current {
+		m.notify(s)
+	}
+	err = FinalizePass(ctx, cfg, mt, m.finalizeProgress(id))
+	m.mu.Lock()
+	current = m.id == id
+	if current && err != nil {
+		m.state, m.snap.State = StateInterrupted, StateInterrupted
+	} else if current {
+		m.resetAfterDone()
+	}
+	s = m.snap
+	m.mu.Unlock()
+	if current {
+		m.notify(s)
+	}
 	if err != nil {
 		return err
-	}
-	if m.id == id {
-		m.mu.Lock()
-		m.state = StateDone
-		m.snap.State = StateDone
-		m.resetAfterDone()
-		m.mu.Unlock()
-		m.notify(m.Current())
 	}
 	m.compressLater(mt)
 	return nil
@@ -93,6 +121,7 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 		m.dropCorrectOverlap(mt.ID)
 	}
 	m.mu.Lock()
+	delete(m.finalizing, mt.ID)
 	if m.id != mt.ID {
 		m.mu.Unlock()
 		m.dropLivePieces(mt.ID) // no summary follows: nothing uses its work

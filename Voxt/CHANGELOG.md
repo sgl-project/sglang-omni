@@ -15,6 +15,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
 ### Fixed
+- **Continue processing**: Clicking again while Voxt is finishing a meeting no longer starts a second transcription.
 - **Retranscribing meetings with speaker labels**: Voxt keeps both original tracks if transcription fails or you change a speaker name or edit the text while it runs.
 - **Live meeting details**: Newly confirmed speakers appear in the transcript and the rename list without reopening the meeting.
 - **Meeting speaker labels**: Voxt no longer suggests downloading MOSS when the transcript has only speaker numbers above four.
@@ -35,6 +36,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
 
 #### 修复
+- **继续处理**：会议还在转录时，再点“继续处理”不会重复转录同一场会议。
 - **重新转录已标注说话人的会议**：如果转录失败，或你在转录期间改了姓名或正文，Voxt 会保留两条音轨原有的转录稿和你的修改。
 - **会议详情**：录制时，转录稿和改名列表会实时显示新确认的说话人，不用再关掉详情页重新打开。
 - **会议说话人标签**：转录稿里只有 5 号及以上的说话人时，Voxt 不再提示下载 MOSS。

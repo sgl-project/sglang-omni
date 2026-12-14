@@ -51,6 +51,8 @@ type Manager struct {
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
+	// A stored "finishing" row can also be left by a previous app session.
+	finalizing map[string]bool
 	// summarizing holds the meetings whose transcript is being corrected
 	// and summarized after they ended (Summarizing).
 	summarizing map[string]time.Time
@@ -82,6 +84,7 @@ func NewManager(cfg Config) *Manager {
 		cfg.SystemCaptureOK = func() bool { return cfg.System != nil }
 	}
 	m := &Manager{cfg: cfg, tracks: map[Source]*track{}, trackFails: map[Source]int{}}
+	m.finalizing = make(map[string]bool)
 	m.problems = newProblemState(cfg.Now)
 	return m
 }
