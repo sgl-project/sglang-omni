@@ -32,6 +32,7 @@ from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import DynamicGradMode
 from torch import nn
 from torch._dynamo.utils import counters
+from transformers.generation.logits_process import TopKLogitsWarper, TopPLogitsWarper
 
 import sglang_omni.models.qwen3_omni.components.talker as talker_module
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
@@ -41,6 +42,7 @@ from sglang_omni.models.qwen3_omni.components.talker import (
     CODE_PREDICTOR_TOP_P,
     Qwen3OmniTalker,
     bind_default_weight_loaders,
+    sample_codebook_tokens,
 )
 from sglang_omni.models.qwen3_omni.components.talker_input import build_assistant_part
 from sglang_omni.models.qwen3_omni.components.talker_prefill import TalkerPrefillBuilder
@@ -65,7 +67,6 @@ from sglang_omni.scheduling.pending_text_queue import (
     coerce_pending_text_queue,
 )
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
-from sglang_omni.utils.predictor_layers import sample_codebook_tokens
 from tests.unit_test.fixtures.qwen_fakes import FakeQwenTokenizer, RecordingOutbox
 from tests.unit_test.fixtures.qwen_predictor import (
     build_real_step_predictor_graph_talker,
@@ -590,11 +591,13 @@ def build_fake_predictor_graph_talker(device: torch.device) -> Qwen3OmniTalker:
     talker.predictor_decode_graph_disabled = set()
     talker.predictor_decode_graph_batch_sizes = (1, 2, 4)
     talker.predictor_fused_layers = None
+    talker.predictor_temperatures = torch.ones(4, dtype=torch.float32, device=device)
     talker.predictor_top_ks = torch.ones(4, dtype=torch.long, device=device)
     talker.predictor_top_ps = torch.ones(4, dtype=torch.float32, device=device)
     talker.predictor_seeds = torch.zeros(4, dtype=torch.long, device=device)
     talker.predictor_step_positions = torch.zeros(4, dtype=torch.long, device=device)
     talker.predictor_layer_offsets = torch.arange(3, dtype=torch.long, device=device)
+    talker.predictor_has_sampled_rows = False
     layer0_embedding = nn.Embedding(16, 8).to(device)
     talker.get_input_embeddings = lambda: layer0_embedding
     talker.code_predictor = SimpleNamespace(
@@ -2488,10 +2491,12 @@ def talker_seed_self(
         sampling_top_ks=torch.ones(max_bs, dtype=torch.long, device=device),
         sampling_min_ps=torch.zeros(max_bs, device=device),
         sampling_seeds=torch.zeros(max_bs, dtype=torch.long, device=device),
+        predictor_temperatures=torch.ones(max_bs, dtype=torch.float32, device=device),
         predictor_top_ks=torch.ones(max_bs, dtype=torch.long, device=device),
         predictor_top_ps=torch.ones(max_bs, dtype=torch.float32, device=device),
         predictor_seeds=torch.zeros(max_bs, dtype=torch.long, device=device),
         predictor_step_positions=torch.zeros(max_bs, dtype=torch.long, device=device),
+        predictor_has_sampled_rows=False,
         sampling_staging_cpu=torch.zeros(
             8,
             max_bs,
@@ -3365,29 +3370,22 @@ def test_session_talker_adapter_sets_code_predictor_do_sample(
 
 
 def test_sample_codebook_topk_topp_distribution() -> None:
-    """Sampling matches top-k=50, top-p=0.8 renormalized probabilities and never picks truncated tokens."""
-    from sglang_omni.utils.predictor_layers import sample_codebook_tokens
-
+    """Sampling matches HF TopKLogitsWarper + TopPLogitsWarper and never picks truncated tokens."""
     vocab = 80
-    # Construct logits with >50 active tokens and a clear top-p=0.8 cutoff.
     torch.manual_seed(42)
     base_logits = torch.linspace(2.5, -4.0, vocab, dtype=torch.float32)
-    # Shuffle order so top-k/top-p must sort rather than rely on index order.
     perm = torch.randperm(vocab)
     logits = base_logits[perm]
 
-    # Compute exact theoretical top-k=50, top-p=0.8 distribution in float64.
-    probs = torch.softmax(logits.to(torch.float64), dim=-1)
     top_k = 50
     top_p = 0.8
-    topk_vals, topk_idx = torch.topk(probs, top_k)
-    cumulative = torch.cumsum(topk_vals, dim=-1)
-    keep = (cumulative - topk_vals) < top_p
-    keep[0] = True
-    theo = torch.zeros_like(probs)
-    theo[topk_idx[keep]] = topk_vals[keep]
-    theo = theo / theo.sum()
-    allowed_mask = theo > 0
+    dummy_input_ids = torch.zeros((1, 1), dtype=torch.long)
+    warped = TopPLogitsWarper(top_p=top_p)(
+        dummy_input_ids,
+        TopKLogitsWarper(top_k=top_k)(dummy_input_ids, logits.unsqueeze(0).clone()),
+    )[0]
+    theo = torch.softmax(warped.to(torch.float64), dim=-1)
+    allowed_mask = torch.isfinite(warped)
 
     n_samples = 16384
     logits_batch = logits.unsqueeze(0).expand(n_samples, vocab).contiguous()

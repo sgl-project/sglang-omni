@@ -30,6 +30,10 @@ from sglang_omni.models.qwen3_omni.hf_config import (
     Qwen3OmniMoeTalkerConfig,
     Qwen3OmniMoeTalkerTextConfig,
 )
+from sglang_omni.models.qwen3_tts.sampling_kernels import (
+    murmur_hash32_pytorch_impl,
+    sample_codes_and_gather_codec_embedding,
+)
 from sglang_omni.platforms import current_platform
 from sglang_omni.quantization import get_weight_preprocessor
 from sglang_omni.sampling.sampler_compile import (
@@ -44,11 +48,9 @@ from sglang_omni.sampling.seed import (
 from sglang_omni.scheduling.types import SchedulerRequest
 from sglang_omni.utils.predictor_layers import (
     add_rmsnorm_rounded,
-    codebook_sample_step,
+    codebook_step,
     decode_attention,
     resolve_fused_predictor_layers,
-    sample_codebook_tokens,
-    supports_codebook_sample_step,
     supports_decode_attention,
     supports_exact_add_rmsnorm,
 )
@@ -74,6 +76,54 @@ logger = logging.getLogger(__name__)
 CODE_PREDICTOR_TOP_K = 50
 CODE_PREDICTOR_TOP_P = 0.8
 CODE_PREDICTOR_SEED_NAMESPACE = "qwen3-omni-code-predictor"
+
+
+def sample_codebook_tokens(
+    logits: torch.Tensor,
+    *,
+    top_ks: torch.Tensor,
+    top_ps: torch.Tensor,
+    seeds: torch.Tensor,
+    positions: torch.Tensor,
+    max_top_k: int,
+) -> torch.Tensor:
+    """Select codebook tokens by argmax (where top_ks <= 1) or seeded top-k/top-p sampling."""
+    scores = logits.float()
+    argmax_codes = torch.argmax(scores, dim=-1).to(dtype=torch.long)
+    vocab_size = int(scores.shape[-1])
+    k = min(int(max_top_k), vocab_size)
+    if k <= 1:
+        return argmax_codes
+    else:
+        pass
+
+    sorted_scores, sorted_indices = torch.topk(
+        scores, k=k, dim=-1, largest=True, sorted=True
+    )
+    ranks = torch.arange(k, device=scores.device, dtype=torch.long).unsqueeze(0)
+    keep_top_k = ranks < top_ks.unsqueeze(1)
+    masked_scores = sorted_scores.masked_fill(~keep_top_k, float("-inf"))
+    probs = torch.softmax(masked_scores, dim=-1)
+
+    active_top_p = (top_ps > 0.0) & (top_ps < 1.0)
+    cdf = torch.cumsum(probs, dim=-1)
+    remove = ((cdf - probs) >= top_ps.unsqueeze(1)) & active_top_p.unsqueeze(1)
+    remove[:, 0] = False
+    keep_top_k = keep_top_k & ~remove
+    logprobs = torch.where(keep_top_k, torch.log(probs), float("-inf"))
+
+    hash_value = murmur_hash32_pytorch_impl(seeds, positions, k)
+    uniform = hash_value.to(dtype=torch.float64) / 4294967295.0
+    log_uniform = torch.log(uniform)
+    log_uniform = torch.clamp(
+        log_uniform,
+        min=-1.7976931348623157e308,
+        max=-2.3283064365386963e-10,
+    )
+    gumbel = -torch.log(-log_uniform)
+    sampled_rank = torch.argmax(logprobs.to(dtype=torch.float64) + gumbel, dim=-1)
+    sampled_codes = sorted_indices.gather(1, sampled_rank.unsqueeze(1)).squeeze(1)
+    return torch.where(top_ks <= 1, argmax_codes, sampled_codes.to(dtype=torch.long))
 
 
 def bind_default_weight_loaders(module: nn.Module) -> None:
@@ -991,6 +1041,11 @@ class Qwen3OmniTalker(nn.Module):
         # .view(torch.float64) so one copy covers both float and int params.
         # Note (akazaakane): device="cpu" is required — model init runs under
         # a cuda default-device context, and only CPU tensors can be pinned.
+        self.predictor_temperatures = torch.ones(
+            max_batch_size,
+            dtype=torch.float32,
+            device=device,
+        )
         self.predictor_top_ks = torch.ones(
             max_batch_size,
             dtype=torch.long,
@@ -1016,6 +1071,7 @@ class Qwen3OmniTalker(nn.Module):
             dtype=torch.long,
             device=device,
         )
+        self.predictor_has_sampled_rows = True
         self.sampling_staging_cpu = torch.zeros(
             8,
             max_batch_size,
@@ -1149,6 +1205,7 @@ class Qwen3OmniTalker(nn.Module):
                 step_position = 0
             step_positions.append(step_position)
 
+        self.predictor_has_sampled_rows = any(top_k > 1 for top_k in top_ks)
         self.predictor_top_ks[:batch_size].copy_(
             async_h2d(top_ks, dtype=torch.long, device=device)
         )
@@ -1348,6 +1405,7 @@ class Qwen3OmniTalker(nn.Module):
         self.sampling_seeds[:batch_size].copy_(staging_gpu[5, :batch_size])
         self.predictor_seeds[:batch_size].copy_(staging_gpu[6, :batch_size])
         self.predictor_top_ks[:batch_size].copy_(staging_gpu[7, :batch_size])
+        self.predictor_has_sampled_rows = any(top_k > 1 for top_k in predictor_top_ks)
         self.predictor_top_ps[:batch_size].copy_(
             torch.where(
                 self.predictor_top_ks[:batch_size] > 1, CODE_PREDICTOR_TOP_P, 1.0
@@ -1851,12 +1909,16 @@ class Qwen3OmniTalker(nn.Module):
                 device=predictor_input.device,
             )
 
+        row_temperatures = self.predictor_temperatures[:batch_size]
         row_top_ks = self.predictor_top_ks[:batch_size]
         row_top_ps = self.predictor_top_ps[:batch_size]
         row_seeds = self.predictor_seeds[:batch_size]
         base_positions = self.predictor_step_positions[:batch_size]
         num_residual_groups = max(num_groups - 1, 1)
         layer_offsets = self.predictor_layer_offsets[:num_residual_groups]
+        use_sampled_path = self.predictor_has_sampled_rows or (
+            torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+        )
 
         for pos in range(seq_len):
             layer0_code = layer0_codes[:, pos : pos + 1]
@@ -1896,35 +1958,67 @@ class Qwen3OmniTalker(nn.Module):
                     layer_idx
                 ]
                 layer_positions = step_positions[layer_idx]
-                if (
-                    self.predictor_fused_layers is not None
-                    and supports_codebook_sample_step(
-                        logits[:, -1, :], codebook_embedding.weight
-                    )
-                ):
-                    new_embed = codebook_sample_step(
-                        logits[:, -1, :],
-                        codebook_embedding.weight,
-                        pos_codes[:, layer_idx + 1],
-                        pos_summed,
-                        top_ks=row_top_ks,
-                        top_ps=row_top_ps,
-                        seeds=row_seeds,
-                        positions=layer_positions,
-                    )
+                step_logits = logits[:, -1, :]
+                if not use_sampled_path:
+                    if self.predictor_fused_layers is not None:
+                        new_embed = codebook_step(
+                            step_logits,
+                            codebook_embedding.weight,
+                            pos_codes[:, layer_idx + 1],
+                            pos_summed,
+                        )
+                    else:
+                        next_code = self.sample_code_predictor_token(logits)
+                        pos_codes[:, layer_idx + 1].copy_(next_code[:, 0])
+                        new_embed = codebook_embedding(next_code).to(
+                            dtype=predictor_input.dtype
+                        )
+                        pos_summed.add_(new_embed[:, 0, :])
                 else:
-                    next_code = self.sample_code_predictor_token(
-                        logits,
-                        top_ks=row_top_ks,
-                        top_ps=row_top_ps,
-                        seeds=row_seeds,
-                        positions=layer_positions,
-                    )
-                    pos_codes[:, layer_idx + 1].copy_(next_code[:, 0])
-                    new_embed = codebook_embedding(next_code).to(
-                        dtype=predictor_input.dtype
-                    )
-                    pos_summed.add_(new_embed[:, 0, :])
+                    fused_sampled = False
+                    new_embed: torch.Tensor | None = None
+                    if self.predictor_fused_layers is not None:
+                        candidate_embed = torch.empty(
+                            (batch_size, 1, predictor_input.shape[-1]),
+                            device=pos_summed.device,
+                            dtype=pos_summed.dtype,
+                        )
+                        fused_sampled = sample_codes_and_gather_codec_embedding(
+                            step_logits,
+                            row_temperatures,
+                            row_top_ks,
+                            row_top_ps,
+                            row_seeds,
+                            layer_positions,
+                            max_top_k=CODE_PREDICTOR_TOP_K,
+                            has_top_p=True,
+                            codes=pos_codes[:, layer_idx + 1],
+                            embedding_weight=codebook_embedding.weight,
+                            gathered=candidate_embed[:, 0, :],
+                            accumulated=pos_summed,
+                        )
+                        if fused_sampled:
+                            new_embed = candidate_embed
+                        else:
+                            pass
+                    else:
+                        pass
+                    if not fused_sampled:
+                        next_code = self.sample_code_predictor_token(
+                            logits,
+                            top_ks=row_top_ks,
+                            top_ps=row_top_ps,
+                            seeds=row_seeds,
+                            positions=layer_positions,
+                        )
+                        pos_codes[:, layer_idx + 1].copy_(next_code[:, 0])
+                        new_embed = codebook_embedding(next_code).to(
+                            dtype=predictor_input.dtype
+                        )
+                        pos_summed.add_(new_embed[:, 0, :])
+                    else:
+                        pass
+                assert new_embed is not None
                 if layer_idx < num_groups - 2:
                     last_hidden = self.predictor_forward_tokens(
                         token_embeds=new_embed,
