@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from scripts.docs_review.evaluate import EvaluationThresholds
-from scripts.docs_review.models import BudgetConfig, Finding
+from scripts.docs_review.models import BudgetConfig, Finding, ModelSettings
 from scripts.docs_review.policy import (
     CONTRIBUTOR_CHECKLIST,
     COOKBOOK_RECIPE,
@@ -179,7 +179,10 @@ def make_case(
 
 
 def replay(
-    tmp_path: Path, cases: list[ReplayCase], reviewer: ScriptedReviewer
+    tmp_path: Path,
+    cases: list[ReplayCase],
+    reviewer: ScriptedReviewer,
+    model_settings: ModelSettings | None = None,
 ) -> tuple[Path, object]:
     output = tmp_path / "out"
     run = run_replay(
@@ -188,7 +191,7 @@ def replay(
         ledger_path=tmp_path / "ledger.sqlite",
         output_directory=output,
         thresholds=EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
-        model_settings=None,
+        model_settings=model_settings,
         budget=sample_budget(),
         reviewer=reviewer,
         clock=FixedClock(),
@@ -220,6 +223,39 @@ def test_a_matching_finding_counts_as_the_labeled_defect(tmp_path: Path) -> None
     summary = (output / "replay.md").read_text(encoding="utf-8")
     assert "| guide | #7 | complete | wheel-lacks-yaml | - | 1 | 1 | 10 |" in summary
     assert (output / "guide" / "report.md").exists()
+
+
+def test_the_summary_names_the_model_and_prompt_as_the_baseline(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    reviewer = ScriptedReviewer([findings_json()])
+    settings = ModelSettings(
+        model_name="reviewer-model",
+        endpoint_url="https://models.example/v1/chat/completions",
+        max_output_tokens=4096,
+        api_key_environment_variable="REVIEWER_API_KEY",
+        reasoning_effort="high",
+    )
+
+    output, run = replay(tmp_path, [make_case(base, head)], reviewer, settings)
+
+    (result,) = run.results
+    baseline = json.loads((output / "baseline.json").read_text(encoding="utf-8"))
+    assert baseline["model_name"] == "reviewer-model"
+    assert baseline["endpoint_url"] == "https://models.example/v1/chat/completions"
+    assert baseline["max_output_tokens"] == 4096
+    assert baseline["reasoning_effort"] == "high"
+    assert baseline["prompt_versions"] == [result.report.prompt_version]
+    assert baseline["policy_versions"] == [result.report.policy_version]
+    assert "REVIEWER_API_KEY" not in json.dumps(baseline)
+    summary = (output / "replay.md").read_text(encoding="utf-8")
+    assert "## Baseline" in summary
+    assert (
+        "Model `reviewer-model` at `https://models.example/v1/chat/completions`, "
+        "4096 output tokens at most, reasoning effort `high`." in summary
+    )
+    assert f"Prompt: `{result.report.prompt_version}`" in summary
 
 
 def test_a_finding_outside_the_labeled_lines_or_rule_is_a_false_positive(
@@ -449,6 +485,6 @@ def test_cli_replay_without_a_model_reports_every_case_incomplete(
     report = json.loads((output / "guide" / "report.json").read_text(encoding="utf-8"))
     assert report["execution"] == "incomplete"
     assert "model is not configured" in report["incomplete_reason"]
-    assert "0 of 1 replays completed" in (output / "replay.md").read_text(
-        encoding="utf-8"
-    )
+    summary = (output / "replay.md").read_text(encoding="utf-8")
+    assert "0 of 1 replays completed" in summary
+    assert "No model configured; every replay is incomplete." in summary
