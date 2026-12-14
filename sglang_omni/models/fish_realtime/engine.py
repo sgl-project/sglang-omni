@@ -182,7 +182,7 @@ def create_scheduler(
         runtime_gpu_ids,
         total_gpu_memory_fraction,
     )
-    # Load the encoder before native sizes its KV pool on the same card.
+    # Note (wenyao): SRT sizes its KV pool from the memory left after the encoder loads.
     frontend = FishFrontend(
         path, atd_path, trust_checkpoint_code, device=str(concrete_device)
     )

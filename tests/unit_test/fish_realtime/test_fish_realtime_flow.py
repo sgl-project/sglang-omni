@@ -50,13 +50,13 @@ async def test_pcm_to_eager_draft_commit_and_speech():
 
     def completion(request):
         assert request.url.path == "/v1/chat/completions"
-        content = json.loads(request.content)["messages"][-1]["content"][0][
-            "input_audio"
-        ]
+        body = json.loads(request.content)
+        content = body["messages"][-1]["content"][0]["input_audio"]
         with wave.open(io.BytesIO(base64.b64decode(content["data"]))) as wav:
             assert wav.getframerate() == 16000
             heard.append(wav.readframes(wav.getnframes()))
         drafted.set()
+        assert body["max_tokens"] == 2048
         return httpx.Response(
             200,
             json={

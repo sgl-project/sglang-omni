@@ -25,10 +25,12 @@ from sglang_omni.proto.streams import (
     COMMIT,
     INTERRUPT,
     PCM16,
+    PCM16_BYTES_PER_SAMPLE,
     REPLY_TRUNCATED,
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
+    SESSION_INPUT_SAMPLE_RATE_HZ,
     SPEECH_ERROR,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -40,10 +42,7 @@ from sglang_omni.proto.streams import (
 )
 from sglang_omni.scheduling.session import ChunkEmitter
 
-BYTES_PER_MS = 32  # Mono, signed 16-bit PCM at 16 kHz.
-
-# ATD background class emitted once per ATD frame when no user voice is present.
-BG_SILENT = "<|background_user_silent|>"
+BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
 
 
 @dataclass
@@ -64,11 +63,13 @@ class Exchange:
 
 
 def encode_audio(pcm: bytearray) -> str:
-    return base64.b64encode(pcm16_wav(bytes(pcm), 16000)).decode("ascii")
+    return base64.b64encode(pcm16_wav(bytes(pcm), SESSION_INPUT_SAMPLE_RATE_HZ)).decode(
+        "ascii"
+    )
 
 
 def spoken_reply(choice: dict) -> str:
-    """Only final assistant text is speakable; unsupported tools or reasoning end silently."""
+    """Return final assistant text without reasoning or tool markup."""
     message = choice["message"]
     if message.get("role", "assistant") != "assistant":
         raise ValueError("expected an assistant message from Fish Thinker")
@@ -91,11 +92,8 @@ def spoken_reply(choice: dict) -> str:
         raise ValueError("invalid Fish reply")
     else:
         pass
-    # The raw Fish prompt can prefill <think>, so a closing delimiter in content marks the
-    # start of the speakable answer. A thinker that calls speakable_text already returns only
-    # that answer (and an empty string while still inside unfinished reasoning), so a non-empty
-    # content is the final text to speak even when it was cut at the token budget.
-    _, _closed, final = text.rpartition("</think>")
+    # Note (wenyao): The Thinker may prefill the opening tag or return already parsed text.
+    final = text.rpartition("</think>")[2]
     tags = ("think", "tool", "function", "parameter")
     lowered = final.lower()
     if "<|" in lowered or any(
@@ -116,22 +114,16 @@ class FishDialogConfig(ComponentConfig):
     api_key_env: str = "FISH_THINKER_API_KEY"
     system_prompt: str = "Answer the caller concisely in their language."
     temperature: float = Field(default=0.6, ge=0, le=2)
-    max_tokens: int = Field(default=512, ge=1, le=2048)
+    max_tokens: int = Field(default=2048, ge=1, le=2048)
     max_utterance_seconds: int = Field(default=60, ge=1, le=120)
     max_history_turns: int = Field(default=4, ge=1, le=16)
     lookback_ms: int = Field(default=960, ge=320, le=3200)
-    # ATD leaves `turn` false for a backchannel, so it never arms its in-turn silence timeout.
-    # The dialog applies the same timeout (in ATD frames) to a backchannel it opened as a turn.
+    # Note (wenyao): ATD never starts its silence timeout after an idle backchannel.
     backchannel_silence_chunks: int = Field(default=6, ge=1, le=64)
 
 
 class FishDialog(StreamComponent):
-    """ATD owns speech boundaries; TTS owns the public end of an answered turn.
-
-    A draft is never emitted before commit. Playback here means the interval
-    from commit through graph delivery, not a sample-accurate playout report.
-    Truncation is unsupported; interrupted answers are not put in history.
-    """
+    """ATD detects turns and TTS confirms delivery of each committed reply."""
 
     def __init__(
         self,
@@ -149,16 +141,13 @@ class FishDialog(StreamComponent):
         self.pcm = bytearray()
         self.automatic = True
         self.speaking = False
+        self.background_speech_end_ms = 0.0
         self.end_ms = 0.0
         self.turn = 0
         self.active = False
-        # A turn opened from an idle backchannel: ATD will not end it, so the dialog counts
-        # consecutive silent ATD frames here and commits once the silence timeout is reached.
         self.backchannel_turn = False
         self.silent_frames = 0
-        # Bytes of committed audio the speculative eager-end draft was built from, so a forced
-        # end can tell when ATD never saw the tail the draft is missing.
-        self.draft_len = 0
+        self.draft_bytes = 0
         self.reply: str | None = None
         self.request: asyncio.Task[tuple[str, bool]] | None = None
         self.publication: asyncio.Task[None] | None = None
@@ -170,7 +159,6 @@ class FishDialog(StreamComponent):
         self.emit(replace(chunk, format=SESSION_CONTROL_INTERNAL))
 
     def start_request(self, user: Exchange) -> asyncio.Task[tuple[str, bool]]:
-        # Snapshot before committing user audio to history or mutating it on a later turn.
         messages: list[dict] = [
             {"role": "system", "content": self.config.system_prompt}
         ]
@@ -184,7 +172,6 @@ class FishDialog(StreamComponent):
         return asyncio.create_task(self.complete(messages))
 
     async def complete(self, messages: list[dict]) -> tuple[str, bool]:
-        # Bound the whole request, not only time between reads as in an HTTP client timeout.
         async with asyncio.timeout(self.config.timeout_s):
             response = await self.client.post(
                 self.config.base_url.rstrip("/") + "/chat/completions",
@@ -198,11 +185,9 @@ class FishDialog(StreamComponent):
             )
         response.raise_for_status()
         choice = response.json()["choices"][0]
-        # A generation stopped at the token budget is incomplete; the flag rides its turn.done.
         return spoken_reply(choice), choice.get("finish_reason") == "length"
 
     async def cancel_request(self) -> None:
-        # Drop a speculative draft the committed audio has outgrown, without touching publication.
         task = self.request
         self.request = None
         if task is not None:
@@ -250,7 +235,6 @@ class FishDialog(StreamComponent):
                 self.emit(text_chunk(reply, turn))
             else:
                 pass
-            # Forward truncation so the synthesizer repeats it and the client reports incomplete.
             self.internal(TURN_DONE, **({REPLY_TRUNCATED: True} if truncated else {}))
         else:
             pass
@@ -266,13 +250,7 @@ class FishDialog(StreamComponent):
             pass
         assert self.emit is not None
         self.emit(control_chunk(SPEECH_STOPPED, self.end_ms, t_ms=self.end_ms))
-        # A forced end flushes PCM the eager-end draft never saw; only a confirmed ATD end,
-        # which ATD evaluated over the whole utterance, may reuse that speculative draft.
-        if (
-            self.request is not None
-            and forced
-            and len(self.pcm) != self.draft_len
-        ):
+        if self.request is not None and forced and len(self.pcm) != self.draft_bytes:
             await self.cancel_request()
         else:
             pass
@@ -281,8 +259,6 @@ class FishDialog(StreamComponent):
             self.request = self.start_request(user)
         else:
             pass
-        # Keep the entire committed utterance even when barge-in cancels the HTTP request.
-        # Leave its answer blank until the TTS owner confirms delivery.
         self.history.append(user)
         self.turn += 1
         self.active, self.speaking, self.reply = True, False, None
@@ -312,11 +288,15 @@ class FishDialog(StreamComponent):
                 pass
             limit = self.config.max_utterance_seconds * 1000 * BYTES_PER_MS
             if self.speaking:
-                if len(self.pcm) + len(pcm) > limit:
-                    raise ValueError("Fish utterance exceeds max_utterance_seconds")
+                remaining = limit - len(self.pcm)
+                self.pcm.extend(pcm[:remaining])
+                if len(self.pcm) == limit:
+                    self.end_ms = chunk.t_start_ms + remaining / BYTES_PER_MS
+                    await self.commit(forced=True)
+                    self.pcm.extend(pcm[remaining:])
+                    self.end_ms = chunk.t_start_ms + chunk.duration_ms
                 else:
                     pass
-                self.pcm.extend(pcm)
             else:
                 keep = min(limit, self.config.lookback_ms * BYTES_PER_MS)
                 self.pcm.extend(pcm[-keep:])
@@ -342,9 +322,6 @@ class FishDialog(StreamComponent):
             else:
                 pass
         elif event == COMMIT:
-            # A manual commit (turn_detection: null) opens the buffered utterance as a turn.
-            # In automatic mode the open utterance is owned by ATD, so a commit must not promote
-            # mere residual lookback left after ATD already ended the turn.
             if self.pcm and not self.speaking and not self.automatic:
                 self.start_speech(max(0, self.end_ms - len(self.pcm) / BYTES_PER_MS))
             else:
@@ -357,7 +334,6 @@ class FishDialog(StreamComponent):
             and chunk.turn == self.turn
             and self.reply is not None
         ):
-            # The graph delivered this turn, not necessarily every word if synthesis failed.
             if SPEECH_ERROR not in chunk.payload:
                 self.history[-1].answer = self.reply
             else:
@@ -372,13 +348,12 @@ class FishDialog(StreamComponent):
             and self.automatic
         ):
             token = chunk.payload["token"]
-            # Trust the playback state ATD sampled for this frame as well as self.active: a
-            # turn.done arriving just before the backchannel can clear self.active while ATD
-            # still saw playback, which otherwise opens a spurious extra reply.
+            # Note (wenyao): TTS completion can reach the dialog before an ATD decision made during playback.
             playing = self.active or bool(chunk.payload.get("playing"))
             if token == "<|user_backchannel|>" and playing:
-                # Do not reintroduce the ignored acknowledgment as the next turn's lookback.
                 self.pcm.clear()
+            elif token == "<|background_user_speak|>" and not self.speaking:
+                self.background_speech_end_ms = chunk.payload["t_ms"]
             elif token == "<|user_turn_taken|>":
                 await self.interrupt()
                 self.start_speech(chunk.payload["t_ms"])
@@ -394,23 +369,23 @@ class FishDialog(StreamComponent):
                 and self.request is None
             ):
                 self.request = self.start_request(Exchange(encode_audio(self.pcm)))
-                self.draft_len = len(self.pcm)
+                self.draft_bytes = len(self.pcm)
             elif token == "<|user_turn_resumed|>" and self.speaking:
                 await self.discard_work()
             elif token == "<|user_turn_end|>":
                 self.end_ms = chunk.payload["t_ms"]
-                # ATD confirms an end only after voice, but it can skip user_turn_taken (a turn
-                # ended straight from background speech). Open the retained candidate as the turn.
-                if not self.speaking and self.pcm:
-                    self.start_speech(
-                        max(0, self.end_ms - len(self.pcm) / BYTES_PER_MS)
-                    )
+                start_ms = max(0, self.end_ms - len(self.pcm) / BYTES_PER_MS)
+                if not self.speaking and self.background_speech_end_ms > start_ms:
+                    self.start_speech(start_ms)
                 else:
                     pass
                 self.backchannel_turn, self.silent_frames = False, 0
                 await self.commit()
-            elif token == BG_SILENT and self.speaking and self.backchannel_turn:
-                # ATD never ends a backchannel turn; apply its silence timeout here instead.
+            elif (
+                token == "<|background_user_silent|>"
+                and self.speaking
+                and self.backchannel_turn
+            ):
                 self.silent_frames += 1
                 if self.silent_frames >= self.config.backchannel_silence_chunks:
                     self.end_ms = chunk.payload["t_ms"]
@@ -419,7 +394,6 @@ class FishDialog(StreamComponent):
                 else:
                     pass
             elif self.speaking and self.backchannel_turn:
-                # Any voiced frame restarts the backchannel turn's silence window.
                 self.silent_frames = 0
             else:
                 pass
@@ -455,12 +429,11 @@ class FishDialog(StreamComponent):
                 else:
                     pass
             if self.speaking:
-                # End of input is a forced end: flush the full utterance, not a stale draft.
                 await self.commit(forced=True)
             else:
                 pass
             if self.publication is not None:
-                # A concurrent client interrupt cancels the publication, not the input processor.
+                # Note (wenyao): A client interrupt can cancel publication while input is still open.
                 await asyncio.wait({self.publication})
                 if self.publication is not None and not self.publication.cancelled():
                     self.publication.result()

@@ -111,7 +111,6 @@ class FishAtdHooks(SessionHooks):
             )
         else:
             pass
-        # A stop retires its turn; a delayed start cannot reopen it.
         if turn > self.turn or (turn == self.turn and not playing):
             self.turn, self.playing = turn, playing
         else:
@@ -223,8 +222,7 @@ class FishAtdHooks(SessionHooks):
         else:
             pass
 
-        # Keep exactly the outstanding media interval and its 15 ms STFT lookahead.
-        # The engine consumes the lookahead now; the dialog hears it *after* this token.
+        # Note (wenyao): The detector sees 15 ms of STFT lookahead that belongs to the dialog's next frame.
         offset = 0
         while offset < len(pcm):
             take = min(
@@ -263,8 +261,6 @@ class FishAtdHooks(SessionHooks):
                         "type": "fish.atd",
                         "token": decision.decoded_token,
                         "t_ms": self.start_ms,
-                        # The playback state the engine sampled for this token, so the dialog
-                        # judges a backchannel against what ATD saw rather than its own race.
                         "playing": playing,
                     },
                     format=SESSION_CONTROL_INTERNAL,

@@ -25,11 +25,7 @@ from sglang_omni.utils.hf import load_raw_config
 
 
 def resolve_config_cls_for_model_path(model_path: str, variant: str | None = None):
-    """Resolve a PipelineConfig class from HF config metadata.
-
-    An explicit variant that owns the Thinker checkpoint (``thinker``) reaches the
-    variant lookup instead of the Drama 3 TTS guard below.
-    """
+    """Resolve a PipelineConfig class from HF config metadata."""
     # note (db-ol): a pinned <repo-id>@<revision> spec resolves metadata at
     # the pinned revision without materializing the snapshot. The weights
     # download happens later, when resolve_checkpoint loads a stage.
@@ -106,9 +102,6 @@ def resolve_config_cls_for_model_path(model_path: str, variant: str | None = Non
             and encoder.get("model_type") == "fish_qwen3_audio_encoder"
             and raw_config.get("audio_decoder_config") is None
         ):
-            # A Fish Realtime1 Thinker, not a Drama 3 TTS checkpoint. An explicit thinker
-            # variant owns it, so hand back the Fish Realtime config whose Variants map
-            # "thinker" to FishThinkerPipelineConfig; otherwise refuse the Drama 3 route.
             if variant == "thinker":
                 return PIPELINE_CONFIG_REGISTRY.get_config("FishRealtime1TurnBased")
             else:

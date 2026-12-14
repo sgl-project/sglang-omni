@@ -81,8 +81,7 @@ class ComponentKind:
     config. `probe` checks at startup that the service a configured node uses
     answers. `reads_events` names the control events the kind reads among
     its data inputs, which a control edge taking them from the same source
-    would divert. `runtime_updates` marks whether a running Session may
-    change the kind's settings through the realtime-standard update.
+    would divert.
     """
 
     config_cls: type[ComponentConfig]
