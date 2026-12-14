@@ -78,9 +78,11 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var aliveUntil: Date
     /// The take the app kept on disk for the last failure or cancel; nil when it was not written.
     public var take: UUID?
+    /// Live streaming partial transcript while recording (optional, backwards-compatible).
+    public var partial: String?
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
-                message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil) {
+                message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -90,6 +92,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.command = command
         self.aliveUntil = aliveUntil
         self.take = take
+        self.partial = partial
     }
 
     /// Whether the app is there to answer a command at now.
@@ -213,7 +216,11 @@ public final class DictationChannel: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
         try data.write(to: url, options: .atomic)
+        #endif
     }
 
     private func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
@@ -230,23 +237,45 @@ public final class DictationChannel: @unchecked Sendable {
 }
 
 /// A Darwin notification observer, removed when released.
+/// Uses a locked token table instead of an unretained raw object pointer so
+/// callbacks arriving concurrently with `deinit` can never dereference freed memory.
 public final class DarwinObservation: @unchecked Sendable {
-    private let handler: @Sendable () -> Void
+    private static let lock = NSLock()
+    private static var nextToken: UInt = 1
+    private static var handlers: [UInt: @Sendable () -> Void] = [:]
+
+    private let token: UInt
     private let name: String
 
     init(name: String, handler: @escaping @Sendable () -> Void) {
         self.name = name
-        self.handler = handler
-        let observer = Unmanaged.passUnretained(self).toOpaque()
+        let token: UInt = Self.lock.withLock {
+            let current = Self.nextToken
+            Self.nextToken = current &+ 1
+            if Self.nextToken == 0 { Self.nextToken = 1 }
+            Self.handlers[current] = handler
+            return current
+        }
+        self.token = token
+        let observer = UnsafeRawPointer(bitPattern: token)
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), observer, { _, observer, _, _, _ in
             guard let observer else { return }
-            let handler = Unmanaged<DarwinObservation>.fromOpaque(observer).takeUnretainedValue().handler
+            let token = UInt(bitPattern: observer)
+            let handler = DarwinObservation.lock.withLock { DarwinObservation.handlers[token] }
+            guard let handler else { return }
             DispatchQueue.main.async { handler() }
         }, name as CFString, nil, .deliverImmediately)
     }
 
     deinit {
-        CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
-                                           CFNotificationName(name as CFString), nil)
+        Self.lock.withLock {
+            _ = Self.handlers.removeValue(forKey: token)
+        }
+        CFNotificationCenterRemoveObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            UnsafeRawPointer(bitPattern: token),
+            CFNotificationName(name as CFString),
+            nil
+        )
     }
 }

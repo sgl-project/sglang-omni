@@ -17,7 +17,8 @@ TOOL = "tool"
 
 PCM16 = "pcm16"  # bytes, signed 16-bit little-endian mono at the port's rate
 PCM_F32 = "pcm_f32le"  # bytes, float32 little-endian mono at the port's rate
-AUDIO_FORMATS = frozenset({PCM16, PCM_F32})
+PCM16_STEREO = "pcm16_stereo"  # bytes, interleaved left/right signed 16-bit little-endian at the port's rate
+AUDIO_FORMATS = frozenset({PCM16, PCM_F32, PCM16_STEREO})
 IMAGE_FRAME = "image_frame"  # bytes, one JPEG or PNG camera frame at its unit's time
 PCM16_BYTES_PER_SAMPLE = 2
 SESSION_INPUT_SAMPLE_RATE_HZ = 16000
@@ -43,6 +44,17 @@ SEGMENTATION_MODE = "segmentation.mode"  # set whether speech events gate PCM
 # `turn_detection.type` of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
 SERVER_VAD = "server_vad"
 SEMANTIC_VAD = "semantic_vad"
+# {"token": str, "t_ms": float, "playing": bool}; one Fish turn-detector decision for the dialog
+FISH_ATD_DECISION = "fish.atd"
+# {"playing": bool}; whether the reply of the chunk's turn is playing, for the Fish turn detector
+FISH_PLAYBACK = "fish.playback"
+FISH_ATD_USER_TURN_TAKEN = "<|user_turn_taken|>"
+FISH_ATD_USER_TURN_END_EAGER = "<|user_turn_end_eager|>"
+FISH_ATD_USER_TURN_RESUMED = "<|user_turn_resumed|>"
+FISH_ATD_USER_TURN_END = "<|user_turn_end|>"
+FISH_ATD_USER_BACKCHANNEL = "<|user_backchannel|>"
+FISH_ATD_BACKGROUND_USER_SILENT = "<|background_user_silent|>"
+FISH_ATD_BACKGROUND_USER_SPEAK = "<|background_user_speak|>"
 
 COMMIT = "commit"  # the utterance ends here
 CONFIGURE = "configure"  # settings change; answered with CONFIGURED
@@ -54,6 +66,34 @@ REPLY_RETIRED = "reply.retired"
 TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
 SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
+SPEECH_ID = "speech_id"
+TENTATIVE_BARGE_IN_SPEECH_IDS = "_omni_tentative_barge_in_speech_ids"
+TENTATIVE_BARGE_IN_GROUP_ID = "_omni_tentative_barge_in_group_id"
+TENTATIVE_BARGE_IN_GROUP_COMPLETE = "_omni_tentative_barge_in_group_complete"
+TENTATIVE_BARGE_IN_REPLY_TURN = "_omni_tentative_barge_in_reply_turn"
+TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID = "_omni_tentative_barge_in_origin_group_id"
+TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
+    {
+        SPEECH_ID,
+        TENTATIVE_BARGE_IN_SPEECH_IDS,
+        TENTATIVE_BARGE_IN_GROUP_ID,
+        TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+        TENTATIVE_BARGE_IN_REPLY_TURN,
+        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    }
+)
+# {"t_ms": float, "silence_duration_ms": int}, internal: the speech fell silent for the VAD's pause_duration_ms, short of its speech.stopped, which follows after silence_duration_ms of silence unless a mark shortens it
+SPEECH_PAUSED = "speech.paused"
+# {"t_ms": float}, internal: the speech went on after a speech.paused
+SPEECH_RESUMED = "speech.resumed"
+# {"t_ms": float, "silence_duration_ms": int}, internal: the utterance up to the speech.paused with this t_ms reads as the user's whole turn, so that pause may end it after silence_duration_ms of silence
+PAUSE_COMPLETE = "speech.pause.complete"
+# {"text": str, "language"?: str}, internal: the transcript of the utterance up to its speech.paused
+EARLY_TRANSCRIPT = "transcript.early"
+# internal: the speech went on after the speech.paused whose transcript.early went out, so that text is not the utterance's
+EARLY_TRANSCRIPT_WITHDRAWN = "transcript.early.withdrawn"
+# {"messages": [...], "language"?: str, "tool_choice"?: str}, internal: the messages chunk the dialog sends if the early transcript is final, so a generator may start it early
+PREFETCH = "messages.prefetch"
 TURN_QUEUED = "turn.queued"  # an utterance waits for its reply
 TURN_STARTED = "turn.started"  # a reply begins
 TURN_DONE = "turn.done"  # the reply and its audio are complete
@@ -192,6 +232,7 @@ class SessionPorts:
     skips_screen_blocks: bool = False
     # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
     plugin_output: tuple[PluginPort, ...] = ()
+    supports_turn_detection_overrides: bool = True
 
     def __post_init__(self) -> None:
         audio_ports = [port for port in self.input if isinstance(port, AudioPort)]
@@ -243,6 +284,10 @@ class SessionPorts:
                 kind
                 for kind in node.turn_detection_types
                 if kind not in self.turn_detection_types
+            ),
+            supports_turn_detection_overrides=(
+                self.supports_turn_detection_overrides
+                and node.supports_turn_detection_overrides
             ),
             skips_screen_blocks=self.skips_screen_blocks or node.skips_screen_blocks,
         )
