@@ -7,10 +7,12 @@ import functools
 import io
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
+import sglang.srt.distributed.bootstrap as sglang_bootstrap
 
 from sglang_omni.cli import serve
 from sglang_omni.config import PipelineConfig
@@ -557,40 +559,51 @@ def test_binding_hook_widens_the_mask_to_the_bound_range(monkeypatch) -> None:
     applied = _allow_cpus(monkeypatch, range(40))
     calls: list[str] = []
     monkeypatch.setattr(
-        cpu_numa_worker.sglang_bootstrap,
+        sglang_bootstrap,
         "_init_cpu_threads_env",
         lambda **kwargs: calls.append("pinned"),
     )
     monkeypatch.setattr(
-        cpu_numa_worker.sglang_bootstrap,
+        sglang_bootstrap,
         cpu_numa_worker.WIDEN_HOOK_MARKER,
         False,
         raising=False,
     )
 
-    assert cpu_numa_worker.install_binding_hook()
-    assert not cpu_numa_worker.install_binding_hook()
-    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(
-        local_omp_cpuid="0-3", dist_init_method=None
-    )
+    assert cpu_numa_worker.install_binding_hook(sglang_bootstrap)
+    assert not cpu_numa_worker.install_binding_hook(sglang_bootstrap)
+    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3", dist_init_method=None)
 
     assert calls == ["pinned"]
     assert applied == [{0, 1, 2, 3}]
 
 
+def test_importing_the_platforms_leaves_sglang_bootstrap_to_engine_workers() -> None:
+    probe = (
+        "import sys, sglang_omni.platforms; "
+        "print('sglang.srt.distributed.bootstrap' in sys.modules)"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.strip().splitlines()[-1] == "False"
+
+
 def _install_hook(monkeypatch, pinned: list) -> None:
     monkeypatch.setattr(
-        cpu_numa_worker.sglang_bootstrap,
+        sglang_bootstrap,
         "_init_cpu_threads_env",
         lambda **kwargs: pinned.append(kwargs["local_omp_cpuid"]),
     )
     monkeypatch.setattr(
-        cpu_numa_worker.sglang_bootstrap,
+        sglang_bootstrap,
         cpu_numa_worker.WIDEN_HOOK_MARKER,
         False,
         raising=False,
     )
-    cpu_numa_worker.install_binding_hook()
+    cpu_numa_worker.install_binding_hook(sglang_bootstrap)
 
 
 def test_binding_hook_pins_only_the_thread_budget(monkeypatch, nodes) -> None:
@@ -599,14 +612,12 @@ def test_binding_hook_pins_only_the_thread_budget(monkeypatch, nodes) -> None:
     monkeypatch.setenv("OMP_NUM_THREADS", "4")
     _install_hook(monkeypatch, pinned)
 
-    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-9")
-    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(
-        local_omp_cpuid=list(range(8))
-    )
+    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-9")
+    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid=list(range(8)))
     # A bind spanning several nodes is kept whole rather than cut to the budget.
-    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-19")
+    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-19")
     monkeypatch.setenv("OMP_NUM_THREADS", "0")
-    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
+    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
 
     assert pinned == [
         "0,1,2,3",
@@ -623,11 +634,11 @@ def test_binding_hook_never_pins_outside_the_allowed_cpus(monkeypatch) -> None:
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     _install_hook(monkeypatch, pinned)
 
-    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
+    sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
     assert pinned == ["0,1"]
 
     with pytest.raises(RuntimeError, match="outside the CPUs"):
-        cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="8-9")
+        sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="8-9")
 
 
 def test_non_cpu_platforms_never_reach_the_cpu_hooks(monkeypatch) -> None:
@@ -682,6 +693,7 @@ def test_cpu_thread_plan_is_bounded_by_the_node_budget_and_quota(
         "current_platform",
         SimpleNamespace(
             get_process_thread_budget=lambda: node_budget,
+            get_process_reserved_threads=lambda _name: None,
             plan_process_placement=lambda _specs: None,
         ),
     )
@@ -692,6 +704,35 @@ def test_cpu_thread_plan_is_bounded_by_the_node_budget_and_quota(
     mp_runner.apply_cpu_thread_plan([SimpleNamespace(process_specs=specs)])
 
     assert {spec.cpu_threads for spec in specs} == {expected}
+
+
+@pytest.mark.parametrize(
+    ("cpu_quota", "expected"),
+    [(None, 32), (28, 4)],
+    ids=["node_cores_not_host_share", "cpu_quota_share"],
+)
+def test_cpu_thread_plan_gives_an_engine_its_reserved_cores(
+    monkeypatch, cpu_quota, expected
+) -> None:
+    monkeypatch.setattr(mp_runner, "effective_cpu_count", lambda: 128)
+    monkeypatch.setattr(mp_runner, "cgroup_cpu_quota_count", lambda: cpu_quota)
+    monkeypatch.setattr(
+        mp_runner,
+        "current_platform",
+        SimpleNamespace(
+            get_process_thread_budget=lambda: 32,
+            get_process_reserved_threads=lambda name: 32 if name == "p0" else None,
+            plan_process_placement=lambda _specs: None,
+        ),
+    )
+    specs = [
+        StageWorkerProcessSpec(f"p{i}", [StageLaunchConfig(f"s{i}")]) for i in range(7)
+    ]
+
+    mp_runner.apply_cpu_thread_plan([SimpleNamespace(process_specs=specs)])
+
+    # The host-wide share of 128 CPUs over 7 processes is 18.
+    assert [spec.cpu_threads for spec in specs] == [expected] + [18] * 6
 
 
 def test_planning_a_pipeline_forgets_earlier_placements(nodes) -> None:
@@ -837,14 +878,21 @@ def test_node_share_counts_only_the_kv_workers_on_the_node(nodes, monkeypatch) -
     specs[0].stage_specs[0].holds_kv_cache = True
     specs[2].stage_specs[0].holds_kv_cache = True
     platform.plan_process_placement(specs)
+    # The engines split the node's cores, and the light worker keeps the whole node.
+    expected_cpus = {"a": "0,1,2,3,4", "b": nodes[0], "c": "5,6,7,8,9"}
+    expected_threads = {"a": 5, "b": None, "c": 5}
 
     for spec in specs:
         env = platform.get_process_placement_env(
             spec.process_name, spec.stage_specs, env=numa_map
         )
-        assert env[_BIND] == nodes[0]
+        assert env[_BIND] == expected_cpus[spec.process_name]
         assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == pytest.approx(0.5)
         assert env[cpu_numa_memory.KV_WORKER_COUNT_ENV] == "2"
+        assert (
+            platform.get_process_reserved_threads(spec.process_name)
+            == expected_threads[spec.process_name]
+        )
 
 
 def test_only_stages_the_user_gave_a_static_fraction_keep_sglang_sizing() -> None:
@@ -1324,6 +1372,24 @@ def test_env_map_of_a_logical_stage_beats_the_stage_gpus_of_its_replicas(
     platform.plan_process_placement(specs)
 
     assert platform.numa_plan.effective_numa_map({_MAP: "talker=2"}) == {"talker": (2,)}
+
+
+@pytest.mark.parametrize(
+    ("env", "knob"),
+    [({}, "--talker_ar.gpu"), ({_MAP: "talker_ar=7"}, _MAP)],
+    ids=["stage_gpu_flag", "env_map"],
+)
+def test_a_missing_node_is_blamed_on_the_knob_that_asked_for_it(
+    nodes, env, knob
+) -> None:
+    plan = cpu_numa.NumaPlacementPlan(stage_nodes={"talker_ar": (5,)})
+
+    with pytest.raises(ValueError) as excinfo:
+        plan.threads_bind_env(
+            process_name="talker_ar", stage_names=["talker_ar"], env=env
+        )
+
+    assert str(excinfo.value).startswith(f"{knob} asks for node")
 
 
 @pytest.mark.parametrize(

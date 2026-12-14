@@ -54,7 +54,11 @@ from sglang_omni.pipeline.stage_workers import (
 )
 from sglang_omni.pipeline.weight_share import WeightSharePlan, plan_weight_share
 from sglang_omni.platforms import current_platform
-from sglang_omni.utils.cpu import effective_cpu_count, gpu_local_affinity
+from sglang_omni.utils.cpu import (
+    cgroup_cpu_quota_count,
+    effective_cpu_count,
+    gpu_local_affinity,
+)
 from sglang_omni.utils.imports import import_string
 from sglang_omni.utils.port_claim import NCCL_PORT_BASE, NCCL_PORT_SPAN, claim_tcp_port
 
@@ -300,6 +304,7 @@ def apply_cpu_thread_plan(groups: list[StageGroup]) -> dict[str, int]:
     threads_per_process = (
         host_share if platform_budget is None else min(platform_budget, host_share)
     )
+    cpu_quota = cgroup_cpu_quota_count()
     plan = {}
     # note (Richard Wang): CPU-only processes stay near the GPUs the pipeline
     # uses, not every visible one, and are left alone when it uses none.
@@ -311,10 +316,21 @@ def apply_cpu_thread_plan(groups: list[StageGroup]) -> dict[str, int]:
         # thread per bound CPU, so a share of the whole host cannot oversubscribe.
         gpu_ids = stage_gpu_ids(spec.stage_specs) or pipeline_gpu_ids
         spec.cpu_affinity = gpu_local_affinity(gpu_ids) if gpu_ids else None
+        # Cores reserved for one process, such as an engine's share of its NUMA node, replace the
+        # host-wide share, which every light process and SMT sibling dilutes; a CPU quota still bounds them.
+        reserved_threads = current_platform.get_process_reserved_threads(
+            spec.process_name
+        )
+        if reserved_threads is None:
+            process_threads = threads_per_process
+        elif cpu_quota is None:
+            process_threads = reserved_threads
+        else:
+            process_threads = min(reserved_threads, max(1, cpu_quota // process_count))
         spec.cpu_threads = (
-            threads_per_process
+            process_threads
             if spec.cpu_affinity is None
-            else min(threads_per_process, len(spec.cpu_affinity))
+            else min(process_threads, len(spec.cpu_affinity))
         )
         plan[spec.process_name] = spec.cpu_threads
 

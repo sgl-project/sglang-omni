@@ -179,6 +179,11 @@ ranks to nodes 0 and 1 and the talker to node 2. A stage that
 map's entry. Preset and YAML `gpu` values are not read this way, so the
 automatic placement still applies to them.
 
+Worker processes that hold a KV cache and land on the same node split its cores
+between them, so their engines never pin the same cores. Each such engine runs
+one OMP thread per core of its share rather than the host-wide equal share of
+all workers. Other workers on the node keep the whole node.
+
 Setting `SGLANG_CPU_OMP_THREADS_BIND` yourself overrides the placement for that
 worker, which still shares its nodes' memory with the other workers bound there.
 The OMP thread count of each worker is capped to the size of its bound CPU set,

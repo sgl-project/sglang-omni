@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from types import ModuleType
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
 import torch
@@ -219,8 +220,15 @@ class OmniPlatform(DeviceMixin):
         """Threads one worker process can use, replacing the host-wide equal share, or None to keep the share."""
         return None
 
+    def get_process_reserved_threads(self, process_name: str) -> int | None:
+        """Cores the platform reserves for one process, which replace the host-wide equal share; None for none."""
+        return None
+
     def prepare_worker_process(self) -> None:
         """Run once in a freshly spawned stage worker, before model construction."""
+
+    def prepare_engine_runtime(self, sglang_bootstrap: ModuleType) -> None:
+        """Run in an engine worker before it starts SGLang's parallel runtime from *sglang_bootstrap*."""
 
     def get_intra_node_transport(self) -> TransportKind:
         """Get TransportKind between devices on the same node"""

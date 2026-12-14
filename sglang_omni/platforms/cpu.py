@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 from sglang.srt.arg_groups.model_override_base import (
@@ -54,7 +55,9 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
 
     def prepare_worker_process(self) -> None:
         cpu_numa_worker.apply_bound_affinity()
-        cpu_numa_worker.install_binding_hook()
+
+    def prepare_engine_runtime(self, sglang_bootstrap: ModuleType) -> None:
+        cpu_numa_worker.install_binding_hook(sglang_bootstrap)
 
     def plan_process_placement(
         self, process_specs: list[StageWorkerProcessSpec]
@@ -104,6 +107,12 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
 
     def get_process_thread_budget(self) -> int | None:
         return cpu_numa.node_core_count()
+
+    def get_process_reserved_threads(self, process_name: str) -> int | None:
+        if self.numa_plan is None:
+            return None
+        else:
+            return self.numa_plan.reserved_threads(process_name)
 
     def get_process_cpu_mask(self, env: Mapping[str, str]) -> set[int] | None:
         return cpu_numa.bound_cpus(env)

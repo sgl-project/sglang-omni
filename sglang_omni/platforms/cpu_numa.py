@@ -153,6 +153,8 @@ class NumaPlacementPlan:
         self.node_usage: Counter[int] = Counter()
         self.tp_group_nodes: dict[str, list[int]] = {}
         self.mapped_nodes: set[int] = set()
+        # Processes whose bind list the user set, which the plan never splits.
+        self.explicit_process_names: set[str] = set()
         self.lock = threading.Lock()
 
     def effective_numa_map(self, env: Mapping[str, str]) -> dict[str, tuple[int, ...]]:
@@ -168,11 +170,15 @@ class NumaPlacementPlan:
         stage_names: list[str],
         tp_size: int,
         tp_rank: int,
-        user_map: Mapping[str, tuple[int, ...]],
+        env_map: Mapping[str, tuple[int, ...]],
         topology: Mapping[int, str],
     ) -> int:
-        """Pick and record the node of one process; the caller holds the lock."""
+        """Pick and record the node of one process; the caller holds the lock.
+
+        *env_map* is the NUMA map the worker's env sets, which wins over the command line's device ids.
+        """
         node_ids = sorted(topology)
+        user_map = {**self.stage_nodes, **env_map}
         group = ",".join(stage_names)
         reserved = self.mapped_nodes | {
             node for nodes in user_map.values() for node in nodes
@@ -180,16 +186,24 @@ class NumaPlacementPlan:
         free_nodes = [n for n in node_ids if n not in reserved] or node_ids
         by_load = sorted(free_nodes, key=lambda n: (self.node_usage[n], n))
         requested: dict[str, int] = {}
+        # Errors name the knob the entry came from, which a user may never have set as the map.
+        sources: dict[str, str] = {}
         for name in stage_names:
             # A replica instance such as talker@r0 takes its own entry, else its logical stage's.
-            nodes = user_map.get(name) or user_map.get(logical_stage_name(name))
+            logical_name = logical_stage_name(name)
+            nodes = user_map.get(name) or user_map.get(logical_name)
             if nodes is None:
                 continue
             else:
                 pass
+            sources[name] = (
+                NUMA_MAP_ENV
+                if name in env_map or logical_name in env_map
+                else f"--{logical_name}.gpu"
+            )
             if len(nodes) not in (1, tp_size):
                 raise ValueError(
-                    f"{NUMA_MAP_ENV} lists {len(nodes)} nodes for stage {name!r}, which has tp_size {tp_size}."
+                    f"{sources[name]} lists {len(nodes)} nodes for stage {name!r}, which has tp_size {tp_size}."
                 )
             else:
                 pass
@@ -216,16 +230,16 @@ class NumaPlacementPlan:
             for name, requested_node in requested.items():
                 if requested_node not in topology:
                     raise ValueError(
-                        f"{NUMA_MAP_ENV} asks for node {requested_node} for stage {name!r}, but "
+                        f"{sources[name]} asks for node {requested_node} for stage {name!r}, but "
                         f"this host has NUMA node(s) {node_ids} with CPUs."
                     )
                 else:
                     pass
             if len(set(requested.values())) > 1:
                 raise NumaPlacementConflict(
-                    f"{NUMA_MAP_ENV} asks to split one process across NUMA nodes: "
+                    "The NUMA placement asks to split one process across NUMA nodes: "
                     + ", ".join(
-                        f"{name}->node {node}"
+                        f"{name}->node {node} ({sources[name]})"
                         for name, node in sorted(requested.items())
                     )
                     + ". Stages sharing a process share its binding."
@@ -265,6 +279,7 @@ class NumaPlacementPlan:
             if process_name not in self.nodes_by_process_name:
                 self.node_usage.update(covered)
                 self.nodes_by_process_name[process_name] = covered
+                self.explicit_process_names.add(process_name)
             else:
                 pass
 
@@ -298,14 +313,14 @@ class NumaPlacementPlan:
         else:
             pass
 
-        user_map = self.effective_numa_map(source_env)
+        env_map = parse_numa_map(source_env.get(NUMA_MAP_ENV))
         with self.lock:
             nodes = self.nodes_by_process_name.get(process_name)
             node = (
                 nodes[0]
                 if nodes is not None
                 else self.assign_node(
-                    process_name, stage_names, tp_size, tp_rank, user_map, topology
+                    process_name, stage_names, tp_size, tp_rank, env_map, topology
                 )
             )
         logger.info(
@@ -313,9 +328,52 @@ class NumaPlacementPlan:
             f"to NUMA node {node} (of {len(topology)} with CPUs)."
         )
         return {
-            THREADS_BIND_ENV: topology[node],
+            THREADS_BIND_ENV: self.node_cpus_of(process_name, node, topology[node]),
             **self.memory_share_env(process_name, [node]),
         }
+
+    def node_cpus_of(self, process_name: str, node: int, node_cpus: str) -> str:
+        """The CPUs of *node* a process binds to.
+
+        KV workers placed on one node split its cores, so their engines never pin the same ones; any other process keeps the whole node.
+        """
+        with self.lock:
+            kv_on_node = sorted(
+                name
+                for name, nodes in self.nodes_by_process_name.items()
+                if name in self.kv_process_names
+                and name not in self.explicit_process_names
+                and node in nodes
+            )
+        if process_name not in kv_on_node or len(kv_on_node) == 1:
+            return node_cpus
+        else:
+            pass
+        cpus = sorted(parse_cpu_list(node_cpus))
+        index, count = kv_on_node.index(process_name), len(kv_on_node)
+        share = cpus[index * len(cpus) // count : (index + 1) * len(cpus) // count]
+        return ",".join(map(str, share or [cpus[index % len(cpus)]]))
+
+    def reserved_threads(self, process_name: str) -> int | None:
+        """Cores a placed KV worker's engine owns on its node; None for any other process."""
+        nodes = self.nodes_by_process_name.get(process_name)
+        if (
+            not nodes
+            or process_name not in self.kv_process_names
+            or process_name in self.explicit_process_names
+        ):
+            return None
+        else:
+            pass
+        topology = read_numa_nodes("keeping the host-wide thread share")
+        if not topology or nodes[0] not in topology:
+            return None
+        else:
+            return len(
+                parse_cpu_list(
+                    self.node_cpus_of(process_name, nodes[0], topology[nodes[0]])
+                )
+            )
 
     def kv_worker_count_env(self) -> dict[str, str]:
         """The KV-worker count alone, for a process left unbound: a container limit is still shared by every KV worker."""

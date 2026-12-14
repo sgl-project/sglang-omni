@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import logging
 import os
+from types import ModuleType
 
-import sglang.srt.distributed.bootstrap as sglang_bootstrap
 import torch
 from sglang.srt.utils import get_cpu_ids_by_node
 
@@ -72,8 +72,10 @@ def spans_one_node(cpus: set[int]) -> bool:
     return nodes is not None and len(nodes) <= 1
 
 
-def install_binding_hook() -> bool:
+def install_binding_hook(sglang_bootstrap: ModuleType) -> bool:
     """Keep SGLang's thread binding inside the worker's CPUs and thread budget.
+
+    The engine worker hands in SGLang's distributed bootstrap module it is about to start, so other processes never import it.
 
     The bind list is cut to the allowed CPUs, and when it sits on one node to OMP_NUM_THREADS of them, before SGLang pins OMP threads to it and sets the thread count to its length. init_cpu_threads_env also pins the main thread to a single core, and every thread created afterwards inherits that mask, so the main thread is widened back to the bound range. OMP workers keep their own per-core affinity, so that does not disturb them.
     """
