@@ -217,7 +217,7 @@ public final class AppModel: ObservableObject {
         defer { try? FileManager.default.removeItem(at: dir) }
         let copy = dir.appendingPathComponent("import.voxtlibrary")
         try FileManager.default.copyItem(at: url, to: copy)
-        return try await core.readLibrary(at: copy.path)
+        return try await core.readLibrary(at: copy.path, snippets: settings.snippets)
     }
 
     /// Takes library's settings, and the API keys in it this iPhone has
@@ -225,13 +225,15 @@ public final class AppModel: ObservableObject {
     func applyLibrary(_ library: Library) throws -> LibraryImport {
         var next = settings
         var result = next.apply(library, hasKey: hasKey) // before the file's keys go in
+        pendingSave?.cancel()
+        pendingSave = nil
+        try settingsStore.save(next) // an import says whether it reached the disk
         for (account, key) in (library.keys ?? [:]).sorted(by: { $0.key < $1.key })
         where !key.isEmpty && (keys.key(account) ?? "").isEmpty && Self.libraryAccounts(next).contains(account) { // a key set here stays
             try keys.setKey(key, for: account)
             result.keys += 1
         }
         settings = next
-        saveNow()
         return result
     }
 
@@ -323,6 +325,9 @@ public final class AppModel: ObservableObject {
                 lines.append(L("Added 1 API key from the file. Delete the file now: it holds it in plain text."))
             } else if r.keys > 1 {
                 lines.append(L("Added %d API keys from the file. Delete the file now: it holds them in plain text.", r.keys))
+            }
+            if r.keptLanguageModel {
+                lines.append(L("The Mac's language model needs a ChatGPT sign-in, which this iPhone does not offer yet, so the language model stays as set on this iPhone."))
             }
             if r.keptSpeech {
                 lines.append(L("The Mac recognises speech with a model of its own, so speech recognition stays as set on this iPhone."))

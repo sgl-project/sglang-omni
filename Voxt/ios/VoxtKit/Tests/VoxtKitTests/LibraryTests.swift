@@ -62,6 +62,43 @@ import Testing
         #expect(to.libraryMessage?.contains("DeepSeek") == true, "\(to.libraryMessage ?? "")")
     }
 
+    /// A file snippet whose trigger is one of this iPhone's to dictation
+    /// (case, spaces, punctuation aside) updates it, as on the Mac.
+    @Test func aSnippetMatchesAsDictationDoes() async throws {
+        let from = AppModel(core: VoxtCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        from.settings.snippets = [Snippet(trigger: "My Email!", text: "new@example.com")]
+        let file = try await from.exportLibrary()
+        let to = AppModel(core: VoxtCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        to.settings.snippets = [Snippet(trigger: "my email", text: "old@example.com")]
+        await to.openLibrary(file)
+        to.confirmLibrary()
+        #expect(to.settings.snippets.map(\.trigger) == ["my email"] && to.settings.snippets.first?.text == "new@example.com")
+    }
+
+    /// An import whose settings do not reach the disk says so.
+    @Test func anImportThatCannotSaveSaysSo() throws {
+        let dir = scratchDirectory()
+        let m = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, microphoneAllowed: { true })
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
+        var l = Library()
+        l.mainLanguage = "ja"
+        m.pendingLibrary = l
+        m.confirmLibrary()
+        #expect(m.libraryMessage?.hasPrefix("Could not import the settings") == true, "\(m.libraryMessage ?? "")")
+        #expect(m.settings.general.mainLanguage != "ja")
+    }
+
+    /// A Mac language model the iPhone cannot use (ChatGPT sign-in) leaves
+    /// the iPhone's and says why.
+    @Test func aSignInLanguageModelStaysOnTheMac() {
+        var s = AppSettings()
+        var l = Library()
+        l.skipped = [Library.signInLanguageModel]
+        let r = s.apply(l)
+        #expect(r.keptLanguageModel && s.languageModel == AppSettings().languageModel)
+    }
+
     /// With "Include API keys" the keys of the services set up travel too;
     /// the importing iPhone saves those it lacks and keeps its own.
     @Test func keysTravelOnlyWhenIncluded() async throws {

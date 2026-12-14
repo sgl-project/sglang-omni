@@ -43,8 +43,9 @@ public protocol CoreService: Sendable {
     func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult
     func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult
     func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult
-    /// Reads the library file at path (ios/voxtcore/library.go).
-    func readLibrary(at path: String) async throws -> Library
+    /// Reads the library file at path (ios/voxtcore/library.go); a file
+    /// snippet whose trigger is one of snippets' to dictation takes its spelling.
+    func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library
     /// Writes library as a library file at path.
     func writeLibrary(_ library: Library, to path: String) async throws
 }
@@ -69,7 +70,7 @@ public extension CoreService {
     func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
         StreamCancelResult(closed: false)
     }
-    func readLibrary(at path: String) async throws -> Library {
+    func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library {
         throw CoreError(code: CoreError.config, message: "library files not supported")
     }
     func writeLibrary(_ library: Library, to path: String) async throws {
@@ -132,8 +133,8 @@ public struct VoxtCore: CoreService {
         try await call("speech.stream.cancel", request)
     }
 
-    public func readLibrary(at path: String) async throws -> Library {
-        try await call("library.read", LibraryPath(path: path, sqlite: Self.sqlite))
+    public func readLibrary(at path: String, snippets: [Snippet]) async throws -> Library {
+        try await call("library.read", LibraryPath(path: path, sqlite: Self.sqlite, snippets: snippets))
     }
 
     public func writeLibrary(_ library: Library, to path: String) async throws {
@@ -151,6 +152,7 @@ public struct VoxtCore: CoreService {
     struct LibraryPath: Encodable {
         var path: String
         var sqlite: String?
+        var snippets: [Snippet]
     }
 
     struct LibraryWrite: Encodable {

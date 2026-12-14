@@ -35,7 +35,7 @@ public struct Library: Codable, Equatable, Sendable {
     public var dictionary = Dictionary()
     public var snippets: [Snippet]? = nil
     /// What the iPhone cannot take: "local-llm", "local-asr" (a model that
-    /// runs on the Mac).
+    /// runs on the Mac), "sign-in-llm" (ChatGPT sign-in).
     public var skipped: [String]? = nil
     /// API keys by Keychain account ("llm.openai", "asr.remote"), only in
     /// a file exported with "Include API keys".
@@ -44,6 +44,7 @@ public struct Library: Codable, Equatable, Sendable {
 
     public static let localLanguageModel = "local-llm"
     public static let localSpeechModel = "local-asr"
+    public static let signInLanguageModel = "sign-in-llm"
 }
 
 /// What an import changed, for the message after it.
@@ -52,6 +53,8 @@ public struct LibraryImport: Equatable, Sendable {
     public var snippets = 0
     /// The Mac recognises speech with a model of its own: speech stays as set here.
     public var keptSpeech = false
+    /// The Mac's language model needs a sign-in the iPhone has not got: it stays as set here.
+    public var keptLanguageModel = false
     /// The language model's preset, when the file brought one.
     public var languageModel: String?
     /// API keys saved from the file (this iPhone had none for them).
@@ -100,6 +103,8 @@ public extension AppSettings {
                 : m.preset == languageModel.preset ? languageModel.baseURL : ""
             languageModel = LanguageModel(preset: m.preset, baseURL: baseURL, model: m.model ?? "")
             result.languageModel = m.preset
+        } else {
+            result.keptLanguageModel = (l.skipped ?? []).contains(Library.signInLanguageModel)
         }
         if let s = l.speech, !s.preset.isEmpty {
             let same = speech.engine == .remote && speech.preset == s.preset

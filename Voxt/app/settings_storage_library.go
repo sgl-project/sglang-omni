@@ -6,6 +6,7 @@ package main
 // is also how the iPhone's settings come in.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -82,7 +83,8 @@ func (a *app) importSettings() {
 			keyed := map[string]bool{}
 			for kind, list := range map[local.Kind][]settings.Provider{local.LLM: lib.Settings.LLM, local.ASR: lib.Settings.ASR} {
 				for _, p := range list {
-					if v, _ := kr.Get(providers.Account(kind, p.ID)); v != "" {
+					// A key the Keychain would not read counts as there: the service keeps its address.
+					if v, err := kr.Get(providers.Account(kind, p.ID)); err != nil || v != "" {
 						keyed[providers.Account(kind, p.ID)] = true
 					}
 				}
@@ -265,20 +267,30 @@ func portableKeys(kr keyring, p settings.Settings) map[string]string {
 
 // importKeys saves the file's API keys this Mac has none for, for the
 // services p sets up: a key set here stays, and an account for anything
-// else is ignored. It returns the accounts it saved.
+// else is ignored; a key the Keychain would not read is left as it is,
+// and the first such error is returned. It returns the accounts it saved.
 func importKeys(kr keyring, in map[string]string, p settings.Portable) ([]string, error) {
 	var added []string
+	var readErr error
 	for _, acct := range slices.Sorted(maps.Keys(in)) {
 		known := slices.ContainsFunc(p.LLM, func(pr settings.Provider) bool { return providers.Account(local.LLM, pr.ID) == acct }) ||
 			slices.ContainsFunc(p.ASR, func(pr settings.Provider) bool { return providers.Account(local.ASR, pr.ID) == acct })
-		if have, err := kr.Get(acct); !known || err == nil && have != "" || in[acct] == "" {
+		if !known || in[acct] == "" {
 			continue
 		}
 		kind, id, _ := strings.Cut(acct, ".")
+		have, err := kr.Get(acct)
+		if err != nil { // not known to be missing: this Mac's key may be there, so leave it
+			readErr = cmp.Or(readErr, fmt.Errorf("the API key for %s: %w", id, err))
+			continue
+		}
+		if have != "" {
+			continue
+		}
 		if err := kr.Set(acct, "Voxt "+lookupService(local.Kind(kind), id).name+" API key", in[acct]); err != nil {
 			return added, fmt.Errorf("the API key for %s: %w", id, err)
 		}
 		added = append(added, acct)
 	}
-	return added, nil
+	return added, readErr
 }

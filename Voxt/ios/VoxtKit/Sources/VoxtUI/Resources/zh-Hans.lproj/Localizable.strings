@@ -143,3 +143,4 @@
 "Speech recognition: %@, at %@" = "语音识别：%@，地址 %@";
 "The file holds API keys; only those this iPhone has not got are saved." = "文件里有 API 密钥；只保存这台 iPhone 还没有的那些。";
 "Added 1 API key from the file. Delete the file now: it holds it in plain text." = "已从文件添加 1 个 API 密钥。文件里的密钥是明文，请现在删掉它。";
+"The Mac's language model needs a ChatGPT sign-in, which this iPhone does not offer yet, so the language model stays as set on this iPhone." = "Mac 的语言模型要登录 ChatGPT，iPhone 还不支持，所以语言模型保持这台 iPhone 原来的设置。";

@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 )
@@ -28,6 +29,9 @@ const (
 	SkippedLocalLLM = "local-llm"
 	// SkippedLocalASR: the Mac recognises speech with a model on the Mac.
 	SkippedLocalASR = "local-asr"
+	// SkippedSignInLLM: the Mac's language model is reached by signing in
+	// (ChatGPT), which the iOS app does not offer yet.
+	SkippedSignInLLM = "sign-in-llm"
 )
 
 // Library is the iOS app's view of a library file's settings. API keys
@@ -81,6 +85,10 @@ type LibraryDict struct {
 type LibraryPath struct {
 	Path   string `json:"path"`
 	SQLite string `json:"sqlite,omitempty"`
+	// Snippets are this iPhone's: a file snippet whose trigger is one of
+	// theirs to dictation (snippet.SameTrigger) takes its spelling, so the
+	// import updates it in place of adding a second.
+	Snippets []Snippet `json:"snippets,omitempty"`
 }
 
 // LibraryWrite is a library to write at Path.
@@ -100,13 +108,20 @@ func useSQLite(path string) {
 	}
 }
 
-// ReadLibrary reads the library file at path for the iOS settings.
-func ReadLibrary(ctx context.Context, path string) (Library, error) {
+// ReadLibrary reads the library file at path for the iOS settings; have
+// are this iPhone's snippets (LibraryPath.Snippets).
+func ReadLibrary(ctx context.Context, path string, have []Snippet) (Library, error) {
 	lib, err := datadir.ReadPortable(ctx, path)
 	if err != nil {
 		return Library{}, err
 	}
-	return libraryOf(lib), nil
+	out := libraryOf(lib)
+	for i, s := range out.Snippets {
+		if j := slices.IndexFunc(have, func(h Snippet) bool { return snippet.SameTrigger(h.Trigger, s.Trigger) }); j >= 0 {
+			out.Snippets[i].Trigger = have[j].Trigger
+		}
+	}
+	return out, nil
 }
 
 // WriteLibrary writes l as a library file at path.
@@ -118,17 +133,25 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 	p := lib.Settings
 	out := Library{
 		MainLanguage: p.MainLanguage, OtherLanguages: p.OtherLanguages,
-		// The iPhone's clean-up switch is the Mac's Enhance: whether the
-		// language model runs at all.
-		Transcribe:     Feature{Cleanup: p.Transcribe.Enhance && p.Transcribe.Cleanup, Structure: p.Transcribe.Structure, Prompt: p.Transcribe.Prompt},
+		// The iPhone's clean-up switch is whether the language model runs
+		// at all, and then it always cleans up. The Mac's Enhance runs it
+		// for any of clean-up, structure or a prompt; with all three off
+		// it has nothing to do, so the iPhone's stays off.
+		Transcribe:     Feature{Cleanup: p.Transcribe.Enhance && (p.Transcribe.Cleanup || p.Transcribe.Structure || p.Transcribe.Prompt != ""), Structure: p.Transcribe.Structure, Prompt: p.Transcribe.Prompt},
 		Translate:      Feature{Cleanup: p.Translate.Cleanup, Prompt: p.Translate.Prompt},
 		TargetLanguage: p.Translate.Target,
 		Rewrite:        Feature{Cleanup: p.Rewrite.Cleanup, Prompt: p.Rewrite.Prompt},
 		Dictionary:     LibraryDict{Enabled: p.Dictionary.Enabled, Notes: p.Dictionary.Notes},
 	}
-	if llm, ok := chosen(p.LLM, p.Transcribe.LLM); ok {
-		out.LanguageModel = &Provider{Preset: llm.ID, BaseURL: llm.Endpoint, Model: llm.Model}
-		moveKey(&out.Keys, lib.Keys, "llm."+llm.ID, "llm."+llm.ID)
+	usable := slices.DeleteFunc(slices.Clone(p.LLM), func(pr settings.Provider) bool {
+		preset, ok := llm.LookupPreset(pr.ID)
+		return !ok || preset.SignIn // as Presets: the iPhone cannot use it
+	})
+	if m, ok := chosen(usable, p.Transcribe.LLM); ok {
+		out.LanguageModel = &Provider{Preset: m.ID, BaseURL: m.Endpoint, Model: m.Model}
+		moveKey(&out.Keys, lib.Keys, "llm."+m.ID, "llm."+m.ID)
+	} else if len(p.LLM) > 0 {
+		out.Skipped = append(out.Skipped, SkippedSignInLLM)
 	}
 	if p.Transcribe.LLM != "" && !has(p.LLM, p.Transcribe.LLM) {
 		out.Skipped = append(out.Skipped, SkippedLocalLLM)

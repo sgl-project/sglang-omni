@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
@@ -136,7 +137,13 @@ func fillPortable(ctx context.Context, s *sqlitestore.Store, lib PortableLibrary
 		}
 	}
 	if len(lib.Snippets) > 0 {
-		if err := putJSON(ctx, s, snippet.Key, snippet.List{Snippets: lib.Snippets}); err != nil {
+		list := slices.Clone(lib.Snippets)
+		for i := range list {
+			if list[i].ID == "" { // the iPhone's snippets have none; the Snippets page edits and deletes by id
+				list[i].ID = core.NewID(now.Add(time.Duration(i)))
+			}
+		}
+		if err := putJSON(ctx, s, snippet.Key, snippet.List{Snippets: list}); err != nil {
 			return err
 		}
 	}

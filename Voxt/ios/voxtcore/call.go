@@ -203,7 +203,7 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			return nil, err
 		}
 		useSQLite(req.SQLite)
-		return ReadLibrary(ctx, req.Path)
+		return ReadLibrary(ctx, req.Path, req.Snippets)
 	case MethodLibraryWrite:
 		var req LibraryWrite
 		if err := decode(params, &req); err != nil {

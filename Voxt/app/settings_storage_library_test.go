@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,5 +250,27 @@ func TestImportSettingsAsksAndKeepsKeyedAddresses(t *testing.T) {
 	})
 	if got["openai"] != "https://api.openai.com/v1" || got["deepseek"] != "" || got["openrouter"] != "https://relay.example/v1" {
 		t.Fatalf("addresses = %v", got)
+	}
+}
+
+// lockedKeys is a Keychain that will not be read: Get fails.
+type lockedKeys struct{ sets []string }
+
+func (k *lockedKeys) Get(string) (string, error) {
+	return "", errors.New("user interaction is not allowed")
+}
+func (k *lockedKeys) Set(acct, _, _ string) error {
+	k.sets = append(k.sets, acct)
+	return nil
+}
+
+// A key the Keychain will not read may be there: the import leaves it and
+// says so, and the service keeps this Mac's address.
+func TestImportKeysLeavesAnUnreadKey(t *testing.T) {
+	kr := &lockedKeys{}
+	p := settings.Portable{LLM: []settings.Provider{{ID: "openai"}}}
+	added, err := importKeys(kr, map[string]string{"llm.openai": "sk-file"}, p)
+	if len(added) != 0 || len(kr.sets) != 0 || err == nil {
+		t.Fatalf("added %v, set %v, err %v", added, kr.sets, err)
 	}
 }

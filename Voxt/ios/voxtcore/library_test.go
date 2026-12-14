@@ -131,3 +131,56 @@ func TestLibraryKeysMapAccounts(t *testing.T) {
 		t.Fatalf("keys without asking: %v", r.Result.Keys)
 	}
 }
+
+// What the iPhone takes of the Mac's language model setup: never a
+// service it cannot use (ChatGPT sign-in), and the model runs whenever
+// the Mac's would.
+func TestLibraryOfSignInAndEnhance(t *testing.T) {
+	lib := func(llms ...string) datadir.PortableLibrary {
+		var p settings.Portable
+		for _, id := range llms {
+			p.LLM = append(p.LLM, settings.Provider{ID: id})
+		}
+		p.Transcribe.LLM = "codex"
+		return datadir.PortableLibrary{Settings: p}
+	}
+	if l := libraryOf(lib("codex")); l.LanguageModel != nil || !slices.Contains(l.Skipped, SkippedSignInLLM) {
+		t.Fatalf("only ChatGPT: %+v skipped %v", l.LanguageModel, l.Skipped)
+	}
+	if l := libraryOf(lib("codex", "deepseek")); l.LanguageModel == nil || l.LanguageModel.Preset != "deepseek" {
+		t.Fatalf("ChatGPT and DeepSeek: %+v", l.LanguageModel)
+	}
+	for _, c := range []struct {
+		enhance, cleanup, structure bool
+		prompt                      string
+		want                        bool
+	}{
+		{true, false, true, "", true},   // structure only
+		{true, false, false, "x", true}, // a prompt only
+		{true, false, false, "", false}, // nothing for the model to do
+		{false, true, true, "x", false}, // Enhance off
+	} {
+		l := lib()
+		l.Settings.Transcribe.Enhance, l.Settings.Transcribe.Cleanup, l.Settings.Transcribe.Structure, l.Settings.Transcribe.Prompt = c.enhance, c.cleanup, c.structure, c.prompt
+		if got := libraryOf(l).Transcribe.Cleanup; got != c.want {
+			t.Errorf("%+v: cleanup %v", c, got)
+		}
+	}
+}
+
+// A file snippet that is one of this iPhone's triggers to dictation takes
+// its spelling, so the iPhone updates it in place of adding a second.
+func TestReadLibraryMatchesTriggersAsDictationDoes(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "s.voxtlibrary")
+	if err := WriteLibrary(ctx, file, Library{Snippets: []Snippet{{Trigger: "My Email!", Text: "new@b.c"}, {Trigger: "other", Text: "x"}}}); err != nil {
+		t.Fatal(err)
+	}
+	r := call[Library](t, &Calls{}, "", MethodLibraryRead, LibraryPath{Path: file, Snippets: []Snippet{{Trigger: "my email", Text: "old@b.c"}}})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	if s := r.Result.Snippets; len(s) != 2 || s[0].Trigger != "my email" || s[0].Text != "new@b.c" || s[1].Trigger != "other" {
+		t.Fatalf("snippets = %+v", s)
+	}
+}

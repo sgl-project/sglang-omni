@@ -137,3 +137,21 @@ func TestReadPortableRefusesOtherFiles(t *testing.T) {
 		t.Fatal("read a file that is not a library")
 	}
 }
+
+// The iPhone's snippets have no ids; adopted as a whole library, each
+// needs its own, or deleting one deletes them all.
+func TestWritePortableGivesSnippetsIDs(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "phone.voxtlibrary")
+	in := PortableLibrary{Snippets: []snippet.Snippet{{Trigger: "my mail", Text: "a@b.c"}, {Trigger: "my phone", Text: "123"}}}
+	if err := WritePortable(ctx, in, file); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadPortable(ctx, file)
+	if err != nil || len(got.Snippets) != 2 {
+		t.Fatalf("%v %+v", err, got.Snippets)
+	}
+	if a, b := got.Snippets[0].ID, got.Snippets[1].ID; a == "" || b == "" || a == b {
+		t.Fatalf("ids %q %q", a, b)
+	}
+}
