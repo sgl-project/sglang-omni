@@ -24,6 +24,7 @@ from sglang_omni.scheduling.native_chat_scheduler import (
     native_chat_server_kwargs,
     set_sampling_fields,
 )
+from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 
 
@@ -167,6 +168,8 @@ def create_scheduler(
     else:
         pass
     gpu_id = concrete_device.index
+    model_path = resolve_checkpoint(model_path)
+    atd_path = resolve_checkpoint(atd_path)
     path = Path(model_path)
     if text_path is not None:
         # Legacy path: a native SRT checkpoint exported ahead of time by
