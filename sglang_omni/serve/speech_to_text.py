@@ -253,6 +253,27 @@ def build_speech_to_text_generate_request(
 build_transcription_generate_request = build_speech_to_text_generate_request
 
 
+def build_language_detection_request(
+    *,
+    audio_bytes: bytes,
+    filename: str | None,
+    content_type: str | None,
+    model: str,
+) -> GenerateRequest:
+    """One greedy decoder step whose output is the spoken language's code."""
+    return build_speech_to_text_generate_request(
+        audio_bytes=audio_bytes,
+        filename=filename,
+        content_type=content_type,
+        model=model,
+        language=None,
+        prompt=None,
+        temperature=None,
+        max_new_tokens=1,
+        detect_language=True,
+    )
+
+
 async def detect_speech_language(
     client: Client,
     *,
@@ -263,16 +284,11 @@ async def detect_speech_language(
     request_id: str,
 ) -> str | None:
     """Identify the spoken language with one greedy decoder step."""
-    gen_req = build_speech_to_text_generate_request(
+    gen_req = build_language_detection_request(
         audio_bytes=audio_bytes,
         filename=filename,
         content_type=content_type,
         model=model,
-        language=None,
-        prompt=None,
-        temperature=None,
-        max_new_tokens=1,
-        detect_language=True,
     )
     try:
         result = await client.completion(gen_req, request_id=f"{request_id}-lang")

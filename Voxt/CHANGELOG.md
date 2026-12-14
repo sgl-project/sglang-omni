@@ -2,9 +2,20 @@
 
 All notable changes to Voxt. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version's section is its release notes: English first, then the same in Chinese under `### 中文`, with `####` headings below it (docs/release.md §2.1).
 
+## [Unreleased]
+
+### Changed
+- **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
+
+### 中文
+
+#### 变更
+- **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
+
 ## [2.2.0] - 2026-12-09
 
 ### Added
+- **Reading font style** (Settings → Appearance → Font): pick **Sans** (the default system font), **Serif** (`Charter, Songti SC`), or **Mono** (`monospace`) for reading surfaces — live text, answer cards, Rewrite, history details, notes and meeting captions — while keeping menus, buttons and the sidebar in the system font.
 - **Tune how Voxt splits and cleans up a recording** (Settings → Experimental → Speech pieces, Dictation clean-up and Meetings): every threshold of the speech pieces, the clean-up and the meeting correction now has a row with Voxt's value as its default and what raising or lowering it does. A row left at its default sends the same requests as before. Four switches go further: leave an unfinished sentence to the next piece, clean up each piece on its own instead of as one conversation, clean up as you speak with a model on this Mac, and correct a meeting during the last pass with a model on this Mac.
 - **Transcribe draws its clean-up strategies** (Transcribe → When to clean up): a timeline for each choice shows what is sent while you speak and what you wait for after you stop, with what the chosen one costs.
 - **Output limit and warm-up for a language model service** (Language models → a service → Advanced): Output limit caps an answer at a number of times its input, so a runaway answer stops; Warm up when recording starts sends the clean-up's instructions as you start, for the service's prompt cache. Both are off unless you set them; in the evaluation the warm-up did not shorten the wait.
@@ -19,6 +30,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **A meeting is recognised and corrected while it records, and summarised in one request when it ends** (#5058; Settings → Experimental → Meetings → Work only after the meeting ends turns it off): each piece the speech model cuts becomes the meeting's lines and is corrected while you record, in batches of about 300 words sent each on its own, four at a time. When the meeting ends, one request summarises the whole meeting, both tracks in the order they were said; before, the summary joined windows and could leave out the microphone's track. On a 52-minute meeting with a remote model the summary was ready about 20 s after End (19–27 s over three runs). A language model on this Mac, MOSS-Transcribe-Diarize on the system track, and the part of a track after a gap still wait for the end. The summary's length grows with the meeting, from 1200 to 3600 characters, and the summary card has Copy summary and Export summary. Summary chunk size now counts words, a Chinese character as one; a size saved in characters by an earlier beta is read as a quarter as many words.
 - **Speaker labels in meetings are a setting, off for new installs** (#5058, Settings → Meetings → Speaker labels): MOSS-Transcribe-Diarize labels the system audio Speaker 1–4, but it can only recognise that track after the meeting ends, so the summary comes about a minute later and recognition makes more errors. The page draws both choices with what each one costs. Voxt installed before keeps the labels on; without MOSS-Transcribe-Diarize the row shows them off.
 - **Meeting captions put the speaker's name in a column beside the text** (#4968): who said what reads at a glance, and each turn takes a line less.
+- **Long dictations hold less memory** (#4742): after 4 MiB, Voxt moves the original PCM to a private temporary file on this Mac, including when Keep recordings is off. History and Retry still use the original audio.
 - **Translate's fallback model moved to Language models** (Language models → Translate asks first, beside Switch models when one fails): the models a failure switches to are set in one place; your choice is kept.
 - **The overlays follow the app's theme, and their light face is new** (Wall 181, Settings → Appearance → Overlay style → Colours): As Appearance, the default, gives the recording bar, the answer and Rewrite cards and the meeting window a white face while Voxt is light and the dark face while it is dark; Light and Dark keep one face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title.
 - **Overlay style is part of Appearance** (Wall 181): its colours, alignment and the other overlay settings moved from their own page into Settings → Appearance.
@@ -73,6 +85,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **阅读字体风格**（设置 → 外观 → 字体）：内容阅读区（实时文字、回答卡片、改写、历史详情、笔记和会议字幕）可选**无衬线**（系统默认）、**衬线**（`Charter, Songti SC`）或**等宽**（`monospace`），菜单、按钮和侧边栏保持系统字体。
 - **可以调 Voxt 怎么分段和整理录音**（设置 → 实验性功能 →“语音分段”“听写整理”“会议”）：语音分段、整理和会议校对的每个阈值都有一行，默认是 Voxt 原来的值，并写明调大调小的后果；不改就和以前发一样的请求。另有四个开关：没说完的句子留给下一段一起整理、每段单独整理（不作为同一段对话）、用这台 Mac 上的模型边说边整理、用这台 Mac 上的模型在最后一遍识别时同时校对会议。
 - **转录页画出整理策略**（转录 → 整理时机）：每种选择一条时间线，画出说话时发了什么、停止后要等什么，并列出所选策略的代价。
 - **语言模型服务的输出上限和预热**（语言模型 → 某个服务 → 高级）：“输出上限”把回答限制在输入的若干倍，失控的回答会停下；“开始录音时预热”在开始录音时先发送整理的指令，放进服务的提示词缓存。两项默认都关；评测里预热没有缩短等待。
@@ -87,6 +100,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **会议边录边识别和校对，结束后一次请求写总结**（#5058；设置 → 实验性功能 → 会议 →“会议结束后才处理”可以关掉）：语音模型切出的每一段直接成为会议的行，录音时就校对，每批约 300 词单独发出，同时发 4 批。会议结束后用一次请求总结整场会议，两条音轨按说话顺序排在一起；以前总结拼接各个分块，可能漏掉麦克风那条音轨。一场 52 分钟的会议用远程模型，点结束后约 20 秒出总结（三次在 19–27 秒之间）。本机语言模型、系统声音用 MOSS-Transcribe-Diarize，以及音轨中断之后的部分，仍然等结束后处理。总结长度随会议变长，从 1200 到 3600 字；总结卡片可以复制和导出总结。“摘要分块大小”改按词数计，一个汉字算一个词；之前测试版按字数存的值读作四分之一的词数。
 - **会议的说话人标签改为设置项，新安装默认关**（#5058，设置 → 会议 → 说话人标签）：MOSS-Transcribe-Diarize 给系统声音标出说话人 1–4，但它要等会议结束才能识别这条音轨，所以总结晚一分钟左右，识别错误也更多。设置页画出两个选项各自的代价。之前就装了 Voxt 的保持开；没装 MOSS-Transcribe-Diarize 时显示为关。
 - **会议字幕把说话人名字放在文字旁边的一列**（#4968）：谁说了什么一眼就能看出，每段话也少占一行。
+- **长时间听写减少内存占用**（#4742）：原始 PCM 达到 4 MiB 后写入本机的私有临时文件，关闭「保存录音」时也一样。历史记录和重试仍使用原始音频。
 - **翻译的备用模型移到语言模型页**（语言模型 →“翻译先问”，在“模型出错时换一个”旁边）：备用模型的设置都在一处了，原来的选择保留。
 - **浮窗跟随应用的主题，并新增浅色样式**（许愿墙 181，设置 → 外观 → 浮窗样式 → 颜色）：默认的“跟随外观”下，Voxt 是浅色时录音条、回答和改写卡片、会议浮窗都是白底，深色时是深色浮窗；选“浅色”或“深色”就固定一种。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。
 - **浮窗样式并入外观**（许愿墙 181）：颜色、对齐和其他浮窗设置从单独的一页移到了设置 → 外观。

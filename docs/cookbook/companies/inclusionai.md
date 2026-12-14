@@ -8,10 +8,10 @@ maxdepth: 1
 titlesonly: true
 ---
 
-../ming_omni.md
 ../llada2_uni.md
-../ming_tts.md
 ../ming3_asr.md
 ../ming3_audio.md
 ../ming3_tts.md
+../ming_omni.md
+../ming_tts.md
 ```
