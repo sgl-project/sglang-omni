@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +41,8 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		return err
 	}
 	var kept []Segment
-	if cfg.preserveLiveSpeakers && mode.Diarize() {
+	// A meeting can end in subtitles after earlier rows have acquired names.
+	if cfg.preserveLiveSpeakers && slices.Contains(sources, SourceSystem) {
 		kept = labeledSystemTrack(previous)
 	}
 	audioDir := filepath.Join(cfg.Dir, mt.Audio)
@@ -62,9 +64,9 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if live != nil && live.meeting != mt.ID {
 		live = nil
 	}
-	mtdReady := prefs.Speakers && cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
+	mtdReady := mode.Diarize() && prefs.Speakers && cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
 	if kept != nil && (!mtdReady || live.has(SourceSystem)) {
-		sources = []Source{SourceMic}
+		sources = slices.DeleteFunc(sources, func(src Source) bool { return src == SourceSystem })
 	}
 	found := map[Source]*trackSpeech{}
 	speechTotal := 0
