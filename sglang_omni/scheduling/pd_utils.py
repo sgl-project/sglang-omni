@@ -10,7 +10,7 @@ import threading
 from array import array
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import Literal
+from typing import ClassVar, Literal
 
 import msgspec
 import torch
@@ -131,6 +131,9 @@ class DecodeContinuation:
 
 @dataclasses.dataclass(frozen=True)
 class DecodeAdmission:
+    # Every queued Prepare already carries the metadata needed for preallocation.
+    waiting_for_input: ClassVar[bool] = True
+
     req: Req
     reservation: KVReservation
     multimodal_resume: dict[str, object] | None

@@ -54,7 +54,7 @@ def test_pd_pair_uses_typed_roles_and_static_placement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        "sglang_omni.pipeline.runtime_config.visible_device_count", lambda: 2
+        "sglang_omni.pipeline.runtime_config.visible_device_count", lambda: 3
     )
     path = fake_factory_path("make_scheduler")
     config = PairedPipeline(
@@ -91,6 +91,12 @@ def test_pd_pair_uses_typed_roles_and_static_placement(
         assert specs["post"].pd_role is None
     finally:
         prep.runtime_dir.close()
+
+    config.processes["consumer"] = ProcessConfig(num_replicas=2, replica_devices=[1, 2])
+    with pytest.raises(ValueError, match="one Prefill and one Decode instance"):
+        prepare_pipeline_runtime(config)
+    del config.processes["consumer"]
+
     config.stages[0].gpu_memory_fraction = 0.35
     config.stages[1].gpu_memory_fraction = 0.35
     config.stages[1].gpu = 0

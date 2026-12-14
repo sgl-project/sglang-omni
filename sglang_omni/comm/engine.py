@@ -876,7 +876,6 @@ class CommEngine:
                 to_stage=message.from_stage,
                 success=True,
                 destination_pool_id=destination.pool_id,
-                destination_page_indices=destination.page_indices,
                 destination_ref=relay_info,
             )
             now = time.monotonic()
@@ -1241,6 +1240,10 @@ class CommEngine:
                 pass
 
     async def run_stream_send(self, job: StreamSendJob, queue_key: str) -> None:
+        if job.ready.cancelled():
+            return
+        else:
+            pass
         object_id: str | None = None
         stream_object_id = (
             f"{job.request_id}:stream:{job.from_stage}:{job.target_stage}:"
@@ -1291,7 +1294,12 @@ class CommEngine:
                 control_send_ms=round(control_ms, 6),
                 elapsed_ms=round(_comm_elapsed_ms(send_start), 6),
             )
-            job.ready.set_result(data_ref)
+            # The caller may have timed out during publication. The ACK still
+            # owns completion of the published relay operation.
+            if not job.ready.done():
+                job.ready.set_result(data_ref)
+            else:
+                pass
         except Exception as exc:
             if object_id is not None:
                 self.fail_pending(object_id, exc)

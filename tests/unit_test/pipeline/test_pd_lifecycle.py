@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import torch
@@ -21,6 +21,7 @@ from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
+from sglang.srt.managers.scheduler_components.pool_stats_observer import PoolStats
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     KeyedReqList,
@@ -41,12 +42,15 @@ from sglang.srt.mem_cache.memory_pool import (
 )
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
-from sglang.srt.runtime_context import get_context
+from sglang.srt.observability.metrics_collector import SchedulerStats
+from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.test.tree_slots import tree_slots_of
 
 from sglang_omni.comm import KVPageDestination, KVPageTransfer
 from sglang_omni.comm.kv_transfer import KVReceiveResult, KVReservation
+from sglang_omni.pipeline.stage.runtime import BATCHED_STREAM_CHUNK_BYTES_LIMIT
+from sglang_omni.proto import DataAckMessage
 from sglang_omni.scheduling import pd_utils
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import (
@@ -295,7 +299,8 @@ def decode_scheduler():
     scheduler.outbox = queue.Queue()
     scheduler.init_pd_queues()
     scheduler.disaggregation_mode = DisaggregationMode.DECODE
-    scheduler.pause_state = SimpleNamespace(paused=False)
+    scheduler.pause_state = PauseState()
+    scheduler.admin_lock = threading.Lock()
     scheduler.is_entry_rank = True
     scheduler.session_bridge = None
     scheduler.scheduler_thread_id = threading.get_ident()
@@ -338,8 +343,6 @@ def decode_scheduler():
 
 def test_decode_commit_error_during_pause_stops_scheduler(monkeypatch) -> None:
     scheduler = decode_scheduler()
-    scheduler.pause_state = PauseState()
-    scheduler.admin_lock = threading.Lock()
     scheduler.resolve_pending_async = lambda: scheduler.process_batch_result(
         scheduler.running_batch, None
     )
@@ -351,6 +354,43 @@ def test_decode_commit_error_during_pause_stops_scheduler(monkeypatch) -> None:
     with pytest.raises(SchedulerExecutionError, match="commit failed"):
         scheduler.run_admin_action_safely("pause_generation", {"mode": "in_place"})
     assert scheduler.pause_state.paused
+
+
+@pytest.mark.usefixtures("kv_release_server_args")
+@pytest.mark.parametrize("fail_release", [False, True])
+def test_decode_pause_abort_cannot_resume_after_failed_release(
+    monkeypatch: pytest.MonkeyPatch, fail_release: bool
+) -> None:
+    """A failed free after dequeue left Decode reporting idle with a lost row and pages."""
+    scheduler = decode_scheduler()
+    scheduler.admin_queue = queue.Queue()
+    scheduler.tp_size = 1
+    message = make_message()
+    submit(scheduler, message)
+    scheduler.finish(KVReceiveResult(message.transfer_id, True))
+    scheduler.process_input_requests([])
+    allocator = scheduler.token_to_kv_pool_allocator
+    assert allocator.available_size() == 5
+    assert scheduler.outbox.get_nowait().type == "admitted"
+
+    reply = queue.Queue()
+    scheduler.admin_queue.put(("pause_generation", {"mode": "abort"}, reply))
+    if fail_release:
+        release = Mock(side_effect=RuntimeError("free failed"))
+        monkeypatch.setattr(allocator, "free", release)
+        with pytest.raises(SchedulerExecutionError):
+            scheduler.process_admin_requests()
+        release.assert_called_once()
+        assert not reply.get_nowait()["success"]
+    else:
+        scheduler.process_admin_requests()
+        assert reply.get_nowait()["success"]
+        assert scheduler.outbox.get_nowait().type == "error"
+        assert allocator.available_size() == 8
+        assert scheduler.req_to_token_pool.available_size() == 2
+        assert scheduler.run_admin_action_safely(
+            "continue_generation", {"torch_empty_cache": False}
+        )["success"]
 
 
 def submit(scheduler, message):
@@ -453,6 +493,38 @@ def test_decode_kv_remains_live_across_ownership_transitions():
         if len(request_list)
     ] == []
     assert scheduler.is_fully_idle() is True
+
+
+@pytest.mark.usefixtures("kv_release_server_args")
+def test_decode_load_tracks_preallocation_until_a_row_is_available() -> None:
+    """Upstream load reporting failed whenever a prepared request had to wait."""
+    scheduler = decode_scheduler()
+    scheduler.max_total_num_tokens = 8
+    scheduler.kv_shard_widening = 1
+    scheduler.server_args = SimpleNamespace()
+    scheduler.tp_worker = None
+    scheduler.metrics_reporter = SimpleNamespace(stats=SchedulerStats())
+    scheduler.pool_stats_observer = SimpleNamespace(
+        get_pool_stats=lambda: PoolStats(0, 0.0, 8, 0)
+    )
+    scheduler.init_load_inquirer()
+
+    rows = scheduler.req_to_token_pool.alloc_rows(2)
+    message = make_message()
+    reply = submit(scheduler, message)
+    reply.assert_not_called()
+    with get_parallel().override(dp_rank=None):
+        waiting = scheduler.load_inquirer.get_loads()
+        assert waiting.queues.prealloc_ready == 1
+        scheduler.req_to_token_pool.free_rows(rows)
+        scheduler.approve_transfers()
+        reply.assert_called_once()
+        copying = scheduler.load_inquirer.get_loads()
+        assert copying.queues.prealloc_ready == 0
+        assert copying.disaggregation.decode_transfer_queue_reqs == 1
+        scheduler.finish(KVReceiveResult(message.transfer_id, False))
+        scheduler.process_input_requests([])
+        assert scheduler.load_inquirer.get_loads().num_waiting_reqs == 0
 
 
 @pytest.mark.usefixtures("kv_release_server_args")
@@ -701,17 +773,55 @@ def test_slow_ack_does_not_block_outbox_and_early_cancellation_releases():
     asyncio.run(run())
 
 
-def test_missing_binding_releases_before_comm_takes_ownership():
-    async def run():
-        stage = make_stage(replica_topology={"decode": ["decode@r0", "decode@r1"]})
-        transfer = make_transfer()
-        stage.active_requests.add(transfer.request_id)
-        await stage.send_kv_transfer(transfer)
-        transfer.lease.release.assert_called_once()
-        assert transfer.request_id not in stage.active_requests
-        assert "no replica binding" in stage.control_plane.completions[0].error
+@pytest.mark.asyncio
+async def test_prefill_stream_timeout_does_not_fail_late_ack() -> None:
+    """A timed-out stream sender used to crash the stage on successful publication."""
+    stage = make_stage(
+        name="prefill", pd_role="prefill", endpoints={"post": "inproc://post"}
+    )
+    stage.running = True
+    stage.active_requests.update({"a", "b"})
+    published = asyncio.get_running_loop().create_future()
+    resume = asyncio.Event()
 
-    asyncio.run(run())
+    async def publish(target, endpoint, message):
+        published.set_result(message.data_ref["object_id"])
+        await resume.wait()
+
+    stage.control_plane.send_to_stage = publish
+    data = torch.zeros(BATCHED_STREAM_CHUNK_BYTES_LIMIT + 1, dtype=torch.uint8)
+    stream = OutgoingMessage("a", "stream", data, target="post")
+    transfer = make_transfer("a", metadata={"prepare_deadline": time.monotonic() + 60})
+    deadline = asyncio.timeout(None)
+    try:
+        with patch.object(asyncio, "timeout", return_value=deadline):
+            send = asyncio.create_task(stage.send_kv_transfer(transfer, [stream]))
+            object_id = await asyncio.wait_for(published, 3)
+        pending = stage.comm.pending[object_id]
+        deadline.reschedule(asyncio.get_running_loop().time())
+        await asyncio.wait_for(send, 3)
+        assert deadline.expired()
+        transfer.lease.release.assert_called_once_with()
+        (failure,) = stage.control_plane.completions
+        assert failure.request_id == "a" and not failure.success
+
+        resume.set()
+        await asyncio.wait_for(stage.comm.send_queues["post"].join(), 3)
+        stage.comm.ack_transfer(
+            DataAckMessage(
+                request_id="a",
+                from_stage="post",
+                to_stage="prefill",
+                object_id=object_id,
+                success=True,
+            )
+        )
+        await asyncio.wait_for(pending.task, 3)
+        assert not stage.comm.pending
+        assert stage.running and not stage.control_plane.closed
+        assert stage.active_requests == {"b"}
+    finally:
+        await stage.comm.close()
 
 
 def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
@@ -858,26 +968,6 @@ def test_binding_survives_comm_handoff_admission_and_next_stage(monkeypatch):
                 await asyncio.gather(drain, return_exceptions=True)
             await source.close()
             await destination.close()
-
-    asyncio.run(run())
-
-
-def test_replicated_decode_target_uses_bound_instance_and_pool():
-    async def run():
-        stage = make_stage(replica_topology={"decode": ["decode@r0", "decode@r1"]})
-        stage.active_requests.add("request-1")
-        stage.record_replica_bindings("request-1", {"decode": 1})
-        transfer = make_transfer()
-
-        async def send(**kwargs):
-            kwargs["lease"].release()
-
-        stage.comm.send_kv_pages = AsyncMock(side_effect=send)
-        await stage.send_kv_transfer(transfer)
-        kwargs = stage.comm.send_kv_pages.call_args.kwargs
-        assert kwargs["to_stage"] == "decode@r1"
-        assert kwargs["target_pool_id"] == "decode@r1:kv"
-        transfer.lease.release.assert_called_once()
 
     asyncio.run(run())
 

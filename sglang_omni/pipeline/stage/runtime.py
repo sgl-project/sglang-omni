@@ -1808,14 +1808,6 @@ class Stage:
                         await self.route_stream_message(message)
             else:
                 pass
-            to_stage = self.resolve_target_instance(
-                transfer.request_id, transfer.to_stage
-            )
-            target_pool_id = (
-                transfer.target_pool_id
-                if to_stage == transfer.to_stage
-                else f"{to_stage}:kv"
-            )
             metadata = {
                 **transfer.metadata,
                 "replica_bindings": self.replica_bindings.get(transfer.request_id),
@@ -1827,8 +1819,8 @@ class Stage:
                 request_id=transfer.request_id,
                 source_pool_id=transfer.source_pool_id,
                 source_page_indices=transfer.source_page_indices,
-                target_pool_id=target_pool_id,
-                to_stage=to_stage,
+                target_pool_id=transfer.target_pool_id,
+                to_stage=transfer.to_stage,
                 metadata=metadata,
                 transfer_id=transfer.transfer_id,
                 lease=transfer.lease,

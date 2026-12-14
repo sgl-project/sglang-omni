@@ -77,6 +77,16 @@ class PDKVLifecycle(OmniScheduler):
         self.resolve_pending_async()
         self.drain_pd()
 
+    def admin_pause_generation(self, payload: dict[str, object]) -> AdminActionResult:
+        try:
+            return super().admin_pause_generation(payload)
+        except SchedulerExecutionError:
+            raise
+        except Exception as error:
+            # Aborting may have detached a request before its KV was freed.
+            # Returning an ordinary admin error would allow the worker to resume.
+            raise SchedulerExecutionError("PD pause failed during cleanup") from error
+
     def run_weight_update_with_lifecycle(
         self,
         payload: dict[str, object],
