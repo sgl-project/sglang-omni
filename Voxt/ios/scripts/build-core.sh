@@ -39,7 +39,33 @@ ios() { # ios <sdk>
 	if [ "$1" = iphonesimulator ]; then
 		target="$target-simulator"
 	fi
-	archive "$1" ios "$(xcrun --sdk "$1" --find clang) -isysroot $(xcrun --sdk "$1" --show-sdk-path) -target $target"
+	local cc="$(xcrun --sdk "$1" --find clang) -isysroot $(xcrun --sdk "$1" --show-sdk-path) -target $target"
+	archive "$1" ios "$cc"
+	sqlite_framework "$1" "$cc"
+}
+# The SQLite library mygo's sqlite plugin loads (internal/store/sqlitestore,
+# for library files: ios/voxtcore/library.go): its small wrapper
+# (third_party/mygo/plugins/sqlite/native/sqlite.c) over the system's
+# SQLite, as a framework the app embeds and passes to the core.
+sqlite_framework() { # sqlite_framework <sdk> <cc>
+	local fw="$out/$1/MygoSQLite.framework"
+	mkdir -p "$fw"
+	$2 -dynamiclib -O2 -std=c11 -install_name @rpath/MygoSQLite.framework/MygoSQLite \
+		-o "$fw/MygoSQLite" "$module/third_party/mygo/plugins/sqlite/native/sqlite.c" -lsqlite3
+	cat >"$fw/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>MygoSQLite</string>
+<key>CFBundleIdentifier</key><string>io.github.sgl-project.voxt.MygoSQLite</string>
+<key>CFBundleName</key><string>MygoSQLite</string>
+<key>CFBundlePackageType</key><string>FMWK</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>MinimumOSVersion</key><string>$min_ios</string>
+</dict></plist>
+PLIST
+	echo "built $fw"
 }
 
 case "${1:-macos}" in

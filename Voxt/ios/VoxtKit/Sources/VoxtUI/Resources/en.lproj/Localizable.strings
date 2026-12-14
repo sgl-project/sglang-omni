@@ -120,3 +120,15 @@
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again.";
 "Ready when Voxt opens" = "Ready when Voxt opens";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt.";
+"Imported the settings: %d terms and %d snippets new or updated." = "Imported the settings: %d terms and %d snippets new or updated.";
+"The Mac recognises speech with a model of its own, so speech recognition stays as set on this iPhone." = "The Mac recognises speech with a model of its own, so speech recognition stays as set on this iPhone.";
+"Enter the API key for %@ in Settings → Language models: keys stay on each device." = "Enter the API key for %@ in Settings → Language models: keys stay on each device.";
+"Could not import the settings: %@" = "Could not import the settings: %@";
+"Settings from a file" = "Settings from a file";
+"Import settings from a file…" = "Import settings from a file…";
+"Send the settings file…" = "Send the settings file…";
+"Export settings" = "Export settings";
+"Could not export the settings: %@" = "Could not export the settings: %@";
+"Mac and iPhone" = "Mac and iPhone";
+"On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys stay on each device." = "On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys stay on each device.";
+"OK" = "OK";

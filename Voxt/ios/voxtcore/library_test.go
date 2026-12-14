@@ -1,0 +1,101 @@
+package voxtcore
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
+)
+
+// A Mac library whose Transcribe uses a remote language model and a local
+// speech model: the iPhone gets the language model, its clean-up and
+// prompts, the enabled terms and the snippets, and learns the speech
+// model stayed behind.
+func TestLibraryReadFromMac(t *testing.T) {
+	ctx := context.Background()
+	mac := t.TempDir()
+	st, err := sqlitestore.Open(ctx, mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, _ := settings.Open(ctx, st.Documents(), nil)
+	set.Update(ctx, func(s *settings.Settings) {
+		s.General.MainLanguage = "zh"
+		s.Providers.LLM = []settings.Provider{{ID: "openai", Model: "gpt-5"}, {ID: "deepseek", Endpoint: "https://api.deepseek.com/v1", Model: "deepseek-chat"}}
+		s.Features.Transcribe.LLM, s.Features.Transcribe.ASR = "deepseek", "qwen3-asr-1.7b"
+		s.Features.Transcribe.Enhance, s.Features.Transcribe.Cleanup, s.Features.Transcribe.Prompt = true, true, "no emoji"
+		s.Features.Translate.Target = "ja"
+	})
+	st.Dictionary().Put(ctx, store.Term{ID: "a", Term: "SGLang", Enabled: true})
+	st.Dictionary().Put(ctx, store.Term{ID: "b", Term: "Off", Enabled: false})
+	st.Close()
+	file := filepath.Join(t.TempDir(), "mac.voxtlibrary")
+	if err := datadir.ExportLibrary(ctx, mac, file); err != nil {
+		t.Fatal(err)
+	}
+
+	r := call[Library](t, &Calls{}, "", MethodLibraryRead, LibraryPath{Path: file})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	l := r.Result
+	if l.LanguageModel == nil || l.LanguageModel.Preset != "deepseek" || l.LanguageModel.Model != "deepseek-chat" || l.LanguageModel.BaseURL != "https://api.deepseek.com/v1" {
+		t.Fatalf("languageModel = %+v, want Transcribe's deepseek", l.LanguageModel)
+	}
+	if !l.Transcribe.Cleanup || l.Transcribe.Prompt != "no emoji" || l.MainLanguage != "zh" || l.TargetLanguage != "ja" {
+		t.Fatalf("library = %+v", l)
+	}
+	if l.Speech != nil || !slices.Equal(l.Skipped, []string{SkippedLocalASR}) {
+		t.Fatalf("speech %+v skipped %v, want the local speech model reported", l.Speech, l.Skipped)
+	}
+	if len(l.Dictionary.Terms) != 1 || l.Dictionary.Terms[0].Term != "SGLang" {
+		t.Fatalf("terms = %+v, want only the enabled one", l.Dictionary.Terms)
+	}
+}
+
+// The iPhone's export reads back the same through both platforms' code.
+func TestLibraryWriteRoundTrip(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "phone.voxtlibrary")
+	in := Library{
+		MainLanguage: "zh", OtherLanguages: []string{"en"},
+		Transcribe: Feature{Cleanup: true, Structure: true, Prompt: "p"},
+		Translate:  Feature{Cleanup: true}, TargetLanguage: "en",
+		LanguageModel: &Provider{Preset: "openai", Model: "gpt-5", Key: "never written"},
+		Speech:        &SpeechProvider{Preset: "aliyun", Model: "fun-asr-realtime"},
+		Dictionary:    LibraryDict{Enabled: true, Terms: []Term{{Term: "Voxt"}}},
+		Snippets:      []Snippet{{Trigger: "mail", Text: "name@example.com"}},
+	}
+	if r := call[struct{}](t, &Calls{}, "", MethodLibraryWrite, LibraryWrite{Path: file, Library: in}); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	r := call[Library](t, &Calls{}, "", MethodLibraryRead, LibraryPath{Path: file})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	out := r.Result
+	if out.LanguageModel == nil || out.LanguageModel.Key != "" || out.LanguageModel.Model != "gpt-5" {
+		t.Fatalf("languageModel = %+v", out.LanguageModel)
+	}
+	if out.Speech == nil || out.Speech.Preset != "aliyun" || len(out.Skipped) != 0 {
+		t.Fatalf("speech %+v skipped %v", out.Speech, out.Skipped)
+	}
+	if !out.Transcribe.Cleanup || !out.Transcribe.Structure || out.Transcribe.Prompt != "p" || len(out.Dictionary.Terms) != 1 || len(out.Snippets) != 1 {
+		t.Fatalf("library = %+v", out)
+	}
+	lib, err := datadir.ReadPortable(context.Background(), file)
+	if err != nil || lib.Settings.Rewrite.LLM != "openai" {
+		t.Fatalf("the Mac reads %v %+v, want every feature on the phone's model", err, lib.Settings.Rewrite)
+	}
+}
+
+func TestLibraryReadMissingFile(t *testing.T) {
+	r := call[Library](t, &Calls{}, "", MethodLibraryRead, LibraryPath{Path: filepath.Join(t.TempDir(), "none.voxtlibrary")})
+	if r.Error == nil {
+		t.Fatal("read a file that does not exist")
+	}
+}

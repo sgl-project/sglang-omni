@@ -20,6 +20,10 @@ asr/openai asr
 asr/openai core
 compose lang
 compose snippet
+datadir core
+datadir settings
+datadir snippet
+datadir store
 datadir store/sqlitestore
 deliver helper/proto
 dict store

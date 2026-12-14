@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VoxtBridge
 import VoxtKit
 
@@ -43,6 +44,7 @@ struct SettingsView: View {
                 NavigationLink(L("Voxt keyboard")) { KeyboardSettings(model: model) }
                     .accessibilityIdentifier("settings.keyboard")
             }
+            LibrarySection(model: model)
             Section {
                 Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
                     .font(.footnote)
@@ -389,4 +391,53 @@ struct OtherLanguages: View {
         .searchable(text: $search)
         .navigationTitle(L("Other languages I speak"))
     }
+}
+
+/// Settings between the Mac and this iPhone, as a file sent with AirDrop
+/// or Files: the Mac's Settings → Storage → Export settings comes in here,
+/// and this iPhone's goes to the Mac's Import settings. API keys stay.
+struct LibrarySection: View {
+    @ObservedObject var model: AppModel
+    @State private var importing = false
+    @State private var exported: URL?
+    @State private var exportError: String?
+
+    var body: some View {
+        Section {
+            Button(L("Import settings from a file…")) { importing = true }
+                .accessibilityIdentifier("settings.library.import")
+            if let exported {
+                ShareLink(item: exported) { Label(L("Send the settings file…"), systemImage: "square.and.arrow.up") }
+                    .accessibilityIdentifier("settings.library.share")
+            } else {
+                Button(L("Export settings")) {
+                    Task {
+                        do {
+                            exported = try await model.exportLibrary()
+                        } catch {
+                            exportError = error.localizedDescription
+                        }
+                    }
+                }
+                .accessibilityIdentifier("settings.library.export")
+            }
+            if let exportError {
+                Text(L("Could not export the settings: %@", exportError)).font(.footnote).foregroundStyle(.red)
+            }
+        } header: {
+            Text(L("Mac and iPhone"))
+        } footer: {
+            Text(L("On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys stay on each device."))
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.voxtLibrary]) { result in
+            if case let .success(url) = result {
+                Task { await model.openLibrary(url) }
+            }
+        }
+    }
+}
+
+extension UTType {
+    /// A Voxt library file (.voxtlibrary), declared in the app's Info.plist.
+    static let voxtLibrary = UTType(importedAs: "io.github.sgl-project.voxt.library")
 }

@@ -197,6 +197,20 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			err = speechError{err}
 		}
 		return res, err
+	case MethodLibraryRead:
+		var req LibraryPath
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		useSQLite(req.SQLite)
+		return ReadLibrary(ctx, req.Path)
+	case MethodLibraryWrite:
+		var req LibraryWrite
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		useSQLite(req.SQLite)
+		return struct{}{}, WriteLibrary(ctx, req.Path, req.Library)
 	case MethodTranscribe:
 		var req SpeechRequest
 		if err := decode(params, &req); err != nil {

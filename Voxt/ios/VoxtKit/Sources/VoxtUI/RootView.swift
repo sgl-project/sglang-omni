@@ -32,10 +32,20 @@ public struct RootView: View {
         }
         .environment(\.locale, model.uiLocale)
         .onOpenURL { url in
+            if url.isFileURL && url.pathExtension == "voxtlibrary" { // AirDrop, Files: settings from the Mac
+                tab = 2
+                Task { await model.openLibrary(url) }
+                return
+            }
             if DictationChannel.isHistory(url) {
                 model.reloadHistory()
                 tab = 1
             }
+        }
+        .alert(L("Settings from a file"), isPresented: Binding(get: { model.libraryMessage != nil }, set: { if !$0 { model.libraryMessage = nil } })) {
+            Button(L("OK")) { model.libraryMessage = nil }
+        } message: {
+            Text(model.libraryMessage ?? "")
         }
         .task { await model.loadCatalogues() }
     }

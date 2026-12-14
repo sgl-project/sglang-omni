@@ -120,3 +120,15 @@
 "3. Turn off ends it. If iOS closes Voxt (a restart, or you close it), open Voxt once again." = "3. 点“关闭”即可结束。如果 iOS 关掉了 Voxt（重启手机或你手动关闭），再打开一次 Voxt 即可。";
 "Ready when Voxt opens" = "打开 Voxt 时就绪";
 "Off: the keyboard turns the microphone on when you first tap it, by opening Voxt." = "关闭后：第一次点键盘上的麦克风时，会打开 Voxt 来开启麦克风。";
+"Imported the settings: %d terms and %d snippets new or updated." = "设置已导入，新增或更新了 %d 个词条和 %d 个片段。";
+"The Mac recognises speech with a model of its own, so speech recognition stays as set on this iPhone." = "Mac 用的是本机的语音识别模型，所以这台 iPhone 的语音识别设置保持不变。";
+"Enter the API key for %@ in Settings → Language models: keys stay on each device." = "请在「设置 → 语言模型」里填写 %@ 的 API 密钥：密钥只保存在各自的设备上。";
+"Could not import the settings: %@" = "无法导入设置：%@";
+"Settings from a file" = "从文件导入的设置";
+"Import settings from a file…" = "从文件导入设置…";
+"Send the settings file…" = "发送设置文件…";
+"Export settings" = "导出设置";
+"Could not export the settings: %@" = "无法导出设置：%@";
+"Mac and iPhone" = "Mac 与 iPhone";
+"On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys stay on each device." = "在 Mac 上打开「设置 → 存储 → 导出设置」，再用隔空投送把文件发到这台 iPhone。语言模型、提示词、词典和片段都会带过来；API 密钥留在各自的设备上。";
+"OK" = "好";

@@ -463,5 +463,12 @@
   "Minutes per part while recording": "录音时每段分钟数",
   "How much of the meeting each request carries with Summary while recording.": "开着“录音时总结”时，每次请求带多长的会议。",
   "Fewer requests while you record; more is left for after the meeting ends.": "录音时请求更少；会议结束后剩下的更多。",
-  "Less is left for after the meeting ends; more requests, and the summary comes in smaller pieces.": "会议结束后剩下的更少；请求更多，摘要切得更碎。"
+  "Less is left for after the meeting ends; more requests, and the summary comes in smaller pieces.": "会议结束后剩下的更少；请求更多，摘要切得更碎。",
+  "Settings only": "只传设置",
+  "Export settings": "导出设置",
+  "Import settings": "导入设置",
+  "Your settings, remote models, dictionary and snippets, without history or meetings, in one file for another Mac or the Voxt iPhone app. API keys stay on this Mac.": "把设置、远程模型、词典和片段导出成一个文件，不含历史和会议，可导入另一台 Mac 或 iPhone 上的 Voxt。API 密钥留在这台 Mac 上。",
+  "Takes the settings, remote models, dictionary and snippets of a library file from another Mac or the iPhone. This Mac's history, meetings, shortcuts and look stay.": "导入另一台 Mac 或 iPhone 导出的设置、远程模型、词典和片段。这台 Mac 的历史、会议、快捷键和外观不变。",
+  "Imported the settings: %d terms and %d snippets new or updated.": "设置已导入，新增或更新了 %d 个词条和 %d 个片段。",
+  "Exported the settings to %s": "设置已导出到 %s"
 }

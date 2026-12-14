@@ -205,6 +205,65 @@ public final class AppModel: ObservableObject {
         languages.first { $0.code == code }?.displayName(chinese: showsChinese) ?? code
     }
 
+    /// Takes the settings of a library file: the Mac's Settings → Storage →
+    /// Export settings (or Export library), or this app's export, opened
+    /// from AirDrop, Files or the import button. A copy is read: the file
+    /// may sit where the app may only read.
+    public func importLibrary(from url: URL) async throws -> LibraryImport {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let copy = dir.appendingPathComponent("import.voxtlibrary")
+        try FileManager.default.copyItem(at: url, to: copy)
+        let library = try await core.readLibrary(at: copy.path)
+        var next = settings
+        let result = next.apply(library)
+        settings = next
+        saveNow()
+        return result
+    }
+
+    /// Writes these settings as a library file for the Mac (Settings →
+    /// Storage → Import settings) or another iPhone; API keys stay here.
+    public func exportLibrary() async throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let day = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
+        let url = dir.appendingPathComponent("Voxt-iPhone-settings-\(day).voxtlibrary")
+        try await core.writeLibrary(settings.library, to: url.path)
+        return url
+    }
+
+    /// The message after a library file was opened (RootView shows it).
+    @Published public var libraryMessage: String?
+
+    /// Imports the library file at url and says what came in, and what is
+    /// still to do here: the API key never travels.
+    public func openLibrary(_ url: URL) async {
+        do {
+            let r = try await importLibrary(from: url)
+            var lines = [L("Imported the settings: %d terms and %d snippets new or updated.", r.terms, r.snippets)]
+            if r.keptSpeech {
+                lines.append(L("The Mac recognises speech with a model of its own, so speech recognition stays as set on this iPhone."))
+            }
+            if languageModelNeedsKey, let name = preset?.name {
+                lines.append(L("Enter the API key for %@ in Settings → Language models: keys stay on each device.", name))
+            }
+            libraryMessage = lines.joined(separator: "\n\n")
+        } catch {
+            libraryMessage = L("Could not import the settings: %@", error.localizedDescription)
+        }
+    }
+
+    /// Whether the language model service set up needs a key this iPhone has not got.
+    var languageModelNeedsKey: Bool {
+        guard let preset, preset.keyOptional != true else { return false }
+        return (keys.key("llm.\(preset.id)") ?? "").isEmpty
+    }
+
     /// Saves an API key in the Keychain ("" removes it): the Keychain's
     /// status when it refuses the key, nil when it is kept.
     func saveKey(_ key: String, for account: String) -> OSStatus? {

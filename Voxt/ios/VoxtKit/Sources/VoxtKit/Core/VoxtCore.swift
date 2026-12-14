@@ -43,6 +43,10 @@ public protocol CoreService: Sendable {
     func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult
     func streamFinish(_ request: StreamFinishRequest) async throws -> SpeechResult
     func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult
+    /// Reads the library file at path (ios/voxtcore/library.go).
+    func readLibrary(at path: String) async throws -> Library
+    /// Writes library as a library file at path.
+    func writeLibrary(_ library: Library, to path: String) async throws
 }
 
 public extension CoreService {
@@ -64,6 +68,12 @@ public extension CoreService {
 
     func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
         StreamCancelResult(closed: false)
+    }
+    func readLibrary(at path: String) async throws -> Library {
+        throw CoreError(code: CoreError.config, message: "library files not supported")
+    }
+    func writeLibrary(_ library: Library, to path: String) async throws {
+        throw CoreError(code: CoreError.config, message: "library files not supported")
     }
 }
 
@@ -121,6 +131,35 @@ public struct VoxtCore: CoreService {
     public func streamCancel(_ request: StreamCancelRequest) async throws -> StreamCancelResult {
         try await call("speech.stream.cancel", request)
     }
+
+    public func readLibrary(at path: String) async throws -> Library {
+        try await call("library.read", LibraryPath(path: path, sqlite: Self.sqlite))
+    }
+
+    public func writeLibrary(_ library: Library, to path: String) async throws {
+        let _: Done = try await call("library.write", LibraryWrite(path: path, sqlite: Self.sqlite, library: library))
+    }
+
+    /// The SQLite library the app embeds for the core (scripts/build-core.sh);
+    /// nil elsewhere, where the core finds its own.
+    static var sqlite: String? {
+        guard let dir = Bundle.main.privateFrameworksURL else { return nil }
+        let lib = dir.appendingPathComponent("MygoSQLite.framework/MygoSQLite")
+        return FileManager.default.fileExists(atPath: lib.path) ? lib.path : nil
+    }
+
+    struct LibraryPath: Encodable {
+        var path: String
+        var sqlite: String?
+    }
+
+    struct LibraryWrite: Encodable {
+        var path: String
+        var sqlite: String?
+        var library: Library
+    }
+
+    struct Done: Decodable {}
 
     struct Empty: Encodable {}
 
