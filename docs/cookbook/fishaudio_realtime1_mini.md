@@ -4,7 +4,7 @@ Realtime1-Mini answers spoken questions over the `/v1/realtime` WebSocket. By de
 
 ## Install and download checkpoints
 
-Follow the [CUDA installation guide](../get_started/installation.md) on Linux. Run the commands from the repository root with access to the three Hugging Face repositories.
+On Linux, [install SGLang-Omni from source](../get_started/installation.md#from-source) using a checkout that contains `examples/fish_realtime/session.yaml`. Activate the same environment in each terminal and run the commands from the repository root. You need access to all three Hugging Face repositories.
 
 ```bash
 uv pip install "descript-audiotools==0.7.2" "descript-audio-codec==1.0.0" aiohttp
