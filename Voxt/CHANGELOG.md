@@ -8,6 +8,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
 ### Fixed
+- **Unlabeled diarized meeting transcripts no longer repeat a hallucinated phrase**: the final pass now collapses repetition loops when the speech model returns plain text without speaker segments, as it already does for plain and speaker-labeled results.
 - **Dictionary echo guard drops echoed terms separated by periods** (#4911): when a local speech model echoed dictionary terms on silence or background noise with periods between them (for example `Term A. Term B. Term C.`, or a phrase term followed by a list), Voxt previously stopped at the first period and left the earlier echoed terms in the transcript. It now checks consecutive term-only sentences together in one verification pass while keeping any earlier term sentence the user actually spoke.
 
 ### 中文
@@ -16,6 +17,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
 
 #### 修复
+- **没有说话人标记的会议转写不再重复幻觉短语**：语音识别模型只返回纯文本、没有说话人片段时，最终转写现在也会折叠重复循环，与普通转写和带说话人标记的结果一致。
 - **词典回显保护也会清掉以句号分隔的回显词条**（#4911）：本地语音模型在静音或杂音上把词典词条按句号隔开背出来时（例如“词条 A。词条 B。词条 C。”，或短语词条后面跟一串词条），Voxt 以前在第一个句号处就停下，把前面的回显词条留在了结果里。现在会在同一次核对里把末尾连续的纯词条句一并清掉，同时保留用户真正说出的词条。
 
 ## [2.2.0] - 2026-12-09
@@ -80,7 +82,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Transcribe in another app leaves the Rewrite card open** (Wall 158): the card closed when it had no answer yet. A session whose card was a transcription also lost its card and title after a restart.
 - **Typing c or r in other apps works while an answer card is open** (#4798): the card's c (copy) and r (replace) keys now work only with the pointer over the card.
 - **The transcription preview stays where you drag it** (#4701): dragged while new words came in, the preview jumped back toward where the drag started, and the screen's edge pulled it back before you let go. It now grows where you have it; dragged past the screen's edge, it returns to the screen once you let go.
-- **Unlabeled diarized meeting transcripts no longer repeat a hallucinated phrase**: the final pass now collapses repetition loops when the speech model returns plain text without speaker segments, as it already does for plain and speaker-labeled results.
 - **Session rename always starts empty** (#4005): opening Rename session again no longer brings back the last submitted or cancelled input, so an empty Return can restore the automatic title.
 - **The empty session card follows Keep a history immediately**: turning the setting off or on updates the open card's explanation of whether sessions survive a restart, without waiting for a resize.
 - **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
@@ -149,7 +150,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **卡片关着的转录、翻译不在录音条上标会话序号**（许愿墙 147、159）：它们只往 App 里打字，不再显示「会话 2」，也不给会话起标题。
 - **在别的 App 里转录不再关掉改写卡片**（许愿墙 158）：之前卡片还没有回答时会被关掉。卡片是转录结果的会话，重启后也不再丢掉卡片和标题。
 - **拖动转录预览时不再跳回去**（#4701）：边说边拖时，每来一批新字，预览会朝拖动开始的位置跳一下；拖到屏幕边缘，还没松手就被拉回来。现在它在拖到的位置上变大；拖出屏幕边缘的，松手后才回到屏幕内。
-- **没有说话人标记的会议转写不再重复幻觉短语**：语音识别模型只返回纯文本、没有说话人片段时，最终转写现在也会折叠重复循环，与普通转写和带说话人标记的结果一致。
 - **答案卡片开着时，在别的 App 里也能正常输入 c 和 r**（#4798）：卡片的 c（复制）和 r（替换）现在只在指针停在卡片上时生效。
 - **每次重命名会话都从空输入框开始**（#4005）：再次打开「重命名会话」时，不再残留上次提交或取消的输入，直接按回车即可恢复自动标题。
 - **选中的麦克风就是系统默认输入时，又能一按就开始录了**：在设置 → 音频里选的麦克风如果正好也是系统默认输入，Voxt 会把录音显式绑到它上面，USB 麦克风这时一直没有声音，要等 Voxt 重建两次录音、退回默认输入才出声：每次开始都有 3.1–3.6 秒显示“正在启动麦克风…”，开头的话录不下来。现在这种情况按默认输入来录，约 0.35 秒就有声音；只有别的输入变成默认输入后，才绑定到选中的麦克风。
