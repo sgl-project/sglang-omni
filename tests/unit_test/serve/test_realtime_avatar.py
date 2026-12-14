@@ -94,6 +94,20 @@ def test_a_deployment_refuses_the_avatar_fields_its_nodes_do_not_render_by() -> 
     assert "avatar_settings" not in Capabilities().to_granted_capabilities()
 
 
+@pytest.mark.parametrize(
+    "avatar",
+    [
+        pytest.param({"seed": 2**64}, id="seed_past_generator_range"),
+        pytest.param({"prompt": "a" * 2001}, id="prompt_too_long"),
+    ],
+)
+def test_an_avatar_seed_or_prompt_past_its_bound_is_refused(avatar) -> None:
+    """A seed the noise generator cannot take and a prompt longer than the encoder reads are refused at session.update."""
+    with pytest.raises(ProtocolError) as error:
+        negotiation().negotiate({}, "CREATED", {"sglang": {"avatar": avatar}})
+    assert error.value.code == "invalid_request"
+
+
 def test_an_avatar_is_fixed_once_the_session_opens() -> None:
     config, _ = negotiation().negotiate(
         {}, "CREATED", {"sglang": {"avatar": {"prompt": "smile"}}}

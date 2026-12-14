@@ -813,6 +813,8 @@ def test_a_sessions_avatar_reaches_its_renderer_from_the_request():
         pytest.param({"prompt": 3}, id="prompt_not_text"),
         pytest.param({"seed": -1}, id="negative_seed"),
         pytest.param({"seed": True}, id="seed_not_integer"),
+        pytest.param({"seed": 2**64}, id="seed_past_generator_range"),
+        pytest.param({"prompt": "a" * 2001}, id="prompt_too_long"),
         pytest.param("portrait.png", id="not_an_object"),
     ],
 )

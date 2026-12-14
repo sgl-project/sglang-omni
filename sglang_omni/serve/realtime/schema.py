@@ -19,6 +19,8 @@ from pydantic import (
 from typing_extensions import NotRequired, Required, TypedDict
 
 from sglang_omni.proto.avatar import (
+    MAX_AVATAR_PROMPT_CHARACTERS,
+    MAX_AVATAR_SEED,
     AvatarSetting,
     check_avatar_image,
     decode_avatar_image,
@@ -213,8 +215,8 @@ class AvatarImage(BaseModel):
 
 class AvatarConfig(TypedDict, total=False):
     image: AvatarImage
-    prompt: str
-    seed: Annotated[int, Field(ge=0)]
+    prompt: Annotated[str, Field(max_length=MAX_AVATAR_PROMPT_CHARACTERS)]
+    seed: Annotated[int, Field(ge=0, le=MAX_AVATAR_SEED)]
 
 
 class SessionExtension(TypedDict, total=False):

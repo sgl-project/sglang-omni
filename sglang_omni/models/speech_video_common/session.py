@@ -17,7 +17,12 @@ from sglang_omni.models.speech_video_common.timeline import (
     ReplyTrack,
     timeline_sample,
 )
-from sglang_omni.proto.avatar import AvatarSetting, avatar_image
+from sglang_omni.proto.avatar import (
+    MAX_AVATAR_PROMPT_CHARACTERS,
+    MAX_AVATAR_SEED,
+    AvatarSetting,
+    avatar_image,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
@@ -108,8 +113,16 @@ class SessionSettings:
             pass
         if prompt is not None and not isinstance(prompt, str):
             raise ValueError("avatar.prompt must be text")
-        elif seed is not None and (type(seed) is not int or seed < 0):
-            raise ValueError("avatar.seed must be an integer of at least 0")
+        elif prompt is not None and len(prompt) > MAX_AVATAR_PROMPT_CHARACTERS:
+            raise ValueError(
+                f"avatar.prompt exceeds {MAX_AVATAR_PROMPT_CHARACTERS} characters"
+            )
+        elif seed is not None and (
+            type(seed) is not int or not 0 <= seed <= MAX_AVATAR_SEED
+        ):
+            raise ValueError(
+                f"avatar.seed must be an integer from 0 to {MAX_AVATAR_SEED}"
+            )
         else:
             return cls(image=image, prompt=prompt, seed=seed)
 

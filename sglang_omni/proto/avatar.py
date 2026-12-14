@@ -13,6 +13,10 @@ AVATAR_IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
 # Note (Junnan Li): A node scales the picture down to its frame, so the limits only have to hold a phone camera's photo.
 MAX_AVATAR_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_AVATAR_IMAGE_PIXELS = 50_000_000
+# note (ratish): T5 reads at most 512 tokens of a prompt, so a longer one only costs its encoding.
+MAX_AVATAR_PROMPT_CHARACTERS = 2000
+# note (ratish): torch.Generator.manual_seed raises on a larger seed, which on two GPUs ends the other GPU's process.
+MAX_AVATAR_SEED = 2**64 - 1
 
 
 def check_avatar_image(image: bytes, media_type: str) -> bytes:
@@ -78,6 +82,8 @@ __all__ = [
     "AvatarSetting",
     "MAX_AVATAR_IMAGE_BYTES",
     "MAX_AVATAR_IMAGE_PIXELS",
+    "MAX_AVATAR_PROMPT_CHARACTERS",
+    "MAX_AVATAR_SEED",
     "avatar_image",
     "check_avatar_image",
     "decode_avatar_image",
