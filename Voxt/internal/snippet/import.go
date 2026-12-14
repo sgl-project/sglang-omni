@@ -64,10 +64,9 @@ func field(item map[string]any, keys ...string) string {
 func Merge(l List, in []Snippet, newID func() string) (out List, added, updated int) {
 	out.Snippets = append([]Snippet(nil), l.Snippets...)
 	for _, s := range in {
-		key := string(normalize(s.Trigger))
 		found := false
 		for i := range out.Snippets {
-			if string(normalize(out.Snippets[i].Trigger)) == key {
+			if SameTrigger(out.Snippets[i].Trigger, s.Trigger) {
 				if out.Snippets[i].Text != s.Text {
 					out.Snippets[i].Text = s.Text
 					updated++
@@ -84,3 +83,8 @@ func Merge(l List, in []Snippet, newID func() string) (out List, added, updated 
 	}
 	return out, added, updated
 }
+
+// SameTrigger reports whether a and b are one trigger to dictation: equal
+// in letters and digits, ignoring case, spaces, punctuation and
+// Traditional or Simplified Chinese.
+func SameTrigger(a, b string) bool { return string(normalize(a)) == string(normalize(b)) }

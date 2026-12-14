@@ -25,6 +25,7 @@ type settingsStorageUsageViewState struct {
 }
 
 type settingsStorageViewState struct {
+	SettingsImportText   string                          // what Import settings will change; "" = not asking
 	ImportKeptName       string                          // the replaced library's file name after an import
 	DataDirectory        string                          `json:"data_directory"`
 	DataPath             string                          `json:"data_path"`
@@ -71,6 +72,7 @@ type settingsStorageStateInput struct {
 	MoveTo               string
 	CanCancelMove        bool
 	ResetAsk             string
+	SettingsImportText   string
 	ResetText            string
 	Erasing              bool
 	KeptModelsText       string
@@ -85,8 +87,8 @@ type settingsStorageStateInput struct {
 
 func buildSettingsStorageViewState(translator *i18n.Translator, input settingsStorageStateInput) settingsStorageViewState {
 	state := settingsStorageViewState{
-		ImportKeptName: datadir.BeforeImport,
-		DataDirectory:  input.DataDirectory, DataPath: uitext.ShortPathAt(input.DataDirectory, input.HomeDir),
+		ImportKeptName: datadir.BeforeImport, SettingsImportText: input.SettingsImportText,
+		DataDirectory: input.DataDirectory, DataPath: uitext.ShortPathAt(input.DataDirectory, input.HomeDir),
 		PreviousPath: uitext.ShortPathAt(input.PreviousDirectory, input.HomeDir),
 		FailedMove:   input.FailedMove, CanOpen: input.CanOpen, MoveError: input.MoveError,
 		Moving: input.Moving, MovePath: uitext.ShortPathAt(input.MoveTo, input.HomeDir),

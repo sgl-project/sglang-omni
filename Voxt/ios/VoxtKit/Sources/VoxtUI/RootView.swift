@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VoxtBridge
 import VoxtKit
 
@@ -32,12 +33,37 @@ public struct RootView: View {
         }
         .environment(\.locale, model.uiLocale)
         .onOpenURL { url in
+            if url.isFileURL && url.pathExtension == "voxtlibrary" { // AirDrop, Files: settings from the Mac
+                tab = 2
+                Task { await model.openLibrary(url) }
+                return
+            }
             if DictationChannel.isHistory(url) {
                 model.reloadHistory()
                 tab = 1
             }
         }
-        .task { await model.loadCatalogues() }
+        .alert(L("Settings from a file"), isPresented: Binding(get: { model.libraryMessage != nil }, set: { if !$0 { model.libraryMessage = nil } })) {
+            Button(L("OK")) { model.libraryMessage = nil }
+        } message: {
+            Text(model.libraryMessage ?? "")
+        }
+        .fileImporter(isPresented: $model.choosingLibrary, allowedContentTypes: [.voxtLibrary]) { result in
+            if case let .success(url) = result {
+                Task { await model.openLibrary(url) }
+            }
+        }
+        .alert(L("Import these settings?"), isPresented: Binding(get: { model.pendingLibrary != nil }, set: { if !$0 { model.cancelLibrary() } })) {
+            Button(L("Import")) { model.confirmLibrary() }
+                .accessibilityIdentifier("library.confirm")
+            Button(L("Cancel"), role: .cancel) { model.cancelLibrary() }
+        } message: {
+            Text(model.pendingLibrarySummary)
+        }
+        .task {
+            AppModel.removeExports() // a file left by the last run may hold API keys
+            await model.loadCatalogues()
+        }
     }
 }
 

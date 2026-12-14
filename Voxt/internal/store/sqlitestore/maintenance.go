@@ -138,3 +138,19 @@ func RewritePaths(ctx context.Context, path, oldDir, newDir string) (int64, erro
 	}
 	return n, nil
 }
+
+// DeleteDocument removes the document key from the database at path, as
+// Documents().Delete does on an open store, and overwrites the bytes it
+// held (secure_delete): it is for secrets. A missing one is a no-op.
+func DeleteDocument(ctx context.Context, path, key string) error {
+	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.Execute(ctx, `PRAGMA secure_delete = ON`); err != nil {
+		return err
+	}
+	_, err = db.Execute(ctx, `DELETE FROM documents WHERE key = ?`, key)
+	return wrap("document "+key, err)
+}

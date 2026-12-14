@@ -42,6 +42,17 @@ targets:
       - name: Build the Go core
         script: exec "$SRCROOT/../scripts/build-core.sh" xcode
         basedOnDependencyAnalysis: false
+    postCompileScripts:
+      # The SQLite library the core opens library files with (build-core.sh).
+      - name: Embed MygoSQLite
+        script: |
+          set -e
+          dst="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$dst"
+          rm -rf "$dst/MygoSQLite.framework"
+          cp -R "$SRCROOT/../build/$PLATFORM_NAME/MygoSQLite.framework" "$dst/"
+          codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$dst/MygoSQLite.framework"
+        basedOnDependencyAnalysis: false
     settings:
       base:
         PRODUCT_NAME: Voxt

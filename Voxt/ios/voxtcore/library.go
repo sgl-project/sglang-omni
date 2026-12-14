@@ -1,0 +1,229 @@
+package voxtcore
+
+// Settings between the Mac and the iPhone, with no server: the app reads a
+// Voxt library file (Settings → Storage → Export library on the Mac, or
+// this app's own export) and writes one the Mac imports. The file and its
+// reading are the Mac's (internal/datadir); this file only maps its
+// portable settings onto the iOS app's, which have one language model and
+// one speech service for all features.
+
+import (
+	"context"
+	"os"
+	"slices"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
+)
+
+const (
+	MethodLibraryRead  = "library.read"
+	MethodLibraryWrite = "library.write"
+)
+
+// Skipped names a setting of the file the iPhone cannot take.
+const (
+	// SkippedLocalLLM: the Mac's features use a model that runs on the Mac.
+	SkippedLocalLLM = "local-llm"
+	// SkippedLocalASR: the Mac recognises speech with a model on the Mac.
+	SkippedLocalASR = "local-asr"
+	// SkippedSignInLLM: the Mac's language model is reached by signing in
+	// (ChatGPT), which the iOS app does not offer yet.
+	SkippedSignInLLM = "sign-in-llm"
+)
+
+// Library is the iOS app's view of a library file's settings. API keys
+// are in Keys only when the file was exported with "Include API keys".
+type Library struct {
+	MainLanguage   string          `json:"mainLanguage,omitempty"`
+	OtherLanguages []string        `json:"otherLanguages,omitempty"`
+	Transcribe     Feature         `json:"transcribe"`
+	Translate      Feature         `json:"translate"`
+	TargetLanguage string          `json:"targetLanguage,omitempty"`
+	Rewrite        Feature         `json:"rewrite"`
+	LanguageModel  *Provider       `json:"languageModel,omitempty"`
+	Speech         *SpeechProvider `json:"speech,omitempty"`
+	Dictionary     LibraryDict     `json:"dictionary"`
+	Snippets       []Snippet       `json:"snippets,omitempty"`
+	Skipped        []string        `json:"skipped,omitempty"`
+	// Keys are API keys by the iPhone's Keychain account ("llm.openai",
+	// "asr.remote"), when the file has them: the other device ticked
+	// "Include API keys".
+	Keys map[string]string `json:"keys,omitempty"`
+}
+
+// speechAccount is the iPhone's Keychain account for a speech service
+// (VoxtKit's KeyAccount.speech); the Mac's is "asr.<id>".
+func speechAccount(id string) string {
+	if id == "" || id == "openai" {
+		return "asr.remote"
+	}
+	return "asr." + id
+}
+
+// moveKey copies from[fromAcct] to to[toAcct] when there is one.
+func moveKey(to *map[string]string, from map[string]string, toAcct, fromAcct string) {
+	if v := from[fromAcct]; v != "" {
+		if *to == nil {
+			*to = map[string]string{}
+		}
+		(*to)[toAcct] = v
+	}
+}
+
+// LibraryDict is the dictionary's switch, notes and enabled terms.
+type LibraryDict struct {
+	Enabled bool   `json:"enabled"`
+	Notes   string `json:"notes,omitempty"`
+	Terms   []Term `json:"terms,omitempty"`
+}
+
+// LibraryPath is a library file's path in the app's sandbox, and the
+// SQLite library the app ships (useSQLite).
+type LibraryPath struct {
+	Path   string `json:"path"`
+	SQLite string `json:"sqlite,omitempty"`
+	// Snippets are this iPhone's: a file snippet whose trigger is one of
+	// theirs to dictation (snippet.SameTrigger) takes its spelling, so the
+	// import updates it in place of adding a second.
+	Snippets []Snippet `json:"snippets,omitempty"`
+}
+
+// LibraryWrite is a library to write at Path.
+type LibraryWrite struct {
+	Path    string  `json:"path"`
+	SQLite  string  `json:"sqlite,omitempty"`
+	Library Library `json:"library"`
+}
+
+// useSQLite points mygo's SQLite plugin at path, the library the iOS app
+// embeds (scripts/build-core.sh: its wrapper over the system SQLite). The
+// app cannot set MYGO_SQLITE_LIBRARY itself: Go copied the environment
+// when the app loaded the core. An environment that names one wins.
+func useSQLite(path string) {
+	if path != "" && os.Getenv("MYGO_SQLITE_LIBRARY") == "" {
+		os.Setenv("MYGO_SQLITE_LIBRARY", path)
+	}
+}
+
+// ReadLibrary reads the library file at path for the iOS settings; have
+// are this iPhone's snippets (LibraryPath.Snippets).
+func ReadLibrary(ctx context.Context, path string, have []Snippet) (Library, error) {
+	lib, err := datadir.ReadPortable(ctx, path)
+	if err != nil {
+		return Library{}, err
+	}
+	out := libraryOf(lib)
+	for i, s := range out.Snippets {
+		if j := slices.IndexFunc(have, func(h Snippet) bool { return snippet.SameTrigger(h.Trigger, s.Trigger) }); j >= 0 {
+			out.Snippets[i].Trigger = have[j].Trigger
+		}
+	}
+	return out, nil
+}
+
+// WriteLibrary writes l as a library file at path.
+func WriteLibrary(ctx context.Context, path string, l Library) error {
+	return datadir.WritePortable(ctx, portableOf(l), path)
+}
+
+func libraryOf(lib datadir.PortableLibrary) Library {
+	p := lib.Settings
+	out := Library{
+		MainLanguage: p.MainLanguage, OtherLanguages: p.OtherLanguages,
+		// The iPhone's clean-up switch is whether the language model runs
+		// at all, and then it always cleans up. The Mac's Enhance runs it
+		// for any of clean-up, structure or a prompt; with all three off
+		// it has nothing to do, so the iPhone's stays off.
+		Transcribe:     Feature{Cleanup: p.Transcribe.Enhance && (p.Transcribe.Cleanup || p.Transcribe.Structure || p.Transcribe.Prompt != ""), Structure: p.Transcribe.Structure, Prompt: p.Transcribe.Prompt},
+		Translate:      Feature{Cleanup: p.Translate.Cleanup, Prompt: p.Translate.Prompt},
+		TargetLanguage: p.Translate.Target,
+		Rewrite:        Feature{Cleanup: p.Rewrite.Cleanup, Prompt: p.Rewrite.Prompt},
+		Dictionary:     LibraryDict{Enabled: p.Dictionary.Enabled, Notes: p.Dictionary.Notes},
+	}
+	usable := slices.DeleteFunc(slices.Clone(p.LLM), func(pr settings.Provider) bool {
+		preset, ok := llm.LookupPreset(pr.ID)
+		return !ok || preset.SignIn // as Presets: the iPhone cannot use it
+	})
+	if m, ok := chosen(usable, p.Transcribe.LLM); ok {
+		out.LanguageModel = &Provider{Preset: m.ID, BaseURL: m.Endpoint, Model: m.Model}
+		moveKey(&out.Keys, lib.Keys, "llm."+m.ID, "llm."+m.ID)
+	} else if len(p.LLM) > 0 {
+		out.Skipped = append(out.Skipped, SkippedSignInLLM)
+	}
+	if p.Transcribe.LLM != "" && !has(p.LLM, p.Transcribe.LLM) {
+		out.Skipped = append(out.Skipped, SkippedLocalLLM)
+	}
+	if asr, ok := find(p.ASR, p.Transcribe.ASR); ok {
+		out.Speech = &SpeechProvider{Preset: asr.ID, Endpoint: asr.Endpoint, Model: asr.Model, AppID: asr.AppID}
+		moveKey(&out.Keys, lib.Keys, speechAccount(asr.ID), "asr."+asr.ID)
+	} else {
+		out.Skipped = append(out.Skipped, SkippedLocalASR)
+	}
+	for _, t := range lib.Terms {
+		if t.Enabled {
+			out.Dictionary.Terms = append(out.Dictionary.Terms, Term{Term: t.Term, Aliases: t.Aliases})
+		}
+	}
+	// One per trigger as dictation hears it: a later one in the file
+	// updates the earlier (snippet.Merge, as the Mac imports).
+	merged, _, _ := snippet.Merge(snippet.List{}, lib.Snippets, func() string { return "" })
+	for _, s := range merged.Snippets {
+		out.Snippets = append(out.Snippets, Snippet{Trigger: s.Trigger, Text: s.Text})
+	}
+	return out
+}
+
+func portableOf(l Library) datadir.PortableLibrary {
+	p := settings.Portable{
+		MainLanguage: l.MainLanguage, OtherLanguages: l.OtherLanguages,
+		Transcribe: settings.PortableFeature{Enhance: l.Transcribe.Cleanup, Cleanup: true, Structure: l.Transcribe.Structure, Prompt: l.Transcribe.Prompt},
+		Translate:  settings.PortableFeature{Cleanup: l.Translate.Cleanup, Prompt: l.Translate.Prompt, Target: l.TargetLanguage},
+		Rewrite:    settings.PortableFeature{Cleanup: l.Rewrite.Cleanup, Prompt: l.Rewrite.Prompt},
+		Dictionary: settings.PortableDictText{Enabled: l.Dictionary.Enabled, Notes: l.Dictionary.Notes},
+	}
+	if m := l.LanguageModel; m != nil && m.Preset != "" {
+		p.LLM = []settings.Provider{{ID: m.Preset, Endpoint: m.BaseURL, Model: m.Model}}
+		p.Transcribe.LLM, p.Translate.LLM, p.Rewrite.LLM = m.Preset, m.Preset, m.Preset
+	}
+	if s := l.Speech; s != nil && s.Preset != "" {
+		p.ASR = []settings.Provider{{ID: s.Preset, Endpoint: s.Endpoint, Model: s.Model, AppID: s.AppID}}
+		p.Transcribe.ASR, p.Translate.ASR, p.Rewrite.ASR = s.Preset, s.Preset, s.Preset
+	}
+	out := datadir.PortableLibrary{Settings: p, Terms: dictTerms(l.Dictionary.Terms)}
+	if m := l.LanguageModel; m != nil {
+		moveKey(&out.Keys, l.Keys, "llm."+m.Preset, "llm."+m.Preset)
+	}
+	if s := l.Speech; s != nil {
+		moveKey(&out.Keys, l.Keys, "asr."+s.Preset, speechAccount(s.Preset))
+	}
+	for _, s := range l.Snippets {
+		out.Snippets = append(out.Snippets, snippet.Snippet{Trigger: s.Trigger, Text: s.Text})
+	}
+	return out
+}
+
+// chosen is the service id names, else the first one set up.
+func chosen(list []settings.Provider, id string) (settings.Provider, bool) {
+	if p, ok := find(list, id); ok {
+		return p, true
+	}
+	if len(list) > 0 {
+		return list[0], true
+	}
+	return settings.Provider{}, false
+}
+
+func find(list []settings.Provider, id string) (settings.Provider, bool) {
+	if i := slices.IndexFunc(list, func(p settings.Provider) bool { return p.ID == id }); id != "" && i >= 0 {
+		return list[i], true
+	}
+	return settings.Provider{}, false
+}
+
+func has(list []settings.Provider, id string) bool {
+	_, ok := find(list, id)
+	return ok
+}

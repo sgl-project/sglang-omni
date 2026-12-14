@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VoxtBridge
 import VoxtKit
 
@@ -43,6 +44,7 @@ struct SettingsView: View {
                 NavigationLink(L("Voxt keyboard")) { KeyboardSettings(model: model) }
                     .accessibilityIdentifier("settings.keyboard")
             }
+            LibrarySection(model: model)
             Section {
                 Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
                     .font(.footnote)
@@ -50,6 +52,9 @@ struct SettingsView: View {
             }
         }
         .navigationTitle(L("Settings"))
+        // An exported file may hold API keys in plain text: gone once the user
+        // leaves Settings (a section's own onDisappear fires on scrolling).
+        .onDisappear { AppModel.removeExports() }
     }
 }
 
@@ -389,4 +394,61 @@ struct OtherLanguages: View {
         .searchable(text: $search)
         .navigationTitle(L("Other languages I speak"))
     }
+}
+
+/// Settings between the Mac and this iPhone, as a file sent with AirDrop
+/// or Files: the Mac's Settings → Storage → Export settings comes in here,
+/// and this iPhone's goes to the Mac's Import settings. API keys stay.
+struct LibrarySection: View {
+    @ObservedObject var model: AppModel
+    @State private var includeKeys = false
+    @State private var exported: URL?
+    @State private var exportError: String?
+
+    var body: some View {
+        Section {
+            Button(L("Import settings from a file…")) { model.choosingLibrary = true }
+                .accessibilityIdentifier("settings.library.import")
+            Toggle(L("Include API keys"), isOn: $includeKeys)
+                .accessibilityIdentifier("settings.library.keys")
+                .disabled(model.exportingLibrary) // the file being written follows the switch as it was
+                .onChange(of: includeKeys) { _, _ in exported = nil } // the file made before no longer matches
+            if includeKeys {
+                Text(L("The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported."))
+                    .font(.footnote).foregroundStyle(.red)
+            }
+            if let exported {
+                ShareLink(item: exported) { Label(L("Send the settings file…"), systemImage: "square.and.arrow.up") }
+                    .accessibilityIdentifier("settings.library.share")
+            } else {
+                Button(L("Export settings")) {
+                    exportError = nil
+                    Task {
+                        do {
+                            exported = try await model.exportLibrary(includeKeys: includeKeys)
+                        } catch {
+                            exportError = error.localizedDescription
+                        }
+                    }
+                }
+                .accessibilityIdentifier("settings.library.export")
+                .disabled(model.exportingLibrary)
+            }
+            if let exportError {
+                Text(L("Could not export the settings: %@", exportError)).font(.footnote).foregroundStyle(.red)
+            }
+        } header: {
+            Text(L("Mac and iPhone"))
+        } footer: {
+            Text(L("On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys only when \"Include API keys\" was on."))
+        }
+        .onAppear { // SettingsView deletes the file when the user leaves
+            if let url = exported, !FileManager.default.fileExists(atPath: url.path) { exported = nil }
+        }
+    }
+}
+
+extension UTType {
+    /// A Voxt library file (.voxtlibrary), declared in the app's Info.plist.
+    static let voxtLibrary = UTType(importedAs: "io.github.sgl-project.voxt.library")
 }
