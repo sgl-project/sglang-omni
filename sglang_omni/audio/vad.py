@@ -336,6 +336,11 @@ class StreamingVAD:
             else:
                 self.run_start_offset = None
                 self.run_frame_powers.clear()
+                # note (chenye): An open turn still needs a stop if the new detector stream begins with silence.
+                if self.samples_consumed == VAD_FRAME_SAMPLES and is_turn_open is True:
+                    self.is_speech = True
+                else:
+                    pass
                 self.silence_run_samples += VAD_FRAME_SAMPLES
                 if self.is_speech:
                     silence_ms = self.config.silence_duration_ms

@@ -1132,6 +1132,38 @@ def test_reenabling_detection_while_a_manual_turn_is_open_suppresses_duplicate_s
     assert detector.reference_db == pytest.approx(10 * np.log10(expected_power + 1e-12))
 
 
+@pytest.mark.parametrize(
+    ("mode", "prior_pause_frames", "stop_frames"),
+    [(SEMANTIC_VAD, 5, 7), (SERVER_VAD, 0, 10)],
+)
+def test_silence_after_reenabling_detection_ends_the_open_turn(
+    mode: str, prior_pause_frames: int, stop_frames: int
+) -> None:
+    """Silence after manual mode used to leave the recognizer waiting for more speech."""
+    node = Node(
+        [0.0, 0.99],
+        eagerness="high",
+        vad_config=margin_vad_config(min_speech_duration_ms=96),
+    )
+    before = pcm_frames([True] * 5 + [False] * prior_pause_frames)
+    manual = pcm_amplitude(24000, 2 * VAD_FRAME_SAMPLES)
+    node.audio(0, before)
+    node.control(CONFIGURE, turn_detection=None)
+    node.audio(160 + prior_pause_frames * 32, manual)
+    node.control(CONFIGURE, turn_detection={"type": mode, "silence_duration_ms": 320})
+
+    silence = pcm_frames([False] * stop_frames)
+    node.audio(1000, silence + pcm_frames([False]))
+
+    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 1000)]
+    assert completed_utterances(node.outputs) == [before + manual + silence]
+    assert node.model.scored_pcm == (
+        [before, before + manual + pcm_frames([False] * 5)]
+        if mode == SEMANTIC_VAD
+        else []
+    )
+
+
 def test_manual_enable_uses_real_vad_and_a_new_nonzero_origin() -> None:
     node = Node(settings={"turn_detection": None})
     node.frames(0, [False] * 5)
@@ -1221,7 +1253,7 @@ def test_server_vad_commit_discards_unfinished_power_and_preserves_reference() -
     node.audio(320, pcm_amplitude(12000, 5 * VAD_FRAME_SAMPLES))
     assert detector.utterance_frames == 5
     assert node.session.is_open
-    boundaries_before_commit = node.boundaries()
+    output_count = len(node.outputs)
 
     node.control(COMMIT)
 
@@ -1231,7 +1263,7 @@ def test_server_vad_commit_discards_unfinished_power_and_preserves_reference() -
     assert detector.samples_consumed == 0
     assert node.session.detector_session.origin_ms is None
     assert not node.session.is_open
-    assert node.boundaries() == boundaries_before_commit
+    assert [control_type(chunk) for chunk in node.outputs[output_count:]] == [COMMIT]
     assert node.boundaries() == [
         (SPEECH_STARTED, 0),
         (SPEECH_STOPPED, 160),
