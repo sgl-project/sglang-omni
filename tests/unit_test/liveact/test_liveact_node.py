@@ -162,6 +162,14 @@ def test_a_portrait_cut_short_fails_before_launch(tmp_path):
         stage.check_launch_inputs()
 
 
+def test_a_frame_side_that_is_no_multiple_of_16_is_refused_by_the_config():
+    """A width or height the transformer cannot tile is refused when the profile is read, not after the model has loaded."""
+    assert LiveActFactoryArgs(width=448, height=448).width == 448
+    for size in ({"width": 424}, {"height": 730}):
+        with pytest.raises(ValidationError):
+            LiveActFactoryArgs(**size)
+
+
 def test_a_chunk_is_one_model_block_and_its_window_the_blocks_speech():
     # Note (Junnan Li): generate.py --steam_audio makes a block's 32 new frames from the speech of the 53 frames it reads and 2 past them, at 20 fps.
     assert GEOMETRY.chunk_ms == 1600

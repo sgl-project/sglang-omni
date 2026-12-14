@@ -40,8 +40,9 @@ class LiveActFactoryArgs(FactoryArgs):
     image: str | None = None
     prompt: str | None = None
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
-    width: int | None = Field(default=None, ge=16)
-    height: int | None = Field(default=None, ge=16)
+    # note (ratish): A latent is an eighth of a frame's side and a token two latents, so a side that is no multiple of 16 fails in the transformer after the load.
+    width: int | None = Field(default=None, ge=16, multiple_of=16)
+    height: int | None = Field(default=None, ge=16, multiple_of=16)
     render_lead_ms: float | None = Field(default=None, ge=0)
     tail_ms: float | None = Field(default=None, ge=0)
     fp8: bool | None = None
