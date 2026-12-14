@@ -102,7 +102,7 @@ def scaled_gemm(
     n = b.shape[0]
     c = torch.empty((m, n), dtype=torch.bfloat16, device=a.device)
 
-    def grid(meta):
+    def grid(meta: dict[str, int]) -> tuple[int]:
         return (triton.cdiv(m, meta["BLOCK_M"]) * triton.cdiv(n, meta["BLOCK_N"]),)
 
     wrap_triton(scaled_gemm_kernel)[grid](
