@@ -68,18 +68,6 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		}
 	})
 
-	sectionTitle(c, i18n.T("Settings only"))
-	settingRow(c, "st-export-settings", i18n.T("Export settings"), i18n.T("Your settings, remote models, dictionary and snippets, without history or meetings, in one file for another Mac or the Voxt iPhone app. API keys stay on this Mac."), func() {
-		if ui.Button(c.Key("st-export-settings"), i18n.T("Export…")).Clicked() {
-			actions.exportSettings()
-		}
-	})
-	settingRow(c, "st-import-settings", i18n.T("Import settings"), i18n.T("Takes the settings, remote models, dictionary and snippets of a library file from another Mac or the iPhone. This Mac's history, meetings, shortcuts and look stay."), func() {
-		if ui.Button(c.Key("st-import-settings"), i18n.T("Import…")).Clicked() {
-			actions.importSettings()
-		}
-	})
-
 	modelFolderRows(c, state, actions, open)
 
 	sectionTitle(c, i18n.T("What takes up space"))
@@ -113,6 +101,18 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 	settingRow(c, "st-erase", i18n.T("Erase everything"), i18n.T("Deletes all your data and settings, then restarts Voxt from scratch."), func() {
 		if ui.Button(c.Key("st-erase"), i18n.T("Erase…")).Disabled(state.Erasing).Clicked() {
 			actions.askErase()
+		}
+	})
+
+	sectionTitle(c, i18n.T("Settings only"))
+	settingRow(c, "st-export-settings", i18n.T("Export settings"), i18n.T("Your settings, remote models, dictionary and snippets, without history or meetings, in one file for another Mac or the Voxt iPhone app. API keys stay on this Mac."), func() {
+		if ui.Button(c.Key("st-export-settings"), i18n.T("Export settings…")).Clicked() {
+			actions.exportSettings()
+		}
+	})
+	settingRow(c, "st-import-settings", i18n.T("Import settings"), i18n.T("Takes the settings, remote models, dictionary and snippets of a library file from another Mac or the iPhone. This Mac's history, meetings, shortcuts and look stay."), func() {
+		if ui.Button(c.Key("st-import-settings"), i18n.T("Import settings…")).Clicked() {
+			actions.importSettings()
 		}
 	})
 	storageDialogs(c, state, actions, local)
