@@ -26,6 +26,7 @@ from sglang_omni.models.liveact.renderer import (
     RenderStep,
     create_scheduler,
     load_model,
+    watch_follower,
 )
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
@@ -234,7 +235,7 @@ def test_a_sessions_first_state_is_drawn_from_its_seed_or_42():
             return seed
 
     model = Model()
-    liveact = LiveActRenderer(model, [])
+    liveact = LiveActRenderer(model, [], threading.Event())
     assert liveact.prepare_state(SessionSettings(seed=7)).result() == 7
     assert liveact.prepare_state(SessionSettings()).result() == 42
     assert model.seeds == [7, 42]
@@ -270,6 +271,21 @@ class Pipe:
         self.sent.append(step)
 
 
+class StoppingPipe(Pipe):
+    """The other GPU's end of the pipe: its process exits when it is told to stop."""
+
+    def __init__(self, process: "OtherGpuProcess") -> None:
+        super().__init__()
+        self.process = process
+
+    def send(self, step: FirstStateStep | RenderStep | None) -> None:
+        super().send(step)
+        if step is None:
+            self.process.exit(0)
+        else:
+            pass
+
+
 class OtherGpuProcess:
     """Stands in for the other GPU's process: it runs until the test lets it exit with a code."""
 
@@ -290,7 +306,7 @@ class OtherGpuProcess:
 def test_a_sessions_avatar_is_encoded_on_the_first_gpu_and_the_other_gets_its_encoding():
     """The other GPU is sent the prompt's encoding, not the context made from it, and a Session that sets nothing sends none."""
     model, pipe = AvatarModel(), Pipe()
-    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)])
+    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)], threading.Event())
     assert liveact.prepare_state(SessionSettings(prompt="smile", seed=7)).result() == 7
     assert liveact.prepare_state(SessionSettings()).result() == 42
     assert model.encoded == [(None, "smile")]
@@ -301,7 +317,7 @@ def test_a_sessions_avatar_is_encoded_on_the_first_gpu_and_the_other_gets_its_en
 
 def test_a_session_whose_avatar_fails_to_encode_fails_its_first_state_alone():
     model, pipe = AvatarModel(ValueError("broken portrait")), Pipe()
-    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)])
+    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)], threading.Event())
     prepared = liveact.prepare_state(SessionSettings(image=b"png"))
     assert str(prepared.exception(timeout=5)) == "broken portrait"
     assert pipe.sent == [] and model.avatars == []
@@ -325,7 +341,7 @@ class SlowAvatarModel(AvatarModel):
 def test_a_session_opened_during_another_ones_encoding_takes_its_first_state_after_it():
     """Every GPU takes first states in the order their Sessions opened, so a Session that closed while its avatar was encoding does not replace the next one's."""
     model, pipe = SlowAvatarModel(), Pipe()
-    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)])
+    liveact = LiveActRenderer(model, [(OtherGpuProcess(), pipe)], threading.Event())
     closed = liveact.prepare_state(SessionSettings(prompt="smile", seed=7))
     assert model.encoding.wait(5)
     current = liveact.prepare_state(SessionSettings())
@@ -336,19 +352,70 @@ def test_a_session_opened_during_another_ones_encoding_takes_its_first_state_aft
 
 
 class SessionModel:
-    """Stands in for LiveActModel: it holds the Session that opened last."""
+    """Stands in for LiveActModel: it holds the Session that opened last and fails a first state when told."""
 
     device = torch.device("cpu")
 
-    def __init__(self) -> None:
+    def __init__(self, error: Exception | None = None) -> None:
         self.session = 2
+        self.error = error
+
+    def first_state(self, seed: int, avatar: AvatarEncoding | None) -> int:
+        assert self.error is not None
+        raise self.error
 
 
 def test_a_chunk_of_a_session_the_model_has_left_starts_on_no_gpu():
     """The model's memory is the last opened Session's, so a chunk of an earlier one is refused before any GPU is sent it."""
     pipe = Pipe()
-    liveact = LiveActRenderer(SessionModel(), [(OtherGpuProcess(), pipe)])
+    liveact = LiveActRenderer(
+        SessionModel(), [(OtherGpuProcess(), pipe)], threading.Event()
+    )
     state = LiveActState(generator_state=torch.zeros(1), first=False, session=1)
     with pytest.raises(RuntimeError, match="Session"):
         liveact.render(state, np.zeros(1, dtype=np.float32))
     assert pipe.sent == []
+
+
+def test_a_step_that_fails_on_a_stage_of_two_gpus_stops_the_stage(monkeypatch):
+    """The other GPU is inside the step that failed here, so the stage ends; on one GPU the Session alone fails."""
+    stopped = threading.Event()
+    monkeypatch.setattr(renderer, "terminate_gpu_worker", stopped.set)
+    split = LiveActRenderer(
+        SessionModel(RuntimeError("out of memory")),
+        [(OtherGpuProcess(), Pipe())],
+        threading.Event(),
+    )
+    assert str(split.prepare_state(SessionSettings()).exception(5)) == "out of memory"
+    assert stopped.is_set()
+    stopped.clear()
+    alone = LiveActRenderer(
+        SessionModel(RuntimeError("out of memory")), [], threading.Event()
+    )
+    assert str(alone.prepare_state(SessionSettings()).exception(5)) == "out of memory"
+    assert not stopped.is_set()
+
+
+def test_the_stage_stops_when_the_other_gpus_process_exits(monkeypatch):
+    """The first GPU would wait for a process that is gone, so the stage ends when one exits; after a close its exit is an orderly stop."""
+    stopped = threading.Event()
+    monkeypatch.setattr(renderer, "terminate_gpu_worker", stopped.set)
+    monkeypatch.setattr(renderer.dist, "destroy_process_group", lambda: None)
+    closing, is_closing = OtherGpuProcess(), threading.Event()
+    watcher = threading.Thread(target=watch_follower, args=(closing, is_closing))
+    watcher.start()
+    liveact = LiveActRenderer(
+        SessionModel(), [(closing, StoppingPipe(closing))], is_closing
+    )
+    liveact.close()
+    watcher.join(5)
+    assert not watcher.is_alive() and not stopped.is_set()
+    with pytest.raises(RuntimeError, match="closing"):
+        liveact.render(
+            LiveActState(generator_state=torch.zeros(1), first=False, session=2),
+            np.zeros(1, dtype=np.float32),
+        )
+    lost = OtherGpuProcess()
+    lost.exit(1)
+    watch_follower(lost, threading.Event())
+    assert stopped.is_set()

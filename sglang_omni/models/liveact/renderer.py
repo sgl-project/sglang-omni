@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from PIL import Image
+from sglang.srt.utils import kill_itself_when_parent_died
 from torchvision.io import encode_jpeg
 
 from sglang_omni.models.liveact.model import (
@@ -44,6 +46,7 @@ from sglang_omni.models.speech_video_common.session import (
 )
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
 from sglang_omni.utils.device import device_guard, resolve_device_spec
+from sglang_omni.utils.process import terminate_gpu_worker
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +136,8 @@ def follow(
     clip_offload: bool,
     conn: Connection,
 ) -> None:
+    # note (ratish): A stage process that is killed sends its followers nothing, so each ends with it.
+    kill_itself_when_parent_died()
     device = torch.device("cuda", gpu)
     init_group(rank, world, dist.TCPStore("127.0.0.1", port, is_master=False), device)
     model = load_model(
@@ -157,12 +162,27 @@ def follow(
     dist.destroy_process_group()
 
 
+def watch_follower(process: BaseProcess, is_closing: threading.Event) -> None:
+    process.join()
+    if is_closing.is_set():
+        pass
+    else:
+        # note (ratish): The first GPU waits inside a step, or the load, for the process that left and would never come back, so the stage process ends and the server sees it.
+        logger.critical(
+            f"liveact process {process.pid} of another GPU exited with code {process.exitcode}; the stage stops"
+        )
+        terminate_gpu_worker()
+
+
 class LiveActRenderer(ChunkRenderer):
     # note (ratish): The KV caches, the compressed memory and the decoder's causal cache stay in the model, about 40 GB that no state can hand back.
     renders_again = False
 
     def __init__(
-        self, model: LiveActModel, followers: list[tuple[BaseProcess, Connection]]
+        self,
+        model: LiveActModel,
+        followers: list[tuple[BaseProcess, Connection]],
+        is_closing: threading.Event,
     ) -> None:
         self.model = model
         # Note (Junnan Li): The other GPUs' processes run every chunk's steps with this one.
@@ -172,10 +192,23 @@ class LiveActRenderer(ChunkRenderer):
         # note (ratish): The thread also sends each step to the other GPUs as it starts it, so they run the steps in this GPU's order.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
         self.idle_picture = b""
+        self.is_closing = is_closing
 
     def tell_followers(self, step: FirstStateStep | RenderStep) -> None:
-        for _, conn in self.followers:
-            conn.send(step)
+        if self.is_closing.is_set():
+            # note (ratish): The stop already went to the other GPUs, so a step taken just before it starts on none.
+            raise RuntimeError("the liveact stage is closing")
+        else:
+            for _, connection in self.followers:
+                connection.send(step)
+
+    def stop_after_failed_step(self) -> None:
+        # note (ratish): A step that fails on this GPU leaves the others inside it, so a stage on several GPUs ends where one GPU fails its Session and serves on.
+        if self.followers:
+            logger.exception("a liveact step failed on the first GPU; the stage stops")
+            terminate_gpu_worker()
+        else:
+            pass
 
     def prepare(self, settings: SessionSettings) -> LiveActState:
         seed = SEED if settings.seed is None else settings.seed
@@ -186,7 +219,11 @@ class LiveActRenderer(ChunkRenderer):
                 avatar = self.model.encode_avatar(settings.image, settings.prompt)
             # Note (Junnan Li): Only this GPU encodes avatars, so the others are sent the first-state step after the encoding, in order with the steps sent meanwhile.
             self.tell_followers(FirstStateStep(seed=seed, avatar=avatar))
-            return self.model.first_state(seed, avatar)
+            try:
+                return self.model.first_state(seed, avatar)
+            except Exception:
+                self.stop_after_failed_step()
+                raise
 
     def prepare_state(self, settings: SessionSettings) -> Future[LiveActState]:
         return self.device_thread.submit(self.prepare, settings)
@@ -200,7 +237,11 @@ class LiveActRenderer(ChunkRenderer):
         else:
             self.tell_followers(RenderStep(state=state, speech=speech))
         with device_guard(self.model.device):
-            next_state, frames = self.model.render(state, speech)
+            try:
+                next_state, frames = self.model.render(state, speech)
+            except Exception:
+                self.stop_after_failed_step()
+                raise
             assert frames is not None
             jpegs = encode_jpeg(list(frames), quality=JPEG_QUALITY)
             sizes = [jpeg.numel() for jpeg in jpegs]
@@ -217,8 +258,10 @@ class LiveActRenderer(ChunkRenderer):
         return self.device_thread.submit(self.render_jpegs, state, speech).result()
 
     def stop_followers(self) -> None:
-        for _, conn in self.followers:
-            conn.send(None)
+        # note (ratish): Set here, after the step before it, so a process that dies inside that step still ends the stage.
+        self.is_closing.set()
+        for _, connection in self.followers:
+            connection.send(None)
         # Note (Junnan Li): A follower's destroy_process_group returns only once this one's has, so the group goes first.
         if self.followers:
             dist.destroy_process_group()
@@ -258,6 +301,7 @@ def create_scheduler(
     else:
         pass
     followers = []
+    is_closing = threading.Event()
     if len(gpus) > 1:
         # note (ratish): The store holds its port from here on, so no other process takes it before the followers connect.
         store = dist.TCPStore("127.0.0.1", 0, is_master=True, wait_for_workers=False)
@@ -285,6 +329,9 @@ def create_scheduler(
                 daemon=True,
             )
             process.start()
+            threading.Thread(
+                target=watch_follower, args=(process, is_closing), daemon=True
+            ).start()
             followers.append((process, parent))
         init_group(0, len(gpus), store, device)
         model = load_model(
@@ -312,7 +359,7 @@ def create_scheduler(
             t5_device,
             clip_offload,
         )
-    renderer = LiveActRenderer(model, followers)
+    renderer = LiveActRenderer(model, followers, is_closing)
     silence = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
     state = renderer.prepare_state(SessionSettings()).result()
     for index in range(WARMUP_CHUNKS):
@@ -342,8 +389,10 @@ def create_scheduler(
     )
 
     def shutdown() -> None:
-        scheduler.release_sessions_on_scheduler_stop()
-        renderer.close()
+        try:
+            scheduler.release_sessions_on_scheduler_stop()
+        finally:
+            renderer.close()
 
     scheduler.shutdown_callback = shutdown
     return scheduler
