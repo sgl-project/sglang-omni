@@ -27,11 +27,13 @@ import (
 const meetingLogSource = "meeting"
 
 type meetingState struct {
-	meetMgr            *meeting.Manager
-	meetSnap           meeting.Snapshot
-	meetSummarizing    func(id string) (time.Time, bool) // meetMgr.Summarizing; tests set their own
-	meetingUI          *meetingSettingsUI                // settings_meeting.go
-	meetingDetectState                                   // meeting_detect.go
+	enableSpeakersOnInstall bool
+	speakerSetupGeneration  int
+	meetMgr                 *meeting.Manager
+	meetSnap                meeting.Snapshot
+	meetSummarizing         func(id string) (time.Time, bool) // meetMgr.Summarizing; tests set their own
+	meetingUI               *meetingSettingsUI                // settings_meeting.go
+	meetingDetectState                                        // meeting_detect.go
 	// savedNotice is the meeting "Meeting saved" was last shown for: a
 	// meeting kept from its question says it once, after its final pass.
 	savedNotice string

@@ -463,5 +463,13 @@
   "Minutes per part while recording": "录音时每段分钟数",
   "How much of the meeting each request carries with Summary while recording.": "开着“录音时总结”时，每次请求带多长的会议。",
   "Fewer requests while you record; more is left for after the meeting ends.": "录音时请求更少；会议结束后剩下的更多。",
-  "Less is left for after the meeting ends; more requests, and the summary comes in smaller pieces.": "会议结束后剩下的更少；请求更多，摘要切得更碎。"
+  "Less is left for after the meeting ends; more requests, and the summary comes in smaller pieces.": "会议结束后剩下的更少；请求更多，摘要切得更碎。",
+  "Live speaker labels": "实时区分说话人",
+  "Could not download the speaker model: %v": "分人模型下载失败：%v",
+  "Distinguish up to eight remote voices from audio.": "根据声音区分最多八位远端说话人。",
+  "Downloading speaker model… %d%%": "正在下载分人模型… %d%%",
+  "Download and enable (199 MB)": "下载并启用（199 MB）",
+  "Use existing model and enable": "使用已有模型并启用",
+  "The speaker model is no longer available.": "分人模型已不可用。",
+  "Retry download and enable": "重新下载并启用"
 }

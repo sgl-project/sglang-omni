@@ -42,6 +42,7 @@ type settingsMeetingActions interface {
 	setMeetingHideFromSharing(hideFromSharing bool)
 	setMeetingDetect(detect bool)
 	setMeetingAutoStart(auto bool)
+	setMeetingLiveSpeakers(enabled bool)
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingSpeakers(on bool)

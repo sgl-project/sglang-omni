@@ -49,6 +49,32 @@ func meetingCaptureSettings(c *ui.Context, state settingsMeetingViewState, actio
 		})
 }
 
+func meetingLiveSpeakerSettings(c *ui.Context, state settingsMeetingViewState, actions settingsMeetingActions) {
+	t := c.Theme()
+	liveSpeakers := state.LiveSpeakers
+	settingRow(c, "mt-live-speakers", i18n.T("Live speaker labels"), i18n.T("Distinguish up to eight remote voices from audio."), func() {
+		if !state.SpeakerReady {
+			if state.SpeakerDownloading {
+				ui.Text(c, i18n.T("Downloading speaker model… %d%%", state.SpeakerProgress)).FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
+				return
+			}
+			label := i18n.T("Download and enable (199 MB)")
+			if state.SpeakerOnDisk {
+				label = i18n.T("Use existing model and enable")
+			} else if state.SpeakerFailed {
+				label = i18n.T("Retry download and enable")
+			}
+			if ghostButton(c.Key("mt-speaker-download"), label).Clicked() {
+				actions.setMeetingLiveSpeakers(true)
+			}
+			return
+		}
+		if ui.Switch(c.Key("mt-live-speakers-sw"), &liveSpeakers).Label(i18n.T("Live speaker labels")).Changed() {
+			actions.setMeetingLiveSpeakers(liveSpeakers)
+		}
+	})
+}
+
 // meetingASRSettings are the meeting's speech model (the menu Transcribe
 // has, Automatic first) and the language it listens for.
 func meetingASRSettings(c *ui.Context, state settingsMeetingViewState, actions settingsMeetingActions) {
