@@ -11,7 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoTokenizer, UMT5Config, UMT5EncoderModel
 
-from sglang_omni.models.liveact.transformer import LayerNorm
+from sglang_omni.models.liveact.attention import LayerNorm
 
 T5_FILE = "models_t5_umt5-xxl-enc-bf16.pth"
 T5_TOKENIZER = "google/umt5-xxl"

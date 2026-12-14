@@ -11,6 +11,7 @@ from diffusers import AutoencoderKLWan
 from PIL import Image
 
 from sglang_omni.models.liveact import encoders
+from sglang_omni.models.liveact.attention import MEMORY_LATENTS
 from sglang_omni.models.liveact.decoder import StreamingDecoder
 from sglang_omni.models.liveact.model import (
     BLOCK_LATENTS,
@@ -22,7 +23,7 @@ from sglang_omni.models.liveact.model import (
     LiveActState,
     portrait_pixels,
 )
-from sglang_omni.models.liveact.transformer import MEMORY_LATENTS, LiveActTransformer
+from sglang_omni.models.liveact.transformer import LiveActTransformer
 
 EXIF_ORIENTATION = 0x0112
 HEADS = 4

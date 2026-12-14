@@ -19,6 +19,7 @@ from PIL import Image, ImageOps
 from safetensors.torch import load_file
 from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2ForPreTraining
 
+from sglang_omni.models.liveact.attention import MEMORY_LATENTS
 from sglang_omni.models.liveact.decoder import StreamingDecoder
 from sglang_omni.models.liveact.encoders import (
     CLIP_FILE,
@@ -34,11 +35,7 @@ from sglang_omni.models.liveact.node import (
     T5Device,
 )
 from sglang_omni.models.liveact.tempo import tempo
-from sglang_omni.models.liveact.transformer import (
-    MEMORY_LATENTS,
-    PATCH_SIZE,
-    LiveActTransformer,
-)
+from sglang_omni.models.liveact.transformer import PATCH_SIZE, LiveActTransformer
 from sglang_omni.models.speech_video_common.session import RendererState
 
 LIVEACT_REPO = "Soul-AILab/LiveAct"

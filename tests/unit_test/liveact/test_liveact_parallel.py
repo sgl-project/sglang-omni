@@ -5,12 +5,9 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 import torch.nn.functional as F
 
+from sglang_omni.models.liveact.attention import MEMORY_LATENTS, SelfAttention
 from sglang_omni.models.liveact.model import BLOCK_LATENTS
-from sglang_omni.models.liveact.transformer import (
-    MEMORY_LATENTS,
-    LiveActTransformer,
-    SelfAttention,
-)
+from sglang_omni.models.liveact.transformer import LiveActTransformer
 
 HEADS = 4
 HEAD_DIM = 32
