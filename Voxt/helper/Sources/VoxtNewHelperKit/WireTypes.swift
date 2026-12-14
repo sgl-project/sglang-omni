@@ -472,6 +472,7 @@ public struct PasteResult: Codable, Sendable {
     public var posted: Bool
     public var restored: Bool
     public var clipboardTaken: Bool
+    public var restorePending: Bool?
     public var ms: Double
     public var front: App?
     public var check: String?

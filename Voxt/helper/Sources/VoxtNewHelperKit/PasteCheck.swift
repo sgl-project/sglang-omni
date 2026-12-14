@@ -74,10 +74,12 @@ public enum PasteChecker {
         return PasteCheck.unchanged
     }
 
+    public static let minimumRestoreMs = 150.0
+
     /// A caret can move before the editor reads ⌘V. Only a value change allows early restoration.
     public static func restoreWaitMs(before: FieldReading, after: FieldReading?, elapsedMs: Double,
                                      verifyMs: Double, restoreDelayMs: Double) -> Double {
-        if compare(before, after, includeCaret: false) == .changed { return max(0, 150 - elapsedMs) }
+        if compare(before, after, includeCaret: false) == .changed { return max(0, minimumRestoreMs - elapsedMs) }
         return max(restoreDelayMs, verifyMs - elapsedMs)
     }
 
