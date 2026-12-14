@@ -835,7 +835,7 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 </section>
 <section id="serving-performance-on-h100">
 <h3>Serving performance on H100<a class="headerlink" href="#serving-performance-on-h100" title="Link to this heading">#</a></h3>
-<p>Measured on 2× H100 in one job that started each profile twice on fresh services, in the order two-GPU, one-GPU, one-GPU, two-GPU, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user’s speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server’s voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply’s frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply. Render times cover every chunk the stage rendered:</p>
+<p>Measured on 2× H100, before the profiles set <code class="docutils literal notranslate"><span class="pre">pause_duration_ms</span></code> to 300, in one job that started each profile twice on fresh services, in the order two-GPU, one-GPU, one-GPU, two-GPU, with one Session of eight turns at a time. The one-GPU profile left GPU 1 idle. Reply times count from the end of the user’s speech, over 32 turns per profile, and include the 800 ms of silence the benchmark client set for the server’s voice activity detection. Frame times leave out the replies that the stage queued behind the previous reply’s frames. The benchmark client causes that queueing, because it sends no audio while it waits for a reply. Render times cover every chunk the stage rendered:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Metric</p></th>
@@ -863,7 +863,7 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 </tbody>
 </table>
 </div>
-<p>At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first frame’s lag, less than the 37 ms and 27 ms between the two starts of the one-GPU profile. On the shared GPU the slowest renders were slower. Six of the 84 first chunks took more than 70 ms, against none of the 82 on the two-GPU profile, and the slowest, at 78.6 ms, stayed under the 80 ms <code class="docutils literal notranslate"><span class="pre">render_lead_ms</span></code>.</p>
+<p>In a later run that alternated the two settings, the pause brought the two-GPU profile’s first audio from p50 1065 to 924 ms (<a class="reference internal" href="../developer_reference/full_duplex_guide.html#inkling-2-mini-the-default-chat-model"><span class="std std-ref">Full-Duplex Guide</span></a>). At p50, the profiles differed by 8 ms in first audio and by 22.5 ms in the first frame’s lag, less than the 37 ms and 27 ms between the two starts of the one-GPU profile. On the shared GPU the slowest renders were slower. Six of the 84 first chunks took more than 70 ms, against none of the 82 on the two-GPU profile, and the slowest, at 78.6 ms, stayed under the 80 ms <code class="docutils literal notranslate"><span class="pre">render_lead_ms</span></code>.</p>
 </section>
 </section>
 <section id="troubleshooting">
