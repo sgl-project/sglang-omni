@@ -8,6 +8,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 import pytest
@@ -598,3 +599,114 @@ async def test_start_rejects_process_exit_after_ready_probe(
     assert process not in manager.ready_processes
     await manager.stop()
     assert manager.started == []
+
+
+@pytest.mark.asyncio
+async def test_service_processes_records_and_logs_sequential_startup_timings(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    killed_groups: set[int],
+) -> None:
+    services = [
+        fake_service("reused", 9600, env={"CUDA_VISIBLE_DEVICES": "0"}),
+        fake_service("fresh", 9601, env={"CUDA_VISIBLE_DEVICES": "1"}),
+    ]
+    poll_counts = {9600: 0, 9601: 0}
+    current_seconds = [10.0]
+
+    def probe_port(port: int) -> bool:
+        poll_counts[port] += 1
+        if port == 9600:
+            current_seconds[0] += 0.4
+            return True
+        else:
+            if poll_counts[port] == 1:
+                return False
+            elif poll_counts[port] == 2:
+                current_seconds[0] += 5.0
+                return False
+            else:
+                current_seconds[0] += 7.5
+                return True
+
+    process = FakeProcess(501)
+    monkeypatch.setattr(services_module, "is_serving", probe_port)
+    monkeypatch.setattr(
+        services_module.subprocess, "Popen", lambda *args, **kwargs: process
+    )
+    monkeypatch.setattr(
+        services_module, "time", SimpleNamespace(monotonic=lambda: current_seconds[0])
+    )
+    caplog.set_level("INFO", logger=services_module.__name__)
+
+    async with asyncio.timeout(5):
+        async with ServiceProcesses(
+            services, service_startup_policy="sequential"
+        ) as manager:
+            startup_timings = manager.startup_timings
+            startup_elapsed_seconds = manager.startup_elapsed_seconds
+
+    assert 501 in killed_groups, "started service process group is stopped on exit"
+    assert set(startup_timings) == {
+        "reused",
+        "fresh",
+    }, "every declared service records a startup timing entry"
+    assert startup_timings["reused"].status == "reused"
+    assert startup_timings["reused"].port == 9600
+    assert startup_timings["reused"].elapsed_seconds == pytest.approx(0.4)
+    assert startup_timings["fresh"].status == "started"
+    assert startup_timings["fresh"].port == 9601
+    assert startup_timings["fresh"].elapsed_seconds == pytest.approx(12.5)
+    assert startup_elapsed_seconds == pytest.approx(12.9)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "service 'reused' already serving on :9600 in 0.40 s" in message
+        for message in messages
+    ), "reused service log includes readiness duration"
+    assert any(
+        "service 'fresh' serving on :9601 in 12.50 s" in message for message in messages
+    ), "started service log includes readiness duration"
+    assert any(
+        "services startup summary (policy=sequential, total=12.90 s): reused=0.40 s (reused), fresh=12.50 s"
+        in message
+        for message in messages
+    ), "summary log includes total and per-service sequential breakdown"
+
+
+@pytest.mark.asyncio
+async def test_service_processes_summary_preserves_declaration_order_under_gpu_aware_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first = fake_service("first", 9700, env={"CUDA_VISIBLE_DEVICES": "0"})
+    second = fake_service("second", 9701, env={"CUDA_VISIBLE_DEVICES": "1"})
+    manager = ServiceProcesses([first, second], service_startup_policy="gpu_aware")
+    second_finished = asyncio.Event()
+
+    async def controlled_start(service: ServiceConfig) -> None:
+        if service is first:
+            await second_finished.wait()
+        else:
+            pass
+        manager.startup_timings[service.name] = services_module.ServiceStartupTiming(
+            name=service.name,
+            port=service.port,
+            status="started",
+            elapsed_seconds=2.0 if service is first else 1.0,
+        )
+        if service is second:
+            second_finished.set()
+        else:
+            pass
+
+    monkeypatch.setattr(manager, "start", controlled_start)
+    caplog.set_level("INFO", logger=services_module.__name__)
+
+    async with asyncio.timeout(5):
+        async with manager:
+            assert list(manager.startup_timings) == ["second", "first"]
+
+    assert (
+        f"services startup summary (policy=gpu_aware, total={manager.startup_elapsed_seconds:.2f} s): "
+        "first=2.00 s, second=1.00 s"
+    ) in caplog.messages
