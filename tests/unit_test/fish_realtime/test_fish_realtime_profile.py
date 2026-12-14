@@ -18,6 +18,7 @@ from sglang_omni.proto.streams import (
     TEXT_DELTA,
     TRUNCATE,
 )
+from sglang_omni.serve.realtime.session_bridge import capabilities_of
 
 PROFILE = Path(__file__).resolve().parents[3] / "examples/fish_realtime/session.yaml"
 
@@ -42,7 +43,9 @@ def test_fish_profile_is_turn_based_and_has_one_speech_owner():
     assert not graph.is_published("dialog", SESSION_CONTROL_INTERNAL)
     assert graph.is_published("tts", SESSION_CONTROL)
     ports = config.session_ports()
-    assert ports.turn_detection_types == (SEMANTIC_VAD,)
+    granted = capabilities_of(ports).to_granted_capabilities()
+    assert granted["turn_control"] == [SEMANTIC_VAD, None]
+    assert granted["supports_turn_detection_overrides"] is False
     assert ports.audio_input.sample_rate_hz == 16000
     assert (ports.output.format, ports.output.sample_rate_hz) == (PCM_F32, 24000)
     assert {COMMIT, INTERRUPT} <= ports.controls and TRUNCATE not in ports.controls
@@ -63,11 +66,8 @@ def test_fish_audio_thinker_is_not_routed_to_drama_tts(tmp_path):
     checkpoint.write_text(json.dumps(metadata))
     with pytest.raises(ValueError, match="turn-based session config"):
         resolve_config_cls_for_model_path(str(tmp_path))
-    # An explicit thinker variant reaches the variant lookup instead of the Drama 3 guard.
-    assert (
-        resolve_config_cls_for_model_path(str(tmp_path), variant="thinker").__name__
-        == "FishRealtimePipelineConfig"
-    )
+    config = ConfigManager.from_model_path(str(tmp_path), variant="thinker").config
+    assert type(config).__name__ == "FishThinkerPipelineConfig"
     metadata.update(audio_encoder_config=None, audio_decoder_config={})
     checkpoint.write_text(json.dumps(metadata))
     assert (

@@ -209,6 +209,7 @@ class SessionPorts:
     skips_screen_blocks: bool = False
     # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
     plugin_output: tuple[PluginPort, ...] = ()
+    supports_turn_detection_overrides: bool = True
 
     def __post_init__(self) -> None:
         audio_ports = [port for port in self.input if isinstance(port, AudioPort)]
@@ -260,6 +261,10 @@ class SessionPorts:
                 kind
                 for kind in node.turn_detection_types
                 if kind not in self.turn_detection_types
+            ),
+            supports_turn_detection_overrides=(
+                self.supports_turn_detection_overrides
+                and node.supports_turn_detection_overrides
             ),
             skips_screen_blocks=self.skips_screen_blocks or node.skips_screen_blocks,
         )

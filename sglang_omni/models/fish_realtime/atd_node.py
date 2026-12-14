@@ -21,6 +21,7 @@ FISH_ATD_PORTS = SessionPorts(
     controls=frozenset({COMMIT, CONFIGURE}),
     hot_settings=frozenset({"turn_detection"}),
     turn_detection_types=(SEMANTIC_VAD,),
+    supports_turn_detection_overrides=False,
 )
 
 
