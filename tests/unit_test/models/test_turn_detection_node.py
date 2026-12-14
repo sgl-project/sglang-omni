@@ -89,9 +89,7 @@ PROFILE_PATH = (
 SERVER_PROFILE_PATH = "examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml"
 
 
-def margin_vad_config(
-    *, min_speech_duration_ms: int = 0
-) -> VADConfig:
+def margin_vad_config(*, min_speech_duration_ms: int = 0) -> VADConfig:
     return VADConfig(
         prefix_padding_ms=0,
         silence_duration_ms=160,
@@ -346,9 +344,7 @@ def test_resumption_before_or_in_the_deadline_frame_keeps_the_turn_open(
     node = Node(
         [0.99, 0.85],
         eagerness="high",
-        vad_config=margin_vad_config(
-            min_speech_duration_ms=min_speech_duration_ms
-        ),
+        vad_config=margin_vad_config(min_speech_duration_ms=min_speech_duration_ms),
         tentative_barge_in=True,
     )
     detector = node.session.detector_session.detector
@@ -751,9 +747,7 @@ def test_server_vad_matches_standalone_vad_across_append_partitions(
         + pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES)
     )
     total_samples = len(pcm) // 2
-    config = margin_vad_config(
-        min_speech_duration_ms=min_speech_duration_ms
-    )
+    config = margin_vad_config(min_speech_duration_ms=min_speech_duration_ms)
     partitions = (
         (VAD_FRAME_SAMPLES,),
         (80 * 16,),

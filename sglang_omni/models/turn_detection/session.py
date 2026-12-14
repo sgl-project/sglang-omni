@@ -184,10 +184,8 @@ class TurnDetectionHooks(SessionHooks):
                 self.finish_turn(session)
             else:
                 if session.detector_session.detector.is_speech:
-                    session.pause_start_ms = (
-                        session.detector_session.boundary_ms(
-                            session.detector_session.detector.last_speech_offset
-                        )
+                    session.pause_start_ms = session.detector_session.boundary_ms(
+                        session.detector_session.detector.last_speech_offset
                     )
                 else:
                     pass
@@ -453,9 +451,7 @@ class TurnDetectionHooks(SessionHooks):
             self.finish_turn(session)
             return boundary_chunk(SPEECH_STOPPED, t_ms)
         elif (
-            event == SPEECH_STOPPED
-            and session.mode == SEMANTIC_VAD
-            and session.is_open
+            event == SPEECH_STOPPED and session.mode == SEMANTIC_VAD and session.is_open
         ):
             session.pause_start_ms = t_ms
             assert session.policy is not None
