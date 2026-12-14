@@ -58,12 +58,19 @@ func PortableOf(s Settings) Portable {
 	}
 }
 
-// Apply writes p over s's portable part. A service in p replaces the one
-// with its id in s; s's other services stay. A feature keeps its own model
-// when p names one s has not got (a local model of another device).
+// Apply writes p over s's portable part. A value p leaves empty (a
+// language, a prompt, the dictionary notes) keeps s's. A service in p
+// updates the one with its id in s but keeps s's address, as s keeps its
+// key: a file must not send this device's key elsewhere. s's other
+// services stay. A feature keeps its own model when p names one s has
+// not got (a local model of another device).
 func (p Portable) Apply(s *Settings) {
-	s.General.MainLanguage = p.MainLanguage
-	s.General.OtherLanguages = slices.Clone(p.OtherLanguages)
+	if p.MainLanguage != "" {
+		s.General.MainLanguage = p.MainLanguage
+	}
+	if len(p.OtherLanguages) > 0 {
+		s.General.OtherLanguages = slices.Clone(p.OtherLanguages)
+	}
 	s.Providers.LLM = upsertProviders(s.Providers.LLM, p.LLM)
 	s.Providers.ASR = upsertProviders(s.Providers.ASR, p.ASR)
 	f := &s.Features
@@ -76,11 +83,16 @@ func (p Portable) Apply(s *Settings) {
 	}
 	p.Rewrite.applyTo(&f.Rewrite.Feature, s)
 	f.Rewrite.Cleanup = p.Rewrite.Cleanup
-	s.Dictionary.Enabled, s.Dictionary.Notes = p.Dictionary.Enabled, p.Dictionary.Notes
+	s.Dictionary.Enabled = p.Dictionary.Enabled
+	if p.Dictionary.Notes != "" {
+		s.Dictionary.Notes = p.Dictionary.Notes
+	}
 }
 
 func (p PortableFeature) applyTo(f *Feature, s *Settings) {
-	f.Prompt = p.Prompt
+	if p.Prompt != "" {
+		f.Prompt = p.Prompt
+	}
 	if p.LLM != "" && hasProvider(s.Providers.LLM, p.LLM) {
 		f.LLM = p.LLM
 	}
@@ -97,6 +109,7 @@ func upsertProviders(have, in []Provider) []Provider {
 	out := slices.Clone(have)
 	for _, p := range in {
 		if i := slices.IndexFunc(out, func(h Provider) bool { return h.ID == p.ID }); i >= 0 {
+			p.Endpoint = out[i].Endpoint
 			out[i] = p
 		} else {
 			out = append(out, p)

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
@@ -128,6 +129,10 @@ func TestExportSettingsKeysOnlyWhenTicked(t *testing.T) {
 	if lib := exported("keys.voxtlibrary"); lib.Keys["llm.deepseek"] != "sk-from" || lib.Keys["asr.aliyun"] != "sk-asr" {
 		t.Fatalf("keys = %v", lib.Keys)
 	}
+	if lib := exported("again.voxtlibrary"); lib.Keys != nil {
+		t.Fatalf("the box stayed ticked after an export: %v", lib.Keys)
+	}
+	file = filepath.Join(dir, "keys.voxtlibrary") // the one Import settings takes
 
 	toKeys := &memKeys{m: map[string]string{"asr.aliyun": "sk-mine"}}
 	useKeys(t, toKeys)
@@ -139,7 +144,7 @@ func TestExportSettingsKeysOnlyWhenTicked(t *testing.T) {
 	if v, _ := toKeys.Get("asr.aliyun"); v != "sk-mine" {
 		t.Errorf("the Mac's own key was replaced: %q", v)
 	}
-	if !toasted(b, tb, "Added 1 API keys from the file. Delete the file now: it holds them in plain text.") {
+	if !toasted(b, tb, "Added 1 API key from the file. Delete the file now: it holds it in plain text.") {
 		t.Errorf("toasts %q", b.toasts)
 	}
 }
@@ -156,4 +161,48 @@ func scrollInto(t *testing.T, tt *ui.Tester, label string) {
 		tt.Scroll(float32(windowWidth)*0.6, float32(windowHeight)*0.5, 0, 300)
 	}
 	t.Fatalf("%q never came into view", label)
+}
+
+// Export settings → Import settings through the app: the dictionary and
+// the snippets travel even when the Snippets page was never opened.
+func TestSettingsFileCarriesDictionaryAndStoredSnippets(t *testing.T) {
+	ctx := context.Background()
+	a, _, tt := newTestApp(t)
+	now := time.Now()
+	if err := a.lib.store.Dictionary().Put(ctx, store.Term{ID: "t1", Term: "SGLang", Enabled: true, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := (snippet.List{Snippets: []snippet.Snippet{{ID: "s1", Trigger: "my mail", Text: "name@example.com"}}}).Marshal()
+	if err := a.lib.store.Documents().Put(ctx, snippet.Key, doc); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "both.voxtlibrary")
+	oldSave, oldOpen := chooseExportFile, chooseLibraryFile
+	chooseExportFile = func(_ *app, _, _ string, then func(string)) { then(file) }
+	chooseLibraryFile = func(_ *app, then func(string)) { then(file) }
+	defer func() { chooseExportFile, chooseLibraryFile = oldSave, oldOpen }()
+	a.navigate("/settings/storage")
+	scrollInto(t, tt, "Export settings…")
+	click(t, tt, "Export settings…")
+	eventually(t, "the export", func() bool { frames(tt); return toasted(a, tt, "Exported the settings to both.voxtlibrary") })
+	lib, err := datadir.ReadPortable(ctx, file)
+	if err != nil || len(lib.Terms) != 1 || len(lib.Snippets) != 1 {
+		t.Fatalf("the file: %v terms %+v snippets %+v", err, lib.Terms, lib.Snippets)
+	}
+
+	b, _, tb := newTestApp(t)
+	b.navigate("/settings/storage")
+	scrollInto(t, tb, "Import settings…")
+	click(t, tb, "Import settings…")
+	eventually(t, "the import", func() bool {
+		frames(tb)
+		return toasted(b, tb, "Imported the settings: 1 terms and 1 snippets new or updated.")
+	})
+	eventually(t, "the snippet saved", func() bool {
+		l, err := readSnippets(ctx, b.lib.store.Documents())
+		return err == nil && len(l.Snippets) == 1 && l.Snippets[0].Trigger == "my mail"
+	})
+	if terms, err := b.lib.store.Dictionary().List(ctx, ""); err != nil || len(terms) != 1 {
+		t.Fatalf("terms %v %+v", err, terms)
+	}
 }

@@ -35,3 +35,19 @@ func TestPortableApplyKeepsTheRest(t *testing.T) {
 		t.Fatalf("providers = %+v, want openai kept and deepseek replaced", dst.Providers.LLM)
 	}
 }
+
+// A file cannot move a service this device has to another address (its
+// key would go there), and its empty values keep this device's.
+func TestPortableApplyKeepsAddressAndFilledValues(t *testing.T) {
+	s := Defaults()
+	s.Providers.LLM = []Provider{{ID: "openai", Endpoint: "https://api.openai.com/v1", Model: "gpt-4.1"}}
+	s.Features.Transcribe.Prompt, s.Dictionary.Notes, s.General.MainLanguage = "keep my tone", "names", "zh"
+	p := Portable{LLM: []Provider{{ID: "openai", Endpoint: "https://elsewhere.example/v1", Model: "gpt-5"}}}
+	p.Apply(&s)
+	if got := s.Providers.LLM[0]; got.Endpoint != "https://api.openai.com/v1" || got.Model != "gpt-5" {
+		t.Fatalf("openai = %+v", got)
+	}
+	if s.Features.Transcribe.Prompt != "keep my tone" || s.Dictionary.Notes != "names" || s.General.MainLanguage != "zh" {
+		t.Fatalf("empty values replaced: %q %q %q", s.Features.Transcribe.Prompt, s.Dictionary.Notes, s.General.MainLanguage)
+	}
+}

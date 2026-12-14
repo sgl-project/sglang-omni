@@ -135,3 +135,11 @@
 "Include API keys" = "包含 API 密钥";
 "The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported." = "文件里的 API 密钥是明文。拿到文件的人都能用你的密钥，费用记在你的账上。只发给你自己的设备，导入后删掉这个文件。";
 "Added %d API keys from the file. Delete the file now: it holds them in plain text." = "已从文件添加 %d 个 API 密钥。文件里的密钥是明文，请现在删掉它。";
+"Import these settings?" = "导入这些设置？";
+"Import" = "导入";
+"These settings replace this iPhone's languages, prompts and models; dictionary terms and snippets are added." = "这些设置会替换这台 iPhone 的语言、提示词和模型；词典词条和片段会追加进来。";
+"its usual address" = "默认地址";
+"Language model: %@, at %@" = "语言模型：%@，地址 %@";
+"Speech recognition: %@, at %@" = "语音识别：%@，地址 %@";
+"The file holds API keys; only those this iPhone has not got are saved." = "文件里有 API 密钥；只保存这台 iPhone 还没有的那些。";
+"Added 1 API key from the file. Delete the file now: it holds it in plain text." = "已从文件添加 1 个 API 密钥。文件里的密钥是明文，请现在删掉它。";

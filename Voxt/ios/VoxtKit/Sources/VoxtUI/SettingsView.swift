@@ -398,14 +398,13 @@ struct OtherLanguages: View {
 /// and this iPhone's goes to the Mac's Import settings. API keys stay.
 struct LibrarySection: View {
     @ObservedObject var model: AppModel
-    @State private var importing = false
     @State private var includeKeys = false
     @State private var exported: URL?
     @State private var exportError: String?
 
     var body: some View {
         Section {
-            Button(L("Import settings from a file…")) { importing = true }
+            Button(L("Import settings from a file…")) { model.choosingLibrary = true }
                 .accessibilityIdentifier("settings.library.import")
             Toggle(L("Include API keys"), isOn: $includeKeys)
                 .accessibilityIdentifier("settings.library.keys")
@@ -437,10 +436,9 @@ struct LibrarySection: View {
         } footer: {
             Text(L("On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys only when \"Include API keys\" was on."))
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.voxtLibrary]) { result in
-            if case let .success(url) = result {
-                Task { await model.openLibrary(url) }
-            }
+        .onDisappear { // the file may hold API keys in plain text: gone once the screen is
+            AppModel.removeExports()
+            exported = nil
         }
     }
 }

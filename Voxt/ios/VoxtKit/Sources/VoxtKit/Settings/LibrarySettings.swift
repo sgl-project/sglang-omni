@@ -2,7 +2,7 @@ import Foundation
 
 /// A Voxt library file's settings as the core reads them (ios/voxtcore/
 /// library.go): the macOS app's Settings → Storage export, or this app's.
-/// API keys are never in it.
+/// API keys are in keys only when the file was exported with "Include API keys".
 public struct Library: Codable, Equatable, Sendable {
     public struct FeatureSettings: Codable, Equatable, Sendable {
         public var cleanup = false
@@ -82,30 +82,34 @@ public extension AppSettings {
     /// trigger the file's text.
     mutating func apply(_ l: Library) -> LibraryImport {
         var result = LibraryImport()
-        general.mainLanguage = l.mainLanguage ?? ""
-        general.otherLanguages = l.otherLanguages ?? []
-        transcribe = FeatureSettings(cleanup: l.transcribe.cleanup, structure: l.transcribe.structure ?? false, prompt: l.transcribe.prompt ?? "")
+        func filled(_ s: String?) -> String? { s?.isEmpty == false ? s : nil } // an empty value keeps this iPhone's
+        general.mainLanguage = filled(l.mainLanguage) ?? general.mainLanguage
+        if let other = l.otherLanguages, !other.isEmpty { general.otherLanguages = other }
+        transcribe = FeatureSettings(cleanup: l.transcribe.cleanup, structure: l.transcribe.structure ?? false, prompt: filled(l.transcribe.prompt) ?? transcribe.prompt)
         translate.cleanup = l.translate.cleanup
-        translate.prompt = l.translate.prompt ?? ""
+        translate.prompt = filled(l.translate.prompt) ?? translate.prompt
         if let target = l.targetLanguage, !target.isEmpty {
             translate.targetLanguage = target
         }
-        rewrite = FeatureSettings(cleanup: l.rewrite.cleanup, structure: rewrite.structure, prompt: l.rewrite.prompt ?? "")
+        rewrite = FeatureSettings(cleanup: l.rewrite.cleanup, structure: rewrite.structure, prompt: filled(l.rewrite.prompt) ?? rewrite.prompt)
+        // A service this iPhone already uses keeps its address, as it keeps
+        // its key: a file must not send that key elsewhere.
         if let m = l.languageModel, !m.preset.isEmpty {
-            languageModel = LanguageModel(preset: m.preset, baseURL: m.baseURL ?? "", model: m.model ?? "")
+            let baseURL = m.preset == languageModel.preset ? languageModel.baseURL : m.baseURL ?? ""
+            languageModel = LanguageModel(preset: m.preset, baseURL: baseURL, model: m.model ?? "")
             result.languageModel = m.preset
         }
         if let s = l.speech, !s.preset.isEmpty {
+            if speech.engine != .remote || speech.preset != s.preset { speech.endpoint = s.endpoint ?? "" }
             speech.engine = .remote
             speech.preset = s.preset
-            speech.endpoint = s.endpoint ?? ""
             speech.model = s.model ?? ""
             speech.appID = s.appID ?? ""
         } else {
             result.keptSpeech = (l.skipped ?? []).contains(Library.localSpeechModel)
         }
         dictionary.enabled = l.dictionary.enabled
-        dictionary.notes = l.dictionary.notes ?? ""
+        dictionary.notes = filled(l.dictionary.notes) ?? dictionary.notes
         for t in l.dictionary.terms ?? [] {
             let key = t.term.trimmingCharacters(in: .whitespaces).lowercased()
             guard !key.isEmpty else { continue }

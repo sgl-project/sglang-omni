@@ -30,8 +30,8 @@ const (
 	SkippedLocalASR = "local-asr"
 )
 
-// Library is the iOS app's view of a library file's settings. Keys are
-// never in it.
+// Library is the iOS app's view of a library file's settings. API keys
+// are in Keys only when the file was exported with "Include API keys".
 type Library struct {
 	MainLanguage   string          `json:"mainLanguage,omitempty"`
 	OtherLanguages []string        `json:"otherLanguages,omitempty"`

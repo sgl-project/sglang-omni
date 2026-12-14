@@ -109,6 +109,7 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 	settingRow(c, "st-export-settings", i18n.T("Export settings"), i18n.T("Your settings, remote models, dictionary and snippets, without history or meetings, in one file for another Mac or the Voxt iPhone app. API keys stay on this Mac unless you include them below."), func() {
 		if ui.Button(c.Key("st-export-settings"), i18n.T("Export settings…")).Clicked() {
 			actions.exportSettings(local.exportKeys)
+			local.exportKeys = false // a later export asks again
 		}
 	})
 	settingRow(c, "st-export-keys", i18n.T("Include API keys"), i18n.T("Off: the file has no API keys, and you enter them again on the other device."), func() {

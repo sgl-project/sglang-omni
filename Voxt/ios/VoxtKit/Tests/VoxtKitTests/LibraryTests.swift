@@ -50,6 +50,9 @@ import Testing
         let to = AppModel(core: VoxtCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
         await to.loadCatalogues()
         await to.openLibrary(file)
+        #expect(to.settings.languageModel.preset != "deepseek", "taken before the user said yes")
+        #expect(to.pendingLibrarySummary.contains("DeepSeek"))
+        to.confirmLibrary()
 
         #expect(to.settings.languageModel.preset == "deepseek" && to.settings.transcribe.prompt == "keep my tone")
         #expect(to.settings.general.mainLanguage == "zh")
@@ -76,10 +79,32 @@ import Testing
         let to = AppModel(core: VoxtCore(), keys: keys, recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
         await to.loadCatalogues()
         await to.openLibrary(file)
+        to.confirmLibrary()
         #expect(keys.key("llm.deepseek") == "sk-llm")
         #expect(keys.key(KeyAccount.speech) == "sk-mine", "this iPhone's own key was replaced")
         #expect(!to.languageModelNeedsKey)
-        #expect(to.libraryMessage?.contains("Added 1 API keys") == true, "\(to.libraryMessage ?? "")")
+        #expect(to.libraryMessage?.contains("Added 1 API key from") == true, "\(to.libraryMessage ?? "")")
+    }
+
+    /// A file cannot move a service this iPhone uses to another address
+    /// (its key would go there), nor clear what it leaves empty, nor plant
+    /// a key for a service the settings do not use.
+    @Test func applyKeepsAddressFilledValuesAndKnownAccounts() throws {
+        var s = AppSettings()
+        s.languageModel = .init(preset: "openai", baseURL: "", model: "gpt-4.1")
+        s.transcribe.prompt = "keep my tone"
+        s.dictionary.notes = "names"
+        var l = Library()
+        l.languageModel = CoreProvider(preset: "openai", baseURL: "https://elsewhere.example/v1", model: "gpt-5")
+        _ = s.apply(l)
+        #expect(s.languageModel.baseURL == "" && s.languageModel.model == "gpt-5")
+        #expect(s.transcribe.prompt == "keep my tone" && s.dictionary.notes == "names")
+
+        let keys = MemoryKeyStore()
+        let m = AppModel(core: FakeCore(), keys: keys, recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        l.keys = ["llm.openai": "sk-1", "llm.other": "sk-2"]
+        let r = try m.applyLibrary(l)
+        #expect(r.keys == 1 && keys.key("llm.openai") == "sk-1" && keys.key("llm.other") == nil)
     }
 
     @Test func aFileThatIsNotALibrarySaysSo() async throws {

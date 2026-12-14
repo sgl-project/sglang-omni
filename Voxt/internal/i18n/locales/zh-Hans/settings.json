@@ -477,5 +477,6 @@
   "Off: the file has no API keys, and you enter them again on the other device.": "不勾选时，文件里没有 API 密钥，需要在另一台设备上重新填写。",
   "The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported.": "文件里的 API 密钥是明文。拿到文件的人都能用你的密钥，费用记在你的账上。只发给你自己的设备，导入后删掉这个文件。",
   "Added %d API keys from the file. Delete the file now: it holds them in plain text.": "已从文件添加 %d 个 API 密钥。文件里的密钥是明文，请现在删掉它。",
-  "Could not save an API key in the Keychain: %v": "无法把 API 密钥存进钥匙串：%v"
+  "Could not save an API key in the Keychain: %v": "无法把 API 密钥存进钥匙串：%v",
+  "Added 1 API key from the file. Delete the file now: it holds it in plain text.": "已从文件添加 1 个 API 密钥。文件里的密钥是明文，请现在删掉它。"
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VoxtBridge
 import VoxtKit
 
@@ -47,7 +48,22 @@ public struct RootView: View {
         } message: {
             Text(model.libraryMessage ?? "")
         }
-        .task { await model.loadCatalogues() }
+        .fileImporter(isPresented: $model.choosingLibrary, allowedContentTypes: [.voxtLibrary]) { result in
+            if case let .success(url) = result {
+                Task { await model.openLibrary(url) }
+            }
+        }
+        .alert(L("Import these settings?"), isPresented: Binding(get: { model.pendingLibrary != nil }, set: { if !$0 { model.cancelLibrary() } })) {
+            Button(L("Import")) { model.confirmLibrary() }
+                .accessibilityIdentifier("library.confirm")
+            Button(L("Cancel"), role: .cancel) { model.cancelLibrary() }
+        } message: {
+            Text(model.pendingLibrarySummary)
+        }
+        .task {
+            AppModel.removeExports() // a file left by the last run may hold API keys
+            await model.loadCatalogues()
+        }
     }
 }
 

@@ -76,10 +76,15 @@ func (a *app) importLibrary() {
 // its history, meetings and other settings stay.
 func (a *app) importSettings() {
 	chooseLibraryFile(a, func(src string) {
-		repo, kr := a.lib.store.Dictionary(), a.keys
+		repo, docs, kr := a.lib.store.Dictionary(), a.lib.store.Documents(), a.keys
+		loaded := a.snip.loaded
 		a.async(func() {
 			ctx := context.Background()
 			lib, err := datadir.ReadPortable(ctx, src)
+			var stored snippet.List
+			if err == nil && !loaded {
+				stored, err = readSnippets(ctx, docs)
+			}
 			terms := 0
 			var keys []string
 			var keyErr error
@@ -87,7 +92,7 @@ func (a *app) importSettings() {
 				terms, err = mergeLibraryTerms(ctx, repo, lib.Terms)
 			}
 			if err == nil { // a key the Keychain refuses does not stop the rest
-				keys, keyErr = importKeys(kr, lib.Keys)
+				keys, keyErr = importKeys(kr, lib.Keys, lib.Settings)
 			}
 			a.post(func() {
 				if err != nil {
@@ -95,8 +100,11 @@ func (a *app) importSettings() {
 					return
 				}
 				a.updateSettings(lib.Settings.Apply)
+				if !a.snip.loaded { // the snippets page has not read them: take what the store held
+					a.snip.list, a.snip.loaded = stored, true
+				}
 				snippets := 0
-				if a.snip.loaded && len(lib.Snippets) > 0 {
+				if len(lib.Snippets) > 0 {
 					n := time.Now().UnixNano()
 					list, added, updated := snippet.Merge(a.snip.list, lib.Snippets, func() string {
 						n++
@@ -110,7 +118,11 @@ func (a *app) importSettings() {
 				a.toast(i18n.T("Imported the settings: %d terms and %d snippets new or updated.", terms, snippets))
 				if len(keys) > 0 {
 					a.loadKeyMasks(keys)
-					a.toast(i18n.T("Added %d API keys from the file. Delete the file now: it holds them in plain text.", len(keys)))
+					msg := i18n.T("Added %d API keys from the file. Delete the file now: it holds them in plain text.", len(keys))
+					if len(keys) == 1 {
+						msg = i18n.T("Added 1 API key from the file. Delete the file now: it holds it in plain text.")
+					}
+					a.toast(msg)
 				}
 				if keyErr != nil {
 					a.toast(i18n.T("Could not save an API key in the Keychain: %v", keyErr))
@@ -137,16 +149,26 @@ func mergeLibraryTerms(ctx context.Context, repo store.Dictionary, in []store.Te
 func (a *app) exportSettings(withKeys bool) {
 	name := "Voxt-settings-" + time.Now().Format("2006-01-02") + ".voxtlibrary"
 	chooseExportFile(a, i18n.T("Export settings"), name, func(dst string) {
-		lib := datadir.PortableLibrary{Settings: settings.PortableOf(a.prefs), Snippets: slices.Clone(a.snip.list.Snippets)}
-		repo, kr, prefs := a.lib.store.Dictionary(), a.keys, a.prefs
+		lib := datadir.PortableLibrary{Settings: settings.PortableOf(a.prefs)}
+		loaded, list := a.snip.loaded, slices.Clone(a.snip.list.Snippets) // the page's list holds edits not yet saved
+		repo, docs, kr, prefs := a.lib.store.Dictionary(), a.lib.store.Documents(), a.keys, a.prefs
 		a.async(func() {
 			ctx := context.Background()
 			if withKeys {
 				lib.Keys = portableKeys(kr, prefs)
 			}
-			terms, err := repo.List(ctx, "")
+			var err error
+			lib.Snippets = list
+			if !loaded {
+				var l snippet.List
+				l, err = readSnippets(ctx, docs)
+				lib.Snippets = l.Snippets
+			}
 			if err == nil {
-				lib.Terms, err = terms, datadir.WritePortable(ctx, lib, dst)
+				lib.Terms, err = repo.List(ctx, "")
+			}
+			if err == nil {
+				err = datadir.WritePortable(ctx, lib, dst)
 			}
 			a.post(func() {
 				if err != nil {
@@ -176,12 +198,15 @@ func portableKeys(kr keyring, p settings.Settings) map[string]string {
 	return keys
 }
 
-// importKeys saves the file's API keys this Mac has none for: a key set
-// here stays. It returns the accounts it saved.
-func importKeys(kr keyring, in map[string]string) ([]string, error) {
+// importKeys saves the file's API keys this Mac has none for, for the
+// services p sets up: a key set here stays, and an account for anything
+// else is ignored. It returns the accounts it saved.
+func importKeys(kr keyring, in map[string]string, p settings.Portable) ([]string, error) {
 	var added []string
 	for _, acct := range slices.Sorted(maps.Keys(in)) {
-		if have, err := kr.Get(acct); err == nil && have != "" || in[acct] == "" {
+		known := slices.ContainsFunc(p.LLM, func(pr settings.Provider) bool { return providers.Account(local.LLM, pr.ID) == acct }) ||
+			slices.ContainsFunc(p.ASR, func(pr settings.Provider) bool { return providers.Account(local.ASR, pr.ID) == acct })
+		if have, err := kr.Get(acct); !known || err == nil && have != "" || in[acct] == "" {
 			continue
 		}
 		kind, id, _ := strings.Cut(acct, ".")

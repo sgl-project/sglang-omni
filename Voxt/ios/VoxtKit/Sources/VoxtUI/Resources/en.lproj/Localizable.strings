@@ -135,3 +135,11 @@
 "Include API keys" = "Include API keys";
 "The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported." = "The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported.";
 "Added %d API keys from the file. Delete the file now: it holds them in plain text." = "Added %d API keys from the file. Delete the file now: it holds them in plain text.";
+"Import these settings?" = "Import these settings?";
+"Import" = "Import";
+"These settings replace this iPhone's languages, prompts and models; dictionary terms and snippets are added." = "These settings replace this iPhone's languages, prompts and models; dictionary terms and snippets are added.";
+"its usual address" = "its usual address";
+"Language model: %@, at %@" = "Language model: %@, at %@";
+"Speech recognition: %@, at %@" = "Speech recognition: %@, at %@";
+"The file holds API keys; only those this iPhone has not got are saved." = "The file holds API keys; only those this iPhone has not got are saved.";
+"Added 1 API key from the file. Delete the file now: it holds it in plain text." = "Added 1 API key from the file. Delete the file now: it holds it in plain text.";

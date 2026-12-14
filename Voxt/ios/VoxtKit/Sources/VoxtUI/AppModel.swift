@@ -205,11 +205,11 @@ public final class AppModel: ObservableObject {
         languages.first { $0.code == code }?.displayName(chinese: showsChinese) ?? code
     }
 
-    /// Takes the settings of a library file: the Mac's Settings → Storage →
-    /// Export settings (or Export library), or this app's export, opened
-    /// from AirDrop, Files or the import button. A copy is read: the file
-    /// may sit where the app may only read.
-    public func importLibrary(from url: URL) async throws -> LibraryImport {
+    /// Reads a library file: the Mac's Settings → Storage → Export settings
+    /// (or Export library), or this app's export, opened from AirDrop, Files
+    /// or the import button. A copy is read: the file may sit where the app
+    /// may only read.
+    func readLibraryFile(_ url: URL) async throws -> Library {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -217,11 +217,16 @@ public final class AppModel: ObservableObject {
         defer { try? FileManager.default.removeItem(at: dir) }
         let copy = dir.appendingPathComponent("import.voxtlibrary")
         try FileManager.default.copyItem(at: url, to: copy)
-        let library = try await core.readLibrary(at: copy.path)
+        return try await core.readLibrary(at: copy.path)
+    }
+
+    /// Takes library's settings, and the API keys in it this iPhone has
+    /// none for.
+    func applyLibrary(_ library: Library) throws -> LibraryImport {
         var next = settings
         var result = next.apply(library)
         for (account, key) in (library.keys ?? [:]).sorted(by: { $0.key < $1.key })
-        where !key.isEmpty && (keys.key(account) ?? "").isEmpty { // a key set here stays
+        where !key.isEmpty && (keys.key(account) ?? "").isEmpty && Self.libraryAccounts(next).contains(account) { // a key set here stays
             try keys.setKey(key, for: account)
             result.keys += 1
         }
@@ -230,35 +235,91 @@ public final class AppModel: ObservableObject {
         return result
     }
 
+    /// The Keychain accounts of the services s uses: the only keys a file may bring.
+    static func libraryAccounts(_ s: AppSettings) -> [String] {
+        var accounts = [KeyAccount.languageModel(s.languageModel.preset)]
+        if s.speech.engine == .remote { accounts.append(KeyAccount.speech(s.speech.preset)) }
+        return accounts
+    }
+
     /// Writes these settings as a library file for the Mac (Settings →
     /// Storage → Import settings) or another iPhone; API keys stay here
     /// unless includeKeys.
     public func exportLibrary(includeKeys: Bool = false) async throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
-        try? FileManager.default.removeItem(at: dir)
+        Self.removeExports()
+        let dir = Self.exportDirectory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let day = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
         let url = dir.appendingPathComponent("Voxt-iPhone-settings-\(day).voxtlibrary")
         var library = settings.library
         if includeKeys {
-            var accounts = [KeyAccount.languageModel(settings.languageModel.preset)]
-            if settings.speech.engine == .remote { accounts.append(KeyAccount.speech(settings.speech.preset)) }
-            library.keys = Dictionary(uniqueKeysWithValues: accounts.compactMap { a in keys.key(a).flatMap { $0.isEmpty ? nil : (a, $0) } })
+            library.keys = Dictionary(uniqueKeysWithValues: Self.libraryAccounts(settings).compactMap { a in keys.key(a).flatMap { $0.isEmpty ? nil : (a, $0) } })
         }
         try await core.writeLibrary(library, to: url.path)
         return url
     }
 
+    static let exportDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
+
+    /// Deletes the files exportLibrary made: one may hold API keys in plain
+    /// text. Called before each export, when the settings screen goes and
+    /// when the app starts.
+    public static func removeExports() {
+        try? FileManager.default.removeItem(at: exportDirectory)
+    }
+
     /// The message after a library file was opened (RootView shows it).
     @Published public var libraryMessage: String?
+    /// The file picker for a library file is up (RootView shows it: a
+    /// picker on a row inside a Form never appears).
+    @Published public var choosingLibrary = false
+    /// A library file read and waiting for the user's yes (RootView asks).
+    @Published public private(set) var pendingLibrary: Library?
 
-    /// Imports the library file at url and says what came in, and what is
-    /// still to do here: the API key never travels.
+    /// Reads the library file at url and asks before taking it: a file
+    /// from AirDrop must not change the settings unseen.
     public func openLibrary(_ url: URL) async {
         do {
-            let r = try await importLibrary(from: url)
+            pendingLibrary = try await readLibraryFile(url)
+        } catch {
+            libraryMessage = L("Could not import the settings: %@", error.localizedDescription)
+        }
+    }
+
+    /// What taking the pending file changes, for the question.
+    var pendingLibrarySummary: String {
+        guard let l = pendingLibrary else { return "" }
+        var next = settings
+        _ = next.apply(l)
+        var lines = [L("These settings replace this iPhone's languages, prompts and models; dictionary terms and snippets are added.")]
+        if l.languageModel != nil {
+            let name = presets.first { $0.id == next.languageModel.preset }?.name ?? next.languageModel.preset
+            let address = next.languageModel.baseURL.isEmpty ? L("its usual address") : next.languageModel.baseURL
+            lines.append(L("Language model: %@, at %@", name, address))
+        }
+        if l.speech != nil {
+            let address = next.speech.endpoint.isEmpty ? L("its usual address") : next.speech.endpoint
+            lines.append(L("Speech recognition: %@, at %@", next.speech.preset, address))
+        }
+        if let n = l.keys?.count, n > 0 {
+            lines.append(L("The file holds API keys; only those this iPhone has not got are saved."))
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    public func cancelLibrary() { pendingLibrary = nil }
+
+    /// Takes the pending file and says what came in, and what is still to
+    /// do here.
+    public func confirmLibrary() {
+        guard let library = pendingLibrary else { return }
+        pendingLibrary = nil
+        do {
+            let r = try applyLibrary(library)
             var lines = [L("Imported the settings: %d terms and %d snippets new or updated.", r.terms, r.snippets)]
-            if r.keys > 0 {
+            if r.keys == 1 {
+                lines.append(L("Added 1 API key from the file. Delete the file now: it holds it in plain text."))
+            } else if r.keys > 1 {
                 lines.append(L("Added %d API keys from the file. Delete the file now: it holds them in plain text.", r.keys))
             }
             if r.keptSpeech {
