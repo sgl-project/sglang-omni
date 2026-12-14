@@ -8,11 +8,11 @@ maxdepth: 1
 titlesonly: true
 ---
 
+../cosmos3_nano.md
+../nemotron_diarization.md
 ../nemotron3_5_asr.md
 ../nemotron_transcribe.md
 ../parakeet_tdt.md
 ../nemotron_voicechat.md
 ../personaplex.md
-../cosmos3_nano.md
-../nemotron_diarization.md
 ```

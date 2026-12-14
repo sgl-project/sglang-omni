@@ -77,6 +77,7 @@ _BAD_REQUEST_MARKERS = (
     "Ming 3 ASR request:",
     "Parakeet TDT request:",
     "YuE2 request:",
+    "Magenta RT3 request:",
     "; packaged voices:",
     "Native generation request ",
     "Native chat request rejected: ",
