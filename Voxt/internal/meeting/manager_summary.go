@@ -73,7 +73,6 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 	}
 	tuning := m.cfg.tuning()
 	chars := settings.Or(tuning.SummaryChars, SummaryChars(length))
-	mainLang := m.mainLanguage(live)
 	if activeID == meetingID {
 		m.mu.Lock()
 		m.state = StateFinishing
@@ -104,6 +103,7 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 		m.cfg.Log("meeting summary: the parts asked while it recorded are not used, the whole meeting is asked")
 	}
 	if !went {
+		mainLang := m.mainLanguage(live)
 		sum, err = generateSummary(ctx, chat, tpl, mainLang, record, first, m.cfg.together(), chars, draft)
 		if !local && first != window && tooLong(err) {
 			sum, err = generateSummary(ctx, chat, tpl, mainLang, record, window, m.cfg.together(), chars, draft)
@@ -198,12 +198,11 @@ func (m *Manager) mainLanguage(segs []Segment) string {
 	return transcriptLanguage
 }
 
-// Leave out "on" and "a": French "on a" and Spanish "a" can otherwise
-// make a short meeting look English.
+// Shared words like Portuguese "do" and Dutch "we" and "is" can make
+// a short opening look English before the meeting gets going.
 var englishWords = map[string]bool{
-	"the": true, "and": true, "to": true, "of": true, "is": true, "it": true,
-	"that": true, "we": true, "you": true, "i": true, "in": true, "for": true, "this": true,
-	"be": true, "so": true, "do": true, "have": true, "will": true, "are": true,
+	"the": true, "and": true, "that": true, "this": true, "with": true,
+	"have": true, "are": true, "you": true, "for": true, "will": true,
 }
 
 // writtenLanguage is the language most of segs is written in, "zh", "ja",

@@ -174,30 +174,40 @@ func TestSummaryInWindowsTuned(t *testing.T) {
 	}
 }
 
-// TestSummaryWhileRecordingNamesLanguage: with no main language set, the
-// summary asked while it records names the language of the lines so far,
-// as the summary after the end does, and keeps it for every turn.
+// Keep the first language we can name, even if the opening was inconclusive.
 func TestSummaryWhileRecordingNamesLanguage(t *testing.T) {
-	m := &Manager{}
-	s := newLiveSummary(settings.MeetingTuning{SummaryLive: summaryLiveNotes, SummaryLiveMinutes: 5}, "", m.mainLanguage)
-	defer s.cancel()
-	s.feed([]Segment{
-		{Source: SourceMic, Start: 0, Text: "Let's lock the budget next week."},
-		{Source: SourceMic, Start: 6 * time.Minute, Text: "Sure, I will follow up with finance on that."},
-		{Source: SourceMic, Start: 11 * time.Minute, Text: "我们下周把预算定下来。好的，财务那边我来跟进。我们下周把预算定下来。"},
-	})
-	chat := &liveSumChat{}
-	s.advance(chat, nil)
-	s.mu.Lock()
-	tail := s.tail
-	s.mu.Unlock()
-	<-tail
-	if len(chat.sums) != 2 {
-		t.Fatalf("%d parts asked, want 2", len(chat.sums))
-	}
-	for i, r := range chat.sums {
-		if got := lastMessage(r); !strings.Contains(got, "User's main language:\nEnglish") {
-			t.Errorf("part %d does not name English:\n%s", i+1, got)
-		}
+	const en = "We will lock the budget next week."
+	const zh = "我们下周把预算定下来。好的，财务那边我来跟进。我们下周把预算定下来。"
+	const intro = "okay hello testing"
+	for _, tc := range []struct {
+		name  string
+		lines [3]string
+		want  [3]string
+	}{
+		{"early", [3]string{en, en, zh}, [3]string{"English", "English", "English"}},
+		{"late", [3]string{intro, en, zh}, [3]string{transcriptLanguage, "English", "English"}},
+		{"last", [3]string{intro, intro, zh}, [3]string{transcriptLanguage, transcriptLanguage, "Chinese"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Manager{}
+			s := newLiveSummary(settings.MeetingTuning{SummaryLive: summaryLiveNotes, SummaryLiveMinutes: 5}, "", m.mainLanguage)
+			defer s.cancel()
+			lines := []Segment{
+				{Source: SourceMic, Text: tc.lines[0]},
+				{Source: SourceMic, Start: 6 * time.Minute, Text: tc.lines[1]},
+				{Source: SourceMic, Start: 11 * time.Minute, Text: tc.lines[2]},
+			}
+			s.feed(lines)
+			chat := &liveSumChat{}
+			s.advance(chat, nil)
+			if _, ok := s.finish(t.Context(), chat, lines, nil, 0, nil); !ok || len(chat.sums) != len(tc.want) {
+				t.Fatalf("finished=%v, got %d requests, want 3", ok, len(chat.sums))
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(lastMessage(chat.sums[i]), "User's main language:\n"+want) {
+					t.Errorf("part %d: expected %q", i+1, want)
+				}
+			}
+		})
 	}
 }

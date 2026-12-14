@@ -48,7 +48,7 @@ type liveSummary struct {
 	every    time.Duration
 	template string
 	name     func([]Segment) string // names the summary's language from the lines so far (Manager.mainLanguage)
-	language string                 // named at the first part, then kept for every turn
+	language string                 // keep the first concrete language for later turns
 	chars    int                    // settings.MeetingTuning.SummaryChars, which the warm-up's prompt carries as the summary's
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -115,10 +115,13 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 		byStart := func(a, b Segment) int { return int(a.Start - b.Start) }
 		slices.SortStableFunc(sofar, byStart)
 		slices.SortStableFunc(part, byStart)
-		if s.language == "" {
-			s.language = s.name(sofar)
-		}
 		language := s.language
+		if language == "" {
+			language = s.name(sofar)
+			if language != transcriptLanguage {
+				s.language = language
+			}
+		}
 		before, done := s.tail, make(chan struct{})
 		s.tail = done
 		go func() {
@@ -213,6 +216,9 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 		if l.Start >= from {
 			rest = append(rest, l)
 		}
+	}
+	if language == "" {
+		language = s.name(segs)
 	}
 	record := TranscriptRecord(rest, names)
 	if s.mode == summaryLiveNotes {
