@@ -292,6 +292,8 @@ test("the minimum speech reaches the VAD under any turn type, survives a reload,
   typeMinSpeech(ui, "5000");
   assert.equal(ui.setMinSpeech.value, "1000");
   assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 1000);
+  typeMinSpeech(ui, "1e2");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 100);
   typeMinSpeech(ui, "-32");
   assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 0);
   typeMinSpeech(ui, "");

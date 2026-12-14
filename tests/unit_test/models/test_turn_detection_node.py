@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from sglang_omni.audio.segmentation import (
     EMPTY_UTTERANCE,
@@ -35,6 +36,7 @@ from sglang_omni.models.streaming_cascade.config import CascadeSessionNodeConfig
 from sglang_omni.models.turn_detection.node import (
     SMART_TURN_MODEL_REPO,
     TURN_DETECTION_STAGE,
+    TurnDetectionStageConfig,
     turn_detection_stage,
 )
 from sglang_omni.models.turn_detection.session import TurnDetectionHooks
@@ -586,6 +588,14 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
     )
 
 
+def test_the_turn_detection_factory_rejects_a_minimum_speech_above_the_cap() -> None:
+    stage = turn_detection_stage().model_dump()
+    with pytest.raises(ValidationError):
+        TurnDetectionStageConfig.model_validate(
+            {**stage, "factory": {**stage["factory"], "min_speech_duration_ms": 1001}}
+        )
+
+
 def test_server_vad_matches_standalone_vad_across_append_partitions() -> None:
     pcm = pcm_frames([True] * 6 + [False] * 7 + [True] * 4 + [False] * 8)
     total_samples = len(pcm) // 2
@@ -655,7 +665,7 @@ def test_server_vad_matches_standalone_vad_across_append_partitions() -> None:
 def test_client_vad_overrides_apply_without_changing_semantic_candidate_silence() -> (
     None
 ):
-    """Every detector setting a session.update accepts reaches the detector, and under semantic_vad all but the silence."""
+    """Session overrides keep the semantic silence and reject a minimum over 1000 ms."""
     node = Node(
         mode=SERVER_VAD,
         vad_config=VADConfig(
@@ -681,6 +691,11 @@ def test_client_vad_overrides_apply_without_changing_semantic_candidate_silence(
     for settings in (server_settings, semantic_settings):
         SessionUpdateRequest.model_validate(
             {"session": {"audio": {"input": {"turn_detection": settings}}}}
+        )
+    too_long = {**server_settings, "min_speech_duration_ms": 1001}
+    with pytest.raises(ValidationError):
+        SessionUpdateRequest.model_validate(
+            {"session": {"audio": {"input": {"turn_detection": too_long}}}}
         )
     node.control(CONFIGURE, turn_detection=server_settings)
     config = node.session.detector_session.detector.config

@@ -41,7 +41,7 @@ const EAGERNESS_LEVELS = ["low", "medium", "high"];
 // Note (ruoyu): the VAD node's own default in sglang_omni/models/vad/node.py. A profile that runs its vad stage with a shorter
 // pause for an end-of-turn model (base-clone: 160 ms) would otherwise cut a bare server_vad pick at every short pause.
 const SERVER_VAD_SILENCE_MS = 800;
-// Note (wenyao): interrupting a reply waits this long, and the recognizer's 2000 ms of audio before speech.started must still reach where the speech began.
+// Note (wenyao): Match MinimumSpeechDurationMs in sglang_omni/audio/segmentation.py.
 const MAX_MIN_SPEECH_MS = 1000;
 
 // Float32 mono samples at 16 kHz -> the {media_type, data} WAV the server accepts.
@@ -406,7 +406,7 @@ export class Settings {
     });
     ui.setThreshold.addEventListener("change", () => { ui.setThreshold.value = this.state.turn.threshold; });
     ui.setMinSpeech.addEventListener("input", () => {
-      const minSpeechMs = parseInt(ui.setMinSpeech.value, 10);
+      const minSpeechMs = Math.round(parseFloat(ui.setMinSpeech.value));
       this.state.turn.minSpeechMs = Number.isFinite(minSpeechMs) ? String(Math.min(Math.max(minSpeechMs, 0), MAX_MIN_SPEECH_MS)) : "";
       this.save();
     });

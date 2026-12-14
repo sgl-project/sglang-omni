@@ -7,6 +7,7 @@ import types
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from sglang_omni.audio.vad import (
     VAD_FRAME_SAMPLES,
@@ -243,6 +244,8 @@ def test_configure_changes_the_turn_detection_of_one_session_only():
         },
     )
     assert a.detector.config == VADConfig(silence_duration_ms=160)
+    with pytest.raises(ValidationError):
+        a.control(CONFIGURE, turn_detection={"min_speech_duration_ms": 1001})
     with pytest.raises(ValueError, match="turn_detection must be an object"):
         a.control(CONFIGURE, turn_detection=3)
 
@@ -430,6 +433,8 @@ def test_a_pause_marked_complete_ends_the_utterance_sooner_and_a_mark_for_anothe
                 pass
             unit += 1
     assert stopped_in_units == [stopped_in_unit]
+
+
 def frame(amplitude: int) -> bytes:
     return np.full(VAD_FRAME_SAMPLES, amplitude, dtype="<i2").tobytes()
 
@@ -489,6 +494,10 @@ def test_the_vad_stage_factory_sets_the_minimum_speech_of_its_sessions():
     )
     hooks = create_scheduler(**resolve_stage_typed_kwargs(stage)).session_hooks
     assert hooks.config.min_speech_duration_ms == 96
+    with pytest.raises(ValidationError):
+        VADStageConfig.model_validate(
+            {**vad_stage().model_dump(), "factory": {"min_speech_duration_ms": 1001}}
+        )
 
 
 def test_the_vad_stage_ignores_background_voices_unless_its_factory_sets_null():

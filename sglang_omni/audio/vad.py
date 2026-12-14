@@ -296,7 +296,6 @@ class StreamingVAD:
                     del self.run_frame_powers[:-window_frames]
                     if len(self.run_frame_powers) < window_frames:
                         pass
-                    # note (wenyao): The margin judges the whole window, so one loud frame of a far voice does not start speech.
                     elif self.is_background(sum(self.run_frame_powers) / window_frames):
                         pass
                     else:

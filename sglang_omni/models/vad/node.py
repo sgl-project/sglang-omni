@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pydantic import Field
 
+from sglang_omni.audio.segmentation import MinimumSpeechDurationMs
 from sglang_omni.config.schema import FactoryArgs, StageConfig
 from sglang_omni.proto.streams import (
     COMMIT,
@@ -45,7 +46,7 @@ class VADFactoryArgs(FactoryArgs):
     background_margin_db: float | None = Field(default=6.0, ge=0)
     # Silence after which the stage reports a speech.paused inside the graph, so the recognizer may transcribe the utterance before its speech.stopped; None reports none.
     pause_duration_ms: int | None = Field(default=None, gt=0)
-    min_speech_duration_ms: int | None = Field(default=None, ge=0)
+    min_speech_duration_ms: MinimumSpeechDurationMs | None = None
     max_open_sessions: int | None = Field(default=None, ge=1)
     max_concurrency: int | None = Field(default=None, ge=1)
 
