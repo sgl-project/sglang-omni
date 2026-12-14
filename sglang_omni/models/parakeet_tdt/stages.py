@@ -7,6 +7,7 @@ import time
 from importlib.util import find_spec
 from typing import Literal
 
+import numpy as np
 import torch
 from pydantic import BaseModel, Field
 from transformers import (
@@ -87,7 +88,7 @@ def encoder_feed_forward_linear(module: torch.nn.Module, name: str) -> bool:
 class ParakeetTdtParameters(BaseModel):
     """Reject decoding controls that greedy TDT cannot honor."""
 
-    language: Literal["auto"] | None = None
+    language: str | None = Field(default=None, pattern=r"^(auto|[a-z]{2})$")
     task: Literal["transcribe"] = "transcribe"
     temperature: Literal[0.0] | None = None
     prompt: Literal[""] | None = None
@@ -111,8 +112,20 @@ class ParakeetTdtRunner:
         max_new_tokens: int | None,
         quantization: Literal["none", "fp8", "nvfp4"] | None = None,
         compile_feed_forward: bool = False,
+        max_audio_seconds: float = MAX_AUDIO_DURATION_SECONDS,
+        leading_silence_seconds: float = 0.0,
     ) -> None:
         self.device: torch.device = torch.device(device)
+        if not math.isfinite(max_audio_seconds) or not 0 < max_audio_seconds <= 120:
+            raise ValueError("max_audio_seconds must be finite and within (0, 120]")
+        elif (
+            not math.isfinite(leading_silence_seconds)
+            or not 0 <= leading_silence_seconds <= 5
+        ):
+            raise ValueError("leading_silence_seconds must be finite and within [0, 5]")
+        else:
+            self.max_audio_seconds = max_audio_seconds
+            self.leading_silence_samples = round(leading_silence_seconds * SAMPLE_RATE)
         quantization = "none" if quantization is None else quantization
         if quantization not in {"none", "fp8", "nvfp4"}:
             raise ValueError(f"Unsupported TDT quantization: {quantization}")
@@ -212,7 +225,7 @@ class ParakeetTdtRunner:
                     payload,
                     source_name="Parakeet TDT",
                     target_sample_rate=SAMPLE_RATE,
-                    max_duration_s=MAX_AUDIO_DURATION_SECONDS,
+                    max_duration_s=self.max_audio_seconds,
                 )
             except ValueError as error:
                 results[index] = ValueError(f"Parakeet TDT request: {error}")
@@ -226,8 +239,16 @@ class ParakeetTdtRunner:
                 groups.setdefault(token_limit, []).append(index)
 
         for token_limit, indices in groups.items():
+            waveforms = [prepared_audio[index].waveform for index in indices]
+            if self.leading_silence_samples:
+                waveforms = [
+                    np.pad(waveform, (self.leading_silence_samples, 0))
+                    for waveform in waveforms
+                ]
+            else:
+                pass
             inputs = self.feature_extractor(
-                [prepared_audio[index].waveform for index in indices],
+                waveforms,
                 sampling_rate=SAMPLE_RATE,
                 padding=True,
                 return_attention_mask=True,
@@ -277,6 +298,8 @@ def create_parakeet_tdt_executor(
     max_new_tokens: int | None = None,
     quantization: Literal["none", "fp8", "nvfp4"] | None = None,
     compile_feed_forward: bool = False,
+    max_audio_seconds: float = MAX_AUDIO_DURATION_SECONDS,
+    leading_silence_seconds: float = 0.0,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     if max_batch_size < 1 or (max_new_tokens is not None and max_new_tokens < 1):
         raise ValueError("Batch size and output-token limits must be positive")
@@ -290,6 +313,8 @@ def create_parakeet_tdt_executor(
             max_new_tokens=max_new_tokens,
             quantization=quantization,
             compile_feed_forward=compile_feed_forward,
+            max_audio_seconds=max_audio_seconds,
+            leading_silence_seconds=leading_silence_seconds,
         )
         return SimpleScheduler(
             runner,

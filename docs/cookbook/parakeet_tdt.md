@@ -42,9 +42,15 @@ curl http://localhost:8000/v1/audio/transcriptions \
 
 Audio is decoded and resampled to mono 16 kHz. The HTTP layer chunks recordings longer than 30 seconds to bound encoder attention memory. Direct stage requests must fit within that limit. JSON, text, and verbose JSON responses use the shared transcription API; verbose JSON's whole-clip segment is not a model-derived timestamp.
 
+### Bark checkpoints and shared registration
+
+The same package and architecture registration serves standard Transformers-format TDT fine-tunes, including Bark 3.0 Pro. To match Bark's reference preprocessing, explicitly set `--asr.factory.leading_silence_seconds 0.25`. It defaults to zero for standard Parakeet; do not silently change preprocessing for every checkpoint. Compact Bark-only checkpoint formats are not supported.
+
+The stage's `max_audio_seconds` setting can impose a smaller per-stage limit. Increasing it does not increase the shared HTTP chunk limit; keep the HTTP chunk size within the stage limit. Encoder memory grows quadratically with clip duration. This package is the unified implementation for the overlapping TDT support proposals rather than an additional architecture registration.
+
 ## Supported controls
 
-Decoding is greedy. Leave `language` unset or use `auto`: TDT does not accept a language hint, and this integration does not run a separate language-identification model. Nonzero temperature, nonempty prompts, translation, beam search, language identification, and model-derived segment timestamps are rejected rather than silently ignored.
+Decoding is greedy. Leave `language` unset or use `auto`. A two-letter language code is accepted for API compatibility but does not steer decoding; this integration does not run a separate language-identification model or report a detected language. Nonzero temperature, nonempty prompts, translation, beam search, language identification, and model-derived segment timestamps are rejected rather than silently ignored.
 
 An optional positive `max_new_tokens` limits each request's generation. Requests with different token limits are decoded in separate batches, preserving their individual limits. A limit that is too small can truncate the transcript.
 

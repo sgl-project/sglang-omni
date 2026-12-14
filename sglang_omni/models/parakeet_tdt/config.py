@@ -14,6 +14,8 @@ class ParakeetTdtFactoryArgs(FactoryArgs):
     dtype: Literal["float32", "float16", "bfloat16"] | None = None
     quantization: Literal["none", "fp8", "nvfp4"] | None = None
     compile_feed_forward: bool = False
+    max_audio_seconds: float = Field(default=MAX_AUDIO_DURATION_SECONDS, gt=0, le=120)
+    leading_silence_seconds: float = Field(default=0.0, ge=0, le=5)
 
 
 class ParakeetTdtStageConfig(StageConfig):

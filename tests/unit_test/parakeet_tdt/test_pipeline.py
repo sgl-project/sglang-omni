@@ -87,7 +87,7 @@ def test_nvfp4_requires_fused_quantizer(monkeypatch: pytest.MonkeyPatch) -> None
     [
         {"temperature": 0.5},
         {"prompt": "hint"},
-        {"language": "en"},
+        {"language": "not-a-language-code"},
         {"task": "translate"},
         {"beam_width": 2},
         {"segment_timestamps": True},

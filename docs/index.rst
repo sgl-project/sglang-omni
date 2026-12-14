@@ -208,6 +208,7 @@ Community & Resources
    cookbook/companies/minimax.md
    cookbook/companies/mistral_ai.md
    cookbook/companies/nvidia.md
+   cookbook/parakeet_tdt.md
    cookbook/companies/openai.md
    cookbook/companies/openbmb.md
    cookbook/companies/openmoss.md
