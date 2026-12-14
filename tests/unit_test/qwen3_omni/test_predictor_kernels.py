@@ -875,8 +875,10 @@ def test_decode_attention_tracks_fp32_and_reads_no_slot_past_a_rows_position(
 @accelerator
 @pytest.mark.accelerator
 @pytest.mark.usefixtures("published_server_args")
+@pytest.mark.parametrize("capture_with_sampled_rows", [True, False])
 def test_captured_predictor_step_replays_fresh_inputs_as_the_torch_codebook_ops_do(
     monkeypatch: pytest.MonkeyPatch,
+    capture_with_sampled_rows: bool,
 ) -> None:
     device = torch.device("cuda")
     vocab, rows = 2048, 3
@@ -898,15 +900,15 @@ def test_captured_predictor_step_replays_fresh_inputs_as_the_torch_codebook_ops_
         MAX_BS, NUM_CODE_GROUPS, device=device, dtype=torch.long
     )
     talker.output_embeds = torch.zeros(MAX_BS, HIDDEN, device=device, dtype=DTYPE)
+    replay_top_ks = torch.tensor([1, 50, 50, 1], device=device, dtype=torch.long)
+    replay_top_ps = torch.tensor(
+        [1.0, 0.8, 0.8, 1.0], device=device, dtype=torch.float32
+    )
     talker.predictor_temperatures = torch.ones(
         MAX_BS, device=device, dtype=torch.float32
     )
-    talker.predictor_top_ks = torch.tensor(
-        [1, 50, 50, 1], device=device, dtype=torch.long
-    )
-    talker.predictor_top_ps = torch.tensor(
-        [1.0, 0.8, 0.8, 1.0], device=device, dtype=torch.float32
-    )
+    talker.predictor_top_ks = replay_top_ks.clone()
+    talker.predictor_top_ps = replay_top_ps.clone()
     talker.predictor_seeds = torch.tensor(
         [11, 22, 33, 44], device=device, dtype=torch.long
     )
@@ -930,9 +932,21 @@ def test_captured_predictor_step_replays_fresh_inputs_as_the_torch_codebook_ops_
     with torch.cuda.stream(side), torch.no_grad():
         step()
     torch.cuda.current_stream().wait_stream(side)
+    if not capture_with_sampled_rows:
+        talker.predictor_top_ks.fill_(1)
+        talker.predictor_top_ps.fill_(1.0)
+        talker.predictor_has_sampled_rows = False
+    else:
+        pass
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph), torch.no_grad():
         captured_codes, captured_embeds = step()
+    if not capture_with_sampled_rows:
+        talker.predictor_top_ks.copy_(replay_top_ks)
+        talker.predictor_top_ps.copy_(replay_top_ps)
+        talker.predictor_has_sampled_rows = True
+    else:
+        pass
 
     generator = torch.Generator(device=device).manual_seed(33)
     for step_index in range(2):
