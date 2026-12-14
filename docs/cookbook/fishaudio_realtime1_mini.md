@@ -17,43 +17,63 @@ Review the checkpoint code before enabling `trust_checkpoint_code`. Both ATD and
 
 ## Start the three services
 
-The following setup uses two H200 GPUs. Run each service in its own terminal. Keep the original Thinker weights for the audio encoder and allow another 70 GB for the text export.
+The Thinker loads its BF16 text backbone from the original checkpoint in memory. There is no export step and nothing is written to disk; keep the original Thinker checkpoint because the audio encoder and ATD read from it directly. The voice profile skips extended reasoning so the caller can hear a reply before the next turn. To enable reasoning, add `--thinker.factory.enable_thinking true`.
 
-### Thinker on GPU 0
+In BF16 the services need roughly: Thinker ~70 GB, S2-Pro ~27 GB (its smallest KV pool) and the ATD session ~10 GB, about 107 GB together. Two layouts fit this budget. `mem_fraction_static` is a fraction of each card's total memory; if the engine reports that the weights leave no room for the KV cache, raise it, and if a co-located service cannot start, lower it.
 
-Export the text weights once, then start the native SGLang engine. The voice profile skips extended reasoning so the caller can hear a reply before the next turn. To enable reasoning, add `--thinker.factory.enable_thinking true`.
+The session sends each sentence to S2-Pro separately. To keep the same voice across sentences and turns, every request includes the bundled synthetic Vivian recording and its transcript. Start S2-Pro from the repository root so it can read `examples/streaming_cascade/voices/vivian.wav`. To change the voice, set `reference_audio_path` and `reference_text` under `session_nodes.tts` in `examples/fish_realtime/session.yaml`; use a recording you have permission to use and its exact transcript. Without a reference, `voice: default` can drift between speakers.
 
-```bash
-python -m sglang_omni.models.fish_realtime.export_text \
-  --model-path checkpoints/realtime1-mini-thinker \
-  --output checkpoints/realtime1-mini-thinker-srt
-
-CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 sgl-omni serve \
-  --config examples/fish_realtime/thinker.yaml \
-  --thinker.factory.trust_checkpoint_code true \
-  --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
-```
-
-### S2-Pro on GPU 1
-
-The session sends each sentence to S2-Pro separately. To keep the same voice across sentences and turns, every request includes the path to the bundled synthetic Vivian recording and its transcript. Start S2-Pro from the repository root so it can read `examples/streaming_cascade/voices/vivian.wav`.
-
-To change the voice, set `reference_audio_path` and `reference_text` under `session_nodes.tts` in `examples/fish_realtime/session.yaml`. Use a recording you have permission to use and its exact transcript. Without a reference, `voice: default` can sound like a different speaker from one sentence to the next.
-
-```bash
-CUDA_VISIBLE_DEVICES=1 sgl-omni serve --config examples/configs/s2pro_tts.yaml \
-  --model-path checkpoints/s2-pro --model-name fishaudio/s2-pro --host 127.0.0.1 --port 8005
-```
-
-### Session with ATD on GPU 0
-
-Wait for both model lists to return HTTP 200. S2-Pro can take several minutes to compile on its first start.
+Run each service in its own terminal. Wait for both model lists to return HTTP 200 before starting the session; S2-Pro can take a minute to load on its first start.
 
 ```bash
 curl -fsS http://127.0.0.1:8003/v1/models
 curl -fsS http://127.0.0.1:8005/v1/models
+```
 
+### Option A — single H200 (141 GB)
+
+All three services share GPU 0. The ~107 GB total leaves about 30 GB of headroom.
+
+```bash
+# Thinker
 CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/thinker.yaml \
+  --thinker.factory.trust_checkpoint_code true \
+  --thinker.engine.mem_fraction_static 0.55 \
+  --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
+
+# S2-Pro
+CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/configs/s2pro_tts.yaml \
+  --model-path checkpoints/s2-pro --model-name fishaudio/s2-pro \
+  --tts_engine.engine.mem_fraction_static 0.20 --host 127.0.0.1 --port 8005
+
+# Session with ATD
+CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/session.yaml \
+  --model-path "$PWD/checkpoints/realtime1-mini-thinker" \
+  --fish_atd.factory.checkpoint_dir "$PWD/checkpoints/realtime1-mini-atd" \
+  --fish_atd.factory.trust_checkpoint_code true --enable-realtime --host 127.0.0.1 --port 8000
+```
+
+### Option B — two H100 (80 GB each), BF16
+
+The Thinker (~70 GB) takes GPU 0. S2-Pro and the ATD session share GPU 1 (~37 GB together).
+
+```bash
+# Thinker on GPU 0
+CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/thinker.yaml \
+  --thinker.factory.trust_checkpoint_code true \
+  --thinker.engine.mem_fraction_static 0.90 \
+  --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
+
+# S2-Pro on GPU 1
+CUDA_VISIBLE_DEVICES=1 sgl-omni serve --config examples/configs/s2pro_tts.yaml \
+  --model-path checkpoints/s2-pro --model-name fishaudio/s2-pro \
+  --tts_engine.engine.mem_fraction_static 0.35 --host 127.0.0.1 --port 8005
+
+# Session with ATD on GPU 1
+CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 sgl-omni serve \
   --config examples/fish_realtime/session.yaml \
   --model-path "$PWD/checkpoints/realtime1-mini-thinker" \
   --fish_atd.factory.checkpoint_dir "$PWD/checkpoints/realtime1-mini-atd" \
