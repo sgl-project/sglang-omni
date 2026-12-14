@@ -14,7 +14,7 @@ from types import ModuleType
 from typing import Literal, Protocol, TypeAlias, TypeVar
 
 import torch
-from sglang.srt.utils.hf_transformers import (
+from sglang.srt.hf_transformers import (
     CONTEXT_LENGTH_KEYS,
     get_config,
     get_context_length,

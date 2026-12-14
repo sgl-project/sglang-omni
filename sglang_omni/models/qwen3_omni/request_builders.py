@@ -83,8 +83,12 @@ class QwenThinkerRequest(ThinkerRequest):
         self,
         tree_cache: BasePrefixCache | None = None,
         cow_mamba: bool | None = None,
+        *,
+        defer_cow_slot: bool = False,
     ) -> None:
-        super().init_next_round_input(tree_cache, cow_mamba)
+        super().init_next_round_input(
+            tree_cache, cow_mamba, defer_cow_slot=defer_cow_slot
+        )
         multimodal_inputs = self.multimodal_inputs
         if not self.is_retracted or multimodal_inputs is None:
             return
@@ -848,6 +852,7 @@ def build_sglang_thinker_request(
         top_k=top_k,
         min_p=min_p,
         repetition_penalty=repetition_penalty,
+        presence_penalty=params.get("presence_penalty", 0.0),
         stop=stop,
         stop_token_ids=stop_token_ids,
         sampling_seed=seed,
@@ -1165,9 +1170,7 @@ def make_thinker_stream_output_builder(
     def _build_stream_output(
         request_id: str, req_data: SGLangARRequestData, req_output: RequestOutput
     ) -> list[OutgoingMessage]:
-        # note (ratish): a middle chunk of a chunked prefill samples a token the
-        # request discards; streaming it would put a prompt row into the answer
-        if req_data.req.inflight_middle_chunks > 0 or req_output.data is None:
+        if req_output.data is None:
             return []
         else:
             pass

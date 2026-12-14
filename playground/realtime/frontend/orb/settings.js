@@ -109,7 +109,7 @@ export class Settings {
   }
 
   defaults() {
-    return { presetId: "", prompt: this.defaultInstructions, voice: { source: "default" }, voiceName: "", output: "audio", mic: "", sampling: {}, sliceNums: "", turn: { type: "", silenceMs: "", eagerness: "" } };
+    return { presetId: "", prompt: this.defaultInstructions, voice: { source: "default" }, voiceName: "", output: "audio", mic: "", sampling: {}, sliceNums: "", turn: { type: "", silenceMs: "", eagerness: "", threshold: "" } };
   }
 
   save() {
@@ -176,6 +176,10 @@ export class Settings {
     return (this.capabilities && this.capabilities.sampling_parameters) || [];
   }
 
+  get supportsTurnOverrides() {
+    return this.capabilities?.supports_turn_detection_overrides !== false;
+  }
+
   get turnTypes() {
     return ((this.capabilities && this.capabilities.turn_control) || []).filter((type) => type in TURN_TYPE_LABELS);
   }
@@ -216,13 +220,16 @@ export class Settings {
   }
 
   turnDetection() {
-    const { type, silenceMs, eagerness } = this.state.turn;
-    if (!this.turnTypes.includes(type)) return null;
-    const detection = { type };
+    const { type, silenceMs, eagerness, threshold } = this.state.turn;
+    if (!this.turnTypes.length) return null;
+    const detection = this.turnTypes.includes(type) ? { type } : {};
+    if (!this.supportsTurnOverrides) return detection.type ? detection : null;
     const silenceDurationMs = parseInt(silenceMs, 10);
-    if (type === "server_vad" && Number.isFinite(silenceDurationMs)) detection.silence_duration_ms = silenceDurationMs;
-    if (type === "semantic_vad" && EAGERNESS_LEVELS.includes(eagerness)) detection.eagerness = eagerness;
-    return detection;
+    if (detection.type === "server_vad" && Number.isFinite(silenceDurationMs)) detection.silence_duration_ms = silenceDurationMs;
+    if (detection.type === "semantic_vad" && EAGERNESS_LEVELS.includes(eagerness)) detection.eagerness = eagerness;
+    const speechThreshold = parseFloat(threshold);
+    if (Number.isFinite(speechThreshold)) detection.threshold = speechThreshold;
+    return Object.keys(detection).length ? detection : null;
   }
 
   // What the next session sends: instructions, output modalities, turn detection and session.sglang.
@@ -300,10 +307,13 @@ export class Settings {
     ui.turnRow.hidden = !turnTypes.length;
     ui.setTurnType.replaceChildren(new Option("Deployment default", ""), ...turnTypes.map((type) => new Option(TURN_TYPE_LABELS[type], type)));
     ui.setTurnType.value = turnType;
-    ui.silenceRow.hidden = turnType !== "server_vad";
+    ui.silenceRow.hidden = !this.supportsTurnOverrides || turnType !== "server_vad";
     ui.setSilence.value = this.state.turn.silenceMs;
-    ui.eagernessRow.hidden = turnType !== "semantic_vad";
+    ui.eagernessRow.hidden = !this.supportsTurnOverrides || turnType !== "semantic_vad";
     ui.setEagerness.value = this.state.turn.eagerness;
+    ui.setThreshold.closest("label").hidden = !this.supportsTurnOverrides;
+    ui.thresholdHint.hidden = !this.supportsTurnOverrides;
+    ui.setThreshold.value = this.state.turn.threshold ?? "";
     const image = this.capabilities && this.capabilities.input_image_format;
     ui.sliceRow.hidden = !image || !(image.max_slice_nums > 1);
     if (image) {
@@ -382,6 +392,12 @@ export class Settings {
     });
     ui.setSilence.addEventListener("input", () => { this.state.turn.silenceMs = ui.setSilence.value; this.save(); });
     ui.setEagerness.addEventListener("change", () => { this.state.turn.eagerness = ui.setEagerness.value; this.save(); });
+    ui.setThreshold.addEventListener("input", () => {
+      const threshold = parseFloat(ui.setThreshold.value);
+      this.state.turn.threshold = Number.isFinite(threshold) ? String(Math.min(Math.max(threshold, 0), 1)) : "";
+      this.save();
+    });
+    ui.setThreshold.addEventListener("change", () => { ui.setThreshold.value = this.state.turn.threshold; });
     ui.setSlices.addEventListener("change", () => { this.state.sliceNums = ui.setSlices.value; this.save(); });
     ui.setGreedy.addEventListener("change", () => { this.state.sampling.greedy = ui.setGreedy.checked; this.save(); });
     ui.samplingFields.addEventListener("input", (event) => {

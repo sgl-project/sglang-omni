@@ -9,7 +9,6 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
 const (
@@ -112,7 +111,7 @@ type LiveTranslator struct {
 	Chat   TranslationChat
 	Target string
 	// Main is the user's main language when Target is Automatic (Translate's
-	// rule, session.TranslateInto): a line already in Target goes into Main
+	// rule, compose.TranslateInto): a line already in Target goes into Main
 	// instead. "" when the user picked Target: every line goes into it.
 	Main   string
 	OnDone func(segIdx int, translation string)
@@ -200,7 +199,7 @@ func byTarget(batch []Segment, target, main string) []targetGroup {
 	for _, seg := range batch {
 		into := target
 		if main != "" {
-			into = session.TranslateInto(target, main, seg.Text)
+			into = compose.TranslateInto(target, main, seg.Text)
 		}
 		if n := len(groups); n > 0 && groups[n-1].target == into {
 			groups[n-1].segs = append(groups[n-1].segs, seg)

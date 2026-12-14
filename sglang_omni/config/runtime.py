@@ -82,6 +82,14 @@ def resolve_stage_typed_kwargs(stage_cfg: StageConfig) -> dict[str, object]:
     out.update(group.model_extra or {})
     if stage_cfg.engine is not None:
         server_args_overrides = stage_cfg.engine.overrides()
+        _, replica_id = parse_replica_instance_name(stage_cfg.name)
+        if replica_id is not None and server_args_overrides.get("enable_metrics"):
+            server_args_overrides["extra_metric_labels"] = {
+                **(server_args_overrides.get("extra_metric_labels") or {}),
+                "stage_replica": str(replica_id),
+            }
+        else:
+            pass
         if server_args_overrides:
             out["server_args_overrides"] = server_args_overrides
         else:
@@ -99,6 +107,20 @@ def typed_stage_kwarg_path(name: str) -> str:
     else:
         pass
     return f"factory.{name}"
+
+
+def merge_stage_factory_kwargs(
+    kwargs: Mapping[str, object], typed_kwargs: Mapping[str, object]
+) -> dict[str, object]:
+    """Overlay stage settings on author defaults, merging server overrides by key."""
+    merged = {**kwargs, **typed_kwargs}
+    defaults = kwargs.get("server_args_overrides")
+    overrides = typed_kwargs.get("server_args_overrides")
+    if isinstance(defaults, Mapping) and isinstance(overrides, Mapping):
+        merged["server_args_overrides"] = {**defaults, **overrides}
+    else:
+        pass
+    return merged
 
 
 def apply_typed_stage_kwargs(
@@ -121,8 +143,7 @@ def apply_typed_stage_kwargs(
         for parameter in parameters.values()
     )
 
-    out = dict(kwargs)
-    for name, value in typed_kwargs.items():
+    for name in typed_kwargs:
         if name not in parameters and not accepts_any_kwarg:
             raise ValueError(
                 f"Stage {stage_name!r} sets {typed_stage_kwarg_path(name)} "
@@ -132,19 +153,7 @@ def apply_typed_stage_kwargs(
             )
         else:
             pass
-        if (
-            name == "server_args_overrides"
-            and isinstance(value, Mapping)
-            and isinstance(current := out.get(name), Mapping)
-        ):
-            merged = dict(current)
-            merged.update(value)
-            out[name] = merged
-            continue
-        else:
-            pass
-        out[name] = value
-    return out
+    return merge_stage_factory_kwargs(kwargs, typed_kwargs)
 
 
 def resolve_stage_factory_arg_defaults(

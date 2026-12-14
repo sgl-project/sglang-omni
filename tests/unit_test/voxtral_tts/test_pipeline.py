@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import torch
-from sglang.srt.utils.hf_transformers_utils import get_config
+from sglang.srt.hf_transformers import get_config
 
 from sglang_omni.models.voxtral_tts.acoustic_transformer import (
     AudioSpecialTokens,

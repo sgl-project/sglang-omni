@@ -12,6 +12,21 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from sglang.srt.disaggregation.mode import DisaggregationMode
+from sglang.srt.managers.scheduler_components.deferred_responses import (
+    DeferredResponses,
+)
+from sglang.srt.managers.scheduler_components.gc_freezer import GCFreezer
+from sglang.srt.managers.scheduler_components.invariant_checker import (
+    SchedulerInvariantChecker,
+)
+from sglang.srt.managers.scheduler_components.pause_state import PauseState
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    KeyedReqList,
+    ListKind,
+)
+from sglang.srt.managers.scheduler_components.state_check import CheckPhase
 
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.coordinator import Coordinator
@@ -231,7 +246,7 @@ def test_omni_scheduler_update_weights_rejects_active_requests_by_default() -> N
         or (True, "ok")
     )
     scheduler.admin_lock = threading.Lock()
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     scheduler.last_pause_mode = None
     scheduler.async_pending = None
     scheduler.resolve_pending_async = lambda: None
@@ -249,9 +264,7 @@ def test_omni_scheduler_update_weights_rejects_active_requests_by_default() -> N
     assert result["success"] is False
     assert "active requests are present" in result["message"]
     assert result["data"]["active_request_count"] == 1
-    assert (
-        scheduler._engine_paused is False
-    )  # noqa: leading-underscore  # production name
+    assert scheduler.pause_state.paused is False
     assert result["data"]["engine_paused"] is False
     assert update_calls == []
 
@@ -310,7 +323,7 @@ def test_omni_scheduler_weight_updates_flush_and_advance_epoch(
     scheduler = object.__new__(OmniScheduler)
     scheduler.model_worker = SimpleNamespace(**{worker_method: update_weights})
     scheduler.admin_lock = threading.Lock()
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     scheduler.last_pause_mode = None
     scheduler.async_pending = None
     scheduler.request_admission_lock = threading.RLock()
@@ -346,7 +359,8 @@ def test_weight_swap_isolates_prompt_cache_when_flush_fails() -> None:
     )
     scheduler.admin_lock = threading.Lock()
     scheduler.request_admission_lock = threading.RLock()
-    scheduler._engine_paused = True  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
+    scheduler.pause_state.pause()
     scheduler.last_pause_mode = "retract"
     scheduler.prompt_cache_epoch = 0
     scheduler.waiting_queue = [retracted]
@@ -384,7 +398,7 @@ def test_tensor_update_failure_keeps_engine_paused(failure_mode: str) -> None:
         update_weights_from_tensor=update_weights_from_tensor
     )
     scheduler.admin_lock = threading.Lock()
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     scheduler.last_pause_mode = None
     scheduler.prompt_cache_epoch = 0
     scheduler.resolve_pending_async = lambda: None
@@ -398,9 +412,7 @@ def test_tensor_update_failure_keeps_engine_paused(failure_mode: str) -> None:
         assert result["success"] is False
         assert result["data"]["engine_paused"] is True
 
-    assert (
-        scheduler._engine_paused is True
-    )  # noqa: leading-underscore  # production name
+    assert scheduler.pause_state.paused is True
     assert scheduler.prompt_cache_epoch == 0
 
 
@@ -429,19 +441,34 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
         ),
     )
     scheduler.running_batch = EmptyBatch()
-    scheduler.chunked_req = None
+    scheduler.running_reqs = KeyedReqList(ListKind.DECODING)
+    scheduler.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
+    scheduler.chunked_reqs = IndexedReqList(ListKind.CHUNKED)
+    scheduler.disagg_prefill_bootstrap_queue = None
+    scheduler.disagg_prefill_transfer_queue = IndexedReqList(ListKind.PD_SENDING)
+    scheduler.disagg_decode_prealloc_queue = None
+    scheduler.disagg_decode_transfer_queue = None
+    scheduler.dllm_config = None
+    scheduler.decode_offload_manager = None
     scheduler.last_batch = None
     scheduler.cur_batch = None
     scheduler.enable_overlap = False
     scheduler.pp_size = 1
-    scheduler.waiting_queue = []
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    scheduler.deferred_responses = DeferredResponses(
+        disaggregation_mode=DisaggregationMode.NULL,
+        output_streamer=mock.Mock(),
+        request_retirer=mock.Mock(),
+        send_abort=mock.Mock(),
+    )
     scheduler.grammar_manager = SimpleNamespace(
         grammar_queue=[], clear=lambda: reset_calls.append("grammar")
     )
     scheduler.disaggregation_mode = None
     scheduler.enable_hierarchical_cache = False
     scheduler.enable_lmcache = False
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.enable_unified_cache_external_linker = False
+    scheduler.pause_state = PauseState()
     scheduler.req_to_token_pool = SimpleNamespace(
         clear=lambda: reset_calls.append("req_pool"),
         reset_aux_cache_allocator=lambda: reset_calls.append("aux_cache"),
@@ -454,9 +481,12 @@ def test_omni_scheduler_flush_cache_has_upstream_idle_compat_fields() -> None:
         is_stats_logging_rank=False,
     )
     scheduler.draft_worker = None
+    scheduler.invariant_checker = mock.Mock(spec=SchedulerInvariantChecker)
+    scheduler.gc_freezer = GCFreezer(freeze_on_idle_secs=0)
 
     with get_context().override_server_args():
         assert OmniScheduler.flush_cache_after_update(scheduler) is True
+    scheduler.invariant_checker.run.assert_called_once_with(CheckPhase.FLUSH)
     assert scheduler.device_module is not None
     assert reset_calls == [
         "tree",
@@ -475,7 +505,7 @@ def test_omni_scheduler_abort_pause_ends_each_dropped_request() -> None:
     aborted: list[str] = []
     scheduler = object.__new__(OmniScheduler)
     scheduler.admin_lock = threading.Lock()
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     scheduler.resolve_pending_async = lambda: None
     scheduler.active_request_ids = lambda: ["req-1", "req-2"]
     scheduler.abort = lambda request_id, **_kwargs: aborted.append(request_id)
@@ -529,7 +559,7 @@ def test_omni_scheduler_distributed_update_aborts_and_flushes_cache() -> None:
         update_weights_from_distributed=update_weights_from_distributed
     )
     scheduler.admin_lock = threading.Lock()
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     scheduler.last_pause_mode = None
     scheduler.async_pending = None
     scheduler.request_admission_lock = threading.RLock()
@@ -578,7 +608,7 @@ def test_omni_scheduler_distributed_update_failure_keeps_engine_paused() -> None
         update_weights_from_distributed=update_weights_from_distributed
     )
     scheduler.admin_lock = threading.Lock()
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     scheduler.last_pause_mode = None
     scheduler.async_pending = None
     scheduler.resolve_pending_async = lambda: None
@@ -597,9 +627,7 @@ def test_omni_scheduler_distributed_update_failure_keeps_engine_paused() -> None
     assert result["success"] is False
     assert "partially updated" in result["message"]
     assert result["data"]["engine_paused"] is True
-    assert (
-        scheduler._engine_paused is True
-    )  # noqa: leading-underscore  # production name
+    assert scheduler.pause_state.paused is True
 
 
 def test_coordinator_admin_waits_for_all_stage_results() -> None:
@@ -702,7 +730,7 @@ def test_omni_scheduler_model_info_adds_the_model_runner_entries(
     scheduler.waiting_queue = []
     scheduler.tp_rank = 0
     scheduler.tp_size = 1
-    scheduler._engine_paused = False  # noqa: leading-underscore  # production name
+    scheduler.pause_state = PauseState()
     scheduler.request_build_max_workers = 1
     scheduler.request_build_max_pending = 16
     scheduler.request_build_max_pending_observed = 0

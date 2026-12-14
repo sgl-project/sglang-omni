@@ -1085,13 +1085,14 @@ def test_run_rejects_an_empty_dataset(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
     )
 
+    # note (wilsonzheng0327): a named model keeps the run from asking a server for one before it loads.
     with pytest.raises(RuntimeError, match="No samples"):
         benchmark_run.run("asr/seedtts-en", RunOptions(model="model"))
 
 
 @pytest.mark.parametrize(
     "extra_arguments",
-    [["--concurrency", ""], ["--concurrency", "0"], ["--repeats", "0"]],
+    [["--concurrency", ""], ["--concurrency", "-1"], ["--repeats", "0"]],
 )
 def test_run_arguments_reject_empty_work(extra_arguments: list[str]) -> None:
     parser = argparse.ArgumentParser()
