@@ -13,8 +13,9 @@ from pydantic import (
     Field,
     TypeAdapter,
     field_validator,
+    with_config,
 )
-from typing_extensions import Required, TypedDict
+from typing_extensions import NotRequired, Required, TypedDict
 
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
@@ -38,6 +39,8 @@ ToolChoice = Literal["auto", "none", "required"]
 class AudioFormat(TypedDict):
     type: str
     rate: int
+    # Note (Junnan Li): Interleaved channels; a format without it is mono.
+    channels: NotRequired[Annotated[int, Field(ge=1)]]
 
 
 class PluginPortDict(TypedDict):
@@ -89,6 +92,45 @@ def disabled_or_positive_top_k(top_k: int) -> int:
         return top_k
 
 
+@with_config(ConfigDict(extra="forbid", allow_inf_nan=False))
+class MagentaRT3StylePrompt(TypedDict, total=False):
+    text: Required[Annotated[str, Field(min_length=1)]]
+    weight: Annotated[float, Field(gt=0)]
+
+
+@with_config(ConfigDict(extra="forbid", allow_inf_nan=False))
+class MagentaRT3SamplingConfig(TypedDict, total=False):
+    """Magenta RealTime 3 controls: style tokens (-1 masks a level) or weighted text style prompts, target role, the three binned guidance scales, the decay of its attention to its own past output and forced silence."""
+
+    style_tokens: Annotated[
+        list[Annotated[int, Field(ge=-1, le=1023)]],
+        Field(min_length=12, max_length=12),
+    ]
+    # Note (Junnan Li): The official engine mixes at most six weighted prompts.
+    style_prompts: Annotated[
+        list[MagentaRT3StylePrompt], Field(min_length=1, max_length=6)
+    ]
+    style_rvq_levels: Annotated[int, Field(ge=0, le=12)]
+    role: (
+        Literal[
+            "bass",
+            "drums",
+            "other",
+            "bass+drums",
+            "bass+other",
+            "drums+other",
+            "bass+drums+other",
+        ]
+        | None
+    )
+    style_guidance_scale: Annotated[float, Field(ge=-1, le=4)]
+    audio_guidance_scale: Annotated[float, Field(ge=0, le=2)]
+    role_guidance_scale: Annotated[float, Field(ge=-1, le=4)]
+    distance_alpha: Annotated[float, Field(gt=0, le=1)]
+    forced_silence: bool
+    forced_silence_s: Annotated[float, Field(ge=0)]
+
+
 class SamplingConfig(TypedDict, total=False):
     temperature: Annotated[float, Field(ge=0, le=2)]
     top_k: Annotated[int, Field(ge=-1)]
@@ -115,6 +157,7 @@ class SamplingConfig(TypedDict, total=False):
     speak_first: bool
     eop_bias: float
     dry: bool
+    magenta_rt3: MagentaRT3SamplingConfig
 
 
 class AudioReference(BaseModel):
@@ -211,6 +254,8 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_sampling_updates: bool
     skips_screen_blocks: bool
     voices: list[str]
+    input_audio_channels: list[int]
+    output_audio_channels: list[int]
     plugin_output_ports: list[PluginPortDict]
     limits: dict[str, int | float]
     rejections: list[Rejection]
