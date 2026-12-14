@@ -30,6 +30,8 @@ from resolve_ci_labels import (
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
 COMMENT_HEADER = f"{COMMENT_MARKER}\n### CI label recommendations"
+DOCS_PREVIEW_MARKER = "<!-- docs-preview -->"
+DOCS_PATH_PREFIX = "docs/"
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
 MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
@@ -58,7 +60,7 @@ def is_mlx_only_path(path: str) -> bool:
 
 
 def is_documentation_path(path: str) -> bool:
-    return path.startswith("docs/") or path in {"README.md", "CONTRIBUTING.md"}
+    return path.startswith(DOCS_PATH_PREFIX) or path in {"README.md", "CONTRIBUTING.md"}
 
 
 def format_labels(labels: frozenset[str]) -> str:
@@ -409,6 +411,14 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         return
     elif body is None:
         body = f"{COMMENT_HEADER}\n\nAll set. No additional CI labels suggested."
+    else:
+        pass
+    if any(path.startswith(DOCS_PATH_PREFIX) for path in changed_paths) and not any(
+        comment["login"] == APPROVAL_CREATOR
+        and comment["body"].startswith(DOCS_PREVIEW_MARKER)
+        for comment in comments
+    ):
+        body += "\n\nThis pull request changes `docs/` and has no rendered preview yet. A maintainer can run `/preview-docs` to deploy the pages with a side-by-side diff of each changed page."
     else:
         pass
     if own_comments and own_comments[0]["body"] != body:

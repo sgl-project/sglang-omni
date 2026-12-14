@@ -22,7 +22,7 @@ const STOPPED_HOLD_MS = 2000;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "skeletonView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "skeletonView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 const skeleton = new SkeletonView(ui.skeletonView);
 registerPluginRenderer(SMPLX_MOTION, (event) => skeleton.push(event));
@@ -84,11 +84,6 @@ const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "
 const settings = new Settings(ui, { capabilitiesUrl, defaultInstructions: window.DEMO_INSTRUCTIONS || "", editableInstructions: window.DEMO_EDITABLE_INSTRUCTIONS !== false });
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 
-// Deployment-specific text comes from config.js, so one page serves any duplex model.
-if (window.DEMO_MODEL_NAME) {
-  ui.brandName.textContent = window.DEMO_MODEL_NAME;
-  document.title = `${window.DEMO_MODEL_NAME} Live`;
-}
 if (window.DEMO_NOTE) ui.note.textContent = window.DEMO_NOTE;
 
 function isOpen() {
@@ -645,7 +640,13 @@ pollStatus();
 setButtons();
 tick();
 requestAnimationFrame(render);
-settings.init().catch((error) => warn(`Settings: ${error.message}`));
+settings.init().then(() => {
+  const model = window.DEMO_MODEL_NAME || settings.capabilities?.model;
+  if (model) {
+    ui.brandName.textContent = model;
+    document.title = `${model} Live`;
+  }
+}).catch((error) => warn(`Settings: ${error.message}`));
 
 ui.traceBtn.addEventListener("click", () => {
   if (!lastSession) return;

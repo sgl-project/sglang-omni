@@ -943,3 +943,61 @@ def test_changed_asr_models_need_separate_runs_and_a_label_swap(
     [(_, _, body)] = github.writes
     assert "Separate run" in body
     assert "Replace `run-qwen3-asr-1.7b` with `run-whisper-large-v3`" in body
+
+
+def test_docs_change_without_a_preview_adds_the_preview_hint_to_the_notice(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[], changed_paths=[MINICPM_PATH, DOCS_ONLY_PATH]
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "`run-minicpm-o-4.5`" in body
+    assert body.endswith(
+        "A maintainer can run `/preview-docs` to deploy the pages with a side-by-side diff of each changed page."
+    )
+
+
+def test_docs_change_with_a_preview_comment_gets_no_preview_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[
+            {
+                "id": 5,
+                "body": "<!-- docs-preview -->\n## Docs preview",
+                "login": "github-actions[bot]",
+            }
+        ],
+        changed_paths=[MINICPM_PATH, DOCS_ONLY_PATH],
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "/preview-docs" not in recording_github.writes[0][2]
+
+
+def test_docs_only_change_does_not_create_a_comment_for_the_preview_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[], labels=["run-lint-only"], changed_paths=[DOCS_ONLY_PATH]
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert recording_github.writes == []

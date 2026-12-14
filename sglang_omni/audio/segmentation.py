@@ -13,6 +13,8 @@ from sglang_omni.proto.streams import (
     PCM16,
     SEGMENTATION_MODE,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_PAUSED,
+    SPEECH_RESUMED,
     SPEECH_STARTED,
     SPEECH_STOPPED,
     control_type,
@@ -98,6 +100,8 @@ class UtteranceSegmenter:
         elif event_type in (SPEECH_STOPPED, COMMIT) and self.is_open:
             self.is_open = False
             return [FINISH_UTTERANCE]
+        elif event_type in (SPEECH_PAUSED, SPEECH_RESUMED) and self.is_open:
+            return [chunk]
         elif event_type == COMMIT:
             return [EMPTY_UTTERANCE]
         else:

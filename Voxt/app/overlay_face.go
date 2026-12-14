@@ -83,6 +83,7 @@ type pillLook struct {
 	time   bool
 	lines  bool
 	left   bool // the row starts at the left, where the text does (Overlay.Align)
+	font   string
 	scroll *linesScroll
 	motion bool
 	phase  float64
@@ -158,9 +159,9 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(ovText2(c)).SingleLine().Shrink(0)
 			})
 		case text != "" && look.lines:
-			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, pill.LivePreview)
+			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, pill.LivePreview, look.font)
 		case text != "":
-			liveLine(c.Key("ov-live-"+state.SessionID), text, float32(max(look.w, layout.PillW)-2*layout.LivePadX), look.motion, pill.LivePreview)
+			liveLine(c.Key("ov-live-"+state.SessionID), text, float32(max(look.w, layout.PillW)-2*layout.LivePadX), look.motion, pill.LivePreview, look.font)
 		case look.lines:
 			ui.Box(c).Height(layout.LineH).Shrink(0) // the first line's room, before any text
 		}
@@ -250,7 +251,7 @@ type linesScroll struct {
 // following the newest words unless the wheel took it up to read what
 // came before, until it is back at the end (#3644: the lines before the
 // last ten were out of reach).
-func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
+func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, font string) {
 	if l == nil {
 		l = &linesScroll{}
 	}
@@ -266,7 +267,7 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
 		if preview {
 			color = ovText(c).Alpha(ovPreviewA(c))
 		}
-		ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(layout.LiveWeight).TextColor(color).Shrink(0)
+		readingFont(ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(readingWeight(font, layout.LiveWeight)).TextColor(color).Shrink(0), font)
 	})
 }
 
@@ -275,8 +276,8 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool) {
 // edge, sliding left as more come (180 ms, Voxt's 0.2 s ease-out), the
 // letters at the left edge fading out to say that more came before. The
 // key is the session's: a new one starts where its text is, not sliding.
-func liveLine(c *ui.Context, text string, width float32, motion, preview bool) {
-	measure := func(t string) float32 { w, _ := c.MeasureText(0, liveTextKey(t).span()); return w }
+func liveLine(c *ui.Context, text string, width float32, motion, preview bool, font string) {
+	measure := func(t string) float32 { w, _ := c.MeasureText(0, liveTextKey(t, font).span()); return w }
 	box := ui.Row(c).Width(width).Height(layout.LineH).Shrink(0).AlignItems(ui.Center).Clip().Label(text)
 	// At the left while it fits; else its end at the right edge.
 	target := min(width-measure(text), 0)
@@ -288,9 +289,10 @@ func liveLine(c *ui.Context, text string, width float32, motion, preview bool) {
 	if preview {
 		alpha = ovPreviewA(c)
 	}
-	shown, at, spans := text, x, []ui.Span{{Text: text, Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ovInk(c, alpha)}}
+	weight := readingWeight(font, layout.LiveWeight)
+	shown, at, spans := text, x, []ui.Span{{Text: text, Font: font, Size: layout.LiveSize, Weight: weight, Color: ovInk(c, alpha)}}
 	if x < 0 {
-		shown, at, spans = fadeSpans(text, -x, tok(c.Theme()).OverlayInk, alpha, measure)
+		shown, at, spans = fadeSpans(text, -x, tok(c.Theme()).OverlayInk, alpha, font, measure)
 		at = x + at
 	}
 	box.Children(func() {
@@ -303,7 +305,7 @@ func liveLine(c *ui.Context, text string, width float32, motion, preview bool) {
 // the edge, where the shown part starts (from the text's start), and its
 // spans, at alpha: the letters in the layout.FadeW after the edge fading
 // in from it, the rest at alpha.
-func fadeSpans(text string, off float32, ink ui.Color, alpha float32, measure func(string) float32) (string, float32, []ui.Span) {
+func fadeSpans(text string, off float32, ink ui.Color, alpha float32, font string, measure func(string) float32) (string, float32, []ui.Span) {
 	r := []rune(text)
 	// The first letter that ends past the edge.
 	lo, hi := 0, len(r)
@@ -317,16 +319,17 @@ func fadeSpans(text string, off float32, ink ui.Color, alpha float32, measure fu
 	}
 	from := measure(string(r[:lo]))
 	var spans []ui.Span
+	weight := readingWeight(font, layout.LiveWeight)
 	i, start := lo, from-off
 	for ; i < len(r) && start < layout.FadeW; i++ {
 		end := measure(string(r[:i+1])) - off
 		mid := max(0, (start+end)/2)
 		a := min(mid/layout.FadeW, 1)
-		spans = append(spans, ui.Span{Text: string(r[i]), Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ink.Alpha(alpha * (0.1 + 0.9*a))})
+		spans = append(spans, ui.Span{Text: string(r[i]), Font: font, Size: layout.LiveSize, Weight: weight, Color: ink.Alpha(alpha * (0.1 + 0.9*a))})
 		start = end
 	}
 	if i < len(r) {
-		spans = append(spans, ui.Span{Text: string(r[i:]), Size: layout.LiveSize, Weight: layout.LiveWeight, Color: ink.Alpha(alpha)})
+		spans = append(spans, ui.Span{Text: string(r[i:]), Font: font, Size: layout.LiveSize, Weight: weight, Color: ink.Alpha(alpha)})
 	}
 	return string(r[lo:]), from, spans
 }
@@ -442,7 +445,7 @@ func (state settingsOverlayPreviewState) overlayPreview(c *ui.Context) {
 				ui.Box(c).Absolute().Fill().Radius(state.faceRadius).Material(glass.Blur{Radius: 8})
 				face := ui.Column(c.Key("ov-preview-face")).Absolute().Left(0).Top(0).Right(0).Bottom(0)
 				faceStyle(c, face, state.faceRadius, state.faceAlpha).Children(func() {
-					overlayPill(c, &pill, pillLook{time: state.ShowTime, w: w}, nil)
+					overlayPill(c, &pill, pillLook{time: state.ShowTime, font: state.font, w: w}, nil)
 				})
 			})
 			c.SetTheme(t)
