@@ -638,6 +638,7 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#text-to-speech">Text to speech</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex">Full duplex</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#partial-audio-delivery">Partial audio delivery</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#realtime-venus-checkpoints">Realtime-Venus checkpoints</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#realtime-venus-delegated-tasks">Realtime-Venus delegated tasks</a></li>
 </ul>
@@ -751,6 +752,10 @@
 </pre></div>
 </div>
 <p>Once the terminal prints <code class="docutils literal notranslate"><span class="pre">Running</span> <span class="pre">on</span></code>, open <a class="reference external" href="http://localhost:8080">http://localhost:8080</a> and click <strong>Start talking</strong>; the camera can be turned on during the call. Open the page through <code class="docutils literal notranslate"><span class="pre">localhost</span></code>, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the <a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+<section id="partial-audio-delivery">
+<h3>Partial audio delivery<a class="headerlink" href="#partial-audio-delivery" title="Link to this heading">#</a></h3>
+<p>Set <code class="docutils literal notranslate"><span class="pre">--speech.stream_decode_chunks</span> <span class="pre">true</span> <span class="pre">--speech.deliver_partial_audio</span> <span class="pre">true</span></code> with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.</p>
+</section>
 <section id="realtime-venus-checkpoints">
 <h3>Realtime-Venus checkpoints<a class="headerlink" href="#realtime-venus-checkpoints" title="Link to this heading">#</a></h3>
 <p><a class="reference external" href="https://huggingface.co/inclusionAI/Realtime-Venus">Realtime-Venus</a> provides two MiniCPM-o 4.5 fine-tuned checkpoints: Realtime-Venus-Omni for audio-video calls and Realtime-Venus-Audio for audio-only conversations. Both keep the MiniCPM-o weight layout and serve with the commands on this page.</p>
@@ -867,6 +872,7 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#text-to-speech">Text to speech</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex">Full duplex</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#partial-audio-delivery">Partial audio delivery</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#realtime-venus-checkpoints">Realtime-Venus checkpoints</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#realtime-venus-delegated-tasks">Realtime-Venus delegated tasks</a></li>
 </ul>
