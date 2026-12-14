@@ -156,6 +156,8 @@ class ChunkRenderer:
 
     geometry: ChunkGeometry
     idle_picture: bytes
+    # note (ratish): False for a model that keeps its own memory of the chunks before, which a state handed back cannot restore.
+    renders_again: bool = True
 
     def create_state(self) -> RendererState:
         """The state a Session's first chunk renders from."""
@@ -196,6 +198,8 @@ class SpeechSession:
     history: list[tuple[int, RendererState]] = field(default_factory=list)
     # note (ratish): Each interrupt's turn and the user's audio position when it came, which is where its reply was heard to end.
     pending_interrupts: list[tuple[int | None, int]] = field(default_factory=list)
+    # note (ratish): The chunk at the cursor renders although no reply speaks in it, so the mouth of a reply cut on screen closes.
+    closes_mouth: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -385,7 +389,9 @@ class SpeechVideoHooks(SessionHooks):
                 and (turn is None or reply.turn == turn)
                 and replies.end(reply) > max(heard, reply.start)
             ]
-        if unheard:
+        if not unheard:
+            replies.interrupt(turn, at=max(heard, session.cursor))
+        elif self.renderer.renders_again:
             # note (ratish): The client drops a cut reply's frames it has not shown and holds its last picture, so the chunk the cut falls in is rendered again with the reply ended where the user heard it end.
             cut = max(heard, min(reply.start for reply in unheard))
             back = [
@@ -393,16 +399,43 @@ class SpeechVideoHooks(SessionHooks):
                 for start, state in session.history
                 if start + self.geometry.chunk_samples > cut
             ]
+            if back:
+                session.cursor, session.state = min(back, key=lambda entry: entry[0])
+                session.history = [
+                    entry for entry in session.history if entry[0] < session.cursor
+                ]
+            else:
+                pass
+            replies.interrupt(turn, at=max(cut, session.cursor))
         else:
-            cut, back = heard, []
-        if back:
-            session.cursor, session.state = min(back, key=lambda entry: entry[0])
-            session.history = [
-                entry for entry in session.history if entry[0] < session.cursor
+            # note (ratish): No chunk of this renderer can be rendered again, so the reply ends where the user heard it end and the session goes on from the first frame that can still arrive in time; frames rendered again from the cut would come a render later, past due.
+            was_on_screen = any(reply.start < heard for reply in unheard)
+            replies.interrupt(
+                turn, at=max(heard, min(reply.start for reply in unheard))
+            )
+            # note (ratish): A reply cut before its first frame has nothing left to show, so it leaves the timeline and no chunk renders for it.
+            replies.replies = [
+                reply
+                for reply in replies.replies
+                if (turn is not None and reply.turn != turn)
+                or reply.start is None
+                or replies.end(reply) > reply.start
             ]
-        else:
-            pass
-        replies.interrupt(turn, at=max(cut, session.cursor))
+            lead = self.render_lead if was_on_screen else 0
+            in_time = (
+                math.ceil((self.user_position(session) + lead) / self.frame_samples)
+                * self.frame_samples
+            )
+            # note (ratish): A reply placed while the interrupt waited for a render stands a lead past the chunks rendered ahead, so it is placed again from where the session goes on.
+            for reply in replies.replies:
+                if reply.start is not None and reply.start >= session.cursor:
+                    reply.start = None
+                else:
+                    pass
+            session.cursor = min(session.cursor, in_time)
+            session.history = []
+            session.closes_mouth = was_on_screen
+            self.place(session)
 
     def user_position(self, session: SpeechSession) -> int:
         # note (ratish): Between packets the user's audio runs on with the clock, so a stalled uplink does not stop a reply's picture.
@@ -412,7 +445,8 @@ class SpeechVideoHooks(SessionHooks):
 
     def speaks(self, session: SpeechSession, start: int) -> bool:
         return (
-            session.replies.turn_at(
+            session.closes_mouth
+            or session.replies.turn_at(
                 start - self.tail, self.tail + self.geometry.chunk_samples
             )
             is not None
@@ -542,6 +576,7 @@ class SpeechVideoHooks(SessionHooks):
             ),
         )
         session.cursor = start + geometry.chunk_samples
+        session.closes_mouth = False
         # note (ratish): A chunk taken back renders again with the same window, so a finished reply stays until no chunk still in the history reads it.
         replies.drop_finished(session.history[0][0] - geometry.context_samples)
         return work

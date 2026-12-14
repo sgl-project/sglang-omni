@@ -141,6 +141,9 @@ def follow(
 
 
 class LiveActRenderer(ChunkRenderer):
+    # note (ratish): The KV caches, the compressed memory and the decoder's causal cache stay in the model, about 40 GB that no state can hand back.
+    renders_again = False
+
     def __init__(
         self, model: LiveActModel, followers: list[tuple[BaseProcess, Connection]]
     ) -> None:

@@ -401,6 +401,107 @@ def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_st
     assert renderer.first_frames[-1] == renderer.first_frames[1] == 5
 
 
+class GoingOnRenderer(ScriptedRenderer):
+    """A renderer whose model keeps its own memory, so no chunk of it renders again."""
+
+    renders_again = False
+
+
+def test_a_renderer_that_cannot_render_again_goes_on_from_the_lead_past_an_interrupt():
+    """A reply cut on screen ends where it was heard, and one chunk renders from the first frame the lead allows, from the state the renderer has now."""
+    renderer = GoingOnRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        session.wait_outputs(30)
+        session.user(200, ms=120)
+        session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.wait_outputs(35)
+        assert session.timeline()[30:] == [(400 + 40 * k, None) for k in range(5)]
+        assert renderer.first_frames[-1] == 25
+        closing = renderer.windows[-1]
+        assert not closing[320 + 40 :].any()
+        session.user(320, ms=480)
+        session.wait_outputs(40)
+        assert len(renderer.windows) == 6
+        assert all(chunk.payload == b"" for chunk in session.outputs[35:])
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_an_interrupt_ends_both_replies_of_a_turn_for_a_renderer_that_cannot_render_again():
+    """A turn's reply on screen ends where it was heard and its second reply, not yet shown, leaves the timeline."""
+    renderer = GoingOnRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(400, turn=1)
+        session.turn_done(1)
+        session.speech(400, turn=1)
+        session.wait_outputs(25)
+        session.user(200, ms=120)
+        session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.wait_outputs(30)
+        track = session.hooks.sessions[session.identity].replies
+        assert [(reply.start, track.length(reply)) for reply in track.replies] == [
+            (280 * 16, 40 * 16)
+        ]
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_reply_cut_before_it_was_on_screen_leaves_the_next_reply_its_usual_start():
+    """A renderer that cannot render again takes the cursor back to the user's audio, so the next reply starts one lead past it and no chunk renders for the cut one."""
+    renderer = GoingOnRenderer()
+    hooks = reply_start_hooks(renderer)
+    session = Session(hooks)
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        assert renderer.rendering.wait(WAIT_S)
+        hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        renderer.gate.set()
+        session.wait_outputs(12)
+        session.speech(500, turn=2)
+        session.wait_outputs(19)
+        assert session.timeline()[12:19] == [(200, None), (240, None)] + [
+            (280 + 40 * k, 2) for k in range(5)
+        ]
+        first = renderer.windows[1]
+        assert not first[:1600].any()
+        assert np.allclose(first[1600 + 40 :], 0.5, atol=0.02)
+    finally:
+        stop(hooks, renderer)
+
+
+def test_a_reply_that_arrives_while_an_interrupt_waits_for_a_render_starts_from_where_the_session_goes_on():
+    """A reply placed past a chunk being rendered is placed again once the interrupt takes the cursor back, so it starts one lead past the user's audio."""
+    renderer = GoingOnRenderer()
+    hooks = reply_start_hooks(renderer)
+    session = Session(hooks)
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        assert renderer.rendering.wait(WAIT_S)
+        hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.speech(500, turn=2)
+        replies = hooks.sessions[session.identity].replies.replies
+        assert [reply.start for reply in replies if reply.turn == 2] == [2280 * 16]
+        renderer.gate.set()
+        session.wait_outputs(19)
+        assert [reply.start for reply in replies if reply.turn == 2] == [280 * 16]
+        assert session.timeline()[14:19] == [(280 + 40 * k, 2) for k in range(5)]
+    finally:
+        stop(hooks, renderer)
+
+
 def test_a_reply_renders_no_further_ahead_than_the_output_lead_and_goes_on_with_the_clock():
     renderer = ScriptedRenderer()
     clock = Clock()
