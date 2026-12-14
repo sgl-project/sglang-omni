@@ -11,6 +11,7 @@ import (
 const (
 	maxStreamLiveAge  = 10 * time.Minute
 	stalePartialLive  = 30 * time.Second
+	phraseStartHold   = 2 * time.Second
 	defaultLiveRateHz = 16000
 )
 
@@ -22,6 +23,11 @@ type Live struct {
 	Speech   *Speech
 	Source   Source
 	OnCommit func(Segment)
+	// OnPiece gets the stream's final text as lines, the way dictation
+	// gets a long recording's (asr.EventPiece): each piece's new text over
+	// the audio it covers, then the rest when the stream ends. A stream
+	// that ends without its rest (it looped) leaves a gap.
+	OnPiece func(Segment)
 
 	committer   Committer
 	stream      asr.Stream
@@ -30,11 +36,17 @@ type Live struct {
 	lastPartial time.Time
 	gotPartial  bool
 	rotateDue   bool
+	wasSpeaking bool
 	// lang is the language the last Final heard, for the next stream when
 	// Req has no hint: its live text then stays in the meeting's language (#3981).
 	lang string
 	// reopen: a rotation's Open failed; the next Push tries again.
 	reopen bool
+	// streamAt is where the stream starts on the track; pieceText and
+	// pieceEnd are its pieces' text so far and where they end.
+	streamAt  time.Duration
+	pieceText string
+	pieceEnd  time.Duration
 }
 
 // Open starts the first recognition stream.
@@ -65,6 +77,7 @@ func (l *Live) open(ctx context.Context) error {
 		return err
 	}
 	l.stream, l.streamOpen = st, l.Clock()
+	l.streamAt, l.pieceText, l.pieceEnd = l.timeline, "", l.timeline
 	l.gotPartial, l.lastPartial, l.rotateDue = false, time.Time{}, false
 	return nil
 }
@@ -82,15 +95,26 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 	if err := l.stream.Send(pcm); err != nil {
 		return err
 	}
+	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)
 	l.drainEvents()
 	speaking, silence := l.Speech.Push(pcm)
-	if !speaking && l.committer.Live() == "" {
-		// Nothing said since the last commit: the next phrase starts after
-		// this silence, not at that commit (11-15: a reply that came 20 s
-		// later sorted before the line it answered).
-		l.committer.BeginPhrase(l.timeline)
+	if l.committer.Live() == "" {
+		if speaking && !l.wasSpeaking {
+			// Follow the onset of the latest speech run so repeated no-text
+			// VAD blips (typing, music) do not pin phraseStart at the first one.
+			l.committer.BeginPhrase(max(prevTimeline, l.committer.phraseStart))
+		} else if !speaking && (!l.Speech.SpokeSince(l.committer.phraseStart) || silence >= phraseStartHold) {
+			// Nothing said since the last commit, or a VAD-positive blip (cough,
+			// laugh, click) produced no partial within phraseStartHold: advance
+			// phraseStart past the silence so a later reply keeps its real start
+			// time (11-15) instead of pinning at the blip or triggering an early
+			// 8 s cut. Keep phraseStart briefly while a slower model's partial is
+			// still in flight.
+			l.committer.BeginPhrase(l.timeline)
+		}
 	}
+	l.wasSpeaking = speaking
 	if tail := l.committer.Live(); collapseLoops(tail) != tail {
 		// The model loops (#3981): commit the text once and restart it, so the
 		// loop does not run on into the next segments.
@@ -133,6 +157,8 @@ func (l *Live) finishStream(st asr.Stream, commit bool) error {
 		switch ev.Kind {
 		case asr.EventPartial:
 			l.committer.Partial(ev.Text)
+		case asr.EventPiece:
+			l.piece(ev.Text, l.streamAt+ev.Result.Duration)
 		case asr.EventFinal:
 			if ev.Result.Lang != "" {
 				l.lang = ev.Result.Lang
@@ -140,6 +166,7 @@ func (l *Live) finishStream(st asr.Stream, commit bool) error {
 			if !commit {
 				continue
 			}
+			l.piece(ev.Text, l.timeline)
 			if seg, ok := l.committer.Final(ev.Text, l.timeline); ok {
 				l.emit(seg)
 			}
@@ -183,6 +210,8 @@ func (l *Live) drainEvents() {
 				l.committer.Partial(ev.Text)
 				l.lastPartial = l.Clock()
 				l.gotPartial = true
+			case asr.EventPiece:
+				l.piece(ev.Text, l.streamAt+ev.Result.Duration)
 			case asr.EventFinal, asr.EventError:
 				return
 			}
@@ -208,16 +237,40 @@ func (l *Live) stalePartial(speaking bool) bool {
 // silenceWordsMax is the longest text taken for the model's words for silence.
 const silenceWordsMax = 12
 
+// unsaid says whether seg's words are the model's for silence ("在" on a
+// quiet system track, 11-15, or fabricated credits/gibberish on noise,
+// #4683): no speech since the phrase began, nothing was said. With
+// energy-only fallback, longer text stays so a missed quiet speaker is not
+// dropped.
+func (l *Live) unsaid(seg Segment) bool {
+	return l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax)
+}
+
 func (l *Live) emit(seg Segment) {
-	if l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax {
-		// The model's words for silence ("在" on a quiet system track,
-		// 11-15): no speech since the phrase began, nothing was said.
-		// shortcut: longer text is kept, since the VAD may have missed a quiet speaker.
+	if l.unsaid(seg) {
 		return
 	}
 	seg.Source = l.Source
 	if l.OnCommit != nil {
 		l.OnCommit(seg)
+	}
+}
+
+// piece hands OnPiece the text after the pieces so far, from where they
+// end to end; nothing when the text no longer starts with theirs. Words
+// over silence (unsaid) go as an empty piece: the audio is done, no line.
+func (l *Live) piece(text string, end time.Duration) {
+	rest, ok := strings.CutPrefix(text, l.pieceText)
+	if !ok || end < l.pieceEnd {
+		return
+	}
+	seg := Segment{Source: l.Source, Start: l.pieceEnd, End: end, Text: strings.TrimSpace(rest), Final: true}
+	if l.unsaid(seg) {
+		seg.Text = ""
+	}
+	l.pieceText, l.pieceEnd = text, end
+	if l.OnPiece != nil {
+		l.OnPiece(seg)
 	}
 }
 
@@ -230,4 +283,12 @@ func (l *Live) sampleRate() int {
 		return l.Req.SampleRate
 	}
 	return defaultLiveRateHz
+}
+
+// spoke is when its speech detector last heard speech (-1: never).
+func (l *Live) spoke() time.Duration {
+	if l.Speech == nil || !l.Speech.hasSpeech {
+		return -1
+	}
+	return l.Speech.lastSpeech
 }

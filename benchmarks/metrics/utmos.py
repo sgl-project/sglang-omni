@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from pathlib import Path
@@ -11,8 +10,13 @@ from pathlib import Path
 import torch
 import torchaudio
 from filelock import FileLock
-from huggingface_hub import hf_hub_download
 
+from benchmarks.metrics.checkpoint_cache import (
+    checkpoint_matches_marker,
+    read_checkpoint_marker,
+    stage_checkpoint,
+    write_checkpoint_marker,
+)
 from sglang_omni.utils.logging import configure_dependency_loggers
 
 logger = logging.getLogger(__name__)
@@ -20,12 +24,13 @@ logger = logging.getLogger(__name__)
 SAMPLE_RATE = 16000
 _HF_REPO_ID = "balacoon/utmos"
 _HF_FILENAME = "utmos.jit"
+_HF_REVISION = "b44d848644aa5d89a6e4f180ea50452d8c162db2"
+_HF_SHA256 = "3080923f49ee69eb81ad875491eef94e533bf329d70e0cc37fa23745c464669d"
 _CACHE_DIR_ENV = "UTMOS_CACHE_DIR"
 
 _MARKER_FILENAME = ".utmos_cache.json"
 _LOCK_FILENAME = ".utmos.lock"
-_MARKER_SCHEMA_VERSION = 1
-_MIN_ASSET_SIZE_BYTES = 10 * 1024 * 1024
+_MARKER_SCHEMA_VERSION = 2
 
 
 def _resolve_utmos_cache_dir(cache_dir: str | Path | None = None) -> Path:
@@ -38,56 +43,14 @@ def _resolve_utmos_cache_dir(cache_dir: str | Path | None = None) -> Path:
     return Path("~/.cache/sglang-omni/utmos").expanduser().resolve()
 
 
-def _read_marker(marker: Path) -> dict | None:
-    """Parse the cache marker JSON, returning ``None`` on any error."""
-    try:
-        data = json.loads(marker.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    if data.get("schema_version") != _MARKER_SCHEMA_VERSION:
-        return None
-    return data
-
-
-def _write_marker(marker: Path, files_info: dict[str, dict]) -> None:
-    """Atomically write the cache marker with per-file provenance."""
-    payload = {
-        "schema_version": _MARKER_SCHEMA_VERSION,
-        "files": files_info,
-    }
-    tmp = marker.with_suffix(marker.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True))
-    tmp.replace(marker)
-
-
-def _validate_asset(
-    model_path: Path,
-    marker_data: dict,
-    expected_filename: str,
-    expected_repo_id: str,
-) -> bool:
-    """Strict schema validation for a cached asset entry.
-
-    All fields must be present and correct; any missing or mismatched field
-    returns False and triggers a fresh download.
-    """
-    files = marker_data.get("files")
-    if not isinstance(files, dict):
-        return False
-    entry = files.get(expected_filename)
-    if not isinstance(entry, dict):
-        return False
-    recorded_repo_id = entry.get("repo_id")
-    recorded_size = entry.get("size")
-    if recorded_repo_id != expected_repo_id:
-        return False
-    if not isinstance(recorded_size, int) or recorded_size <= 0:
-        return False
-    if not model_path.is_file():
-        return False
-    return model_path.stat().st_size == recorded_size
+def _cache_matches(model_path: Path, marker_path: Path) -> bool:
+    records = read_checkpoint_marker(marker_path, _MARKER_SCHEMA_VERSION)
+    return checkpoint_matches_marker(
+        model_path,
+        records.get(_HF_FILENAME),
+        repo_id=_HF_REPO_ID,
+        expected_sha256=_HF_SHA256,
+    )
 
 
 def ensure_utmos_assets(cache_dir: str | Path | None = None) -> Path:
@@ -96,10 +59,8 @@ def ensure_utmos_assets(cache_dir: str | Path | None = None) -> Path:
     Resolution order: explicit arg → ``UTMOS_CACHE_DIR`` env →
     ``~/.cache/sglang-omni/utmos``.
 
-    Cache integrity is verified via a JSON marker file (``.utmos_cache.json``)
-    that records the repo_id and file size recorded at download time.  A
-    missing or malformed marker, a file below the 10 MiB minimum, a size
-    mismatch, or a repo_id mismatch all trigger a fresh download.
+    The local checkpoint is SHA-256 verified before publishing its cache marker.
+    Later calls in the same directory reuse the verified copy.
 
     Returns the path to the validated model file.
     """
@@ -110,54 +71,32 @@ def ensure_utmos_assets(cache_dir: str | Path | None = None) -> Path:
     model_path = resolved / _HF_FILENAME
     marker = resolved / _MARKER_FILENAME
 
-    marker_data = _read_marker(marker) if marker.is_file() else None
-    if marker_data is not None and _validate_asset(
-        model_path, marker_data, _HF_FILENAME, _HF_REPO_ID
-    ):
+    if _cache_matches(model_path, marker):
         logger.info(f"[utmos-assets] cache HIT at {resolved}")
         return model_path
 
     with FileLock(str(resolved / _LOCK_FILENAME)):
-        marker_data = _read_marker(marker) if marker.is_file() else None
-        if marker_data is not None and _validate_asset(
-            model_path, marker_data, _HF_FILENAME, _HF_REPO_ID
-        ):
+        if _cache_matches(model_path, marker):
             logger.info(f"[utmos-assets] cache HIT at {resolved} (post-lock)")
             return model_path
 
-        logger.info(f"[utmos-assets] cache MISS at {resolved} — fetching")
-        if marker.exists():
-            marker.unlink()
-        if model_path.exists():
-            ok = (
-                model_path.is_file()
-                and model_path.stat().st_size >= _MIN_ASSET_SIZE_BYTES
-            )
-            if not ok:
-                logger.warning(f"[utmos-assets] removing stale file {model_path}")
-                model_path.unlink()
-
-        local = hf_hub_download(
+        logger.info(f"[utmos-assets] cache MISS at {resolved} — staging")
+        stage_checkpoint(
+            model_path,
             repo_id=_HF_REPO_ID,
-            filename=_HF_FILENAME,
-            local_dir=str(resolved),
+            revision=_HF_REVISION,
+            expected_sha256=_HF_SHA256,
         )
-        model_path = Path(local)
-
-        actual_size = model_path.stat().st_size
-        if actual_size < _MIN_ASSET_SIZE_BYTES:
-            try:
-                model_path.unlink()
-            except OSError:
-                pass
-            raise RuntimeError(
-                f"[utmos-assets] freshly downloaded {_HF_REPO_ID}/{_HF_FILENAME} "
-                f"is only {actual_size} bytes — likely truncated"
-            )
-
-        _write_marker(
+        write_checkpoint_marker(
             marker,
-            {_HF_FILENAME: {"repo_id": _HF_REPO_ID, "size": actual_size}},
+            _MARKER_SCHEMA_VERSION,
+            {
+                _HF_FILENAME: {
+                    "repo_id": _HF_REPO_ID,
+                    "sha256": _HF_SHA256,
+                    "size": model_path.stat().st_size,
+                },
+            },
         )
         logger.info(f"[utmos-assets] model weights ready: {model_path}")
         return model_path

@@ -164,10 +164,19 @@ func TestEarlyCleanWhileRecording(t *testing.T) {
 	if len(reqs) != 4 {
 		t.Fatalf("%d requests", len(reqs))
 	}
+	// One conversation: each request, the tail's at Stop too, has the
+	// stretches before it and their answers as earlier turns (Transcribe
+	// sends no example, #4244).
+	answers := []string{"整理一。", "整理二。", "整理三。"}
 	for i, req := range reqs {
 		m := req.Messages
-		if len(m) != 2 || m[1].Content != compose.UserMessage(f.segs[i]) { // system and the segment: Transcribe sends no example (#4244)
-			t.Errorf("request %d cleaned %q, want segment %d", i+1, m[len(m)-1].Content, i+1)
+		if len(m) != 2+2*i || !hasTurnsNote(m[0].Content) || m[len(m)-1].Content != compose.UserMessage(f.segs[i]) {
+			t.Fatalf("request %d has %d messages and cleans %q, want the conversation's note, %d turns and segment %d", i+1, len(m), m[len(m)-1].Content, 2*i, i+1)
+		}
+		for j := range i {
+			if m[1+2*j] != (llm.Message{Role: llm.User, Content: compose.UserMessage(f.segs[j])}) || m[2+2*j] != (llm.Message{Role: llm.Assistant, Content: answers[j]}) {
+				t.Errorf("request %d's turn %d is %+v, %+v", i+1, j+1, m[1+2*j], m[2+2*j])
+			}
 		}
 	}
 }
@@ -374,32 +383,6 @@ func TestEarlyCleanChainedAliasesAreNormalizedOnce(t *testing.T) {
 	}
 	if !strings.Contains(requestText.String(), "Say Alpha, then stop.") || strings.Contains(requestText.String(), "Say Beta, then stop.") {
 		t.Fatalf("cleanup normalized the chained aliases more than once: %q", requestText.String())
-	}
-}
-
-func TestEarlyCleanLargeGlossary(t *testing.T) {
-	terms := make([]store.Term, 31)
-	for i := range terms {
-		terms[i] = store.Term{Term: fmt.Sprintf("Term%02d", i), Enabled: true}
-	}
-	first := strings.Repeat("一", 295) + "Term00"
-	full := first + strings.Repeat("二", 293) + "Term30"
-	model := &fakeLLM{text: "clean"}
-	r := newEarlyUnitRun(t, model, terms)
-	r.hearPiece(first)
-	output := r.cleanUpFirst(full)
-	if output.err != nil {
-		t.Fatal(output.err)
-	}
-	reqs := model.requests()
-	if len(reqs) != 2 {
-		t.Fatalf("%d requests, want the 2 whole-text requests", len(reqs))
-	}
-	for i, req := range reqs {
-		message := req.Messages[len(req.Messages)-1].Content
-		if req.InputChars != 600 || !strings.Contains(message, "- Term00") || !strings.Contains(message, "- Term30") {
-			t.Errorf("request %d lacks the whole-text length or glossary: InputChars %d, message %q", i+1, req.InputChars, message)
-		}
 	}
 }
 

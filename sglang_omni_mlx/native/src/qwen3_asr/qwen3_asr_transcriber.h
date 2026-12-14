@@ -102,8 +102,7 @@ public:
   // With a DFlash draft directory, decoding verifies the draft's proposals
   // instead of one token per step; the transcript stays greedy.
   Qwen3ASRTranscriber(const std::filesystem::path &model_directory,
-                      const omni_common::DraftOptions &draft,
-                      omni_common::DraftPolicy draft_policy);
+                      const omni_common::DraftOptions &draft);
 
   std::vector<int> PromptIds(int audio_token_count,
                              const TranscriptionOptions &options) const;
@@ -218,7 +217,6 @@ private:
   int im_end_id_;
   std::vector<int> asr_text_ids_;
   std::optional<omni_common::DFlashDraft> draft_;
-  omni_common::DraftPolicy draft_policy_;
 };
 
 // One request the worker may decode together with others. Called alone it

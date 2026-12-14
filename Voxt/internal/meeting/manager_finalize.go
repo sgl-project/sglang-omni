@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -34,6 +35,7 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		m.snap.State = StateFinishing
 		m.snap.Stage = StageTranscribing
 		m.snap.Progress = 0
+		m.snap.Since = m.cfg.Now()
 		m.mu.Unlock()
 		m.notify(m.Current())
 	}
@@ -49,6 +51,7 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		m.notify(m.Current())
 	}
+	m.compressLater(mt)
 	return nil
 }
 
@@ -61,23 +64,39 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	}
 	m.mu.Unlock()
 	auto := !m.cfg.Settings().NoAutoSummary
-	if auto {
+	if auto && m.overlapFor(mt.ID) == nil { // else armed while it recorded
 		if o := m.startCorrectOverlap(mt.ID); o != nil {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithCancel(ctx)
-			o.cancel = cancel
 			m.mu.Lock()
-			m.cfg.correctOverlap = o
+			if m.id == mt.ID || m.cfg.correctOverlap == nil {
+				m.cfg.correctOverlap = o
+			} else { // the next meeting records: its slot stays its own
+				if m.ended == nil {
+					m.ended = map[string]endedWork{}
+				}
+				e := m.ended[mt.ID]
+				e.o = o
+				m.ended[mt.ID] = e
+			}
 			m.mu.Unlock()
 		}
 	}
-	err := FinalizePass(ctx, m.cfg, mt, m.finalizeProgress(mt.ID))
-	if err != nil {
-		m.dropCorrectOverlap()
+	m.mu.Lock()
+	cfg := m.cfg
+	m.mu.Unlock()
+	cfg.livePieces, cfg.correctOverlap = m.piecesFor(mt.ID), m.overlapFor(mt.ID)
+	err := FinalizePass(ctx, cfg, mt, m.finalizeProgress(mt.ID))
+	if err != nil || !auto {
+		m.dropLivePieces(mt.ID) // otherwise its windows wait for the summary
+		m.dropCorrectOverlap(mt.ID)
 	}
 	m.mu.Lock()
 	if m.id != mt.ID {
 		m.mu.Unlock()
+		m.dropLivePieces(mt.ID) // no summary follows: nothing uses its work
+		m.dropCorrectOverlap(mt.ID)
+		if err == nil {
+			m.compressLater(mt) // done, though no longer the live meeting
+		}
 		return
 	}
 	if err != nil {
@@ -92,9 +111,17 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	m.state = StateDone
 	m.snap.State = StateDone
 	m.resetAfterDone()
+	if auto {
+		// Set with Done, so the view that Done rebuilds already sees it.
+		if m.summarizing == nil {
+			m.summarizing = map[string]time.Time{}
+		}
+		m.summarizing[meetingID] = m.cfg.Now()
+	}
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s)
+	m.compressLater(mt) // once Done is shown; counted before the correction starts
 	if auto {
 		go m.correctAndSummarize(context.Background(), meetingID)
 	}
@@ -103,10 +130,15 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 // dropCorrectOverlap cancels and clears the speculative correction, so a
 // later correction asks the language model afresh (its context, like the
 // dictionary, may have changed since).
-func (m *Manager) dropCorrectOverlap() {
+func (m *Manager) dropCorrectOverlap(id string) {
 	m.mu.Lock()
-	o := m.cfg.correctOverlap
-	m.cfg.correctOverlap = nil
+	var o *correctionOverlap
+	if o = m.cfg.correctOverlap; o != nil && o.meeting == id {
+		m.cfg.correctOverlap = nil
+	} else if e, ok := m.ended[id]; ok {
+		o, e.o = e.o, nil
+		m.setEnded(id, e)
+	}
 	m.mu.Unlock()
 	if o != nil && o.cancel != nil {
 		o.cancel()
@@ -127,16 +159,41 @@ func (m *Manager) finalizeProgress(id string) func(float64) {
 	}
 }
 
+// Summarizing reports whether the meeting that just ended is still having
+// its transcript corrected and its summary written; it turns false, whether
+// the summary came or failed, before Config.Updated runs. since: when it
+// began.
+func (m *Manager) Summarizing(id string) (since time.Time, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	since, ok = m.summarizing[id]
+	return since, ok
+}
+
 // correctAndSummarize corrects the transcript, then summarizes it; a
 // correction that fails leaves the summary to the recognised text.
 func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
+	began := time.Now()
 	if err := m.CorrectTranscript(ctx, id); err != nil {
 		m.warn("correct: " + err.Error())
 	}
-	m.dropCorrectOverlap()
-	if err := m.GenerateMeetingSummary(ctx, id); err != nil {
+	corrected := time.Since(began)
+	live := m.overlapFor(id).takeSummary()
+	m.dropCorrectOverlap(id)
+	err := m.generateMeetingSummary(ctx, id, live)
+	if live != nil {
+		live.cancel()
+	}
+	if err != nil {
 		m.warn("summary: " + err.Error())
 	}
+	if m.cfg.Log != nil {
+		m.cfg.Log(fmt.Sprintf("meeting corrected in %v, summarised %v later", corrected.Round(time.Millisecond), (time.Since(began) - corrected).Round(time.Millisecond)))
+	}
+	m.dropLivePieces(id)
+	m.mu.Lock()
+	delete(m.summarizing, id) // before Updated, so its rebuild sees the end
+	m.mu.Unlock()
 	if m.cfg.Updated != nil {
 		m.cfg.Updated(id)
 	}

@@ -29,6 +29,25 @@ public enum SelectionRead {
         editable && range?.length == 0 && !blankSelection
     }
 
+    /// Whether textio.selection reads the app in front's focused element
+    /// instead of the system-wide one: the system-wide focus belongs to
+    /// Voxt itself (own: the helper and the app) while another app is in
+    /// front. A Rewrite card is a panel that does not activate, so it
+    /// keeps the keyboard focus after the user goes back to Notes and
+    /// selects text there; its empty composer read as a caret, and the
+    /// Rewrite started with no selection.
+    /// The app textio.selection reads: Go's selection source when it names
+    /// one. The Rewrite card takes the front as it opens, so the app in front
+    /// at the read can be Voxt itself, its empty input focused.
+    public static func app(asked: Int?, front: Int) -> Int {
+        if let asked, asked > 0 { return asked }
+        return front
+    }
+
+    public static func readsFrontApp(focusOwner: Int32, front: Int32, own: [Int32]) -> Bool {
+        own.contains(focusOwner) && front > 0 && !own.contains(front)
+    }
+
     /// The budgets when the app's params name none: how long a
     /// caret-only answer waits for the selection to settle, and the
     /// pause between readings — ⌘A and the shortcut leave in one motion,

@@ -12,6 +12,8 @@ from sglang_omni.utils import (
     architecture_from_hf_config,
     try_resolve_arch_from_auk_layout,
     try_resolve_arch_from_cosyvoice3_layout,
+    try_resolve_arch_from_magenta_rt3_layout,
+    try_resolve_arch_from_miburi_layout,
     try_resolve_arch_from_mistral_config,
     try_resolve_arch_from_nemo_config,
     try_resolve_arch_from_personaplex_layout,
@@ -19,6 +21,7 @@ from sglang_omni.utils import (
     try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
+from sglang_omni.utils.hf import load_raw_config
 
 
 def resolve_config_cls_for_model_path(model_path: str):
@@ -77,10 +80,34 @@ def resolve_config_cls_for_model_path(model_path: str):
     else:
         pass
     if arch is None:
+        arch = try_resolve_arch_from_miburi_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
+        arch = try_resolve_arch_from_magenta_rt3_layout(repo_id, revision=revision)
+    else:
+        pass
+    if arch is None:
         hint = f", check that revision {revision} exists" if revision else ""
         raise ValueError(
             f"Could not resolve model architecture for {model_path!r}{hint}"
         )
+    else:
+        pass
+    if arch == "FishOmniModel":
+        raw_config = load_raw_config(repo_id, revision=revision) or {}
+        encoder = raw_config.get("audio_encoder_config")
+        if (
+            isinstance(encoder, dict)
+            and encoder.get("model_type") == "fish_qwen3_audio_encoder"
+            and raw_config.get("audio_decoder_config") is None
+        ):
+            # This Fish checkpoint is the Realtime1 Thinker, not a Drama 3 TTS
+            # model: it serves the turn-based session, and the thinker variant
+            # selects the Thinker deployment.
+            return PIPELINE_CONFIG_REGISTRY.get_config("FishRealtime1TurnBased")
+        else:
+            pass
     else:
         pass
     return PIPELINE_CONFIG_REGISTRY.get_config(arch)

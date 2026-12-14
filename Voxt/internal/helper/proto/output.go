@@ -86,6 +86,13 @@ type OutputRecoverResult struct {
 	Restored []OutputDevice `json:"restored,omitempty"`
 }
 
+// OutputPlayingResult says whether a process other than the helper and
+// the app (its cues) is in a call: Core Audio's
+// kAudioProcessPropertyIsRunningInput and IsRunningOutput are both set.
+type OutputPlayingResult struct {
+	Others bool `json:"others"`
+}
+
 // OutputReleasedParams (notification) says the helper gave its claims
 // back on its own, and why: OutputReasonSleep, before the Mac sleeps.
 // Devices are the claims it gave back (each unmuted if it was still

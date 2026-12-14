@@ -17,6 +17,8 @@
       }
     ],
     "capture_mode_selected": "完整会议（麦克风与系统音频）",
+    "detect_meetings": true,
+    "auto_start": false,
     "hide_from_sharing": false,
     "asr_options": [
       {
@@ -100,8 +102,133 @@
       }
     ],
     "llm_selected": "自动",
+    "translate_options": [
+      {
+        "code": "",
+        "label": "自动（现在用：英语）"
+      },
+      {
+        "code": "en",
+        "label": "英语"
+      },
+      {
+        "code": "zh-Hans",
+        "label": "简体中文"
+      },
+      {
+        "code": "zh-Hant",
+        "label": "繁体中文"
+      },
+      {
+        "code": "ja",
+        "label": "日语"
+      },
+      {
+        "code": "ko",
+        "label": "韩语"
+      },
+      {
+        "code": "es",
+        "label": "西班牙语"
+      },
+      {
+        "code": "fr",
+        "label": "法语"
+      },
+      {
+        "code": "de",
+        "label": "德语"
+      },
+      {
+        "code": "it",
+        "label": "意大利语"
+      },
+      {
+        "code": "pt",
+        "label": "葡萄牙语"
+      },
+      {
+        "code": "ru",
+        "label": "俄语"
+      },
+      {
+        "code": "nl",
+        "label": "荷兰语"
+      },
+      {
+        "code": "tr",
+        "label": "土耳其语"
+      },
+      {
+        "code": "pl",
+        "label": "波兰语"
+      },
+      {
+        "code": "uk",
+        "label": "乌克兰语"
+      },
+      {
+        "code": "ar",
+        "label": "阿拉伯语"
+      },
+      {
+        "code": "he",
+        "label": "希伯来语"
+      },
+      {
+        "code": "hi",
+        "label": "印地语"
+      },
+      {
+        "code": "th",
+        "label": "泰语"
+      },
+      {
+        "code": "vi",
+        "label": "越南语"
+      },
+      {
+        "code": "id",
+        "label": "印度尼西亚语"
+      },
+      {
+        "code": "ms",
+        "label": "马来语"
+      }
+    ],
+    "translate_selected": "自动（现在用：英语）",
     "no_llm": true,
-    "correction_style": "1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.\n2. Drop stutters (\"I I I\") and filler sounds (um, uh, 嗯, 呃). Keep everything else as it was said, in the language it was said in: do not rewrite, summarize, translate, merge, split, reorder or add anything.\n3. Leave a word you cannot make out as it is.",
-    "correction_style_reset_disabled": true
+    "correction_style": "1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.\n2. Drop only filler sounds (um, uh, 嗯, 呃) and a single word stuttered on the spot (\"I I I\" becomes \"I\"). Keep every other word as it was said, in the language it was said in, even when it looks redundant: repeated words and phrases, false starts, and the words a speaker takes back (\"ten, no, twenty\" stays as it is). Leave numbers in the form recognition wrote them, words or digits. Do not rewrite, shorten, summarize, translate, merge, split, reorder or add anything.\n3. Leave a word you cannot make out as it is.",
+    "correction_style_reset_disabled": true,
+    "speakers": {
+      "value": "关：总结最快",
+      "options": [
+        {
+          "label": "关：总结最快",
+          "value": "off",
+          "custom": false,
+          "note": "说话人标签需要 MOSS-Transcribe-Diarize。在语音识别模型里装上它才能打开。",
+          "short": "不分说话人",
+          "effects": [
+            "散会后：约 20 秒出总结（测试中 19–27 秒）。",
+            "测试中识别错误比开说话人标签时少。",
+            "系统声音的行不标说话人 1–4。"
+          ]
+        },
+        {
+          "label": "开：标出说话人 1–4",
+          "value": "on",
+          "custom": false,
+          "note": "MOSS-Transcribe-Diarize 要等散会后才识别系统声音，总结会晚一分钟左右。",
+          "short": "说话人标签",
+          "effects": [
+            "散会后：约 85 秒才出总结。",
+            "测试中识别错误更多，人名和术语也认对得更少。",
+            "需要安装 MOSS-Transcribe-Diarize，说话语言选中文或英文。"
+          ]
+        }
+      ],
+      "disabled": false
+    }
   }
 }

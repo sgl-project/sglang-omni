@@ -242,13 +242,14 @@ type fakeFile struct {
 	transcribeGate    <-chan struct{}
 	transcribeStarted chan<- struct{}
 
-	mu     sync.Mutex
-	calls  int
-	bytes  int
-	audio  []byte // the last request's audio
-	lang   string // the last request's language hint
-	prompt string // the last request's prompt
-	most   int    // the last request's MaxBytes
+	mu          sync.Mutex
+	calls       int
+	bytes       int
+	audio       []byte // the last request's audio
+	lang        string // the last request's language hint
+	prompt      string // the last request's prompt
+	most        int    // the last request's MaxBytes
+	keepSilence bool   // the last request's KeepSilence
 }
 
 func (f *fakeFile) Caps() asr.Caps { return asr.Caps{File: true, Prompt: true} }
@@ -258,7 +259,7 @@ func (f *fakeFile) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Res
 	f.calls++
 	f.bytes = len(req.Audio)
 	f.audio = req.Audio
-	f.lang, f.prompt, f.most = req.Lang, req.Prompt, req.MaxBytes
+	f.lang, f.prompt, f.most, f.keepSilence = req.Lang, req.Prompt, req.MaxBytes, req.KeepSilence
 	f.mu.Unlock()
 	if f.transcribeStarted != nil {
 		select {

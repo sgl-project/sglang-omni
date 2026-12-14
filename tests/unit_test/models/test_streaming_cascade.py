@@ -3,32 +3,40 @@
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import re
 import threading
 import time
 import wave
-from collections.abc import AsyncIterator
-from dataclasses import replace
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx
 import numpy as np
+import onnxruntime
 import pytest
 import yaml
 
+import sglang_omni.audio.speaker_embedding as speaker_embedding
 from sglang_omni.admission import QueueFullError
 from sglang_omni.audio.segmentation import UtteranceSegmenter
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import resolve_stage_factory_args
+from sglang_omni.config.session_audio import StageGroup
+from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
 from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     Replies,
+    SpeakerSegment,
     audio_chunk,
     messages_chunk,
     messages_of,
+    pause_complete_chunk,
     sentence_end,
     sentences,
     text_chunk,
@@ -48,7 +56,14 @@ from sglang_omni.models.streaming_cascade.dialog import (
 )
 from sglang_omni.models.streaming_cascade.generators import ChatChoice, ChatDelta
 from sglang_omni.models.streaming_cascade.numerals import spoken_text
-from sglang_omni.models.streaming_cascade.recognizers import probe_realtime_service
+from sglang_omni.models.streaming_cascade.recognizers import (
+    TURN_END_JUDGE_PROMPT,
+    TURN_END_QUESTION,
+    TURN_STATE_TOOL,
+    OpenAITranscriptionRecognizer,
+    UtteranceRecognizer,
+    probe_realtime_service,
+)
 from sglang_omni.models.streaming_cascade.running_transcript import (
     RunningTranscript,
     RunningTranscriptConfig,
@@ -57,24 +72,49 @@ from sglang_omni.models.streaming_cascade.session import (
     ComponentHooks,
     ComponentSession,
 )
+from sglang_omni.models.streaming_cascade.speaker_transcription import (
+    parse_speaker_segments,
+)
+from sglang_omni.models.vad.node import vad_stage
+from sglang_omni.models.vad.session import boundary_chunk
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    GRAPH_INPUT,
+    SessionIdentity,
+    TentativeBargeInContext,
+    TentativeBargeInSources,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
+    CONFIGURED,
+    EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
+    IMAGE,
+    IMAGE_FRAME,
     INTERRUPT,
     MESSAGES,
+    PAUSE_COMPLETE,
     PCM16,
     PCM_F32,
     REPLY_DELIVERED,
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    SEGMENTATION_MODE,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
+    SPEECH_ID,
+    SPEECH_PAUSED,
+    SPEECH_RESUMED,
     SPEECH_STARTED,
     SPEECH_STOPPED,
+    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
@@ -83,14 +123,17 @@ from sglang_omni.proto.streams import (
     TURN_QUEUED,
     TURN_STARTED,
     AudioPort,
+    ImagePort,
+    PluginPort,
     SessionPorts,
     control_type,
 )
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.session import SessionScheduler
+from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.cascade_backends import CHAT_MODEL
-from tests.unit_test.fixtures.cascade_fakes import QUIET, build, drain
+from tests.unit_test.fixtures.cascade_fakes import QUIET, Emitted, build, drain
 from tests.unit_test.fixtures.session_outputs import control_chunk
 from tests.unit_test.fixtures.session_pipeline import (
     compute_registered,
@@ -104,6 +147,7 @@ PROFILE_NAMES = (
     "qwen3-asr-qwen3-tts-vivian",
     "qwen3-asr-qwen3-tts-vivian-dflash",
     "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+    "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
     "qwen3-asr-qwen3.8-27b-vivian-screen",
     "qwen3-asr-qwen3.8-27b-vivian-styles",
     "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
@@ -143,6 +187,27 @@ async def test_speech_over_a_reply_makes_the_dialog_interrupt_before_turn_interr
         INTERRUPT,
         TURN_INTERRUPTED,
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_named_interrupt_for_an_old_turn_keeps_the_current_reply_open():
+    dialog = build({"kind": "dialog"})
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("first", True),
+            text_chunk("First answer.", 1),
+            control_chunk(TURN_DONE, turn=1),
+            transcript_chunk("second", True),
+            text_chunk("Second answer.", 2),
+            lambda: dialog.control(control_chunk(INTERRUPT, turn=1)),
+        ],
+    )
+
+    assert dialog.reply_turn == 2
+    assert dialog.reply is not None
+    assert INTERRUPT not in [control_type(output) for output in outputs]
+    assert TURN_INTERRUPTED not in [control_type(output) for output in outputs]
 
 
 @pytest.mark.asyncio
@@ -1098,6 +1163,9 @@ DECLARATION_ERRORS = r"""
 - [{nodes: {extra: {kind: tool, inputs: [llm], tools: {}}}}, unknown component kind]
 - [{nodes: {tts: {kind: openai_speech, base_url: "http://127.0.0.1:8000/v1", model: test-model, inputs: [llm, "input:session"]}}}, waits for reply.delivered]
 - [{nodes: {dialog: {kind: dialog, inputs: [asr, {source: "llm:text_delta", feedback: true, overflow: drop_oldest, capacity: 1024}, "vad:session", "input:session", {kind: control, source: input, event: interrupt}, {kind: control, source: aligner, event: reply.progress}]}}}, waits for reply.delivered]
+- [{nodes: {asr: {kind: openai_transcription, base_url: "http://127.0.0.1:8000/v1", model: test-model, inputs: [input, "vad:session"], turn_end_judge: {base_url: "http://127.0.0.1:8000/v1", model: test-model, silence_duration_ms: 600, answer_opening: "finished:"}}}}, each needs the other]
+- [{nodes: {vad: {stages: [vad], inputs: [input, {kind: control, source: asr, event: speech.pause.complete}]}}}, each needs the other]
+- [{nodes: {asr: {kind: openai_transcription, base_url: "http://127.0.0.1:8000/v1", model: test-model, inputs: [input, "vad:session"], turn_end_judge: {base_url: "http://127.0.0.1:8000/v1", model: test-model, silence_duration_ms: 600, answer_opening: "finished:", extra_body: {temperature: 1}}}, vad: {stages: [vad], inputs: [input, {kind: control, source: asr, event: speech.pause.complete}]}}}, extra_body cannot set]
 """
 
 
@@ -1260,8 +1328,6 @@ def streamed(scheduler):
         message = scheduler.outbox.get_nowait()
         if message.type == "stream":
             messages.append((message.request_id, TimedChunk.from_dict(message.data)))
-        else:
-            pass
     return messages
 
 
@@ -1307,6 +1373,68 @@ def test_a_client_cancel_while_a_dialog_append_is_in_flight_keeps_the_session(
         scheduler, operation("later", "append", transcript_chunk("again", True))
     )
     assert later.data == {"accepted": True}
+    compute_registered(scheduler, operation("close", "close"))
+
+
+def test_an_unscoped_stop_waits_for_an_inflight_followup_and_interrupts_its_reply(
+    monkeypatch,
+):
+    """An unscoped stop waits for the append to advance Dialog to the reply it interrupts."""
+    entered, release = threading.Event(), threading.Event()
+    handle = Dialog.handle
+
+    def held_handle(dialog, chunk):
+        handle(dialog, chunk)
+        if control_type(chunk) == TURN_DONE and chunk.turn == 1:
+            entered.set()
+            release.wait(5)
+
+    monkeypatch.setattr(Dialog, "handle", held_handle)
+    identity = SessionIdentity("session")
+    scheduler, operation, start = dialog_stage(identity)
+    compute_registered(scheduler, operation("open", "open"))
+    scheduler.inbox.put(
+        IncomingMessage("read", "new_request", operation("read", "read"))
+    )
+    compute_registered(
+        scheduler, operation("question-1", "append", transcript_chunk("first", True))
+    )
+    compute_registered(scheduler, operation("reply", "append", text_chunk("answer", 1)))
+    compute_registered(
+        scheduler,
+        operation("question-2", "append", transcript_chunk("second", True)),
+    )
+    finishing = start(
+        operation("turn-done", "append", control_chunk(TURN_DONE, turn=1))
+    )
+    threads = [finishing]
+    try:
+        assert entered.wait(5)
+        append_cancelled = scheduler.append_cancel_events["turn-done"]
+        stop = start(
+            operation(
+                "client-stop",
+                "control",
+                control_chunk(INTERRUPT),
+                should_preempt=False,
+            )
+        )
+        threads.append(stop)
+        assert not append_cancelled.is_set()
+        assert stop.is_alive()
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(10)
+    assert all(not thread.is_alive() for thread in threads)
+    outputs = streamed(scheduler)
+    assert [chunk.turn for _, chunk in outputs if chunk.format == MESSAGES] == [1, 2]
+    assert [
+        (control_type(chunk), chunk.turn)
+        for _, chunk in outputs
+        if control_type(chunk) in (INTERRUPT, TURN_INTERRUPTED)
+    ] == [(INTERRUPT, 2), (TURN_INTERRUPTED, 2)]
+    assert identity in scheduler.open_sessions
     compute_registered(scheduler, operation("close", "close"))
 
 
@@ -1376,9 +1504,46 @@ def test_profile_graph_turns_formats_and_ports():
     )
     assert (text_only.output, text_only.hot_settings) == (None, hot_settings)
     chat = settings.node("llm")
-    assert (chat.consumes, chat.required) == ({MESSAGES, SESSION_CONTROL}, {MESSAGES})
+    assert (chat.consumes, chat.required) == (
+        {MESSAGES, SESSION_CONTROL, SESSION_CONTROL_INTERNAL},
+        {MESSAGES},
+    )
     dialog_formats = {TRANSCRIPT_FORMAT, TEXT_DELTA, SESSION_CONTROL}
     assert settings.node("dialog").required == dialog_formats
+
+
+def test_a_stage_group_s_plugin_ports_join_the_graph_and_the_session_once_published(
+    monkeypatch,
+):
+    """A stage group's plugin port reaches the graph and the client only once its node publishes its format."""
+    motion = PluginPort("motion", "smplh_flame_motion", {"fps": 30})
+    motion_stage = vad_stage().model_copy(
+        update={"name": "motion", "process": "motion"}
+    )
+    monkeypatch.setattr(
+        StreamingCascadePipelineConfig,
+        "stage_groups",
+        (
+            *StreamingCascadePipelineConfig.stage_groups,
+            StageGroup(
+                lambda: [motion_stage],
+                None,
+                SessionPorts(
+                    input=(CASCADE_PORTS.audio_input,),
+                    output=None,
+                    unit_ms=200,
+                    plugin_output=(motion,),
+                ),
+            ),
+        ),
+    )
+    motion_node = {"motion": {"stages": ["motion"], "inputs": ["input:pcm16"]}}
+    silent = declared(nodes=motion_node)
+    assert silent.session_graph().plugin_streams == frozenset()
+    assert silent.session_ports().plugin_output == ()
+    moving = declared(nodes=motion_node, publish={"motion": ["smplh_flame_motion"]})
+    assert moving.session_graph().plugin_streams == {("motion", "smplh_flame_motion")}
+    assert moving.session_ports().plugin_output == (motion,)
 
 
 def test_a_dialog_without_the_input_interrupt_edge_grants_no_client_stop():
@@ -1403,10 +1568,264 @@ def test_segmenter_gates_on_speech_controls():
         assert segmenter.step(chunk) == []
     assert segmenter.pending_audio[0].t_start_ms == 600
     restart = control_chunk(SPEECH_STARTED, t_ms=2350)
-    assert segmenter.step(restart) == ["open", *held[-3:]]
+    selected = segmenter.step(restart)
+    assert selected == [
+        "open",
+        TimedChunk(AUDIO, 2350, 50, 0, held[-3].payload[1600:], format=PCM16),
+        *held[-2:],
+    ]
     assert segmenter.step(control_chunk(COMMIT)) == ["finish"]
     assert segmenter.step(control_chunk(COMMIT)) == ["empty"]
     assert segmenter.finish() == []
+
+
+@pytest.mark.parametrize(
+    ("segmentation_enabled", "open_utterance"),
+    [
+        pytest.param(True, False, id="automatic-held-audio"),
+        pytest.param(True, True, id="automatic-open-utterance"),
+        pytest.param(False, False, id="manual-mode"),
+    ],
+)
+def test_segmenter_rejects_unsupported_audio_at_ingestion(
+    segmentation_enabled: bool, open_utterance: bool
+) -> None:
+    segmenter = UtteranceSegmenter()
+    segmenter.step(
+        TimedChunk(
+            "control",
+            0,
+            0,
+            0,
+            {"type": SEGMENTATION_MODE, "enabled": segmentation_enabled},
+            format=SESSION_CONTROL_INTERNAL,
+        )
+    )
+    if open_utterance:
+        segmenter.step(control_chunk(SPEECH_STARTED, t_ms=0))
+    else:
+        pass
+
+    with pytest.raises(
+        ValueError, match="utterance audio must be 16 kHz mono pcm16 bytes"
+    ):
+        segmenter.step(TimedChunk(AUDIO, 0, 100, 0, QUIET, format=PCM_F32))
+
+
+@pytest.mark.parametrize(
+    ("payload", "error_message"),
+    [
+        pytest.param({"invalid": "payload"}, "16 kHz mono pcm16 bytes", id="non-bytes"),
+        pytest.param(b"\x00", "whole samples", id="odd-pcm16"),
+    ],
+)
+def test_segmenter_rejects_malformed_pcm_at_ingestion(
+    payload: bytes | dict[str, str], error_message: str
+) -> None:
+    segmenter = UtteranceSegmenter()
+
+    with pytest.raises(ValueError, match=error_message):
+        segmenter.step(TimedChunk(AUDIO, 0, 100, 0, payload, format=PCM16))
+
+
+class CapturingUtteranceRecognizer(UtteranceRecognizer):
+    def __init__(self, *, emit_final: bool = True) -> None:
+        super().__init__()
+        self.utterances: list[bytes] = []
+        self.emit_final = emit_final
+
+    async def utterance(
+        self, audio: AsyncIterator[TimedChunk]
+    ) -> AsyncIterator[TimedChunk]:
+        pcm = bytearray()
+        async for chunk in audio:
+            if isinstance(chunk.payload, bytes):
+                pcm.extend(chunk.payload)
+            else:
+                pass
+        self.utterances.append(bytes(pcm))
+        if self.emit_final:
+            yield transcript_chunk("captured", True, "English")
+        else:
+            return
+
+
+@pytest.mark.asyncio
+async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> None:
+    recognizer = CapturingUtteranceRecognizer()
+    leading_audio = np.arange(1600, dtype="<i2").tobytes()
+    final = np.arange(1600, 2400, dtype="<i2").tobytes()
+
+    async def inputs() -> AsyncIterator[TimedChunk]:
+        yield TimedChunk(
+            "control",
+            0,
+            0,
+            0,
+            {"type": SEGMENTATION_MODE, "enabled": True},
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield TimedChunk(AUDIO, 0, 100, 0, leading_audio, format=PCM16)
+        yield control_chunk(SPEECH_STARTED, t_ms=50)
+        yield TimedChunk(AUDIO, 100, 50, 1, final, format=PCM16)
+        yield replace(control_chunk(COMMIT), format=SESSION_CONTROL_INTERNAL)
+
+    recognizer_outputs: list[TimedChunk] = []
+    await recognizer.process(inputs(), recognizer_outputs.append)
+    assert recognizer.utterances == [leading_audio[800 * 2 :] + final]
+    assert all(SPEECH_ID not in output.payload for output in recognizer_outputs)
+
+
+async def automatic_utterance_input(
+    speech_ids: tuple[int, ...] = (37,),
+    image: bytes | None = None,
+) -> AsyncIterator[TimedChunk]:
+    yield replace(
+        control_chunk(SEGMENTATION_MODE, enabled=True),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+    for index, speech_id in enumerate(speech_ids):
+        yield replace(
+            control_chunk(
+                SPEECH_STARTED,
+                t_ms=index * 20,
+                **{SPEECH_ID: speech_id},
+            ),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield TimedChunk(AUDIO, index * 20, 20, index, bytes(640), format=PCM16)
+    else:
+        pass
+    if image is not None:
+        yield camera_frame((len(speech_ids) - 1) * 20 + 10, image)
+    else:
+        pass
+    yield replace(
+        control_chunk(SPEECH_STOPPED, t_ms=len(speech_ids) * 20),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("speech_ids", "image"),
+    [
+        pytest.param((37,), None, id="audio-only"),
+        pytest.param((37,), b"\x89PNG camera frame", id="camera-frame"),
+        pytest.param((37, 38), b"\x89PNG camera frame", id="shared-utterance"),
+    ],
+)
+async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final(
+    speech_ids: tuple[int, ...],
+    image: bytes | None,
+) -> None:
+    recognizer = CapturingUtteranceRecognizer()
+    outputs: list[TimedChunk] = []
+    await recognizer.process(
+        automatic_utterance_input(speech_ids=speech_ids, image=image), outputs.append
+    )
+    finals = [
+        output
+        for output in outputs
+        if output.format == TRANSCRIPT_FORMAT and output.payload["is_final"]
+    ]
+    assert len(finals) == 1
+    assert finals[0].payload[TENTATIVE_BARGE_IN_SPEECH_IDS] == list(speech_ids)
+    assert SPEECH_ID not in finals[0].payload
+    assert finals[0].payload["text"] == "captured"
+    assert finals[0].payload["language"] == "English"
+    if image is None:
+        assert "image" not in finals[0].payload
+    else:
+        assert finals[0].payload["image"] == image
+
+
+@pytest.mark.asyncio
+async def test_cascade_recognizer_without_a_final_fails_instead_of_emitting_empty():
+    recognizer = CapturingUtteranceRecognizer(emit_final=False)
+    outputs: list[TimedChunk] = []
+    with pytest.raises(RuntimeError, match="ended before the final transcript"):
+        await recognizer.process(
+            automatic_utterance_input(speech_ids=(1,)), outputs.append
+        )
+    assert all(
+        output.format != TRANSCRIPT_FORMAT or not output.payload["is_final"]
+        for output in outputs
+    )
+
+
+def pcm_chunk(t_ms: float) -> TimedChunk:
+    return TimedChunk(AUDIO, t_ms, 100, 0, QUIET, format=PCM16)
+
+
+def camera_frame(t_ms: float, image: bytes) -> TimedChunk:
+    return TimedChunk(IMAGE, t_ms, 0, 0, image, format=IMAGE_FRAME)
+
+
+@pytest.mark.parametrize(
+    ("inputs", "images"),
+    [
+        pytest.param(
+            [
+                pcm_chunk(0),
+                camera_frame(0, b"before the first speech"),
+                pcm_chunk(100),
+                control_chunk(SPEECH_STARTED, t_ms=100),
+                pcm_chunk(200),
+                control_chunk(SPEECH_STOPPED),
+                pcm_chunk(300),
+                camera_frame(400, b"second question"),
+                pcm_chunk(400),
+                control_chunk(SPEECH_STARTED, t_ms=400),
+                pcm_chunk(500),
+                control_chunk(SPEECH_STOPPED),
+            ],
+            [None, b"second question"],
+            id="speech-events",
+        ),
+        pytest.param(
+            [
+                camera_frame(0, b"long before the speech"),
+                pcm_chunk(1000),
+                control_chunk(COMMIT),
+                pcm_chunk(2000),
+                camera_frame(2050, b"during the speech"),
+                pcm_chunk(2100),
+                control_chunk(COMMIT),
+            ],
+            [None, b"during the speech"],
+            id="commits",
+        ),
+        pytest.param(
+            [
+                pcm_chunk(0),
+                control_chunk(SPEECH_STARTED, t_ms=0),
+                camera_frame(100, b"first utterance"),
+                pcm_chunk(200),
+                control_chunk(SPEECH_STOPPED),
+                pcm_chunk(300),
+                control_chunk(SPEECH_STARTED, t_ms=300),
+                pcm_chunk(400),
+                control_chunk(SPEECH_STOPPED),
+            ],
+            [b"first utterance", None],
+            id="frame-not-inherited-by-next-utterance",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_final_transcript_carries_the_newest_frame_captured_during_its_utterance(
+    inputs: list[TimedChunk], images: list[bytes | None]
+) -> None:
+    """A frame from before the user began speaking is a camera the user may have turned off, also in the first utterance, which the session's first audio opens before any speech event; a frame captured before the next speech.started arrives belongs to the next utterance."""
+
+    async def stream() -> AsyncIterator[TimedChunk]:
+        for chunk in inputs:
+            yield chunk
+
+    outputs: list[TimedChunk] = []
+    await CapturingUtteranceRecognizer().process(stream(), outputs.append)
+    assert [output.payload.get("image") for output in outputs] == images
 
 
 @pytest.mark.asyncio
@@ -2052,6 +2471,35 @@ async def test_openai_speech_refuses_audio_of_an_unnamed_rate(backends):
 
 
 @pytest.mark.asyncio
+async def test_a_drama3_service_speaks_the_drama3_profile_at_24_khz():
+    """A Drama 3 service failed every sentence of a cascade: it streams 44.1 kHz unless the request names another rate, which the node never did, and refuses any field its model does not take, such as the language every Qwen3-TTS profile sends."""
+    drama3 = SpeechRequestValidator(
+        default_model="fishaudio/drama-3",
+        supported_speech_fields=Drama3PipelineConfig.supported_speech_fields,
+    )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = drama3.parse_raw_request(json.loads(request.content))
+        rate = body.sample_rate or 44100
+        return httpx.Response(
+            200,
+            content=np.full(rate // 10, 16384, dtype="<i2").tobytes(),
+            headers={"X-Sample-Rate": str(rate)},
+        )
+
+    profile = profile_config("qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool")
+    tts = build(profile.component_graph().node("tts").component.model_dump())
+    tts.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    outputs = await drain(
+        tts, [text_chunk("Hello.", 1, "English"), control_chunk(TURN_DONE, turn=1)]
+    )
+    played = [
+        np.frombuffer(o.payload, dtype="<f4") for o in outputs if o.modality == AUDIO
+    ]
+    assert sum(len(samples) for samples in played) == 2400  # 100 ms at 24 kHz
+
+
+@pytest.mark.asyncio
 async def test_realtime_probe_requests_models_over_http(backends):
     """The loopback server answers no realtime endpoint, so a passing probe asked for `/v1/models` over HTTP."""
     base_url = backends[0].component_graph().node("asr").component.base_url
@@ -2200,6 +2648,41 @@ async def test_running_transcript_cuts_an_utterance_at_commit_plus_tail():
     ]
 
 
+def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_gpu_0():
+    one_gpu = yaml.safe_load(
+        (
+            PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu/launch.yaml"
+        ).read_text()
+    )
+    two_gpu = yaml.safe_load(
+        (PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml").read_text()
+    )
+    assert one_gpu.pop("model_path") == str(
+        PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu"
+    )
+    two_gpu.pop("model_path")
+    one_gpu_services = {
+        service.pop("name"): service for service in one_gpu.pop("services")
+    }
+    two_gpu_services = {
+        service.pop("name"): service for service in two_gpu.pop("services")
+    }
+    # note (jeffro): The speech models start before the chat model, so their fractions of the free memory buy the budgets they have on the two-GPU profile's second GPU, as in the one-GPU MuseTalk profile.
+    assert list(one_gpu_services) == ["asr", "tts", "chat"]
+    for name, one_gpu_service in one_gpu_services.items():
+        assert one_gpu_service.pop("env") == {"CUDA_VISIBLE_DEVICES": "0"}
+        two_gpu_services[name].pop("env")
+    one_gpu_chat = one_gpu_services["chat"]["command"]
+    two_gpu_chat = two_gpu_services["chat"]["command"]
+    # note (jeffro): The one-GPU memory fit was measured with chat at 0.70.
+    assert one_gpu_chat.pop(one_gpu_chat.index("--mem-fraction-static") + 1) == "0.70"
+    two_gpu_chat.pop(two_gpu_chat.index("--mem-fraction-static") + 1)
+    assert one_gpu_services == two_gpu_services
+    assert one_gpu.pop("service_startup_policy", "sequential") == "sequential"
+    assert two_gpu.pop("service_startup_policy") == "gpu_aware"
+    assert one_gpu == two_gpu
+
+
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
 def test_profiles_expand_components_into_independent_session_nodes(profile):
     config = profile_config(profile)
@@ -2208,11 +2691,23 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
     assert graph.publish == {
         name: tuple(formats) for name, formats in config.session_publish.items()
     }
+    assert graph.reply_owner == "dialog"
     # note (Haoling Pu): the client shows a screen only when the server says its audio skips the blocks, since any other profile speaks a screen tag.
+    camera = (
+        (ImagePort(IMAGE_FRAME),)
+        if profile.startswith("qwen3-asr-inkling-2-mini")
+        else ()
+    )
     assert config.session_ports() == replace(
         CASCADE_PORTS,
+        input=(*CASCADE_PORTS.input, *camera),
         skips_screen_blocks=profile == "qwen3-asr-qwen3.8-27b-vivian-screen",
     )
+    assert {
+        name
+        for name in graph.reading_nodes(GRAPH_INPUT, IMAGE_FRAME)
+        if config.session_nodes[name].kind is not None
+    } == ({"asr"} if camera else set())
     assert (
         StreamingCascadePipelineConfig.model_validate(
             config.model_dump()
@@ -2228,6 +2723,275 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
             assert graph.nodes[name].stages == tuple(node.stages)
     assert graph.nodes["dialog"].bound("llm").feedback
     assert graph.nodes["dialog"].bound("tts").feedback
+
+
+def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
+    supported = profile_config("qwen3-asr-qwen3-tts-vivian").session_graph()
+    camera_supported = profile_config(
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool"
+    ).session_graph()
+    fused = profile_config("qwen3-asr-qwen3-tts-base-clone").session_graph()
+    unsupported = profile_config(
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk"
+    ).session_graph()
+
+    assert supported.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="vad",
+        transcript_source="asr",
+    )
+    assert camera_supported.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="vad",
+        transcript_source="asr",
+    )
+    assert fused.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="turn_detection",
+        transcript_source="asr",
+    )
+    assert unsupported.tentative_barge_in_sources is None
+
+
+def recovery_profile_data(
+    profile: str = "qwen3-asr-qwen3-tts-vivian",
+) -> dict:
+    return yaml.safe_load((PROFILES / profile / "launch.yaml").read_text())
+
+
+def load_recovery_profile(tmp_path: Path, data: dict) -> StreamingCascadePipelineConfig:
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return ConfigManager.from_file(str(path)).config
+
+
+@pytest.mark.parametrize(
+    ("consumer", "source"),
+    [
+        ("asr", "vad:session"),
+        ("dialog", "vad:session"),
+        ("dialog", "asr"),
+    ],
+)
+def test_tentative_recovery_requires_reliable_data_routes(
+    tmp_path: Path, consumer: str, source: str
+) -> None:
+    data = recovery_profile_data()
+    inputs = data["session_nodes"][consumer]["inputs"]
+    inputs[inputs.index(source)] = {"source": source, "overflow": "drop_oldest"}
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "source", "event"),
+    [
+        ("qwen3-asr-qwen3-tts-vivian", "vad", SPEECH_STARTED),
+        ("qwen3-asr-qwen3-tts-vivian", "vad", SPEECH_STOPPED),
+        ("qwen3-asr-qwen3-tts-vivian", "asr", TRANSCRIPT_FORMAT),
+        (
+            "qwen3-asr-qwen3-tts-base-clone",
+            "turn_detection",
+            SEGMENTATION_MODE,
+        ),
+    ],
+)
+def test_tentative_recovery_requires_undiverted_events(
+    tmp_path: Path, profile: str, source: str, event: str
+) -> None:
+    data = recovery_profile_data(profile)
+    data["session_nodes"]["llm"]["inputs"].append(
+        {"kind": "control", "source": source, "event": event}
+    )
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize("consumer", ["asr", "dialog"])
+def test_tentative_recovery_requires_supported_boundary_format(
+    tmp_path: Path, consumer: str
+) -> None:
+    data = recovery_profile_data()
+    inputs = data["session_nodes"][consumer]["inputs"]
+    inputs[inputs.index("vad:session")] = "vad:session_internal"
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize(
+    ("connect_to_dialog", "expected"),
+    [
+        pytest.param(True, False, id="additional-transcript"),
+        pytest.param(False, True, id="unrelated-recognizer"),
+    ],
+)
+def test_tentative_recovery_requires_one_conversation_transcript_producer(
+    tmp_path: Path, connect_to_dialog: bool, expected: bool
+) -> None:
+    data = recovery_profile_data()
+    nodes = data["session_nodes"]
+    nodes["asr2"] = {
+        "kind": "streaming_transcription",
+        "inputs": list(nodes["asr"]["inputs"]),
+        "base_url": "wss://127.0.0.1:8002",
+        "model": "test-model",
+    }
+    if connect_to_dialog:
+        nodes["dialog"]["inputs"].append("asr2:transcript")
+    else:
+        pass
+    config = load_recovery_profile(tmp_path, data)
+    assert (config.session_graph().tentative_barge_in_sources is not None) is expected
+
+
+def recovery_component_settings() -> ComponentGraphConfig:
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    data = settings.model_dump(mode="json")
+    nodes = data["nodes"]
+    asr = next(node for node in nodes if node["name"] == "asr")
+    unrelated = {
+        "name": "asr2",
+        "inputs": asr["inputs"],
+        "kind": "streaming_transcription",
+        "base_url": "wss://127.0.0.1:8002",
+        "model": asr["model"],
+    }
+    nodes.append(unrelated)
+    return ComponentGraphConfig.model_validate(data)
+
+
+@pytest.mark.asyncio
+async def test_tentative_recovery_allows_valid_unrelated_component_replacement() -> (
+    None
+):
+    settings = recovery_component_settings()
+    session = ComponentSession(
+        "asr2",
+        settings,
+        tentative_barge_in_context=TentativeBargeInContext(
+            reply_owner="dialog", transcript_source="asr"
+        ),
+    )
+    outputs: list[TimedChunk] = []
+    session.emit = outputs.append
+    session.start()
+
+    await session.configure(
+        control_chunk(
+            CONFIGURE,
+            nodes={"asr2": {"kind": "openai_transcription", **HTTP_SERVICE}},
+        )
+    )
+
+    assert session.pending_settings is None
+    assert session.settings.node("asr2").component.kind == "openai_transcription"
+    assert control_type(outputs[-1]) == CONFIGURED
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> None:
+    settings = recovery_component_settings()
+    context = TentativeBargeInContext(reply_owner="dialog", transcript_source="asr")
+    session = ComponentSession("asr", settings, tentative_barge_in_context=context)
+    session.emit = lambda chunk: None
+
+    with pytest.raises(ValueError, match="admitted tentative barge-in contract"):
+        await session.configure(
+            control_chunk(
+                CONFIGURE,
+                nodes={
+                    "asr": {
+                        "kind": "streaming_transcription",
+                        "base_url": "wss://127.0.0.1:8002",
+                        "model": "test-model",
+                    }
+                },
+            )
+        )
+
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_same_kind_configuration_adopts_pending_recovery_input() -> None:
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    session = ComponentSession(
+        "dialog",
+        settings,
+        tentative_barge_in_context=TentativeBargeInContext(
+            reply_owner="dialog", transcript_source="asr"
+        ),
+    )
+    outputs: list[TimedChunk] = []
+    session.emit = outputs.append
+    session.start()
+
+    image = b"\x89PNG pending frame"
+    image_url = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+    empty_state_bytes = session.component.state_bytes()
+    first = transcript_chunk("What is the weather", True, "English")
+    first = replace(
+        first,
+        payload={
+            **first.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [1],
+            "image": image,
+            TENTATIVE_BARGE_IN_GROUP_ID: 1,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: False,
+        },
+    )
+    await session.append(first)
+    pending_state_bytes = empty_state_bytes + 4 * (
+        len("What is the weather") + len(image_url)
+    )
+    assert session.component.state_bytes() == pending_state_bytes
+
+    await session.append(
+        control_chunk(CONFIGURE, nodes={"dialog": {"language": "Chinese"}})
+    )
+    assert session.component.tentative_barge_in
+    assert session.component.config.language == "Chinese"
+    assert session.component.state_bytes() == pending_state_bytes
+
+    second = transcript_chunk("in Paris?", True, None)
+    second = replace(
+        second,
+        payload={
+            **second.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [2],
+            TENTATIVE_BARGE_IN_GROUP_ID: 1,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        },
+    )
+    await session.append(second)
+
+    prompt = next(output for output in outputs if output.format == MESSAGES)
+    user = prompt.payload["messages"][-1]
+    assert prompt.payload["language"] == "English"
+    assert user["content"] == "What is the weather in Paris?"
+    assert user["image_url"] == image_url
+    assert session.component.state_bytes() == empty_state_bytes + 4 * (
+        len("What is the weather in Paris?") + len(image_url)
+    )
+
+    await session.append(text_chunk("It is sunny.", 1))
+    await session.append(control_chunk(TURN_DONE, turn=1))
+    third = transcript_chunk("What about tomorrow?", True, "English")
+    third = replace(
+        third,
+        payload={
+            **third.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [3],
+            TENTATIVE_BARGE_IN_GROUP_ID: 2,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        },
+    )
+    await session.append(third)
+    prompts = [output for output in outputs if output.format == MESSAGES]
+    assert len(prompts) == 2
+    assert prompts[-1].payload["messages"][-1]["content"] == "What about tomorrow?"
+    assert all(
+        "image_url" not in message for message in prompts[-1].payload["messages"]
+    )
+    await session.close()
 
 
 ALIGNED_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-vivian" / "launch.yaml"
@@ -2861,6 +3625,7 @@ async def test_the_dialog_keeps_the_heard_sentences_and_the_heard_prefix_of_the_
         "qwen3-asr-qwen3-tts-vivian",
         "qwen3-asr-qwen3-tts-vivian-dflash",
         "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
         "qwen3-asr-qwen3.8-27b-vivian-screen",
         "qwen3-asr-qwen3.8-27b-vivian-styles",
         "qwen3-asr-qwen3.8-27b-vivian-tts-tool",
@@ -2948,6 +3713,566 @@ async def test_openai_transcription_leaves_the_language_out_when_the_service_nam
     assert [o.payload for o in outputs] == [{"text": "hello", "is_final": True}]
 
 
+# note (fweilun): each fake speaker holds one sample value and says its word once per 500 ms.
+SPEAKER_WORDS = {
+    1000: "alpha",
+    -1000: "bravo",
+    2000: "charlie",
+    3000: "delta",
+    4000: "echo",
+}
+# note (fweilun): delta's voice is 0.9 alike to alpha's and 0.2 to bravo's; echo's is 0.5 to alpha's and -0.5 to bravo's; the other voices are unlike any other.
+SPEAKER_VOICES = {
+    3000: np.array([0.9, 0.2, 0, 0.15**0.5, 0]),
+    4000: np.array([0.5, -0.5, 0, 0, 0.5**0.5]),
+}
+FRAME_MS = 10
+
+
+@dataclass
+class FakeSpeech:
+    value: int
+    start_ms: float
+    end_ms: float
+    spoken_ms: float
+
+
+def speaker_audio(value: int, duration_ms: int) -> bytes:
+    return np.full(duration_ms * 16, value, dtype="<i2").tobytes()
+
+
+def fake_moss_transcribe_diarize(requests_ms: list[float]):
+    """A MOSS-TD transcription endpoint whose labels start again at S01 in every request."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = request.content
+        with wave.open(io.BytesIO(body[body.index(b"RIFF") :])) as source:
+            samples = np.frombuffer(source.readframes(source.getnframes()), "<i2")
+        requests_ms.append(len(samples) / 16)
+        runs: list[FakeSpeech] = []
+        for index, value in enumerate(samples[:: 16 * FRAME_MS]):
+            start_ms = index * FRAME_MS
+            if value == 0:
+                pass
+            elif runs and runs[-1].value == value and start_ms == runs[-1].end_ms:
+                runs[-1].end_ms = start_ms + FRAME_MS
+                runs[-1].spoken_ms += FRAME_MS
+            else:
+                runs.append(FakeSpeech(value, start_ms, start_ms + FRAME_MS, FRAME_MS))
+        values = list(dict.fromkeys(run.value for run in runs))
+        markup = "".join(
+            f"[{run.start_ms / 1000:.2f}][S{values.index(run.value) + 1:02d}]"
+            + " ".join([SPEAKER_WORDS[run.value]] * max(round(run.spoken_ms / 500), 1))
+            + f"[{run.end_ms / 1000:.2f}]"
+            for run in runs
+        )
+        return httpx.Response(200, json={"text": markup})
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    "model_path", ["csukuangfj/speaker-embedding-models", "example/qualified-mirror"]
+)
+def test_speaker_model_download_survives_a_changed_repository_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_path: str
+) -> None:
+    """Keep the qualified model after a provider update, including on a mirror with its own history."""
+    qualified_model = tmp_path / "qualified.onnx"
+    qualified_model.write_bytes(b"qualified speaker model")
+    changed_model = tmp_path / "changed.onnx"
+    changed_model.write_bytes(b"updated speaker model")
+    monkeypatch.setattr(
+        speaker_embedding,
+        "SPEAKER_EMBEDDING_SHA256",
+        hashlib.sha256(qualified_model.read_bytes()).hexdigest(),
+    )
+
+    def download_model(
+        repo_id: str, filename: str, *, revision: str | None = None
+    ) -> str:
+        if repo_id == "example/qualified-mirror":
+            if revision is not None:
+                raise ValueError("The provider's revision does not exist in the mirror")
+            else:
+                return str(qualified_model)
+        elif revision == "0743f301363dec56491a490f6d6cbc9d67f9a3bf":
+            return str(qualified_model)
+        else:
+            return str(changed_model)
+
+    inference_session = MagicMock(spec=onnxruntime.InferenceSession)
+    create_session = MagicMock(return_value=inference_session)
+    monkeypatch.setattr(speaker_embedding, "hf_hub_download", download_model)
+    monkeypatch.setattr(onnxruntime, "InferenceSession", create_session)
+    speaker_embedding.load_speaker_embedding_model.cache_clear()
+    try:
+        loaded = speaker_embedding.load_speaker_embedding_model(model_path)
+        assert loaded.session is inference_session
+        assert create_session.call_args.args[0] == str(qualified_model)
+    finally:
+        speaker_embedding.load_speaker_embedding_model.cache_clear()
+
+
+class FakeSpeakerModel:
+    """A speaker embedding model that tells the fake speakers apart by their sample value."""
+
+    def embed(self, samples: np.ndarray) -> np.ndarray:
+        values = list(SPEAKER_WORDS)
+        value = round(float(samples[0]) * 32768)
+        return SPEAKER_VOICES.get(value, np.eye(len(values))[values.index(value)])
+
+
+@pytest.fixture
+def fake_speaker_model(monkeypatch):
+    monkeypatch.setattr(
+        "sglang_omni.models.streaming_cascade.speaker_transcription.load_speaker_embedding_model",
+        lambda model_path: FakeSpeakerModel(),
+    )
+
+
+async def speaker_transcripts(
+    recognizer, utterances: list[list[tuple[int, int]]], requests_ms: list[float]
+) -> list[dict[str, object]]:
+    """The payloads for utterances 2 s apart on the session clock, each a list of (speaker value, ms) runs closed by a commit."""
+    recognizer.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(fake_moss_transcribe_diarize(requests_ms))
+    )
+    inputs = []
+    for index, runs in enumerate(utterances):
+        pcm = b"".join(speaker_audio(value, duration_ms) for value, duration_ms in runs)
+        inputs += [
+            TimedChunk(AUDIO, index * 2000, len(pcm) / 32, index, pcm, format=PCM16),
+            control_chunk(COMMIT),
+        ]
+    return [chunk.payload for chunk in await drain(recognizer, inputs)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_speaker_transcription_keeps_the_label_of_a_voice_for_the_session():
+    """The model numbers the speakers of every request from S01; a voice heard before keeps its session label, however long ago, and a voice never heard gets a new one."""
+    sent_ms: list[float] = []
+    asr = build({"kind": "speaker_transcription", **HTTP_SERVICE})
+    payloads = await speaker_transcripts(
+        asr,
+        [[(1000, 500), (-1000, 500)], [(-1000, 500)], [(1000, 500)], [(2000, 500)]],
+        sent_ms,
+    )
+    assert payloads == [
+        {
+            "text": "[S01] alpha\n[S02] bravo",
+            "is_final": True,
+            "segments": [
+                {"speaker": "S01", "start_ms": 0, "end_ms": 500, "text": "alpha"},
+                {"speaker": "S02", "start_ms": 500, "end_ms": 1000, "text": "bravo"},
+            ],
+        },
+        {
+            "text": "[S02] bravo",
+            "is_final": True,
+            "segments": [
+                {"speaker": "S02", "start_ms": 2000, "end_ms": 2500, "text": "bravo"}
+            ],
+        },
+        {
+            "text": "[S01] alpha",
+            "is_final": True,
+            "segments": [
+                {"speaker": "S01", "start_ms": 4000, "end_ms": 4500, "text": "alpha"}
+            ],
+        },
+        {
+            "text": "[S03] charlie",
+            "is_final": True,
+            "segments": [
+                {"speaker": "S03", "start_ms": 6000, "end_ms": 6500, "text": "charlie"}
+            ],
+        },
+    ]
+    assert sent_ms == [1000, 500, 500, 500]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_a_voice_below_speaker_similarity_does_not_steer_the_speaker_matching():
+    """delta keeps alpha's label though matching echo to alpha and delta to bravo has the larger total similarity, as delta's 0.2 to bravo is below the threshold."""
+    asr = build({"kind": "speaker_transcription", **HTTP_SERVICE})
+    payloads = await speaker_transcripts(
+        asr, [[(1000, 500), (-1000, 500)], [(3000, 500), (4000, 500)]], []
+    )
+    assert payloads[-1]["text"] == "[S01] delta\n[S03] echo"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_speech_too_short_to_embed_takes_a_new_label():
+    """A known voice's speech shorter than 0.1 s has no embedding to match, so its speaker takes a new label."""
+    asr = build({"kind": "speaker_transcription", **HTTP_SERVICE})
+    payloads = await speaker_transcripts(
+        asr, [[(1000, 500), (-1000, 500)], [(1000, 500), (-1000, 90)]], []
+    )
+    assert payloads[-1]["text"] == "[S01] alpha\n[S03] bravo"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_speaker_transcription_answers_an_utterance_without_audio_without_a_request():
+    sent_ms: list[float] = []
+    asr = build({"kind": "speaker_transcription", **HTTP_SERVICE})
+    asr.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(fake_moss_transcribe_diarize(sent_ms))
+    )
+    outputs = await drain(
+        asr,
+        [control_chunk(SPEECH_STARTED, t_ms=0), control_chunk(SPEECH_STOPPED)],
+    )
+    assert [output.payload for output in outputs] == [{"text": "", "is_final": True}]
+    assert sent_ms == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_speaker_model")
+async def test_a_replacement_speaker_transcription_keeps_the_session_labels():
+    spec = {"kind": "speaker_transcription", **HTTP_SERVICE}
+    first = build(spec)
+    await speaker_transcripts(first, [[(1000, 500)]], [])
+    replacement = build({**spec, "timeout_s": 30})
+    replacement.adopt(first)
+    payloads = await speaker_transcripts(
+        replacement, [[(-1000, 500)], [(1000, 500)]], []
+    )
+    assert [payload["text"] for payload in payloads] == ["[S02] bravo", "[S01] alpha"]
+
+
+@pytest.mark.parametrize(
+    ("markup", "segments"),
+    [
+        (
+            "[S01] I didn't want to do it,[S01] you know.",
+            [
+                SpeakerSegment(
+                    speaker="S01",
+                    start_ms=0,
+                    end_ms=3000,
+                    text="I didn't want to do it, you know.",
+                )
+            ],
+        ),
+        (
+            "[10.41][S02][S01] Is mine. [S02] No,[13.67]",
+            [
+                SpeakerSegment(
+                    speaker="S02", start_ms=10410, end_ms=13670, text="Is mine. No,"
+                )
+            ],
+        ),
+    ],
+)
+def test_speaker_segments_keep_the_words_of_malformed_markup_without_its_labels(
+    markup, segments
+):
+    """MOSS-TD returned these: words with labels but no time markers, which no segment matched, and labels inside a segment, which would reach the language model as speakers the session never named."""
+    assert parse_speaker_segments(markup, 3000) == segments
+
+
+@pytest.mark.parametrize(
+    ("markup", "segments"),
+    [
+        (
+            "[0.00][S01] First. [1.50][S02] Second.[3.00]",
+            [
+                SpeakerSegment(speaker="S01", start_ms=0, end_ms=1500, text="First."),
+                SpeakerSegment(
+                    speaker="S02", start_ms=1500, end_ms=3000, text="Second."
+                ),
+            ],
+        ),
+        (
+            "[0.00][S01] Item [1] ok.[2.50]",
+            [SpeakerSegment(speaker="S01", start_ms=0, end_ms=2500, text="Item ok.")],
+        ),
+    ],
+)
+def test_speaker_segments_keep_the_words_after_a_missing_end_or_a_bracketed_number(
+    markup, segments
+):
+    """A segment without its closing time marker, or with a bracketed number in its words, ended at that number, and the words after it were dropped."""
+    assert parse_speaker_segments(markup, 3000) == segments
+
+
+TRANSCRIBER = {
+    "kind": "openai_transcription",
+    **HTTP_SERVICE,
+    "response_format": "json",
+}
+
+
+JUDGED_ASR = {
+    **TRANSCRIBER,
+    "turn_end_judge": {
+        **HTTP_SERVICE,
+        "silence_duration_ms": 600,
+        "answer_opening": '{"finished":"',
+    },
+}
+ServiceAnswer = Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]]
+
+
+def transcriber(
+    answer: ServiceAnswer = lambda request: httpx.Response(200, json={"text": "hello"}),
+    judge: ServiceAnswer | None = None,
+) -> OpenAITranscriptionRecognizer:
+    """An openai_transcription recognizer whose service gives answer, with a turn_end_judge whose service gives judge when one is given."""
+    asr = build(TRANSCRIBER if judge is None else JUDGED_ASR)
+    asr.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    if judge is not None:
+        asr.judge_client = httpx.AsyncClient(transport=httpx.MockTransport(judge))
+    else:
+        pass
+    return asr
+
+
+def audio_unit(unit: int) -> TimedChunk:
+    return TimedChunk(AUDIO, unit * 100, 100, unit, QUIET, format=PCM16)
+
+
+def paused_utterance(silence_duration_ms: int | None = None) -> list[TimedChunk]:
+    return [
+        boundary_chunk(SPEECH_STARTED, 0),
+        audio_unit(0),
+        boundary_chunk(SPEECH_PAUSED, 100, silence_duration_ms),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openai_transcription_sends_the_text_at_a_pause_and_keeps_it_unless_the_speech_resumed():
+    requests = []
+    entered = asyncio.Event()
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        index = len(requests)
+        if index == 2:
+            entered.set()
+            await asyncio.Event().wait()
+        else:
+            pass
+        return httpx.Response(200, json={"text": f"text {index}"})
+
+    first = [*paused_utterance(), audio_unit(1), boundary_chunk(SPEECH_STOPPED, 100)]
+    resumed = [
+        boundary_chunk(SPEECH_STARTED, 200),
+        audio_unit(2),
+        boundary_chunk(SPEECH_PAUSED, 300),
+        entered.wait,
+        boundary_chunk(SPEECH_RESUMED, 300),
+        audio_unit(3),
+        boundary_chunk(SPEECH_STOPPED, 400),
+    ]
+    outputs = await asyncio.wait_for(
+        drain(transcriber(answer), [*first, *resumed]), timeout=10
+    )
+    assert [(output.format, output.payload) for output in outputs] == [
+        (SESSION_CONTROL_INTERNAL, {"type": EARLY_TRANSCRIPT, "text": "text 1"}),
+        (TRANSCRIPT_FORMAT, {"text": "text 1", "is_final": True}),
+        (TRANSCRIPT_FORMAT, {"text": "text 3", "is_final": True}),
+    ]
+    assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_speech_after_a_pause_withdraws_the_transcript_that_pause_sent():
+    """The speech went on after a pause whose transcript had gone out, and the completion prefetched from that transcript kept decoding while the user talked."""
+    inputs = [
+        *paused_utterance(),
+        Emitted(EARLY_TRANSCRIPT),
+        boundary_chunk(SPEECH_RESUMED, 200),
+        audio_unit(1),
+        boundary_chunk(SPEECH_STOPPED, 200),
+    ]
+    outputs = await asyncio.wait_for(drain(transcriber(), inputs), timeout=10)
+    assert [control_type(output) or output.format for output in outputs] == [
+        EARLY_TRANSCRIPT,
+        EARLY_TRANSCRIPT_WITHDRAWN,
+        TRANSCRIPT_FORMAT,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_kept_from_a_pause_keeps_the_frame_of_that_pause():
+    """With the camera on, the final request carried a frame the early request did not, so the completion prefetched at the pause never served the turn."""
+    transcribed = asyncio.Event()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        transcribed.set()
+        return httpx.Response(200, json={"text": "what is this"})
+
+    outputs = await drain(
+        transcriber(answer),
+        [
+            boundary_chunk(SPEECH_STARTED, 0),
+            audio_unit(0),
+            camera_frame(50, b"mug"),
+            boundary_chunk(SPEECH_PAUSED, 100),
+            transcribed.wait,
+            camera_frame(350, b"after the pause"),
+            boundary_chunk(SPEECH_STOPPED, 100),
+        ],
+    )
+    assert [output.payload.get("image") for output in outputs] == [b"mug", b"mug"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_transcription_at_a_pause_leaves_the_utterance_to_its_own():
+    statuses = iter([503, 200])
+    asr = transcriber(
+        lambda request: httpx.Response(next(statuses), json={"text": "hello"})
+    )
+    outputs = await drain(
+        asr, [*paused_utterance(), boundary_chunk(SPEECH_STOPPED, 100)]
+    )
+    assert [(output.format, output.payload) for output in outputs] == [
+        (TRANSCRIPT_FORMAT, {"text": "hello", "is_final": True})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_after_a_pause_transcribes_the_whole_utterance():
+    """A commit comes with the client's audio, ahead of the VAD's speech.resumed for speech before it, and the utterance kept the text of its pause without the resumed words."""
+    requests = []
+    paused_request = asyncio.Event()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        paused_request.set()
+        return httpx.Response(200, json={"text": f"text {len(requests)}"})
+
+    inputs = [
+        *paused_utterance(),
+        paused_request.wait,
+        audio_unit(1),
+        control_chunk(COMMIT),
+    ]
+    outputs = await asyncio.wait_for(drain(transcriber(answer), inputs), timeout=10)
+    assert [o.payload for o in outputs if o.format == TRANSCRIPT_FORMAT] == [
+        {"text": "text 2", "is_final": True}
+    ]
+
+
+# note (wenyao): Event loop turns after a pause's transcript went out; a judge request, when one is due, leaves within the first of them.
+JUDGE_REQUEST_LOOP_TURNS = 20
+
+
+def judge_answer(answer: str) -> httpx.Response:
+    """A chat service's stream of a turn_state call whose argument reached the answer."""
+    call = {"index": 0, "function": {"arguments": '{"finished":"' + answer}}
+    event = {"choices": [{"delta": {"tool_calls": [call]}}]}
+    return httpx.Response(200, text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n")
+
+
+@pytest.mark.parametrize(
+    "transcript, judge_response, judge_requests, is_finished",
+    [
+        ("Book a flight to Finland.", judge_answer("yes"), 1, True),
+        ("Book a flight to Hangzhou.", judge_answer("no"), 1, False),
+        ("Book a flight to, um.", judge_answer("yes"), 0, False),
+        ("帮我订一张机票，然后～」", judge_answer("yes"), 0, False),
+        ("Book a flight to Hangzhou.", httpx.Response(503), 1, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_turn_is_finished_when_its_transcript_ends_in_no_filler_and_the_judge_says_yes(
+    transcript, judge_response, judge_requests, is_finished
+):
+    """The judge gets the request it was measured with, the transcript alone and a greedy answer that continues the opening; a transcript whose last word is a filler or a conjunction, whatever marks close it, costs no request, while a word that only ends in one's letters is asked; and a judge that fails reads as unfinished."""
+    bodies = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return judge_response
+
+    asr = transcriber(judge=answer)
+    try:
+        assert await asr.is_finished_turn(transcript) is is_finished
+    finally:
+        await asr.close()
+    assert bodies == judge_requests * [
+        {
+            "model": HTTP_SERVICE["model"],
+            "messages": [
+                {"role": "system", "content": TURN_END_JUDGE_PROMPT},
+                {
+                    "role": "user",
+                    "content": TURN_END_QUESTION.format(text=transcript),
+                },
+                {"role": "assistant", "content": '{"finished":"'},
+            ],
+            "tools": [TURN_STATE_TOOL],
+            "tool_choice": "auto",
+            "continue_final_message": True,
+            "max_tokens": 3,
+            "temperature": 0,
+            "stream": True,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pause_the_judge_calls_finished_is_marked_for_the_vad_after_its_transcript_went_out():
+    asr = transcriber(judge=lambda request: judge_answer("yes"))
+    inputs = [
+        *paused_utterance(800),
+        Emitted(PAUSE_COMPLETE),
+        boundary_chunk(SPEECH_STOPPED, 100),
+    ]
+    outputs = await asyncio.wait_for(drain(asr, inputs), timeout=10)
+    assert [(output.format, output.payload) for output in outputs] == [
+        (SESSION_CONTROL_INTERNAL, {"type": EARLY_TRANSCRIPT, "text": "hello"}),
+        (SESSION_CONTROL_INTERNAL, pause_complete_chunk(100, 600).payload),
+        (TRANSCRIPT_FORMAT, {"text": "hello", "is_final": True}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_does_not_wait_for_a_judge_that_is_still_answering():
+    """A slow judge must cost nothing: the VAD's own stop ends the turn and the utterance keeps the transcript of its pause."""
+    asked = asyncio.Event()
+
+    async def never_answers(request: httpx.Request) -> httpx.Response:
+        asked.set()
+        await asyncio.Event().wait()
+        return httpx.Response(200)
+
+    inputs = [*paused_utterance(800), asked.wait, boundary_chunk(SPEECH_STOPPED, 100)]
+    outputs = await asyncio.wait_for(
+        drain(transcriber(judge=never_answers), inputs), timeout=10
+    )
+    assert [(output.format, output.payload) for output in outputs] == [
+        (SESSION_CONTROL_INTERNAL, {"type": EARLY_TRANSCRIPT, "text": "hello"}),
+        (TRANSCRIPT_FORMAT, {"text": "hello", "is_final": True}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pause_the_vad_stops_no_later_than_the_judge_would_costs_no_judge_request():
+    """A mark only shortens the VAD's stop, yet a session whose stop was no longer than the judge's silence, as a client that asks for 500 ms, sent the chat service a judge request at every pause."""
+    judge_requests: list[httpx.Request] = []
+
+    def judge(request: httpx.Request) -> httpx.Response:
+        judge_requests.append(request)
+        return judge_answer("yes")
+
+    inputs = [
+        *paused_utterance(600),
+        Emitted(EARLY_TRANSCRIPT),
+        *JUDGE_REQUEST_LOOP_TURNS * [lambda: asyncio.sleep(0)],
+        boundary_chunk(SPEECH_STOPPED, 100),
+    ]
+    await asyncio.wait_for(drain(transcriber(judge=judge), inputs), timeout=10)
+    assert judge_requests == []
+
+
 @pytest.mark.asyncio
 async def test_a_short_utterance_in_another_language_keeps_the_session_language():
     """A noise recognized as Chinese ("嗯。") switched an English session to Chinese, and the next reply came in Chinese."""
@@ -3017,10 +4342,50 @@ def test_a_short_switch_after_a_cut_reply_adds_both_notes():
         ChatMessage(role="assistant", content="Once upon a time", is_cut=True),
     ]
     note = SHORT_UTTERANCE_NOTE.format(language="English")
-    _, chunk = dialog.respond(1, "嗯。", "Chinese")
+    _, chunk = dialog.respond(1, "嗯。", "Chinese", None)
     messages = messages_of(chunk)
     assert messages[0].content == f"{dialog.config.system_prompt} {CUT_REPLY_NOTE}"
     assert messages[-1].content == f"嗯。\n\n[{note}]"
+
+
+@pytest.mark.asyncio
+async def test_a_camera_frame_stays_with_its_question_until_a_newer_utterance():
+    """A question the user went on speaking before hearing the reply keeps its frame when the two utterances join, and the history keeps the newest question's frame only, since every frame kept would go into each later prompt."""
+    desk, mug = b"\x89PNG desk", b"\xff\xd8 mug"
+
+    def question(text: str, image: bytes | None) -> TimedChunk:
+        chunk = transcript_chunk(text, True)
+        return replace(chunk, payload={**chunk.payload, "image": image})
+
+    outputs = await drain(
+        build({"kind": "dialog"}),
+        [
+            question("What is this", desk),
+            text_chunk("It", 1),
+            control_chunk(SPEECH_STARTED, 2400),
+            control_chunk(REPLY_DELIVERED, turn=1, audio_ms=0),
+            control_chunk(SPEECH_STOPPED, 3000),
+            transcript_chunk("on my desk?", True),
+            text_chunk("A mug.", 2),
+            control_chunk(TURN_DONE, turn=2),
+            question("And this one?", mug),
+        ],
+    )
+    prompts = [
+        [(message.content, message.image_url) for message in messages_of(output)]
+        for output in outputs
+        if output.format == MESSAGES
+    ]
+    desk_url = "data:image/png;base64," + base64.b64encode(desk).decode()
+    mug_url = "data:image/jpeg;base64," + base64.b64encode(mug).decode()
+    assert [prompt[-1] for prompt in prompts] == [
+        ("What is this", desk_url),
+        ("What is this on my desk?", desk_url),
+        ("And this one?", mug_url),
+    ]
+    assert [image_url for _, image_url in prompts[-1][:-1]] == [None] * (
+        len(prompts[-1]) - 1
+    )
 
 
 @pytest.mark.asyncio
@@ -3049,7 +4414,7 @@ async def test_an_explicit_dialog_language_applies_only_to_short_utterances_unti
     ]
     cleared = build({"kind": "dialog"})
     cleared.adopt(dialog)
-    _, chunk = cleared.respond(3, "Okay.", "English")
+    _, chunk = cleared.respond(3, "Okay.", "English", None)
     assert chunk.payload.get("language") == "French"
     assert (
         messages_of(chunk)[-1].content
@@ -3284,7 +4649,9 @@ async def spoken_languages(spec: dict, deltas: list[TimedChunk]) -> list[str]:
 @pytest.mark.asyncio
 async def test_a_clear_utterance_uses_its_recognized_language_for_speech():
     dialog = build({"kind": "dialog", "language": "English"})
-    _, prompt_chunk = dialog.respond(1, "Quel temps fait-il aujourd'hui ?", "French")
+    _, prompt_chunk = dialog.respond(
+        1, "Quel temps fait-il aujourd'hui ?", "French", None
+    )
     generator = build({"kind": "openai_chat", **HTTP_SERVICE})
 
     async def complete(
@@ -3331,7 +4698,7 @@ async def test_clearing_the_dialog_language_reaches_the_synthesizer(utterances, 
     cleared = build({"kind": "dialog"})
     cleared.adopt(dialog)
     prompt_chunks = [o for o in outputs if o.format == MESSAGES]
-    prompt_chunks += cleared.respond(len(utterances) + 1, "Okay.", "English")[1:]
+    prompt_chunks += cleared.respond(len(utterances) + 1, "Okay.", "English", None)[1:]
     replies = ["Bien."] * len(utterances) + ["Hello there."]
     deltas = []
     for chunk, reply in zip(prompt_chunks, replies):

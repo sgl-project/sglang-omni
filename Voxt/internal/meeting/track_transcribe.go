@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +25,15 @@ type TrackASR struct {
 	Lang      string
 	Prompt    string
 	Hints     []string
-	VAD       vad.ModelStream // optional Silero for Speech
+	VAD       vad.ModelStream // optional Silero stream for Speech / Cutter
+	VADModel  vad.Model       // optional Silero model opened per live track
+	// Script is the script Chinese is written in, "zh-Hans" or "zh-Hant"
+	// ("": the speech model's), whatever Lang leaves to the model.
+	Script string
+	// Pieces is how dictation cuts a long recording with this model
+	// (asr.PieceCutter, with the Speech pieces rows); the final pass cuts
+	// each track the same way. Zero: the model has none, PlanChunks.
+	Pieces asr.Pieces
 }
 
 type trackTranscriber struct {
@@ -35,10 +44,17 @@ type trackTranscriber struct {
 	path     LivePath
 	live     *Live
 	cutter   Cutter
+	closeVAD func()
 	file     asr.FileTranscriber
 	fileReq  asr.FileRequest
+	silero   bool   // the live detector is Silero: it decides Quiet (noteSpeech)
+	script   string // TrackASR.Script
 	pcmBytes int64
 	timeBase time.Duration
+	// marks place the stream's audio in the archive, which pads gaps and
+	// cuts overlaps by the frames' times (Archive.WriteAt).
+	marksMu sync.Mutex
+	marks   []archiveMark
 
 	utterCh  chan Utterance
 	stop     chan struct{}
@@ -54,12 +70,29 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	if err != nil {
 		return nil, err
 	}
-	tr := &trackTranscriber{mgr: m, src: src, job: job}
+	tr := &trackTranscriber{mgr: m, src: src, job: job, script: ta.Script}
+	vadStream := ta.VAD
+	if vadStream == nil {
+		vadModel := ta.VADModel
+		if vadModel == nil {
+			vadModel = m.cfg.VAD
+		}
+		if vadModel != nil {
+			if ms, err := vadModel.Open(ctx); err == nil {
+				vadStream = ms
+				tr.closeVAD = ms.Close
+			}
+		}
+	}
+	tr.silero = vadStream != nil
 	path := PickLivePath(ta.Caps)
 	tr.path = path
+	// A file request's, and the filter the stream's pieces go through too.
+	tr.fileReq = asr.FileRequest{SampleRate: asr.SampleRate, Lang: ta.Lang, Prompt: ta.Prompt, Hints: ta.Hints, Format: "pcm"}
 	switch path {
 	case LivePathStream:
 		if ta.Streamer == nil {
+			tr.closeVADStream()
 			return nil, fmt.Errorf("meeting: stream ASR missing for %s", src)
 		}
 		live := &Live{
@@ -67,25 +100,22 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			Streamer: ta.Streamer,
 			Req:      ta.StreamReq,
 			Source:   src,
-			Speech:   NewSpeech(asr.SampleRate, ta.VAD),
+			Speech:   NewSpeech(asr.SampleRate, vadStream),
 			OnCommit: tr.emit,
+			OnPiece:  tr.piece,
 		}
 		if err := live.Open(ctx); err != nil {
+			tr.closeVADStream()
 			return nil, err
 		}
 		tr.live = live
 	default:
 		if ta.File == nil {
+			tr.closeVADStream()
 			return nil, fmt.Errorf("meeting: file ASR missing for %s", src)
 		}
-		tr.file = ta.File
-		tr.fileReq = asr.FileRequest{
-			SampleRate: asr.SampleRate,
-			Lang:       ta.Lang,
-			Prompt:     ta.Prompt,
-			Hints:      ta.Hints,
-			Format:     "pcm",
-		}
+		tr.cutter.SetModel(vadStream)
+		tr.file = scriptedFile{ta.File, ta.Script}
 		tr.utterCh = make(chan Utterance, 8)
 		tr.stop = make(chan struct{})
 		tr.wg.Add(1)
@@ -102,10 +132,14 @@ func (tr *trackTranscriber) refreshTimeBase() {
 func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 	tr.pcmBytes += int64(len(pcm))
 	if tr.live != nil {
+		was := tr.live.spoke()
 		if err := tr.live.Push(ctx, pcm); err != nil {
 			return err
 		}
-		tr.mgr.updateLive(tr.src, tr.live.LiveText(), tr.owner)
+		if tr.silero && tr.live.spoke() != was {
+			tr.mgr.noteSpeech()
+		}
+		tr.mgr.updateLive(tr.src, inScript(tr.live.LiveText(), "", tr.script), tr.owner)
 		return nil
 	}
 	for _, u := range tr.cutter.Push(pcm) {
@@ -121,7 +155,15 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 	return nil
 }
 
+func (tr *trackTranscriber) closeVADStream() {
+	if tr.closeVAD != nil {
+		tr.closeVAD()
+		tr.closeVAD = nil
+	}
+}
+
 func (tr *trackTranscriber) finish(ctx context.Context) error {
+	defer tr.closeVADStream()
 	if tr.live != nil {
 		tr.mgr.updateLive(tr.src, "", tr.owner)
 		return tr.live.Finish(ctx)
@@ -139,12 +181,63 @@ func (tr *trackTranscriber) finish(ctx context.Context) error {
 }
 
 func (tr *trackTranscriber) emit(seg Segment) {
+	tr.mgr.commitSegment(tr.place(seg), tr.owner)
+}
+
+// archiveMark: from the stream's byte bytes on, its sample n is the
+// archive's sample n+delta.
+type archiveMark struct{ bytes, delta int64 }
+
+// noteArchive notes where the archive put the chunk of n bytes the
+// stream gets next: it ends at sample end.
+func (tr *trackTranscriber) noteArchive(n int, end int64) {
+	delta := end - (tr.pcmBytes+int64(n))/2
+	tr.marksMu.Lock()
+	defer tr.marksMu.Unlock()
+	if k := len(tr.marks); k == 0 || abs64(delta-tr.marks[k-1].delta) > archiveSlack {
+		tr.marks = append(tr.marks, archiveMark{tr.pcmBytes, delta})
+	}
+}
+
+// archiveAt is where the stream's audio at d lands in the archive; false
+// without an archive.
+func (tr *trackTranscriber) archiveAt(d time.Duration) (time.Duration, bool) {
+	b := int64(d) * asr.BytesPerSecond / int64(time.Second)
+	tr.marksMu.Lock()
+	defer tr.marksMu.Unlock()
+	i := sort.Search(len(tr.marks), func(i int) bool { return tr.marks[i].bytes > b }) - 1
+	if i < 0 {
+		return 0, false
+	}
+	return time.Duration(b/2+tr.marks[i].delta) * time.Second / asr.SampleRate, true
+}
+
+func abs64(n int64) int64 { return max(n, -n) }
+
+// piece hands a piece of the stream's final text to the meeting's pieces,
+// placed where the final pass finds its audio.
+func (tr *trackTranscriber) piece(seg Segment) {
+	from, to := seg.Start, seg.End
+	seg = tr.place(seg)
+	if at, ok := tr.archiveAt(from); ok {
+		seg.Start = at
+		seg.End, _ = tr.archiveAt(to)
+	}
+	// The final pass's filter: a line that only repeats the prompt or the
+	// dictionary is no words.
+	seg.Text = sanitizeSegmentText(collapseLoops(seg.Text), tr.fileReq, true)
+	tr.mgr.addPiece(seg, tr.owner)
+}
+
+// place puts a line of the stream on the meeting's timeline, in its script.
+func (tr *trackTranscriber) place(seg Segment) Segment {
+	seg.Text = inScript(seg.Text, "", tr.script)
 	seg.Start += tr.timeBase
 	seg.End += tr.timeBase
 	if seg.Source == SourceMic {
 		seg.Speaker = "me"
 	}
-	tr.mgr.commitSegment(seg, tr.owner)
+	return seg
 }
 
 func (tr *trackTranscriber) fileWorker(ctx context.Context) {

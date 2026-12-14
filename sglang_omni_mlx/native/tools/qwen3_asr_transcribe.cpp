@@ -22,8 +22,8 @@ int main(int argc, char **argv) {
   using qwen3_asr::AudioLayout;
   std::string model_path;
   omni_common::DraftOptions draft;
+  draft.policy = omni_common::DraftPolicy::kAdaptive;
   const auto draft_flags = draft.Flags();
-  omni_common::DraftPolicy draft_policy = omni_common::DraftPolicy::kAdaptive;
   std::string encode_text;
   std::string dump_mel_filters;
   std::string encode_lines;
@@ -42,8 +42,6 @@ int main(int argc, char **argv) {
       model_path = value();
     } else if (draft_flags.count(argument) != 0) {
       draft_flags.at(argument)(value());
-    } else if (argument == "--draft-policy") {
-      draft_policy = omni_common::ParseDraftPolicy(value());
     } else if (argument == "--layout") {
       options.layout = value() == "voxt_swift" ? AudioLayout::kVoxtSwift
                                                : AudioLayout::kReference;
@@ -160,8 +158,7 @@ int main(int argc, char **argv) {
   } else {
   }
   const auto load_started = std::chrono::steady_clock::now();
-  const qwen3_asr::Qwen3ASRTranscriber transcriber(model_path, draft,
-                                                   draft_policy);
+  const qwen3_asr::Qwen3ASRTranscriber transcriber(model_path, draft);
   std::cerr << "loaded in "
             << std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                              load_started)
@@ -184,7 +181,7 @@ int main(int argc, char **argv) {
                          : nlohmann::json()},
         {"generated_token_count", result.generated_token_count},
         {"finish_reason", omni_common::FinishReasonName(result.finish_reason)},
-        {"verify_rounds", result.verify_round_count},
+        {"verify_rounds", result.draft_statistics.verify_round_count},
         {"seconds", std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - started)
                         .count()},
