@@ -2,6 +2,7 @@
 """Fish Thinker stage: the checkpoint's audio encoder in this process, native SGLang text decode."""
 
 import asyncio
+import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import aclosing
@@ -11,12 +12,11 @@ from sglang import Engine
 from sglang.srt.managers.embed_types import PositionalEmbeds
 from sglang.srt.managers.io_struct import GenerateReqInput
 
-from sglang_omni.models.fish_realtime.frontend import (
-    Completion,
-    FishFrontend,
-    speakable_text,
+from sglang_omni.models.fish_realtime.frontend import Completion, FishFrontend
+from sglang_omni.models.fish_realtime.srt_backbone import (
+    ACTIVATION_ENV,
+    register_backbone,
 )
-from sglang_omni.models.fish_realtime.srt_backbone import enable_inmemory_fish_backbone
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.native_chat_scheduler import (
@@ -27,6 +27,18 @@ from sglang_omni.scheduling.native_chat_scheduler import (
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
+
+UNSPEAKABLE_MARKERS = (
+    "<think",
+    "</think",
+    "<tool",
+    "</tool",
+    "<function",
+    "</function",
+    "<parameter",
+    "</parameter",
+    "<|",
+)
 
 
 class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
@@ -118,7 +130,7 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
             sampling_params={
                 "max_new_tokens": request.max_tokens,
                 "temperature": request.temperature,
-                "stop_token_ids": [self.frontend.eos],
+                "stop_token_ids": [self.frontend.eos_token_id],
                 "skip_special_tokens": False,
             },
             stream=False,
@@ -151,7 +163,7 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
         else:
             pass
         output_token_ids = output["output_ids"]
-        if output_token_ids and output_token_ids[-1] == self.frontend.eos:
+        if output_token_ids and output_token_ids[-1] == self.frontend.eos_token_id:
             output_token_ids = output_token_ids[:-1]
         else:
             pass
@@ -160,9 +172,16 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
         )
         prompt_tokens = generation["prompt_tokens"]
         completion_tokens = generation["completion_tokens"]
+        speech = (
+            generated.partition("</think>")[2]
+            if self.frontend.enable_thinking
+            else generated
+        )
         payload.data = {
-            "text": speakable_text(
-                generated, enable_thinking=self.frontend.enable_thinking
+            "text": (
+                ""
+                if any(marker in speech.lower() for marker in UNSPEAKABLE_MARKERS)
+                else speech.strip()
             ),
             "modality": "text",
             "finish_reason": finish_reason,
@@ -215,7 +234,7 @@ def create_scheduler(
     model_path: str,
     *,
     atd_path: str | None = None,
-    trust_checkpoint_code: bool = False,
+    trust_checkpoint_code: bool,
     enable_thinking: bool = True,
     device: str | None = None,
     gpu_id: int | None = None,
@@ -234,7 +253,9 @@ def create_scheduler(
         pass
     model_path = resolve_checkpoint(model_path)
     atd_path = resolve_checkpoint(atd_path)
-    enable_inmemory_fish_backbone()
+    # note (zhaochenyang20): the variable activates the srt_backbone plugin in the SGLang processes the engine spawns.
+    os.environ[ACTIVATION_ENV] = "1"
+    register_backbone()
     engine_settings = native_chat_server_kwargs(
         model_path,
         concrete_device.index,

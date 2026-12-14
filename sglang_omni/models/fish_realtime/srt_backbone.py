@@ -94,42 +94,23 @@ class FishThinkerBackboneConfig(Qwen3_5MoeTextConfig):
             pass
 
 
-def remap_fish_weights(
-    weights: Iterable[tuple[str, torch.Tensor]],
-) -> Iterable[tuple[str, torch.Tensor]]:
-    """Rename the text weights to native names and drop the audio encoder and MTP weights."""
-    for name, weight in weights:
-        if name.startswith((AUDIO_ENCODER_PREFIX, MTP_PREFIX)):
-            continue
-        elif name.startswith(LANGUAGE_MODEL_PREFIX):
-            yield "model." + name.removeprefix(LANGUAGE_MODEL_PREFIX), weight
-        else:
-            yield name, weight
-
-
 class FishThinkerForCausalLM(Qwen3_5MoeForCausalLM):
     """Native Qwen3.5 MoE backbone that reads the original Fish weight names."""
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
-        return super().load_weights(remap_fish_weights(weights))
-
-
-def is_fish_thinker_dir(model: str) -> bool:
-    config_path = Path(model) / "config.json"
-    if not config_path.is_file():
-        return False
-    else:
-        pass
-    try:
-        checkpoint_config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return (
-        checkpoint_config.get("model_type") == FISH_MODEL_TYPE
-        and checkpoint_config.get("audio_decoder_config") is None
-        and isinstance(checkpoint_config.get("audio_encoder_config"), Mapping)
-        and isinstance(checkpoint_config.get("text_config"), Mapping)
-    )
+        """Rename the text weights to native names and drop the audio encoder and MTP weights."""
+        return super().load_weights(
+            (
+                (
+                    "model." + name.removeprefix(LANGUAGE_MODEL_PREFIX)
+                    if name.startswith(LANGUAGE_MODEL_PREFIX)
+                    else name
+                ),
+                weight,
+            )
+            for name, weight in weights
+            if not name.startswith((AUDIO_ENCODER_PREFIX, MTP_PREFIX))
+        )
 
 
 def fish_get_config(
@@ -149,11 +130,25 @@ def fish_get_config(
         model_config_parser=model_config_parser,
         **kwargs,
     )
-    if not is_fish_thinker_dir(model):
+    config_path = Path(model) / "config.json"
+    if not config_path.is_file():
         return config
     else:
         pass
-    checkpoint_config = json.loads((Path(model) / "config.json").read_text("utf-8"))
+    try:
+        checkpoint_config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return config
+    if not (
+        isinstance(checkpoint_config, Mapping)
+        and checkpoint_config.get("model_type") == FISH_MODEL_TYPE
+        and checkpoint_config.get("audio_decoder_config") is None
+        and isinstance(checkpoint_config.get("audio_encoder_config"), Mapping)
+        and isinstance(checkpoint_config.get("text_config"), Mapping)
+    ):
+        return config
+    else:
+        pass
     rebuilt = FishThinkerBackboneConfig.from_dict(checkpoint_config)
     for name, value in (model_override_args or {}).items():
         setattr(rebuilt, name, value)
@@ -166,12 +161,6 @@ def register_backbone() -> None:
     ModelRegistry.models[NATIVE_TEXT_ARCH] = FishThinkerForCausalLM
     for module in (hf_config, hf_transformers, model_config):
         module.get_config = fish_get_config
-
-
-def enable_inmemory_fish_backbone() -> None:
-    """Activate in-memory loading for this process and the SGLang processes it spawns."""
-    os.environ[ACTIVATION_ENV] = "1"
-    register_backbone()
 
 
 def register_fish_thinker_backbone() -> None:

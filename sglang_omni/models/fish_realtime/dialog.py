@@ -88,27 +88,18 @@ class FishDialog(StreamComponent):
         chunk = control_chunk(event, turn=self.turn, **fields)
         self.emit(replace(chunk, format=SESSION_CONTROL_INTERNAL))
 
-    def start_request(self, user: Exchange) -> asyncio.Task[tuple[str, bool]]:
+    def start_request(self, exchange: Exchange) -> asyncio.Task[tuple[str, bool]]:
         messages: list[ThinkerMessage] = [
             {"role": "system", "content": self.config.system_prompt}
         ]
-        for exchange in self.history:
-            messages.append(exchange.user_message())
-            if exchange.answer:
-                messages.append({"role": "assistant", "content": exchange.answer})
+        for previous in self.history:
+            messages.append(previous.user_message())
+            if previous.answer:
+                messages.append({"role": "assistant", "content": previous.answer})
             else:
                 pass
-        messages.append(user.user_message())
+        messages.append(exchange.user_message())
         return asyncio.create_task(request_reply(self.client, self.config, messages))
-
-    async def cancel_request(self) -> None:
-        task = self.reply_request
-        self.reply_request = None
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        else:
-            pass
 
     async def discard_work(self) -> None:
         tasks = [
@@ -144,8 +135,10 @@ class FishDialog(StreamComponent):
         else:
             pass
 
-    async def publish(self, turn: int, request: asyncio.Task[tuple[str, bool]]) -> None:
-        reply, truncated = await request
+    async def publish(
+        self, turn: int, reply_request: asyncio.Task[tuple[str, bool]]
+    ) -> None:
+        reply, truncated = await reply_request
         if self.is_replying and turn == self.turn:
             assert self.emit is not None
             self.reply = reply
@@ -175,15 +168,18 @@ class FishDialog(StreamComponent):
             and forced
             and len(self.utterance_pcm) != self.draft_pcm_bytes
         ):
-            await self.cancel_request()
+            reply_request = self.reply_request
+            self.reply_request = None
+            reply_request.cancel()
+            await asyncio.gather(reply_request, return_exceptions=True)
         else:
             pass
-        user = Exchange(wav_base64=encode_wav_base64(self.utterance_pcm))
+        exchange = Exchange(wav_base64=encode_wav_base64(self.utterance_pcm))
         if self.reply_request is None:
-            self.reply_request = self.start_request(user)
+            self.reply_request = self.start_request(exchange)
         else:
             pass
-        self.history.append(user)
+        self.history.append(exchange)
         self.turn += 1
         self.is_replying, self.is_speaking, self.reply = True, False, None
         self.is_backchannel_turn, self.silent_chunks = False, 0
@@ -285,7 +281,9 @@ class FishDialog(StreamComponent):
         ):
             token = chunk.payload["token"]
             # note (wenyao): TTS completion can reach the dialog before an ATD decision made during playback.
-            is_playing = self.is_replying or bool(chunk.payload.get("playing"))
+            playing = chunk.payload["playing"]
+            assert isinstance(playing, bool)
+            is_playing = self.is_replying or playing
             if token == FISH_ATD_USER_BACKCHANNEL and is_playing:
                 self.utterance_pcm.clear()
             elif token == FISH_ATD_BACKGROUND_USER_SPEAK and not (
@@ -402,6 +400,7 @@ class FishDialog(StreamComponent):
 
     def state_bytes(self) -> int:
         return len(self.utterance_pcm) + sum(
-            len(entry.wav_base64) + len(entry.answer) * UTF8_MAX_BYTES_PER_CHARACTER
-            for entry in self.history
+            len(exchange.wav_base64)
+            + len(exchange.answer) * UTF8_MAX_BYTES_PER_CHARACTER
+            for exchange in self.history
         )

@@ -88,7 +88,7 @@ curl -fsS http://127.0.0.1:8000/v1/realtime/capabilities
 
 Expect `"interaction":"turn_based"` and `"turn_control":["semantic_vad","server_vad",null]`. Send 16 kHz mono PCM16 and play the 24 kHz reply.
 
-Set `session.audio.input.turn_detection` to `{"type":"semantic_vad"}` for ATD (default) or `{"type":"server_vad"}` for Silero. Neither accepts overrides. Manual turns are available through the API only. Set the field to `null` and send `input_audio_buffer.commit` after each utterance.
+Set `session.audio.input.turn_detection` to `{"type":"semantic_vad"}` for ATD (default) or `{"type":"server_vad"}` for Silero. `server_vad` also takes `threshold`, `prefix_padding_ms` and `silence_duration_ms` (800 ms by default); `semantic_vad` takes no tuning fields. Manual turns are available through the API only. Set the field to `null` and send `input_audio_buffer.commit` after each utterance.
 
 To talk to the server in a browser, start the realtime playground at `http://localhost:8080`.
 

@@ -47,6 +47,7 @@ ATD_LOOKAHEAD_BYTES = 240 * PCM16_BYTES_PER_SAMPLE
 SERVER_VAD_FRAME_BYTES = VAD_FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE
 BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
 SERVER_VAD_SILENCE_DURATION_MS = 800
+SERVER_VAD_FIELDS = frozenset({"threshold", "prefix_padding_ms", "silence_duration_ms"})
 PCM16_FULL_SCALE = 32768
 CONTIGUITY_TOLERANCE_MS = 0.001
 
@@ -77,25 +78,36 @@ class FishAtdHooks(SessionHooks):
         self.pending_start_ms: float | None = None
 
     @staticmethod
-    def turn_mode(settings: Mapping[str, object]) -> TurnMode | None:
+    def turn_settings(
+        settings: Mapping[str, object],
+    ) -> tuple[TurnMode | None, VADConfig]:
+        """The turn mode a Session selects, with the Silero settings server_vad uses."""
         turn_detection = settings.get("turn_detection", {"type": SEMANTIC_VAD})
+        vad_config = VADConfig(silence_duration_ms=SERVER_VAD_SILENCE_DURATION_MS)
         if turn_detection is None:
-            return None
+            return None, vad_config
         elif turn_detection == {"type": SEMANTIC_VAD}:
-            return SEMANTIC_VAD
-        elif turn_detection == {"type": SERVER_VAD}:
-            return SERVER_VAD
+            return SEMANTIC_VAD, vad_config
+        elif (
+            isinstance(turn_detection, Mapping)
+            and turn_detection.get("type") == SERVER_VAD
+            and turn_detection.keys() <= SERVER_VAD_FIELDS | {"type"}
+        ):
+            return SERVER_VAD, replace(
+                vad_config,
+                **{
+                    field: value
+                    for field, value in turn_detection.items()
+                    if field in SERVER_VAD_FIELDS and value is not None
+                },
+            )
         else:
             raise ValueError(
-                "Fish accepts semantic_vad or server_vad without overrides, or null"
+                "Fish semantic_vad takes no tuning fields; server_vad takes threshold, prefix_padding_ms and silence_duration_ms"
             )
 
-    def set_mode(self, mode: TurnMode | None) -> None:
-        self.server_vad = (
-            StreamingVAD(VADConfig(silence_duration_ms=SERVER_VAD_SILENCE_DURATION_MS))
-            if mode == SERVER_VAD
-            else None
-        )
+    def set_mode(self, mode: TurnMode | None, vad_config: VADConfig) -> None:
+        self.server_vad = StreamingVAD(vad_config) if mode == SERVER_VAD else None
         self.mode = mode
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
@@ -103,7 +115,8 @@ class FishAtdHooks(SessionHooks):
             raise ValueError("Fish ATD is already in use")
         else:
             pass
-        self.set_mode(self.turn_mode(request.params))
+        mode, vad_config = self.turn_settings(request.params)
+        self.set_mode(mode, vad_config)
         self.is_playing = False
         self.playback_turn = -1
         self.is_mode_announced = False
@@ -192,7 +205,7 @@ class FishAtdHooks(SessionHooks):
             if event_type == CONFIGURE:
                 assert isinstance(chunk.payload, dict)
                 if "turn_detection" in chunk.payload:
-                    mode = self.turn_mode(chunk.payload)
+                    mode, vad_config = self.turn_settings(chunk.payload)
                     if mode != self.mode:
                         self.flush_pending_audio(chunk, context)
                         if mode is not None and self.mode is not None:
@@ -207,7 +220,9 @@ class FishAtdHooks(SessionHooks):
                             pass
                         self.engine.reset()
                         self.clear_pending_audio()
-                        self.set_mode(mode)
+                        self.set_mode(mode, vad_config)
+                    elif self.server_vad is not None:
+                        self.server_vad.config = vad_config
                     else:
                         pass
                 else:
@@ -353,7 +368,7 @@ class FishAtdHooks(SessionHooks):
 def create_scheduler(
     *,
     checkpoint_dir: str | None = None,
-    trust_checkpoint_code: bool = False,
+    trust_checkpoint_code: bool,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:

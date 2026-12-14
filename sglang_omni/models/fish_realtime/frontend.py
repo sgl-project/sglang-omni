@@ -26,6 +26,7 @@ from sglang_omni.models.fish_realtime.srt_backbone import (
     LANGUAGE_MODEL_PREFIX,
     MTP_PREFIX,
 )
+from sglang_omni.proto.streams import PCM16_BYTES_PER_SAMPLE
 
 MODEL = "fishaudio/realtime1-mini-thinker"
 AUDIO_PAD = "<|audio_pad|>"
@@ -36,6 +37,8 @@ MAX_UTTERANCE_SAMPLES = SAMPLE_RATE_HZ * 120
 MAX_HISTORY_SAMPLES = SAMPLE_RATE_HZ * 600
 MAX_CONTEXT_TOKENS = 16384
 MAX_TEXT_CHARACTERS = 65536
+# note (zhaochenyang20): about 140 s of 16 kHz PCM16 WAV in base64, above MAX_UTTERANCE_SAMPLES so decode_pcm reports an overlong utterance.
+MAX_AUDIO_BASE64_CHARACTERS = 6_000_000
 PCM16_FULL_SCALE = 32768
 EXPECTED_AUDIO_FRONTEND = {
     "schema": 1,
@@ -47,22 +50,11 @@ EXPECTED_AUDIO_FRONTEND = {
     "pad_multiple": AUDIO_BLOCK_SAMPLES,
     "mel_center": False,
 }
-UNSPEAKABLE_MARKERS = (
-    "<think",
-    "</think",
-    "<tool",
-    "</tool",
-    "<function",
-    "</function",
-    "<parameter",
-    "</parameter",
-    "<|",
-)
 
 
 class InputAudio(BaseModel):
     format: Literal["wav"]
-    data: str = Field(min_length=1, max_length=6_000_000)
+    data: str = Field(min_length=1, max_length=MAX_AUDIO_BASE64_CHARACTERS)
 
 
 class AudioPart(BaseModel):
@@ -98,12 +90,16 @@ def decode_pcm(audio: InputAudio) -> torch.Tensor:
                 source.getframerate(),
                 source.getsampwidth(),
                 source.getnchannels(),
-            ) != (SAMPLE_RATE_HZ, 2, 1) or not 0 < frame_count <= MAX_UTTERANCE_SAMPLES:
+            ) != (
+                SAMPLE_RATE_HZ,
+                PCM16_BYTES_PER_SAMPLE,
+                1,
+            ) or not 0 < frame_count <= MAX_UTTERANCE_SAMPLES:
                 raise ValueError("expected up to 120 seconds of 16 kHz mono PCM16 WAV")
             else:
                 pass
             pcm = source.readframes(frame_count)
-            if len(pcm) != frame_count * 2:
+            if len(pcm) != frame_count * PCM16_BYTES_PER_SAMPLE:
                 raise ValueError("incomplete WAV")
             else:
                 pass
@@ -177,15 +173,6 @@ def load_audio_encoder(path: Path, module: nn.Module, device: str) -> None:
     module.to(device).eval()
 
 
-def speakable_text(generated: str, *, enable_thinking: bool) -> str:
-    """Return the reply after the reasoning block, or nothing if it is not plain speech."""
-    speech = generated.partition("</think>")[2] if enable_thinking else generated
-    if any(marker in speech.lower() for marker in UNSPEAKABLE_MARKERS):
-        return ""
-    else:
-        return speech.strip()
-
-
 class FishFrontend:
     """Fish chat template and audio encoder; the text model is served by native SGLang."""
 
@@ -215,7 +202,7 @@ class FishFrontend:
         package = atd_package(atd_path, trust_checkpoint_code)
         audio_module = atd_module(package, "audio_encoder_fish_atd")
         mel_module = atd_module(package, "audio_mel")
-        self.transform = mel_module.LogMelSpectrogram(
+        self.log_mel: nn.Module = mel_module.LogMelSpectrogram(
             mel_module.MelCalibration.load(Path(atd_path) / "mel_calibration.json")
         )
         encoder_kwargs = dict(checkpoint_config["audio_encoder_config"])
@@ -231,8 +218,10 @@ class FishFrontend:
         else:
             pass
         with init_empty_weights(include_buffers=False):
-            self.audio = audio_module.FishAtdAudioEncoder(encoder_config)
-        self.eos = checkpoint_config["eos_token_id"]
+            self.audio_encoder: nn.Module = audio_module.FishAtdAudioEncoder(
+                encoder_config
+            )
+        self.eos_token_id: int = checkpoint_config["eos_token_id"]
         self.audio_pad_id = checkpoint_config["audio_pad_token_id"]
         self.tokenizer = AutoTokenizer.from_pretrained(
             str(path), local_files_only=True, trust_remote_code=False
@@ -241,7 +230,7 @@ class FishFrontend:
             raise ValueError("Fish audio placeholder ID does not match tokenizer")
         else:
             pass
-        load_audio_encoder(path, self.audio, device)
+        load_audio_encoder(path, self.audio_encoder, device)
 
     @torch.inference_mode()
     def prepare(
@@ -294,9 +283,9 @@ class FishFrontend:
                     else:
                         pass
                     pcm = F.pad(pcm, (0, (-pcm.numel()) % AUDIO_BLOCK_SAMPLES))
-                    features = self.transform(pcm)
-                    embeddings = self.audio(
-                        features, torch.tensor([features.shape[-1]])
+                    mel = self.log_mel(pcm)
+                    embeddings = self.audio_encoder(
+                        mel, torch.tensor([mel.shape[-1]])
                     ).hidden_states
                     audio_embedding_blocks.append(embeddings)
                     spans.extend(

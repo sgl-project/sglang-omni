@@ -55,43 +55,10 @@ def encode_wav_base64(utterance_pcm: bytearray) -> str:
     ).decode("ascii")
 
 
-def spoken_reply(choice: Mapping[str, object]) -> str:
-    """Return final assistant text without reasoning or tool markup."""
-    message = choice["message"]
-    if (
-        not isinstance(message, Mapping)
-        or message.get("role", "assistant") != "assistant"
-    ):
-        raise ValueError("expected an assistant message from Fish Thinker")
-    elif (
-        choice.get("finish_reason") not in ("stop", "length")
-        or message.get("tool_calls")
-        or message.get("function_call")
-        or message.get("content") is None
-    ):
-        return ""
-    else:
-        pass
-    text = message["content"]
-    if not isinstance(text, str) or len(text) > MAX_REPLY_CHARACTERS:
-        raise ValueError("invalid Fish reply")
-    else:
-        pass
-    # note (wenyao): the Thinker may prefill <think> or return already parsed text.
-    final = text.rpartition("</think>")[2]
-    lowered = final.lower()
-    if "<|" in lowered or any(
-        prefix + tag in lowered for prefix in ("<", "</") for tag in UNSPEAKABLE_TAGS
-    ):
-        return ""
-    else:
-        return final.strip()
-
-
 async def request_reply(
     client: httpx.AsyncClient, config: FishDialogConfig, messages: list[ThinkerMessage]
 ) -> tuple[str, bool]:
-    """Return the spoken reply, and True when the Thinker cut it at max_tokens."""
+    """Return the spoken reply without reasoning or tool markup, and True when the Thinker cut it at max_tokens."""
     async with asyncio.timeout(config.timeout_s):
         response = await client.post(
             config.base_url.rstrip("/") + "/chat/completions",
@@ -105,4 +72,33 @@ async def request_reply(
         )
     response.raise_for_status()
     choice = response.json()["choices"][0]
-    return spoken_reply(choice), choice.get("finish_reason") == "length"
+    message = choice["message"]
+    truncated = choice.get("finish_reason") == "length"
+    if (
+        not isinstance(message, Mapping)
+        or message.get("role", "assistant") != "assistant"
+    ):
+        raise ValueError("expected an assistant message from Fish Thinker")
+    elif (
+        choice.get("finish_reason") not in ("stop", "length")
+        or message.get("tool_calls")
+        or message.get("function_call")
+        or message.get("content") is None
+    ):
+        return "", truncated
+    else:
+        pass
+    text = message["content"]
+    if not isinstance(text, str) or len(text) > MAX_REPLY_CHARACTERS:
+        raise ValueError("invalid Fish reply")
+    else:
+        pass
+    # note (wenyao): the Thinker may prefill <think> or return already parsed text.
+    final = text.rpartition("</think>")[2]
+    lowered = final.lower()
+    if "<|" in lowered or any(
+        prefix + tag in lowered for prefix in ("<", "</") for tag in UNSPEAKABLE_TAGS
+    ):
+        return "", truncated
+    else:
+        return final.strip(), truncated

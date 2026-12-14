@@ -262,12 +262,12 @@ HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_re
 curl --fail http://127.0.0.1:8000/v1/realtime/capabilities
 ```
 
-Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Select a mode with `session.audio.input.turn_detection` in `session.update`. Fish rejects tuning fields such as `threshold`, `eagerness` or `silence_duration_ms`.
+Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Select a mode with `session.audio.input.turn_detection` in `session.update`. With `server_vad`, Fish applies `threshold`, `prefix_padding_ms` and `silence_duration_ms`; with `semantic_vad` it rejects any tuning field, such as `eagerness`.
 
 | Value | Turn handling |
 | --- | --- |
 | `{"type":"semantic_vad"}` (default) | Fish ATD decides when to start, draft and commit a reply. |
-| `{"type":"server_vad"}` | Silero ends a turn after 800 ms of silence. Long pauses can split a turn. Detected speech during playback, including echo, can interrupt the reply. |
+| `{"type":"server_vad"}` | Silero ends a turn after `silence_duration_ms` of silence, 800 ms by default. Long pauses can split a turn. Detected speech during playback, including echo, can interrupt the reply. |
 | `null` (API only) | Send `input_audio_buffer.commit` after each utterance. |
 
 Each non-streaming `POST /v1/chat/completions` includes whole-utterance `input_audio` WAV parts. The Thinker returns speakable text in `message.content`. The example has no ASR stage, persistent Thinker KV cache or tool execution.
