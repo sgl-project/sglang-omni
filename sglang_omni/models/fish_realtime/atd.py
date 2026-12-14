@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 import numpy as np
-from huggingface_hub import is_offline_mode
 
 from sglang_omni.audio.vad import VAD_FRAME_SAMPLES, StreamingVAD, VADConfig, VADEvent
 from sglang_omni.models.fish_realtime.checkpoint import atd_module, atd_package
@@ -40,6 +39,7 @@ from sglang_omni.scheduling.session import (
     SessionHooks,
     SessionScheduler,
 )
+from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 
 ATD_FRAME_BYTES = 5120 * PCM16_BYTES_PER_SAMPLE
@@ -360,20 +360,18 @@ def create_scheduler(
     concrete_device = resolve_concrete_device(device, gpu_id)
     if trust_checkpoint_code is not True:
         raise ValueError(
-            "set factory.trust_checkpoint_code=true only for a trusted local Fish checkpoint"
+            "set factory.trust_checkpoint_code=true only for a trusted Fish checkpoint"
         )
-    elif not checkpoint_dir or not Path(checkpoint_dir).is_absolute():
+    elif not checkpoint_dir:
         raise ValueError(
-            "factory.checkpoint_dir must be an absolute local Fish checkpoint directory"
+            "factory.checkpoint_dir is required: a local Fish ATD directory or a Hugging Face repo id"
         )
     else:
         pass
-    checkpoint_directory = str(Path(checkpoint_dir).resolve(strict=True))
+    checkpoint_directory = str(
+        Path(resolve_checkpoint(checkpoint_dir)).resolve(strict=True)
+    )
     package_name = atd_package(checkpoint_directory, trust_checkpoint_code)
-    if not is_offline_mode():
-        raise RuntimeError("Fish ATD requires HF_HUB_OFFLINE=1 before worker startup")
-    else:
-        pass
     engine_class = atd_module(package_name, "streaming_engine").AtdStreamingEngine
     engine = engine_class(checkpoint_directory, device=str(concrete_device))
     return SessionScheduler(
