@@ -74,17 +74,14 @@ async def test_prefill_cleanup_requires_confirmed_decode_exit(outcome: str) -> N
         if name == "p":
             spec.prefill_exit = permit
             runner.prefill_group = group
-            process.join.side_effect = lambda timeout, process=process: setattr(
-                process, "exitcode", 0
-            )
-        elif outcome == "forced":
+        elif outcome == "failed":
+            group.failure_events[0].set()
+        if name == "d" and outcome == "forced":
             process.terminate.side_effect = lambda: setattr(process, "exitcode", 0)
-        elif outcome != "stuck":
+        elif name == "p" or outcome != "stuck":
             process.join.side_effect = lambda timeout, process=process: setattr(
                 process, "exitcode", 0
             )
-            if outcome == "failed":
-                group.failure_events[0].set()
 
     if outcome == "during_pause":
 

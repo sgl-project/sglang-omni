@@ -1144,18 +1144,12 @@ class MultiProcessPipelineRunner:
             )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         else:
             pass
-        if self.mps is None or self.prefill_group is not None:
-            if self.fatal_event is not None:
-                self.fatal_event.set()
-            else:
-                pass
-            await self.stop()
-            return
-        else:
-            pass
-
         if self.fatal_event is not None:
             self.fatal_event.set()
+        else:
+            pass
+        if self.mps is None or self.prefill_group is not None:
+            await self.stop()
         else:
             pass
 

@@ -201,84 +201,30 @@ def prefill_handoff_batch(scheduler):
 
 
 @pytest.mark.usefixtures("kv_release_server_args")
-def test_prefill_handoff_closes_request_and_releases_once_after_ack(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("callback_fails", [False, True])
+def test_prefill_handoff_releases_after_ack_or_callback_failure(
+    monkeypatch: pytest.MonkeyPatch, callback_fails: bool
 ) -> None:
     model_path_end = Mock()
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler._emit_model_path_end",
         model_path_end,
     )
-    finished_callback = Mock()
-    scheduler = prefill_scheduler_for_handoff(
-        request_finished_callback=finished_callback
-    )
-    req, batch = prefill_handoff_batch(scheduler)
-
-    req.time_stats.forward_entry_time = time.perf_counter() - 9
-    start = time.monotonic()
-    with envs.SGLANG_REQ_RUNNING_TIMEOUT.override(10.0):
-        scheduler.handoff_prefilled_requests(batch, {id(req)})
-
-    message = scheduler.pd_submit.call_args.args[0]
-    assert start < message.metadata["prepare_deadline"] <= time.monotonic() + 1
-    assert message.request_id == req.rid
-    assert message.source_page_indices == (1, 2, 3)
-    finished_callback.assert_called_once_with(req.rid)
-    model_path_end.assert_called_once_with(req.rid, status="success")
-    assert holding_list_kinds(scheduler, req) == [ListKind.PD_SENDING]
-    assert scheduler.token_to_kv_pool_allocator.available_size() == 5
-    assert scheduler.is_fully_idle() is False
-    assert req.omni_data is None
-    assert req.rid in scheduler.completed_request_ids
-    assert req.rid not in scheduler.first_emit_done
-    assert req.rid not in scheduler.prefill_start_done
-    assert req.rid not in scheduler.prefill_end_done
-    assert batch.reqs == []
-    assert not batch.batch_is_full
-
-    with ThreadPoolExecutor(2) as threads:
-        list(threads.map(lambda _: message.lease.release(), range(4)))
-    assert scheduler.inbox.get_nowait().type == "wakeup"
-    assert scheduler.inbox.empty()
-    assert scheduler.token_to_kv_pool_allocator.available_size() == 5
-    scheduler.drain_due_releases()
-    assert not scheduler.disagg_prefill_transfer_queue
-    assert holding_list_kinds(scheduler, req) == []
-    assert scheduler.token_to_kv_pool_allocator.available_size() == 8
-    assert scheduler.req_to_token_pool.available_size() == 2
-    assert scheduler.is_fully_idle() is True
-
-
-@pytest.mark.usefixtures("kv_release_server_args")
-def test_prefill_handoff_cleanup_failure_emits_error_and_releases_kv(
-    monkeypatch,
-) -> None:
-    model_path_end = Mock()
-    monkeypatch.setattr(
-        "sglang_omni.scheduling.omni_scheduler._emit_model_path_end",
-        model_path_end,
-    )
-    cleanup_error = RuntimeError("terminal cleanup failed")
+    cleanup_error = RuntimeError("terminal cleanup failed") if callback_fails else None
     finished_callback = Mock(side_effect=cleanup_error)
     scheduler = prefill_scheduler_for_handoff(
         request_finished_callback=finished_callback
     )
     req, batch = prefill_handoff_batch(scheduler)
+    req.time_stats.forward_entry_time = time.perf_counter() - 9
+    start = time.monotonic()
+    with envs.SGLANG_REQ_RUNNING_TIMEOUT.override(10.0):
+        scheduler.handoff_prefilled_requests(batch, {id(req)})
 
-    scheduler.handoff_prefilled_requests(batch, {id(req)})
-
-    message = scheduler.outbox.get_nowait()
-    assert message.type == "error"
-    assert message.request_id == req.rid
-    assert message.data is cleanup_error
-    assert scheduler.outbox.empty()
     finished_callback.assert_called_once_with(req.rid)
-    model_path_end.assert_called_once_with(req.rid, status="error")
-    assert holding_list_kinds(scheduler, req) == []
-    assert scheduler.token_to_kv_pool_allocator.available_size() == 8
-    assert scheduler.req_to_token_pool.available_size() == 2
-    assert scheduler.is_fully_idle() is True
+    model_path_end.assert_called_once_with(
+        req.rid, status="error" if callback_fails else "success"
+    )
     assert req.omni_data is None
     assert req.rid in scheduler.completed_request_ids
     assert req.rid not in scheduler.first_emit_done
@@ -286,6 +232,34 @@ def test_prefill_handoff_cleanup_failure_emits_error_and_releases_kv(
     assert req.rid not in scheduler.prefill_end_done
     assert batch.reqs == []
     assert not batch.batch_is_full
+
+    if callback_fails:
+        scheduler.pd_submit.assert_not_called()
+        message = scheduler.outbox.get_nowait()
+        assert message.type == "error"
+        assert message.request_id == req.rid
+        assert message.data is cleanup_error
+        assert scheduler.outbox.empty()
+    else:
+        message = scheduler.pd_submit.call_args.args[0]
+        assert start < message.metadata["prepare_deadline"] <= time.monotonic() + 1
+        assert message.request_id == req.rid
+        assert message.source_page_indices == (1, 2, 3)
+        assert holding_list_kinds(scheduler, req) == [ListKind.PD_SENDING]
+        assert scheduler.token_to_kv_pool_allocator.available_size() == 5
+        assert scheduler.is_fully_idle() is False
+        with ThreadPoolExecutor(2) as threads:
+            list(threads.map(lambda _: message.lease.release(), range(4)))
+        assert scheduler.inbox.get_nowait().type == "wakeup"
+        assert scheduler.inbox.empty()
+        assert scheduler.token_to_kv_pool_allocator.available_size() == 5
+        scheduler.drain_due_releases()
+        assert not scheduler.disagg_prefill_transfer_queue
+
+    assert holding_list_kinds(scheduler, req) == []
+    assert scheduler.token_to_kv_pool_allocator.available_size() == 8
+    assert scheduler.req_to_token_pool.available_size() == 2
+    assert scheduler.is_fully_idle() is True
 
 
 def decode_scheduler():
@@ -530,8 +504,10 @@ def test_decode_load_tracks_preallocation_until_a_row_is_available() -> None:
 @pytest.mark.usefixtures("kv_release_server_args")
 def test_growth_follows_the_owner_and_cannot_be_promised_twice() -> None:
     scheduler = decode_scheduler()
+    scheduler.max_req_len = 5
     allocator = scheduler.token_to_kv_pool_allocator
-    submit(scheduler, make_message())
+    accepted = submit(scheduler, make_message())
+    assert isinstance(accepted.call_args.args[0], KVPageDestination)
     first = next(iter(scheduler.disagg_decode_transfer_queue.queue))
     # Five pages are physically free. Two belong to the first request's future growth.
     second = make_continuation(request_id="B", transfer_id="B")
@@ -826,14 +802,8 @@ async def test_prefill_stream_timeout_does_not_fail_late_ack() -> None:
 
 def test_memory_pressure_fails_one_request_without_upstream_rebootstrap():
     scheduler = decode_scheduler()
-    scheduler.disaggregation_mode = DisaggregationMode.DECODE
     scheduler.new_token_ratio_tracker = SimpleNamespace(current=0.5)
     scheduler.enable_skip_finishing_decode = False
-    scheduler.tree_cache = SimpleNamespace(
-        req_to_token_pool=SimpleNamespace(),
-        token_to_kv_pool_allocator=SimpleNamespace(state_slots=None),
-    )
-    bind_request_retirer(scheduler)
     scheduler.metrics_reporter = SimpleNamespace(enable_metrics=False)
     scheduler.server_args = SimpleNamespace()
     scheduler.abort = Mock()
