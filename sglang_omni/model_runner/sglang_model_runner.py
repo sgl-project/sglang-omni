@@ -67,6 +67,8 @@ class KVBudgetSizer(Protocol):
 
 
 _PREFILL_RUNNER_DISPATCH_LOCK = Lock()
+# Stands for "no container limit" in the TP-rank MIN reduction of the container cap.
+NO_CONTAINER_CAP_BYTES = torch.iinfo(torch.int64).max
 _PREFILL_RUNNER_DISPATCH_DEFAULT: type | None = None
 
 
@@ -241,10 +243,20 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
 
             # SGLang reads the host's free memory, not a container limit. On CPU the limit
             # only ever lowers the size SGLang chose for the fraction the user passed.
-            def capped_bytes() -> int:
-                cgroup_available_bytes = self.cgroup_budget_bytes(
+            def container_cap_bytes() -> int:
+                cap_bytes = self.cgroup_budget_bytes(
                     cpu_numa_memory.process_resident_bytes()
                 )
+                return NO_CONTAINER_CAP_BYTES if cap_bytes is None else cap_bytes
+
+            # The ranks agree on the cap before any enters SGLang's own reductions, so a failing
+            # rank cannot leave its peers in a different collective, and all size the same state pool.
+            shared_cap_bytes = self.shared_budget(container_cap_bytes)
+            cgroup_available_bytes = (
+                None if shared_cap_bytes == NO_CONTAINER_CAP_BYTES else shared_cap_bytes
+            )
+
+            def capped_bytes() -> int:
                 # The cap goes in before SGLang carves the hybrid state pool and draft ring out of the budget.
                 self.native_budget_cap_bytes = cgroup_available_bytes
                 try:

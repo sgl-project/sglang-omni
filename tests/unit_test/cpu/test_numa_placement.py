@@ -1194,9 +1194,13 @@ def test_unbound_stage_fraction_charges_resident_memory_to_the_container(
 def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(
-        runner.KVCacheConfigurator, "_profile_available_bytes", lambda *_a: 100
-    )
+    events = []
+
+    def native(configurator, _pre_model_load_memory) -> int:
+        events.append(("native", configurator.native_budget_cap_bytes))
+        return 100
+
+    monkeypatch.setattr(runner.KVCacheConfigurator, "_profile_available_bytes", native)
     monkeypatch.setattr(
         runner,
         "get_parallel",
@@ -1206,6 +1210,7 @@ def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
     )
 
     def all_reduce_min(tensor, op, group) -> None:
+        events.append(("reduce", tensor.item()))
         tensor.fill_(min(tensor.item(), 30))
 
     monkeypatch.setattr(runner.torch.distributed, "all_reduce", all_reduce_min)
@@ -1226,14 +1231,18 @@ def test_explicit_static_fraction_cgroup_cap_is_shared_by_the_tp_ranks(
     result = runner.OmniKVCacheConfigurator._profile_available_bytes(configurator, 0)
 
     assert result == 30
+    # The cap is reduced before SGLang's own collectives, and SGLang sizes the hybrid state
+    # pool under the cap the ranks agreed on, not this rank's 40.
+    assert events == [("reduce", 40), ("native", 30), ("reduce", 30)]
 
 
 def test_explicit_static_fraction_failing_rank_still_joins_the_reduction(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(
-        runner.KVCacheConfigurator, "_profile_available_bytes", lambda *_a: 100
-    )
+    def native(*_args) -> int:
+        raise AssertionError("peers would be in a different collective")
+
+    monkeypatch.setattr(runner.KVCacheConfigurator, "_profile_available_bytes", native)
     monkeypatch.setattr(
         runner,
         "get_parallel",
