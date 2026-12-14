@@ -43,7 +43,7 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 	if s, ok := ParseStoredSummary(mt.Summary); ok {
 		sumPtr = &s
 	}
-	mainLang := m.mainLanguage()
+	mainLang := m.mainLanguage(live)
 	answer, err := AnswerFollowUp(ctx, chat, mainLang, record, sumPtr, history, question)
 	if err != nil {
 		return err

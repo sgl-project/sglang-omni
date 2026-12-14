@@ -173,3 +173,41 @@ func TestSummaryInWindowsTuned(t *testing.T) {
 		}
 	}
 }
+
+// Keep the first language we can name, even if the opening was inconclusive.
+func TestSummaryWhileRecordingNamesLanguage(t *testing.T) {
+	const en = "We will lock the budget next week."
+	const zh = "我们下周把预算定下来。好的，财务那边我来跟进。我们下周把预算定下来。"
+	const intro = "okay hello testing"
+	for _, tc := range []struct {
+		name  string
+		lines [3]string
+		want  [3]string
+	}{
+		{"early", [3]string{en, en, zh}, [3]string{"English", "English", "English"}},
+		{"late", [3]string{intro, en, zh}, [3]string{transcriptLanguage, "English", "English"}},
+		{"last", [3]string{intro, intro, zh}, [3]string{transcriptLanguage, transcriptLanguage, "Chinese"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Manager{}
+			s := newLiveSummary(settings.MeetingTuning{SummaryLive: summaryLiveNotes, SummaryLiveMinutes: 5}, "", m.mainLanguage)
+			defer s.cancel()
+			lines := []Segment{
+				{Source: SourceMic, Text: tc.lines[0]},
+				{Source: SourceMic, Start: 6 * time.Minute, Text: tc.lines[1]},
+				{Source: SourceMic, Start: 11 * time.Minute, Text: tc.lines[2]},
+			}
+			s.feed(lines)
+			chat := &liveSumChat{}
+			s.advance(chat, nil)
+			if _, ok := s.finish(t.Context(), chat, lines, nil, 0, nil); !ok || len(chat.sums) != len(tc.want) {
+				t.Fatalf("finished=%v, got %d requests, want 3", ok, len(chat.sums))
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(lastMessage(chat.sums[i]), "User's main language:\n"+want) {
+					t.Errorf("part %d: expected %q", i+1, want)
+				}
+			}
+		})
+	}
+}

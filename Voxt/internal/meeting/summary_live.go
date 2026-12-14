@@ -47,8 +47,9 @@ type liveSummary struct {
 	mode     string
 	every    time.Duration
 	template string
-	language string
-	chars    int // settings.MeetingTuning.SummaryChars, which the warm-up's prompt carries as the summary's
+	name     func([]Segment) string // names the summary's language from the lines so far (Manager.mainLanguage)
+	language string                 // keep the first concrete language for later turns
+	chars    int                    // settings.MeetingTuning.SummaryChars, which the warm-up's prompt carries as the summary's
 	ctx      context.Context
 	cancel   context.CancelFunc
 
@@ -64,13 +65,13 @@ type liveSummary struct {
 
 // newLiveSummary is the summary asked while it records, nil when t asks
 // for none.
-func newLiveSummary(t settings.MeetingTuning, template, language string) *liveSummary {
+func newLiveSummary(t settings.MeetingTuning, template string, name func([]Segment) string) *liveSummary {
 	if t.SummaryLive != summaryLiveWarm && t.SummaryLive != summaryLiveNotes && t.SummaryLive != summaryLiveAppend {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &liveSummary{mode: t.SummaryLive, every: time.Duration(settings.Or(t.SummaryLiveMinutes, summaryLiveMinutes)) * time.Minute,
-		template: template, language: language, chars: t.SummaryChars, ctx: ctx, cancel: cancel}
+		template: template, name: name, chars: t.SummaryChars, ctx: ctx, cancel: cancel}
 }
 
 func (s *liveSummary) feed(segs []Segment) {
@@ -114,6 +115,13 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 		byStart := func(a, b Segment) int { return int(a.Start - b.Start) }
 		slices.SortStableFunc(sofar, byStart)
 		slices.SortStableFunc(part, byStart)
+		language := s.language
+		if language == "" {
+			language = s.name(sofar)
+			if language != transcriptLanguage {
+				s.language = language
+			}
+		}
 		before, done := s.tail, make(chan struct{})
 		s.tail = done
 		go func() {
@@ -127,10 +135,10 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 			}
 			if s.mode == summaryLiveWarm {
 				_, _ = chat.Chat(s.ctx, llm.Request{MaxTokens: 1, Messages: []llm.Message{{Role: llm.User,
-					Content: RenderSummaryPrompt(s.template, s.language, TranscriptRecord(sofar, nil), settings.Or(s.chars, SummaryChars(to)))}}})
+					Content: RenderSummaryPrompt(s.template, language, TranscriptRecord(sofar, nil), settings.Or(s.chars, SummaryChars(to)))}}})
 				return
 			}
-			answer, err := s.turn(s.ctx, chat, fmt.Sprintf(liveSummaryPart, n, partClock(from))+RenderSummaryPrompt(s.template, s.language, TranscriptRecord(part, nil), 0), nil)
+			answer, err := s.turn(s.ctx, chat, fmt.Sprintf(liveSummaryPart, n, partClock(from))+RenderSummaryPrompt(s.template, language, TranscriptRecord(part, nil), 0), nil)
 			sum, perr := ParseSummary(answer)
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -181,7 +189,7 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 		}
 	}
 	s.mu.Lock()
-	from, asked, failed, parts := s.from, s.asked, s.failed, slices.Clone(s.parts)
+	from, asked, failed, parts, language := s.from, s.asked, s.failed, slices.Clone(s.parts), s.language
 	s.mu.Unlock()
 	if s.mode == summaryLiveWarm || asked == 0 || failed { // warm: the cache is the service's, once the last warm-up is in
 		return Summary{}, false
@@ -209,16 +217,19 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 			rest = append(rest, l)
 		}
 	}
+	if language == "" {
+		language = s.name(segs)
+	}
 	record := TranscriptRecord(rest, names)
 	if s.mode == summaryLiveNotes {
-		answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryWhole, partClock(from))+RenderSummaryPrompt(s.template, s.language, record, chars), draft)
+		answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryWhole, partClock(from))+RenderSummaryPrompt(s.template, language, record, chars), draft)
 		if err != nil {
 			return Summary{}, false
 		}
 		sum, err := ParseSummary(answer)
 		return sum, err == nil
 	}
-	answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryLast, partClock(from))+RenderSummaryPrompt(s.template, s.language, record, 0), nil)
+	answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryLast, partClock(from))+RenderSummaryPrompt(s.template, language, record, 0), nil)
 	if err != nil {
 		return Summary{}, false
 	}
