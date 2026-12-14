@@ -187,6 +187,8 @@ func TestSummaryWhileRecordingNamesLanguage(t *testing.T) {
 		{"early", [3]string{en, en, zh}, [3]string{"English", "English", "English"}},
 		{"late", [3]string{intro, en, zh}, [3]string{transcriptLanguage, "English", "English"}},
 		{"last", [3]string{intro, intro, zh}, [3]string{transcriptLanguage, transcriptLanguage, "Chinese"}},
+		{"portuguese", [3]string{"A ata do projeto.", "Vamos revisar.", "Até amanhã."}, [3]string{transcriptLanguage, transcriptLanguage, transcriptLanguage}},
+		{"dutch", [3]string{"We beginnen in de zaal.", "Is dat goed?", "Tot morgen."}, [3]string{transcriptLanguage, transcriptLanguage, transcriptLanguage}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &Manager{}
