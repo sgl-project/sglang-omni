@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
                          : nlohmann::ordered_json()},
         {"generated_token_count", result.generated_token_count},
         {"finish_reason", omni_common::FinishReasonName(result.finish_reason)},
-        {"verify_rounds", result.verify_round_count},
+        {"verify_rounds", result.draft_statistics.verify_round_count},
         {"segments", omni_common::SpeakerSegmentsJson(result.segments)},
         {"seconds", std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - started)

@@ -101,6 +101,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Theme |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | Theme |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
+| `appearance.font` | string | `""` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts) | Font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | | Play the opening at start (shown off and resting while Reduce motion is on, which skips the opening; the saved choice comes back when it is off) |
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | Opening speed: a slider of three stops from the turtle (the opening in 3 s) to the rabbit (1 s), along the same timeline; the row shows only while Play the opening at start is on and Reduce motion is off |
@@ -116,7 +117,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
 | `privacy.keepHistory` | bool | `true` | | Keep a history |
-| `privacy.keepAudio` | bool | `false` | | Keep recordings |
+| `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | | Write text to the log |
 | `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | Send a screenshot |
 | `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | Send a copied image |

@@ -7,6 +7,7 @@ Usage:
     python -m benchmarks prepare seedtts
     python -m benchmarks run asr/seedtts-en --base-url http://127.0.0.1:8000 \\
         --concurrency 1,2,4,8,16,32,64 --repeats 3
+    python -m benchmarks score results/tts/seedtts-en/20261201-1200 --metrics wer
 
 run measures a running server, or with --serve-config one it starts itself, and writes results.json and requests.jsonl to --output-dir. It exits 1 when a measured request failed or was rejected at capacity. Results are saved as each repeat finishes: a run stopped with Ctrl-C keeps them, marked partial, and exits 130.
 
@@ -30,11 +31,17 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from pathlib import Path
 
 from benchmarks.benchmarker.options import add_run_arguments, run_options_from_arguments
 from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.run import run
+from benchmarks.benchmarker.speech import SCORE_METRICS, score
 from benchmarks.dataset.prepare import DATASETS, download_dataset
+from benchmarks.tasks.asr import (
+    DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
+    QWEN3_ASR_MODEL_PATH,
+)
 from sglang_omni.utils.logging import configure_dependency_loggers
 
 
@@ -58,6 +65,43 @@ def main() -> None:
     run_parser = commands.add_parser("run", help="Run one benchmark against a server.")
     run_parser.add_argument("benchmark", choices=list(BENCHMARKS))
     add_run_arguments(run_parser)
+    score_parser = commands.add_parser(
+        "score", help="Score the audio a speech benchmark saved."
+    )
+    score_parser.add_argument(
+        "results_dir", type=Path, help="The --output-dir of a tts/... run."
+    )
+    score_parser.add_argument(
+        "--metrics",
+        type=lambda value: value.split(","),
+        default=["wer"],
+        help=f"Comma-separated, from {', '.join(SCORE_METRICS)} (default wer).",
+    )
+    score_parser.add_argument(
+        "--asr-base-url",
+        default=None,
+        help="A running local ASR server for wer (default: start and stop one).",
+    )
+    score_parser.add_argument("--asr-model", default=QWEN3_ASR_MODEL_PATH)
+    score_parser.add_argument(
+        "--asr-concurrency", type=int, default=DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
+    )
+    score_parser.add_argument(
+        "--device", default="cuda:0", help="Where similarity and utmos models load."
+    )
+    score_parser.add_argument("--similarity-checkpoint", default=None)
+    score_parser.add_argument(
+        "--max-samples",
+        type=int,
+        default=None,
+        help="Rate speaker similarity on only the first rows of the dataset; wer and utmos rate every clip (default: every row generated).",
+    )
+    score_parser.add_argument(
+        "--benchmark",
+        choices=[name for name in BENCHMARKS if name.startswith("tts/")],
+        default=None,
+        help="Score a directory that holds one saved pass and no results.json.",
+    )
     arguments = parser.parse_args()
 
     logging.basicConfig(
@@ -84,6 +128,28 @@ def main() -> None:
     elif arguments.command == "prepare":
         for dataset_key in arguments.datasets:
             download_dataset(DATASETS[dataset_key], revision=arguments.revision)
+    elif arguments.command == "score":
+        unknown = sorted(set(arguments.metrics) - set(SCORE_METRICS))
+        if unknown:
+            parser.error(f"--metrics takes {', '.join(SCORE_METRICS)}, got {unknown}")
+        else:
+            passes = score(
+                arguments.results_dir,
+                metrics=arguments.metrics,
+                asr_base_url=arguments.asr_base_url,
+                asr_model=arguments.asr_model,
+                asr_concurrency=arguments.asr_concurrency,
+                device=arguments.device,
+                similarity_checkpoint=arguments.similarity_checkpoint,
+                benchmark_id=arguments.benchmark,
+                max_samples=arguments.max_samples,
+            )
+            # note (wilsonzheng0327): a pass with no transcribed clip has no error rate, so its score failed.
+            is_rated = "wer" not in arguments.metrics or all(
+                repeat.accuracy.get("wer", repeat.accuracy.get("cer")) is not None
+                for repeat in passes
+            )
+            sys.exit(0 if is_rated else 1)
     else:
         try:
             results = run(arguments.benchmark, run_options_from_arguments(arguments))
