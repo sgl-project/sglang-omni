@@ -106,13 +106,13 @@ final class TextIO: @unchecked Sendable {
             now: { monotonicMs() },
             sleep: { ns in try? await Task.sleep(nanoseconds: ns) }
         )
-        return try await Self.selection(p, world: world)
+        return try await Self.selection(p, world: world, copyWorld: .live { self.clipboard })
     }
 
     /// One reading of the focused element for textio.selection: every
     /// fact the loop's decisions use (readSelectionOnce on the live
     /// element, a script in the tests).
-    static func selection(_ p: SelectionParams, world: SelectionWorld, copyWorld: CopyWorld = .live) async throws -> SelectionResult {
+    static func selection(_ p: SelectionParams, world: SelectionWorld, copyWorld: CopyWorld? = nil) async throws -> SelectionResult {
         let t0 = world.now()
         var steps: [String] = []
         func done(_ text: String?, _ via: String) -> SelectionResult {
@@ -175,7 +175,7 @@ final class TextIO: @unchecked Sendable {
             steps.append("caret-only")
             return done(nil, SelectionVia.none)
         }
-        guard p.allowCopy ?? false else { return done(nil, SelectionVia.none) }
+        guard p.allowCopy == true, let copyWorld else { return done(nil, SelectionVia.none) }
         let copied = await Self.copySelection(timeoutMs: Double(p.copyTimeoutMs ?? 300),
                                               modifierWaitMs: Double(p.modifierWaitMs ?? Int(SelectionRead.defaultModifierWaitMs)),
                                               world: copyWorld)
@@ -221,7 +221,7 @@ final class TextIO: @unchecked Sendable {
     static let copySettleMs = 50.0
 
     /// ⌘C, wait for the clipboard to change, read it, put the old one back.
-    static func copySelection(timeoutMs: Double, modifierWaitMs: Double, world: CopyWorld = .live) async -> (text: String?, image: Data?, note: String) {
+    static func copySelection(timeoutMs: Double, modifierWaitMs: Double, world: CopyWorld) async -> (text: String?, image: Data?, note: String) {
         // Keys the user still holds (Control of a Control+C shortcut) turn
         // the helper's ⌘C into another key in the app: wait for them to lift.
         var f = world.heldFlags()
@@ -560,26 +560,28 @@ struct CopyWorld: Sendable {
     var now: @Sendable () -> Double
     var sleep: @Sendable (UInt64) async -> Void
 
-    static let live = CopyWorld(
-        snapshot: { await onMain { (Clipboard.snapshot(NSPasteboard.general), NSPasteboard.general.changeCount) } },
-        changeCount: { await onMain { NSPasteboard.general.changeCount } },
-        heldFlags: { CGEventSource.flagsState(.hidSystemState) },
-        postCopy: { postKey(UInt16(kVK_ANSI_C), flags: .maskCommand) },
-        readAndRestore: { snap in
-            await onMain { () -> (String?, [String], [String: Data], URL?) in
-                let pb = NSPasteboard.general
-                let text = pb.string(forType: .string)
-                let types = (pb.types ?? []).map(\.rawValue)
-                let data = ClipboardPicture.copiedSelectionImageData(types: types, text: text) {
-                    pb.data(forType: NSPasteboard.PasteboardType($0))
+    static func live(_ clipboard: @escaping @MainActor @Sendable () -> PasteClipboard) -> CopyWorld {
+        CopyWorld(
+            snapshot: { await onMain { clipboard().snapshotForSelection() } },
+            changeCount: { await onMain { clipboard().board.changeCount } },
+            heldFlags: { CGEventSource.flagsState(.hidSystemState) },
+            postCopy: { postKey(UInt16(kVK_ANSI_C), flags: .maskCommand) },
+            readAndRestore: { snap in
+                await onMain { () -> (String?, [String], [String: Data], URL?) in
+                    let pb = clipboard().board
+                    let text = pb.string(forType: .string)
+                    let types = (pb.types ?? []).map(\.rawValue)
+                    let data = ClipboardPicture.copiedSelectionImageData(types: types, text: text) {
+                        pb.data(forType: NSPasteboard.PasteboardType($0))
+                    }
+                    let file = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
+                    Clipboard.restore(pb, snap)
+                    return (text, types, data, file)
                 }
-                let file = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
-                Clipboard.restore(pb, snap)
-                return (text, types, data, file)
-            }
-        },
-        restore: { snap in await onMain { Clipboard.restore(NSPasteboard.general, snap) } },
-        now: { monotonicMs() },
-        sleep: { ns in try? await Task.sleep(nanoseconds: ns) }
-    )
+            },
+            restore: { snap in await onMain { Clipboard.restore(clipboard().board, snap) } },
+            now: { monotonicMs() },
+            sleep: { ns in try? await Task.sleep(nanoseconds: ns) }
+        )
+    }
 }

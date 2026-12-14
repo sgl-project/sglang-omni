@@ -1,10 +1,10 @@
 import AppKit
 import VoxtNewHelperKit
 
-/// Successive pastes can share a restore window. Keep the original snapshot only while we still own the pasteboard.
+/// Pastes and selection copies share the user's snapshot while we own the pasteboard.
 @MainActor
 final class PasteClipboard {
-    private let board: NSPasteboard
+    let board: NSPasteboard
     private var pending: (count: Int, snapshot: [[NSPasteboard.PasteboardType: Data]])?
 
     init(_ board: NSPasteboard) { self.board = board }
@@ -22,6 +22,15 @@ final class PasteClipboard {
         let count = board.changeCount
         pending = restore ? (count, snapshot) : nil
         return count
+    }
+
+    /// Finish the pending paste before measuring ⌘C. Otherwise the timer's
+    /// own write could look like a successful copy when the app copies nothing.
+    func snapshotForSelection() -> ([[NSPasteboard.PasteboardType: Data]], Int) {
+        if let pending, restore(pending.count) {
+            return (pending.snapshot, board.changeCount)
+        }
+        return (Clipboard.snapshot(board), board.changeCount)
     }
 
     /// Register before replying so an immediate shutdown can still restore the clipboard.

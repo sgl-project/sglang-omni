@@ -69,6 +69,57 @@ final class CopySelectionTests: XCTestCase {
         }
     }
 
+    /// Use the real pasteboard operations with a scripted ⌘C and clock.
+    private func copyWorld(_ clipboard: PasteClipboard, postCopy: @escaping @MainActor @Sendable () -> Void) -> CopyWorld {
+        let clock = Fake()
+        var world = CopyWorld.live { clipboard }
+        world.heldFlags = { [] }
+        world.now = { clock.now }
+        world.sleep = { ns in clock.now += Double(ns) / 1_000_000 }
+        world.postCopy = { onMainSync(postCopy) }
+        return world
+    }
+
+    /// Rewrite needs ⌘C before the previous dictation's delayed restore runs.
+    @MainActor func testSelectionCopyDuringPendingPaste() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let clipboard = PasteClipboard(board)
+        let world = copyWorld(clipboard) {
+            clipboard.board.clearContents()
+            clipboard.board.setString("selection", forType: .string)
+        }
+
+        board.setString("original", forType: .string)
+        let count = clipboard.write("dictation", restore: true)
+        let result = await TextIO.copySelection(timeoutMs: 300, modifierWaitMs: 0, world: world)
+        XCTAssertEqual(result.text, "selection")
+        XCTAssertFalse(clipboard.restore(count))
+        XCTAssertEqual(board.string(forType: .string), "original")
+
+        let next = clipboard.write("second", restore: true)
+        board.clearContents()
+        board.setString("new copy", forType: .string)
+        let again = await TextIO.copySelection(timeoutMs: 300, modifierWaitMs: 0, world: world)
+        XCTAssertEqual(again.text, "selection")
+        XCTAssertFalse(clipboard.restore(next))
+        XCTAssertEqual(board.string(forType: .string), "new copy")
+    }
+
+    /// If ⌘C does nothing, the paste timer must not supply the user's clipboard as the selection.
+    @MainActor func testPasteRestoreIsNotASelection() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("original", forType: .string)
+        let clipboard = PasteClipboard(board)
+        let count = clipboard.write("dictation", restore: true)
+        let world = copyWorld(clipboard) { _ = clipboard.restore(count) }
+
+        let result = await TextIO.copySelection(timeoutMs: 300, modifierWaitMs: 0, world: world)
+        XCTAssertNil(result.text)
+        XCTAssertEqual(board.string(forType: .string), "original")
+    }
+
     /// Another process writes to the clipboard during the modifier wait
     /// and the ⌘C copies nothing: that write is not the selection, and
     /// nothing is restored over it.
