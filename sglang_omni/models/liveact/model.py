@@ -76,6 +76,8 @@ class LiveActState(RendererState):
     # Note (Junnan Li): The noise generator after the Session's last chunk, and whether it had none; the memory and the decoder's causal cache stay in the model, as the authors' model never goes back.
     generator_state: torch.Tensor
     first: bool
+    # note (ratish): Which of the model's Sessions the state is of, as the memory it renders from is the model's and holds one Session.
+    session: int
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -231,6 +233,7 @@ class LiveActModel:
             for step in TIMESTEPS
         ]
         self.generator = torch.Generator(device)
+        self.session = 0
         picture = portrait_pixels(image, width, height).to(device, torch.bfloat16)
         # Note (Junnan Li): Every GPU encodes the stage's prompt on the same kind of device, so their contexts match.
         encode_prompt = functools.lru_cache(maxsize=PROMPT_CACHE_SIZE)(
@@ -396,6 +399,7 @@ class LiveActModel:
                 clip = avatar.clip.to(self.device)
                 self.condition = self.encode_condition(avatar.pixels.to(self.device))
             self.context = self.transformer.embed_context(text, clip)
+        self.session += 1
         self.generator.manual_seed(seed)
         # Note (Junnan Li): Primed, block 0 runs here on silence, so the Session's first chunk runs one block; the authors run it on a task's first speech.
         if self.prime:
@@ -407,7 +411,11 @@ class LiveActModel:
                 )
         else:
             pass
-        return LiveActState(generator_state=self.generator.get_state(), first=True)
+        return LiveActState(
+            generator_state=self.generator.get_state(),
+            first=True,
+            session=self.session,
+        )
 
     @torch.no_grad()
     def render(
@@ -423,7 +431,9 @@ class LiveActModel:
                 pass
             video = self.run_block(1, audio, update_cache=not state.first)
         next_state = LiveActState(
-            generator_state=self.generator.get_state(), first=False
+            generator_state=self.generator.get_state(),
+            first=False,
+            session=state.session,
         )
         if video is None:
             return next_state, None

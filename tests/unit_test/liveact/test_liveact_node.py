@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.liveact import renderer
-from sglang_omni.models.liveact.model import AvatarEncoding
+from sglang_omni.models.liveact.model import AvatarEncoding, LiveActState
 from sglang_omni.models.liveact.node import (
     LIVEACT_STAGE,
     LiveActFactoryArgs,
@@ -333,3 +333,22 @@ def test_a_session_opened_during_another_ones_encoding_takes_its_first_state_aft
     assert (closed.result(5), current.result(5)) == (7, 42)
     assert [step.seed for step in pipe.sent] == [7, 42]
     assert model.avatars[1] is None
+
+
+class SessionModel:
+    """Stands in for LiveActModel: it holds the Session that opened last."""
+
+    device = torch.device("cpu")
+
+    def __init__(self) -> None:
+        self.session = 2
+
+
+def test_a_chunk_of_a_session_the_model_has_left_starts_on_no_gpu():
+    """The model's memory is the last opened Session's, so a chunk of an earlier one is refused before any GPU is sent it."""
+    pipe = Pipe()
+    liveact = LiveActRenderer(SessionModel(), [(OtherGpuProcess(), pipe)])
+    state = LiveActState(generator_state=torch.zeros(1), first=False, session=1)
+    with pytest.raises(RuntimeError, match="Session"):
+        liveact.render(state, np.zeros(1, dtype=np.float32))
+    assert pipe.sent == []

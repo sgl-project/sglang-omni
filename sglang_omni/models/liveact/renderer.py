@@ -194,7 +194,11 @@ class LiveActRenderer(ChunkRenderer):
     def render_jpegs(
         self, state: LiveActState, speech: np.ndarray
     ) -> tuple[LiveActState, list[bytes]]:
-        self.tell_followers(RenderStep(state=state, speech=speech))
+        if state.session != self.model.session:
+            # note (ratish): The model's memory is the Session's that opened last, so a chunk of one that closed is refused before any GPU starts it.
+            raise RuntimeError("the chunk's Session is not the one the model holds")
+        else:
+            self.tell_followers(RenderStep(state=state, speech=speech))
         with device_guard(self.model.device):
             next_state, frames = self.model.render(state, speech)
             assert frames is not None

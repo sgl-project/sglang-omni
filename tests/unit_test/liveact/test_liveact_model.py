@@ -90,6 +90,7 @@ def tiny_model(prime: bool = True) -> LiveActModel:
     }
     model.timesteps = [torch.tensor([step]) for step in TIMESTEPS]
     model.generator = torch.Generator()
+    model.session = 0
     model.default_text = torch.randn(5, 4096, dtype=torch.bfloat16)
     model.default_clip = torch.randn(1, 257, 1280, dtype=torch.bfloat16)
     with torch.no_grad():
@@ -143,6 +144,8 @@ def test_a_session_starts_over_from_the_first_state(monkeypatch, prime):
         assert torch.equal(repeated, video)
     for state, repeated in zip(states, again_states, strict=True):
         assert torch.equal(repeated.generator_state, state.generator_state)
+    assert {state.session for state in states} == {1}
+    assert {state.session for state in again_states} == {2}
 
 
 @pytest.mark.parametrize("prime", [True, False])
