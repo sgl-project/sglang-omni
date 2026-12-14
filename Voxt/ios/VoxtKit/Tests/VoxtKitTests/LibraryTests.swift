@@ -89,6 +89,31 @@ import Testing
         #expect(m.settings.general.mainLanguage != "ja")
     }
 
+    /// A Keychain that refuses a key does not undo the import: the
+    /// settings on screen are those on disk, and the message says which key failed.
+    @Test func aRefusedKeyLeavesTheImportWhole() throws {
+        let keys = RefusingKeyStore()
+        let m = AppModel(core: FakeCore(), keys: keys, recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        var l = Library()
+        l.mainLanguage = "ja"
+        l.languageModel = CoreProvider(preset: "deepseek")
+        l.keys = ["llm.deepseek": "sk-1"]
+        m.pendingLibrary = l
+        m.confirmLibrary()
+        #expect(m.settings.general.mainLanguage == "ja")
+        #expect(m.libraryMessage?.contains("Imported the settings") == true && m.libraryMessage?.contains("Could not save an API key") == true, "\(m.libraryMessage ?? "")")
+    }
+
+    /// Exports run one at a time: the second, while the first writes, is refused.
+    @Test func exportsDoNotOverlap() async throws {
+        let m = AppModel(core: VoxtCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        let first = Task { try await m.exportLibrary() }
+        let second = Task { try await m.exportLibrary() }
+        let done = [await first.result, await second.result].filter { if case .success = $0 { true } else { false } }
+        #expect(done.count == 1)
+        #expect(!m.exportingLibrary)
+    }
+
     /// A Mac language model the iPhone cannot use (ChatGPT sign-in) leaves
     /// the iPhone's and says why.
     @Test func aSignInLanguageModelStaysOnTheMac() {

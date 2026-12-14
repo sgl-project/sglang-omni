@@ -167,7 +167,10 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 			out.Dictionary.Terms = append(out.Dictionary.Terms, Term{Term: t.Term, Aliases: t.Aliases})
 		}
 	}
-	for _, s := range lib.Snippets {
+	// One per trigger as dictation hears it: a later one in the file
+	// updates the earlier (snippet.Merge, as the Mac imports).
+	merged, _, _ := snippet.Merge(snippet.List{}, lib.Snippets, func() string { return "" })
+	for _, s := range merged.Snippets {
 		out.Snippets = append(out.Snippets, Snippet{Trigger: s.Trigger, Text: s.Text})
 	}
 	return out

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
@@ -182,5 +183,15 @@ func TestReadLibraryMatchesTriggersAsDictationDoes(t *testing.T) {
 	}
 	if s := r.Result.Snippets; len(s) != 2 || s[0].Trigger != "my email" || s[0].Text != "new@b.c" || s[1].Trigger != "other" {
 		t.Fatalf("snippets = %+v", s)
+	}
+}
+
+// Two snippets of one file that are one trigger to dictation come as one,
+// the later's text: the iPhone would otherwise keep both and answer with
+// the first.
+func TestLibraryOfMergesTriggersInTheFile(t *testing.T) {
+	l := libraryOf(datadir.PortableLibrary{Snippets: []snippet.Snippet{{Trigger: "my email", Text: "old"}, {Trigger: "My Email!", Text: "new"}, {Trigger: "other", Text: "x"}}})
+	if len(l.Snippets) != 2 || l.Snippets[0] != (Snippet{Trigger: "my email", Text: "new"}) || l.Snippets[1].Trigger != "other" {
+		t.Fatalf("snippets = %+v", l.Snippets)
 	}
 }

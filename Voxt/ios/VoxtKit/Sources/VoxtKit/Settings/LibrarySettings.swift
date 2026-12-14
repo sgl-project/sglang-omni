@@ -59,6 +59,8 @@ public struct LibraryImport: Equatable, Sendable {
     public var languageModel: String?
     /// API keys saved from the file (this iPhone had none for them).
     public var keys = 0
+    /// The first API key the Keychain refused; the settings came in all the same.
+    public var keyError: String?
 }
 
 public extension AppSettings {

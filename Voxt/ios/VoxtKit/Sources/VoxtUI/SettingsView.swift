@@ -411,6 +411,7 @@ struct LibrarySection: View {
                 .accessibilityIdentifier("settings.library.import")
             Toggle(L("Include API keys"), isOn: $includeKeys)
                 .accessibilityIdentifier("settings.library.keys")
+                .disabled(model.exportingLibrary) // the file being written follows the switch as it was
                 .onChange(of: includeKeys) { _, _ in exported = nil } // the file made before no longer matches
             if includeKeys {
                 Text(L("The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported."))
@@ -421,6 +422,7 @@ struct LibrarySection: View {
                     .accessibilityIdentifier("settings.library.share")
             } else {
                 Button(L("Export settings")) {
+                    exportError = nil
                     Task {
                         do {
                             exported = try await model.exportLibrary(includeKeys: includeKeys)
@@ -430,6 +432,7 @@ struct LibrarySection: View {
                     }
                 }
                 .accessibilityIdentifier("settings.library.export")
+                .disabled(model.exportingLibrary)
             }
             if let exportError {
                 Text(L("Could not export the settings: %@", exportError)).font(.footnote).foregroundStyle(.red)

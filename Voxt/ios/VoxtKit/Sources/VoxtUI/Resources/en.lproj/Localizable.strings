@@ -144,3 +144,4 @@
 "The file holds API keys; only those this iPhone has not got are saved." = "The file holds API keys; only those this iPhone has not got are saved.";
 "Added 1 API key from the file. Delete the file now: it holds it in plain text." = "Added 1 API key from the file. Delete the file now: it holds it in plain text.";
 "The Mac's language model needs a ChatGPT sign-in, which this iPhone does not offer yet, so the language model stays as set on this iPhone." = "The Mac's language model needs a ChatGPT sign-in, which this iPhone does not offer yet, so the language model stays as set on this iPhone.";
+"Could not save an API key in the Keychain: %@" = "Could not save an API key in the Keychain: %@";

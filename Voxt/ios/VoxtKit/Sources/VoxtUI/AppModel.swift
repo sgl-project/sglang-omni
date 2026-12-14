@@ -228,12 +228,16 @@ public final class AppModel: ObservableObject {
         pendingSave?.cancel()
         pendingSave = nil
         try settingsStore.save(next) // an import says whether it reached the disk
+        settings = next // what is on disk is on screen, whatever the Keychain says next
         for (account, key) in (library.keys ?? [:]).sorted(by: { $0.key < $1.key })
         where !key.isEmpty && (keys.key(account) ?? "").isEmpty && Self.libraryAccounts(next).contains(account) { // a key set here stays
-            try keys.setKey(key, for: account)
-            result.keys += 1
+            do {
+                try keys.setKey(key, for: account)
+                result.keys += 1
+            } catch {
+                result.keyError = result.keyError ?? error.localizedDescription
+            }
         }
-        settings = next
         return result
     }
 
@@ -250,6 +254,10 @@ public final class AppModel: ObservableObject {
     /// Storage → Import settings) or another iPhone; API keys stay here
     /// unless includeKeys.
     public func exportLibrary(includeKeys: Bool = false) async throws -> URL {
+        // One at a time: each writes the same file in the same folder.
+        guard !exportingLibrary else { throw CoreError(code: CoreError.config, message: "an export is already running") }
+        exportingLibrary = true
+        defer { exportingLibrary = false }
         Self.removeExports()
         let dir = Self.exportDirectory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -262,6 +270,9 @@ public final class AppModel: ObservableObject {
         try await core.writeLibrary(library, to: url.path)
         return url
     }
+
+    /// An export is being written: the settings screen holds its buttons.
+    @Published public private(set) var exportingLibrary = false
 
     static let exportDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
 
@@ -325,6 +336,9 @@ public final class AppModel: ObservableObject {
                 lines.append(L("Added 1 API key from the file. Delete the file now: it holds it in plain text."))
             } else if r.keys > 1 {
                 lines.append(L("Added %d API keys from the file. Delete the file now: it holds them in plain text.", r.keys))
+            }
+            if let e = r.keyError {
+                lines.append(L("Could not save an API key in the Keychain: %@", e))
             }
             if r.keptLanguageModel {
                 lines.append(L("The Mac's language model needs a ChatGPT sign-in, which this iPhone does not offer yet, so the language model stays as set on this iPhone."))
