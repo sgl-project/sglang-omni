@@ -352,7 +352,9 @@ class FishDialog(StreamComponent):
             playing = self.active or bool(chunk.payload.get("playing"))
             if token == "<|user_backchannel|>" and playing:
                 self.pcm.clear()
-            elif token == "<|background_user_speak|>" and not self.speaking:
+            elif token == "<|background_user_speak|>" and not (
+                playing or self.speaking
+            ):
                 self.background_speech_end_ms = chunk.payload["t_ms"]
             elif token == "<|user_turn_taken|>":
                 await self.interrupt()

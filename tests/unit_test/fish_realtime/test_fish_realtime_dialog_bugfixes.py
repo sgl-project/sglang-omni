@@ -257,7 +257,10 @@ async def test_utterance_limit_forces_full_reply(tail_ms: int) -> None:
         assert [c.t_start_ms for c in events if control_type(c) == SPEECH_STOPPED] == [
             1000
         ]
-        await atd(dialog, "user_turn_end", 960 + tail_ms)
+        frame_end_ms = 960 + tail_ms
+        await atd(dialog, "background_user_speak", frame_end_ms)
+        await dialog.handle(pcm_chunk(frame_end_ms, 320, bytes(10240)))
+        await atd(dialog, "user_turn_end", frame_end_ms + 320)
         assert dialog.turn == 1 and dialog.active
     finally:
         await dialog.close()
