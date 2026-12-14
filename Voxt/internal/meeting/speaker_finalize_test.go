@@ -335,6 +335,7 @@ func TestMissingSpeakerLabelsRequireOneCoveringTurn(t *testing.T) {
 		{Idx: 3, Source: store.SegmentSystem, EndMS: 1000},
 		{Idx: 4, Source: store.SegmentSystem, StartMS: 500, EndMS: 1500},
 		{Idx: 5, Source: store.SegmentSystem, StartMS: 1000, EndMS: 2000},
+		{Idx: 6, Source: store.SegmentSystem, StartMS: 1500, EndMS: 2000}, // fully covered by both voices
 	}
 	turns := []Segment{
 		{End: time.Second, Speaker: "s1"},

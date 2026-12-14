@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -36,14 +37,14 @@ func TestSaveMatchedTracks(t *testing.T) {
 		store.SegmentSystem: {seg(store.SegmentSystem, "new remote")},
 	}
 	before, original := read()
-	if err := repo.UpdateSegmentTranslation(ctx, mt.Seq, original[1].Idx, "edited"); err != nil {
+	if err := repo.UpdateSegmentTexts(ctx, mt.Seq, map[int]string{original[1].Idx: "edited"}); err != nil {
 		t.Fatal(err)
 	}
 	if saved, err := repo.SaveMatchedTracks(ctx, before, original, tracks); err != nil || saved {
 		t.Fatalf("stale transcript: saved=%v, err=%v", saved, err)
 	}
 	edited := slices.Clone(original)
-	edited[1].Translation = "edited"
+	edited[1].Text = "edited"
 	if current, rows := read(); current != before || !slices.Equal(rows, edited) {
 		t.Fatalf("stale write changed meeting: %+v %+v", current, rows)
 	}
@@ -67,5 +68,59 @@ WHEN NEW.source = 'system' BEGIN SELECT RAISE(ABORT, 'remote insert failed'); EN
 	}
 	if current, rows := read(); current.Status != store.MeetingDone || len(rows) != 2 || rows[0].Text != "new mic" || rows[1].Text != "new remote" {
 		t.Fatalf("retry did not replace both tracks: %+v %+v", current, rows)
+	}
+}
+
+func TestSaveMatchedTracksRejectsStalePass(t *testing.T) {
+	ctx := t.Context()
+	repo := openTest(t, t.TempDir()).Meetings()
+	mt := meetingID("stale")
+	mt.Status = store.MeetingFinishing
+	mt, err := repo.CreateMeeting(ctx, mt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AppendSegments(ctx, mt.Seq, []store.MeetingSegment{seg(store.SegmentMic, "old")}); err != nil {
+		t.Fatal(err)
+	}
+	before, rows, err := repo.Meeting(ctx, mt.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("snapshot: %v, %v", rows, err)
+	}
+	tracks := map[store.SegmentSource][]store.MeetingSegment{store.SegmentMic: {seg(store.SegmentMic, "new")}}
+	if err := repo.UpdateSegmentTexts(ctx, mt.Seq, map[int]string{rows[0].Idx: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := repo.SaveMatchedTracks(ctx, before, rows, tracks); saved || err != nil {
+		t.Fatalf("deleted row: saved=%v err=%v", saved, err)
+	}
+	mt.Status = store.MeetingDone
+	if err := repo.UpdateMeeting(ctx, mt); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := repo.SaveMatchedTracks(ctx, before, nil, tracks); saved || err != nil {
+		t.Fatalf("changed status: saved=%v err=%v", saved, err)
+	}
+	if current, rows, err := repo.Meeting(ctx, mt.ID); err != nil || current.Status != store.MeetingDone || len(rows) != 0 {
+		t.Fatalf("stale pass restored a deleted row: %+v %v %v", current, rows, err)
+	}
+}
+
+func TestInterruptMatchingKeepsDeletionDeadline(t *testing.T) {
+	ctx := t.Context()
+	repo := openTest(t, t.TempDir()).Meetings()
+	mt := meetingID("deadline")
+	mt.Status = store.MeetingFinishing
+	mt.AudioUntil = mt.CreatedAt.Add(time.Hour)
+	mt, err := repo.CreateMeeting(ctx, mt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.InterruptMatching(ctx, mt, mt.AudioUntil.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := repo.Meeting(ctx, mt.ID)
+	if err != nil || saved.Status != store.MeetingInterrupted || !saved.AudioUntil.Equal(mt.AudioUntil) {
+		t.Fatalf("unexpected retry deadline: %+v, err=%v", saved, err)
 	}
 }

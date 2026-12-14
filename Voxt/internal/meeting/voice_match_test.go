@@ -1,6 +1,7 @@
 package meeting
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -53,6 +54,116 @@ func TestVoiceMatchingBoundaries(t *testing.T) {
 	model.Revoke()
 	if labels, _ := model.match(t.Context(), rows, pcm); labels != nil || calls != 1 {
 		t.Fatal("revoked permission still used the model")
+	}
+}
+
+func TestVoiceMatchingShortTurn(t *testing.T) {
+	rows := []Segment{
+		{Source: SourceSystem, Speaker: "s1", End: 10 * time.Second},
+		{Source: SourceSystem, Speaker: "s1", mtdChunk: 1, Start: 10 * time.Second, End: 11500 * time.Millisecond},
+		{Source: SourceSystem, Speaker: "s1", mtdChunk: 2, Start: 12 * time.Second, End: 22 * time.Second},
+	}
+	for _, tc := range []struct {
+		name string
+		last voiceVector
+		same bool
+	}{
+		{"consistent", voiceVector{1}, true},
+		{"reused number", voiceVector{0, 1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := VoiceModel{consent: t.Context(), encode: func(_ context.Context, audio [][]byte) ([]voiceVector, error) {
+				if len(audio) != 2 {
+					t.Fatal("short turn sent to encoder")
+				}
+				return []voiceVector{{1}, tc.last}, nil
+			}}
+			got, err := model.match(t.Context(), rows, make([]byte, 22*asr.BytesPerSecond))
+			if err != nil || got[0] == "" || got[2] == "" {
+				t.Fatalf("labels=%v, err=%v", got, err)
+			}
+			short := cmp.Or(got[1], rows[1].Speaker)
+			if (short == got[0]) != tc.same || (short == got[2]) != tc.same {
+				t.Fatalf("short turn %s, labels=%v", short, got)
+			}
+		})
+	}
+}
+
+func TestVoiceMatchingShortTurnNeedsBothNeighbors(t *testing.T) {
+	// The opening s1 has no preceding evidence. In chunk 2 the matched
+	// voice already belongs to s2, so the short s1 must stay separate.
+	rows := []Segment{
+		{Source: SourceSystem, Speaker: "s1", End: time.Second},
+		{Source: SourceSystem, Speaker: "s1", mtdChunk: 1, Start: time.Second, End: 4 * time.Second},
+		{Source: SourceSystem, Speaker: "s1", mtdChunk: 2, Start: 4 * time.Second, End: 5 * time.Second},
+		{Source: SourceSystem, Speaker: "s2", mtdChunk: 2, Start: 5 * time.Second, End: 8 * time.Second},
+		{Source: SourceSystem, Speaker: "s1", mtdChunk: 3, Start: 8 * time.Second, End: 11 * time.Second},
+	}
+	model := VoiceModel{consent: t.Context(), encode: func(context.Context, [][]byte) ([]voiceVector, error) {
+		return []voiceVector{{1}, {1}, {1}}, nil
+	}}
+	got, err := model.match(t.Context(), rows, make([]byte, 11*asr.BytesPerSecond))
+	if err != nil || !maps.Equal(got, map[int]string{1: "s3", 3: "s3", 4: "s3"}) {
+		t.Fatalf("unexpected match: %v, err=%v", got, err)
+	}
+}
+
+func TestVoiceMatchingLiveFinish(t *testing.T) {
+	for _, speaker := range []string{"", "s7"} {
+		t.Run("live="+speaker, func(t *testing.T) {
+			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 5, []string{"local"}, nil)
+			mt.Status = store.MeetingFinishing
+			if err := repo.UpdateMeeting(ctx, mt); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.AppendSegments(ctx, mt.Seq, []store.MeetingSegment{
+				{Idx: 0, Source: store.SegmentSystem, Speaker: speaker, Text: "hello", EndMS: 2000, Final: true},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cfg.preserveLiveSpeakers = true
+			cfg.Settings = func() settings.Meeting { return settings.Meeting{Speakers: true} }
+			requested := false
+			cfg.VoiceModel = func() *VoiceModel {
+				requested = true
+				return &VoiceModel{consent: ctx}
+			}
+			cfg.Diarizer = func(context.Context) (asr.Diarizer, error) {
+				if err := repo.UpdateSegmentTranslation(ctx, mt.Seq, 0, "你好"); err != nil {
+					t.Fatal(err)
+				}
+				return &seqDiarizer{results: []asr.Result{{Segments: []asr.SpeakerSegment{
+					{Speaker: "S01", End: 2 * time.Second, Text: "hello"},
+				}}}}, nil
+			}
+			if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
+				t.Fatal(err)
+			}
+			saved, rows, err := repo.Meeting(ctx, mt.ID)
+			remote := labeledSystemTrack(rows)
+			if err != nil || saved.Status != store.MeetingDone || len(remote) != 1 || requested != (speaker == "") {
+				t.Fatalf("status=%s voice=%v rows=%v err=%v", saved.Status, requested, rows, err)
+			}
+			if speaker != "" && (remote[0].Speaker != speaker || remote[0].Translation != "你好") {
+				t.Fatalf("lost live label or translation: %+v", remote)
+			}
+		})
+	}
+}
+
+func TestVoiceMatchingRevokedBeforeSave(t *testing.T) {
+	ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 5, nil, nil)
+	permission, revoke := context.WithCancel(ctx)
+	proposal := voicePass{model: &VoiceModel{consent: permission}, labels: map[int]string{0: "s9"}}
+	revoke()
+	done := map[Source][]Segment{SourceSystem: {{Speaker: "s1", Text: "hello", End: time.Second}}}
+	if err := proposal.save(ctx, cfg, mt, nil, done); err != nil {
+		t.Fatal(err)
+	}
+	_, rows, err := repo.Meeting(ctx, mt.ID)
+	if err != nil || len(rows) != 1 || rows[0].Speaker != "s1" {
+		t.Fatalf("revoked proposal applied: %v, err=%v", rows, err)
 	}
 }
 
