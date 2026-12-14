@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -15,11 +17,13 @@ import (
 
 // Methods Call answers.
 const (
-	MethodLanguages    = "languages"
-	MethodPresets      = "presets"
-	MethodProcess      = "process"
-	MethodTestProvider = "provider.test"
-	MethodTranscribe   = "speech.transcribe"
+	MethodLanguages     = "languages"
+	MethodPresets       = "presets"
+	MethodSpeechPresets = "speech.presets"
+	MethodProcess       = "process"
+	MethodTestProvider  = "provider.test"
+	MethodTestSpeech    = "speech.test"
+	MethodTranscribe    = "speech.transcribe"
 )
 
 // Error is a failed call's error: a message for the user's log and a
@@ -71,13 +75,26 @@ type Calls struct {
 	mu        sync.Mutex
 	running   map[string]context.CancelFunc
 	cancelled map[string]struct{}
+	streams   map[string]*activeStream
+	newASR    func(StreamStartRequest, *http.Client) (asr.Provider, error)
 }
 
 // Call runs method with its JSON params and returns the JSON reply. id
 // names the call for Cancel ("" for a call that is not cancelled).
-func (c *Calls) Call(id, method string, params []byte) []byte {
+// Panics are recovered and returned as structured JSON errors so Go never
+// aborts the host iOS process across the cgo boundary.
+func (c *Calls) Call(id, method string, params []byte) (out []byte) {
 	ctx, done := c.start(id)
 	defer done()
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("voxtcore: recovered panic in %s: %v\n%s", method, rec, debug.Stack())
+			out, _ = json.Marshal(reply{Error: &Error{
+				Code:    CodeInternal,
+				Message: fmt.Sprintf("internal error: %v", rec),
+			}})
+		}
+	}()
 	var (
 		result any
 		err    error
@@ -93,7 +110,7 @@ func (c *Calls) Call(id, method string, params []byte) []byte {
 	} else {
 		r.Result = result
 	}
-	out, err := json.Marshal(r)
+	out, err = json.Marshal(r)
 	if err != nil {
 		out, _ = json.Marshal(reply{Error: &Error{Code: CodeParams, Message: err.Error()}}) // a reply of strings always marshals
 	}
@@ -156,28 +173,70 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return Languages(), nil
 	case MethodPresets:
 		return Presets(), nil
+	case MethodSpeechPresets:
+		return SpeechPresets(), nil
 	case MethodProcess:
 		var req ProcessRequest
 		if err := decode(params, &req); err != nil {
 			return nil, err
 		}
-		return Process(ctx, req, c.HTTP)
+		return Process(ctx, req, c.httpClient())
 	case MethodTestProvider:
 		var p Provider
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		return TestProvider(ctx, p, c.HTTP)
+		return TestProvider(ctx, p, c.httpClient())
+	case MethodTestSpeech:
+		var p SpeechProvider
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		res, err := TestSpeech(ctx, p, c.httpClient())
+		if err != nil {
+			err = speechError{err}
+		}
+		return res, err
 	case MethodTranscribe:
 		var req SpeechRequest
 		if err := decode(params, &req); err != nil {
 			return nil, err
 		}
-		res, err := Transcribe(ctx, req, c.HTTP)
+		res, err := Transcribe(ctx, req, c.httpClient())
 		if err != nil {
 			err = speechError{err}
 		}
 		return res, err
+	case MethodWarmup:
+		var req WarmupRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return Warmup(ctx, req, c.httpClient()), nil
+	case MethodStreamStart:
+		var req StreamStartRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.streamStart(ctx, req)
+	case MethodStreamPush:
+		var req StreamPushRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.streamPush(req)
+	case MethodStreamFinish:
+		var req StreamFinishRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.streamFinish(ctx, req)
+	case MethodStreamCancel:
+		var req StreamCancelRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.streamCancel(req), nil
 	default:
 		return nil, &Error{Code: CodeMethod, Message: fmt.Sprintf("unknown method %q", method)}
 	}

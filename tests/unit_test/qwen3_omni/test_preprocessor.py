@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check Qwen3-Omni transcription upload preprocessing."""
+"""Check Qwen3-Omni chat and transcription preprocessing."""
 
 from __future__ import annotations
 
@@ -27,6 +27,8 @@ CHAT_TEMPLATE = (
     "{% for part in message['content'] %}"
     "{% if part['type'] == 'audio' %}"
     "{{ '<|audio_start|><|audio_pad|><|audio_end|>' }}"
+    "{% elif part['type'] in ['image', 'video'] %}"
+    "{{ '<|' + part['type'] + '_pad|>' }}"
     "{% else %}{{ part['text'] }}{% endif %}"
     "{% endfor %}{{ '<|im_end|>\n' }}{% endfor %}"
     "{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}"
@@ -58,6 +60,24 @@ def audio_preprocessor() -> Qwen3OmniPreprocessor:
         template_processor.apply_chat_template
     )
     return preprocessor
+
+
+def test_media_only_chat_renders_user_turn(
+    audio_preprocessor: Qwen3OmniPreprocessor,
+) -> None:
+    """Top-level media with empty messages used to crash chat template rendering."""
+    messages = audio_preprocessor.build_multimodal_messages(
+        [], num_images=2, num_audios=1, num_videos=1
+    )
+    prompt = audio_preprocessor.processor.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True
+    )
+    assert prompt == (
+        "<|im_start|>user\n"
+        "<|image_pad|><|image_pad|><|video_pad|>"
+        "<|audio_start|><|audio_pad|><|audio_end|><|im_end|>\n"
+        "<|im_start|>assistant\n"
+    )
 
 
 @pytest.mark.parametrize(

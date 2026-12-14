@@ -124,15 +124,15 @@ cd Voxt
 # 单人听写 + 词典 + 草稿一致性（mtd.md）
 VOXTNEW_EVAL=1 VOXTNEW_OMNI_RUNTIME=/Applications/Voxt.app/Contents/Resources/omni \
   VOXTNEW_MTD_DIR=$MTD VOXTNEW_MTD_DRAFT_DIR=$DRAFT VOXTNEW_EVAL_OUT=build/eval \
-  go test -count=1 -timeout 90m -run 'TestEvalMTD$' -v .
+  go test -count=1 -timeout 90m -run 'TestEvalMTD$' -v ./app
 # 多人分人（mtd-speakers.md）
 VOXTNEW_EVAL=1 VOXTNEW_OMNI_RUNTIME=/Applications/Voxt.app/Contents/Resources/omni \
   VOXTNEW_MTD_DIR=$MTD VOXTNEW_EVAL_OUT=build/eval \
-  go test -count=1 -timeout 60m -run 'TestEvalMTDSpeakers' -v .
+  go test -count=1 -timeout 60m -run 'TestEvalMTDSpeakers' -v ./app
 # 其他语言探针（mtd-languages.md）
 VOXTNEW_EVAL=1 VOXTNEW_OMNI_RUNTIME=/Applications/Voxt.app/Contents/Resources/omni \
   VOXTNEW_MTD_DIR=$MTD VOXTNEW_EVAL_OUT=build/eval \
-  go test -count=1 -timeout 60m -run 'TestEvalMTDLanguages' -v .
+  go test -count=1 -timeout 60m -run 'TestEvalMTDLanguages' -v ./app
 ```
 
 `VOXTNEW_OMNI_RUNTIME` 指到任一包含 `bin/qwen3_asr_server` 与 `bin/moss_transcribe_diarize_server` 的运行时即可（如 `scripts/build-omni.sh --out` 的产物）；Qwen3-ASR 行需要模型库里装着对应模型，缺失时该行跳过并打日志。

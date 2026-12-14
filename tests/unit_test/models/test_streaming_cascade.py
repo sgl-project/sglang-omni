@@ -73,11 +73,18 @@ from sglang_omni.models.streaming_cascade.speaker_transcription import (
 from sglang_omni.models.vad.node import vad_stage
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import GRAPH_INPUT, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    GRAPH_INPUT,
+    SessionIdentity,
+    TentativeBargeInContext,
+    TentativeBargeInSources,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
     CONFIGURE,
+    CONFIGURED,
     IMAGE,
     IMAGE_FRAME,
     INTERRUPT,
@@ -91,8 +98,12 @@ from sglang_omni.proto.streams import (
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
+    SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
+    TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+    TENTATIVE_BARGE_IN_GROUP_ID,
+    TENTATIVE_BARGE_IN_SPEECH_IDS,
     TEXT_DELTA,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
@@ -1604,9 +1615,10 @@ def test_segmenter_rejects_malformed_pcm_at_ingestion(
 
 
 class CapturingUtteranceRecognizer(UtteranceRecognizer):
-    def __init__(self) -> None:
+    def __init__(self, *, emit_final: bool = True) -> None:
         super().__init__()
         self.utterances: list[bytes] = []
+        self.emit_final = emit_final
 
     async def utterance(
         self, audio: AsyncIterator[TimedChunk]
@@ -1618,7 +1630,10 @@ class CapturingUtteranceRecognizer(UtteranceRecognizer):
             else:
                 pass
         self.utterances.append(bytes(pcm))
-        yield transcript_chunk("captured", True)
+        if self.emit_final:
+            yield transcript_chunk("captured", True, "English")
+        else:
+            return
 
 
 @pytest.mark.asyncio
@@ -1644,6 +1659,85 @@ async def test_cascade_recognizer_receives_sample_sliced_lookback_audio() -> Non
     recognizer_outputs: list[TimedChunk] = []
     await recognizer.process(inputs(), recognizer_outputs.append)
     assert recognizer.utterances == [leading_audio[800 * 2 :] + final]
+    assert all(SPEECH_ID not in output.payload for output in recognizer_outputs)
+
+
+async def automatic_utterance_input(
+    speech_ids: tuple[int, ...] = (37,),
+    image: bytes | None = None,
+) -> AsyncIterator[TimedChunk]:
+    yield replace(
+        control_chunk(SEGMENTATION_MODE, enabled=True),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+    for index, speech_id in enumerate(speech_ids):
+        yield replace(
+            control_chunk(
+                SPEECH_STARTED,
+                t_ms=index * 20,
+                **{SPEECH_ID: speech_id},
+            ),
+            format=SESSION_CONTROL_INTERNAL,
+        )
+        yield TimedChunk(AUDIO, index * 20, 20, index, bytes(640), format=PCM16)
+    else:
+        pass
+    if image is not None:
+        yield camera_frame((len(speech_ids) - 1) * 20 + 10, image)
+    else:
+        pass
+    yield replace(
+        control_chunk(SPEECH_STOPPED, t_ms=len(speech_ids) * 20),
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("speech_ids", "image"),
+    [
+        pytest.param((37,), None, id="audio-only"),
+        pytest.param((37,), b"\x89PNG camera frame", id="camera-frame"),
+        pytest.param((37, 38), b"\x89PNG camera frame", id="shared-utterance"),
+    ],
+)
+async def test_cascade_recognizer_carries_boundary_identity_to_automatic_final(
+    speech_ids: tuple[int, ...],
+    image: bytes | None,
+) -> None:
+    recognizer = CapturingUtteranceRecognizer()
+    outputs: list[TimedChunk] = []
+    await recognizer.process(
+        automatic_utterance_input(speech_ids=speech_ids, image=image), outputs.append
+    )
+    finals = [
+        output
+        for output in outputs
+        if output.format == TRANSCRIPT_FORMAT and output.payload["is_final"]
+    ]
+    assert len(finals) == 1
+    assert finals[0].payload[TENTATIVE_BARGE_IN_SPEECH_IDS] == list(speech_ids)
+    assert SPEECH_ID not in finals[0].payload
+    assert finals[0].payload["text"] == "captured"
+    assert finals[0].payload["language"] == "English"
+    if image is None:
+        assert "image" not in finals[0].payload
+    else:
+        assert finals[0].payload["image"] == image
+
+
+@pytest.mark.asyncio
+async def test_cascade_recognizer_without_a_final_fails_instead_of_emitting_empty():
+    recognizer = CapturingUtteranceRecognizer(emit_final=False)
+    outputs: list[TimedChunk] = []
+    with pytest.raises(RuntimeError, match="ended before the final transcript"):
+        await recognizer.process(
+            automatic_utterance_input(speech_ids=(1,)), outputs.append
+        )
+    assert all(
+        output.format != TRANSCRIPT_FORMAT or not output.payload["is_final"]
+        for output in outputs
+    )
 
 
 def pcm_chunk(t_ms: float) -> TimedChunk:
@@ -1687,6 +1781,21 @@ def camera_frame(t_ms: float, image: bytes) -> TimedChunk:
             ],
             [None, b"during the speech"],
             id="commits",
+        ),
+        pytest.param(
+            [
+                pcm_chunk(0),
+                control_chunk(SPEECH_STARTED, t_ms=0),
+                camera_frame(100, b"first utterance"),
+                pcm_chunk(200),
+                control_chunk(SPEECH_STOPPED),
+                pcm_chunk(300),
+                control_chunk(SPEECH_STARTED, t_ms=300),
+                pcm_chunk(400),
+                control_chunk(SPEECH_STOPPED),
+            ],
+            [b"first utterance", None],
+            id="frame-not-inherited-by-next-utterance",
         ),
     ],
 )
@@ -2600,6 +2709,275 @@ def test_profiles_expand_components_into_independent_session_nodes(profile):
             assert graph.nodes[name].stages == tuple(node.stages)
     assert graph.nodes["dialog"].bound("llm").feedback
     assert graph.nodes["dialog"].bound("tts").feedback
+
+
+def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
+    supported = profile_config("qwen3-asr-qwen3-tts-vivian").session_graph()
+    camera_supported = profile_config(
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool"
+    ).session_graph()
+    fused = profile_config("qwen3-asr-qwen3-tts-base-clone").session_graph()
+    unsupported = profile_config(
+        "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk"
+    ).session_graph()
+
+    assert supported.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="vad",
+        transcript_source="asr",
+    )
+    assert camera_supported.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="vad",
+        transcript_source="asr",
+    )
+    assert fused.tentative_barge_in_sources == TentativeBargeInSources(
+        speech_boundary_source="turn_detection",
+        transcript_source="asr",
+    )
+    assert unsupported.tentative_barge_in_sources is None
+
+
+def recovery_profile_data(
+    profile: str = "qwen3-asr-qwen3-tts-vivian",
+) -> dict:
+    return yaml.safe_load((PROFILES / profile / "launch.yaml").read_text())
+
+
+def load_recovery_profile(tmp_path: Path, data: dict) -> StreamingCascadePipelineConfig:
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(data))
+    return ConfigManager.from_file(str(path)).config
+
+
+@pytest.mark.parametrize(
+    ("consumer", "source"),
+    [
+        ("asr", "vad:session"),
+        ("dialog", "vad:session"),
+        ("dialog", "asr"),
+    ],
+)
+def test_tentative_recovery_requires_reliable_data_routes(
+    tmp_path: Path, consumer: str, source: str
+) -> None:
+    data = recovery_profile_data()
+    inputs = data["session_nodes"][consumer]["inputs"]
+    inputs[inputs.index(source)] = {"source": source, "overflow": "drop_oldest"}
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "source", "event"),
+    [
+        ("qwen3-asr-qwen3-tts-vivian", "vad", SPEECH_STARTED),
+        ("qwen3-asr-qwen3-tts-vivian", "vad", SPEECH_STOPPED),
+        ("qwen3-asr-qwen3-tts-vivian", "asr", TRANSCRIPT_FORMAT),
+        (
+            "qwen3-asr-qwen3-tts-base-clone",
+            "turn_detection",
+            SEGMENTATION_MODE,
+        ),
+    ],
+)
+def test_tentative_recovery_requires_undiverted_events(
+    tmp_path: Path, profile: str, source: str, event: str
+) -> None:
+    data = recovery_profile_data(profile)
+    data["session_nodes"]["llm"]["inputs"].append(
+        {"kind": "control", "source": source, "event": event}
+    )
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize("consumer", ["asr", "dialog"])
+def test_tentative_recovery_requires_supported_boundary_format(
+    tmp_path: Path, consumer: str
+) -> None:
+    data = recovery_profile_data()
+    inputs = data["session_nodes"][consumer]["inputs"]
+    inputs[inputs.index("vad:session")] = "vad:session_internal"
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
+
+
+@pytest.mark.parametrize(
+    ("connect_to_dialog", "expected"),
+    [
+        pytest.param(True, False, id="additional-transcript"),
+        pytest.param(False, True, id="unrelated-recognizer"),
+    ],
+)
+def test_tentative_recovery_requires_one_conversation_transcript_producer(
+    tmp_path: Path, connect_to_dialog: bool, expected: bool
+) -> None:
+    data = recovery_profile_data()
+    nodes = data["session_nodes"]
+    nodes["asr2"] = {
+        "kind": "streaming_transcription",
+        "inputs": list(nodes["asr"]["inputs"]),
+        "base_url": "wss://127.0.0.1:8002",
+        "model": "test-model",
+    }
+    if connect_to_dialog:
+        nodes["dialog"]["inputs"].append("asr2:transcript")
+    else:
+        pass
+    config = load_recovery_profile(tmp_path, data)
+    assert (config.session_graph().tentative_barge_in_sources is not None) is expected
+
+
+def recovery_component_settings() -> ComponentGraphConfig:
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    data = settings.model_dump(mode="json")
+    nodes = data["nodes"]
+    asr = next(node for node in nodes if node["name"] == "asr")
+    unrelated = {
+        "name": "asr2",
+        "inputs": asr["inputs"],
+        "kind": "streaming_transcription",
+        "base_url": "wss://127.0.0.1:8002",
+        "model": asr["model"],
+    }
+    nodes.append(unrelated)
+    return ComponentGraphConfig.model_validate(data)
+
+
+@pytest.mark.asyncio
+async def test_tentative_recovery_allows_valid_unrelated_component_replacement() -> (
+    None
+):
+    settings = recovery_component_settings()
+    session = ComponentSession(
+        "asr2",
+        settings,
+        tentative_barge_in_context=TentativeBargeInContext(
+            reply_owner="dialog", transcript_source="asr"
+        ),
+    )
+    outputs: list[TimedChunk] = []
+    session.emit = outputs.append
+    session.start()
+
+    await session.configure(
+        control_chunk(
+            CONFIGURE,
+            nodes={"asr2": {"kind": "openai_transcription", **HTTP_SERVICE}},
+        )
+    )
+
+    assert session.pending_settings is None
+    assert session.settings.node("asr2").component.kind == "openai_transcription"
+    assert control_type(outputs[-1]) == CONFIGURED
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> None:
+    settings = recovery_component_settings()
+    context = TentativeBargeInContext(reply_owner="dialog", transcript_source="asr")
+    session = ComponentSession("asr", settings, tentative_barge_in_context=context)
+    session.emit = lambda chunk: None
+
+    with pytest.raises(ValueError, match="admitted tentative barge-in contract"):
+        await session.configure(
+            control_chunk(
+                CONFIGURE,
+                nodes={
+                    "asr": {
+                        "kind": "streaming_transcription",
+                        "base_url": "wss://127.0.0.1:8002",
+                        "model": "test-model",
+                    }
+                },
+            )
+        )
+
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_same_kind_configuration_adopts_pending_recovery_input() -> None:
+    settings = profile_config("qwen3-asr-qwen3-tts-vivian").component_graph()
+    session = ComponentSession(
+        "dialog",
+        settings,
+        tentative_barge_in_context=TentativeBargeInContext(
+            reply_owner="dialog", transcript_source="asr"
+        ),
+    )
+    outputs: list[TimedChunk] = []
+    session.emit = outputs.append
+    session.start()
+
+    image = b"\x89PNG pending frame"
+    image_url = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+    empty_state_bytes = session.component.state_bytes()
+    first = transcript_chunk("What is the weather", True, "English")
+    first = replace(
+        first,
+        payload={
+            **first.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [1],
+            "image": image,
+            TENTATIVE_BARGE_IN_GROUP_ID: 1,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: False,
+        },
+    )
+    await session.append(first)
+    pending_state_bytes = empty_state_bytes + 4 * (
+        len("What is the weather") + len(image_url)
+    )
+    assert session.component.state_bytes() == pending_state_bytes
+
+    await session.append(
+        control_chunk(CONFIGURE, nodes={"dialog": {"language": "Chinese"}})
+    )
+    assert session.component.tentative_barge_in
+    assert session.component.config.language == "Chinese"
+    assert session.component.state_bytes() == pending_state_bytes
+
+    second = transcript_chunk("in Paris?", True, None)
+    second = replace(
+        second,
+        payload={
+            **second.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [2],
+            TENTATIVE_BARGE_IN_GROUP_ID: 1,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        },
+    )
+    await session.append(second)
+
+    prompt = next(output for output in outputs if output.format == MESSAGES)
+    user = prompt.payload["messages"][-1]
+    assert prompt.payload["language"] == "English"
+    assert user["content"] == "What is the weather in Paris?"
+    assert user["image_url"] == image_url
+    assert session.component.state_bytes() == empty_state_bytes + 4 * (
+        len("What is the weather in Paris?") + len(image_url)
+    )
+
+    await session.append(text_chunk("It is sunny.", 1))
+    await session.append(control_chunk(TURN_DONE, turn=1))
+    third = transcript_chunk("What about tomorrow?", True, "English")
+    third = replace(
+        third,
+        payload={
+            **third.payload,
+            TENTATIVE_BARGE_IN_SPEECH_IDS: [3],
+            TENTATIVE_BARGE_IN_GROUP_ID: 2,
+            TENTATIVE_BARGE_IN_GROUP_COMPLETE: True,
+        },
+    )
+    await session.append(third)
+    prompts = [output for output in outputs if output.format == MESSAGES]
+    assert len(prompts) == 2
+    assert prompts[-1].payload["messages"][-1]["content"] == "What about tomorrow?"
+    assert all(
+        "image_url" not in message for message in prompts[-1].payload["messages"]
+    )
+    await session.close()
 
 
 ALIGNED_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-vivian" / "launch.yaml"

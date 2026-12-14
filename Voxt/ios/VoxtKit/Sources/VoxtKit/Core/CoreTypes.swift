@@ -128,12 +128,57 @@ public struct ProcessResult: Codable, Equatable, Sendable {
 /// A recording for a remote speech service.
 public struct SpeechRequest: Codable, Equatable, Sendable {
     public var path: String
+    public var preset: String?
     public var endpoint: String?
     public var model: String?
     public var key: String?
+    public var appID: String?
     public var language: String?
     public var prompt: String?
     public var terms: [Term]?
+
+    public init(path: String, preset: String? = nil, endpoint: String? = nil, model: String? = nil,
+                key: String? = nil, appID: String? = nil, language: String? = nil, prompt: String? = nil,
+                terms: [Term]? = nil) {
+        self.path = path
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+        self.key = key
+        self.appID = appID
+        self.language = language
+        self.prompt = prompt
+        self.terms = terms
+    }
+}
+
+/// A remote speech service setup for connection testing.
+public struct SpeechProvider: Codable, Equatable, Sendable {
+    public var preset: String
+    public var endpoint: String?
+    public var model: String?
+    public var key: String?
+    public var appID: String?
+
+    public init(preset: String, endpoint: String? = nil, model: String? = nil, key: String? = nil, appID: String? = nil) {
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+        self.key = key
+        self.appID = appID
+    }
+}
+
+/// A remote speech service the settings offer.
+public struct SpeechPreset: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var endpoint: String?
+    public var models: [String]?
+    public var defaultModel: String?
+    public var keyOptional: Bool?
+    public var appID: Bool?
+    public var keyURL: String?
 }
 
 /// A remote speech service's text.
@@ -174,4 +219,109 @@ public struct Language: Codable, Equatable, Hashable, Identifiable, Sendable {
 /// A connection test's result.
 public struct TestResult: Codable, Equatable, Sendable {
     public var latencyMillis: Int
+}
+
+/// Preconnects the configured language model endpoint while recording is active.
+public struct WarmupRequest: Codable, Equatable, Sendable {
+    public var provider: CoreProvider?
+
+    public init(provider: CoreProvider?) {
+        self.provider = provider
+    }
+}
+
+public struct WarmupResult: Codable, Equatable, Sendable {
+    public var warmed: Bool
+    public var latencyMillis: Int
+
+    public init(warmed: Bool, latencyMillis: Int = 0) {
+        self.warmed = warmed
+        self.latencyMillis = latencyMillis
+    }
+}
+
+/// Opens a live streaming ASR session in the Go core when the provider supports it.
+public struct StreamStartRequest: Codable, Equatable, Sendable {
+    public var preset: String?
+    public var endpoint: String?
+    public var model: String?
+    public var key: String?
+    public var appID: String?
+    public var language: String?
+    public var prompt: String?
+    public var terms: [Term]?
+
+    public init(
+        preset: String? = nil,
+        endpoint: String? = nil,
+        model: String? = nil,
+        key: String? = nil,
+        appID: String? = nil,
+        language: String? = nil,
+        prompt: String? = nil,
+        terms: [Term]? = nil
+    ) {
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+        self.key = key
+        self.appID = appID
+        self.language = language
+        self.prompt = prompt
+        self.terms = terms
+    }
+}
+
+public struct StreamStartResult: Codable, Equatable, Sendable {
+    public var streaming: Bool
+    public var streamID: String?
+
+    public init(streaming: Bool, streamID: String? = nil) {
+        self.streaming = streaming
+        self.streamID = streamID
+    }
+}
+
+public struct StreamPushRequest: Codable, Equatable, Sendable {
+    public var streamID: String
+    public var pcmBase64: String
+
+    public init(streamID: String, pcmBase64: String) {
+        self.streamID = streamID
+        self.pcmBase64 = pcmBase64
+    }
+}
+
+public struct StreamPushResult: Codable, Equatable, Sendable {
+    public var bytesSent: Int
+    public var partial: String?
+
+    public init(bytesSent: Int, partial: String? = nil) {
+        self.bytesSent = bytesSent
+        self.partial = partial
+    }
+}
+
+public struct StreamFinishRequest: Codable, Equatable, Sendable {
+    public var streamID: String
+
+    public init(streamID: String) {
+        self.streamID = streamID
+    }
+}
+
+public struct StreamCancelRequest: Codable, Equatable, Sendable {
+    public var streamID: String
+
+    public init(streamID: String) {
+        self.streamID = streamID
+    }
+}
+
+public struct StreamCancelResult: Codable, Equatable, Sendable {
+    public var closed: Bool
+
+    public init(closed: Bool) {
+        self.closed = closed
+    }
 }
