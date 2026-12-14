@@ -238,8 +238,8 @@ text outside the measured set to avoid warming its per-sample caches. Use
 Warmup uses normal generation limits and EOS handling; it does not guarantee
 that every stage reaches the requested concurrency as one batch.
 
-Separate warmup saves audio and per-request outcomes under that pass's
-`<output-dir>/c<level>/warmup/`.
+Separate warmup saves audio and per-request outcomes under each pass's
+directory, in `warmup/` (for example `<output-dir>/c16/warmup/`).
 All requests must succeed before the measured cohort starts. These outputs
 and their wall time are excluded from the main speed results and generated
 audio metadata. Apply the same warmup policy to both benchmark revisions;
@@ -258,8 +258,8 @@ comparison and never compare seeded against unseeded absolute numbers.
 `--talker-temperature`, `--talker-top-p`, `--talker-top-k` and
 `--talker-repetition-penalty` pin the talker's sampling and are recorded the
 same way; unset knobs keep the server defaults. `--fingerprint` records the
-client environment and the server's `/v1/models` identity in the results
-config, using the same helpers as the ASR sweeps.
+client environment and the server's `/v1/models` identity under
+`provenance.environment_fingerprint` in `results.json`.
 
 `--concurrency 1,16 --repeats 5` sweeps concurrency levels,
 writing each run to `<output-dir>/c<level>_r<repeat>/` and one

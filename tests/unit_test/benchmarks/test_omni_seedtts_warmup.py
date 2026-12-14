@@ -618,6 +618,7 @@ async def test_sweep_writes_per_level_runs_and_summary(
         output_dir=tmp_path / "sweep",
         loads=loads,
         keep_records=lambda records: None,
+        server_identity={},
     )
 
     assert [load.concurrency for load in loads] == [1, 2]

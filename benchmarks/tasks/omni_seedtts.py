@@ -13,7 +13,7 @@ import os
 import time
 from dataclasses import asdict, dataclass
 from functools import partial
-from typing import Protocol, TypedDict
+from typing import TypedDict
 
 import aiohttp
 
@@ -51,12 +51,6 @@ logger = logging.getLogger(__name__)
 
 TEXT_PREVIEW_LENGTH = 60
 DEFAULT_TTS_BENCHMARK_CONCURRENCY = int(os.getenv("TTS_BENCHMARK_CONCURRENCY", "16"))
-
-
-class SampleRequestSend(Protocol):
-    async def __call__(
-        self, session: aiohttp.ClientSession, sample: SampleInput
-    ) -> RequestResult: ...
 
 
 @dataclass(kw_only=True)
@@ -133,11 +127,7 @@ class OmniSeedttsBenchmarkConfig:
     asr_model_path: str = QWEN3_ASR_MODEL_PATH
     asr_concurrency: int = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
     similarity_checkpoint: str | None = None
-    # Optional system prompt prepended to chat messages. Default ``None``
-    # preserves the legacy Qwen3-Omni behavior (no system role). Pass a
-    # strict TTS-only prompt to suppress chat-mode leakage on models that
-    # were not fine-tuned to robustly interpret "please read aloud" as a
-    # verbatim-TTS command (e.g. Ming-Omni).
+    # note (wilsonzheng0327): None sends no system message; Ming-Omni needs one to read the text verbatim instead of chatting.
     system_prompt: str | None = None
 
 
@@ -324,7 +314,7 @@ async def run_separate_warmup(
     base_url: str,
     warmup_samples: list[SampleInput],
     warmup_count: int,
-    send_request: SampleRequestSend,
+    send_request: SendFn,
 ) -> None:
     """Run a separate warmup set and abort when any request fails."""
 
@@ -456,8 +446,7 @@ def evaluate_generated_audio(
 ) -> dict:
     """Transcribe previously saved audio with ASR and compute WER + ASR speed.
 
-    note (Chenyang): Stop the TTS server first; the ASR server is expected on
-    ``config.port``.
+    note (Chenyang): Stop the TTS server first; the ASR server is expected on config.port.
 
     Returns a dict with keys: wer_summary, asr_speed, per_sample.
     """

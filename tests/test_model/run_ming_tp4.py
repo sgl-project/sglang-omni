@@ -546,6 +546,8 @@ def run_tts_benchmark(args: argparse.Namespace) -> None:
         else Path(args.output_dir) / "tts_ming"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
+    # note (wilsonzheng0327): the default output dir is reused, so an earlier run's results must not pass for this one.
+    (output_dir / "results.json").unlink(missing_ok=True)
     system_prompt = (
         MING_TTS_SYSTEM_PROMPT_ZH
         if args.tts_lang == "zh"
@@ -587,7 +589,7 @@ def run_tts_benchmark(args: argparse.Namespace) -> None:
     print("[tts] " + " ".join(command), flush=True)
     # note (wilsonzheng0327): the run exits 1 when a request failed, after saving what it generated.
     generated = subprocess.run(command, cwd=os.getcwd(), env=env, check=False)
-    # note (wilsonzheng0327): a crash also exits 1, and it leaves no results.
+    # note (wilsonzheng0327): a crash also exits 1, and it leaves no results.json.
     if (
         generated.returncode not in (0, 1)
         or not (output_dir / "results.json").is_file()

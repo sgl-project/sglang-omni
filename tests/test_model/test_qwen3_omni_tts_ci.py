@@ -164,8 +164,6 @@ def run_wer_transcribe(
 
 
 def run_similarity(
-    omni_ci_model: OmniCiModelPreset,
-    meta: str,
     output_dir: str,
     checkpoint_path: str | None,
     *,
@@ -246,9 +244,7 @@ def assert_similarity_results(
         checks.assert_all()
 
 
-def run_utmos(
-    omni_ci_model: OmniCiModelPreset, output_dir: str, *, device: str = "cuda:0"
-) -> dict:
+def run_utmos(output_dir: str, *, device: str = "cuda:0") -> dict:
     cmd = [
         sys.executable,
         "-m",
@@ -491,16 +487,10 @@ def test_voice_cloning_wer(
 def test_voice_cloning_similarity(
     omni_ci_model: OmniCiModelPreset,
     wer_audio_dir: str,
-    dataset_repo: str,
     similarity_checkpoint: str | None,
 ) -> None:
     """Score saved audio; Qwen3-Omni's similarity gate remains disabled by #483."""
-    results = run_similarity(
-        omni_ci_model,
-        dataset_repo,
-        wer_audio_dir,
-        similarity_checkpoint,
-    )
+    results = run_similarity(wer_audio_dir, similarity_checkpoint)
     summary = results.get("summary", {})
     thresholds = omni_ci_model.thresholds["tts"]
     checks = MetricCheckCollector(f"{omni_ci_model.name} speaker similarity structure")
@@ -526,7 +516,7 @@ def test_voice_cloning_similarity(
 def test_voice_cloning_utmos(
     omni_ci_model: OmniCiModelPreset, wer_audio_dir: str
 ) -> None:
-    results = run_utmos(omni_ci_model, wer_audio_dir)
+    results = run_utmos(wer_audio_dir)
     thresholds = omni_ci_model.thresholds["tts"]
     checks = MetricCheckCollector(f"{omni_ci_model.name} voice-cloning UTMOS")
     assert_utmos_results(
