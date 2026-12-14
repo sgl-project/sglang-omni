@@ -89,6 +89,7 @@ echo "code inside: ${#code[@]} (app, executables, libraries, frameworks)"
 if ((want_runtimes)); then
   server="$res/omni/bin/qwen3_asr_server"
   check "the Omni runtime is inside" test -x "$server" -a -x "$res/omni/bin/silero_vad_server" -a -f "$res/omni/bin/mlx.metallib"
+  check "the live speaker runtime is inside" test -x "$res/speaker/voxtnew-speaker"
   check "the meeting voice encoder is inside" test -x "$res/omni/bin/meeting_voice_encoder"
   # Voxt 1.x's other speech models' servers (internal/omni Spec.Binary).
   for s in whisper_server parakeet_server sensevoice_server cohere_transcribe_server nemotron_asr_server moss_transcribe_diarize_server; do
