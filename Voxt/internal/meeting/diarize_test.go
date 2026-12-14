@@ -199,9 +199,12 @@ func TestFinalPassCollapsesRepeatedText(t *testing.T) {
 	if len(segments) != 1 || segments[0].Text != "Mm." || segments[0].Speaker != "s1" {
 		t.Fatalf("diarized final pass kept the loop or changed its speaker: %+v", segments)
 	}
+}
 
+func TestUnlabeledDiarizerFallback(t *testing.T) {
+	rate := asr.SampleRate
 	for _, tc := range []struct{ name, text, want string }{
-		{"unlabeled loop", repeated, "Mm."},
+		{"unlabeled loop", strings.Repeat("Mm. ", 21), "Mm."},
 		{"unlabeled ordinary text", "Mm. Thanks.", "Mm. Thanks."},
 		{"unlabeled blank text", " \n", ""},
 	} {
