@@ -217,3 +217,7 @@ Meeting speaker setup respects download and reuse intent	L	TestMeetingSpeakerDow
 Meeting audio speakers bypass blocked ASR	L	TestCaptureFeedsSpeakersWhileASRSendIsBlocked	none
 Meeting speaker queue bounds	L	TestSpeakerQueueIsBoundedWhileModelLoads	none
 Meeting speaker process budgets	L	TestClientFramesAndCancellation	none
+Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSRestartsNumbering	A matching number alone cannot establish identity
+Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
+Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
+Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
