@@ -9,6 +9,7 @@ from sglang_omni.proto.streams import (
     CONFIGURE,
     PCM16,
     SEMANTIC_VAD,
+    SERVER_VAD,
     AudioPort,
     SessionPorts,
 )
@@ -20,7 +21,7 @@ FISH_ATD_PORTS = SessionPorts(
     unit_ms=40,
     controls=frozenset({COMMIT, CONFIGURE}),
     hot_settings=frozenset({"turn_detection"}),
-    turn_detection_types=(SEMANTIC_VAD,),
+    turn_detection_types=(SEMANTIC_VAD, SERVER_VAD),
     supports_turn_detection_overrides=False,
 )
 

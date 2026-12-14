@@ -9,6 +9,7 @@ from typing import Protocol
 
 import numpy as np
 
+from sglang_omni.audio.vad import VAD_FRAME_SAMPLES, StreamingVAD, VADConfig, VADEvent
 from sglang_omni.models.fish_realtime.checkpoint import atd_module, atd_package
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -21,6 +22,7 @@ from sglang_omni.proto.streams import (
     PCM16,
     SEGMENTATION_MODE,
     SEMANTIC_VAD,
+    SERVER_VAD,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
     control_type,
@@ -35,7 +37,6 @@ from sglang_omni.utils.device import resolve_concrete_device
 FRAME_BYTES = 5120 * 2
 LOOKAHEAD_BYTES = 240 * 2
 BYTES_PER_MS = 32
-FRAME_MS = FRAME_BYTES / BYTES_PER_MS
 
 
 class ChunkResult(Protocol):
@@ -54,24 +55,31 @@ class FishAtdHooks(SessionHooks):
         self.identity: SessionIdentity | None = None
 
     @staticmethod
-    def automatic(settings: dict) -> bool:
+    def turn_mode(settings: dict) -> str | None:
         mode = settings.get("turn_detection", {"type": SEMANTIC_VAD})
         if mode is None:
-            return False
+            return None
+        elif mode in ({"type": SEMANTIC_VAD}, {"type": SERVER_VAD}):
+            return mode["type"]
         else:
-            pass
-        if mode != {"type": SEMANTIC_VAD}:
-            raise ValueError("Fish ATD accepts semantic_vad without overrides, or null")
-        else:
-            pass
-        return True
+            raise ValueError(
+                "Fish accepts semantic_vad or server_vad without overrides, or null"
+            )
+
+    def set_mode(self, mode: str | None) -> None:
+        self.vad = (
+            StreamingVAD(VADConfig(silence_duration_ms=800))
+            if mode == SERVER_VAD
+            else None
+        )
+        self.mode = mode
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         if self.identity is not None:
             raise ValueError("Fish ATD is already in use")
         else:
             pass
-        self.enabled = self.automatic(request.params)
+        self.set_mode(self.turn_mode(request.params))
         self.playing = False
         self.turn = -1
         self.announced = False
@@ -86,6 +94,7 @@ class FishAtdHooks(SessionHooks):
     def close(self, session_identity: SessionIdentity) -> None:
         if self.identity == session_identity:
             self.engine.reset()
+            self.vad = None
             self.clear_audio()
             self.identity = None
         else:
@@ -123,7 +132,7 @@ class FishAtdHooks(SessionHooks):
                 chunk.t_start_ms,
                 0,
                 chunk.seq,
-                {"type": SEGMENTATION_MODE, "enabled": self.enabled},
+                {"type": SEGMENTATION_MODE, "enabled": self.mode is not None},
                 format=SESSION_CONTROL_INTERNAL,
             )
         )
@@ -159,12 +168,22 @@ class FishAtdHooks(SessionHooks):
             if event == CONFIGURE:
                 assert isinstance(chunk.payload, dict)
                 if "turn_detection" in chunk.payload:
-                    enabled = self.automatic(chunk.payload)
-                    if enabled != self.enabled:
+                    mode = self.turn_mode(chunk.payload)
+                    if mode != self.mode:
                         self.flush(chunk, context)
+                        if mode is not None and self.mode is not None:
+                            context.emit(
+                                replace(
+                                    chunk,
+                                    payload={"type": COMMIT},
+                                    format=SESSION_CONTROL_INTERNAL,
+                                )
+                            )
+                        else:
+                            pass
                         self.engine.reset()
                         self.clear_audio()
-                        self.enabled = enabled
+                        self.set_mode(mode)
                     else:
                         pass
                 else:
@@ -178,6 +197,10 @@ class FishAtdHooks(SessionHooks):
                     pass
                 self.flush(chunk, context)
                 self.engine.reset()
+                if self.vad is not None:
+                    self.vad.reset()
+                else:
+                    pass
                 self.clear_audio()
                 context.emit(replace(chunk, format=SESSION_CONTROL_INTERNAL))
             elif event != INTERRUPT:
@@ -199,7 +222,7 @@ class FishAtdHooks(SessionHooks):
             raise ValueError("invalid 16 kHz PCM16 duration")
         else:
             pass
-        if not self.enabled:
+        if self.mode is None:
             if pcm:
                 context.emit(replace(chunk, eos=False))
             else:
@@ -222,35 +245,52 @@ class FishAtdHooks(SessionHooks):
         else:
             pass
 
-        # Note (wenyao): The detector sees 15 ms of STFT lookahead that belongs to the dialog's next frame.
+        # Note (wenyao): ATD sees 15 ms of STFT lookahead that belongs to the dialog's next frame.
+        frame_bytes = VAD_FRAME_SAMPLES * 2 if self.vad is not None else FRAME_BYTES
+        lookahead = 0 if self.vad is not None else LOOKAHEAD_BYTES
+        frame_ms = frame_bytes / BYTES_PER_MS
         offset = 0
         while offset < len(pcm):
-            take = min(
-                FRAME_BYTES + LOOKAHEAD_BYTES - len(self.pending), len(pcm) - offset
-            )
+            take = min(frame_bytes + lookahead - len(self.pending), len(pcm) - offset)
             self.pending.extend(pcm[offset : offset + take])
             offset += take
-            if len(self.pending) < FRAME_BYTES + LOOKAHEAD_BYTES:
+            if len(self.pending) < frame_bytes + lookahead:
                 break
             else:
                 pass
-            new_offset = 0 if self.first_frame else LOOKAHEAD_BYTES
-            samples = np.frombuffer(
-                self.pending, dtype="<i2", offset=new_offset
-            ).astype(np.float32)
-            samples *= 1.0 / 32768
+            frame = bytes(self.pending[:frame_bytes])
             playing = self.playing
-            decision = self.engine.step(samples, playing=playing)
+            if self.vad is not None:
+                events = self.vad.process(frame)
+                if not events:
+                    token = None
+                elif events[0].event_type == VADEvent.SPEECH_STARTED:
+                    token = "<|user_turn_taken|>"
+                else:
+                    token = "<|user_turn_end|>"
+            else:
+                new_offset = 0 if self.first_frame else LOOKAHEAD_BYTES
+                samples = np.frombuffer(
+                    self.pending, dtype="<i2", offset=new_offset
+                ).astype(np.float32)
+                samples *= 1.0 / 32768
+                token = self.engine.step(samples, playing=playing).decoded_token
             context.emit(
                 replace(
                     chunk,
                     t_start_ms=self.start_ms,
-                    duration_ms=FRAME_MS,
-                    payload=bytes(self.pending[:FRAME_BYTES]),
+                    duration_ms=frame_ms,
+                    payload=frame,
                     eos=False,
                 )
             )
-            self.start_ms += FRAME_MS
+            self.start_ms += frame_ms
+            del self.pending[:frame_bytes]
+            self.first_frame = False
+            if token is None:
+                continue
+            else:
+                pass
             context.emit(
                 TimedChunk(
                     CONTROL,
@@ -259,15 +299,13 @@ class FishAtdHooks(SessionHooks):
                     chunk.seq,
                     {
                         "type": "fish.atd",
-                        "token": decision.decoded_token,
+                        "token": token,
                         "t_ms": self.start_ms,
                         "playing": playing,
                     },
                     format=SESSION_CONTROL_INTERNAL,
                 )
             )
-            del self.pending[:FRAME_BYTES]
-            self.first_frame = False
 
     def flush(self, chunk: TimedChunk, context: SessionContext) -> None:
         if self.pending:

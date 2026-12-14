@@ -12,15 +12,19 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from sglang_omni.audio import vad
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.fish_realtime.atd import FishAtdHooks
+from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
+    CONFIGURE,
     INTERRUPT,
     PCM16,
     PCM_F32,
+    SERVER_VAD,
     SESSION_CONTROL,
     TEXT_DELTA,
     TURN_DONE,
@@ -30,6 +34,48 @@ from sglang_omni.proto.streams import (
 )
 from sglang_omni.scheduling.session import SessionContext
 from tests.unit_test.fish_realtime.test_fish_realtime_profile import PROFILE
+
+
+@pytest.mark.parametrize("select_at", ["open", "configure"])
+def test_server_vad_keeps_a_short_pause_and_ends_after_800_ms(monkeypatch, select_at):
+    monkeypatch.setattr(vad, "load_silero_stream", lambda: None)
+    monkeypatch.setattr(
+        vad.StreamingVAD, "infer", lambda self, frame: float(frame.any())
+    )
+    detector = FishAtdHooks(SimpleNamespace(reset=lambda: None))
+    identity = SessionIdentity("fish-vad", 0)
+    settings = {"turn_detection": {"type": SERVER_VAD}}
+    detector.open(
+        identity,
+        OmniRequest(inputs=None, params=settings if select_at == "open" else {}),
+    )
+    events = []
+    context = SessionContext(
+        session_identity=identity, cancelled=threading.Event(), emit=events.append
+    )
+    voice, silence = b"\x00\x40" * 640, bytes(1280)
+    packets = [voice] * 8 + [silence] * 9 + [voice] * 7 + [silence] * 20
+    try:
+        if select_at == "configure":
+            detector.append(
+                control_chunk(CONFIGURE, **settings), SimpleNamespace(), context
+            )
+        for index, pcm in enumerate(packets):
+            detector.append(
+                TimedChunk("audio", index * 40, 40, index, pcm, format=PCM16),
+                SimpleNamespace(),
+                context,
+            )
+        assert b"".join(c.payload for c in events if c.format == PCM16) == b"".join(
+            packets
+        )
+        assert [
+            (c.payload["token"], c.payload["t_ms"])
+            for c in events
+            if control_type(c) == "fish.atd"
+        ] == [("<|user_turn_taken|>", 32), ("<|user_turn_end|>", 1760)]
+    finally:
+        detector.close(identity)
 
 
 @pytest.mark.asyncio

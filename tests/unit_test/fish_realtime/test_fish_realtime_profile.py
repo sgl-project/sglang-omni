@@ -13,6 +13,7 @@ from sglang_omni.proto.streams import (
     PCM16,
     PCM_F32,
     SEMANTIC_VAD,
+    SERVER_VAD,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
     TEXT_DELTA,
@@ -44,7 +45,7 @@ def test_fish_profile_is_turn_based_and_has_one_speech_owner():
     assert graph.is_published("tts", SESSION_CONTROL)
     ports = config.session_ports()
     granted = capabilities_of(ports).to_granted_capabilities()
-    assert granted["turn_control"] == [SEMANTIC_VAD, None]
+    assert granted["turn_control"] == [SEMANTIC_VAD, SERVER_VAD, None]
     assert granted["supports_turn_detection_overrides"] is False
     assert ports.audio_input.sample_rate_hz == 16000
     assert (ports.output.format, ports.output.sample_rate_hz) == (PCM_F32, 24000)

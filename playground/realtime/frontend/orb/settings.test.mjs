@@ -119,7 +119,7 @@ function pcm16Of(wavBase64) {
 
 test("Fish sends only the selected turn type even with saved VAD overrides", async () => {
   const { settings, ui } = await createSettings(CAPABILITIES.fish_realtime);
-  assert.deepEqual(optionValues(ui.setTurnType), ["", "semantic_vad"]);
+  assert.deepEqual(optionValues(ui.setTurnType), ["", "semantic_vad", "server_vad"]);
   typeThreshold(ui, "0.7");
   await choose(ui, "setEagerness", "high");
   assert.deepEqual(sessionUpdate(settings), { output_modalities: ["audio"] });
@@ -128,6 +128,10 @@ test("Fish sends only the selected turn type even with saved VAD overrides", asy
   assert.equal(ui.eagernessRow.hidden, true);
   assert.equal(ui.setThreshold.closest("label").hidden, true);
   assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
+
+  await choose(ui, "setTurnType", "server_vad");
+  assert.equal(ui.silenceRow.hidden, true);
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "server_vad" } } });
 });
 
 test("MiniCPM-o renders every declared knob with a neutral placeholder and sends the first preset's prompt and voice", async () => {
