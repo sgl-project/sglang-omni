@@ -347,6 +347,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay)
 	model.Palette = a.prefs.Appearance.Palette
+	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
