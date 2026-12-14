@@ -11,7 +11,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
-from haru.config import HaruConfig
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
@@ -26,6 +25,7 @@ from sglang_omni.models.haru.config import (
     INPUT_FRAME_SAMPLES,
     SAMPLE_RATE_HZ,
 )
+from sglang_omni.models.haru.model_config import HaruConfig
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 from sglang_omni.platforms import current_platform

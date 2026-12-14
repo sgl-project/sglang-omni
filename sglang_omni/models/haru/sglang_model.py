@@ -8,10 +8,6 @@ from functools import partial
 
 import torch
 import torch.nn.functional as F
-from haru.config import HaruConfig
-from haru.models.haru import AudioProjector, HaruModel
-from haru.models.meanflow_head import MeanFlowHead
-from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.configs.qwen3_5 import Qwen3_5TextConfig
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.moe.topk import TopK, TopKOutputFormat
@@ -26,6 +22,11 @@ from sglang.srt.models.qwen2_moe import Qwen2MoeSparseMoeBlock
 from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM
 from sglang.srt.runtime_context import get_schedule
 from torch import nn
+
+from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.haru_model import AudioProjector, HaruModel
+from sglang_omni.models.haru.meanflow_head import MeanFlowHead
+from sglang_omni.models.haru.model_config import HaruConfig
 
 
 def biased_topk(

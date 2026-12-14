@@ -7,12 +7,12 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from haru.config import CodecConfig
-from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.haru import runner as haru_runner
+from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.model_config import CodecConfig
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk

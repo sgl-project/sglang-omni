@@ -9,11 +9,6 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import torch
-from haru.audio import decode_audio, prepare_reference
-from haru.models.loaders import load_tokenizer
-from haru.models.vibevoice_codec import open_stream
-from haru.prompt import Prompt, build_prompt
-from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import (
@@ -29,8 +24,18 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
+from sglang_omni.models.haru.audio import decode_audio, prepare_reference
+from sglang_omni.models.haru.codec import open_stream
 from sglang_omni.models.haru.config import HaruSampling
+from sglang_omni.models.haru.prompt import Prompt, build_prompt
+from sglang_omni.models.haru.sampling import (
+    DryConfig,
+    DryState,
+    StreamDetokenizer,
+    sample_token,
+)
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
+from sglang_omni.models.haru.tokenizer import load_tokenizer
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
