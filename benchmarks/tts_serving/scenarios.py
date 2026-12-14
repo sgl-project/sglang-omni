@@ -87,9 +87,7 @@ VOICE_DESIGN_INSTRUCTIONS = (
     "A warm, steady adult voice with precise articulation and no dramatic affect."
 )
 INITIAL_CODEC_CHUNK_FRAMES = 4
-TEXT_CORPUS_SINGLE_REQUEST_WORKLOADS = frozenset(
-    {"speech_normal", "rest_stream", "ws_normal"}
-)
+TEXT_CORPUS_SINGLE_REQUEST_WORKLOADS = frozenset({"speech_normal", "ws_normal"})
 
 PROFILE_MIXES = {
     "stress": (
@@ -519,8 +517,6 @@ def _scheduled_workload_scenario(
             stage,
             random.Random(f"{spec.seed}:{stage.id}:{index}:scheduled"),
         )
-    if workload == "rest_stream":
-        return _speech_raw_pcm_stream(index, spec, stage)
     if workload == "batch_32_all_valid":
         return _batch_request(index, spec, stage, batch_size=32)
     if workload == "long_prefill_decode":
@@ -532,14 +528,20 @@ def _scheduled_workload_scenario(
     raise ValueError(f"unsupported scheduled workload: {workload}")
 
 
+def shuffled_text_corpus(seed: int, stage_id: str, text_corpus: str) -> list[str]:
+    """Return a stage's corpus in the order its scheduled workloads draw from."""
+    texts = list(_load_text_corpus(text_corpus))
+    random.Random(f"{seed}:{stage_id}:{text_corpus}").shuffle(texts)
+    return texts
+
+
 def _assign_text_corpus(
     spec: BenchmarkSpec,
     stage: LoadStage,
     resolved: list[tuple[float, int, int, Scenario]],
 ) -> list[tuple[float, int, int, Scenario]]:
     assert stage.text_corpus is not None
-    texts = list(_load_text_corpus(stage.text_corpus))
-    random.Random(f"{spec.seed}:{stage.id}:{stage.text_corpus}").shuffle(texts)
+    texts = shuffled_text_corpus(spec.seed, stage.id, stage.text_corpus)
     required_text_count = 0
     for _, _, _, scenario in resolved:
         if scenario.workload in TEXT_CORPUS_SINGLE_REQUEST_WORKLOADS:
@@ -583,7 +585,7 @@ def _with_target_text(
     corpus_name: str,
     target_text: str,
 ) -> Scenario:
-    if scenario.workload in {"speech_normal", "rest_stream"}:
+    if scenario.workload == "speech_normal":
         payload = {**scenario.payload, "input": target_text}
         script = scenario.script
     elif scenario.workload == "ws_normal":
@@ -1410,7 +1412,6 @@ def _speech_raw_pcm_stream(
         category="speech_stream",
         stage_id=stage.id,
         capability_key="speech.stream",
-        workload="rest_stream",
         payload=payload,
         description="REST raw PCM streaming speech",
     )

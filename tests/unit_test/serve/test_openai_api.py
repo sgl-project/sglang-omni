@@ -42,6 +42,7 @@ from sglang_omni.serve.protocol import (
     ChatCompletionResponse,
     CreateSpeechRequest,
     SpeechStreamOutcome,
+    TranscriptionHypothesis,
 )
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
@@ -474,6 +475,10 @@ class SuccessfulTranscriptionClient:
 
     def health(self) -> dict[str, Any]:
         return {"running": True}
+
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        del request_id
+        return None
 
     async def completion(
         self,
@@ -1784,6 +1789,7 @@ def test_chat_request_leaves_unset_sampling_fields_out_of_params(
         "top_k",
         "min_p",
         "repetition_penalty",
+        "presence_penalty",
         "seed",
     } & set(params)
 
@@ -1826,6 +1832,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
         top_k=-1,
         min_p=0.0,
         repetition_penalty=1.0,
+        presence_penalty=0.5,
         seed=7,
     )
 
@@ -1839,6 +1846,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
             "top_k",
             "min_p",
             "repetition_penalty",
+            "presence_penalty",
             "seed",
         )
     } == {
@@ -1847,6 +1855,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
         "top_k": -1,
         "min_p": 0.0,
         "repetition_penalty": 1.0,
+        "presence_penalty": 0.5,
         "seed": 7,
     }
 
@@ -4949,17 +4958,151 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     cum_logprob=-1.25,
                     score=-0.25,
                     finish_reason="stop",
+                    token_ids=[50364, 10, 20, 50424],
+                    token_logprobs=[-0.1, -0.4, -0.5, -0.25],
                 ),
                 TranscriptHypothesis(
                     text="<|0.00|>hello, there.<|1.20|>",
                     cum_logprob=-2.5,
                     score=-0.42,
                     finish_reason="stop",
+                    token_ids=[50364, 10, 11, 20, 50424],
+                    token_logprobs=[-0.2, -0.6, -0.7, -0.5, -0.5],
                 ),
             ],
             no_speech_prob=0.0125,
             language_probability=0.875,
         )
+
+
+class LanguageDetectingTranscriptionClient(SuccessfulTranscriptionClient):
+    def __init__(self, *, fail_detection: bool = False) -> None:
+        super().__init__()
+        self.fail_detection = fail_detection
+
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        del request_id
+        return {"asr": 1}
+
+    async def completion(self, request, *, request_id, audio_format="wav"):
+        from sglang_omni.client import ClientError
+        from sglang_omni.client.types import CompletionResult
+
+        if not request.extra_params.get("detect_language"):
+            return await super().completion(
+                request, request_id=request_id, audio_format=audio_format
+            )
+        else:
+            self.requests.append(request)
+        if self.fail_detection:
+            raise ClientError("cuda out of memory")
+        else:
+            return CompletionResult(request_id=request_id, text="fr")
+
+
+def whisper_test_client(transcription_client: Any) -> TestClient:
+    return TestClient(
+        create_app(
+            transcription_client,
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {"beam_width": "5", "response_format": "verbose_json"},
+        {"return_language_probability": "true"},
+        {"stream": "true"},
+    ],
+)
+def test_whisper_transcription_without_a_language_detects_it_first(
+    form: dict[str, str],
+) -> None:
+    """An unset language was transcribed as English whatever the audio held."""
+    transcription_client = LanguageDetectingTranscriptionClient()
+
+    response = whisper_test_client(transcription_client).post(
+        "/v1/audio/transcriptions",
+        data={"model": "openai/whisper-large-v3", **form},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    detection, transcription = transcription_client.requests
+    assert detection.extra_params["detect_language"] is True
+    assert "beam_width" not in detection.extra_params
+    assert transcription.extra_params["language"] == "fr"
+    assert transcription.extra_params.get("beam_width") == (
+        5 if "beam_width" in form else None
+    )
+    assert detection.replica_bindings == transcription.replica_bindings == {"asr": 1}
+    if "response_format" in form:
+        assert response.json()["language"] == "french"
+    elif "return_language_probability" in form:
+        assert response.json()["sglext"] == {"language": "french"}
+    else:
+        pass
+
+
+def test_a_failed_language_detection_does_not_fall_back_to_english() -> None:
+    transcription_client = LanguageDetectingTranscriptionClient(fail_detection=True)
+
+    response = whisper_test_client(transcription_client).post(
+        "/v1/audio/transcriptions",
+        data={"model": "openai/whisper-large-v3"},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 500
+    assert len(transcription_client.requests) == 1
+
+
+class LanguageDetectingChunkClient(ChunkRecordingTranscriptionClient):
+    async def completion(self, request, *, request_id, audio_format="wav"):
+        from sglang_omni.client.types import CompletionResult
+
+        if not request.extra_params.get("detect_language"):
+            return await super().completion(
+                request, request_id=request_id, audio_format=audio_format
+            )
+        else:
+            self.requests.append((request_id, request))
+            return CompletionResult(request_id=request_id, text="fr")
+
+
+def test_long_audio_detects_its_language_once_on_the_first_speech() -> None:
+    import numpy as np
+
+    from sglang_omni.serve.transcription_chunking import encode_wav
+
+    rng = np.random.default_rng(0)
+    floor = rng.uniform(-3e-4, 3e-4, 16000).astype(np.float32)
+    loud = rng.uniform(-0.5, 0.5, 24000).astype(np.float32)
+    transcription_client = LanguageDetectingChunkClient()
+    client = chunking_test_client(
+        transcription_client, architectures=["WhisperForConditionalGeneration"]
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "response_format": "verbose_json"},
+        files={"file": ("long.wav", encode_wav(np.concatenate([floor, loud]), 16000))},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["language"] == "french"
+    (_, detection), *chunks = transcription_client.requests
+    assert detection.extra_params["detect_language"] is True
+    assert len(chunks) > 1
+    first_speech = min(
+        chunks, key=lambda chunk: transcription_client.chunk_index(chunk[0])
+    )
+    assert transcription_client.chunk_index(first_speech[0]) > 0
+    assert detection.prompt["audio_bytes"] == first_speech[1].prompt["audio_bytes"]
+    assert {chunk.extra_params["language"] for _, chunk in chunks} == {"fr"}
 
 
 @pytest.mark.parametrize("beam_width", [2, 16])
@@ -4977,6 +5120,7 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
         "/v1/audio/transcriptions",
         data={
             "model": "openai/whisper-large-v3",
+            "language": "en",
             "beam_width": str(beam_width),
             "beam_search_diversity_rate": "0.3",
             "beam_search_diversity_mode": "rank",
@@ -4995,12 +5139,16 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
                 "cum_logprob": -1.25,
                 "score": -0.25,
                 "finish_reason": "stop",
+                "token_ids": [50364, 10, 20, 50424],
+                "token_logprobs": [-0.1, -0.4, -0.5, -0.25],
             },
             {
                 "text": "hello, there.",
                 "cum_logprob": -2.5,
                 "score": -0.42,
                 "finish_reason": "stop",
+                "token_ids": [50364, 10, 11, 20, 50424],
+                "token_logprobs": [-0.2, -0.6, -0.7, -0.5, -0.5],
             },
         ]
     }
@@ -5022,11 +5170,15 @@ def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
         ({"return_no_speech_prob": "true"}, {"no_speech_prob": 0.0125}),
         (
             {"return_language_probability": "true"},
-            {"language_probability": 0.875},
+            {"language_probability": 0.875, "language": "english"},
         ),
         (
             {"return_no_speech_prob": "true", "return_language_probability": "true"},
-            {"no_speech_prob": 0.0125, "language_probability": 0.875},
+            {
+                "no_speech_prob": 0.0125,
+                "language_probability": 0.875,
+                "language": "english",
+            },
         ),
     ],
 )
@@ -5133,6 +5285,61 @@ def test_speech_to_text_rejects_probabilities_it_cannot_return(
 
 
 @pytest.mark.parametrize(
+    ("hypothesis_payload", "expected_token_ids", "expected_token_logprobs"),
+    [
+        (
+            {
+                "text": "hello",
+                "cum_logprob": -0.5,
+                "score": -0.25,
+                "finish_reason": "stop",
+                "token_ids": [101, 50257],
+                "token_logprobs": [-0.3, -0.2],
+            },
+            [101, 50257],
+            [-0.3, -0.2],
+        ),
+        (
+            {
+                "text": "hello",
+                "cum_logprob": -0.5,
+                "score": -0.25,
+                "finish_reason": "stop",
+            },
+            [],
+            [],
+        ),
+    ],
+    ids=["with_token_logprobs", "legacy_server_without_token_logprobs"],
+)
+def test_client_default_result_builder_decodes_n_best_token_logprobs(
+    hypothesis_payload: dict[str, object],
+    expected_token_ids: list[int],
+    expected_token_logprobs: list[float],
+) -> None:
+    stage_result = {
+        "text": "hello",
+        "n_best": [hypothesis_payload],
+    }
+
+    chunk = Client.default_result_builder("transcription-2", stage_result)
+
+    assert chunk.n_best == [
+        TranscriptHypothesis(
+            text="hello",
+            cum_logprob=-0.5,
+            score=-0.25,
+            finish_reason="stop",
+            token_ids=expected_token_ids,
+            token_logprobs=expected_token_logprobs,
+        )
+    ]
+    protocol_hypothesis = TranscriptionHypothesis.model_validate(hypothesis_payload)
+    assert protocol_hypothesis.token_ids == expected_token_ids
+    assert protocol_hypothesis.token_logprobs == expected_token_logprobs
+
+
+@pytest.mark.parametrize(
     "form,upload,architectures,message",
     [
         (
@@ -5207,7 +5414,11 @@ def test_transcription_srt_returns_whisper_timestamp_segments() -> None:
 
     response = client.post(
         "/v1/audio/transcriptions",
-        data={"model": "openai/whisper-large-v3", "response_format": "srt"},
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "response_format": "srt",
+        },
         files={"file": ("sample.wav", b"RIFF", "audio/wav")},
     )
 

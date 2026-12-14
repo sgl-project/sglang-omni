@@ -139,21 +139,12 @@ def test_plain_decode_capture_keeps_the_target_verify_graphs(
     assert verify_graph_runner.backend.graphs == {1: "graph"}
 
 
-class SpecAlgorithm:
-    def __init__(self, *, is_none: bool = True) -> None:
-        self.is_none_value = is_none
-
-    def is_none(self) -> bool:
-        return self.is_none_value
-
-
 def make_bridge(device: str = "cpu") -> tuple[SGLangExecutionBridge, FutureMap]:
     future_map = FutureMap()
     worker = SimpleNamespace(model_runner=SimpleNamespace())
     bridge = SGLangExecutionBridge(
         device=torch.device(device),
         worker=worker,
-        spec_algorithm=SpecAlgorithm(),
         future_map=future_map,
     )
     return bridge, future_map
@@ -225,19 +216,6 @@ def test_forward_context_isolates_sampling_info_for_lookahead(monkeypatch) -> No
         assert batch.sampling_info == "forward-only-sampling-info"
 
     assert batch.sampling_info is original_sampling_info
-
-
-def test_execution_bridge_rejects_speculative_decoding() -> None:
-    future_map = FutureMap()
-    worker = SimpleNamespace(model_runner=SimpleNamespace())
-
-    with pytest.raises(NotImplementedError, match="speculative decoding"):
-        SGLangExecutionBridge(
-            device=torch.device("cpu"),
-            worker=worker,
-            spec_algorithm=SpecAlgorithm(is_none=False),
-            future_map=future_map,
-        )
 
 
 @pytest.mark.accelerator

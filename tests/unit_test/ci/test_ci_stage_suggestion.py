@@ -437,7 +437,10 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
     ("labels", "changed_paths"),
     [
         (["run-lint-only"], [DOCS_ONLY_PATH]),
-        (["run-mac-ci"], [MLX_PATH]),
+        (["run-mac-ci"], [TEST_ONLY_PATH]),
+        (["run-mac-ci"], [VOXT_DOCS_PATH]),
+        (["run-mac-ci"], [MLX_DOCS_PATH]),
+        (["run-mac-ci"], [".github/workflows/voxtnew-ci.yaml"]),
         (["run-mac-metal-ci"], [TEST_ONLY_PATH]),
         (["run-mac-metal-ci"], [MLX_DOCS_PATH]),
     ],
@@ -462,15 +465,26 @@ def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
     assert recording_github.writes == [], (labels, changed_paths)
 
 
-def test_fork_pull_request_with_mac_metal_label_on_mlx_path_prompts_for_approve_ci(
+@pytest.mark.parametrize(
+    ("labels", "changed_paths"),
+    [
+        (["run-mac-ci"], [MLX_PATH]),
+        (["run-mac-ci"], ["Voxt/main.go"]),
+        (["run-mac-ci"], [".github/workflows/mac-ci.yaml"]),
+        (["run-mac-metal-ci"], [MLX_PATH]),
+    ],
+)
+def test_fork_pull_request_with_mac_label_on_matching_path_prompts_for_approve_ci(
     suggester: ModuleType,
     approval_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    labels: list[str],
+    changed_paths: list[str],
 ) -> None:
     recording_github = RecordingGithub(
         comments=[],
-        labels=["run-mac-metal-ci"],
-        changed_paths=[MLX_PATH],
+        labels=labels,
+        changed_paths=changed_paths,
         head_repository_full_name=FORK_REPOSITORY,
     )
     patch_github(monkeypatch, suggester, approval_module, recording_github)
@@ -649,3 +663,59 @@ def test_conflicting_model_labels_on_approved_fork_report_conflict_instead_of_al
     assert "CI labels conflict:" in written_body
     assert "Keep only one tts model label" in written_body
     assert "All set." not in written_body
+
+
+def test_docs_change_without_a_preview_adds_the_preview_hint_to_the_notice(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[], changed_paths=[MINICPM_PATH, DOCS_ONLY_PATH]
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "/tag-and-rerun-ci" in body
+    assert body.endswith(
+        "A maintainer can run `/preview-docs` to deploy the pages with a side-by-side diff of each changed page."
+    )
+
+
+def test_docs_change_with_a_preview_comment_gets_no_preview_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[
+            {
+                "id": 5,
+                "body": "<!-- docs-preview -->\n## Docs preview",
+                "user_type": "Bot",
+            }
+        ],
+        changed_paths=[MINICPM_PATH, DOCS_ONLY_PATH],
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "/preview-docs" not in recording_github.writes[0][2]
+
+
+def test_docs_only_change_does_not_create_a_comment_for_the_preview_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(comments=[], changed_paths=[DOCS_ONLY_PATH])
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert recording_github.writes == []

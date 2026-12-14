@@ -16,7 +16,8 @@ type previewVAD struct {
 	ms     vad.ModelStream
 	tried  bool
 	broken bool
-	fed    int
+	start  int // absolute byte offset of the first sample fed to this VAD stream
+	fed    int // absolute byte offset through which this VAD stream has been fed
 	chunk  int
 	thr    float64
 	speech []bool
@@ -29,10 +30,19 @@ func (p *previewVAD) close() {
 	}
 }
 
-func (p *previewVAD) filter(ctx context.Context, audio []byte, done, shown int) ([]byte, bool) {
-	tail := audio[done:shown]
+func (p *previewVAD) filter(ctx context.Context, audio []byte, audioStart, done int) ([]byte, bool) {
+	shown := audioStart + len(audio)
+	tail := audio[done-audioStart:]
 	if !p.a.spec.ASR.SpeechOnly || p.a.vad == nil {
 		return tail, true
+	}
+	if p.fed < audioStart && !p.broken {
+		// A cut can discard PCM the VAD never saw. Reopening costs a Silero
+		// connection, only when compaction overtakes the preview.
+		p.close()
+		p.tried = false
+		p.start, p.fed = audioStart, audioStart
+		p.speech = nil
 	}
 	if !p.tried {
 		p.tried = true
@@ -52,7 +62,7 @@ func (p *previewVAD) filter(ctx context.Context, audio []byte, done, shown int) 
 		return p.a.speechOnly(ctx, tail)
 	}
 	if shown > p.fed {
-		probs, err := p.ms.Feed(audio[p.fed:shown])
+		probs, err := p.ms.Feed(audio[p.fed-audioStart:])
 		if err != nil {
 			p.broken = true
 			p.close()
@@ -66,7 +76,7 @@ func (p *previewVAD) filter(ctx context.Context, audio []byte, done, shown int) 
 		}
 		p.fed = shown
 	}
-	segs := speechSegmentsFromChunks(p.speech, p.chunk, done/2, shown/2, *p.a.vad.spec.VAD)
+	segs := speechSegmentsFromChunks(p.speech, p.chunk, (done-p.start)/2, (shown-p.start)/2, *p.a.vad.spec.VAD)
 	if len(segs) == 0 {
 		return nil, false
 	}
@@ -163,7 +173,7 @@ func (s *live) previewBatch(ctx context.Context) {
 			return
 		}
 		s.mu.Lock()
-		finished, audio, language, done := s.finished, s.audio, s.language, 0
+		finished, language, done := s.finished, s.language, 0
 		var texts []string
 		if pc := s.pc; pc != nil {
 			done, texts = pc.done, slices.Clone(pc.texts)
@@ -171,15 +181,17 @@ func (s *live) previewBatch(ctx context.Context) {
 				language = pc.language
 			}
 		}
+		audio, audioStart := s.audio, s.audioStart
+		total := audioStart + len(audio)
 		s.mu.Unlock()
 		if finished {
 			return
 		}
-		if len(audio)-shown < step || len(audio)-done < step {
+		if total-shown < step || total-done < step {
 			continue
 		}
-		shown = len(audio)
-		sent, ok := pv.filter(ctx, audio, done, shown)
+		shown = total
+		sent, ok := pv.filter(ctx, audio, audioStart, done)
 		if !ok {
 			s.mu.Lock()
 			if !s.finished {

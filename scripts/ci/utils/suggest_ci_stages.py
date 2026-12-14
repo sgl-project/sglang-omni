@@ -24,7 +24,11 @@ from resolve_ci_labels import (
 )
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
-APPROVAL_GATED_WORKFLOWS = frozenset({"Omni CI", "CPU CI", "XPU CI", "Mac Metal CI"})
+DOCS_PREVIEW_MARKER = "<!-- docs-preview -->"
+DOCS_PATH_PREFIX = "docs/"
+APPROVAL_GATED_WORKFLOWS = frozenset(
+    {"Omni CI", "CPU CI", "XPU CI", "Mac CI", "Mac Metal CI"}
+)
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
 MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
@@ -56,6 +60,7 @@ def build_comment_body(
     missing_target_command: str | None = None,
     has_ci_approval: bool = False,
     label_conflict_error: str | None = None,
+    docs_preview_hint: bool = False,
 ) -> str:
     lines = [COMMENT_MARKER]
     command_suggestions = [
@@ -145,6 +150,13 @@ def build_comment_body(
         )
     else:
         pass
+    if docs_preview_hint:
+        lines += [
+            "",
+            "This pull request changes `docs/` and has no rendered preview yet. A maintainer can run `/preview-docs` to deploy the pages with a side-by-side diff of each changed page.",
+        ]
+    else:
+        pass
     return "\n".join(lines).rstrip()
 
 
@@ -220,6 +232,14 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     )
     has_target_suggestion = bool(suggestions or shared_code_targets)
     runs_omni_ci = any(not is_mlx_only_path(path) for path in changed_paths)
+    runs_mac_ci_jobs = any(
+        path == MAC_CI_WORKFLOW_PATH
+        or (
+            (path.startswith(MLX_PATH_PREFIX) or path.startswith(VOXT_PATH_PREFIX))
+            and not path.endswith(".md")
+        )
+        for path in changed_paths
+    )
     needs_mac_ci_label = any(
         is_mlx_only_path(path)
         and not (path.startswith(VOXT_PATH_PREFIX) and path.endswith(".md"))
@@ -234,6 +254,8 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     active_approval_workflows: set[str] = set()
     for workflow_name in selected_workflows & APPROVAL_GATED_WORKFLOWS:
         if workflow_name in {"Omni CI", "CPU CI", "XPU CI"} and not runs_omni_ci:
+            continue
+        elif workflow_name == "Mac CI" and not runs_mac_ci_jobs:
             continue
         elif workflow_name == "Mac Metal CI" and not touches_mac_metal_paths:
             continue
@@ -284,6 +306,15 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         missing_target_command=missing_target_command,
         has_ci_approval=is_ci_approved,
         label_conflict_error=label_conflict_error,
+        # The hint rides on a comment that exists for another reason; it never
+        # creates one, and it disappears once the Docs Preview bot has commented.
+        docs_preview_hint=any(
+            path.startswith(DOCS_PATH_PREFIX) for path in changed_paths
+        )
+        and not any(
+            comment["user_type"] == "Bot" and DOCS_PREVIEW_MARKER in comment["body"]
+            for comment in comments
+        ),
     )
     has_actionable_notice = (
         has_target_suggestion
