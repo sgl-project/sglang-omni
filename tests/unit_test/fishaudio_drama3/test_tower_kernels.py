@@ -29,7 +29,7 @@ from sglang_omni.models.fishaudio_drama3 import tower_kernels
 from sglang_omni.models.fishaudio_drama3.audio_decoder import AudioDecoder, DecoderLayer
 from sglang_omni.models.fishaudio_drama3.hf_config import FishOmniConfig
 from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
-    VALIDATED_COMPUTE_CAPABILITY,
+    VALIDATED_COMPUTE_CAPABILITIES,
 )
 from sglang_omni.models.fishaudio_drama3.tower_kernels import (
     MAX_FUSED_ROWS,
@@ -76,10 +76,10 @@ def published_server_args() -> Iterator[None]:
 
 def require_validated_gpu() -> None:
     compute_capability = torch.cuda.get_device_capability()
-    if compute_capability != VALIDATED_COMPUTE_CAPABILITY:
+    if compute_capability not in VALIDATED_COMPUTE_CAPABILITIES:
         pytest.skip(
-            f"the fused layers are validated only on compute capability "
-            f"{VALIDATED_COMPUTE_CAPABILITY}, this GPU is {compute_capability}"
+            f"the fused layers are validated only on compute capabilities "
+            f"{sorted(VALIDATED_COMPUTE_CAPABILITIES)}, this GPU is {compute_capability}"
         )
     else:
         pass
@@ -1054,17 +1054,17 @@ def test_the_resolver_takes_only_plain_bf16_layers_and_a_plain_kv_pool(
     kv_pool, layer_ids = tower_kv_pool(decoder, device)
     with monkeypatch.context() as untested_gpu:
         untested_gpu.setattr(
-            torch.cuda, "get_device_capability", lambda device=None: (12, 0)
+            torch.cuda, "get_device_capability", lambda device=None: (8, 6)
         )
         assert (
             unsupported_reason(decoder, kv_pool, layer_ids, device)
-            == "untested GPU sm_120"
+            == "untested GPU sm_86"
         )
     with monkeypatch.context() as validated_gpu:
         validated_gpu.setattr(
             torch.cuda,
             "get_device_capability",
-            lambda device=None: VALIDATED_COMPUTE_CAPABILITY,
+            lambda device=None: sorted(VALIDATED_COMPUTE_CAPABILITIES)[0],
         )
         assert unsupported_reason(decoder, kv_pool, layer_ids, device) is None
         assert "not a CUDA device" in unsupported_reason(
@@ -1139,7 +1139,7 @@ def test_this_gpu_takes_the_fused_layers_only_if_validated() -> None:
 
     reason = unsupported_reason(decoder, kv_pool, layer_ids, device)
 
-    if (major, minor) == VALIDATED_COMPUTE_CAPABILITY:
+    if (major, minor) in VALIDATED_COMPUTE_CAPABILITIES:
         assert reason is None
     else:
         assert reason == f"untested GPU sm_{major}{minor}"
@@ -1209,10 +1209,12 @@ def resolver_reason_with_compute_capability(
     )
 
 
-def test_compute_capability_9_0_goes_on_to_the_next_check(
+@pytest.mark.parametrize("compute_capability", [(9, 0), (12, 0)])
+def test_validated_compute_capabilities_go_on_to_the_next_check(
     monkeypatch: pytest.MonkeyPatch,
+    compute_capability: tuple[int, int],
 ) -> None:
-    reason = resolver_reason_with_compute_capability(monkeypatch, (9, 0))
+    reason = resolver_reason_with_compute_capability(monkeypatch, compute_capability)
 
     assert reason is not None and reason.startswith("deterministic inference is on")
 
@@ -1223,7 +1225,6 @@ def test_compute_capability_9_0_goes_on_to_the_next_check(
         ((8, 6), "untested GPU sm_86"),
         ((8, 9), "untested GPU sm_89"),
         ((10, 0), "untested GPU sm_100"),
-        ((12, 0), "untested GPU sm_120"),
     ],
 )
 def test_other_compute_capabilities_keep_the_module_path(
@@ -1234,6 +1235,92 @@ def test_other_compute_capabilities_keep_the_module_path(
     reason = resolver_reason_with_compute_capability(monkeypatch, compute_capability)
 
     assert reason == expected_reason
+
+
+@accelerator
+@pytest.mark.accelerator
+@pytest.mark.parametrize("row_count", [1, MAX_FUSED_ROWS])
+def test_drama3_geometry_fused_tower_step_tracks_plain_path(row_count: int) -> None:
+    require_validated_gpu()
+    device = torch.device("cuda")
+    decoder_config = {
+        **CHECKPOINT_CONFIG["audio_decoder_config"],
+        "dim": 2048,
+        "text_dim": 2048,
+        "n_head": 16,
+        "n_local_heads": 2,
+        "head_dim": 256,
+        "intermediate_size": 6144,
+        "n_layer": 1,
+        "num_codebooks": 2,
+        "max_seq_len": 3,
+        "shared_enrichment_layers": 1,
+        "vocab_size": 4096,
+        "rotary_percent": 0.25,
+    }
+    text_config = {
+        **CHECKPOINT_CONFIG["text_config"],
+        "hidden_size": 2048,
+        "vocab_size": 4608,
+    }
+    config = FishOmniConfig(
+        **{
+            **CHECKPOINT_CONFIG,
+            "text_config": text_config,
+            "audio_decoder_config": decoder_config,
+            "semantic_start_token_id": 448,
+            "semantic_end_token_id": 448 + 4096 - 1,
+        }
+    )
+    with set_default_torch_dtype(torch.bfloat16):
+        plain_decoder = AudioDecoder(config).to(device)
+    generator = torch.Generator(device=device).manual_seed(2026)
+    with torch.no_grad():
+        for parameter in plain_decoder.parameters():
+            if parameter.ndim >= 2:
+                parameter.copy_(
+                    0.02
+                    * torch.randn(parameter.shape, device=device, generator=generator)
+                )
+            else:
+                parameter.fill_(0.1)
+    with set_default_torch_dtype(torch.bfloat16):
+        fused_decoder = AudioDecoder(config).to(device)
+    fused_decoder.load_state_dict(plain_decoder.state_dict())
+    fused_decoder.enable_fused_layers(device)
+    assert fused_decoder.fused_layers is not None
+    assert fused_decoder.fused_layers.rotary_cos_sin.dtype == torch.float32
+
+    reference_tower = ReferenceTower(plain_decoder)
+    step = tower_steps(plain_decoder, row_count, seed=31, device=device)[0]
+    plain_attention = PagedTestAttention(decoder=plain_decoder, device=device)
+    fused_attention = PagedTestAttention(decoder=fused_decoder, device=device)
+    with torch.no_grad():
+        _, reference_outputs = reference_tower.step(step)
+        plain_outputs = run_tower_step(plain_decoder, plain_attention, step)
+        fused_outputs = run_tower_step(fused_decoder, fused_attention, step)
+
+    for layer_index, (plain_output, fused_output, reference_output) in enumerate(
+        zip(plain_outputs, fused_outputs, reference_outputs, strict=True)
+    ):
+        assert_tracks_like_the_plain_path(
+            f"layer {layer_index} output",
+            fused_output,
+            plain_output,
+            reference_output,
+        )
+        assert_tracks_like_the_plain_path(
+            f"layer {layer_index} keys",
+            fused_attention.key_caches[layer_index, step.slots],
+            plain_attention.key_caches[layer_index, step.slots],
+            reference_tower.attention.key_caches[layer_index, step.slots],
+        )
+        assert_tracks_like_the_plain_path(
+            f"layer {layer_index} values",
+            fused_attention.value_caches[layer_index, step.slots],
+            plain_attention.value_caches[layer_index, step.slots],
+            reference_tower.attention.value_caches[layer_index, step.slots],
+        )
 
 
 def test_tower_kernels_import_without_triton() -> None:

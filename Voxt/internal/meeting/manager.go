@@ -50,7 +50,11 @@ type Manager struct {
 	problems      problemState
 	// summarizing holds the meetings whose transcript is being corrected
 	// and summarized after they ended (Summarizing).
-	summarizing map[string]bool
+	summarizing map[string]time.Time
+	// ended holds the work a meeting did while it recorded once the next
+	// meeting took cfg's livePieces and correctOverlap: its final pass,
+	// correction and summary still use it (piecesFor, overlapFor).
+	ended map[string]endedWork
 }
 
 // NewManager returns a meeting manager from cfg.
@@ -179,6 +183,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	m.mu.Unlock()
 	m.notify(m.Current())
+	m.armWhileRecording(id, req.Mode)
 	return id, nil
 }
 
@@ -280,7 +285,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	// The tracks recognise what they still hold before they stop, a few
 	// seconds: meanwhile the meeting shows as ending, not as recording.
 	m.state = StateFinishing // claim End before notifying subscribers or stopping tracks without mu
-	m.snap.State, m.snap.Stage, m.snap.Progress = StateFinishing, StageSaving, 0
+	m.snap.State, m.snap.Stage, m.snap.Progress, m.snap.Since = StateFinishing, StageSaving, 0, m.cfg.Now()
 	ending := m.snap
 	m.mu.Unlock()
 	m.notify(ending)
@@ -354,6 +359,7 @@ func (m *Manager) Discard(ctx context.Context, id string) error {
 			return fmt.Errorf("meeting: ended while it was being cancelled")
 		}
 	}
+	m.dropWhileRecordingLocked()
 	if m.archive != nil {
 		_ = m.archive.Close() // an error here is of a file deleted next
 	}

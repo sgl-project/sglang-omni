@@ -997,8 +997,8 @@ def test_setup_model_gives_the_backbone_rows_for_the_largest_extend_or_bucket(
         ),
         (
             True,
-            "untested GPU sm_120",
-            "Drama 3 codebook sampling: PyTorch, untested GPU sm_120",
+            "untested GPU sm_86",
+            "Drama 3 codebook sampling: PyTorch, untested GPU sm_86",
         ),
         (True, None, "Drama 3 codebook sampling: Triton kernels"),
     ],

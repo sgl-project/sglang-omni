@@ -165,7 +165,6 @@ def test_launch_event_comes_from_the_runners_device_module():
         bridge = SGLangExecutionBridge(
             device=accel,
             worker=types.SimpleNamespace(model_runner=runner),
-            spec_algorithm=types.SimpleNamespace(is_none=lambda: True),
             future_map=None,
         )
         bridge.forward_context = fake_bridge.forward_context
@@ -1929,11 +1928,7 @@ def test_async_prefill_rejects_partial_or_special_batches(unsupported_state):
     scheduler.session_bridge = None
     scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
-        forward_mode=types.SimpleNamespace(
-            is_extend=lambda: True,
-            is_target_verify=lambda: False,
-            is_draft_extend_v2=lambda: False,
-        ),
+        forward_mode=types.SimpleNamespace(is_extend=lambda: True),
         chunked_req=None,
         decoding_reqs=[],
         is_prefill_only=False,
@@ -1952,11 +1947,7 @@ def test_async_prefill_runs_a_beam_leader_synchronously():
     scheduler.session_bridge = None
     scheduler.chunked_reqs = chunked_request_list()
     batch = types.SimpleNamespace(
-        forward_mode=types.SimpleNamespace(
-            is_extend=lambda: True,
-            is_target_verify=lambda: False,
-            is_draft_extend_v2=lambda: False,
-        ),
+        forward_mode=types.SimpleNamespace(is_extend=lambda: True),
         chunked_req=None,
         decoding_reqs=[],
         is_prefill_only=False,

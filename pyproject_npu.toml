@@ -28,7 +28,7 @@ dependencies = [
     "msgpack>=1.0.0",
     "msgspec",
     "numpy>=1.24.0",
-    "pydantic>=2.0.0",
+    "pydantic>=2.7.0",
     "PyYAML>=6.0",
     "httpx",
     "xxhash>=3.0.0",
