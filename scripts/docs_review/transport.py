@@ -15,6 +15,10 @@ from scripts.docs_review.models import ModelSettings, ReasoningEffort
 MODEL_TIMEOUT_SECONDS = 60
 
 
+class ReviewerConfigurationError(ValueError):
+    """The reviewer could not prepare a model request."""
+
+
 class ReviewerError(Exception):
     """The model call or its response could not be used."""
 
@@ -42,6 +46,13 @@ class OpenAICompatibleReviewer:
     """Read-only model call. No shell, web search, or GitHub writes."""
 
     def __init__(self, settings: ModelSettings, prompt_text: str) -> None:
+        endpoint = settings.parsed_endpoint()
+        if endpoint is None or endpoint.username is not None:
+            raise ReviewerConfigurationError(
+                "Model endpoint must be a valid HTTP(S) URL without credentials"
+            )
+        else:
+            self.authorization = authorization_header(settings)
         self.settings = settings
         self.prompt_text = prompt_text
 
@@ -51,7 +62,7 @@ class OpenAICompatibleReviewer:
             self.settings.endpoint_url,
             data=request.to_json().encode(),
             headers={
-                "Authorization": authorization_header(self.settings),
+                "Authorization": self.authorization,
                 "Content-Type": "application/json",
             },
             method="POST",
@@ -92,12 +103,11 @@ def build_chat_request(
 
 def authorization_header(settings: ModelSettings) -> str:
     variable_name = settings.api_key_environment_variable
-    try:
-        secret = os.environ[variable_name]
-    except KeyError as error:
-        raise ReviewerError(
+    secret = os.environ.get(variable_name, "").strip()
+    if not secret:
+        raise ReviewerConfigurationError(
             f"Missing API key environment variable {variable_name}"
-        ) from error
+        )
     else:
         return f"Bearer {secret}"
 
