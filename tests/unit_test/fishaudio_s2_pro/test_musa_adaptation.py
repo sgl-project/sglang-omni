@@ -14,9 +14,11 @@ from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic import
 )
 
 
-def test_fast_ar_musa_uses_fa3(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fast_ar_musa_uses_triton_engine_and_mate_decoder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(engine_builder.current_platform, "is_musa", lambda: True)
-    assert engine_builder.resolve_fast_ar_attention_backend(gpu_id=0) == "fa3"
+    assert engine_builder.resolve_fast_ar_attention_backend(gpu_id=0) == "triton"
 
     calls = []
     flash_attn = ModuleType("flash_attn_interface")

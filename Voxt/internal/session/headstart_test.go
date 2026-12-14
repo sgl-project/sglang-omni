@@ -331,7 +331,7 @@ func TestHeadStartNothingEarly(t *testing.T) {
 }
 
 // TestHeadStartAsks: a live text that keeps changing while the user is
-// silent is asked about headAsks times at most, and again at Stop.
+// silent is asked about HeadAsks times at most, and again at Stop.
 func TestHeadStartAsks(t *testing.T) {
 	partials := make([]string, 400)
 	for i := range partials {
@@ -341,13 +341,13 @@ func TestHeadStartAsks(t *testing.T) {
 	h := newHeadSession(t, &fakeStreamer{partials: partials, final: partials[len(partials)-1]}, model, nil)
 	h.pause()
 	h.sent(len(partials))
-	if n := len(model.requests()); n != headAsks {
-		t.Errorf("%d requests while recording, want %d", n, headAsks)
+	if n := len(model.requests()); n != HeadAsks {
+		t.Errorf("%d requests while recording, want %d", n, HeadAsks)
 	}
 	h.m.Stop(h.id)
 	h.rec.wait(t)
 	reqs := model.requests()
-	if !slices.ContainsFunc(reqs[headAsks:], func(r llm.Request) bool { return inputOf(r) == h.streamer.final }) {
+	if !slices.ContainsFunc(reqs[HeadAsks:], func(r llm.Request) bool { return inputOf(r) == h.streamer.final }) {
 		t.Errorf("%d requests, none about the final text", len(reqs))
 	}
 }

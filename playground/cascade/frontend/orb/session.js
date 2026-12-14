@@ -172,6 +172,17 @@ export class DuplexSession {
     // Per response: its text, item, the server's sglang.response.progress points and how much of its audio has played.
     this.replies = new Map();
     this.lastReplyId = null;
+    this.image = null;
+    this.frameFeed = null;
+    this.framesInFlight = new Set();
+  }
+
+  get unitMs() {
+    return this.granted.native_unit_ms;
+  }
+
+  get inputClockMs() {
+    return ((this.sentSamples + this.pending.length) * 1000) / this.inputRate;
   }
 
   reply(responseId) {
@@ -218,13 +229,13 @@ export class DuplexSession {
   }
 
   // What the screen shows when the reply audio skips screen blocks: the played screen blocks of the latest reply
-  // that has any. A block has played once a progress point past its closing tag has played, or, after a cut, once
-  // its closing tag lies in the prefix the server's history kept, which is when that history keeps it whole, so a
-  // reply cut before or inside its block never shows it. A block the reply left open ends with the reply once it
-  // has completed.
+  // that has any, and whether a newer reply has started since. A block has played once a progress point past its
+  // closing tag has played, or, after a cut, once its closing tag lies in the prefix the server's history kept, which
+  // is when that history keeps it whole, so a reply cut before or inside its block never shows it. A block the reply
+  // left open ends with the reply once it has completed.
   get screen() {
-    for (const reply of [...this.replies.values()].reverse()) {
-      if (reply.screen) return reply.screen;
+    for (const [responseId, reply] of [...this.replies.entries()].reverse()) {
+      if (reply.screen) return { text: reply.screen, earlier: responseId !== this.lastReplyId };
       if (!this.skipsScreenBlocks) continue;
       const cut = (reply.status !== null && reply.status !== "completed") || reply.stopped;
       let reachedEnd;
@@ -239,9 +250,9 @@ export class DuplexSession {
         .filter((match) => (match[2] !== undefined || reply.status === "completed") && match.index + match[0].length <= reached)
         .map((match) => match[1].trim())
         .filter(Boolean);
-      if (blocks.length) return blocks.join("\n\n");
+      if (blocks.length) return { text: blocks.join("\n\n"), earlier: responseId !== this.lastReplyId };
     }
-    return "";
+    return { text: "", earlier: false };
   }
 
   // The player's count of a reply's audio; a cut reply tells the server how much was heard.
@@ -316,9 +327,9 @@ export class DuplexSession {
     this.trace.push({ direction, time_s: this.now() / 1000, event, ...extra });
   }
 
-  send(type, payload = {}) {
+  send(type, payload = {}, traced = null) {
     const event = { type, event_id: `web-${++this.eventSequence}`, ...payload };
-    this.record("send", event);
+    this.record("send", traced ? traced(event) : event);
     this.transport(event);
     return event;
   }
@@ -339,7 +350,20 @@ export class DuplexSession {
     }
     this.pending = merged.slice(offset);
     this.pump();
+    this.maybeCaptureFrame();
     return sent;
+  }
+
+  maybeCaptureFrame() {
+    if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs) => frame && this.sendFrame(frame, tMs), (error) => this.emit("warning", `camera frame: ${error.message}`));
+  }
+
+  sendFrame(frame, tMs) {
+    const unit = Math.floor(tMs / this.unitMs);
+    if (this.state !== "ready" || this.inputClockMs >= (unit + 1) * this.unitMs) return;
+    const event = this.send("sglang.input_image.append", { image: frame.base64, sglang: { t_ms: tMs } }, (sent) => ({ ...sent, image: `<${frame.bytes} bytes>` }));
+    this.framesInFlight.add(event.event_id);
   }
 
   queuePacket(pcm) {
@@ -429,6 +453,10 @@ export class DuplexSession {
           break;
         }
         if (this.state === "negotiating") this.state = "ready";
+        if (this.granted.input_modalities?.includes("image")) {
+          const format = this.granted.input_image_format;
+          this.image = { format: format.types[0], maxBytes: format.max_bytes };
+        }
         this.emit("granted", this.granted);
         break;
       }
@@ -441,6 +469,9 @@ export class DuplexSession {
         }
         break;
       }
+      case "sglang.input_image.accepted":
+        this.framesInFlight.delete(event.client_event_id);
+        break;
       case "input_audio_buffer.speech_started":
       case "input_audio_buffer.speech_stopped":
         this.userSpeaking = event.type === "input_audio_buffer.speech_started";
@@ -590,6 +621,11 @@ export class DuplexSession {
     const error = event.error || {};
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
+    if (!extension.fatal && this.framesInFlight.delete(error.event_id)) {
+      // note (wenyao): a frame too late or one too many for its unit is dropped and the audio goes on; a warning for each would cover the page, as frames come five times a second.
+      this.errors.push(error);
+      return;
+    }
     const packet = error.event_id ? this.packetFor(error.event_id) : null;
     if (!extension.fatal && packet && error.code === "buffer_overflow") {
       // pressure_policy "reject": rewind to the first unacked packet and resend

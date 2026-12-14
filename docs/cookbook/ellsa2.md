@@ -13,6 +13,8 @@ The ELLSA 2 code and the `tsinghua-ee/ELLSA2` checkpoint are released under the 
 
 Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
+For Intel GPUs, follow the [ELLSA 2 XPU recipe](../other_platforms/installation_xpu.md#ellsa-2-body-and-face-motion-stage-single-xpu).
+
 The bundled profile `qwen3-asr-qwen3-tts-base-clone-motion` runs every model on one H100 80GB. Measured there:
 
 | Runs | Measured memory |
