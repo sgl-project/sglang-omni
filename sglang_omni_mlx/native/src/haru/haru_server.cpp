@@ -51,6 +51,13 @@ public:
         capabilities_(CapabilitiesJson(model_directory, input_sample_rate,
                                        model_.config().sample_rate)) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
+    // Keep the weights resident: a frame reads all of them.
+    const mlx::core::Device gpu(mlx::core::Device::gpu);
+    if (mlx::core::is_available(gpu)) {
+      mlx::core::set_wired_limit(std::get<size_t>(
+          mlx::core::device_info(gpu).at("max_recommended_working_set_size")));
+    } else {
+    }
     if (!reference_wav.empty()) {
       reference_ =
           haru::PrepareReference(reference_wav, model_.config().sample_rate);
