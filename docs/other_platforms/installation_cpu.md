@@ -135,8 +135,9 @@ See the [Whisper cookbook](../cookbook/whisper_asr.md) for request parameters, s
 
 Each stage worker process is bound to one NUMA node. By default the launcher
 picks the least-used node for each process, and every tensor-parallel rank gets
-its own node. Tensor-parallel groups choose their nodes first, before the other
-stages, so start order does not decide who shares. A warning is logged when
+its own node. Tensor-parallel groups choose their nodes first, then the KV
+workers (the processes with an SGLang engine), before the other stages, so start
+order does not decide who shares. A warning is logged when
 there are more processes than nodes and two workers end up on the same node.
 
 `SGLANG_OMNI_CPU_NUMA_MAP` pins stages to nodes, using the node ids `lscpu`
@@ -173,11 +174,12 @@ its thread count is the length of the list rather than the OMP cap.
 
 ## KV cache memory
 
-Without `--mem-fraction-static`, each AR stage (for example the thinker and the
+Unless you set its `engine.mem_fraction_static`, each AR stage (for example the thinker and the
 talker) sizes its KV cache from the NUMA nodes it is bound to, the way the GPU
 path sizes it from a colocated GPU: node memory × the stage's static fraction ×
 the process's share of the node, minus what the process already holds there.
-The share is 1 / the processes pinned to the node. For a worker you bind
+The share is 1 / the KV workers pinned to the node; a worker without an
+SGLang engine does not shrink it. For a worker you bind
 yourself, it is 1 / the most crowded node of the range SGLang binds its memory
 to (every node between the first and the last bound CPU), and that whole range
 counts as used when other workers are placed. The result is also capped by the
@@ -190,9 +192,11 @@ container and tensor-parallel caps still apply. Against the limit it is a share 
 limit, as on a GPU, also capped by the limit's current headroom divided among the KV
 workers. A stage `kv_cache_bytes` takes priority over all of this.
 
-Passing `--mem-fraction-static` yourself, as on GPU, keeps SGLang's own sizing
-(free memory minus the non-static reserve) instead of this budget, unless the
-stage also declares a `gpu_memory_fraction`. A process that is not bound to NUMA
+Setting `engine.mem_fraction_static` yourself, with `--mem-fraction-static`, a
+`--<stage>.engine.mem_fraction_static` flag or a YAML config, keeps SGLang's own
+sizing (free memory minus the non-static reserve) for those stages instead of
+this budget, as on GPU, unless the stage also declares a `gpu_memory_fraction`.
+A model's built-in default does not count as setting it. A process that is not bound to NUMA
 nodes keeps SGLang's own sizing too. SGLang reads the host's free memory,
 not a container limit, so under a cgroup memory limit the limit × the fraction you
 passed, minus what the container already holds and divided among the KV workers,

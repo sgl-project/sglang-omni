@@ -28,14 +28,16 @@ PCI_DEVICES_ROOT = Path("/sys/bus/pci/devices")
 MAX_VIDEO_DECODE_THREADS = 16
 
 
-def read_self_cgroup_paths(proc_self_cgroup: Path) -> tuple[str | None, str | None]:
-    """Return the process's cgroup-v2 and cpu-controller cgroup paths."""
+def read_self_cgroup_paths(
+    proc_self_cgroup: Path, controller: str
+) -> tuple[str | None, str | None]:
+    """Return the process's cgroup-v2 path and its cgroup-v1 path for *controller*."""
     v2_path: str | None = None
-    v1_cpu_path: str | None = None
+    v1_controller_path: str | None = None
     try:
         lines = proc_self_cgroup.read_text(encoding="utf-8").splitlines()
     except OSError:
-        return v2_path, v1_cpu_path
+        return v2_path, v1_controller_path
 
     for line in lines:
         parts = line.split(":", 2)
@@ -46,11 +48,11 @@ def read_self_cgroup_paths(proc_self_cgroup: Path) -> tuple[str | None, str | No
         _hierarchy_id, controllers, relative_path = parts
         if not controllers:
             v2_path = relative_path
-        elif "cpu" in controllers.split(","):
-            v1_cpu_path = relative_path
+        elif controller in controllers.split(","):
+            v1_controller_path = relative_path
         else:
             pass
-    return v2_path, v1_cpu_path
+    return v2_path, v1_controller_path
 
 
 def relative_cgroup_path(path: str | None) -> Path:
@@ -102,7 +104,7 @@ def cgroup_cpu_quota_count(
     proc_self_cgroup: Path = _PROC_SELF_CGROUP,
 ) -> int | None:
     """Return the cgroup CPU quota as a CPU count, or ``None`` if unlimited."""
-    v2_path, v1_cpu_path = read_self_cgroup_paths(proc_self_cgroup)
+    v2_path, v1_cpu_path = read_self_cgroup_paths(proc_self_cgroup, "cpu")
 
     quota_counts: list[int] = []
     v2_relative = relative_cgroup_path(v2_path)
@@ -186,24 +188,11 @@ def cgroup_memory_limit_and_usage(
 
     Usage leaves out inactive file cache, which the kernel reclaims before it fails an allocation.
     """
-    v2_path: str | None = None
-    v1_memory_path: str | None = None
-    try:
-        lines = proc_self_cgroup.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    v2_path, v1_memory_path = read_self_cgroup_paths(proc_self_cgroup, "memory")
+    if v2_path is None and v1_memory_path is None:
         return None
-    for line in lines:
-        parts = line.split(":", 2)
-        if len(parts) != 3:
-            continue
-        else:
-            pass
-        if not parts[1]:
-            v2_path = parts[2]
-        elif "memory" in parts[1].split(","):
-            v1_memory_path = parts[2]
-        else:
-            pass
+    else:
+        pass
 
     tightest: tuple[int, int] | None = None
     for relative, controller_root, limit_name, usage_name, cache_name in (

@@ -12,7 +12,7 @@ from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.platforms.cpu import CpuDeviceMixin
 from sglang.srt.server_args import ServerArgs
 
-from sglang_omni.platforms import cpu_numa
+from sglang_omni.platforms import cpu_numa, cpu_numa_worker
 from sglang_omni.platforms.interface import OmniPlatform
 
 if TYPE_CHECKING:
@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 
 class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
+    numa_plan: cpu_numa.NumaPlacementPlan | None = None
+
     def enable_code2wav_graph(self) -> bool:
         return False
 
@@ -49,16 +51,29 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
         return effective_quantization
 
     def prepare_worker_process(self) -> None:
-        cpu_numa.apply_bound_affinity()
-        cpu_numa.install_binding_hook()
+        cpu_numa_worker.apply_bound_affinity()
+        cpu_numa_worker.install_binding_hook()
 
     def plan_process_placement(
         self, process_specs: list[StageWorkerProcessSpec]
     ) -> None:
-        cpu_numa.reset_assignment()
-        for spec in process_specs:
-            if any(stage_spec.holds_kv_cache for stage_spec in spec.stage_specs):
-                cpu_numa.kv_process_names.add(spec.process_name)
+        self.numa_plan = cpu_numa.NumaPlacementPlan(
+            kv_process_names=frozenset(
+                spec.process_name
+                for spec in process_specs
+                if any(stage_spec.holds_kv_cache for stage_spec in spec.stage_specs)
+            ),
+            stage_nodes={
+                stage_spec.stage_name: cpu_numa.parse_node_list(
+                    cpu_numa.STAGE_NODES_ENV,
+                    stage_spec.stage_name,
+                    stage_spec.env_defaults[cpu_numa.STAGE_NODES_ENV],
+                )
+                for spec in process_specs
+                for stage_spec in spec.stage_specs
+                if cpu_numa.STAGE_NODES_ENV in stage_spec.env_defaults
+            },
+        )
         spec_envs = []
         for spec in process_specs:
             env = {}
@@ -66,20 +81,21 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
                 env.update(stage_spec.env_defaults)
             env = {**env, **os.environ}
             spec_envs.append((spec, env))
-            cpu_numa.reserve_mapped_nodes(env)
-            cpu_numa.claim_explicit_nodes(spec.process_name, env)
-        # Tensor-parallel groups need several nodes at once, so they pick before single-process stages take the free ones, whatever the start order.
-        for spec, env in spec_envs:
+            self.numa_plan.reserve_mapped_nodes(env)
+            self.numa_plan.claim_explicit_nodes(spec.process_name, env)
+
+        # Tensor-parallel groups need several nodes at once, then KV workers take the free nodes so their engines do not share cores, whatever the start order.
+        # The rest are placed now too: a process's node memory share depends on every process on its node.
+        def placement_order(spec: StageWorkerProcessSpec) -> int:
             if any(stage_spec.tp_size > 1 for stage_spec in spec.stage_specs):
-                self.get_process_placement_env(
-                    spec.process_name, spec.stage_specs, env=env
-                )
-        # Place the rest now too: each process's node memory share is 1 / the processes on its node, which is only known once all are placed.
-        for spec, env in spec_envs:
-            if all(stage_spec.tp_size == 1 for stage_spec in spec.stage_specs):
-                self.get_process_placement_env(
-                    spec.process_name, spec.stage_specs, env=env
-                )
+                return 0
+            elif spec.process_name in self.numa_plan.kv_process_names:
+                return 1
+            else:
+                return 2
+
+        for spec, env in sorted(spec_envs, key=lambda item: placement_order(item[0])):
+            self.get_process_placement_env(spec.process_name, spec.stage_specs, env=env)
 
     def get_process_thread_budget(self) -> int | None:
         return cpu_numa.node_core_count()
@@ -95,7 +111,11 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
     ) -> dict[str, str]:
         if not stage_specs:
             return {}
-        return cpu_numa.threads_bind_env(
+        if self.numa_plan is None:
+            self.numa_plan = cpu_numa.NumaPlacementPlan()
+        else:
+            pass
+        return self.numa_plan.threads_bind_env(
             process_name=process_name,
             stage_names=[spec.stage_name for spec in stage_specs],
             tp_size=max(spec.tp_size for spec in stage_specs),

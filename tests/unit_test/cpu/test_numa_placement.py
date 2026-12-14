@@ -8,6 +8,7 @@ import io
 import os
 import subprocess
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -19,23 +20,16 @@ from sglang_omni.config.patch import (
     ConfigSource,
     SourceKind,
 )
+from sglang_omni.config.schema import EngineStageConfig, StageConfig
 from sglang_omni.model_runner import sglang_model_runner as runner
 from sglang_omni.pipeline import mp_runner, stage_workers
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, StageWorkerProcessSpec
-from sglang_omni.platforms import cpu_numa
+from sglang_omni.platforms import cpu_numa, cpu_numa_memory, cpu_numa_worker
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.utils import cpu as cpu_utils
 
 _BIND = cpu_numa.THREADS_BIND_ENV
 _MAP = cpu_numa.NUMA_MAP_ENV
-
-
-@pytest.fixture(autouse=True)
-def fresh_assignment():
-    """Placement is recorded per parent process; tests must not inherit it."""
-    cpu_numa.reset_assignment()
-    yield
-    cpu_numa.reset_assignment()
 
 
 @pytest.fixture
@@ -419,8 +413,8 @@ def test_a_stage_owning_child_processes_is_still_placed(monkeypatch, nodes) -> N
 
     assert stage_workers.get_worker_process_env(spec) == {
         _BIND: nodes[0],
-        cpu_numa.NODE_SHARE_ENV: "1.000000",
-        cpu_numa.KV_WORKER_COUNT_ENV: "1",
+        cpu_numa_memory.NODE_SHARE_ENV: "1.000000",
+        cpu_numa_memory.KV_WORKER_COUNT_ENV: "1",
     }
 
 
@@ -456,11 +450,11 @@ def test_the_spawning_thread_runs_on_the_bound_node(monkeypatch) -> None:
 
 def test_a_worker_without_sglang_is_still_moved_onto_its_node(monkeypatch) -> None:
     applied = _allow_cpus(monkeypatch, range(40))
-    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: [])
-    monkeypatch.delenv(cpu_numa.LAUNCHER_CPUS_ENV, raising=False)
+    monkeypatch.setattr(cpu_numa_worker, "get_cpu_ids_by_node", lambda: [])
+    monkeypatch.delenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, raising=False)
     monkeypatch.setenv(_BIND, "4-6")
 
-    cpu_numa.apply_bound_affinity()
+    cpu_numa_worker.apply_bound_affinity()
 
     assert applied == [{4, 5, 6}]
 
@@ -472,11 +466,11 @@ def test_affinity_is_left_alone_when_the_topology_cannot_be_cached(
         raise RuntimeError("no lscpu")
 
     applied = _allow_cpus(monkeypatch, range(40))
-    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", unreadable)
-    monkeypatch.delenv(cpu_numa.LAUNCHER_CPUS_ENV, raising=False)
+    monkeypatch.setattr(cpu_numa_worker, "get_cpu_ids_by_node", unreadable)
+    monkeypatch.delenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, raising=False)
     monkeypatch.setenv(_BIND, "0-3")
 
-    cpu_numa.apply_bound_affinity()
+    cpu_numa_worker.apply_bound_affinity()
 
     assert applied == []
 
@@ -484,28 +478,30 @@ def test_affinity_is_left_alone_when_the_topology_cannot_be_cached(
 def test_the_child_caches_the_topology_under_the_launchers_mask(monkeypatch) -> None:
     masks = _allow_cpus(monkeypatch, {4, 5, 6})
     monkeypatch.setattr(
-        cpu_numa, "get_cpu_ids_by_node", lambda: masks.append({-1}) or []
+        cpu_numa_worker, "get_cpu_ids_by_node", lambda: masks.append({-1}) or []
     )
     monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: {})
     monkeypatch.setenv(_BIND, "4-6")
-    monkeypatch.setenv(cpu_numa.LAUNCHER_CPUS_ENV, "0-39")
+    monkeypatch.setenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, "0-39")
 
-    cpu_numa.apply_bound_affinity()
+    cpu_numa_worker.apply_bound_affinity()
 
     assert masks == [set(range(40)), {-1}, {4, 5, 6}]
-    assert cpu_numa.LAUNCHER_CPUS_ENV not in os.environ
+    assert cpu_numa_worker.LAUNCHER_CPUS_ENV not in os.environ
 
 
 def test_a_node_count_mismatch_with_sglang_is_warned_about(
     monkeypatch, caplog, nodes
 ) -> None:
     _allow_cpus(monkeypatch, range(40))
-    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: ["0-9", "10-19"])
-    monkeypatch.delenv(cpu_numa.LAUNCHER_CPUS_ENV, raising=False)
+    monkeypatch.setattr(
+        cpu_numa_worker, "get_cpu_ids_by_node", lambda: ["0-9", "10-19"]
+    )
+    monkeypatch.delenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, raising=False)
     monkeypatch.setenv(_BIND, "0-9")
 
     with caplog.at_level("WARNING"):
-        cpu_numa.apply_bound_affinity()
+        cpu_numa_worker.apply_bound_affinity()
 
     assert "SGLang sees 2 NUMA nodes but 4 have allowed CPUs" in caplog.text
 
@@ -527,21 +523,21 @@ def test_the_child_sees_the_launchers_full_mask_during_spawn(monkeypatch) -> Non
     _allow_cpus(monkeypatch, range(8))
     monkeypatch.setattr(stage_workers, "current_platform", CPUOmniPlatform())
     monkeypatch.setenv(_BIND, "4-6")
-    monkeypatch.delenv(cpu_numa.LAUNCHER_CPUS_ENV, raising=False)
+    monkeypatch.delenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, raising=False)
 
     with stage_workers.spawn_affinity(_spawn_spec({})):
-        assert os.environ[cpu_numa.LAUNCHER_CPUS_ENV] == "0,1,2,3,4,5,6,7"
+        assert os.environ[cpu_numa_worker.LAUNCHER_CPUS_ENV] == "0,1,2,3,4,5,6,7"
 
-    assert cpu_numa.LAUNCHER_CPUS_ENV not in os.environ
+    assert cpu_numa_worker.LAUNCHER_CPUS_ENV not in os.environ
 
 
 def test_bound_affinity_never_leaves_the_launchers_allocation(monkeypatch) -> None:
     applied = _allow_cpus(monkeypatch, {4, 5, 6, 7})
-    monkeypatch.setattr(cpu_numa, "get_cpu_ids_by_node", lambda: [])
+    monkeypatch.setattr(cpu_numa_worker, "get_cpu_ids_by_node", lambda: [])
     monkeypatch.setenv(_BIND, "6-9")
-    monkeypatch.setenv(cpu_numa.LAUNCHER_CPUS_ENV, "4-7")
+    monkeypatch.setenv(cpu_numa_worker.LAUNCHER_CPUS_ENV, "4-7")
 
-    cpu_numa.apply_bound_affinity()
+    cpu_numa_worker.apply_bound_affinity()
 
     assert applied[-1] == {6, 7}
 
@@ -561,17 +557,20 @@ def test_binding_hook_widens_the_mask_to_the_bound_range(monkeypatch) -> None:
     applied = _allow_cpus(monkeypatch, range(40))
     calls: list[str] = []
     monkeypatch.setattr(
-        cpu_numa.sglang_bootstrap,
+        cpu_numa_worker.sglang_bootstrap,
         "_init_cpu_threads_env",
         lambda **kwargs: calls.append("pinned"),
     )
     monkeypatch.setattr(
-        cpu_numa.sglang_bootstrap, cpu_numa.WIDEN_HOOK_MARKER, False, raising=False
+        cpu_numa_worker.sglang_bootstrap,
+        cpu_numa_worker.WIDEN_HOOK_MARKER,
+        False,
+        raising=False,
     )
 
-    assert cpu_numa.install_binding_hook()
-    assert not cpu_numa.install_binding_hook()
-    cpu_numa.sglang_bootstrap._init_cpu_threads_env(
+    assert cpu_numa_worker.install_binding_hook()
+    assert not cpu_numa_worker.install_binding_hook()
+    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(
         local_omp_cpuid="0-3", dist_init_method=None
     )
 
@@ -581,14 +580,17 @@ def test_binding_hook_widens_the_mask_to_the_bound_range(monkeypatch) -> None:
 
 def _install_hook(monkeypatch, pinned: list) -> None:
     monkeypatch.setattr(
-        cpu_numa.sglang_bootstrap,
+        cpu_numa_worker.sglang_bootstrap,
         "_init_cpu_threads_env",
         lambda **kwargs: pinned.append(kwargs["local_omp_cpuid"]),
     )
     monkeypatch.setattr(
-        cpu_numa.sglang_bootstrap, cpu_numa.WIDEN_HOOK_MARKER, False, raising=False
+        cpu_numa_worker.sglang_bootstrap,
+        cpu_numa_worker.WIDEN_HOOK_MARKER,
+        False,
+        raising=False,
     )
-    cpu_numa.install_binding_hook()
+    cpu_numa_worker.install_binding_hook()
 
 
 def test_binding_hook_pins_only_the_thread_budget(monkeypatch, nodes) -> None:
@@ -597,12 +599,14 @@ def test_binding_hook_pins_only_the_thread_budget(monkeypatch, nodes) -> None:
     monkeypatch.setenv("OMP_NUM_THREADS", "4")
     _install_hook(monkeypatch, pinned)
 
-    cpu_numa.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-9")
-    cpu_numa.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid=list(range(8)))
+    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-9")
+    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(
+        local_omp_cpuid=list(range(8))
+    )
     # A bind spanning several nodes is kept whole rather than cut to the budget.
-    cpu_numa.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-19")
+    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-19")
     monkeypatch.setenv("OMP_NUM_THREADS", "0")
-    cpu_numa.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
+    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
 
     assert pinned == [
         "0,1,2,3",
@@ -619,11 +623,11 @@ def test_binding_hook_never_pins_outside_the_allowed_cpus(monkeypatch) -> None:
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     _install_hook(monkeypatch, pinned)
 
-    cpu_numa.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
+    cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="0-3")
     assert pinned == ["0,1"]
 
     with pytest.raises(RuntimeError, match="outside the CPUs"):
-        cpu_numa.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="8-9")
+        cpu_numa_worker.sglang_bootstrap._init_cpu_threads_env(local_omp_cpuid="8-9")
 
 
 def test_non_cpu_platforms_never_reach_the_cpu_hooks(monkeypatch) -> None:
@@ -775,19 +779,21 @@ def test_numa_nodes_come_from_the_allowed_cpus_node_column(
     assert cpu_numa.numa_nodes() == expected
 
 
-def test_planning_gives_tp_groups_nodes_before_single_process_stages(
+def test_planning_places_tp_groups_then_kv_workers_before_light_stages(
     monkeypatch, nodes
 ) -> None:
+    """A KV worker listed after light stages must still get a free node, or two engines pin their OMP threads to the same cores."""
     monkeypatch.delenv(_BIND, raising=False)
     platform = CPUOmniPlatform()
 
-    def process(name: str, tp_size: int = 1, tp_rank: int = 0):
+    def process(name: str, tp_size: int = 1, tp_rank: int = 0, kv: bool = False):
         stage = _stage(name.split("_")[0], tp_size, tp_rank)
         stage.env_defaults = {}
+        stage.holds_kv_cache = kv
         return StageWorkerProcessSpec(process_name=name, stage_specs=[stage])
 
-    singles = [process(name) for name in ("pre", "img", "audio")]
-    ranks = [process(f"thinker_tp{r}", tp_size=2, tp_rank=r) for r in range(2)]
+    singles = [process("pre"), process("img"), process("talker", kv=True)]
+    ranks = [process(f"thinker_tp{r}", tp_size=2, tp_rank=r, kv=True) for r in range(2)]
     platform.plan_process_placement(singles + ranks)
 
     single_masks = [
@@ -796,7 +802,7 @@ def test_planning_gives_tp_groups_nodes_before_single_process_stages(
     ]
 
     assert _tp_ranks(platform, {}) == nodes[:2]
-    assert single_masks == [nodes[2], nodes[3], nodes[0]]
+    assert single_masks == [nodes[3], nodes[0], nodes[2]]
 
 
 def test_bound_nodes_cover_the_strict_bind_range(nodes) -> None:
@@ -814,28 +820,61 @@ def test_process_node_bytes_counts_only_the_bound_nodes(monkeypatch) -> None:
     )
     monkeypatch.setattr("builtins.open", lambda *_a, **_k: io.StringIO(numa_maps))
 
-    assert cpu_numa.process_node_bytes([0]) == (2 + 4) * 4 * 1024
-    assert cpu_numa.process_node_bytes([1]) == (6 * 4 + 2048) * 1024
+    assert cpu_numa_memory.process_node_bytes([0]) == (2 + 4) * 4 * 1024
+    assert cpu_numa_memory.process_node_bytes([1]) == (6 * 4 + 2048) * 1024
 
 
-def test_planning_gives_each_process_its_node_share(nodes, monkeypatch) -> None:
+def test_node_share_counts_only_the_kv_workers_on_the_node(nodes, monkeypatch) -> None:
+    """A light worker beside an engine must not shrink the engine's KV budget, which left too little for its weights."""
     monkeypatch.delenv(_BIND, raising=False)
     monkeypatch.delenv(_MAP, raising=False)
+    numa_map = {_MAP: "a=0,b=0,c=0"}
     platform = CPUOmniPlatform()
-    specs = [_spawn_spec({_MAP: "a=0,b=0"}) for _ in range(2)]
-    for spec, name in zip(specs, "ab"):
+    specs = [_spawn_spec(numa_map) for _ in range(3)]
+    for spec, name in zip(specs, "abc"):
         spec.process_name = name
         spec.stage_specs[0].stage_name = name
     specs[0].stage_specs[0].holds_kv_cache = True
+    specs[2].stage_specs[0].holds_kv_cache = True
     platform.plan_process_placement(specs)
 
     for spec in specs:
         env = platform.get_process_placement_env(
-            spec.process_name, spec.stage_specs, env={_MAP: "a=0,b=0"}
+            spec.process_name, spec.stage_specs, env=numa_map
         )
         assert env[_BIND] == nodes[0]
-        assert float(env[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
-        assert env[cpu_numa.KV_WORKER_COUNT_ENV] == "1"
+        assert float(env[cpu_numa_memory.NODE_SHARE_ENV]) == pytest.approx(0.5)
+        assert env[cpu_numa_memory.KV_WORKER_COUNT_ENV] == "2"
+
+
+def test_only_stages_the_user_gave_a_static_fraction_keep_sglang_sizing() -> None:
+    """A builder default such as Whisper's mem_fraction_static=0.85 must not count as the user's choice."""
+
+    class EngineStagesConfig(PipelineConfig):
+        stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
+            "thinker": EngineStageConfig,
+            "talker": EngineStageConfig,
+        }
+
+    patches = ConfigPatchSet()
+    for path, kind in (
+        ("stages.thinker.engine.mem_fraction_static", SourceKind.YAML_FILE),
+        ("stages.talker.engine.mem_fraction_static", SourceKind.CLI_FLAG),
+    ):
+        patches.add(
+            ConfigPatch.create(
+                path, 0.5, ConfigSource(kind, "user"), root=EngineStagesConfig
+            )
+        )
+    writes = serve.cpu_stage_env_writes(
+        stage_gpus={},
+        mem_fraction_static_stages=serve.mem_fraction_static_stages(patches),
+    )
+
+    assert writes == {
+        f"stages.{name}.env.{cpu_numa_memory.MEM_FRACTION_STATIC_SET_ENV}": "1"
+        for name in ("thinker", "talker")
+    }
 
 
 def _numa_budget(
@@ -851,18 +890,18 @@ def _numa_budget(
 ) -> float:
     gib = 1 << 30
     monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3])
-    monkeypatch.setattr(cpu_numa, "bound_node_total_bytes", lambda _n: 250 * gib)
-    monkeypatch.setattr(cpu_numa, "process_node_bytes", lambda _n: 50 * gib)
-    monkeypatch.setattr(cpu_numa, "node_memory_share", lambda: share)
+    monkeypatch.setattr(cpu_numa_memory, "bound_node_total_bytes", lambda _n: 250 * gib)
+    monkeypatch.setattr(cpu_numa_memory, "process_node_bytes", lambda _n: 50 * gib)
+    monkeypatch.setattr(cpu_numa_memory, "node_memory_share", lambda: share)
     monkeypatch.setattr(
-        cpu_numa, "bound_node_free_bytes", lambda _n: node_free_gib * gib
+        cpu_numa_memory, "bound_node_free_bytes", lambda _n: node_free_gib * gib
     )
     monkeypatch.setattr(
         runner, "get_schedule", lambda: SimpleNamespace(mem_fraction_static=0.9)
     )
     cgroup = None if cgroup_gib is None else (cgroup_gib[0] * gib, cgroup_gib[1] * gib)
     monkeypatch.setattr(runner, "cgroup_memory_limit_and_usage", lambda: cgroup)
-    monkeypatch.setenv(cpu_numa.KV_WORKER_COUNT_ENV, str(worker_count))
+    monkeypatch.setenv(cpu_numa_memory.KV_WORKER_COUNT_ENV, str(worker_count))
     world_size = 1 if peer_budget_gib is None else 2
     monkeypatch.setattr(
         runner,
@@ -1096,11 +1135,33 @@ def test_explicit_static_fraction_failing_rank_still_joins_the_reduction(
     assert reductions == [0]
 
 
-def test_stage_gpus_become_numa_nodes_beneath_the_env_map(monkeypatch) -> None:
-    monkeypatch.setattr(cpu_numa, "stage_gpu_nodes", {})
-    cpu_numa.set_stage_gpu_nodes({"thinker": [0, 1], "talker_ar": 2, "code2wav": 3})
+def test_stage_gpus_become_numa_nodes_beneath_the_env_map(nodes, monkeypatch) -> None:
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.delenv(_MAP, raising=False)
+    writes = serve.cpu_stage_env_writes(
+        stage_gpus={"thinker": [0, 1], "talker_ar": 2, "code2wav": 3},
+        mem_fraction_static_stages=set(),
+    )
+    specs = []
+    for process_name, name, tp_size, tp_rank in (
+        ("thinker_tp0", "thinker", 2, 0),
+        ("thinker_tp1", "thinker", 2, 1),
+        ("talker_ar", "talker_ar", 1, 0),
+        ("code2wav", "code2wav", 1, 0),
+    ):
+        stage = _stage(name, tp_size, tp_rank)
+        stage.env_defaults = {
+            cpu_numa.STAGE_NODES_ENV: writes[
+                f"stages.{name}.env.{cpu_numa.STAGE_NODES_ENV}"
+            ]
+        }
+        specs.append(
+            StageWorkerProcessSpec(process_name=process_name, stage_specs=[stage])
+        )
+    platform = CPUOmniPlatform()
+    platform.plan_process_placement(specs)
 
-    assert cpu_numa.effective_numa_map({_MAP: "code2wav=5"}) == {
+    assert platform.numa_plan.effective_numa_map({_MAP: "code2wav=5"}) == {
         "code2wav": (5,),
         "thinker": (0, 1),
         "talker_ar": (2,),
@@ -1111,26 +1172,28 @@ def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:
     monkeypatch.delenv(_MAP, raising=False)
     monkeypatch.setattr(cpu_numa, "bound_nodes", lambda _env=None: [0])
     env = {_BIND: "0-3"}
+    plan = cpu_numa.NumaPlacementPlan()
     for name in ("a", "b"):
-        memory_env = cpu_numa.threads_bind_env(
+        memory_env = plan.threads_bind_env(
             process_name=name, stage_names=[name], env=env
         )
 
-    assert float(memory_env[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
-    assert memory_env[cpu_numa.KV_WORKER_COUNT_ENV] == "2"
+    assert float(memory_env[cpu_numa_memory.NODE_SHARE_ENV]) == pytest.approx(0.5)
+    assert memory_env[cpu_numa_memory.KV_WORKER_COUNT_ENV] == "2"
 
 
 def test_explicit_binds_share_the_nodes_between_their_cpus(nodes, monkeypatch) -> None:
     monkeypatch.delenv(_MAP, raising=False)
-    cpu_numa.threads_bind_env(
+    plan = cpu_numa.NumaPlacementPlan()
+    plan.threads_bind_env(
         process_name="wide", stage_names=["a"], env={_BIND: "0-3,25-28"}
     )
-    narrow = cpu_numa.threads_bind_env(
+    narrow = plan.threads_bind_env(
         process_name="narrow", stage_names=["b"], env={_BIND: "10-13"}
     )
 
     # The wide bind also binds memory to node 1, which the narrow bind owns.
-    assert float(narrow[cpu_numa.NODE_SHARE_ENV]) == pytest.approx(0.5)
+    assert float(narrow[cpu_numa_memory.NODE_SHARE_ENV]) == pytest.approx(0.5)
 
 
 def test_bound_nodes_skips_cpus_the_topology_hides_and_orders_the_nodes(

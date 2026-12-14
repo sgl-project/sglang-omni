@@ -13,28 +13,16 @@ import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
 
-import sglang.srt.distributed.bootstrap as sglang_bootstrap
-import torch
-from sglang.srt.utils import get_cpu_ids_by_node
-
 from sglang_omni.config.schema import parse_replica_instance_name
-from sglang_omni.utils.cpu import LAUNCHER_CPUS_ENV, parse_cpu_list
+from sglang_omni.platforms.cpu_numa_memory import KV_WORKER_COUNT_ENV, NODE_SHARE_ENV
+from sglang_omni.utils.cpu import parse_cpu_list
 
 logger = logging.getLogger(__name__)
 
 THREADS_BIND_ENV = "SGLANG_CPU_OMP_THREADS_BIND"
 NUMA_MAP_ENV = "SGLANG_OMNI_CPU_NUMA_MAP"
-NODE_SHARE_ENV = "SGLANG_OMNI_CPU_NODE_MEM_SHARE"
-KV_WORKER_COUNT_ENV = "SGLANG_OMNI_CPU_KV_WORKER_COUNT"
-WIDEN_HOOK_MARKER = "omni_widen_hooked"
-
-node_by_process_name: dict[str, int] = {}
-node_usage: Counter[int] = Counter()
-tp_group_nodes: dict[str, list[int]] = {}
-mapped_nodes: set[int] = set()
-kv_process_names: set[str] = set()
-stage_gpu_nodes: dict[str, tuple[int, ...]] = {}
-node_assignment_lock = threading.Lock()
+# Set in a stage's env by sgl-omni serve when the command line gives the stage a gpu, which names NUMA nodes on CPU.
+STAGE_NODES_ENV = "SGLANG_OMNI_CPU_STAGE_NODES"
 
 
 class NumaPlacementConflict(ValueError):
@@ -48,36 +36,35 @@ def parse_numa_map(raw: str | None) -> dict[str, tuple[int, ...]]:
         item = item.strip()
         if not item:
             continue
+        else:
+            pass
         name, separator, value = item.partition("=")
         name, value = name.strip(), value.strip()
         if not separator or not name or not value:
             raise ValueError(
                 f"{NUMA_MAP_ENV} entries must look like '<stage>=<node>' or '<stage>=<node>+<node>', got {item!r}"
             )
-        try:
-            nodes = tuple(int(part) for part in value.split("+"))
-        except ValueError as exc:
-            raise ValueError(
-                f"{NUMA_MAP_ENV} nodes for stage {name!r} must be integers joined by '+', got {value!r}"
-            ) from exc
-        if min(nodes) < 0:
-            raise ValueError(
-                f"{NUMA_MAP_ENV} nodes for stage {name!r} must be >= 0, got {value!r}"
-            )
-        mapping[name] = nodes
+        else:
+            pass
+        mapping[name] = parse_node_list(NUMA_MAP_ENV, name, value)
     return mapping
 
 
-def set_stage_gpu_nodes(stage_gpus: Mapping[str, int | Sequence[int]]) -> None:
-    """Take the device ids the command line gives stages as their NUMA nodes, beneath any NUMA map a worker's env sets."""
-    stage_gpu_nodes.clear()
-    for name, gpus in stage_gpus.items():
-        stage_gpu_nodes[name] = (gpus,) if isinstance(gpus, int) else tuple(gpus)
-
-
-def effective_numa_map(env: Mapping[str, str]) -> dict[str, tuple[int, ...]]:
-    """The NUMA map of one worker: the nodes its env names for a stage win over the command line's device ids."""
-    return {**stage_gpu_nodes, **parse_numa_map(env.get(NUMA_MAP_ENV))}
+def parse_node_list(source: str, stage_name: str, value: str) -> tuple[int, ...]:
+    """Parse "0+1" into (0, 1), one node per tp rank."""
+    try:
+        nodes = tuple(int(part) for part in value.split("+"))
+    except ValueError as exc:
+        raise ValueError(
+            f"{source} nodes for stage {stage_name!r} must be integers joined by '+', got {value!r}"
+        ) from exc
+    if min(nodes) < 0:
+        raise ValueError(
+            f"{source} nodes for stage {stage_name!r} must be >= 0, got {value!r}"
+        )
+    else:
+        pass
+    return nodes
 
 
 def read_lscpu() -> list[tuple[int, int, int, int]]:
@@ -93,6 +80,8 @@ def read_lscpu() -> list[tuple[int, int, int, int]]:
     for line in output.splitlines():
         if line.startswith("#") or not line.strip():
             continue
+        else:
+            pass
         parts = line.split(",")
         try:
             cpu, core, socket = (int(part) for part in parts[:3])
@@ -103,6 +92,8 @@ def read_lscpu() -> list[tuple[int, int, int, int]]:
         # Only allowed CPUs are kept, so a core whose first thread is not allowed still counts through its other sibling.
         if cpu in allowed:
             rows.append((cpu, core, socket, node))
+        else:
+            pass
     return rows
 
 
@@ -142,153 +133,215 @@ def read_numa_nodes(consequence: str) -> dict[int, str] | None:
         return None
 
 
-def reset_assignment() -> None:
-    """Forget recorded placements, for tests and for a changed topology or map."""
-    with node_assignment_lock:
-        node_by_process_name.clear()
-        node_usage.clear()
-        tp_group_nodes.clear()
-        mapped_nodes.clear()
-        kv_process_names.clear()
+def logical_stage_name(stage_name: str) -> str:
+    """The stage a replica instance such as talker@r0 belongs to."""
+    return parse_replica_instance_name(stage_name)[0]
 
 
-def assign_node(
-    process_name: str,
-    stage_names: list[str],
-    tp_size: int,
-    tp_rank: int,
-    user_map: Mapping[str, tuple[int, ...]],
-    topology: Mapping[int, str],
-) -> int:
-    """Pick and record the node of one process; the caller holds node_assignment_lock."""
-    node_ids = sorted(topology)
-    group = ",".join(stage_names)
-    reserved = mapped_nodes | {node for nodes in user_map.values() for node in nodes}
-    free_nodes = [n for n in node_ids if n not in reserved] or node_ids
-    by_load = sorted(free_nodes, key=lambda n: (node_usage[n], n))
-    requested: dict[str, int] = {}
-    for name in stage_names:
-        # A replica instance such as talker@r0 takes its own entry, else its logical stage's.
-        nodes = user_map.get(name) or user_map.get(parse_replica_instance_name(name)[0])
-        if nodes is None:
-            continue
-        if len(nodes) not in (1, tp_size):
-            raise ValueError(
-                f"{NUMA_MAP_ENV} lists {len(nodes)} nodes for stage {name!r}, which has tp_size {tp_size}."
-            )
-        requested[name] = nodes[tp_rank] if len(nodes) > 1 else nodes[0]
+class NumaPlacementPlan:
+    """NUMA nodes of one launch's worker processes. Every process is planned before any spawns, so the node counts its memory env reads are final."""
 
-    if not requested and tp_size > 1:
-        planned = tp_group_nodes.get(group)
-        if planned is None:
-            planned = sorted(by_load[rank % len(by_load)] for rank in range(tp_size))
-            tp_group_nodes[group] = planned
-            if any(node_usage[node] for node in planned):
-                logger.warning(
-                    f"Tensor-parallel ranks of {group} share NUMA nodes with other worker processes; spread them with {NUMA_MAP_ENV}."
-                )
-            node_usage.update(planned)
-        node = planned[tp_rank]
-    else:
-        for name, requested_node in requested.items():
-            if requested_node not in topology:
+    def __init__(
+        self,
+        *,
+        kv_process_names: frozenset[str] = frozenset(),
+        stage_nodes: Mapping[str, tuple[int, ...]] | None = None,
+    ) -> None:
+        self.kv_process_names = kv_process_names
+        self.stage_nodes = dict(stage_nodes or {})
+        self.nodes_by_process_name: dict[str, list[int]] = {}
+        self.node_usage: Counter[int] = Counter()
+        self.tp_group_nodes: dict[str, list[int]] = {}
+        self.mapped_nodes: set[int] = set()
+        self.lock = threading.Lock()
+
+    def effective_numa_map(self, env: Mapping[str, str]) -> dict[str, tuple[int, ...]]:
+        """The NUMA map of one worker: the nodes its env names for a stage win over the command line's device ids."""
+        return {
+            **self.stage_nodes,
+            **parse_numa_map(env.get(NUMA_MAP_ENV)),
+        }
+
+    def assign_node(
+        self,
+        process_name: str,
+        stage_names: list[str],
+        tp_size: int,
+        tp_rank: int,
+        user_map: Mapping[str, tuple[int, ...]],
+        topology: Mapping[int, str],
+    ) -> int:
+        """Pick and record the node of one process; the caller holds the lock."""
+        node_ids = sorted(topology)
+        group = ",".join(stage_names)
+        reserved = self.mapped_nodes | {
+            node for nodes in user_map.values() for node in nodes
+        }
+        free_nodes = [n for n in node_ids if n not in reserved] or node_ids
+        by_load = sorted(free_nodes, key=lambda n: (self.node_usage[n], n))
+        requested: dict[str, int] = {}
+        for name in stage_names:
+            # A replica instance such as talker@r0 takes its own entry, else its logical stage's.
+            nodes = user_map.get(name) or user_map.get(logical_stage_name(name))
+            if nodes is None:
+                continue
+            else:
+                pass
+            if len(nodes) not in (1, tp_size):
                 raise ValueError(
-                    f"{NUMA_MAP_ENV} asks for node {requested_node} for stage {name!r}, but "
-                    f"this host has NUMA node(s) {node_ids} with CPUs."
+                    f"{NUMA_MAP_ENV} lists {len(nodes)} nodes for stage {name!r}, which has tp_size {tp_size}."
                 )
-        if len(set(requested.values())) > 1:
-            raise NumaPlacementConflict(
-                f"{NUMA_MAP_ENV} asks to split one process across NUMA nodes: "
-                + ", ".join(
-                    f"{name}->node {node}" for name, node in sorted(requested.items())
+            else:
+                pass
+            requested[name] = nodes[tp_rank] if len(nodes) > 1 else nodes[0]
+
+        if not requested and tp_size > 1:
+            planned = self.tp_group_nodes.get(group)
+            if planned is None:
+                planned = sorted(
+                    by_load[rank % len(by_load)] for rank in range(tp_size)
                 )
-                + ". Stages sharing a process share its binding."
+                self.tp_group_nodes[group] = planned
+                if any(self.node_usage[node] for node in planned):
+                    logger.warning(
+                        f"Tensor-parallel ranks of {group} share NUMA nodes with other worker processes; spread them with {NUMA_MAP_ENV}."
+                    )
+                else:
+                    pass
+                self.node_usage.update(planned)
+            else:
+                pass
+            node = planned[tp_rank]
+        else:
+            for name, requested_node in requested.items():
+                if requested_node not in topology:
+                    raise ValueError(
+                        f"{NUMA_MAP_ENV} asks for node {requested_node} for stage {name!r}, but "
+                        f"this host has NUMA node(s) {node_ids} with CPUs."
+                    )
+                else:
+                    pass
+            if len(set(requested.values())) > 1:
+                raise NumaPlacementConflict(
+                    f"{NUMA_MAP_ENV} asks to split one process across NUMA nodes: "
+                    + ", ".join(
+                        f"{name}->node {node}"
+                        for name, node in sorted(requested.items())
+                    )
+                    + ". Stages sharing a process share its binding."
+                )
+            else:
+                pass
+            node = next(iter(requested.values())) if requested else by_load[0]
+            if self.node_usage[node]:
+                logger.warning(
+                    f"Process {process_name} shares NUMA node {node} with another worker process; "
+                    f"their OMP threads are pinned to the same cores. Spread them with {NUMA_MAP_ENV}."
+                )
+            else:
+                pass
+            self.node_usage[node] += 1
+        self.nodes_by_process_name[process_name] = [node]
+        return node
+
+    def reserve_mapped_nodes(self, env: Mapping[str, str]) -> None:
+        """Keep the nodes one worker's NUMA map names away from the automatic placement of the others; a worker with its own bind list ignores the map."""
+        if env.get(THREADS_BIND_ENV):
+            return
+        else:
+            pass
+        nodes = {node for ids in self.effective_numa_map(env).values() for node in ids}
+        with self.lock:
+            self.mapped_nodes.update(nodes)
+
+    def claim_explicit_nodes(self, process_name: str, env: Mapping[str, str]) -> None:
+        """Count the nodes a user-set bind list binds memory to, so auto placement does not stack other workers on them."""
+        covered = bound_nodes(env)
+        if not covered:
+            return
+        else:
+            pass
+        with self.lock:
+            if process_name not in self.nodes_by_process_name:
+                self.node_usage.update(covered)
+                self.nodes_by_process_name[process_name] = covered
+            else:
+                pass
+
+    def threads_bind_env(
+        self,
+        *,
+        process_name: str,
+        stage_names: list[str],
+        tp_size: int = 1,
+        tp_rank: int = 0,
+        env: Mapping[str, str] | None = None,
+    ) -> dict[str, str]:
+        """Return the SGLANG_CPU_OMP_THREADS_BIND override and memory env of one process.
+
+        CPU engines always hand SGLang gpu_id 0, so a single entry is enough. Each tp rank is its own process and gets its own node.
+        """
+        source_env = env if env is not None else os.environ
+        topology = read_numa_nodes(f"leaving {THREADS_BIND_ENV} unset")
+        if not topology:
+            return {}
+        else:
+            pass
+        if source_env.get(THREADS_BIND_ENV):
+            self.claim_explicit_nodes(process_name, source_env)
+            nodes = bound_nodes(source_env)
+            return self.memory_share_env(process_name, nodes) if nodes else {}
+        else:
+            pass
+
+        user_map = self.effective_numa_map(source_env)
+        with self.lock:
+            nodes = self.nodes_by_process_name.get(process_name)
+            node = (
+                nodes[0]
+                if nodes is not None
+                else self.assign_node(
+                    process_name, stage_names, tp_size, tp_rank, user_map, topology
+                )
             )
-        node = next(iter(requested.values())) if requested else by_load[0]
-        if node_usage[node]:
-            logger.warning(
-                f"Process {process_name} shares NUMA node {node} with another worker process; "
-                f"their OMP threads are pinned to the same cores. Spread them with {NUMA_MAP_ENV}."
+        logger.info(
+            f"Binding CPU process {process_name} (stages: {', '.join(stage_names) or '<none>'}) "
+            f"to NUMA node {node} (of {len(topology)} with CPUs)."
+        )
+        return {
+            THREADS_BIND_ENV: topology[node],
+            **self.memory_share_env(process_name, [node]),
+        }
+
+    def memory_share_env(
+        self, process_name: str, nodes: Sequence[int]
+    ) -> dict[str, str]:
+        """The node share and KV-worker count of a process bound to *nodes*.
+
+        Only KV workers size a pool against the node, so the share is 1 / the KV workers on its most crowded node; every process counts when none is marked.
+        """
+        with self.lock:
+            sizing_processes = [
+                name
+                for name in self.nodes_by_process_name
+                if not self.kv_process_names or name in self.kv_process_names
+            ]
+            processes_on_node = max(
+                max(
+                    sum(
+                        node in self.nodes_by_process_name[name]
+                        for name in sizing_processes
+                    )
+                    for node in nodes
+                ),
+                1,
             )
-        node_usage[node] += 1
-    node_by_process_name[process_name] = node
-    return node
-
-
-def reserve_mapped_nodes(env: Mapping[str, str]) -> None:
-    """Keep the nodes one worker's NUMA map names away from the automatic placement of the others; a worker with its own bind list ignores the map."""
-    if env.get(THREADS_BIND_ENV):
-        return
-    nodes = {node for ids in effective_numa_map(env).values() for node in ids}
-    with node_assignment_lock:
-        mapped_nodes.update(nodes)
-
-
-def claim_explicit_nodes(process_name: str, env: Mapping[str, str]) -> None:
-    """Count the nodes a user-set bind list binds memory to, so auto placement does not stack other workers on them."""
-    covered = bound_nodes(env)
-    if not covered:
-        return
-    with node_assignment_lock:
-        if process_name not in node_by_process_name:
-            node_usage.update(covered)
-            node_by_process_name[process_name] = covered[0]
-
-
-def threads_bind_env(
-    *,
-    process_name: str,
-    stage_names: list[str],
-    tp_size: int = 1,
-    tp_rank: int = 0,
-    env: Mapping[str, str] | None = None,
-) -> dict[str, str]:
-    """Return the SGLANG_CPU_OMP_THREADS_BIND override for one process.
-
-    CPU engines always hand SGLang gpu_id 0, so a single entry is enough. Each tp rank is its own process and gets its own node.
-    """
-    source_env = env if env is not None else os.environ
-    topology = read_numa_nodes(f"leaving {THREADS_BIND_ENV} unset")
-    if not topology:
-        return {}
-    if source_env.get(THREADS_BIND_ENV):
-        claim_explicit_nodes(process_name, source_env)
-        return explicit_bind_memory_env(source_env)
-
-    user_map = effective_numa_map(source_env)
-    with node_assignment_lock:
-        node = node_by_process_name.get(process_name)
-        if node is None:
-            node = assign_node(
-                process_name,
-                stage_names,
-                tp_size,
-                tp_rank,
-                user_map,
-                topology,
-            )
-    logger.info(
-        f"Binding CPU process {process_name} (stages: {', '.join(stage_names) or '<none>'}) "
-        f"to NUMA node {node} (of {len(topology)} with CPUs)."
-    )
-    return {THREADS_BIND_ENV: topology[node], **memory_share_env([node])}
-
-
-def memory_share_env(nodes: Sequence[int]) -> dict[str, str]:
-    """The node share and KV-worker count of a process bound to *nodes*, all processes when none is marked. Every process is planned before any spawns, so the counts are final."""
-    with node_assignment_lock:
-        processes_on_node = max(max(node_usage[node] for node in nodes), 1)
-        kv_worker_count = len(kv_process_names) or len(node_by_process_name)
-    return {
-        NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
-        KV_WORKER_COUNT_ENV: str(kv_worker_count),
-    }
-
-
-def explicit_bind_memory_env(env: Mapping[str, str]) -> dict[str, str]:
-    """The memory env of a worker with its own bind list: the bind stays as set, and its share is that of the most crowded node of the range SGLang binds its memory to."""
-    nodes = bound_nodes(env)
-    return memory_share_env(nodes) if nodes else {}
+        return {
+            NODE_SHARE_ENV: f"{1 / processes_on_node:.6f}",
+            KV_WORKER_COUNT_ENV: str(
+                len(self.kv_process_names) or len(sizing_processes)
+            ),
+        }
 
 
 def bound_cpus(env: Mapping[str, str]) -> set[int] | None:
@@ -296,27 +349,13 @@ def bound_cpus(env: Mapping[str, str]) -> set[int] | None:
     raw = env.get(THREADS_BIND_ENV, "").strip()
     if not raw or raw == "all":
         return None
+    else:
+        pass
     try:
         cpus = parse_cpu_list(raw.split("|")[0])
     except ValueError:
         return None
     return cpus or None
-
-
-def read_node_meminfo_kibibytes(node: int) -> dict[str, int] | None:
-    """Fields of /sys/devices/system/node/node<N>/meminfo in kibibytes."""
-    try:
-        with open(f"/sys/devices/system/node/node{node}/meminfo") as meminfo_file:
-            lines = meminfo_file.read().splitlines()
-    except OSError:
-        return None
-    fields_kibibytes: dict[str, int] = {}
-    for line in lines:
-        parts = line.split()
-        # "Node 0 MemTotal:   123 kB"
-        if len(parts) == 5 and parts[4] == "kB":
-            fields_kibibytes[parts[2].rstrip(":")] = int(parts[3])
-    return fields_kibibytes
 
 
 def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
@@ -327,6 +366,8 @@ def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
     cpus = bound_cpus(env if env is not None else os.environ)
     if not cpus:
         return None
+    else:
+        pass
     try:
         node_of_cpu = {cpu: node for cpu, _, _, node in read_lscpu()}
     except (RuntimeError, OSError) as exc:
@@ -336,117 +377,11 @@ def bound_nodes(env: Mapping[str, str] | None = None) -> list[int] | None:
     visible_cpus = cpus & node_of_cpu.keys()
     if not visible_cpus:
         return None
+    else:
+        pass
     first_node = node_of_cpu[min(visible_cpus)]
     last_node = node_of_cpu[max(visible_cpus)]
     return list(range(min(first_node, last_node), max(first_node, last_node) + 1))
-
-
-def bound_node_total_bytes(nodes: list[int]) -> int | None:
-    """Total memory of the nodes, the CPU counterpart of a GPU's total memory; None when a node cannot be read."""
-    total_kibibytes = 0
-    for node in nodes:
-        meminfo = read_node_meminfo_kibibytes(node)
-        if meminfo is None or "MemTotal" not in meminfo:
-            return None
-        total_kibibytes += meminfo["MemTotal"]
-    return total_kibibytes * 1024 if total_kibibytes else None
-
-
-def bound_node_free_bytes(nodes: list[int]) -> int | None:
-    """Memory the nodes can still hand out: MemFree plus inactive file cache, which the kernel reclaims on demand; None when a node cannot be read."""
-    free_kibibytes = 0
-    for node in nodes:
-        meminfo = read_node_meminfo_kibibytes(node)
-        if meminfo is None or "MemFree" not in meminfo:
-            return None
-        free_kibibytes += meminfo["MemFree"] + meminfo.get("Inactive(file)", 0)
-    return free_kibibytes * 1024
-
-
-def process_node_bytes(nodes: list[int]) -> int:
-    """Bytes this process holds on the nodes, from numa_maps; falls back to its RSS."""
-    node_prefixes = tuple(f"N{node}=" for node in nodes)
-    default_page_kibibytes = os.sysconf("SC_PAGE_SIZE") // 1024
-    total_kibibytes = 0
-    try:
-        with open("/proc/self/numa_maps") as numa_maps_file:
-            for line in numa_maps_file:
-                fields = line.split()
-                page_kibibytes = next(
-                    (
-                        int(field.partition("=")[2])
-                        for field in fields
-                        if field.startswith("kernelpagesize_kB=")
-                    ),
-                    default_page_kibibytes,
-                )
-                total_kibibytes += page_kibibytes * sum(
-                    int(field.partition("=")[2])
-                    for field in fields
-                    if field.startswith(node_prefixes)
-                )
-        return total_kibibytes * 1024
-    except (OSError, ValueError):
-        pass
-    with open("/proc/self/status") as status_file:
-        for line in status_file:
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) * 1024
-    return 0
-
-
-def node_memory_share(env: Mapping[str, str] | None = None) -> float:
-    """Share of the bound nodes' memory this process may use, 1 / the processes pinned to its node; 1 when the launcher did not set it."""
-    raw = (env if env is not None else os.environ).get(NODE_SHARE_ENV)
-    if raw is None:
-        return 1.0
-    try:
-        value = float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{NODE_SHARE_ENV} must be a number, got {raw!r}") from exc
-    if not 0.0 < value <= 1.0:
-        raise ValueError(f"{NODE_SHARE_ENV} must be in (0, 1], got {raw!r}")
-    return value
-
-
-def apply_bound_affinity() -> None:
-    """Move the worker onto its bound CPUs before anything creates threads, for workers that never start SGLang's own pinning."""
-    cpus = bound_cpus(os.environ)
-    # Pop even without a bind so the variable never leaks to child processes.
-    launcher_cpus = os.environ.pop(LAUNCHER_CPUS_ENV, "")
-    if cpus is None:
-        return
-    spawned_cpus = os.sched_getaffinity(0)
-    allowed_cpus = parse_cpu_list(launcher_cpus) if launcher_cpus else spawned_cpus
-    try:
-        # SGLang caches the topology intersected with the current affinity, so cache it under the launcher's mask, which the spawn narrowed away.
-        if launcher_cpus:
-            os.sched_setaffinity(0, allowed_cpus)
-        sglang_node_count = len(get_cpu_ids_by_node())
-        omni_node_count = len(numa_nodes())
-    except (RuntimeError, OSError) as exc:
-        logger.warning(f"Could not cache the NUMA topology ({exc}).")
-        if launcher_cpus:
-            os.sched_setaffinity(0, spawned_cpus)
-        return
-    if sglang_node_count != omni_node_count:
-        logger.warning(
-            f"SGLang sees {sglang_node_count} NUMA nodes but {omni_node_count} have allowed CPUs, for example when only some SMT siblings of a core are allowed or SGLang groups CPUs by cache block; its per-node memory budget may be off."
-        )
-    else:
-        pass
-    target_cpus = cpus & allowed_cpus
-    if not target_cpus:
-        logger.warning(
-            "The bound CPUs are outside the launcher's allowed CPUs; keeping the spawned mask."
-        )
-        os.sched_setaffinity(0, spawned_cpus)
-        return
-    try:
-        os.sched_setaffinity(0, target_cpus)
-    except OSError as exc:
-        logger.warning(f"Could not apply the bound CPU range ({exc}).")
-        os.sched_setaffinity(0, spawned_cpus)
 
 
 def node_core_count() -> int | None:
@@ -454,68 +389,6 @@ def node_core_count() -> int | None:
     topology = read_numa_nodes("no per-node thread limit")
     if not topology:
         return None
+    else:
+        pass
     return min(len(parse_cpu_list(ids)) for ids in topology.values()) or None
-
-
-def spans_one_node(cpus: set[int]) -> bool:
-    """Whether the CPUs sit on a single NUMA node; False when the topology cannot be read."""
-    nodes = nodes_of_cpus(cpus)
-    return nodes is not None and len(nodes) <= 1
-
-
-def install_binding_hook() -> bool:
-    """Keep SGLang's thread binding inside the worker's CPUs and thread budget.
-
-    The bind list is cut to the allowed CPUs, and when it sits on one node to OMP_NUM_THREADS of them, before SGLang pins OMP threads to it and sets the thread count to its length. init_cpu_threads_env also pins the main thread to a single core, and every thread created afterwards inherits that mask, so the main thread is widened back to the bound range. OMP workers keep their own per-core affinity, so that does not disturb them.
-    """
-    original = getattr(sglang_bootstrap, "_init_cpu_threads_env", None)
-    if original is None:
-        logger.warning(
-            "SGLang has no _init_cpu_threads_env to hook; the main thread stays pinned to one core after thread binding."
-        )
-        return False
-    if getattr(sglang_bootstrap, WIDEN_HOOK_MARKER, False):
-        return False
-
-    def widen_after_binding(
-        *, local_omp_cpuid: str | list[int] | None, **kwargs
-    ) -> None:
-        if not local_omp_cpuid:
-            original(local_omp_cpuid=local_omp_cpuid, **kwargs)
-            return
-        allowed_cpus = os.sched_getaffinity(0)
-        cpus = (
-            parse_cpu_list(local_omp_cpuid)
-            if isinstance(local_omp_cpuid, str)
-            else set(local_omp_cpuid)
-        ) & allowed_cpus
-        if not cpus:
-            raise RuntimeError(
-                f"The bound CPUs {local_omp_cpuid} are outside the CPUs this worker may use ({sorted(allowed_cpus)})."
-            )
-        # SGLang sets the OMP and torch thread count to the length of the list it pins, so hand it only as many CPUs as the thread budget.
-        # It also derives the memory nodes from the list, so a list spanning nodes is kept whole rather than losing nodes.
-        threads = os.environ.get("OMP_NUM_THREADS", "")
-        pinned = sorted(cpus)
-        if threads.isdigit() and spans_one_node(cpus):
-            pinned = pinned[: max(1, int(threads))]
-        original(
-            local_omp_cpuid=(
-                ",".join(map(str, pinned))
-                if isinstance(local_omp_cpuid, str)
-                else pinned
-            ),
-            **kwargs,
-        )
-        if torch.get_num_threads() != len(pinned):
-            logger.warning(
-                f"SGLang left {torch.get_num_threads()} compute threads for {len(pinned)} pinned CPUs."
-            )
-        try:
-            os.sched_setaffinity(0, cpus)
-        except OSError as exc:
-            logger.warning(f"Could not widen the CPU mask to the bound range ({exc}).")
-
-    sglang_bootstrap._init_cpu_threads_env = widen_after_binding
-    setattr(sglang_bootstrap, WIDEN_HOOK_MARKER, True)
-    return True
