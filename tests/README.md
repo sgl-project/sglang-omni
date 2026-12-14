@@ -385,7 +385,7 @@ Relevant model CI ownership:
   a real WebSocket twice with the same seed and reference voice: frames arrive
   before the 400 ms unit completes, the tail pads to one unit, and the second
   session replays the first byte for byte. Marked `accelerator`; skipped
-  without the checkpoint or `haru-speech`.
+  without the checkpoint.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
@@ -963,7 +963,7 @@ that happened to contain an older version of the test.
   fake session client, and loading a mixture-of-experts checkpoint into a small
   model with bias-selected experts. Runner tests cover which steps replay the
   decode CUDA graph and how conversations borrow codec streams and prompts.
-  Tests run on CPU without model weights and require SGLang and `haru-speech`,
+  Tests run on CPU without model weights and require SGLang,
   but do not start an engine.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
