@@ -30,6 +30,7 @@ from sglang_omni.scheduling.session import (
     SessionHooks,
     SessionScheduler,
 )
+from sglang_omni.utils.device import resolve_concrete_device
 
 FRAME_BYTES = 5120 * 2
 LOOKAHEAD_BYTES = 240 * 2
@@ -294,9 +295,10 @@ def create_scheduler(
     *,
     checkpoint_dir: str | None = None,
     trust_checkpoint_code: bool = False,
-    gpu_id: int = 0,
     device: str | None = None,
+    gpu_id: int | None = None,
 ) -> SessionScheduler:
+    concrete_device = resolve_concrete_device(device, gpu_id)
     if trust_checkpoint_code is not True:
         raise ValueError(
             "set factory.trust_checkpoint_code=true only for a trusted local Fish checkpoint"
@@ -318,7 +320,7 @@ def create_scheduler(
     else:
         pass
     engine_cls = atd_module(package, "streaming_engine").AtdStreamingEngine
-    engine = engine_cls(directory, device=device or f"cuda:{gpu_id}")
+    engine = engine_cls(directory, device=str(concrete_device))
     return SessionScheduler(
         FishAtdHooks(engine), max_open_sessions=1, max_concurrency=1
     )

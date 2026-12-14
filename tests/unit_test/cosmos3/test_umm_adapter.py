@@ -523,7 +523,9 @@ def test_umm_variant_wires_the_controller_and_inline_generation(monkeypatch):
     monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
     # Both ways of selecting the variant reach the lazily imported class.
     monkeypatch.setattr(
-        manager, "resolve_config_cls_for_model_path", lambda _: Cosmos3PipelineConfig
+        manager,
+        "resolve_config_cls_for_model_path",
+        lambda model_path, variant=None: Cosmos3PipelineConfig,
     )
     config = manager.ConfigManager.from_model_path("checkpoint", "umm").config
     assert type(config) is Cosmos3UMMPipelineConfig

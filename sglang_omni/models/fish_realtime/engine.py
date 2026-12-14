@@ -24,6 +24,7 @@ from sglang_omni.scheduling.native_chat_scheduler import (
     native_chat_server_kwargs,
     set_sampling_fields,
 )
+from sglang_omni.utils.device import resolve_concrete_device
 
 
 def completion_for(payload: StagePayload) -> Completion:
@@ -143,13 +144,15 @@ def create_scheduler(
     atd_path: str | None = None,
     text_path: str | None = None,
     trust_checkpoint_code: bool = False,
-    gpu_id: int = 0,
+    device: str | None = None,
+    gpu_id: int | None = None,
     runtime_gpu_ids: list[int] | None = None,
     server_args_overrides: dict[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> FishThinkerScheduler:
     from sglang import Engine
 
+    concrete_device = resolve_concrete_device(device, gpu_id)
     if not (atd_path and text_path and trust_checkpoint_code is True):
         raise ValueError(
             "set thinker.factory.{atd_path,text_path,trust_checkpoint_code} for trusted local checkpoints"
@@ -167,6 +170,11 @@ def create_scheduler(
         )
     else:
         pass
+    if concrete_device.index is None:
+        raise ValueError("The Fish Thinker requires an indexed accelerator")
+    else:
+        pass
+    gpu_id = concrete_device.index
     kwargs = native_chat_server_kwargs(
         text_path,
         gpu_id,
@@ -176,7 +184,7 @@ def create_scheduler(
     )
     # Load the encoder before native sizes its KV pool on the same card.
     frontend = FishFrontend(
-        path, atd_path, trust_checkpoint_code, device=f"cuda:{gpu_id}"
+        path, atd_path, trust_checkpoint_code, device=str(concrete_device)
     )
     engine = Engine(**kwargs)
     try:
