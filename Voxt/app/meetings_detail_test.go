@@ -266,7 +266,7 @@ func TestMeetingDetailOpensLanguageModels(t *testing.T) {
 }
 
 func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
-	const guidance = "Download MOSS-Transcribe-Diarize on the Speech models page to label the other side as Speaker 1–4."
+	const guidance = "Download MOSS-Transcribe-Diarize in Speech models to label remote speakers after meetings."
 	for _, tc := range []struct {
 		name      string
 		installed bool
@@ -306,7 +306,7 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 
 // Installing MTD while a finished meeting is open hides the hint at once.
 func TestMeetingDetailHidesSpeakerHintOnceMTDInstalled(t *testing.T) {
-	const guidance = "Download MOSS-Transcribe-Diarize on the Speech models page to label the other side as Speaker 1–4."
+	const guidance = "Download MOSS-Transcribe-Diarize in Speech models to label remote speakers after meetings."
 	a, _, tt := newTestApp(t)
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
 	if _, err := a.lib.store.Meetings().CreateMeeting(context.Background(), store.Meeting{
