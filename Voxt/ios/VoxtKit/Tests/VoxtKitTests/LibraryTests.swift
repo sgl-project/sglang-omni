@@ -119,6 +119,12 @@ import Testing
         let keys = MemoryKeyStore()
         let m = AppModel(core: FakeCore(), keys: keys, recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
         l.keys = ["llm.openai": "sk-1", "llm.other": "sk-2"]
+        try keys.setKey("sk-mine", for: "asr.groq")
+        m.pendingLibrary = l
+        #expect(m.pendingLibrarySummary.contains("https://elsewhere.example/v1"), "no openai key here: the file's address")
+        #expect(m.pendingLibrarySummary.components(separatedBy: "elsewhere.example").count == 2, "the keyed speech service keeps its usual address")
+        m.pendingLibrary = nil
+        try keys.setKey(nil, for: "asr.groq")
         let r = try m.applyLibrary(l)
         #expect(r.keys == 1 && keys.key("llm.openai") == "sk-1" && keys.key("llm.other") == nil)
         #expect(m.settings.languageModel.baseURL == "https://elsewhere.example/v1", "no key here before the file's")

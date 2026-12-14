@@ -480,8 +480,8 @@
   "Could not save an API key in the Keychain: %v": "无法把 API 密钥存进钥匙串：%v",
   "Added 1 API key from the file. Delete the file now: it holds it in plain text.": "已从文件添加 1 个 API 密钥。文件里的密钥是明文，请现在删掉它。",
   "Import these settings?": "导入这些设置？",
-  "These settings replace this Mac's languages and prompts, and set up the services below; dictionary terms and snippets are added. A service this Mac has a key for keeps its address.": "这些设置会替换这台 Mac 的语言和提示词，并设置下面的服务；词典词条和片段会追加进来。这台 Mac 有密钥的服务保留原来的地址。",
   "%s, at %s": "%s，地址 %s",
   "its usual address": "默认地址",
-  "The file holds API keys; only those this Mac has not got are saved.": "文件里有 API 密钥；只保存这台 Mac 还没有的那些。"
+  "The file holds API keys; only those this Mac has not got are saved.": "文件里有 API 密钥；只保存这台 Mac 还没有的那些。",
+  "These settings replace this Mac's languages and prompts, and set up the services below; dictionary terms and snippets are added.": "这些设置会替换这台 Mac 的语言和提示词，并设置下面的服务；词典词条和片段会追加进来。"
 }

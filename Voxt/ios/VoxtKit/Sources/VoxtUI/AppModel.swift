@@ -224,7 +224,7 @@ public final class AppModel: ObservableObject {
     /// none for.
     func applyLibrary(_ library: Library) throws -> LibraryImport {
         var next = settings
-        var result = next.apply(library, hasKey: { !(keys.key($0) ?? "").isEmpty }) // before the file's keys go in
+        var result = next.apply(library, hasKey: hasKey) // before the file's keys go in
         for (account, key) in (library.keys ?? [:]).sorted(by: { $0.key < $1.key })
         where !key.isEmpty && (keys.key(account) ?? "").isEmpty && Self.libraryAccounts(next).contains(account) { // a key set here stays
             try keys.setKey(key, for: account)
@@ -234,6 +234,8 @@ public final class AppModel: ObservableObject {
         saveNow()
         return result
     }
+
+    private func hasKey(_ account: String) -> Bool { !(keys.key(account) ?? "").isEmpty }
 
     /// The Keychain accounts of the services s uses: the only keys a file may bring.
     static func libraryAccounts(_ s: AppSettings) -> [String] {
@@ -274,7 +276,7 @@ public final class AppModel: ObservableObject {
     /// picker on a row inside a Form never appears).
     @Published public var choosingLibrary = false
     /// A library file read and waiting for the user's yes (RootView asks).
-    @Published public private(set) var pendingLibrary: Library?
+    @Published public internal(set) var pendingLibrary: Library?
 
     /// Reads the library file at url and asks before taking it: a file
     /// from AirDrop must not change the settings unseen.
@@ -290,7 +292,7 @@ public final class AppModel: ObservableObject {
     var pendingLibrarySummary: String {
         guard let l = pendingLibrary else { return "" }
         var next = settings
-        _ = next.apply(l)
+        _ = next.apply(l, hasKey: hasKey) // the addresses the import will use
         var lines = [L("These settings replace this iPhone's languages, prompts and models; dictionary terms and snippets are added.")]
         if l.languageModel != nil {
             let name = presets.first { $0.id == next.languageModel.preset }?.name ?? next.languageModel.preset

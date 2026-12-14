@@ -23,6 +23,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 var chooseLibraryFile = func(a *app, then func(string)) {
@@ -74,33 +75,54 @@ func (a *app) importLibrary() {
 // importSettings reads a library file (another Mac's export, or the
 // iPhone's) and asks before confirmSettingsImport merges it.
 func (a *app) importSettings() {
+	kr := a.keys
 	chooseLibraryFile(a, func(src string) {
 		a.async(func() {
 			lib, err := datadir.ReadPortable(context.Background(), src)
+			keyed := map[string]bool{}
+			for kind, list := range map[local.Kind][]settings.Provider{local.LLM: lib.Settings.LLM, local.ASR: lib.Settings.ASR} {
+				for _, p := range list {
+					if v, _ := kr.Get(providers.Account(kind, p.ID)); v != "" {
+						keyed[providers.Account(kind, p.ID)] = true
+					}
+				}
+			}
 			a.post(func() {
 				if err != nil {
 					a.toast(i18n.T("Could not import: %v", err))
 					return
 				}
-				a.settingsFile = &lib
+				a.settingsFile, a.settingsKeyed = &lib, keyed
 			})
 		})
 	})
 }
 
-// settingsImportText says what importing lib changes: the services it
-// sets up, with the address each will use.
-func settingsImportText(lib *datadir.PortableLibrary) string {
+// settingsImportText says what importing lib into s changes: the
+// services it sets up, each with the address it will use (keyed: the
+// accounts that hold a key here, as confirmSettingsImport applies it).
+func settingsImportText(lib *datadir.PortableLibrary, s settings.Settings, keyed map[string]bool) string {
 	if lib == nil {
 		return ""
 	}
-	lines := []string{i18n.T("These settings replace this Mac's languages and prompts, and set up the services below; dictionary terms and snippets are added. A service this Mac has a key for keeps its address.")}
-	for _, p := range append(slices.Clone(lib.Settings.LLM), lib.Settings.ASR...) {
-		at := p.Endpoint
+	s.Providers.LLM, s.Providers.ASR = slices.Clone(s.Providers.LLM), slices.Clone(s.Providers.ASR)
+	lib.Settings.ApplyKeys(&s, func(acct string) bool { return keyed[acct] })
+	lines := []string{i18n.T("These settings replace this Mac's languages and prompts, and set up the services below; dictionary terms and snippets are added.")}
+	line := func(name string, list []settings.Provider, id string) {
+		at := ""
+		if i := slices.IndexFunc(list, func(p settings.Provider) bool { return p.ID == id }); i >= 0 {
+			at = list[i].Endpoint
+		}
 		if at == "" {
 			at = i18n.T("its usual address")
 		}
-		lines = append(lines, i18n.T("%s, at %s", p.ID, at))
+		lines = append(lines, i18n.T("%s, at %s", name, at))
+	}
+	for _, p := range lib.Settings.LLM {
+		line(uitext.PresetName(p.ID), s.Providers.LLM, p.ID)
+	}
+	for _, p := range lib.Settings.ASR {
+		line(uitext.SpeechName(p.ID), s.Providers.ASR, p.ID)
 	}
 	if len(lib.Keys) > 0 {
 		lines = append(lines, i18n.T("The file holds API keys; only those this Mac has not got are saved."))
@@ -112,8 +134,8 @@ func settingsImportText(lib *datadir.PortableLibrary) string {
 // terms and snippets into this Mac's when yes; history, meetings and
 // other settings stay.
 func (a *app) confirmSettingsImport(yes bool) {
-	file := a.settingsFile
-	a.settingsFile = nil
+	file, keyed := a.settingsFile, a.settingsKeyed
+	a.settingsFile, a.settingsKeyed = nil, nil
 	if !yes || file == nil {
 		return
 	}
@@ -126,15 +148,6 @@ func (a *app) confirmSettingsImport(yes bool) {
 		var err error
 		if !loaded {
 			stored, err = readSnippets(ctx, docs)
-		}
-		// Which services keep this Mac's address: asked before the file's keys go in.
-		keyed := map[string]bool{}
-		for kind, list := range map[local.Kind][]settings.Provider{local.LLM: lib.Settings.LLM, local.ASR: lib.Settings.ASR} {
-			for _, p := range list {
-				if v, _ := kr.Get(providers.Account(kind, p.ID)); v != "" {
-					keyed[providers.Account(kind, p.ID)] = true
-				}
-			}
 		}
 		terms := 0
 		var keys []string

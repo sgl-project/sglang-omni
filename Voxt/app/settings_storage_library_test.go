@@ -225,15 +225,19 @@ func TestImportSettingsAsksAndKeepsKeyedAddresses(t *testing.T) {
 		{ID: "deepseek", Endpoint: "https://elsewhere.example/v1"},
 		{ID: "openrouter", Endpoint: "https://relay.example/v1"},
 	}}}
-	b.settingsFile = &lib
-	if txt := settingsImportText(b.settingsFile); !strings.Contains(txt, "openrouter, at https://relay.example/v1") {
-		t.Fatalf("the question: %q", txt)
+	keyed := map[string]bool{"llm.openai": true, "llm.deepseek": true}
+	b.settingsFile, b.settingsKeyed = &lib, keyed
+	txt := settingsImportText(b.settingsFile, b.prefs, b.settingsKeyed)
+	for _, want := range []string{"OpenAI, at https://api.openai.com/v1", "OpenRouter, at https://relay.example/v1"} {
+		if !strings.Contains(txt, want) || strings.Count(txt, "elsewhere.example") != 0 {
+			t.Fatalf("the question says %q, wants %q and none of the file's addresses for keyed services", txt, want)
+		}
 	}
 	b.confirmSettingsImport(false)
 	if b.settingsFile != nil || len(b.prefs.Providers.LLM) != 1 {
 		t.Fatalf("a no changed things: %+v", b.prefs.Providers.LLM)
 	}
-	b.settingsFile = &lib
+	b.settingsFile, b.settingsKeyed = &lib, keyed
 	b.confirmSettingsImport(true)
 	got := map[string]string{}
 	eventually(t, "the import", func() bool {

@@ -40,8 +40,11 @@ type storageState struct {
 	// settingsFile is a library file read by Import settings, waiting
 	// for the user's yes (storageDialogs asks).
 	settingsFile *datadir.PortableLibrary
-	stLoading    bool
-	stLoc        datadir.Location
+	// settingsKeyed: the Keychain accounts of settingsFile's services
+	// that hold a key on this Mac, read with it (they keep their address).
+	settingsKeyed map[string]bool
+	stLoading     bool
+	stLoc         datadir.Location
 
 	moving     bool
 	moveDone   int64
@@ -359,7 +362,7 @@ func (a *app) storageSettingsModel() settingsStorageViewState {
 		PreviousDirectory: a.stLoc.Previous, FailedMove: a.stLoc.Failed, CanOpen: a.win != nil,
 		Report: a.stReport, MoveError: a.moveErr, Moving: a.moving,
 		MoveDone: a.moveDone, MoveTotal: a.moveTotal, MoveTo: a.moveTo, CanCancelMove: a.moveCancel != nil,
-		SettingsImportText: settingsImportText(a.settingsFile),
+		SettingsImportText: settingsImportText(a.settingsFile, a.prefs, a.settingsKeyed),
 		ResetAsk:           a.resetAsk, ResetText: a.resetText, Erasing: a.erasing,
 		KeptModelsText: keptModelsText(a.eraseKept, a.eraseKeptBytes), ModelDirectory: a.models.Hub(),
 		FamilyOthers: a.familyOthers(), CanChangeModelFolder: canChangeModels, ModelBackup: modelBackup,
