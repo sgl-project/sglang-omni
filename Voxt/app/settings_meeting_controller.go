@@ -7,6 +7,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -49,7 +50,13 @@ func (a *app) meetingSettingsModel() settingsMeetingViewState {
 	readyASR := a.installed(local.ASR)
 	shownASR := slices.DeleteFunc(slices.Clone(readyASR), func(model local.Model) bool { return a.modelHidden(model.ID) })
 	automaticASR, _ := local.Choose(a.meetingAutomaticASR(readyASR), "")
+	speakerStatus := a.modelStatus[models.SpeakerDiarization]
+	percent := 0
+	if speakerStatus.Total > 0 {
+		percent = int(min(speakerStatus.Done*100/speakerStatus.Total, 100))
+	}
 	return buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
+		SpeakerReady: speakerStatus.Installed, SpeakerOnDisk: speakerStatus.OnDisk, SpeakerDownloading: speakerStatus.Downloading, SpeakerProgress: percent, SpeakerFailed: speakerStatus.Err != nil,
 		Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
 		AutomaticTranslate: session.TranslateTarget(a.prefs, i18n.Locale(), ""),
 	})

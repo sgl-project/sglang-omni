@@ -69,6 +69,8 @@ func (a *app) openMeetings() {
 		VAD:           a.meetingVAD(),
 		Compress:      macx.EncodeAAC,
 		Decode:        macx.ReadAudioFile,
+		SpeakerModel:  meetingSpeakerModel{services: a.local},
+		SpeakerReady:  a.meetingSpeakerReady,
 		LLM: func(ctx context.Context, id string) (meeting.SummaryChat, error) {
 			chat, _, err := a.local.LLM(ctx, id)
 			return chat, err

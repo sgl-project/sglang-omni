@@ -352,7 +352,11 @@ type MeetingQuery struct {
 // Meetings stores meeting metadata and segments (no call site in C1-1b-store).
 type Meetings interface {
 	CreateMeeting(ctx context.Context, m Meeting) (Meeting, error)
+	// UpdateMeeting saves the live names when recording ends. Later metadata
+	// snapshots cannot overwrite names edited in the meantime.
 	UpdateMeeting(ctx context.Context, m Meeting) error
+	// RenameSpeakers updates only the supplied voices. An empty name clears it.
+	RenameSpeakers(ctx context.Context, id string, names map[string]string) error
 	AppendSegments(ctx context.Context, seq int64, segs []MeetingSegment) error
 	UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.

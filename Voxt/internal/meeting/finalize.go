@@ -26,13 +26,22 @@ var ErrFinalizeRetry = errors.New("meeting: final pass incomplete")
 
 // FinalizePass reruns file-mode ASR on the archived tracks and replaces live segments (C1-3a).
 func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress func(float64)) error {
-	if cfg.Settings().NoFinalPass {
+	prefs := cfg.Settings()
+	if prefs.NoFinalPass {
 		return nil
 	}
 	mode := fromStoreMode(mt.Mode)
 	sources := mode.Sources()
 	if len(sources) == 0 {
 		return nil
+	}
+	current, previous, err := cfg.Store.Meeting(ctx, mt.ID)
+	if err != nil {
+		return err
+	}
+	var kept []Segment
+	if cfg.preserveLiveSpeakers && mode.Diarize() {
+		kept = labeledSystemTrack(previous)
 	}
 	audioDir := filepath.Join(cfg.Dir, mt.Audio)
 	var holdRelease func()
@@ -52,6 +61,10 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	live := cfg.livePieces
 	if live != nil && live.meeting != mt.ID {
 		live = nil
+	}
+	mtdReady := prefs.Speakers && cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
+	if kept != nil && (!mtdReady || live.has(SourceSystem)) {
+		sources = []Source{SourceMic}
 	}
 	found := map[Source]*trackSpeech{}
 	speechTotal := 0
@@ -120,12 +133,25 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	tookRecognise := time.Since(start) - tookSpeech
 	// Speech from the speakers reaches the microphone too (#3982).
 	mic, micOK := done[SourceMic]
-	if sys, ok := done[SourceSystem]; ok && micOK {
+	sys := done[SourceSystem]
+	if kept != nil {
+		sys = kept
+	}
+	if micOK && len(sys) > 0 {
 		done[SourceMic] = dropEchoes(mic, sys)
 	}
 	for _, src := range sources {
 		segs, ok := done[src]
 		if !ok {
+			continue
+		}
+		keepLiveSpeakers(segs, src, previous, speakerNames(current.Speakers))
+		if src == SourceSystem && kept != nil {
+			if writer, ok := cfg.Store.(segmentSpeakerWriter); ok {
+				if err := writer.UpdateSegmentSpeakers(ctx, mt.Seq, missingSpeakerLabels(previous, segs)); err != nil && first == nil {
+					first = err
+				}
+			}
 			continue
 		}
 		rows := make([]store.MeetingSegment, 0, len(segs))

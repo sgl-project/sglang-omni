@@ -82,6 +82,9 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	}
 	m.mu.Lock()
 	cfg := m.cfg
+	// The manager may already be recording another meeting. FinalizePass
+	// checks the stored labels of the meeting that actually ended.
+	cfg.preserveLiveSpeakers = true
 	m.mu.Unlock()
 	cfg.livePieces, cfg.correctOverlap = m.piecesFor(mt.ID), m.overlapFor(mt.ID)
 	err := FinalizePass(ctx, cfg, mt, m.finalizeProgress(mt.ID))

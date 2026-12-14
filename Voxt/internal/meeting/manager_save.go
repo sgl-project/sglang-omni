@@ -72,7 +72,7 @@ func (m *Manager) Save(ctx context.Context, id string) error {
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: m.cfg.Now(),
 		Status: store.MeetingDone, Mode: toStoreMode(m.mode),
-		DurationMS: elapsed.Milliseconds(), Audio: m.id,
+		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
 	if m.snap.Mistake && m.cfg.Privacy().KeepHistory {
 		// It asked only because little was heard: kept, it is filed as

@@ -330,6 +330,9 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		m.noteMicText() // the microphone works; it heard the speakers
 		return
 	}
+	if seg.Source == SourceSystem && seg.Speaker == "" && !m.snap.SpeakerFailed {
+		seg.Speaker = m.acoustic.slots[m.acoustic.slotForRange(seg.Start, seg.End)]
+	}
 	idx := m.segIdx
 	m.segIdx++
 	seg.StoreIdx = idx // before the snapshot's copy: translations find lines by it
@@ -357,6 +360,19 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		defer m.segWrites.Done()
 		ctx := context.Background()
 		_ = m.cfg.Store.AppendSegments(ctx, seq, []store.MeetingSegment{seg.Row()})
+		// Audio classification can finish while the first insert is in
+		// flight. Recheck after it so an earlier UPDATE cannot be lost.
+		m.mu.Lock()
+		labels := map[int]string{}
+		if m.seq == seq {
+			for _, current := range m.snap.Segments {
+				if current.StoreIdx == seg.StoreIdx && current.Speaker != "" {
+					labels[current.StoreIdx] = current.Speaker
+				}
+			}
+		}
+		m.mu.Unlock()
+		m.writeSpeakerLabels(seq, labels)
 		if tr != nil && strings.TrimSpace(target) != "" {
 			tr.Enqueue([]Segment{seg})
 		}

@@ -66,8 +66,12 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not active")
 	}
+	changeSpeakers := m.mode.Diarize() != mode.Diarize()
 	m.mode = mode
 	m.snap.Mode = mode
+	if changeSpeakers {
+		m.switchSpeakerModeLocked()
+	}
 	m.dropTracksLocked(dropped)
 	s := m.snap
 	m.mu.Unlock()

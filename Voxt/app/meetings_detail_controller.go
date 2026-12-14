@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,6 +109,10 @@ func (a *app) followMeeting(snapshot, previous meeting.Snapshot) {
 	if snapshot.State != previous.State {
 		a.loadMeetingDetail(snapshot.ID)
 		return
+	}
+	if !maps.Equal(snapshot.Speakers, previous.Speakers) {
+		detail.meeting.Speakers = meetingSpeakerNames(snapshot.Speakers)
+		a.rebuildMeetingDetail()
 	}
 	if slices.Equal(snapshot.Segments, previous.Segments) {
 		return
@@ -348,4 +354,26 @@ func (a *app) meetingFinishingSince(id string) time.Time {
 		return time.Time{}
 	}
 	return a.meetSnap.Since
+}
+
+func meetingSpeakerNames(names map[string]string) string {
+	b, _ := json.Marshal(names) // a string-to-string map is always encodable
+	return string(b)
+}
+
+// renameMeetingSpeakers saves names the user typed for numbered voices, during
+// the meeting (the overlay follows at once) or on a finished meeting.
+func (a *app) renameMeetingSpeakers(id string, names map[string]string) {
+	if a.meetMgr == nil || len(names) == 0 {
+		return
+	}
+	a.async(func() {
+		if err := a.meetMgr.RenameSpeakers(context.Background(), id, names); err != nil {
+			a.post(func() {
+				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "speaker names: " + err.Error()})
+			})
+			return
+		}
+		a.post(func() { a.meetingUpdated(id) })
+	})
 }

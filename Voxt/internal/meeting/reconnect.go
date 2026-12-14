@@ -58,13 +58,7 @@ func (m *Manager) handleTrackLost(ctx context.Context, src Source) {
 
 func (m *Manager) degradeOrInterrupt(ctx context.Context, src Source) {
 	m.mu.Lock()
-	other := otherSource(src)
-	otherUp := m.tracks[other] != nil
-	mode := m.mode
-	m.mu.Unlock()
-
-	if mode == ModeMeeting && otherUp {
-		m.mu.Lock()
+	if m.mode == ModeMeeting && m.tracks[otherSource(src)] != nil {
 		problem := &Problem{Key: ProblemKeyTrackDegraded + string(src)}
 		if src == SourceSystem {
 			m.mode = ModeRecording
@@ -73,10 +67,12 @@ func (m *Manager) degradeOrInterrupt(ctx context.Context, src Source) {
 		}
 		m.snap.Mode = m.mode
 		delete(m.tracks, src)
+		m.switchSpeakerModeLocked()
 		m.mu.Unlock()
 		m.refreshProblem(problem)
 		return
 	}
+	m.mu.Unlock()
 	_ = m.interrupt(ctx, "")
 }
 
@@ -101,6 +97,7 @@ func (m *Manager) interrupt(ctx context.Context, id string) error {
 		return nil
 	}
 	m.stopAllTracksLocked()
+	m.stopVoiceLocked()
 	if m.archive != nil {
 		_ = m.archive.Close()
 	}
@@ -112,7 +109,7 @@ func (m *Manager) interrupt(ctx context.Context, id string) error {
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
 		Status: store.MeetingInterrupted, Mode: toStoreMode(m.mode),
-		DurationMS: elapsed.Milliseconds(), Audio: m.id,
+		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
 	m.state = StateInterrupted
 	m.snap.State = StateInterrupted

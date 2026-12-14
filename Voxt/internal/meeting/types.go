@@ -10,6 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
@@ -97,11 +98,15 @@ type Snapshot struct {
 	Quiet time.Duration
 	// Levels are each track's last session.Bars input levels as bar
 	// heights (session.Level), oldest first: its waveform.
-	Levels    map[Source][]float64
-	Live      map[Source]string
-	Segments  []Segment
-	Translate string
-	Problem   *Problem
+	Levels        map[Source][]float64
+	Live          map[Source]string
+	Speakers      map[string]string
+	LiveSpeakers  map[Source]string
+	SpeakerFailed bool // stop name polling even when a higher-priority warning is visible
+	SpeakerAt     time.Duration
+	Segments      []Segment
+	Translate     string
+	Problem       *Problem
 	// Mistake: it asks (StateAsking) because it ended with hardly anything
 	// heard, not because history is off (mistake.go).
 	Mistake bool
@@ -135,6 +140,10 @@ type Config struct {
 	ModelHold local.Holder
 	// ASR resolves live recognition per track; nil keeps WAV-only capture (tests).
 	ASR func(ctx context.Context, src Source) (TrackASR, error)
+	// SpeakerModel identifies system-audio voices independently of ASR and
+	// meeting-window visibility; nil disables live acoustic labels.
+	SpeakerModel speaker.Model
+	SpeakerReady func() bool
 	// Diarizer resolves MOSS-Transcribe-Diarize for the system track's final
 	// pass; a nil diarizer keeps the selected model's plain transcription.
 	Diarizer func(ctx context.Context) (asr.Diarizer, error)
@@ -165,6 +174,9 @@ type Config struct {
 	// livePieces carries the tracks recognised while the meeting recorded
 	// to the final pass, which recognises only what follows; Start arms it.
 	livePieces *livePieces
+	// Automatic finalization preserves a live acoustic transcript instead
+	// of replacing its identities with an untimed or four-speaker pass.
+	preserveLiveSpeakers bool
 	// MainLanguage names the user's primary language for summary prompts;
 	// "" writes them in the transcript's language.
 	MainLanguage func() string
