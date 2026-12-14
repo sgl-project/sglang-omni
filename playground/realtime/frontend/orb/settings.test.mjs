@@ -16,7 +16,7 @@ const PRESETS = {
   omni: [],
 };
 const PRESET_AUDIO = { ref_audio: { name: "ref_minicpm_signature.wav", data: Buffer.from(new Float32Array(PRESET_SAMPLES).buffer).toString("base64"), duration: PRESET_SAMPLES.length / 16000 } };
-const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
+const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset"];
 
 class FakeElement {
   constructor(id) {
@@ -102,6 +102,12 @@ function typeThreshold(ui, threshold) {
   ui.setThreshold.listeners.change();
 }
 
+function typeMinSpeech(ui, minSpeechMs) {
+  ui.setMinSpeech.value = minSpeechMs;
+  ui.setMinSpeech.listeners.input();
+  ui.setMinSpeech.listeners.change();
+}
+
 // The session.update the page sends for the current settings, through the same DuplexSession app.js uses, as it goes on the wire.
 function sessionUpdate(settings) {
   const sent = [];
@@ -121,12 +127,15 @@ test("Fish sends only the selected turn type even with saved VAD overrides", asy
   const { settings, ui } = await createSettings(CAPABILITIES.fish_realtime);
   assert.deepEqual(optionValues(ui.setTurnType), ["", "semantic_vad", "server_vad"]);
   typeThreshold(ui, "0.7");
+  typeMinSpeech(ui, "96");
   await choose(ui, "setEagerness", "high");
   assert.deepEqual(sessionUpdate(settings), { output_modalities: ["audio"] });
 
   await choose(ui, "setTurnType", "semantic_vad");
   assert.equal(ui.eagernessRow.hidden, true);
   assert.equal(ui.setThreshold.closest("label").hidden, true);
+  assert.equal(ui.setMinSpeech.closest("label").hidden, true);
+  assert.equal(ui.minSpeechHint.hidden, true);
   assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
 
   await choose(ui, "setTurnType", "server_vad");
@@ -270,6 +279,24 @@ test("the speech threshold reaches the VAD under any turn type, survives a reloa
   typeThreshold(ui, "-0.3");
   assert.equal(sessionUpdate(settings).audio.input.turn_detection.threshold, 0);
   typeThreshold(ui, "");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
+});
+
+test("the minimum speech reaches the VAD under any turn type, survives a reload, is kept between 0 and 1000 ms in the field and on the wire, and an emptied field sends nothing", async () => {
+  const { settings, ui, storage } = await createSettings(CAPABILITIES.streaming_cascade);
+  typeMinSpeech(ui, "96");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { min_speech_duration_ms: 96 } } });
+  assert.equal((await createSettings(CAPABILITIES.streaming_cascade, { storage })).ui.setMinSpeech.value, "96");
+  await choose(ui, "setTurnType", "semantic_vad");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad", min_speech_duration_ms: 96 } } });
+  typeMinSpeech(ui, "5000");
+  assert.equal(ui.setMinSpeech.value, "1000");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 1000);
+  typeMinSpeech(ui, "1e2");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 100);
+  typeMinSpeech(ui, "-32");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 0);
+  typeMinSpeech(ui, "");
   assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
 });
 
