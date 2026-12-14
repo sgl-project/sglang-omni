@@ -7,7 +7,9 @@ Run from the repository root:
 
 The command reads git history and writes a bundle plus a report. The
 ``replay`` command runs a list of historical cases the same way and
-scores the findings against the defects a human review found.
+scores the findings against the defects a human review found; ``mine``
+drafts those cases from the review history of merged pull requests, and
+``compare`` sets the figures of several replay runs side by side.
 It does not approve, merge, or close a pull request, and it does not run
 scripts from the pull request.
 """
@@ -17,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -26,13 +29,22 @@ from scripts.docs_review.evaluate import (
     EvaluationThresholds,
     evaluate_samples,
 )
+from scripts.docs_review.mine import (
+    GhClient,
+    discover_pull_requests,
+    draft_cases,
+    fetch_record,
+    merge_cases,
+    write_cases,
+)
 from scripts.docs_review.models import (
     BudgetConfig,
     CheckRecord,
     ModelSettings,
     ReviewRequest,
 )
-from scripts.docs_review.replay import load_cases, run_replay
+from scripts.docs_review.policy import CONTRIBUTOR_CHECKLIST
+from scripts.docs_review.replay import compare_runs, load_cases, load_run, run_replay
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
 
@@ -62,11 +74,26 @@ def run_command(argv: list[str] | None) -> int:
     evaluate_parser.add_argument("--output-directory", required=True, type=Path)
     replay_parser = subcommands.add_parser("replay")
     add_replay_arguments(replay_parser)
+    mine_parser = subcommands.add_parser("mine")
+    add_mine_arguments(mine_parser)
+    compare_parser = subcommands.add_parser("compare")
+    compare_parser.add_argument(
+        "--run",
+        action="append",
+        required=True,
+        type=Path,
+        help="Output directory of a replay run; repeat for each run.",
+    )
+    compare_parser.add_argument("--output", required=True, type=Path)
     parsed = parser.parse_args(argv)
     if parsed.command == "review":
         return run_review_command(parsed)
     elif parsed.command == "replay":
         return run_replay_command(parsed)
+    elif parsed.command == "mine":
+        return run_mine_command(parsed)
+    elif parsed.command == "compare":
+        return run_compare_command(parsed)
     else:
         return run_evaluate_command(parsed)
 
@@ -140,6 +167,100 @@ def run_review_command(parsed: argparse.Namespace) -> int:
         render_markdown(result.report), encoding="utf-8"
     )
     print(output_directory / "report.md")
+    return 0
+
+
+def add_mine_arguments(mine_parser: argparse.ArgumentParser) -> None:
+    mine_parser.add_argument(
+        "--repo", default="sgl-project/sglang-omni", help="GitHub owner/name."
+    )
+    mine_parser.add_argument(
+        "--repository",
+        required=True,
+        type=Path,
+        help="Local clone used to fetch reviewed commits and find merge bases.",
+    )
+    mine_parser.add_argument("--remote", default="origin")
+    mine_parser.add_argument(
+        "--pull-request",
+        action="append",
+        type=int,
+        default=[],
+        help="Pull request to mine; repeat for several.",
+    )
+    mine_parser.add_argument(
+        "--discover",
+        type=int,
+        default=0,
+        help="Also scan this many of the newest merged pull requests for "
+        "documentation review comments.",
+    )
+    mine_parser.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="Case file to create or extend; adjudications already in it are kept.",
+    )
+    mine_parser.add_argument(
+        "--split-date",
+        default="2026-11-25T00:00:00Z",
+        help="Pull requests merged before this time are the calibration split.",
+    )
+    mine_parser.add_argument(
+        "--ignore-rule",
+        action="append",
+        default=None,
+        help="Rule whose findings are not scored; default CONTRIBUTOR_CHECKLIST.",
+    )
+
+
+def run_mine_command(parsed: argparse.Namespace) -> int:
+    client = GhClient()
+    numbers = list(parsed.pull_request)
+    if parsed.discover:
+        numbers.extend(discover_pull_requests(client, parsed.repo, parsed.discover))
+    else:
+        pass
+    numbers = sorted(set(numbers))
+    if not numbers:
+        raise ValueError("name a --pull-request or ask to --discover")
+    else:
+        pass
+    split_date = datetime.fromisoformat(parsed.split_date.replace("Z", "+00:00"))
+    ignored = parsed.ignore_rule or [CONTRIBUTOR_CHECKLIST]
+    existing = (
+        load_cases(parsed.output, allow_unadjudicated=True)
+        if parsed.output.exists()
+        else []
+    )
+    drafts = []
+    for number in numbers:
+        record = fetch_record(client, parsed.repo, number)
+        drafts.extend(
+            draft_cases(
+                record,
+                parsed.repository,
+                parsed.remote,
+                split_date,
+                ignored,
+                warn=lambda message: print(message, file=sys.stderr),
+            )
+        )
+    cases = merge_cases(existing, drafts)
+    write_cases(parsed.output, cases)
+    pending = sum(len(case.unadjudicated) for case in cases)
+    print(
+        f"{len(cases)} cases from {len({c.pull_request_number for c in cases})} "
+        f"pull requests written to {parsed.output}; {pending} comments to adjudicate"
+    )
+    return 0
+
+
+def run_compare_command(parsed: argparse.Namespace) -> int:
+    runs = [load_run(directory) for directory in parsed.run]
+    parsed.output.parent.mkdir(parents=True, exist_ok=True)
+    parsed.output.write_text(compare_runs(runs), encoding="utf-8")
+    print(parsed.output)
     return 0
 
 

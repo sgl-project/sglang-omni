@@ -5,15 +5,29 @@ A replay case pins a pull request to the revision a human reviewed, the
 materials that existed at the review cutoff, and the defects the human
 review found. The reviewer sees only those materials. Its findings are
 matched to the labeled defects by file, rule and line overlap, and the
-result is scored with the evaluation module. The summary records the
-model, its settings and the prompt and policy versions, so a run is a
-named baseline that a later run can be compared with.
+result is scored with the evaluation module, in total and per split.
+
+A case belongs to the ``calibration`` or the ``held_out`` split. Figures
+on the held-out split are the ones to quote; the calibration split is
+the one a reviewer's prompt or skill may have been tuned on.
+
+A human review comment is labeled a ``defect`` (the reviewer should find
+it), a ``nit`` (a finding there counts neither way) or ``skip`` (not a
+defect; a finding there is a false positive). Cases still marked
+``unadjudicated`` are refused, so the checked-in dataset is always one
+a person has read.
+
+The summary records the model, its settings and the prompt and policy
+versions, so a run is a named baseline that a later run can be compared
+with; ``compare_runs`` sets several such runs side by side.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +56,10 @@ from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import run_review
 
 MaterialKind = Literal["pull_request", "comment", "evidence"]
+Split = Literal["calibration", "held_out"]
+SPLITS: tuple[Split, ...] = ("calibration", "held_out")
+DefectKind = Literal["defect", "nit", "skip", "unadjudicated"]
+ANY_RULE = "ANY"
 
 
 class ReplayMaterial(BaseModel):
@@ -53,15 +71,22 @@ class ReplayMaterial(BaseModel):
 
 
 class ReplayDefect(BaseModel):
-    """A defect the human review found, anchored to lines of one file."""
+    """A human review comment, anchored to lines of one file.
+
+    ``rule_id`` names the rule a matching finding should cite; ``None``
+    accepts a finding under any rule on the same lines. ``kind`` is what
+    the adjudication decided the comment was.
+    """
 
     defect_id: str = Field(min_length=1, pattern=r"\S")
-    rule_id: str
+    rule_id: str | None = None
     file_path: str
     line_start: int = Field(ge=1)
     line_end: int = Field(ge=1)
     accepted_rule_ids: list[str] = Field(default_factory=list)
+    kind: DefectKind = "defect"
     note: str = ""
+    source: str = ""
 
     @model_validator(mode="after")
     def check_line_order(self) -> ReplayDefect:
@@ -71,17 +96,22 @@ class ReplayDefect(BaseModel):
             return self
 
     def accepts(self, finding: Finding) -> bool:
-        rule_ids = {self.rule_id, *self.accepted_rule_ids}
+        if self.rule_id is None:
+            rule_matches = True
+        else:
+            rule_matches = finding.rule_id in {self.rule_id, *self.accepted_rule_ids}
         return (
             finding.file_path == self.file_path
-            and finding.rule_id in rule_ids
+            and rule_matches
             and finding.line_start <= self.line_end
             and finding.line_end >= self.line_start
         )
 
     def labeled(self) -> EvaluationDefect:
         return EvaluationDefect(
-            defect_id=self.defect_id, rule_id=self.rule_id, file_path=self.file_path
+            defect_id=self.defect_id,
+            rule_id=self.rule_id or ANY_RULE,
+            file_path=self.file_path,
         )
 
 
@@ -93,6 +123,9 @@ class ReplayCase(BaseModel):
     base_commit_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
     head_commit_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
     review_cutoff_time: datetime
+    split: Split = "held_out"
+    title: str = ""
+    merged_at: datetime | None = None
     labeled_defects: list[ReplayDefect] = Field(default_factory=list)
     materials: list[ReplayMaterial] = Field(default_factory=list)
     ignored_rule_ids: list[str] = Field(default_factory=list)
@@ -106,6 +139,18 @@ class ReplayCase(BaseModel):
             raise ValueError(f"{self.sample_id}: defect ids must be distinct")
         else:
             return self
+
+    @property
+    def defects(self) -> list[ReplayDefect]:
+        return [d for d in self.labeled_defects if d.kind == "defect"]
+
+    @property
+    def nits(self) -> list[ReplayDefect]:
+        return [d for d in self.labeled_defects if d.kind == "nit"]
+
+    @property
+    def unadjudicated(self) -> list[ReplayDefect]:
+        return [d for d in self.labeled_defects if d.kind == "unadjudicated"]
 
     def visible_text(self, kind: MaterialKind) -> str:
         bodies = [
@@ -125,29 +170,70 @@ class CaseResult:
     matched: list[str] = field(default_factory=list)
     missed: list[str] = field(default_factory=list)
     extra: list[Finding] = field(default_factory=list)
+    neutral: list[Finding] = field(default_factory=list)
     ignored: list[Finding] = field(default_factory=list)
+    latency_seconds: float = 0.0
+    request_count: int | None = None
 
     @property
     def complete(self) -> bool:
         return self.report.execution == "complete"
+
+    def summary(self) -> dict[str, object]:
+        return {
+            "sample_id": self.case.sample_id,
+            "pull_request_number": self.case.pull_request_number,
+            "split": self.case.split,
+            "execution": self.report.execution,
+            "incomplete_reason": self.report.incomplete_reason,
+            "labeled": [defect.defect_id for defect in self.case.defects],
+            "matched": list(self.matched),
+            "missed": list(self.missed),
+            "extra_count": len(self.extra),
+            "neutral_count": len(self.neutral),
+            "ignored_count": len(self.ignored),
+            "usage_cost_cents": self.report.usage_cost_cents,
+            "latency_seconds": round(self.latency_seconds, 3),
+            "request_count": self.request_count,
+        }
 
 
 @dataclass(kw_only=True)
 class ReplayRun:
     results: list[CaseResult]
     evaluation: EvaluationReport
+    evaluations_by_split: dict[str, EvaluationReport]
     samples: list[EvaluationSample]
 
 
-def load_cases(path: Path) -> list[ReplayCase]:
-    raw: object = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, list):
-        raise ValueError("cases file must be a JSON list")
+def case_files(path: Path) -> list[Path]:
+    """The case file, or every ``*.json`` file of a case directory, in name order."""
+    if path.is_dir():
+        return sorted(p for p in path.glob("*.json") if p.is_file())
     else:
-        cases = [ReplayCase.model_validate(entry) for entry in raw]
+        return [path]
+
+
+def load_cases(path: Path, allow_unadjudicated: bool = False) -> list[ReplayCase]:
+    """Load cases from one JSON list or from a directory of them."""
+    cases: list[ReplayCase] = []
+    for file in case_files(path):
+        raw: object = json.loads(file.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            raise ValueError(f"{file}: cases file must be a JSON list")
+        else:
+            cases.extend(ReplayCase.model_validate(entry) for entry in raw)
     sample_ids = [case.sample_id for case in cases]
     if len(sample_ids) != len(set(sample_ids)):
         raise ValueError("sample ids must be distinct")
+    else:
+        pass
+    pending = [case.sample_id for case in cases if case.unadjudicated]
+    if pending and not allow_unadjudicated:
+        raise ValueError(
+            "cases with unadjudicated review comments cannot be scored; "
+            "label each as defect, nit or skip first: " + ", ".join(pending)
+        )
     else:
         return cases
 
@@ -162,54 +248,74 @@ def commit_is_present(repository: Path, commit_sha: str) -> bool:
     return completed.returncode == 0
 
 
-def fetch_pull_request(repository: Path, remote: str, pull_request_number: int) -> None:
-    """Fetch the pull request head so a squash-merged revision is reachable."""
+def fetch_ref(repository: Path, remote: str, ref: str) -> bool:
     completed = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repository),
-            "fetch",
-            "--no-tags",
-            remote,
-            f"refs/pull/{pull_request_number}/head",
-        ],
+        ["git", "-C", str(repository), "fetch", "--no-tags", remote, ref],
         check=False,
         capture_output=True,
         text=True,
     )
-    if completed.returncode != 0:
-        raise RuntimeError(completed.stderr.strip())
+    return completed.returncode == 0
+
+
+def fetch_pull_request(repository: Path, remote: str, pull_request_number: int) -> None:
+    """Fetch the pull request head so a squash-merged revision is reachable."""
+    if not fetch_ref(repository, remote, f"refs/pull/{pull_request_number}/head"):
+        raise RuntimeError(
+            f"could not fetch refs/pull/{pull_request_number}/head from {remote}"
+        )
     else:
         pass
 
 
 def ensure_commits(repository: Path, case: ReplayCase, remote: str) -> None:
+    """Make the base and head reachable, from the pull request head or by sha.
+
+    A revision that a later force-push replaced is not under
+    ``refs/pull/<number>/head`` any more, but GitHub still serves it when
+    asked for by its sha.
+    """
     commits = (case.base_commit_sha, case.head_commit_sha)
     if all(commit_is_present(repository, commit) for commit in commits):
         return
     else:
         fetch_pull_request(repository, remote, case.pull_request_number)
+    for commit in commits:
+        if not commit_is_present(repository, commit):
+            fetch_ref(repository, remote, commit)
+        else:
+            pass
     missing = [
         commit for commit in commits if not commit_is_present(repository, commit)
     ]
     if missing:
         raise RuntimeError(
             f"{case.sample_id}: commits not found after fetching "
-            f"refs/pull/{case.pull_request_number}/head from {remote}: "
+            f"refs/pull/{case.pull_request_number}/head and the shas from {remote}: "
             + ", ".join(missing)
         )
     else:
         pass
 
 
-def match_findings(
-    case: ReplayCase, findings: list[Finding]
-) -> tuple[list[EvaluationDefect], list[str], list[str], list[Finding], list[Finding]]:
-    """Map findings to labeled defects; unmatched findings become their own ids."""
+def match_findings(case: ReplayCase, findings: list[Finding]) -> tuple[
+    list[EvaluationDefect],
+    list[str],
+    list[str],
+    list[Finding],
+    list[Finding],
+    list[Finding],
+]:
+    """Map findings to labeled defects; unmatched findings become their own ids.
+
+    Returns the predicted defects, the matched and missed defect ids, the
+    extra findings (false positives), the neutral findings (on a nit) and
+    the ignored findings (under an ignored rule).
+    """
     predicted: list[EvaluationDefect] = []
     matched: list[str] = []
     extra: list[Finding] = []
+    neutral: list[Finding] = []
     ignored: list[Finding] = []
     unlabeled_count = 0
     for finding in findings:
@@ -218,9 +324,7 @@ def match_findings(
             continue
         else:
             pass
-        accepting = [
-            defect for defect in case.labeled_defects if defect.accepts(finding)
-        ]
+        accepting = [defect for defect in case.defects if defect.accepts(finding)]
         if accepting:
             defect = accepting[0]
             if defect.defect_id not in matched:
@@ -228,6 +332,8 @@ def match_findings(
                 predicted.append(defect.labeled())
             else:
                 pass
+        elif any(nit.accepts(finding) for nit in case.nits):
+            neutral.append(finding)
         else:
             unlabeled_count += 1
             extra.append(finding)
@@ -239,11 +345,63 @@ def match_findings(
                 )
             )
     missed = [
-        defect.defect_id
-        for defect in case.labeled_defects
-        if defect.defect_id not in matched
+        defect.defect_id for defect in case.defects if defect.defect_id not in matched
     ]
-    return predicted, matched, missed, extra, ignored
+    return predicted, matched, missed, extra, neutral, ignored
+
+
+def build_request(
+    case: ReplayCase,
+    repository: Path,
+    ledger_path: Path,
+    model_settings: ModelSettings | None,
+    budget: BudgetConfig | None,
+) -> ReviewRequest:
+    """Build the request with the fields this reviewer version accepts.
+
+    The reviewer's request type has changed between versions: one takes
+    comments and evidence as separate texts, another takes a title and
+    folds everything else into the pull request text. The replay passes
+    what exists, so the same case file scores either reviewer.
+    """
+    accepted = {f.name for f in dataclasses.fields(ReviewRequest)}
+    pull_request_text = case.visible_text("pull_request")
+    comment_text = case.visible_text("comment")
+    evidence_text = case.visible_text("evidence")
+    arguments: dict[str, object] = {
+        "repository": repository,
+        "base_commit_sha": case.base_commit_sha,
+        "head_commit_sha": case.head_commit_sha,
+        "pull_request_number": case.pull_request_number,
+        "model_settings": model_settings,
+        "budget": budget,
+        "ledger_path": ledger_path,
+        # A replay is deliberate: a second revision of the same pull request
+        # in one ledger is a follow-up round, not an unauthorized retry.
+        "follow_up_authorized": True,
+    }
+    if "comment_text" in accepted:
+        arguments["comment_text"] = comment_text
+    elif comment_text:
+        pull_request_text += "\n\n## Comments before the review\n\n" + comment_text
+    else:
+        pass
+    if "evidence_text" in accepted:
+        arguments["evidence_text"] = evidence_text
+    elif evidence_text:
+        pull_request_text += "\n\n## Evidence\n\n" + evidence_text
+    else:
+        pass
+    arguments["pull_request_text"] = pull_request_text
+    if "pull_request_title" in accepted:
+        arguments["pull_request_title"] = case.title
+    else:
+        pass
+    if "include_paths" in accepted:
+        arguments["include_paths"] = list(case.include_paths)
+    else:
+        pass
+    return ReviewRequest(**{k: v for k, v in arguments.items() if k in accepted})
 
 
 def replay_case(
@@ -255,28 +413,23 @@ def replay_case(
     reviewer: DocumentationReviewer | None,
     clock: Clock,
 ) -> CaseResult:
-    request = ReviewRequest(
-        repository=repository,
-        base_commit_sha=case.base_commit_sha,
-        head_commit_sha=case.head_commit_sha,
-        pull_request_number=case.pull_request_number,
-        pull_request_text=case.visible_text("pull_request"),
-        comment_text=case.visible_text("comment"),
-        evidence_text=case.visible_text("evidence"),
-        model_settings=model_settings,
-        budget=budget,
-        ledger_path=ledger_path,
-        # A replay is deliberate: a second revision of the same pull request
-        # in one ledger is a follow-up round, not an unauthorized retry.
-        follow_up_authorized=True,
-        include_paths=list(case.include_paths),
-    )
+    request = build_request(case, repository, ledger_path, model_settings, budget)
+    requests_before = request_count_of(reviewer)
+    started = time.perf_counter()
     report = run_review(request, reviewer, clock).report
-    predicted, matched, missed, extra, ignored = match_findings(case, report.findings)
+    latency = time.perf_counter() - started
+    requests_after = request_count_of(reviewer)
+    if requests_before is None or requests_after is None:
+        request_count = None
+    else:
+        request_count = requests_after - requests_before
+    predicted, matched, missed, extra, neutral, ignored = match_findings(
+        case, report.findings
+    )
     sample = EvaluationSample(
         sample_id=case.sample_id,
         review_cutoff_time=case.review_cutoff_time,
-        labeled_defects=[defect.labeled() for defect in case.labeled_defects],
+        labeled_defects=[defect.labeled() for defect in case.defects],
         predicted_defects=predicted,
         materials=[
             EvaluationMaterial(available_at=material.available_at, body=material.body)
@@ -290,8 +443,19 @@ def replay_case(
         matched=matched,
         missed=missed,
         extra=extra,
+        neutral=neutral,
         ignored=ignored,
+        latency_seconds=latency,
+        request_count=request_count,
     )
+
+
+def request_count_of(reviewer: object) -> int | None:
+    count = getattr(reviewer, "request_count", None)
+    if isinstance(count, int):
+        return count
+    else:
+        return None
 
 
 def run_replay(
@@ -315,67 +479,51 @@ def run_replay(
         )
         write_case_output(output_directory / case.sample_id, result)
         results.append(result)
-    samples = [result.sample for result in results if result.complete]
+    complete = [result for result in results if result.complete]
+    samples = [result.sample for result in complete]
     evaluation = evaluate_samples(samples, thresholds)
+    by_split = {
+        split: evaluate_samples(
+            [r.sample for r in complete if r.case.split == split], thresholds
+        )
+        for split in SPLITS
+    }
     (output_directory / "dataset.json").write_text(
         json.dumps([sample.model_dump(mode="json") for sample in samples], indent=2)
         + "\n",
         encoding="utf-8",
     )
     (output_directory / "evaluation.json").write_text(
-        evaluation.model_dump_json(indent=2) + "\n", encoding="utf-8"
+        json.dumps(
+            {
+                "total": evaluation.model_dump(mode="json"),
+                "splits": {
+                    split: report.model_dump(mode="json")
+                    for split, report in by_split.items()
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (output_directory / "cases.json").write_text(
+        json.dumps([result.summary() for result in results], indent=2) + "\n",
+        encoding="utf-8",
     )
     baseline = describe_baseline(results, model_settings)
     (output_directory / "baseline.json").write_text(
         json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
     )
     (output_directory / "replay.md").write_text(
-        render_replay(results, evaluation, baseline), encoding="utf-8"
+        render_replay(results, evaluation, by_split, baseline), encoding="utf-8"
     )
-    return ReplayRun(results=results, evaluation=evaluation, samples=samples)
-
-
-def render_baseline(baseline: dict[str, object]) -> list[str]:
-    if baseline["model_name"] is None:
-        model = "No model configured; every replay is incomplete."
-    else:
-        model = (
-            f"Model `{baseline['model_name']}` at `{baseline['endpoint_url']}`, "
-            f"{baseline['max_output_tokens']} output tokens at most"
-        )
-        if baseline["reasoning_effort"] is not None:
-            model += f", reasoning effort `{baseline['reasoning_effort']}`"
-        model += "."
-    versions = []
-    for label, key in (("Prompt", "prompt_versions"), ("Policy", "policy_versions")):
-        values = baseline[key]
-        assert isinstance(values, list)
-        rendered = ", ".join(f"`{value}`" for value in values) or "-"
-        versions.append(f"{label}: {rendered}")
-    return ["## Baseline", "", model, "", *versions]
-
-
-def describe_baseline(
-    results: list[CaseResult], model_settings: ModelSettings | None
-) -> dict[str, object]:
-    """Name what produced the figures, so two runs can be told apart.
-
-    The API key is read from the environment and never recorded.
-    """
-    baseline: dict[str, object] = {
-        "model_name": model_settings.model_name if model_settings else None,
-        "endpoint_url": model_settings.endpoint_url if model_settings else None,
-        "max_output_tokens": (
-            model_settings.max_output_tokens if model_settings else None
-        ),
-        "reasoning_effort": (
-            model_settings.reasoning_effort if model_settings else None
-        ),
-        "prompt_versions": sorted({r.report.prompt_version for r in results}),
-        "policy_versions": sorted({r.report.policy_version for r in results}),
-        "case_count": len(results),
-    }
-    return baseline
+    return ReplayRun(
+        results=results,
+        evaluation=evaluation,
+        evaluations_by_split=by_split,
+        samples=samples,
+    )
 
 
 def write_case_output(directory: Path, result: CaseResult) -> None:
@@ -388,9 +536,104 @@ def write_case_output(directory: Path, result: CaseResult) -> None:
     )
 
 
+def describe_baseline(
+    results: list[CaseResult], model_settings: ModelSettings | None
+) -> dict[str, object]:
+    """Name what produced the figures, so two runs can be told apart.
+
+    The API key is read from the environment and never recorded.
+    """
+    settings = model_settings.model_dump(mode="json") if model_settings else {}
+    settings.pop("api_key_environment_variable", None)
+    complete = [result for result in results if result.complete]
+    if complete:
+        mean_latency: float | None = round(
+            sum(r.latency_seconds for r in complete) / len(complete), 3
+        )
+    else:
+        mean_latency = None
+    return {
+        "model_name": settings.get("model_name"),
+        "endpoint_url": settings.get("endpoint_url"),
+        "max_output_tokens": settings.get("max_output_tokens"),
+        "reasoning_effort": settings.get("reasoning_effort"),
+        "model_settings": settings,
+        "prompt_versions": sorted({r.report.prompt_version for r in results}),
+        "policy_versions": sorted({r.report.policy_version for r in results}),
+        "case_count": len(results),
+        "complete_case_count": len(complete),
+        "total_cost_cents": sum(r.report.usage_cost_cents for r in results),
+        "total_latency_seconds": round(sum(r.latency_seconds for r in results), 3),
+        "mean_latency_seconds": mean_latency,
+    }
+
+
+MAIN_SETTING_KEYS = {
+    "model_name",
+    "endpoint_url",
+    "max_output_tokens",
+    "reasoning_effort",
+}
+
+
+def render_baseline(baseline: dict[str, object]) -> list[str]:
+    if baseline["model_name"] is None:
+        model = "No model configured; every replay is incomplete."
+    else:
+        model = (
+            f"Model `{baseline['model_name']}` at `{baseline['endpoint_url']}`, "
+            f"{baseline['max_output_tokens']} output tokens at most"
+        )
+        if baseline["reasoning_effort"] is not None:
+            model += f", reasoning effort `{baseline['reasoning_effort']}`"
+        else:
+            pass
+        settings = baseline.get("model_settings")
+        if isinstance(settings, dict):
+            extras = {k: v for k, v in settings.items() if k not in MAIN_SETTING_KEYS}
+            for key, value in sorted(extras.items()):
+                model += f", {key} `{value}`"
+        else:
+            pass
+        model += "."
+    versions = []
+    for label, key in (("Prompt", "prompt_versions"), ("Policy", "policy_versions")):
+        values = baseline[key]
+        assert isinstance(values, list)
+        rendered = ", ".join(f"`{value}`" for value in values) or "-"
+        versions.append(f"{label}: {rendered}")
+    cost = (
+        f"Cost {baseline['total_cost_cents']} cents, "
+        f"wall time {baseline['total_latency_seconds']} s over "
+        f"{baseline['case_count']} cases"
+    )
+    if baseline["mean_latency_seconds"] is not None:
+        cost += f", {baseline['mean_latency_seconds']} s per complete case"
+    else:
+        pass
+    return ["## Baseline", "", model, "", *versions, "", cost + "."]
+
+
+def figures_row(label: str, evaluation: EvaluationReport) -> str:
+    return (
+        f"| {label} | {evaluation.sample_count} | {evaluation.labeled_defect_count} "
+        f"| {evaluation.precision:.2f} ({evaluation.precision_low:.2f} to "
+        f"{evaluation.precision_high:.2f}) | {evaluation.recall:.2f} "
+        f"({evaluation.recall_low:.2f} to {evaluation.recall_high:.2f}) "
+        f"| {evaluation.false_positives_per_pull_request:.2f} |"
+    )
+
+
+FIGURES_HEADER = (
+    "| Split | Samples | Defects | Precision (95% interval) "
+    "| Recall (95% interval) | False positives per PR |"
+)
+
+
 def render_replay(
     results: list[CaseResult],
     evaluation: EvaluationReport,
+    by_split: dict[str, EvaluationReport],
     baseline: dict[str, object],
 ) -> str:
     lines = ["# Documentation review replay", ""]
@@ -414,16 +657,38 @@ def render_replay(
     lines.append("")
     lines.append(evaluation.limitation)
     lines.append("")
+    lines.append("## Figures by split")
+    lines.append("")
+    lines.append(FIGURES_HEADER)
+    lines.append("| --- | --- | --- | --- | --- | --- |")
+    for split in SPLITS:
+        lines.append(figures_row(split, by_split[split]))
+    lines.append(figures_row("total", evaluation))
+    lines.append("")
     lines.append(
-        "| Sample | PR | Execution | Matched | Missed | Extra | Ignored | Cost (cents) |"
+        "Quote the held-out split. The calibration split is the one a reviewer's "
+        "prompt or skill may have been tuned on."
     )
-    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    lines.append("")
+    lines.append("## Cases")
+    lines.append("")
+    lines.append(
+        "| Sample | PR | Split | Execution | Matched | Missed | Extra | Neutral "
+        "| Ignored | Cost (cents) | Seconds | Requests |"
+    )
+    lines.append(
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    )
     for result in results:
+        requests = "-" if result.request_count is None else str(result.request_count)
         lines.append(
             f"| {result.case.sample_id} | #{result.case.pull_request_number} "
-            f"| {result.report.execution} | {', '.join(result.matched) or '-'} "
+            f"| {result.case.split} | {result.report.execution} "
+            f"| {', '.join(result.matched) or '-'} "
             f"| {', '.join(result.missed) or '-'} | {len(result.extra)} "
-            f"| {len(result.ignored)} | {result.report.usage_cost_cents} |"
+            f"| {len(result.neutral)} | {len(result.ignored)} "
+            f"| {result.report.usage_cost_cents} | {result.latency_seconds:.1f} "
+            f"| {requests} |"
         )
     for result in results:
         if result.extra or not result.complete:
@@ -444,3 +709,130 @@ def render_replay(
             pass
     lines.append("")
     return "\n".join(lines)
+
+
+@dataclass(kw_only=True)
+class RunRecord:
+    """The files one replay run wrote, read back for a comparison."""
+
+    name: str
+    baseline: dict[str, object]
+    evaluation: dict[str, object]
+    cases: list[dict[str, object]]
+
+
+def load_run(directory: Path) -> RunRecord:
+    def read(name: str) -> object:
+        return json.loads((directory / name).read_text(encoding="utf-8"))
+
+    baseline = read("baseline.json")
+    evaluation = read("evaluation.json")
+    cases = read("cases.json")
+    if (
+        not isinstance(baseline, dict)
+        or not isinstance(evaluation, dict)
+        or not isinstance(cases, list)
+    ):
+        raise ValueError(f"{directory}: not a replay output directory")
+    else:
+        return RunRecord(
+            name=directory.name, baseline=baseline, evaluation=evaluation, cases=cases
+        )
+
+
+def compare_runs(runs: list[RunRecord]) -> str:
+    """Set the figures of several replay runs of the same cases side by side.
+
+    Figures come from each run's own complete cases. The per-defect table
+    covers the cases every run has, so runs on different case files are
+    still comparable where they overlap.
+    """
+    if not runs:
+        raise ValueError("nothing to compare")
+    else:
+        pass
+    shared = set.intersection(
+        *(set(str(case["sample_id"]) for case in run.cases) for run in runs)
+    )
+    lines = ["# Replay comparison", ""]
+    lines.append(
+        f"{len(runs)} runs; {len(shared)} cases in every run. "
+        "Figures come from each run's own complete cases; the per-defect table "
+        "covers the shared cases."
+    )
+    lines.append("")
+    lines.append("| Run | Model | Prompt | Reasoning | Cases complete |")
+    lines.append("| --- | --- | --- | --- | --- |")
+    for run in runs:
+        prompts = run.baseline.get("prompt_versions")
+        if isinstance(prompts, list):
+            prompt = ", ".join(str(p)[:12] for p in prompts)
+        else:
+            prompt = ""
+        lines.append(
+            f"| {run.name} | {run.baseline.get('model_name') or '-'} | {prompt or '-'} "
+            f"| {run.baseline.get('reasoning_effort') or '-'} "
+            f"| {run.baseline.get('complete_case_count')} of "
+            f"{run.baseline.get('case_count')} |"
+        )
+    lines.append("")
+    lines.append(
+        "| Run | Split | Samples | Defects | Precision (95% interval) "
+        "| Recall (95% interval) | False positives per PR | Cost (cents) | Seconds |"
+    )
+    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    for run in runs:
+        splits = run.evaluation.get("splits")
+        assert isinstance(splits, dict)
+        for split in (*SPLITS, "total"):
+            report = run.evaluation["total"] if split == "total" else splits[split]
+            assert isinstance(report, dict)
+            cost, seconds = split_totals(run, split)
+            lines.append(
+                f"| {run.name} | {split} | {report['sample_count']} "
+                f"| {report['labeled_defect_count']} "
+                f"| {report['precision']:.2f} ({report['precision_low']:.2f} to "
+                f"{report['precision_high']:.2f}) "
+                f"| {report['recall']:.2f} ({report['recall_low']:.2f} to "
+                f"{report['recall_high']:.2f}) "
+                f"| {report['false_positives_per_pull_request']:.2f} "
+                f"| {cost} | {seconds:.1f} |"
+            )
+    lines.append("")
+    lines.append("## Labeled defects caught, by run")
+    lines.append("")
+    lines.append("| Sample | Defect | " + " | ".join(run.name for run in runs) + " |")
+    lines.append("| --- | --- | " + " | ".join("---" for _ in runs) + " |")
+    by_run = {
+        run.name: {str(case["sample_id"]): case for case in run.cases} for run in runs
+    }
+    for sample_id in sorted(shared):
+        labeled = by_run[runs[0].name][sample_id]["labeled"]
+        assert isinstance(labeled, list)
+        for defect_id in labeled:
+            marks = []
+            for run in runs:
+                case = by_run[run.name][sample_id]
+                matched = case["matched"]
+                assert isinstance(matched, list)
+                if case["execution"] != "complete":
+                    marks.append("incomplete")
+                elif defect_id in matched:
+                    marks.append("caught")
+                else:
+                    marks.append("missed")
+            lines.append(f"| {sample_id} | {defect_id} | " + " | ".join(marks) + " |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def split_totals(run: RunRecord, split: str) -> tuple[int, float]:
+    cost = 0
+    seconds = 0.0
+    for case in run.cases:
+        if split == "total" or case["split"] == split:
+            cost += int(str(case["usage_cost_cents"]))
+            seconds += float(str(case["latency_seconds"]))
+        else:
+            pass
+    return cost, seconds
