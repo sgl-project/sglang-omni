@@ -4,9 +4,9 @@
 import asyncio
 import base64
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Literal, TypedDict
 
 import httpx
 from pydantic import Field
@@ -23,6 +23,15 @@ from sglang_omni.models.streaming_cascade.base import (
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     COMMIT,
+    FISH_ATD_BACKGROUND_USER_SILENT,
+    FISH_ATD_BACKGROUND_USER_SPEAK,
+    FISH_ATD_DECISION,
+    FISH_ATD_USER_BACKCHANNEL,
+    FISH_ATD_USER_TURN_END,
+    FISH_ATD_USER_TURN_END_EAGER,
+    FISH_ATD_USER_TURN_RESUMED,
+    FISH_ATD_USER_TURN_TAKEN,
+    FISH_PLAYBACK,
     INTERRUPT,
     PCM16,
     PCM16_BYTES_PER_SAMPLE,
@@ -43,35 +52,55 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.session import ChunkEmitter
 
 BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
+MAX_REPLY_CHARACTERS = 65536
+UTF8_MAX_BYTES_PER_CHARACTER = 4
 
 
-@dataclass
+class InputAudio(TypedDict):
+    format: Literal["wav"]
+    data: str
+
+
+class InputAudioPart(TypedDict):
+    type: Literal["input_audio"]
+    input_audio: InputAudio
+
+
+class ThinkerMessage(TypedDict):
+    role: Literal["system", "user", "assistant"]
+    content: str | list[InputAudioPart]
+
+
+@dataclass(kw_only=True)
 class Exchange:
-    audio: str
+    wav_base64: str
     answer: str = ""
 
-    def user_message(self) -> dict:
+    def user_message(self) -> ThinkerMessage:
         return {
             "role": "user",
             "content": [
                 {
                     "type": "input_audio",
-                    "input_audio": {"format": "wav", "data": self.audio},
+                    "input_audio": {"format": "wav", "data": self.wav_base64},
                 }
             ],
         }
 
 
-def encode_audio(pcm: bytearray) -> str:
-    return base64.b64encode(pcm16_wav(bytes(pcm), SESSION_INPUT_SAMPLE_RATE_HZ)).decode(
-        "ascii"
-    )
+def encode_wav_base64(utterance_pcm: bytearray) -> str:
+    return base64.b64encode(
+        pcm16_wav(bytes(utterance_pcm), SESSION_INPUT_SAMPLE_RATE_HZ)
+    ).decode("ascii")
 
 
-def spoken_reply(choice: dict) -> str:
+def spoken_reply(choice: Mapping[str, object]) -> str:
     """Return final assistant text without reasoning or tool markup."""
     message = choice["message"]
-    if message.get("role", "assistant") != "assistant":
+    if (
+        not isinstance(message, Mapping)
+        or message.get("role", "assistant") != "assistant"
+    ):
         raise ValueError("expected an assistant message from Fish Thinker")
     else:
         pass
@@ -88,7 +117,7 @@ def spoken_reply(choice: dict) -> str:
         return ""
     else:
         pass
-    if not isinstance(text, str) or len(text) > 65536:
+    if not isinstance(text, str) or len(text) > MAX_REPLY_CHARACTERS:
         raise ValueError("invalid Fish reply")
     else:
         pass
@@ -138,28 +167,28 @@ class FishDialog(StreamComponent):
             transport=transport,
         )
         self.history: deque[Exchange] = deque(maxlen=config.max_history_turns)
-        self.pcm = bytearray()
-        self.automatic = True
-        self.speaking = False
+        self.utterance_pcm = bytearray()
+        self.is_automatic = True
+        self.is_speaking = False
         self.background_speech_end_ms = 0.0
-        self.end_ms = 0.0
+        self.speech_end_ms = 0.0
         self.turn = 0
-        self.active = False
-        self.backchannel_turn = False
-        self.silent_frames = 0
-        self.draft_bytes = 0
+        self.is_replying = False
+        self.is_backchannel_turn = False
+        self.silent_chunks = 0
+        self.draft_pcm_bytes = 0
         self.reply: str | None = None
-        self.request: asyncio.Task[tuple[str, bool]] | None = None
-        self.publication: asyncio.Task[None] | None = None
+        self.reply_request: asyncio.Task[tuple[str, bool]] | None = None
+        self.reply_publication: asyncio.Task[None] | None = None
         self.emit: ChunkEmitter | None = None
 
-    def internal(self, event: str, **fields: object) -> None:
+    def internal(self, event: str, **fields: bool) -> None:
         assert self.emit is not None
         chunk = control_chunk(event, turn=self.turn, **fields)
         self.emit(replace(chunk, format=SESSION_CONTROL_INTERNAL))
 
     def start_request(self, user: Exchange) -> asyncio.Task[tuple[str, bool]]:
-        messages: list[dict] = [
+        messages: list[ThinkerMessage] = [
             {"role": "system", "content": self.config.system_prompt}
         ]
         for exchange in self.history:
@@ -171,7 +200,7 @@ class FishDialog(StreamComponent):
         messages.append(user.user_message())
         return asyncio.create_task(self.complete(messages))
 
-    async def complete(self, messages: list[dict]) -> tuple[str, bool]:
+    async def complete(self, messages: list[ThinkerMessage]) -> tuple[str, bool]:
         async with asyncio.timeout(self.config.timeout_s):
             response = await self.client.post(
                 self.config.base_url.rstrip("/") + "/chat/completions",
@@ -188,8 +217,8 @@ class FishDialog(StreamComponent):
         return spoken_reply(choice), choice.get("finish_reason") == "length"
 
     async def cancel_request(self) -> None:
-        task = self.request
-        self.request = None
+        task = self.reply_request
+        self.reply_request = None
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -197,8 +226,12 @@ class FishDialog(StreamComponent):
             pass
 
     async def discard_work(self) -> None:
-        tasks = [task for task in (self.publication, self.request) if task is not None]
-        self.publication = self.request = None
+        tasks = [
+            task
+            for task in (self.reply_publication, self.reply_request)
+            if task is not None
+        ]
+        self.reply_publication = self.reply_request = None
         for task in tasks:
             task.cancel()
         if tasks:
@@ -207,11 +240,11 @@ class FishDialog(StreamComponent):
             pass
 
     async def interrupt(self) -> None:
-        if self.active:
+        if self.is_replying:
             assert self.emit is not None
-            self.active = False
+            self.is_replying = False
             self.reply = None
-            self.internal("fish.playback", playing=False)
+            self.internal(FISH_PLAYBACK, playing=False)
             self.emit(control_chunk(INTERRUPT, turn=self.turn))
             self.emit(control_chunk(TURN_INTERRUPTED, turn=self.turn))
         else:
@@ -220,7 +253,7 @@ class FishDialog(StreamComponent):
 
     async def control(self, event: TimedChunk) -> None:
         if control_type(event) == INTERRUPT and (
-            event.turn is None or (self.active and event.turn == self.turn)
+            event.turn is None or (self.is_replying and event.turn == self.turn)
         ):
             await self.interrupt()
         else:
@@ -228,7 +261,7 @@ class FishDialog(StreamComponent):
 
     async def publish(self, turn: int, request: asyncio.Task[tuple[str, bool]]) -> None:
         reply, truncated = await request
-        if self.active and turn == self.turn:
+        if self.is_replying and turn == self.turn:
             assert self.emit is not None
             self.reply = reply
             if reply:
@@ -240,97 +273,115 @@ class FishDialog(StreamComponent):
             pass
 
     async def commit(self, *, forced: bool = False) -> None:
-        if not self.pcm or not self.speaking:
+        if not self.utterance_pcm or not self.is_speaking:
             return
         else:
             pass
-        if self.active:
+        if self.is_replying:
             await self.interrupt()
         else:
             pass
         assert self.emit is not None
-        self.emit(control_chunk(SPEECH_STOPPED, self.end_ms, t_ms=self.end_ms))
-        if self.request is not None and forced and len(self.pcm) != self.draft_bytes:
+        self.emit(
+            control_chunk(SPEECH_STOPPED, self.speech_end_ms, t_ms=self.speech_end_ms)
+        )
+        if (
+            self.reply_request is not None
+            and forced
+            and len(self.utterance_pcm) != self.draft_pcm_bytes
+        ):
             await self.cancel_request()
         else:
             pass
-        user = Exchange(encode_audio(self.pcm))
-        if self.request is None:
-            self.request = self.start_request(user)
+        user = Exchange(wav_base64=encode_wav_base64(self.utterance_pcm))
+        if self.reply_request is None:
+            self.reply_request = self.start_request(user)
         else:
             pass
         self.history.append(user)
         self.turn += 1
-        self.active, self.speaking, self.reply = True, False, None
-        self.backchannel_turn, self.silent_frames = False, 0
-        self.pcm.clear()
+        self.is_replying, self.is_speaking, self.reply = True, False, None
+        self.is_backchannel_turn, self.silent_chunks = False, 0
+        self.utterance_pcm.clear()
         self.emit(control_chunk(TURN_QUEUED, turn=self.turn))
         self.emit(control_chunk(TURN_STARTED, turn=self.turn))
-        self.internal("fish.playback", playing=True)
-        self.publication = asyncio.create_task(self.publish(self.turn, self.request))
+        self.internal(FISH_PLAYBACK, playing=True)
+        self.reply_publication = asyncio.create_task(
+            self.publish(self.turn, self.reply_request)
+        )
 
     def start_speech(self, t_ms: float) -> None:
-        if not self.speaking:
+        if not self.is_speaking:
             assert self.emit is not None
-            self.speaking = True
+            self.is_speaking = True
             self.emit(control_chunk(SPEECH_STARTED, t_ms, t_ms=t_ms))
         else:
             pass
 
     async def handle(self, chunk: TimedChunk) -> None:
-        event = control_type(chunk)
+        event_type = control_type(chunk)
         if chunk.format == PCM16:
-            pcm = audio_bytes(chunk)
-            self.end_ms = chunk.t_start_ms + chunk.duration_ms
-            if not self.automatic and pcm:
+            chunk_pcm = audio_bytes(chunk)
+            self.speech_end_ms = chunk.t_start_ms + chunk.duration_ms
+            if not self.is_automatic and chunk_pcm:
                 self.start_speech(chunk.t_start_ms)
             else:
                 pass
-            limit = self.config.max_utterance_seconds * 1000 * BYTES_PER_MS
-            if self.speaking:
-                remaining = limit - len(self.pcm)
-                self.pcm.extend(pcm[:remaining])
-                if len(self.pcm) == limit:
-                    self.end_ms = chunk.t_start_ms + remaining / BYTES_PER_MS
+            utterance_limit_bytes = (
+                self.config.max_utterance_seconds * 1000 * BYTES_PER_MS
+            )
+            if self.is_speaking:
+                remaining_bytes = utterance_limit_bytes - len(self.utterance_pcm)
+                self.utterance_pcm.extend(chunk_pcm[:remaining_bytes])
+                if len(self.utterance_pcm) == utterance_limit_bytes:
+                    self.speech_end_ms = (
+                        chunk.t_start_ms + remaining_bytes / BYTES_PER_MS
+                    )
                     await self.commit(forced=True)
-                    self.pcm.extend(pcm[remaining:])
-                    self.end_ms = chunk.t_start_ms + chunk.duration_ms
+                    self.utterance_pcm.extend(chunk_pcm[remaining_bytes:])
+                    self.speech_end_ms = chunk.t_start_ms + chunk.duration_ms
                 else:
                     pass
             else:
-                keep = min(limit, self.config.lookback_ms * BYTES_PER_MS)
-                self.pcm.extend(pcm[-keep:])
-                del self.pcm[: max(0, len(self.pcm) - keep)]
-        elif event == SEGMENTATION_MODE:
+                lookback_bytes = min(
+                    utterance_limit_bytes, self.config.lookback_ms * BYTES_PER_MS
+                )
+                self.utterance_pcm.extend(chunk_pcm[-lookback_bytes:])
+                del self.utterance_pcm[
+                    : max(0, len(self.utterance_pcm) - lookback_bytes)
+                ]
+        elif event_type == SEGMENTATION_MODE:
             enabled = chunk.payload["enabled"]
             if not isinstance(enabled, bool):
                 raise ValueError("segmentation.mode requires boolean enabled")
             else:
                 pass
-            if self.automatic != enabled:
-                if enabled and self.speaking:
+            if self.is_automatic != enabled:
+                if enabled and self.is_speaking:
                     await self.commit(forced=True)
-                elif not self.active:
+                elif not self.is_replying:
                     await self.discard_work()
                 else:
                     pass
-                if not self.speaking:
-                    self.pcm.clear()
+                if not self.is_speaking:
+                    self.utterance_pcm.clear()
                 else:
                     pass
-                self.automatic = enabled
+                self.is_automatic = enabled
             else:
                 pass
-        elif event == COMMIT:
-            if self.pcm and not self.speaking and not self.automatic:
-                self.start_speech(max(0, self.end_ms - len(self.pcm) / BYTES_PER_MS))
+        elif event_type == COMMIT:
+            if self.utterance_pcm and not self.is_speaking and not self.is_automatic:
+                self.start_speech(
+                    max(0, self.speech_end_ms - len(self.utterance_pcm) / BYTES_PER_MS)
+                )
             else:
                 pass
             await self.commit(forced=True)
         elif (
-            event == TURN_DONE
+            event_type == TURN_DONE
             and chunk.format == SESSION_CONTROL
-            and self.active
+            and self.is_replying
             and chunk.turn == self.turn
             and self.reply is not None
         ):
@@ -338,65 +389,69 @@ class FishDialog(StreamComponent):
                 self.history[-1].answer = self.reply
             else:
                 pass
-            self.internal("fish.playback", playing=False)
-            self.active = False
+            self.internal(FISH_PLAYBACK, playing=False)
+            self.is_replying = False
             self.reply = None
-            self.request = None
+            self.reply_request = None
         elif (
-            event == "fish.atd"
+            event_type == FISH_ATD_DECISION
             and chunk.format == SESSION_CONTROL_INTERNAL
-            and self.automatic
+            and self.is_automatic
         ):
             token = chunk.payload["token"]
             # Note (wenyao): TTS completion can reach the dialog before an ATD decision made during playback.
-            playing = self.active or bool(chunk.payload.get("playing"))
-            if token == "<|user_backchannel|>" and playing:
-                self.pcm.clear()
-            elif token == "<|background_user_speak|>" and not (
-                playing or self.speaking
+            is_playing = self.is_replying or bool(chunk.payload.get("playing"))
+            if token == FISH_ATD_USER_BACKCHANNEL and is_playing:
+                self.utterance_pcm.clear()
+            elif token == FISH_ATD_BACKGROUND_USER_SPEAK and not (
+                is_playing or self.is_speaking
             ):
                 self.background_speech_end_ms = chunk.payload["t_ms"]
-            elif token == "<|user_turn_taken|>":
+            elif token == FISH_ATD_USER_TURN_TAKEN:
                 await self.interrupt()
                 self.start_speech(chunk.payload["t_ms"])
-                self.backchannel_turn, self.silent_frames = False, 0
-            elif token == "<|user_backchannel|>":
+                self.is_backchannel_turn, self.silent_chunks = False, 0
+            elif token == FISH_ATD_USER_BACKCHANNEL:
                 await self.interrupt()
                 self.start_speech(chunk.payload["t_ms"])
-                self.backchannel_turn, self.silent_frames = True, 0
+                self.is_backchannel_turn, self.silent_chunks = True, 0
             elif (
-                token == "<|user_turn_end_eager|>"
-                and self.speaking
-                and self.pcm
-                and self.request is None
+                token == FISH_ATD_USER_TURN_END_EAGER
+                and self.is_speaking
+                and self.utterance_pcm
+                and self.reply_request is None
             ):
-                self.request = self.start_request(Exchange(encode_audio(self.pcm)))
-                self.draft_bytes = len(self.pcm)
-            elif token == "<|user_turn_resumed|>" and self.speaking:
+                self.reply_request = self.start_request(
+                    Exchange(wav_base64=encode_wav_base64(self.utterance_pcm))
+                )
+                self.draft_pcm_bytes = len(self.utterance_pcm)
+            elif token == FISH_ATD_USER_TURN_RESUMED and self.is_speaking:
                 await self.discard_work()
-            elif token == "<|user_turn_end|>":
-                self.end_ms = chunk.payload["t_ms"]
-                start_ms = max(0, self.end_ms - len(self.pcm) / BYTES_PER_MS)
-                if not self.speaking and self.background_speech_end_ms > start_ms:
+            elif token == FISH_ATD_USER_TURN_END:
+                self.speech_end_ms = chunk.payload["t_ms"]
+                start_ms = max(
+                    0, self.speech_end_ms - len(self.utterance_pcm) / BYTES_PER_MS
+                )
+                if not self.is_speaking and self.background_speech_end_ms > start_ms:
                     self.start_speech(start_ms)
                 else:
                     pass
-                self.backchannel_turn, self.silent_frames = False, 0
+                self.is_backchannel_turn, self.silent_chunks = False, 0
                 await self.commit()
             elif (
-                token == "<|background_user_silent|>"
-                and self.speaking
-                and self.backchannel_turn
+                token == FISH_ATD_BACKGROUND_USER_SILENT
+                and self.is_speaking
+                and self.is_backchannel_turn
             ):
-                self.silent_frames += 1
-                if self.silent_frames >= self.config.backchannel_silence_chunks:
-                    self.end_ms = chunk.payload["t_ms"]
-                    self.backchannel_turn, self.silent_frames = False, 0
+                self.silent_chunks += 1
+                if self.silent_chunks >= self.config.backchannel_silence_chunks:
+                    self.speech_end_ms = chunk.payload["t_ms"]
+                    self.is_backchannel_turn, self.silent_chunks = False, 0
                     await self.commit()
                 else:
                     pass
-            elif self.speaking and self.backchannel_turn:
-                self.silent_frames = 0
+            elif self.is_speaking and self.is_backchannel_turn:
+                self.silent_chunks = 0
             else:
                 pass
         else:
@@ -410,14 +465,14 @@ class FishDialog(StreamComponent):
         try:
             while True:
                 watched = {pending}
-                if self.publication is not None:
-                    watched.add(self.publication)
+                if self.reply_publication is not None:
+                    watched.add(self.reply_publication)
                 else:
                     pass
                 await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
-                if self.publication is not None and self.publication.done():
-                    self.publication.result()
-                    self.publication = None
+                if self.reply_publication is not None and self.reply_publication.done():
+                    self.reply_publication.result()
+                    self.reply_publication = None
                 else:
                     pass
                 if pending.done():
@@ -430,15 +485,18 @@ class FishDialog(StreamComponent):
                     pending = asyncio.ensure_future(anext(inputs, None))
                 else:
                     pass
-            if self.speaking:
+            if self.is_speaking:
                 await self.commit(forced=True)
             else:
                 pass
-            if self.publication is not None:
+            if self.reply_publication is not None:
                 # Note (wenyao): Awaiting publication directly would propagate a client interrupt to the input processor.
-                await asyncio.wait({self.publication})
-                if self.publication is not None and not self.publication.cancelled():
-                    self.publication.result()
+                await asyncio.wait({self.reply_publication})
+                if (
+                    self.reply_publication is not None
+                    and not self.reply_publication.cancelled()
+                ):
+                    self.reply_publication.result()
                 else:
                     pass
             else:
@@ -449,15 +507,16 @@ class FishDialog(StreamComponent):
             await self.discard_work()
 
     async def close(self) -> None:
-        self.active = False
+        self.is_replying = False
         await self.discard_work()
         self.emit = None
         self.reply = None
         self.history.clear()
-        self.pcm.clear()
+        self.utterance_pcm.clear()
         await self.client.aclose()
 
     def state_bytes(self) -> int:
-        return len(self.pcm) + sum(
-            len(entry.audio) + len(entry.answer) * 4 for entry in self.history
+        return len(self.utterance_pcm) + sum(
+            len(entry.wav_base64) + len(entry.answer) * UTF8_MAX_BYTES_PER_CHARACTER
+            for entry in self.history
         )

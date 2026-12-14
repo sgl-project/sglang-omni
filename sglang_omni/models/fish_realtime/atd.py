@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
+from huggingface_hub import is_offline_mode
 
 from sglang_omni.audio.vad import VAD_FRAME_SAMPLES, StreamingVAD, VADConfig, VADEvent
 from sglang_omni.models.fish_realtime.checkpoint import atd_module, atd_package
@@ -18,13 +20,19 @@ from sglang_omni.proto.streams import (
     COMMIT,
     CONFIGURE,
     CONTROL,
+    FISH_ATD_DECISION,
+    FISH_ATD_USER_TURN_END,
+    FISH_ATD_USER_TURN_TAKEN,
+    FISH_PLAYBACK,
     INTERRUPT,
     PCM16,
+    PCM16_BYTES_PER_SAMPLE,
     SEGMENTATION_MODE,
     SEMANTIC_VAD,
     SERVER_VAD,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
+    SESSION_INPUT_SAMPLE_RATE_HZ,
     control_type,
 )
 from sglang_omni.scheduling.session import (
@@ -34,9 +42,15 @@ from sglang_omni.scheduling.session import (
 )
 from sglang_omni.utils.device import resolve_concrete_device
 
-FRAME_BYTES = 5120 * 2
-LOOKAHEAD_BYTES = 240 * 2
-BYTES_PER_MS = 32
+ATD_FRAME_BYTES = 5120 * PCM16_BYTES_PER_SAMPLE
+ATD_LOOKAHEAD_BYTES = 240 * PCM16_BYTES_PER_SAMPLE
+SERVER_VAD_FRAME_BYTES = VAD_FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE
+BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
+SERVER_VAD_SILENCE_DURATION_MS = 800
+PCM16_FULL_SCALE = 32768
+CONTIGUITY_TOLERANCE_MS = 0.001
+
+TurnMode = Literal["semantic_vad", "server_vad"]
 
 
 class ChunkResult(Protocol):
@@ -52,76 +66,86 @@ class StreamingEngine(Protocol):
 class FishAtdHooks(SessionHooks):
     def __init__(self, engine: StreamingEngine) -> None:
         self.engine = engine
-        self.identity: SessionIdentity | None = None
+        self.session_identity: SessionIdentity | None = None
+        self.mode: TurnMode | None = None
+        self.server_vad: StreamingVAD | None = None
+        self.is_playing = False
+        self.playback_turn = -1
+        self.is_mode_announced = False
+        self.pending_pcm = bytearray()
+        self.is_first_frame = True
+        self.pending_start_ms: float | None = None
 
     @staticmethod
-    def turn_mode(settings: dict) -> str | None:
-        mode = settings.get("turn_detection", {"type": SEMANTIC_VAD})
-        if mode is None:
+    def turn_mode(settings: Mapping[str, object]) -> TurnMode | None:
+        turn_detection = settings.get("turn_detection", {"type": SEMANTIC_VAD})
+        if turn_detection is None:
             return None
-        elif mode in ({"type": SEMANTIC_VAD}, {"type": SERVER_VAD}):
-            return mode["type"]
+        elif turn_detection == {"type": SEMANTIC_VAD}:
+            return SEMANTIC_VAD
+        elif turn_detection == {"type": SERVER_VAD}:
+            return SERVER_VAD
         else:
             raise ValueError(
                 "Fish accepts semantic_vad or server_vad without overrides, or null"
             )
 
-    def set_mode(self, mode: str | None) -> None:
-        self.vad = (
-            StreamingVAD(VADConfig(silence_duration_ms=800))
+    def set_mode(self, mode: TurnMode | None) -> None:
+        self.server_vad = (
+            StreamingVAD(VADConfig(silence_duration_ms=SERVER_VAD_SILENCE_DURATION_MS))
             if mode == SERVER_VAD
             else None
         )
         self.mode = mode
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        if self.identity is not None:
+        if self.session_identity is not None:
             raise ValueError("Fish ATD is already in use")
         else:
             pass
         self.set_mode(self.turn_mode(request.params))
-        self.playing = False
-        self.turn = -1
-        self.announced = False
-        self.clear_audio()
-        self.identity = session_identity
+        self.is_playing = False
+        self.playback_turn = -1
+        self.is_mode_announced = False
+        self.clear_pending_audio()
+        self.session_identity = session_identity
 
-    def clear_audio(self) -> None:
-        self.pending = bytearray()
-        self.first_frame = True
-        self.start_ms: float | None = None
+    def clear_pending_audio(self) -> None:
+        self.pending_pcm = bytearray()
+        self.is_first_frame = True
+        self.pending_start_ms = None
 
     def close(self, session_identity: SessionIdentity) -> None:
-        if self.identity == session_identity:
+        if self.session_identity == session_identity:
             self.engine.reset()
-            self.vad = None
-            self.clear_audio()
-            self.identity = None
+            self.server_vad = None
+            self.clear_pending_audio()
+            self.session_identity = None
         else:
             pass
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
-        if self.identity != session_identity:
+        if self.session_identity != session_identity:
             return
         else:
             pass
-        kind = control_type(event)
-        if kind == INTERRUPT and event.turn is not None:
-            playing = False
-        elif kind == "fish.playback":
+        event_type = control_type(event)
+        if event_type == INTERRUPT and event.turn is not None:
+            is_playing = False
+        elif event_type == FISH_PLAYBACK:
             assert isinstance(event.payload, dict)
-            playing = event.payload.get("playing")
+            is_playing = event.payload.get("playing")
         else:
             return
         turn = event.turn
-        if type(playing) is not bool or type(turn) is not int or turn < 0:
+        if type(is_playing) is not bool or type(turn) is not int or turn < 0:
             raise ValueError(
                 "fish.playback requires a nonnegative turn and boolean playing"
             )
         else:
             pass
-        if turn > self.turn or (turn == self.turn and not playing):
-            self.turn, self.playing = turn, playing
+        if turn > self.playback_turn or (turn == self.playback_turn and not is_playing):
+            self.playback_turn, self.is_playing = turn, is_playing
         else:
             pass
 
@@ -136,23 +160,23 @@ class FishAtdHooks(SessionHooks):
                 format=SESSION_CONTROL_INTERNAL,
             )
         )
-        self.announced = True
+        self.is_mode_announced = True
 
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
     ) -> StagePayload:
-        if self.identity != context.session_identity:
+        if self.session_identity != context.session_identity:
             raise ValueError("unknown Fish ATD session")
         else:
             pass
         if chunk.modality == AUDIO and chunk.format == PCM16:
-            if not self.announced:
+            if not self.is_mode_announced:
                 self.emit_mode(chunk, context)
             else:
                 pass
-            self.audio(chunk, context)
+            self.process_audio(chunk, context)
             if chunk.eos:
-                self.flush(chunk, context)
+                self.flush_pending_audio(chunk, context)
                 context.emit(
                     replace(
                         chunk,
@@ -164,13 +188,13 @@ class FishAtdHooks(SessionHooks):
             else:
                 pass
         elif chunk.modality == CONTROL and chunk.format == SESSION_CONTROL:
-            event = control_type(chunk)
-            if event == CONFIGURE:
+            event_type = control_type(chunk)
+            if event_type == CONFIGURE:
                 assert isinstance(chunk.payload, dict)
                 if "turn_detection" in chunk.payload:
                     mode = self.turn_mode(chunk.payload)
                     if mode != self.mode:
-                        self.flush(chunk, context)
+                        self.flush_pending_audio(chunk, context)
                         if mode is not None and self.mode is not None:
                             context.emit(
                                 replace(
@@ -182,7 +206,7 @@ class FishAtdHooks(SessionHooks):
                         else:
                             pass
                         self.engine.reset()
-                        self.clear_audio()
+                        self.clear_pending_audio()
                         self.set_mode(mode)
                     else:
                         pass
@@ -190,20 +214,20 @@ class FishAtdHooks(SessionHooks):
                     pass
                 self.emit_mode(chunk, context)
                 context.emit(replace(chunk, format=SESSION_CONTROL_INTERNAL))
-            elif event == COMMIT:
-                if not self.announced:
+            elif event_type == COMMIT:
+                if not self.is_mode_announced:
                     self.emit_mode(chunk, context)
                 else:
                     pass
-                self.flush(chunk, context)
+                self.flush_pending_audio(chunk, context)
                 self.engine.reset()
-                if self.vad is not None:
-                    self.vad.reset()
+                if self.server_vad is not None:
+                    self.server_vad.reset()
                 else:
                     pass
-                self.clear_audio()
+                self.clear_pending_audio()
                 context.emit(replace(chunk, format=SESSION_CONTROL_INTERNAL))
-            elif event != INTERRUPT:
+            elif event_type != INTERRUPT:
                 raise ValueError("expected a commit or configure control")
             else:
                 pass
@@ -212,81 +236,82 @@ class FishAtdHooks(SessionHooks):
         payload.data = {"accepted": True}
         return payload
 
-    def audio(self, chunk: TimedChunk, context: SessionContext) -> None:
-        pcm = chunk.payload
+    def process_audio(self, chunk: TimedChunk, context: SessionContext) -> None:
+        chunk_pcm = chunk.payload
         if (
-            not isinstance(pcm, bytes)
-            or len(pcm) % 2
-            or len(pcm) / BYTES_PER_MS != chunk.duration_ms
+            not isinstance(chunk_pcm, bytes)
+            or len(chunk_pcm) % PCM16_BYTES_PER_SAMPLE
+            or len(chunk_pcm) / BYTES_PER_MS != chunk.duration_ms
         ):
             raise ValueError("invalid 16 kHz PCM16 duration")
-        else:
-            pass
-        if self.mode is None:
-            if pcm:
+        elif self.mode is None:
+            if chunk_pcm:
                 context.emit(replace(chunk, eos=False))
             else:
                 pass
             return
-        else:
-            pass
-        if not pcm:
+        elif not chunk_pcm:
             return
+        elif self.pending_start_ms is None:
+            self.pending_start_ms = chunk.t_start_ms
         else:
-            pass
-        if self.start_ms is None:
-            self.start_ms = chunk.t_start_ms
-        elif pcm:
-            expected_ms = self.start_ms + len(self.pending) / BYTES_PER_MS
-            if abs(chunk.t_start_ms - expected_ms) > 0.001:
+            expected_start_ms = (
+                self.pending_start_ms + len(self.pending_pcm) / BYTES_PER_MS
+            )
+            if abs(chunk.t_start_ms - expected_start_ms) > CONTIGUITY_TOLERANCE_MS:
                 raise ValueError("Fish ATD requires contiguous input")
             else:
                 pass
-        else:
-            pass
 
         # Note (wenyao): ATD sees 15 ms of STFT lookahead that belongs to the dialog's next frame.
-        frame_bytes = VAD_FRAME_SAMPLES * 2 if self.vad is not None else FRAME_BYTES
-        lookahead = 0 if self.vad is not None else LOOKAHEAD_BYTES
-        frame_ms = frame_bytes / BYTES_PER_MS
-        offset = 0
-        while offset < len(pcm):
-            take = min(frame_bytes + lookahead - len(self.pending), len(pcm) - offset)
-            self.pending.extend(pcm[offset : offset + take])
-            offset += take
-            if len(self.pending) < frame_bytes + lookahead:
+        if self.server_vad is not None:
+            frame_bytes, lookahead_bytes = SERVER_VAD_FRAME_BYTES, 0
+        else:
+            frame_bytes, lookahead_bytes = ATD_FRAME_BYTES, ATD_LOOKAHEAD_BYTES
+        frame_duration_ms = frame_bytes / BYTES_PER_MS
+        offset_bytes = 0
+        while offset_bytes < len(chunk_pcm):
+            take_bytes = min(
+                frame_bytes + lookahead_bytes - len(self.pending_pcm),
+                len(chunk_pcm) - offset_bytes,
+            )
+            self.pending_pcm.extend(chunk_pcm[offset_bytes : offset_bytes + take_bytes])
+            offset_bytes += take_bytes
+            if len(self.pending_pcm) < frame_bytes + lookahead_bytes:
                 break
             else:
                 pass
-            frame = bytes(self.pending[:frame_bytes])
-            playing = self.playing
-            if self.vad is not None:
-                events = self.vad.process(frame)
-                if not events:
+            frame_pcm = bytes(self.pending_pcm[:frame_bytes])
+            is_playing = self.is_playing
+            if self.server_vad is not None:
+                vad_events = self.server_vad.process(frame_pcm)
+                if not vad_events:
                     token = None
-                elif events[0].event_type == VADEvent.SPEECH_STARTED:
-                    token = "<|user_turn_taken|>"
+                elif vad_events[0].event_type == VADEvent.SPEECH_STARTED:
+                    token = FISH_ATD_USER_TURN_TAKEN
                 else:
-                    token = "<|user_turn_end|>"
+                    token = FISH_ATD_USER_TURN_END
             else:
-                new_offset = 0 if self.first_frame else LOOKAHEAD_BYTES
+                new_audio_offset_bytes = (
+                    0 if self.is_first_frame else ATD_LOOKAHEAD_BYTES
+                )
                 samples = np.frombuffer(
-                    self.pending, dtype="<i2", offset=new_offset
+                    self.pending_pcm, dtype="<i2", offset=new_audio_offset_bytes
                 ).astype(np.float32)
-                samples *= 1.0 / 32768
-                token = self.engine.step(samples, playing=playing).decoded_token
+                samples *= 1.0 / PCM16_FULL_SCALE
+                token = self.engine.step(samples, playing=is_playing).decoded_token
             context.emit(
                 replace(
                     chunk,
-                    t_start_ms=self.start_ms,
-                    duration_ms=frame_ms,
-                    payload=frame,
+                    t_start_ms=self.pending_start_ms,
+                    duration_ms=frame_duration_ms,
+                    payload=frame_pcm,
                     eos=False,
                 )
             )
-            self.start_ms += frame_ms
-            del self.pending[:frame_bytes]
-            self.first_frame = False
+            self.pending_start_ms += frame_duration_ms
+            del self.pending_pcm[:frame_bytes]
+            self.is_first_frame = False
             if token is None:
                 continue
             else:
@@ -294,33 +319,33 @@ class FishAtdHooks(SessionHooks):
             context.emit(
                 TimedChunk(
                     CONTROL,
-                    self.start_ms,
+                    self.pending_start_ms,
                     0,
                     chunk.seq,
                     {
-                        "type": "fish.atd",
+                        "type": FISH_ATD_DECISION,
                         "token": token,
-                        "t_ms": self.start_ms,
-                        "playing": playing,
+                        "t_ms": self.pending_start_ms,
+                        "playing": is_playing,
                     },
                     format=SESSION_CONTROL_INTERNAL,
                 )
             )
 
-    def flush(self, chunk: TimedChunk, context: SessionContext) -> None:
-        if self.pending:
-            assert self.start_ms is not None
+    def flush_pending_audio(self, chunk: TimedChunk, context: SessionContext) -> None:
+        if self.pending_pcm:
+            assert self.pending_start_ms is not None
             context.emit(
                 TimedChunk(
                     AUDIO,
-                    self.start_ms,
-                    len(self.pending) / BYTES_PER_MS,
+                    self.pending_start_ms,
+                    len(self.pending_pcm) / BYTES_PER_MS,
                     chunk.seq,
-                    bytes(self.pending),
+                    bytes(self.pending_pcm),
                     format=PCM16,
                 )
             )
-            self.pending.clear()
+            self.pending_pcm.clear()
         else:
             pass
 
@@ -337,24 +362,20 @@ def create_scheduler(
         raise ValueError(
             "set factory.trust_checkpoint_code=true only for a trusted local Fish checkpoint"
         )
-    else:
-        pass
-    if not checkpoint_dir or not Path(checkpoint_dir).is_absolute():
+    elif not checkpoint_dir or not Path(checkpoint_dir).is_absolute():
         raise ValueError(
             "factory.checkpoint_dir must be an absolute local Fish checkpoint directory"
         )
     else:
         pass
-    directory = str(Path(checkpoint_dir).resolve(strict=True))
-    package = atd_package(directory, trust_checkpoint_code)
-    from huggingface_hub import is_offline_mode
-
+    checkpoint_directory = str(Path(checkpoint_dir).resolve(strict=True))
+    package_name = atd_package(checkpoint_directory, trust_checkpoint_code)
     if not is_offline_mode():
         raise RuntimeError("Fish ATD requires HF_HUB_OFFLINE=1 before worker startup")
     else:
         pass
-    engine_cls = atd_module(package, "streaming_engine").AtdStreamingEngine
-    engine = engine_cls(directory, device=str(concrete_device))
+    engine_class = atd_module(package_name, "streaming_engine").AtdStreamingEngine
+    engine = engine_class(checkpoint_directory, device=str(concrete_device))
     return SessionScheduler(
         FishAtdHooks(engine), max_open_sessions=1, max_concurrency=1
     )

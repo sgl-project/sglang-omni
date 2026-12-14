@@ -44,6 +44,17 @@ SEGMENTATION_MODE = "segmentation.mode"  # set whether speech events gate PCM
 # `turn_detection.type` of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
 SERVER_VAD = "server_vad"
 SEMANTIC_VAD = "semantic_vad"
+# {"token": str, "t_ms": float, "playing": bool}; one Fish turn-detector decision for the dialog
+FISH_ATD_DECISION = "fish.atd"
+# {"playing": bool}; whether the reply of the chunk's turn is playing, for the Fish turn detector
+FISH_PLAYBACK = "fish.playback"
+FISH_ATD_USER_TURN_TAKEN = "<|user_turn_taken|>"
+FISH_ATD_USER_TURN_END_EAGER = "<|user_turn_end_eager|>"
+FISH_ATD_USER_TURN_RESUMED = "<|user_turn_resumed|>"
+FISH_ATD_USER_TURN_END = "<|user_turn_end|>"
+FISH_ATD_USER_BACKCHANNEL = "<|user_backchannel|>"
+FISH_ATD_BACKGROUND_USER_SILENT = "<|background_user_silent|>"
+FISH_ATD_BACKGROUND_USER_SPEAK = "<|background_user_speak|>"
 
 COMMIT = "commit"  # the utterance ends here
 CONFIGURE = "configure"  # settings change; answered with CONFIGURED
