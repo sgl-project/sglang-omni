@@ -71,6 +71,16 @@ TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
         TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     }
 )
+# {"t_ms": float}, internal: the speech fell silent for the VAD's pause_duration_ms, short of its speech.stopped
+SPEECH_PAUSED = "speech.paused"
+# {"t_ms": float}, internal: the speech went on after a speech.paused
+SPEECH_RESUMED = "speech.resumed"
+# {"text": str, "language"?: str}, internal: the transcript of the utterance up to its speech.paused
+EARLY_TRANSCRIPT = "transcript.early"
+# internal: the speech went on after the speech.paused whose transcript.early went out, so that text is not the utterance's
+EARLY_TRANSCRIPT_WITHDRAWN = "transcript.early.withdrawn"
+# {"messages": [...], "language"?: str, "tool_choice"?: str}, internal: the messages chunk the dialog sends if the early transcript is final, so a generator may start it early
+PREFETCH = "messages.prefetch"
 TURN_QUEUED = "turn.queued"  # an utterance waits for its reply
 TURN_STARTED = "turn.started"  # a reply begins
 TURN_DONE = "turn.done"  # the reply and its audio are complete

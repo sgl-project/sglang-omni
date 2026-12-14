@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -13,7 +14,11 @@ import yaml
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
     control_chunk,
+    early_transcript_chunk,
+    early_transcript_withdrawn_chunk,
+    messages_chunk,
     messages_of,
+    prefetch_chunk,
     text_chunk,
     transcript_chunk,
 )
@@ -27,9 +32,11 @@ from sglang_omni.models.streaming_cascade.generators import (
 )
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
     PCM_F32,
+    PREFETCH,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     REPLY_TRUNCATED,
@@ -432,6 +439,84 @@ async def test_a_waiting_utterance_is_answered_when_the_speech_ends():
 
 
 @pytest.mark.asyncio
+async def test_an_early_transcript_prefetches_the_prompt_its_final_transcript_gets_only_while_idle():
+    dialog = speech_dialog()
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            early_transcript_chunk("more"),
+            speech_call(),
+            control_chunk(TURN_DONE, turn=1),
+        ],
+    )
+    assert PREFETCH not in [control_type(output) for output in outputs]
+
+    outputs = await drain(
+        dialog, [early_transcript_chunk("next"), transcript_chunk("next", True)]
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert [m.content for m in dialog.messages if m.role == "user"] == [
+        "question",
+        "next",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_prefetch_after_a_camera_turn_matches_the_prompt_without_its_frame():
+    """The final prompt drops the frame of an older question, so the prefetch must drop it too or the generator never reuses it."""
+    dialog = speech_dialog()
+    question = transcript_chunk("what is this", True)
+    await drain(
+        dialog,
+        [
+            replace(question, payload={**question.payload, "image": b"\xff\xd8 mug"}),
+            speech_call(),
+            control_chunk(TURN_DONE, turn=1),
+        ],
+    )
+    outputs = await drain(
+        dialog, [early_transcript_chunk("next"), transcript_chunk("next", True)]
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert [m.image_url for m in messages_of(messages)] == [None] * len(
+        messages_of(messages)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_prefetch_carries_the_frame_its_final_transcript_gets():
+    """The prefetch went out without the frame of the question it answered, so with the camera on it never matched the final request."""
+    dialog = speech_dialog()
+    early = early_transcript_chunk("what is this")
+    final = transcript_chunk("what is this", True)
+    outputs = await drain(
+        dialog,
+        [
+            replace(early, payload={**early.payload, "image": b"\xff\xd8 mug"}),
+            replace(final, payload={**final.payload, "image": b"\xff\xd8 mug"}),
+        ],
+    )
+    prefetch, messages = [
+        output
+        for output in outputs
+        if control_type(output) == PREFETCH or output.format == MESSAGES
+    ]
+    assert prefetch.payload == {**messages.payload, "type": PREFETCH}
+    assert messages_of(messages)[-1].image_url is not None
+
+
+@pytest.mark.asyncio
 async def test_a_model_whose_calls_keep_being_refused_stops_being_prompted_at_the_bound():
     dialog = speech_dialog(max_inferences_per_utterance=2)
     outputs = await drain(
@@ -518,6 +603,43 @@ async def test_a_silent_first_prompt_ends_the_turn_and_the_next_utterance_joins_
     assert (TURN_EMPTY, 1) in turn_events(outputs)
     outputs = await drain(dialog, [transcript_chunk("next", True)])
     assert prompts(outputs)[0][-1].content == "question next"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bounds",
+    [{"max_text_chars": 10}, {"max_history_chars": 60, "max_text_chars": 40}],
+)
+async def test_the_dialog_prefetches_nothing_for_an_early_transcript_it_would_refuse(
+    bounds: dict[str, int],
+):
+    """A prefetch went out for a transcript the dialog then refused for its length or for the history bound, so the chat service got a prompt over those bounds."""
+    outputs = await drain(
+        speech_dialog(**bounds), [early_transcript_chunk("eleven char")]
+    )
+    assert outputs == []
+
+
+@pytest.mark.asyncio
+async def test_the_dialog_passes_on_a_withdrawn_early_transcript():
+    outputs = await drain(speech_dialog(), [early_transcript_withdrawn_chunk()])
+    assert [control_type(output) for output in outputs] == [EARLY_TRANSCRIPT_WITHDRAWN]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final", ["question", ""], ids=["interrupted", "empty"])
+async def test_the_dialog_withdraws_the_prefetch_of_a_turn_interrupted_or_ended_empty(
+    final: str,
+):
+    """The prefetch of a turn that ended empty, or whose interrupt overtook it on its way to the llm, decoded that completion for no one, also when a configure replaced the dialog after the prefetch."""
+    dialog = speech_dialog()
+    await drain(dialog, [early_transcript_chunk("question")])
+    replacement = speech_dialog(system_prompt="Be terse.")
+    replacement.adopt(dialog)
+    outputs = await drain(
+        replacement, [transcript_chunk(final, True), control_chunk(SPEECH_STARTED)]
+    )
+    assert EARLY_TRANSCRIPT_WITHDRAWN in [control_type(output) for output in outputs]
 
 
 @pytest.mark.asyncio
@@ -847,6 +969,76 @@ async def test_the_generator_joins_call_fragments_into_one_chunk_and_leaves_the_
         ToolCall(id="call_a", name="tts_start", arguments={"text": "Hi."})
     ]
     assert REPLY_TRUNCATED not in outputs[3].payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "final, prefetch_fails, requests_of_final",
+    [("question", False, 1), ("question and more", False, 1), ("question", True, 2)],
+    ids=["same", "different", "failed"],
+)
+async def test_the_generator_speaks_a_prefetched_completion_only_for_the_same_request(
+    final: str, prefetch_fails: bool, requests_of_final: int
+):
+    generator = tool_generator()
+    requests = []
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        requests.append(messages[-1].content)
+        if prefetch_fails and len(requests) == 1:
+            raise httpx.ConnectError("refused")
+        else:
+            pass
+        yield ChatChoice(delta=ChatDelta(content=f"About {messages[-1].content}."))
+
+    def prompt(text: str) -> TimedChunk:
+        return messages_chunk(
+            [ChatMessage(role="user", content=text)], 1, None, "required"
+        )
+
+    generator.complete = complete
+    outputs = await drain(
+        generator,
+        [prefetch_chunk(prompt("question")), lambda: asyncio.sleep(0), prompt(final)],
+    )
+    assert [(output.format, output.turn) for output in outputs] == [
+        (TEXT_DELTA, 1),
+        (SESSION_CONTROL, 1),
+    ]
+    assert outputs[0].payload["text"] == f"About {final}."
+    assert requests.count(final) == requests_of_final
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_early_transcript_closes_a_prefetched_completion():
+    """A prefetched completion kept decoding after the dialog withdrew it."""
+    generator = tool_generator()
+    requested, closed = asyncio.Event(), asyncio.Event()
+    closed_before_the_end = []
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        try:
+            requested.set()
+            await asyncio.Event().wait()
+            yield ChatChoice(delta=ChatDelta(content="Hi."))
+        finally:
+            closed.set()
+
+    async def check() -> None:
+        closed_before_the_end.append(closed.is_set())
+
+    prompt = messages_chunk([ChatMessage(role="user", content="question")], 1)
+    generator.complete = complete
+    await drain(
+        generator,
+        [
+            prefetch_chunk(prompt),
+            requested.wait,
+            early_transcript_withdrawn_chunk(),
+            check,
+        ],
+    )
+    assert closed_before_the_end == [True]
 
 
 @pytest.mark.asyncio
