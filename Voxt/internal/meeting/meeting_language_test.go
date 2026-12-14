@@ -40,6 +40,10 @@ func TestMeetingPromptsLanguage(t *testing.T) {
 		{"blank chinese", "  ", "", zh, "Chinese"},
 		{"unset english", "", "", en, "English"},
 		{"unset french", "", "", fr, "the language most of the transcript is in"},
+		{"french shared words", "", "", []string{"On a fini.", "On a le budget."}, "the language most of the transcript is in"},
+		{"spanish shared word", "", "", []string{"Vamos a revisar el presupuesto.", "Hasta mañana."}, "the language most of the transcript is in"},
+		{"unset japanese", "", "", []string{"予算を確認しましょう。", "来週までにお願いします。"}, "Japanese"},
+		{"unset korean", "", "", []string{"예산을 확인합시다.", "다음 주까지 부탁합니다."}, "Korean"},
 		{"spoken language", "", "ja", en, "Japanese"},
 		{"set", "Japanese · 日本語", "en", zh, "Japanese · 日本語"},
 	} {

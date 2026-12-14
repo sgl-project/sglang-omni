@@ -198,12 +198,12 @@ func (m *Manager) mainLanguage(segs []Segment) string {
 	return transcriptLanguage
 }
 
-// englishWords are common English words; Latin text without enough of
-// them may be French or Spanish, which writtenLanguage leaves unnamed.
+// Leave out "on" and "a": French "on a" and Spanish "a" can otherwise
+// make a short meeting look English.
 var englishWords = map[string]bool{
-	"the": true, "and": true, "to": true, "of": true, "a": true, "is": true, "it": true,
+	"the": true, "and": true, "to": true, "of": true, "is": true, "it": true,
 	"that": true, "we": true, "you": true, "i": true, "in": true, "for": true, "this": true,
-	"on": true, "be": true, "so": true, "do": true, "have": true, "will": true, "are": true,
+	"be": true, "so": true, "do": true, "have": true, "will": true, "are": true,
 }
 
 // writtenLanguage is the language most of segs is written in, "zh", "ja",
