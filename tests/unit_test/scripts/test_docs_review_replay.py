@@ -6,14 +6,27 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from scripts.docs_review.evaluate import EvaluationThresholds
+from scripts.docs_review.mine import (
+    PullRequestRecord,
+    ReviewComment,
+    discover_pull_requests,
+    draft_cases,
+    fetch_record,
+    merge_cases,
+    path_at,
+    review_rounds,
+    write_cases,
+)
 from scripts.docs_review.models import BudgetConfig, Finding, ModelSettings
 from scripts.docs_review.policy import (
+    CLAIMS_HAVE_EVIDENCE,
     CONTRIBUTOR_CHECKLIST,
     COOKBOOK_RECIPE,
     DOCS_MATCH_CODE,
@@ -23,15 +36,18 @@ from scripts.docs_review.replay import (
     ReplayCase,
     ReplayDefect,
     ReplayMaterial,
+    build_request,
+    compare_runs,
     ensure_commits,
     load_cases,
+    load_run,
     match_findings,
     run_replay,
 )
 from scripts.docs_review.transport import ReviewerError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CASES_PATH = REPO_ROOT / "scripts/docs_review/replay_cases.json"
+CASES_PATH = REPO_ROOT / "scripts/docs_review/replay_cases"
 GUIDE = "docs/cookbook/guide.md"
 GUIDE_TEXT = (
     "# Guide cookbook\n"
@@ -221,8 +237,162 @@ def test_a_matching_finding_counts_as_the_labeled_defect(tmp_path: Path) -> None
         "unlabeled-1",
     ]
     summary = (output / "replay.md").read_text(encoding="utf-8")
-    assert "| guide | #7 | complete | wheel-lacks-yaml | - | 1 | 1 | 10 |" in summary
+    assert (
+        "| guide | #7 | held_out | complete | wheel-lacks-yaml | - | 1 | 0 | 1 | 10 |"
+        in summary
+    )
     assert (output / "guide" / "report.md").exists()
+    cases = json.loads((output / "cases.json").read_text(encoding="utf-8"))
+    assert cases[0]["matched"] == ["wheel-lacks-yaml"]
+    assert cases[0]["extra_count"] == 1
+    assert cases[0]["latency_seconds"] >= 0
+    assert cases[0]["request_count"] is None
+
+
+def test_figures_are_reported_per_split(tmp_path: Path) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    hit = make_finding(DOCS_MATCH_CODE, 5, 7, "sgl-omni serve")
+    calibration = make_case(base, head, sample_id="cal").model_copy(
+        update={"split": "calibration"}
+    )
+    held_out = make_case(
+        base,
+        head,
+        sample_id="held",
+        materials=[
+            ReplayMaterial(
+                kind="pull_request",
+                available_at=datetime(2026, 11, 19, tzinfo=timezone.utc),
+                body="## Motivation\n\nA different description.\n",
+            )
+        ],
+    )
+    reviewer = ScriptedReviewer([findings_json(hit), findings_json()])
+
+    output, run = replay(tmp_path, [calibration, held_out], reviewer)
+
+    assert run.evaluations_by_split["calibration"].recall == 1.0
+    assert run.evaluations_by_split["held_out"].recall == 0.0
+    assert run.evaluation.recall == 0.5
+    evaluation = json.loads((output / "evaluation.json").read_text(encoding="utf-8"))
+    assert evaluation["total"]["sample_count"] == 2
+    assert evaluation["splits"]["held_out"]["false_negative_count"] == 1
+    summary = (output / "replay.md").read_text(encoding="utf-8")
+    assert (
+        "| calibration | 1 | 1 | 1.00 (0.21 to 1.00) | 1.00 (0.21 to 1.00) | 0.00 |"
+        in summary
+    )
+    assert (
+        "| held_out | 1 | 1 | 0.00 (0.00 to 0.00) | 0.00 (0.00 to 0.79) | 0.00 |"
+        in summary
+    )
+
+
+def test_a_finding_on_a_nit_counts_neither_way_and_any_rule_matches() -> None:
+    nit = ReplayDefect(
+        defect_id="wording",
+        rule_id=None,
+        file_path=GUIDE,
+        line_start=9,
+        line_end=9,
+        kind="nit",
+    )
+    any_rule = ReplayDefect(
+        defect_id="any-rule", rule_id=None, file_path=GUIDE, line_start=3, line_end=3
+    )
+    skipped = ReplayDefect(
+        defect_id="praise", file_path=GUIDE, line_start=1, line_end=1, kind="skip"
+    )
+    case = make_case("a" * 40, "b" * 40, defects=[nit, any_rule, skipped])
+    on_nit = make_finding(DOCS_MATCH_CODE, 9, 9, "port 8000")
+    on_any = make_finding(CLAIMS_HAVE_EVIDENCE, 3, 3, "Install the wheel.")
+    on_skip = make_finding(DOCS_MATCH_CODE, 1, 1, "# Guide cookbook")
+
+    predicted, matched, missed, extra, neutral, ignored = match_findings(
+        case, [on_nit, on_any, on_skip]
+    )
+
+    assert matched == ["any-rule"]
+    assert missed == []
+    assert [f.line_start for f in neutral] == [9]
+    assert [f.line_start for f in extra] == [1]
+    assert [d.defect_id for d in predicted] == ["any-rule", "unlabeled-1"]
+    assert predicted[0].rule_id == "ANY"
+    assert case.defects == [any_rule]
+    assert ignored == []
+
+
+def test_unadjudicated_cases_are_refused_unless_asked_for(tmp_path: Path) -> None:
+    pending = ReplayDefect(
+        defect_id="c1",
+        file_path=GUIDE,
+        line_start=3,
+        line_end=3,
+        kind="unadjudicated",
+        note="reviewer: is this right?",
+    )
+    cases_path = tmp_path / "cases.json"
+    cases_path.write_text(
+        json.dumps(
+            [make_case("a" * 40, "b" * 40, defects=[pending]).model_dump(mode="json")]
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="unadjudicated.*guide"):
+        load_cases(cases_path)
+    assert load_cases(cases_path, allow_unadjudicated=True)[0].unadjudicated == [
+        pending
+    ]
+
+
+def test_the_request_carries_what_the_reviewer_version_accepts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    materials = [
+        ReplayMaterial(
+            kind="pull_request",
+            available_at=datetime(2026, 11, 19, tzinfo=timezone.utc),
+            body="DESCRIPTION",
+        ),
+        ReplayMaterial(
+            kind="comment",
+            available_at=datetime(2026, 11, 20, tzinfo=timezone.utc),
+            body="EARLIER-COMMENT",
+        ),
+    ]
+    case = make_case("a" * 40, "b" * 40, materials=materials).model_copy(
+        update={"title": "Refactor the guide"}
+    )
+
+    current = build_request(case, tmp_path, tmp_path / "ledger", None, None)
+
+    assert current.pull_request_text == "DESCRIPTION"
+    assert current.comment_text == "EARLIER-COMMENT"
+    assert current.follow_up_authorized is True
+
+    @dataclass(kw_only=True)
+    class TitledRequest:
+        repository: Path
+        base_commit_sha: str
+        head_commit_sha: str
+        pull_request_number: int
+        pull_request_text: str
+        pull_request_title: str = ""
+        model_settings: object = None
+        budget: object = None
+        ledger_path: Path
+        follow_up_authorized: bool = False
+
+    monkeypatch.setattr("scripts.docs_review.replay.ReviewRequest", TitledRequest)
+
+    titled = build_request(case, tmp_path, tmp_path / "ledger", None, None)
+
+    assert isinstance(titled, TitledRequest)
+    assert titled.pull_request_title == "Refactor the guide"
+    assert titled.pull_request_text == (
+        "DESCRIPTION\n\n## Comments before the review\n\nEARLIER-COMMENT"
+    )
 
 
 def test_the_summary_names_the_model_and_prompt_as_the_baseline(
@@ -382,12 +552,15 @@ def test_match_findings_counts_one_defect_once() -> None:
     first = make_finding(COOKBOOK_RECIPE, 3, 3, "Install the wheel.")
     second = make_finding(DOCS_MATCH_CODE, 6, 6, "sgl-omni serve")
 
-    predicted, matched, missed, extra, ignored = match_findings(case, [first, second])
+    predicted, matched, missed, extra, neutral, ignored = match_findings(
+        case, [first, second]
+    )
 
     assert [defect.defect_id for defect in predicted] == ["wheel-lacks-yaml"]
     assert matched == ["wheel-lacks-yaml"]
     assert missed == []
     assert extra == []
+    assert neutral == []
     assert ignored == []
 
 
@@ -423,27 +596,40 @@ def test_cases_reject_duplicate_ids_and_reversed_lines(tmp_path: Path) -> None:
         load_cases(cases_path)
 
 
-def test_checked_in_cases_are_pinned_and_labeled_consistently() -> None:
+def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
     cases = load_cases(CASES_PATH)
 
-    assert [case.sample_id for case in cases] == [
-        "fish-s2pro-wheel-config",
-        "qwen3-tts-shared-usage-links",
-    ]
+    by_id = {case.sample_id: case for case in cases}
+    assert {"fish-s2pro-wheel-config", "qwen3-tts-shared-usage-links"} <= set(by_id)
+    assert len(cases) >= 30
+    assert {case.split for case in cases} == {"calibration", "held_out"}
+    assert sum(1 for case in cases if case.split == "held_out") >= 10
+    assert sum(len(case.defects) for case in cases) >= 20
     for case in cases:
         assert case.source.startswith("https://github.com/sgl-project/sglang-omni/")
         assert case.materials, case.sample_id
+        assert case.materials[0].kind == "pull_request", case.sample_id
+        assert case.merged_at is None or case.review_cutoff_time < case.merged_at
         for material in case.materials:
             assert material.available_at <= case.review_cutoff_time, case.sample_id
         for defect in case.labeled_defects:
-            assert defect.rule_id in KNOWN_RULE_IDS
+            assert defect.kind != "unadjudicated", (case.sample_id, defect.defect_id)
+            assert defect.rule_id is None or defect.rule_id in KNOWN_RULE_IDS
             assert set(defect.accepted_rule_ids) <= KNOWN_RULE_IDS
-            assert defect.file_path.startswith("docs/")
-    defect_case, clean_case = cases
-    assert [defect.defect_id for defect in defect_case.labeled_defects] == [
+            assert defect.file_path.endswith((".md", ".rst", ".mdx"))
+            if defect.kind == "defect":
+                assert defect.rule_id is not None, (case.sample_id, defect.defect_id)
+                assert defect.note, (case.sample_id, defect.defect_id)
+            else:
+                pass
+            if defect.defect_id.startswith("c"):
+                assert defect.source.startswith("https://github.com/"), defect.defect_id
+            else:
+                pass
+    assert [d.defect_id for d in by_id["fish-s2pro-wheel-config"].labeled_defects] == [
         "wheel-lacks-launch-yaml"
     ]
-    assert clean_case.labeled_defects == []
+    assert by_id["qwen3-tts-shared-usage-links"].labeled_defects == []
 
 
 def test_cli_replay_without_a_model_reports_every_case_incomplete(
@@ -481,10 +667,433 @@ def test_cli_replay_without_a_model_reports_every_case_incomplete(
     )
     assert completed.returncode == 0, completed.stderr
     evaluation = json.loads((output / "evaluation.json").read_text(encoding="utf-8"))
-    assert evaluation["sample_count"] == 0
+    assert evaluation["total"]["sample_count"] == 0
     report = json.loads((output / "guide" / "report.json").read_text(encoding="utf-8"))
     assert report["execution"] == "incomplete"
     assert "model is not configured" in report["incomplete_reason"]
     summary = (output / "replay.md").read_text(encoding="utf-8")
     assert "0 of 1 replays completed" in summary
     assert "No model configured; every replay is incomplete." in summary
+
+
+def test_compare_sets_two_runs_side_by_side(tmp_path: Path) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    hit = make_finding(DOCS_MATCH_CODE, 5, 7, "sgl-omni serve")
+    for name, response in (("first", findings_json(hit)), ("second", findings_json())):
+        run_replay(
+            [make_case(base, head)],
+            repository=tmp_path / "repo",
+            ledger_path=tmp_path / f"{name}.sqlite",
+            output_directory=tmp_path / name,
+            thresholds=EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+            model_settings=None,
+            budget=sample_budget(),
+            reviewer=ScriptedReviewer([response]),
+            clock=FixedClock(),
+        )
+
+    comparison = compare_runs(
+        [load_run(tmp_path / "first"), load_run(tmp_path / "second")]
+    )
+
+    assert "2 runs; 1 cases in every run." in comparison
+    assert (
+        "| first | total | 1 | 1 | 1.00 (0.21 to 1.00) | 1.00 (0.21 to 1.00) | 0.00 | 10 |"
+        in comparison
+    )
+    assert (
+        "| second | total | 1 | 1 | 0.00 (0.00 to 0.00) | 0.00 (0.00 to 0.79) | 0.00 | 10 |"
+        in comparison
+    )
+    assert "| guide | wheel-lacks-yaml | caught | missed |" in comparison
+
+
+class FakeGitHub:
+    """The GitHub answers for one pull request, as gh would return them."""
+
+    def __init__(self, record: dict[str, object]) -> None:
+        self.record = record
+        self.rest_paths: list[str] = []
+
+    def rest(self, path: str) -> list[dict[str, object]]:
+        self.rest_paths.append(path)
+        if "/pulls/" in path and path.endswith("/comments?per_page=100"):
+            comments = self.record["review_comments"]
+        elif "/issues/" in path:
+            comments = self.record["issue_comments"]
+        else:
+            raise AssertionError(path)
+        assert isinstance(comments, list)
+        return comments
+
+    def graphql(self, query: str, variables: dict[str, object]) -> dict[str, object]:
+        if "userContentEdits" in query:
+            return {"repository": {"pullRequest": self.record["pull"]}}
+        else:
+            return {"repository": {"pullRequests": self.record["discovery"]}}
+
+
+def review_comment(
+    comment_id: int,
+    author: str,
+    created_at: str,
+    commit: str,
+    path: str = GUIDE,
+    line: int | None = 6,
+    start_line: int | None = None,
+    body: str = "This flag does not exist.",
+    in_reply_to: int | None = None,
+) -> dict[str, object]:
+    return {
+        "id": comment_id,
+        "user": {"login": author, "type": "User"},
+        "created_at": created_at,
+        "original_commit_id": commit,
+        "path": path,
+        "original_line": line,
+        "original_start_line": start_line,
+        "body": body,
+        "html_url": f"https://github.com/o/r/pull/7#discussion_r{comment_id}",
+        "in_reply_to_id": in_reply_to,
+    }
+
+
+def pull_record(head: str, later_head: str) -> dict[str, object]:
+    return {
+        "pull": {
+            "title": "Refactor the guide",
+            "body": "## Motivation\n\nFixed everything the review asked for.\n",
+            "createdAt": "2026-11-19T04:33:01Z",
+            "mergedAt": "2026-11-23T10:00:00Z",
+            "baseRefName": "main",
+            "author": {"login": "writer"},
+            "userContentEdits": {
+                "nodes": [
+                    {
+                        "editedAt": "2026-11-23T09:00:00Z",
+                        "diff": "## Motivation\n\nFixed everything the review asked for.\n",
+                    },
+                    {
+                        "editedAt": "2026-11-19T04:33:01Z",
+                        "diff": "## Motivation\n\nRewrite the guide.\n",
+                    },
+                ]
+            },
+        },
+        "review_comments": [
+            review_comment(
+                11,
+                "reviewer",
+                "2026-11-22T15:20:39Z",
+                head,
+                line=6,
+                body="This flag does not exist.",
+            ),
+            review_comment(
+                12,
+                "reviewer",
+                "2026-11-22T15:21:00Z",
+                head,
+                line=9,
+                start_line=8,
+                body="Port is wrong.",
+            ),
+            review_comment(
+                13,
+                "writer",
+                "2026-11-22T16:00:00Z",
+                head,
+                line=6,
+                body="Fixed.",
+                in_reply_to=11,
+            ),
+            review_comment(
+                14,
+                "github-actions[bot]",
+                "2026-11-22T15:00:00Z",
+                head,
+                line=3,
+                body="bot noise",
+            ),
+            review_comment(
+                15,
+                "reviewer",
+                "2026-11-22T15:22:00Z",
+                head,
+                path="scripts/x.py",
+                body="code comment",
+            ),
+            review_comment(
+                16,
+                "reviewer",
+                "2026-11-23T08:00:00Z",
+                later_head,
+                line=3,
+                body="Second round.",
+            ),
+        ],
+        "issue_comments": [
+            {
+                "user": {"login": "maintainer", "type": "User"},
+                "created_at": "2026-11-20T00:00:00Z",
+                "body": "Please also check the port.",
+            },
+            {
+                "user": {"login": "sglang-bot", "type": "Bot"},
+                "created_at": "2026-11-20T00:00:01Z",
+                "body": "CI suggestion",
+            },
+            {
+                "user": {"login": "maintainer", "type": "User"},
+                "created_at": "2026-11-23T09:30:00Z",
+                "body": "LGTM",
+            },
+        ],
+        "discovery": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [
+                {
+                    "number": 7,
+                    "author": {"login": "writer"},
+                    "reviewThreads": {
+                        "nodes": [
+                            {
+                                "path": GUIDE,
+                                "comments": {
+                                    "nodes": [{"author": {"login": "reviewer"}}]
+                                },
+                            }
+                        ]
+                    },
+                },
+                {
+                    "number": 8,
+                    "author": {"login": "writer"},
+                    "reviewThreads": {
+                        "nodes": [
+                            {
+                                "path": GUIDE,
+                                "comments": {
+                                    "nodes": [{"author": {"login": "writer"}}]
+                                },
+                            }
+                        ]
+                    },
+                },
+                {
+                    "number": 9,
+                    "author": {"login": "writer"},
+                    "reviewThreads": {
+                        "nodes": [
+                            {
+                                "path": "scripts/x.py",
+                                "comments": {
+                                    "nodes": [{"author": {"login": "reviewer"}}]
+                                },
+                            }
+                        ]
+                    },
+                },
+            ],
+        },
+    }
+
+
+def test_mining_drafts_one_case_per_reviewed_commit(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    base, head = guide_repository(repo)
+    (repo / GUIDE).write_text(GUIDE_TEXT + "\nMore.\n", encoding="utf-8")
+    later_head = commit_all(repo, "address review")
+    git_command(repo, "update-ref", "refs/remotes/origin/main", base)
+    github = FakeGitHub(pull_record(head, later_head))
+
+    record = fetch_record(github, "o/r", 7)
+    rounds = review_rounds(record)
+    cases = draft_cases(
+        record,
+        repo,
+        "origin",
+        datetime(2026, 11, 25, tzinfo=timezone.utc),
+        [CONTRIBUTOR_CHECKLIST],
+        warn=lambda message: None,
+    )
+
+    assert [len(r.comments) for r in rounds] == [2, 1]
+    first, second = cases
+    assert first.sample_id == "pr7-r1"
+    assert first.head_commit_sha == head
+    assert first.base_commit_sha == base
+    assert first.split == "calibration"
+    assert first.title == "Refactor the guide"
+    assert first.review_cutoff_time == datetime(
+        2026, 11, 22, 15, 20, 39, tzinfo=timezone.utc
+    )
+    assert [d.defect_id for d in first.labeled_defects] == ["c11", "c12"]
+    assert first.labeled_defects[1].line_start == 8
+    assert first.labeled_defects[1].line_end == 9
+    assert all(
+        d.kind == "unadjudicated" and d.rule_id is None for d in first.labeled_defects
+    )
+    assert first.labeled_defects[0].note == "reviewer: This flag does not exist."
+    assert first.labeled_defects[0].source.endswith("discussion_r11")
+    assert first.source.endswith("discussion_r11")
+    assert first.ignored_rule_ids == [CONTRIBUTOR_CHECKLIST]
+    assert first.materials[0].kind == "pull_request"
+    assert first.materials[0].body == "## Motivation\n\nRewrite the guide.\n"
+    assert [m.body for m in first.materials[1:]] == [
+        "maintainer commented:\n\nPlease also check the port."
+    ]
+    assert second.sample_id == "pr7-r2"
+    assert second.head_commit_sha == later_head
+    assert [d.defect_id for d in second.labeled_defects] == ["c16"]
+    earlier = [m.body for m in second.materials if m.kind == "comment"]
+    assert any(
+        m.startswith("reviewer commented on docs/cookbook/guide.md:6") for m in earlier
+    )
+    assert all("LGTM" not in m for m in earlier)
+    with pytest.raises(ValueError, match="unadjudicated"):
+        cases_path = tmp_path / "cases.json"
+        cases_path.write_text(
+            json.dumps([c.model_dump(mode="json") for c in cases]), encoding="utf-8"
+        )
+        load_cases(cases_path)
+
+
+def test_mining_again_keeps_adjudications(tmp_path: Path) -> None:
+    draft = make_case(
+        "a" * 40,
+        "b" * 40,
+        sample_id="pr7-r1",
+        defects=[
+            ReplayDefect(
+                defect_id="c11",
+                file_path=GUIDE,
+                line_start=6,
+                line_end=6,
+                kind="unadjudicated",
+                note="r: flag",
+            ),
+            ReplayDefect(
+                defect_id="c12",
+                file_path=GUIDE,
+                line_start=8,
+                line_end=9,
+                kind="unadjudicated",
+                note="r: port",
+            ),
+        ],
+    )
+    adjudicated = draft.model_copy(
+        update={
+            "split": "held_out",
+            "labeled_defects": [
+                ReplayDefect(
+                    defect_id="c11",
+                    rule_id=DOCS_MATCH_CODE,
+                    file_path=GUIDE,
+                    line_start=5,
+                    line_end=7,
+                    kind="defect",
+                    note="flag missing",
+                ),
+            ],
+        }
+    )
+    newer_draft = draft.model_copy(update={"title": "Refreshed title"})
+
+    merged = merge_cases(
+        [adjudicated], [newer_draft, make_case("a" * 40, "b" * 40, sample_id="pr9-r1")]
+    )
+
+    assert [c.sample_id for c in merged] == ["pr7-r1", "pr9-r1"]
+    kept = merged[0]
+    assert kept.title == "Refreshed title"
+    assert kept.split == "held_out"
+    assert [
+        (d.defect_id, d.kind, d.rule_id, d.line_start) for d in kept.labeled_defects
+    ] == [
+        ("c11", "defect", DOCS_MATCH_CODE, 5),
+        ("c12", "unadjudicated", None, 8),
+    ]
+
+
+def test_discovery_keeps_pull_requests_reviewed_by_someone_else(tmp_path: Path) -> None:
+    github = FakeGitHub(pull_record("a" * 40, "b" * 40))
+
+    assert discover_pull_requests(github, "o/r", 100) == [7]
+
+
+def test_review_rounds_order_by_first_comment() -> None:
+    record = PullRequestRecord(
+        repo="o/r",
+        number=7,
+        title="t",
+        author="writer",
+        created_at=datetime(2026, 11, 19, tzinfo=timezone.utc),
+        merged_at=None,
+        base_ref="main",
+        current_body="current",
+        body_edits=[],
+        review_comments=[
+            ReviewComment(
+                comment_id=2,
+                author="r",
+                created_at=datetime(2026, 11, 21, tzinfo=timezone.utc),
+                commit_sha="b" * 40,
+                path=GUIDE,
+                line_start=1,
+                line_end=1,
+                body="later",
+                url="",
+            ),
+            ReviewComment(
+                comment_id=1,
+                author="r",
+                created_at=datetime(2026, 11, 20, tzinfo=timezone.utc),
+                commit_sha="a" * 40,
+                path=GUIDE,
+                line_start=1,
+                line_end=1,
+                body="first",
+                url="",
+            ),
+        ],
+    )
+
+    assert [r.commit_sha[0] for r in review_rounds(record)] == ["a", "b"]
+    assert record.body_at(datetime(2026, 11, 20, tzinfo=timezone.utc)) == "current"
+
+
+def test_cases_are_written_one_file_per_pull_request_and_loaded_together(
+    tmp_path: Path,
+) -> None:
+    seven = make_case("a" * 40, "b" * 40, sample_id="pr7-r1")
+    seven_again = make_case("a" * 40, "c" * 40, sample_id="pr7-r2")
+    nine = make_case("a" * 40, "d" * 40, sample_id="pr9-r1").model_copy(
+        update={"pull_request_number": 9}
+    )
+    directory = tmp_path / "cases"
+
+    write_cases(directory, [seven, nine, seven_again])
+
+    assert sorted(p.name for p in directory.glob("*.json")) == ["pr7.json", "pr9.json"]
+    loaded = load_cases(directory)
+    assert [case.sample_id for case in loaded] == ["pr7-r1", "pr7-r2", "pr9-r1"]
+    single = tmp_path / "cases.json"
+    write_cases(single, [nine])
+    assert [case.sample_id for case in load_cases(single)] == ["pr9-r1"]
+
+
+def test_a_comment_path_is_resolved_to_its_name_at_the_reviewed_commit(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    base, head = guide_repository(repo)
+    git_command(repo, "mv", GUIDE, "docs/cookbook/renamed.md")
+    final = commit_all(repo, "rename the guide")
+
+    assert path_at(repo, head, final, "docs/cookbook/renamed.md") == GUIDE
+    assert path_at(repo, head, final, GUIDE) == GUIDE
+    assert path_at(repo, head, None, "docs/cookbook/renamed.md") == (
+        "docs/cookbook/renamed.md"
+    )
