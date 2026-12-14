@@ -88,5 +88,19 @@ public enum WAV {
         return out
     }
 
+    /// Decodes raw little-endian 16-bit mono PCM back to normalized float samples (-1...1).
+    public static func decodePCM16(_ data: Data) -> [Float] {
+        let count = data.count / 2
+        guard count > 0 else { return [] }
+        return data.withUnsafeBytes { raw in
+            let src = raw.bindMemory(to: Int16.self)
+            var out = [Float](repeating: 0, count: count)
+            for i in 0..<count {
+                out[i] = Float(Int16(littleEndian: src[i])) / 32768.0
+            }
+            return out
+        }
+    }
+
     static func pcm16(_ sample: Float) -> Int16 { Int16((max(-1, min(1, sample)) * Float(Int16.max)).rounded()).littleEndian }
 }

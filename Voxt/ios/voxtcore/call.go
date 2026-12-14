@@ -24,6 +24,7 @@ const (
 	MethodTestProvider  = "provider.test"
 	MethodTestSpeech    = "speech.test"
 	MethodTranscribe    = "speech.transcribe"
+	MethodAudioClean    = "audio.clean"
 )
 
 // Error is a failed call's error: a message for the user's log and a
@@ -207,6 +208,12 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			err = speechError{err}
 		}
 		return res, err
+	case MethodAudioClean:
+		var req AudioCleanRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return CleanAudio(req)
 	case MethodWarmup:
 		var req WarmupRequest
 		if err := decode(params, &req); err != nil {

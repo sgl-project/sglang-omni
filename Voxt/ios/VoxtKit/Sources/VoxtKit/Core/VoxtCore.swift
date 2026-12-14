@@ -38,6 +38,7 @@ public protocol CoreService: Sendable {
     func presets() async throws -> [Preset]
     func speechPresets() async throws -> [SpeechPreset]
     func languages() async throws -> [Language]
+    func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult
     func warmup(_ request: WarmupRequest) async throws -> WarmupResult
     func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult
     func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult
@@ -46,6 +47,10 @@ public protocol CoreService: Sendable {
 }
 
 public extension CoreService {
+    func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
+        AudioCleanResult(pcmBase64: request.pcmBase64)
+    }
+
     func warmup(_ request: WarmupRequest) async throws -> WarmupResult {
         WarmupResult(warmed: false, latencyMillis: 0)
     }
@@ -100,6 +105,10 @@ public struct VoxtCore: CoreService {
 
     public func languages() async throws -> [Language] {
         try await call("languages", Empty())
+    }
+
+    public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult {
+        try await call("audio.clean", request)
     }
 
     public func warmup(_ request: WarmupRequest) async throws -> WarmupResult {
