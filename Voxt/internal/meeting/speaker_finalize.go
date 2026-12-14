@@ -71,11 +71,16 @@ func separateSpeakerAnchors(parts []asr.SpeakerSegment, anchors map[string]strin
 	}
 }
 
+// Even an unnamed voice can get its first name while retranscription runs.
+func hasSystemSpeaker(rows []store.MeetingSegment) bool {
+	return slices.ContainsFunc(rows, func(row store.MeetingSegment) bool {
+		return row.Source == store.SegmentSystem && row.Speaker != ""
+	})
+}
+
 // Keep the entire remote transcript, including unnamed rows, for echo removal.
 func labeledSystemTrack(rows []store.MeetingSegment) []Segment {
-	if !slices.ContainsFunc(rows, func(row store.MeetingSegment) bool {
-		return row.Source == store.SegmentSystem && row.Speaker != ""
-	}) {
+	if !hasSystemSpeaker(rows) {
 		return nil
 	}
 	var track []Segment

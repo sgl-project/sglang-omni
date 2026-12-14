@@ -33,8 +33,8 @@ func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previ
 			for i, id := range v.labels {
 				segs[i].Speaker = id
 			}
-		} else {
-			keepLiveSpeakers(segs, src, previous, nil)
+		} else if src == SourceSystem {
+			keepLiveSpeakers(segs, src, previous, speakerNames(mt.Speakers))
 		}
 		tracks[toSegmentSource(src)] = trackRows(src, segs)
 	}

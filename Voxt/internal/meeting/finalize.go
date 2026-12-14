@@ -148,7 +148,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if micOK && len(sys) > 0 {
 		done[SourceMic] = dropEchoes(mic, sys)
 	}
-	if voices.model != nil {
+	if voices.model != nil || !cfg.preserveLiveSpeakers && (len(names) > 0 || hasSystemSpeaker(previous)) {
 		if first == nil {
 			first = voices.save(ctx, cfg, current, previous, done)
 		}
