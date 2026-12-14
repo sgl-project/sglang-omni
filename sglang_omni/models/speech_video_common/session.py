@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import base64
-import binascii
-import io
 import logging
 import math
 import threading
@@ -13,7 +10,6 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 
 import numpy as np
-from PIL import Image
 
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.timeline import (
@@ -21,6 +17,7 @@ from sglang_omni.models.speech_video_common.timeline import (
     ReplyTrack,
     timeline_sample,
 )
+from sglang_omni.proto.avatar import AvatarSetting, avatar_image
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
@@ -79,10 +76,6 @@ class RendererState:
 
 # Note (Junnan Li): A Session's state until its preparation is done; a chunk taken from it renders from the prepared state.
 PREPARING = RendererState()
-AVATAR_IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
-# Note (Junnan Li): A node scales the picture down to its frame, so the limits only have to hold a phone camera's photo.
-MAX_AVATAR_IMAGE_BYTES = 8 * 1024 * 1024
-MAX_AVATAR_IMAGE_PIXELS = 50_000_000
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -95,7 +88,7 @@ class SessionSettings:
 
     @classmethod
     def from_request(cls, request: OmniRequest) -> SessionSettings:
-        """The settings in the request's avatar, whose image is {"media_type", "data"} with data as bytes or base64 text and must decode as the PNG or JPEG it names, within the limits."""
+        """The settings in the request's avatar, whose image is {"media_type", "data"} with data as bytes or base64 text."""
         avatar = request.params.get("avatar", {})
         if not isinstance(avatar, dict):
             raise ValueError("avatar must be an object")
@@ -103,46 +96,10 @@ class SessionSettings:
             image = avatar.get("image")
             prompt = avatar.get("prompt")
             seed = avatar.get("seed")
-        if image is None:
-            pass
-        elif not isinstance(image, dict) or set(image) != {"media_type", "data"}:
-            raise ValueError("avatar.image must be an object of media_type and data")
+        if image is not None:
+            image = avatar_image(image)
         else:
-            media_type, data = image["media_type"], image["data"]
-            if isinstance(data, str):
-                if len(data) > (MAX_AVATAR_IMAGE_BYTES + 2) // 3 * 4:
-                    raise ValueError("avatar image exceeds byte limit")
-                else:
-                    pass
-                try:
-                    data = base64.b64decode(data, validate=True)
-                except (ValueError, binascii.Error) as exc:
-                    raise ValueError("invalid base64 avatar image") from exc
-            elif isinstance(data, bytes):
-                pass
-            else:
-                raise ValueError("avatar.image.data must be bytes or base64 text")
-            if media_type not in AVATAR_IMAGE_FORMATS:
-                raise ValueError(
-                    "avatar image media_type must be image/png or image/jpeg"
-                )
-            elif len(data) > MAX_AVATAR_IMAGE_BYTES:
-                raise ValueError("avatar image exceeds byte limit")
-            else:
-                pass
-            try:
-                with Image.open(
-                    io.BytesIO(data), formats=(AVATAR_IMAGE_FORMATS[media_type],)
-                ) as picture:
-                    if picture.width * picture.height > MAX_AVATAR_IMAGE_PIXELS:
-                        raise ValueError("avatar image exceeds pixel limit")
-                    else:
-                        picture.load()
-            except (OSError, Image.DecompressionBombError) as exc:
-                raise ValueError(
-                    f"avatar image is not the {media_type} it names"
-                ) from exc
-            image = data
+            pass
         if prompt is not None and not isinstance(prompt, str):
             raise ValueError("avatar.prompt must be text")
         elif seed is not None and (type(seed) is not int or seed < 0):
@@ -158,6 +115,7 @@ class ChunkRenderer:
     idle_picture: bytes
     # note (ratish): False for a model that keeps its own memory of the chunks before, which a state handed back cannot restore.
     renders_again: bool = True
+    avatar_settings: tuple[AvatarSetting, ...]
 
     def create_state(self) -> RendererState:
         """The state a Session's first chunk renders from."""

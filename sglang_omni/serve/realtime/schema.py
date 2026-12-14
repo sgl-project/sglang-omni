@@ -13,10 +13,16 @@ from pydantic import (
     Field,
     TypeAdapter,
     field_validator,
+    model_validator,
     with_config,
 )
 from typing_extensions import NotRequired, Required, TypedDict
 
+from sglang_omni.proto.avatar import (
+    AvatarSetting,
+    check_avatar_image,
+    decode_avatar_image,
+)
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
     normalize_reference_wav,
@@ -185,6 +191,32 @@ class AudioReference(BaseModel):
             return normalize_reference_wav(audio)
 
 
+class AvatarImage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    media_type: Literal["image/png", "image/jpeg"]
+    data: bytes = Field(repr=False)
+
+    @field_validator("data", mode="before", json_schema_input_type=str)
+    @classmethod
+    def decode_image(cls, value: JsonValue) -> bytes:
+        if not isinstance(value, str):
+            raise ValueError("avatar image must be base64 text")
+        else:
+            return decode_avatar_image(value)
+
+    @model_validator(mode="after")
+    def check_image(self) -> "AvatarImage":
+        check_avatar_image(self.data, self.media_type)
+        return self
+
+
+class AvatarConfig(TypedDict, total=False):
+    image: AvatarImage
+    prompt: str
+    seed: Annotated[int, Field(ge=0)]
+
+
 class SessionExtension(TypedDict, total=False):
     interaction: Interaction
     tail_policy: TailPolicy
@@ -197,6 +229,7 @@ class SessionExtension(TypedDict, total=False):
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    avatar: AvatarConfig
 
 
 class FunctionTool(TypedDict, total=False):
@@ -250,6 +283,7 @@ class GrantedCapabilities(TypedDict, total=False):
     strict_order: bool
     sampling_parameters: list[str]
     supports_reference_audio: bool
+    avatar_settings: list[AvatarSetting]
     supports_instruction_updates: bool
     supports_sampling_updates: bool
     skips_screen_blocks: bool

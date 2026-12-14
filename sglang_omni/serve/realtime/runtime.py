@@ -305,6 +305,14 @@ class SessionRuntime:
                     if key not in ("reference_audio", "tts_reference_audio")
                 },
             }
+            if "avatar" in public_config["sglang"]:
+                public_config["sglang"]["avatar"] = {
+                    key: value
+                    for key, value in public_config["sglang"]["avatar"].items()
+                    if key != "image"
+                }
+            else:
+                pass
             self.notify(
                 Updated(
                     self.session_id,

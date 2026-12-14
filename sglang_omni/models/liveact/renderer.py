@@ -28,6 +28,7 @@ from sglang_omni.models.liveact.model import (
     LiveActState,
 )
 from sglang_omni.models.liveact.node import (
+    AVATAR_SETTINGS,
     CHUNK_FRAMES,
     CHUNK_MS,
     DEFAULT_HEIGHT,
@@ -177,6 +178,7 @@ def watch_follower(process: BaseProcess, is_closing: threading.Event) -> None:
 class LiveActRenderer(ChunkRenderer):
     # note (ratish): The KV caches, the compressed memory and the decoder's causal cache stay in the model, about 40 GB that no state can hand back.
     renders_again = False
+    avatar_settings = AVATAR_SETTINGS
 
     def __init__(
         self,

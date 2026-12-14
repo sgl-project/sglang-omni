@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A Session's avatar over /v1/realtime: refused unless a node renders by it, fixed once the Session opens, forwarded to the Session with its picture as bytes."""
+
+import base64
+import io
+from dataclasses import replace
+
+import pytest
+from PIL import Image
+
+from sglang_omni.proto.avatar import MAX_AVATAR_IMAGE_BYTES
+from sglang_omni.proto.streams import PluginPort
+from sglang_omni.serve.realtime.negotiation import SessionNegotiation
+from sglang_omni.serve.realtime.session_bridge import capabilities_of
+from sglang_omni.serve.realtime.types import Capabilities, ProtocolError, RuntimeLimits
+from tests.unit_test.fixtures.realtime_fakes import ScriptedAdapter
+from tests.unit_test.fixtures.session_client import PORTS
+from tests.unit_test.serve.test_realtime_duplex_session import (
+    build_test_client,
+    send_event,
+)
+from tests.unit_test.serve.test_session_bridge import CONFIG, Harness
+
+AVATAR = Capabilities(avatar_settings=("image", "prompt", "seed"))
+
+
+def picture(image_format: str, size: int = 8) -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (size, size), "red").save(output, format=image_format)
+    return output.getvalue()
+
+
+def encode(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def negotiation(capabilities: Capabilities = AVATAR) -> SessionNegotiation:
+    return SessionNegotiation(
+        model="test", capabilities=capabilities, limits=RuntimeLimits()
+    )
+
+
+@pytest.mark.parametrize(
+    ("media_type", "data", "expected"),
+    [
+        pytest.param("image/png", encode(picture("PNG")), picture("PNG"), id="png"),
+        pytest.param("image/jpeg", encode(picture("JPEG")), picture("JPEG"), id="jpeg"),
+        pytest.param("image/png", "%%%%", None, id="not_base64"),
+        pytest.param("image/png", encode(b"not a picture"), None, id="not_a_picture"),
+        pytest.param("image/png", encode(picture("GIF")), None, id="gif"),
+        pytest.param(
+            "image/png",
+            encode(picture("PNG") + bytes(MAX_AVATAR_IMAGE_BYTES)),
+            None,
+            id="over_byte_limit",
+        ),
+        pytest.param("image/gif", encode(picture("PNG")), None, id="media_type"),
+        pytest.param("image/jpeg", encode(picture("PNG")), None, id="png_named_jpeg"),
+    ],
+)
+def test_an_avatar_picture_is_a_png_or_jpeg_within_the_byte_limit(
+    media_type: str, data: str, expected: bytes | None
+) -> None:
+    patch = {"sglang": {"avatar": {"image": {"media_type": media_type, "data": data}}}}
+    if expected is None:
+        with pytest.raises(ProtocolError) as error:
+            negotiation().negotiate({}, "CREATED", patch)
+        assert error.value.code == "invalid_request"
+    else:
+        config, _ = negotiation().negotiate({}, "CREATED", patch)
+        assert config["sglang"]["avatar"]["image"].data == expected
+
+
+def test_a_deployment_refuses_the_avatar_fields_its_nodes_do_not_render_by() -> None:
+    seed_only = negotiation(Capabilities(avatar_settings=("seed",)))
+    config, granted = seed_only.negotiate(
+        {}, "CREATED", {"sglang": {"avatar": {"seed": 7}}}
+    )
+    assert config["sglang"]["avatar"] == {"seed": 7}
+    assert granted["avatar_settings"] == ["seed"]
+    with pytest.raises(ProtocolError) as error:
+        seed_only.negotiate(
+            {}, "CREATED", {"sglang": {"avatar": {"seed": 7, "prompt": "smile"}}}
+        )
+    assert (error.value.code, error.value.param) == (
+        "not_applicable",
+        "session.sglang.avatar",
+    )
+    with pytest.raises(ProtocolError) as error:
+        negotiation(Capabilities()).negotiate(
+            {}, "CREATED", {"sglang": {"avatar": {"seed": 7}}}
+        )
+    assert error.value.code == "not_applicable"
+    assert "avatar_settings" not in Capabilities().to_granted_capabilities()
+
+
+def test_an_avatar_is_fixed_once_the_session_opens() -> None:
+    config, _ = negotiation().negotiate(
+        {}, "CREATED", {"sglang": {"avatar": {"prompt": "smile"}}}
+    )
+    with pytest.raises(ProtocolError) as error:
+        negotiation().negotiate(config, "OPEN", {"sglang": {"avatar": {"seed": 1}}})
+    assert error.value.code == "invalid_state"
+
+
+def test_a_session_honours_the_avatar_fields_any_of_its_plugin_ports_declares() -> None:
+    video = PluginPort("video", "jpeg_frame", {"avatar_settings": ["image", "seed"]})
+    other = PluginPort("video", "other_frame", {"avatar_settings": ["prompt", "seed"]})
+    assert capabilities_of(PORTS).avatar_settings == ()
+    assert capabilities_of(
+        replace(PORTS, plugin_output=(video, other))
+    ).avatar_settings == ("image", "prompt", "seed")
+
+
+@pytest.mark.asyncio
+async def test_a_sessions_avatar_reaches_it_with_its_picture_as_bytes_of_its_media_type() -> (
+    None
+):
+    config, _ = negotiation().negotiate(
+        dict(CONFIG),
+        "CREATED",
+        {
+            "sglang": {
+                "avatar": {
+                    "image": {
+                        "media_type": "image/png",
+                        "data": encode(picture("PNG")),
+                    },
+                    "prompt": "smile",
+                    "seed": 7,
+                }
+            }
+        },
+    )
+    harness = Harness()
+    await harness.open(config)
+    assert harness.client.opened[0][0].params["avatar"] == {
+        "image": {"media_type": "image/png", "data": picture("PNG")},
+        "prompt": "smile",
+        "seed": 7,
+    }
+    await harness.bridge.close()
+
+
+def test_an_avatar_picture_is_never_echoed() -> None:
+    avatar = {
+        "image": {"media_type": "image/png", "data": encode(picture("PNG", 512))},
+        "prompt": "smile",
+    }
+    with build_test_client(ScriptedAdapter(), capabilities=AVATAR).websocket_connect(
+        "/v1/realtime"
+    ) as websocket:
+        websocket.receive_json()
+        send_event(websocket, "session.update", session={"sglang": {"avatar": avatar}})
+        updated = websocket.receive_json()
+    assert updated["type"] == "session.updated"
+    assert updated["session"]["sglang"]["avatar"] == {"prompt": "smile"}

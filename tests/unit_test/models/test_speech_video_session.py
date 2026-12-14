@@ -13,7 +13,6 @@ from scipy.signal import resample_poly
 
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.session import (
-    MAX_AVATAR_IMAGE_BYTES,
     ChunkGeometry,
     ChunkRenderer,
     RendererState,
@@ -22,6 +21,7 @@ from sglang_omni.models.speech_video_common.session import (
 )
 from sglang_omni.models.speech_video_common.timeline import ReplyTrack
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.avatar import MAX_AVATAR_IMAGE_BYTES
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import AUDIO, INTERRUPT, PCM16, PCM_F32, TURN_DONE
 from sglang_omni.scheduling.session import SessionContext
@@ -42,6 +42,7 @@ class ScriptedState(RendererState):
 class ScriptedRenderer(ChunkRenderer):
     geometry = GEOMETRY
     idle_picture = IDLE
+    avatar_settings = ("image", "prompt", "seed")
 
     def __init__(self) -> None:
         self.windows: list[np.ndarray] = []

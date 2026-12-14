@@ -9,6 +9,7 @@ from pydantic import Field
 from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.models.speech_video_common.formats import jpeg_frame_port
 from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
+from sglang_omni.proto.avatar import AvatarSetting
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -27,6 +28,7 @@ LOOKAHEAD_MS = LOOKAHEAD_FRAMES * 1000 / FPS
 DEFAULT_WIDTH = 416
 DEFAULT_HEIGHT = 720
 T5Device = Literal["cpu", "gpu"]
+AVATAR_SETTINGS: tuple[AvatarSetting, ...] = ("image", "prompt", "seed")
 
 
 def render_lead_or_chunk_ms(render_lead_ms: float | None) -> float:
@@ -79,6 +81,7 @@ class LiveActStageConfig(ChunkRendererStageConfig):
                     chunk_ms=CHUNK_MS,
                     lookahead_ms=LOOKAHEAD_MS,
                     render_lead_ms=render_lead_or_chunk_ms(factory.render_lead_ms),
+                    avatar_settings=AVATAR_SETTINGS,
                 ),
             ),
         )
@@ -95,6 +98,7 @@ def liveact_stage() -> LiveActStageConfig:
 
 
 __all__ = [
+    "AVATAR_SETTINGS",
     "LIVEACT_STAGE",
     "LiveActFactoryArgs",
     "LiveActStageConfig",
