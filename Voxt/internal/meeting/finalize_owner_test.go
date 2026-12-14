@@ -11,6 +11,19 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
+func TestReprocessRejectsCurrentRecording(t *testing.T) {
+	ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 2, nil, nil)
+	mt.Status = store.MeetingRecording
+	if err := repo.UpdateMeeting(ctx, mt); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(cfg)
+	m.id, m.state = mt.ID, StateRecording
+	if err := m.Reprocess(ctx, mt.ID); !errors.Is(err, ErrBusy) {
+		t.Fatalf("reprocess while recording: %v", err)
+	}
+}
+
 func TestContinueDuringFinalPass(t *testing.T) {
 	for _, owner := range []string{"automatic", "continue"} {
 		t.Run(owner, func(t *testing.T) {

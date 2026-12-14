@@ -28,6 +28,8 @@ func TestMeetingDetailExportsFiles(t *testing.T) {
 	}
 	if err := repo.AppendSegments(ctx, rec.Seq, []store.MeetingSegment{
 		{Source: store.SegmentMic, Text: "budget review", StartMS: 0, EndMS: 1000},
+		{Idx: 1, Source: store.SegmentSystem, Text: "closing", StartMS: 4000, EndMS: 5000},
+		{Idx: 2, Source: store.SegmentSystem, Text: "recovered turn", StartMS: 2000, EndMS: 3000},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +45,9 @@ func TestMeetingDetailExportsFiles(t *testing.T) {
 	a.navigate("/meetings")
 	a.openMeetingDetail("m-exp")
 	frames(tt)
+	if rows := a.mv.detailView.Segments; len(rows) != 3 || rows[1].Index != 2 || rows[1].Text != "recovered turn" {
+		t.Fatalf("recovered turn out of order: %+v", rows)
+	}
 	for _, label := range []string{"Export .txt…", "Export Markdown…"} {
 		if err := tt.ClickControl("Export transcript"); err != nil {
 			t.Fatalf("%v (%q)", err, firstTexts(tt))
@@ -55,7 +60,9 @@ func TestMeetingDetailExportsFiles(t *testing.T) {
 	}
 	for _, name := range names {
 		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil || !strings.Contains(string(data), "budget review") {
+		text := string(data)
+		if err != nil || !strings.Contains(text, "budget review") || strings.Index(text, "recovered turn") < 0 ||
+			strings.Index(text, "recovered turn") >= strings.Index(text, "closing") {
 			t.Errorf("%s: %q %v", name, data, err)
 		}
 	}

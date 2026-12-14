@@ -28,7 +28,7 @@ AND NOT EXISTS (
          value ->> '$.Final' FROM json_each(?)
 )`
 
-func (r *meetingsRepo) SaveMatchedTracks(ctx context.Context, before store.Meeting, previous []store.MeetingSegment, tracks map[store.SegmentSource][]store.MeetingSegment) (bool, error) {
+func (r *meetingsRepo) SaveMatchedTracks(ctx context.Context, before store.Meeting, previous []store.MeetingSegment, tracks map[store.SegmentSource]store.MatchedTrack) (bool, error) {
 	snapshot, err := json.Marshal(previous)
 	if err != nil {
 		return false, err
@@ -41,13 +41,21 @@ func (r *meetingsRepo) SaveMatchedTracks(ctx context.Context, before store.Meeti
 		next = max(next, row.Idx+1)
 	}
 	for _, src := range segmentSources {
-		rows, ok := tracks[src]
+		track, ok := tracks[src]
 		if !ok {
 			continue
 		}
-		stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM meeting_segments
+		if track.LiveLabels == nil {
+			stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM meeting_segments
 WHERE meeting_seq IN (SELECT seq FROM matched_meeting) AND source = ?`, Args: []any{string(src)}})
-		for _, row := range rows {
+		} else {
+			for idx, label := range track.LiveLabels {
+				stmts = append(stmts, sqlite.Statement{SQL: `UPDATE meeting_segments SET speaker = ?
+WHERE meeting_seq IN (SELECT seq FROM matched_meeting) AND source = ? AND idx = ? AND speaker = ''`,
+					Args: []any{label, string(src), idx}})
+			}
+		}
+		for _, row := range track.Rows {
 			if row.Source != src {
 				return false, fmt.Errorf("meeting segment source: %w", core.ErrInvalid)
 			}
@@ -75,7 +83,7 @@ func (r *meetingsRepo) InterruptMatching(ctx context.Context, before store.Meeti
 	_, err := r.db.Execute(ctx, `UPDATE meetings SET
 status = CASE WHEN audio = '' THEN 'done' ELSE 'interrupted' END,
 audio_until = CASE WHEN audio = '' THEN NULL WHEN coalesce(audio_until, 0) = 0 THEN ? ELSE audio_until END
-WHERE seq = ? AND id = ? AND status = 'finishing' AND (audio = ? OR audio = '')`,
-		untilMS(until), before.Seq, before.ID, before.Audio)
+WHERE seq = ? AND id = ? AND status = ? AND status IN ('finishing', 'interrupted') AND (audio = ? OR audio = '')`,
+		untilMS(until), before.Seq, before.ID, string(before.Status), before.Audio)
 	return wrap("interrupt meeting matching", err)
 }

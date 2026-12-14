@@ -27,10 +27,7 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 		return err
 	}
 	names := speakerNames(mt.Speakers)
-	live := make([]Segment, 0, len(segs))
-	for _, row := range segs {
-		live = append(live, storeSegmentToMeeting(row))
-	}
+	live := chronologicalTranscript(segs)
 	record := TranscriptRecord(live, names)
 	if strings.TrimSpace(record) == "" {
 		return fmt.Errorf("meeting: no transcript")

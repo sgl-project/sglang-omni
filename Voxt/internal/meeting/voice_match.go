@@ -12,8 +12,9 @@ import (
 )
 
 type voicePass struct {
-	model  *VoiceModel
-	labels map[int]string
+	model      *VoiceModel
+	labels     map[int]string
+	liveLabels map[int]string
 }
 
 func trackRows(src Source, segs []Segment) []store.MeetingSegment {
@@ -27,16 +28,20 @@ func trackRows(src Source, segs []Segment) []store.MeetingSegment {
 // The inference can outlast a rename, transcript edit or recording expiry.
 // Commit both tracks against the same snapshot, including on encoder failure.
 func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previous []store.MeetingSegment, done map[Source][]Segment) error {
-	tracks := make(map[store.SegmentSource][]store.MeetingSegment)
+	tracks := make(map[store.SegmentSource]store.MatchedTrack)
 	for src, segs := range done {
-		if src == SourceSystem && len(v.labels) != 0 && v.model.consent.Err() == nil {
+		var track store.MatchedTrack
+		if src == SourceSystem && v.liveLabels != nil {
+			track.LiveLabels = v.liveLabels
+		} else if src == SourceSystem && len(v.labels) != 0 && v.model.consent.Err() == nil {
 			for i, id := range v.labels {
 				segs[i].Speaker = id
 			}
 		} else if src == SourceSystem {
 			keepLiveSpeakers(segs, src, previous, speakerNames(mt.Speakers))
 		}
-		tracks[toSegmentSource(src)] = trackRows(src, segs)
+		track.Rows = trackRows(src, segs)
+		tracks[toSegmentSource(src)] = track
 	}
 	saved, err := cfg.Store.SaveMatchedTracks(ctx, mt, previous, tracks)
 	if err != nil {
@@ -45,8 +50,7 @@ func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previ
 	if !saved {
 		return ErrFinalizeRetry
 	}
-	mt.Status = store.MeetingDone
-	return applyAudioRetention(ctx, cfg, mt, fromStoreMode(mt.Mode), true)
+	return nil
 }
 
 type voiceVector [192]float32

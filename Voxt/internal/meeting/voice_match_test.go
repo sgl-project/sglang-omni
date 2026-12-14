@@ -112,7 +112,8 @@ func TestVoiceMatchingShortTurnNeedsBothNeighbors(t *testing.T) {
 func TestVoiceMatchingLiveFinish(t *testing.T) {
 	for _, speaker := range []string{"", "s7"} {
 		t.Run("live="+speaker, func(t *testing.T) {
-			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 5, []string{"local"}, nil)
+			// The microphone heard an echo across the boundary of the recovered reply.
+			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 5, []string{"hello missed by"}, []string{"missed by MOSS"})
 			mt.Status = store.MeetingFinishing
 			if err := repo.UpdateMeeting(ctx, mt); err != nil {
 				t.Fatal(err)
@@ -135,6 +136,7 @@ func TestVoiceMatchingLiveFinish(t *testing.T) {
 				}
 				return &seqDiarizer{results: []asr.Result{{Segments: []asr.SpeakerSegment{
 					{Speaker: "S01", End: 2 * time.Second, Text: "hello"},
+					{Speaker: "S07", Start: 3 * time.Second, End: 5 * time.Second, Text: "last reply"},
 				}}}}, nil
 			}
 			if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
@@ -142,13 +144,153 @@ func TestVoiceMatchingLiveFinish(t *testing.T) {
 			}
 			saved, rows, err := repo.Meeting(ctx, mt.ID)
 			remote := labeledSystemTrack(rows)
-			if err != nil || saved.Status != store.MeetingDone || len(remote) != 1 || requested != (speaker == "") {
+			want := 2
+			if speaker != "" {
+				want++ // The speech detector also heard a reply at 2–3 s.
+			}
+			if err != nil || saved.Status != store.MeetingDone || len(remote) != want || requested != (speaker == "") {
 				t.Fatalf("status=%s voice=%v rows=%v err=%v", saved.Status, requested, rows, err)
 			}
 			if speaker != "" && (remote[0].Speaker != speaker || remote[0].Translation != "你好") {
 				t.Fatalf("lost live label or translation: %+v", remote)
 			}
+			if speaker != "" && (remote[2].Speaker != "" || remote[2].Text != "missed by MOSS" || remote[2].Start != 2*time.Second || remote[2].End != 3*time.Second) {
+				t.Fatalf("missing anonymous reply: %+v", remote)
+			}
+			if speaker != "" && len(rows) != len(remote) {
+				t.Fatalf("echo spanning recovered turn: %+v", rows)
+			}
+			if tail := remote[1]; tail.Text != "last reply" || tail.Start != 3*time.Second || tail.End != 5*time.Second ||
+				tail.Speaker == "" || tail.Speaker == remote[0].Speaker {
+				t.Fatalf("missing or misattributed final turn: %+v", tail)
+			}
 		})
+	}
+}
+
+func TestLiveFinishRecoversOnlyMissingAudio(t *testing.T) {
+	for _, tc := range []string{"plain", "cached pieces", "MOSS spans captions", "empty tail"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 8, []string{"local"}, nil)
+			mt.Status = store.MeetingFinishing
+			if err := repo.UpdateMeeting(ctx, mt); err != nil {
+				t.Fatal(err)
+			}
+			original := []store.MeetingSegment{
+				{MeetingSeq: mt.Seq, Source: store.SegmentSystem, Speaker: "s7", Text: "remote", Translation: "远端", EndMS: 2000, Final: true},
+				{MeetingSeq: mt.Seq, Idx: 1, Source: store.SegmentSystem, Text: "reply", StartMS: 3000, EndMS: 5000, Final: true},
+			}
+			if err := repo.AppendSegments(ctx, mt.Seq, original); err != nil {
+				t.Fatal(err)
+			}
+			cfg.preserveLiveSpeakers = true
+			file := &overlapFileASR{texts: []string{"yes", "late sentence"}}
+			if tc == "empty tail" {
+				file.texts[1] = ""
+			}
+			asrFor := cfg.ASR
+			cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+				if src == SourceSystem {
+					return TrackASR{Caps: file.Caps(), File: file}, nil
+				}
+				return asrFor(ctx, src)
+			}
+			if tc == "cached pieces" {
+				cfg.livePieces = &livePieces{meeting: mt.ID, tracks: map[Source]*pieceTrack{
+					SourceSystem: {done: samplesAt(5 * time.Second), segs: []Segment{{End: 5 * time.Second, Text: "whole piece"}}},
+				}}
+			}
+			if tc == "MOSS spans captions" {
+				cfg.Settings = func() settings.Meeting { return settings.Meeting{Speakers: true} }
+				cfg.Diarizer = func(context.Context) (asr.Diarizer, error) {
+					return &seqDiarizer{results: []asr.Result{{Text: "remote yes reply late sentence"}}}, nil
+				}
+			}
+			passErr := FinalizePass(ctx, cfg, mt, nil)
+			saved, rows, err := repo.Meeting(ctx, mt.ID)
+			if err != nil || len(rows) < 2 || !slices.Equal(rows[:2], original) {
+				t.Fatalf("changed live rows: %+v, %v", rows, err)
+			}
+			if tc == "empty tail" {
+				if !errors.Is(passErr, ErrFinalizeRetry) || len(rows) != 2 || saved.Status != store.MeetingInterrupted || saved.Audio == "" {
+					t.Fatalf("incomplete pass: %+v, rows=%+v err=%v", saved, rows, passErr)
+				}
+				if _, err := os.Stat(filepath.Join(cfg.Dir, mt.Audio, "system.wav")); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			remote := labeledSystemTrack(rows)
+			if passErr != nil || saved.Status != store.MeetingDone || saved.Audio != "" || file.n != 2 || len(remote) != 4 ||
+				remote[2].Text != "yes" || remote[2].Start != 2*time.Second || remote[2].End != 3*time.Second ||
+				remote[3].Text != "late sentence" || remote[3].Start != 5*time.Second || remote[3].End != 8*time.Second || remote[3].Speaker != "" {
+				t.Fatalf("calls=%d rows=%+v err=%v", file.n, rows, passErr)
+			}
+		})
+	}
+}
+
+func TestLiveGapIgnoresSpeechPadding(t *testing.T) {
+	// The initial scan reaches into the pause. The gap itself is silent.
+	ts := trackSpeech{
+		kept:  []Segment{{Start: 2 * time.Second, End: 3 * time.Second}, {End: time.Second}, {End: 900 * time.Millisecond}},
+		model: &trackVAD{},
+	}
+	pcm := make([]byte, 3*asr.BytesPerSecond)
+	ts.speech, _ = wholeSpeech{}.Speech(t.Context(), pcm, asr.SampleRate)
+	file := &overlapFileASR{}
+	got, err := ts.recoverLiveGaps(t.Context(), nil, TrackASR{File: file}, pcm, DefaultChunkParams(), nil)
+	if err != nil || len(got) != 0 || file.n != 0 {
+		t.Fatalf("transcribed silence: rows=%+v calls=%d err=%v", got, file.n, err)
+	}
+}
+
+func TestUncoveredTurns(t *testing.T) {
+	live := []Segment{{End: time.Second}, {Start: 2 * time.Second, End: 3 * time.Second}}
+	gap := Segment{Start: time.Second, End: 2*time.Second + time.Microsecond, Text: "reply"}
+	got := uncoveredTurns(live, []Segment{
+		{End: 2 * time.Second, Text: "overlaps first caption"},
+		gap,
+		{Start: time.Second, End: 3 * time.Second, Text: "overlaps last caption"},
+		{Start: 4 * time.Second, End: 4*time.Second + time.Microsecond, Text: "empty in SQLite"},
+	})
+	if len(got) != 1 || got[0] != gap {
+		t.Fatalf("expected just the missing reply: %+v", got)
+	}
+}
+
+func TestLiveFinishRejectsStaleTranscript(t *testing.T) {
+	ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 5, []string{"replacement"}, nil)
+	mt.Status = store.MeetingFinishing
+	if err := repo.UpdateMeeting(ctx, mt); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AppendSegments(ctx, mt.Seq, []store.MeetingSegment{
+		{Source: store.SegmentMic, Text: "original", EndMS: 1000, Final: true},
+		{Idx: 1, Source: store.SegmentSystem, Speaker: "s7", Text: "hello", EndMS: 2000, Final: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.preserveLiveSpeakers = true
+	cfg.Settings = func() settings.Meeting { return settings.Meeting{Speakers: true} }
+	cfg.Diarizer = func(context.Context) (asr.Diarizer, error) {
+		if err := repo.UpdateSegmentTexts(ctx, mt.Seq, map[int]string{1: "edited"}); err != nil {
+			t.Fatal(err)
+		}
+		return &seqDiarizer{results: []asr.Result{{Segments: []asr.SpeakerSegment{
+			{Speaker: "S02", Start: 3 * time.Second, End: 5 * time.Second, Text: "last reply"},
+		}}}}, nil
+	}
+	if err := FinalizePass(ctx, cfg, mt, nil); !errors.Is(err, ErrFinalizeRetry) {
+		t.Fatalf("expected retry, got %v", err)
+	}
+	saved, rows, err := repo.Meeting(ctx, mt.ID)
+	if err != nil || saved.Status != store.MeetingInterrupted || saved.Audio != mt.Audio ||
+		len(rows) != 2 || rows[0].Text != "original" || rows[1].Text != "edited" {
+		t.Fatalf("stale pass: status=%s audio=%q rows=%+v err=%v", saved.Status, saved.Audio, rows, err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, mt.Audio, "system.wav")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -286,18 +428,42 @@ func TestVoiceMatchingReprocess(t *testing.T) {
 			if mode == "off" && calls != 0 || mode != "off" && calls != 1 {
 				t.Fatalf("encoder calls: %d", calls)
 			}
+			if mode != "on" {
+				return
+			}
+			for _, step := range []struct {
+				clear, remaining string
+				wantCalls        int
+			}{{"s1", "Bob", 1}, {"s2", "", 2}} {
+				if err := m.RenameSpeakers(ctx, mt.ID, map[string]string{step.clear: ""}); err != nil {
+					t.Fatal(err)
+				}
+				d.results = append(d.results, first, second)
+				if err := m.Reprocess(ctx, mt.ID); err != nil {
+					t.Fatal(err)
+				}
+				saved, _, err := repo.Meeting(ctx, mt.ID)
+				got := speakerNames(saved.Speakers)
+				if err != nil || got["s1"] != "" || got["s2"] != step.remaining || calls != step.wantCalls {
+					t.Fatalf("cleared %s: names=%s calls=%d err=%v", step.clear, saved.Speakers, calls, err)
+				}
+			}
 		})
 	}
 }
 
 func TestVoiceMatchingTrackFailure(t *testing.T) {
-	for _, expire := range []bool{false, true} {
+	for _, tc := range []string{"plain", "voice matching", "expired"} {
 		ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 5, []string{"replacement"}, nil)
-		cfg.Settings = func() settings.Meeting { return settings.Meeting{Speakers: true} }
-		cfg.VoiceModel = func() *VoiceModel { return &VoiceModel{consent: ctx} }
+		speaker := ""
+		if tc != "plain" {
+			speaker = "s1"
+			cfg.Settings = func() settings.Meeting { return settings.Meeting{Speakers: true} }
+			cfg.VoiceModel = func() *VoiceModel { return &VoiceModel{consent: ctx} }
+		}
 		if err := repo.AppendSegments(ctx, mt.Seq, []store.MeetingSegment{
 			{Idx: 0, Source: store.SegmentMic, Text: "original", Translation: "saved"},
-			{Idx: 1, Source: store.SegmentSystem, Speaker: "s1", Text: "remote"},
+			{Idx: 1, Source: store.SegmentSystem, Speaker: speaker, Text: "remote", Translation: "translated"},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -305,9 +471,18 @@ func TestVoiceMatchingTrackFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		failed := errors.New("diarizer failed after mic transcription")
+		failed := errors.New("system track failed after mic transcription")
+		if tc == "plain" {
+			asrFor := cfg.ASR
+			cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+				if src == SourceSystem {
+					return TrackASR{}, failed
+				}
+				return asrFor(ctx, src)
+			}
+		}
 		cfg.Diarizer = func(context.Context) (asr.Diarizer, error) {
-			if expire {
+			if tc == "expired" {
 				current, _, err := repo.Meeting(ctx, mt.ID)
 				if err != nil {
 					t.Fatal(err)
@@ -326,7 +501,7 @@ func TestVoiceMatchingTrackFailure(t *testing.T) {
 		if err != nil || !slices.Equal(rows, before) {
 			t.Fatalf("partial save after track failure: %+v, err=%v", rows, err)
 		}
-		if expire {
+		if tc == "expired" {
 			if saved.Audio != "" || !saved.AudioUntil.IsZero() || saved.Status != store.MeetingDone {
 				t.Fatalf("restored expired recording: %+v", saved)
 			}

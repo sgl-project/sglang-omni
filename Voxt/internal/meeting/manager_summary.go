@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -59,12 +60,7 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 		return err
 	}
 	names := speakerNames(mt.Speakers)
-	live := make([]Segment, 0, len(segs))
-	for _, row := range segs {
-		live = append(live, storeSegmentToMeeting(row))
-	}
-	// in the order it was said: the store keeps each track's lines together
-	slices.SortStableFunc(live, func(a, b Segment) int { return int(a.Start - b.Start) })
+	live := chronologicalTranscript(segs)
 	record := TranscriptRecord(live, names)
 	tpl := m.cfg.Settings().Prompt
 	var length time.Duration
@@ -140,6 +136,16 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 	return nil
 }
 
+func chronologicalTranscript(segs []store.MeetingSegment) []Segment {
+	live := make([]Segment, 0, len(segs))
+	for _, row := range segs {
+		live = append(live, storeSegmentToMeeting(row))
+	}
+	// The store returns insertion order, including turns recovered after recording.
+	slices.SortStableFunc(live, bySegmentStart)
+	return live
+}
+
 func speakerNames(raw string) map[string]string {
 	out := map[string]string{}
 	raw = strings.TrimSpace(raw)
@@ -147,6 +153,8 @@ func speakerNames(raw string) map[string]string {
 		return out
 	}
 	_ = json.Unmarshal([]byte(raw), &out)
+	// SQLite keeps explicit clears so a pending save cannot restore an old name.
+	maps.DeleteFunc(out, func(_ string, name string) bool { return strings.TrimSpace(name) == "" })
 	return out
 }
 

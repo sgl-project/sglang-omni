@@ -349,6 +349,16 @@ func coveringSpeaker(start, end time.Duration, turns []Segment) string {
 	return label
 }
 
+// A final turn can span several translated captions. Only insert whole turns in gaps.
+func uncoveredTurns(live, final []Segment) []Segment {
+	return slices.DeleteFunc(final, func(turn Segment) bool {
+		start, end := turn.Start.Milliseconds(), turn.End.Milliseconds()
+		return end <= start || slices.ContainsFunc(live, func(row Segment) bool {
+			return row.Start.Milliseconds() < end && start < row.End.Milliseconds()
+		})
+	})
+}
+
 func missingSpeakerLabels(live []store.MeetingSegment, final []Segment) map[int]string {
 	labels := map[int]string{}
 	for _, row := range live {

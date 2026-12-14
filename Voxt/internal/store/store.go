@@ -342,6 +342,12 @@ type MeetingSegment struct {
 	Final       bool
 }
 
+type MatchedTrack struct {
+	Rows []MeetingSegment
+	// Non-nil keeps live rows in place for late translations and appends only new turns.
+	LiveLabels map[int]string
+}
+
 // MeetingQuery lists meetings; zero lists all, newest first.
 type MeetingQuery struct {
 	Search string // full text on segment text and translation
@@ -362,9 +368,9 @@ type Meetings interface {
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
 	ReplaceSegments(ctx context.Context, seq int64, src SegmentSource, segs []MeetingSegment) error
-	// SaveMatchedTracks replaces both tracks together only if the meeting still
+	// SaveMatchedTracks saves both tracks together only if the meeting still
 	// has the same recording, names and transcript as when matching started.
-	SaveMatchedTracks(ctx context.Context, before Meeting, previous []MeetingSegment, tracks map[SegmentSource][]MeetingSegment) (bool, error)
+	SaveMatchedTracks(ctx context.Context, before Meeting, previous []MeetingSegment, tracks map[SegmentSource]MatchedTrack) (bool, error)
 	// InterruptMatching updates the retry status without restoring a deleted recording.
 	InterruptMatching(ctx context.Context, before Meeting, until time.Time) error
 	Meeting(ctx context.Context, id string) (Meeting, []MeetingSegment, error)

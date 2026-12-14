@@ -32,9 +32,9 @@ func TestSaveMatchedTracks(t *testing.T) {
 		}
 		return m, rows
 	}
-	tracks := map[store.SegmentSource][]store.MeetingSegment{
-		store.SegmentMic:    {seg(store.SegmentMic, "new mic")},
-		store.SegmentSystem: {seg(store.SegmentSystem, "new remote")},
+	tracks := map[store.SegmentSource]store.MatchedTrack{
+		store.SegmentMic:    {Rows: []store.MeetingSegment{seg(store.SegmentMic, "new mic")}},
+		store.SegmentSystem: {Rows: []store.MeetingSegment{seg(store.SegmentSystem, "new remote")}},
 	}
 	before, original := read()
 	if err := repo.UpdateSegmentTexts(ctx, mt.Seq, map[int]string{original[1].Idx: "edited"}); err != nil {
@@ -54,11 +54,16 @@ func TestSaveMatchedTracks(t *testing.T) {
 WHEN NEW.source = 'system' BEGIN SELECT RAISE(ABORT, 'remote insert failed'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := repo.SaveMatchedTracks(ctx, before, edited, tracks); saved || err == nil || !strings.Contains(err.Error(), "remote insert failed") {
-		t.Fatalf("expected second-track failure: saved=%v, err=%v", saved, err)
-	}
-	if current, rows := read(); current != before || !slices.Equal(rows, edited) {
-		t.Fatalf("failed batch changed meeting: %+v %+v", current, rows)
+	remote := tracks[store.SegmentSystem]
+	for _, labels := range []map[int]string{{edited[1].Idx: "s7"}, nil} {
+		remote.LiveLabels = labels
+		tracks[store.SegmentSystem] = remote
+		if saved, err := repo.SaveMatchedTracks(ctx, before, edited, tracks); saved || err == nil || !strings.Contains(err.Error(), "remote insert failed") {
+			t.Fatalf("expected second-track failure: saved=%v, err=%v", saved, err)
+		}
+		if current, rows := read(); current != before || !slices.Equal(rows, edited) {
+			t.Fatalf("failed batch changed meeting: %+v %+v", current, rows)
+		}
 	}
 	if _, err := s.db.Execute(ctx, `DROP TRIGGER temp.reject_remote`); err != nil {
 		t.Fatal(err)
@@ -87,7 +92,9 @@ func TestSaveMatchedTracksRejectsStalePass(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("snapshot: %v, %v", rows, err)
 	}
-	tracks := map[store.SegmentSource][]store.MeetingSegment{store.SegmentMic: {seg(store.SegmentMic, "new")}}
+	tracks := map[store.SegmentSource]store.MatchedTrack{
+		store.SegmentMic: {Rows: []store.MeetingSegment{seg(store.SegmentMic, "new")}},
+	}
 	if err := repo.UpdateSegmentTexts(ctx, mt.Seq, map[int]string{rows[0].Idx: ""}); err != nil {
 		t.Fatal(err)
 	}

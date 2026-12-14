@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -67,6 +68,10 @@ func (a *app) loadMeetingDetail(id string) {
 		stored, segments, err := repo.Meeting(ctx, id)
 		audioReady := false
 		if err == nil {
+			// A turn recovered after recording has a new index even in the middle of the meeting.
+			if stored.Status == store.MeetingDone {
+				slices.SortStableFunc(segments, func(a, b store.MeetingSegment) int { return cmp.Compare(a.StartMS, b.StartMS) })
+			}
 			audioReady = meeting.AudioFolderReady(filepath.Join(a.dataDir(), "meetings"), stored.Audio)
 		}
 		a.post(func() {
