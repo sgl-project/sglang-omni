@@ -290,6 +290,11 @@ keeps the resulting numbers, which can be wrong. Turning off matching or
 quitting Voxt stops matching without undoing saved labels. The recording's
 retention settings are separate.
 
+When retranscription combines a named turn with an unlabeled one, Voxt may
+leave the new line anonymous. For example, if Pat spoke for four seconds
+and the next second had no label, Voxt won't attribute the full five seconds
+to Pat. The saved name stays in the meeting.
+
 ### Dictionary (Dictionary page)
 
 | Path | Type | Default | Meaning |

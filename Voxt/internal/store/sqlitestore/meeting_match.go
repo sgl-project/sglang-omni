@@ -13,17 +13,19 @@ import (
 
 // The plugin batches SQL statements without a transaction callback. Capture
 // the decision once, before either DELETE changes the snapshot being checked.
+// Live translations can finish during recognition. They are generated from
+// the old lines and do not invalidate the new transcript.
 const matchSnapshot = `CREATE TEMP TABLE matched_meeting AS
 SELECT seq FROM meetings
 WHERE seq = ? AND id = ? AND audio = ? AND speakers = ? AND status = ?
 AND (SELECT count(*) FROM meeting_segments WHERE meeting_seq = meetings.seq) = ?
 AND NOT EXISTS (
-  SELECT idx, source, speaker, start_ms, end_ms, text, translation, final
+  SELECT idx, source, speaker, start_ms, end_ms, text, final
   FROM meeting_segments WHERE meeting_seq = meetings.seq
   EXCEPT
   SELECT value ->> '$.Idx', value ->> '$.Source', value ->> '$.Speaker',
          value ->> '$.StartMS', value ->> '$.EndMS', value ->> '$.Text',
-         value ->> '$.Translation', value ->> '$.Final' FROM json_each(?)
+         value ->> '$.Final' FROM json_each(?)
 )`
 
 func (r *meetingsRepo) SaveMatchedTracks(ctx context.Context, before store.Meeting, previous []store.MeetingSegment, tracks map[store.SegmentSource][]store.MeetingSegment) (bool, error) {

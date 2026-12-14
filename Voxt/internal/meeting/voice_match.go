@@ -228,5 +228,37 @@ func (m *VoiceModel) match(ctx context.Context, rows []Segment, pcm []byte) (map
 		}
 		start = end
 	}
+	if len(eligible) != len(groups) {
+		matchShortTurns(groups, labels)
+	}
 	return labels, nil
+}
+
+// MOSS restarts numbering in each chunk. Bridge a short turn only between
+// two adjacent, matching voices. A distant match alone can join strangers.
+func matchShortTurns(groups []voiceGroup, labels map[int]string) {
+	type slot struct {
+		chunk int
+		id    string
+	}
+	encoded := map[slot]string{}
+	claimed := map[slot]bool{}
+	for _, g := range groups {
+		if id := labels[g.rows[0]]; id != "" {
+			encoded[slot{g.chunk, g.id}] = id
+			claimed[slot{g.chunk, id}] = true
+		}
+	}
+	for _, g := range groups {
+		if labels[g.rows[0]] != "" || len(g.pcm) == 0 {
+			continue
+		}
+		id := encoded[slot{g.chunk - 1, g.id}]
+		if id == "" || id != encoded[slot{g.chunk + 1, g.id}] || claimed[slot{g.chunk, id}] {
+			continue
+		}
+		for _, row := range g.rows {
+			labels[row] = id
+		}
+	}
 }
