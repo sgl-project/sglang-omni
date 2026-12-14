@@ -14,7 +14,11 @@ from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest
 from sglang_omni.proto.messages import CompleteMessage
-from sglang_omni.proto.session import SessionLimits, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    SessionLimits,
+    TimedChunk,
+)
 from tests.unit_test.fixtures.session_pipeline import (
     PipelineResources,
     block_request_abort,
@@ -334,9 +338,21 @@ async def test_shutdown_rejects_input_before_cleanup(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_public_submit_rejects_session_metadata(linear_pair):
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"omni_session": {}},
+        {
+            TENTATIVE_BARGE_IN_METADATA_KEY: {
+                "reply_owner": "dialog",
+                "transcript_source": "asr",
+            }
+        },
+    ],
+)
+async def test_public_submit_rejects_reserved_session_metadata(linear_pair, metadata):
     coordinator, _, _ = linear_pair
-    request = OmniRequest(None, metadata={"omni_session": {}})
+    request = OmniRequest(None, metadata=metadata)
     with pytest.raises(ValueError, match="reserved"):
         await coordinator.submit("rogue", request)
     with pytest.raises(ValueError, match="reserved"):

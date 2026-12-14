@@ -93,6 +93,7 @@ class EncodedAudio:
     audio_bytes: bytes
     mime_type: str
     sample_rate: int
+    duration_seconds: float
 
 
 def audio_output_sample_rate_error(
@@ -222,7 +223,7 @@ def apply_speed(
         raise ValueError(f"speed must be positive, got {speed}")
     else:
         pass
-    if speed == 1.0:
+    if speed == 1.0 or audio.size == 0:
         return audio, sample_rate
     else:
         pass
@@ -428,7 +429,7 @@ def encode_audio(
             unavailable or the format is unknown. If False, raise ValueError.
 
     Returns:
-        Encoded audio bytes, MIME type, and actual output sample rate in Hz.
+        Encoded audio bytes, MIME type, actual output sample rate in Hz, and waveform duration in seconds.
     """
     fmt = response_format.lower().strip()
     sample_rate_error = audio_output_sample_rate_error(fmt, output_sample_rate)
@@ -479,6 +480,7 @@ def encode_audio(
     else:
         pass
 
+    duration_seconds = arr.shape[-1] / sample_rate
     mime = FORMAT_MIME_TYPES.get(fmt, "application/octet-stream")
 
     if fmt == "wav":
@@ -486,6 +488,7 @@ def encode_audio(
             audio_bytes=encode_wav(arr, sample_rate),
             mime_type=mime,
             sample_rate=sample_rate,
+            duration_seconds=duration_seconds,
         )
     else:
         pass
@@ -495,6 +498,7 @@ def encode_audio(
             audio_bytes=encode_pcm(arr, sample_rate),
             mime_type=mime,
             sample_rate=sample_rate,
+            duration_seconds=duration_seconds,
         )
     else:
         pass
@@ -506,6 +510,7 @@ def encode_audio(
             key=lambda supported_sample_rate: abs(supported_sample_rate - sample_rate),
         )
         encoder_audio = resample_linear(arr, sample_rate, encoder_sample_rate)
+        encoder_duration_seconds = encoder_audio.shape[-1] / encoder_sample_rate
         encoded_sample_rate = (
             OPUS_PLAYBACK_SAMPLE_RATE if fmt == "opus" else encoder_sample_rate
         )
@@ -520,6 +525,7 @@ def encode_audio(
                 audio_bytes=encoded_bytes,
                 mime_type=mime,
                 sample_rate=encoded_sample_rate,
+                duration_seconds=encoder_duration_seconds,
             )
         except Exception as e:
             logger.warning(
@@ -540,6 +546,7 @@ def encode_audio(
                 audio_bytes=buf.getvalue(),
                 mime_type=mime,
                 sample_rate=encoded_sample_rate,
+                duration_seconds=encoder_duration_seconds,
             )
         except ImportError:
             if not allow_format_fallback:
@@ -553,6 +560,7 @@ def encode_audio(
                 audio_bytes=encode_wav(arr, sample_rate),
                 mime_type=FORMAT_MIME_TYPES["wav"],
                 sample_rate=sample_rate,
+                duration_seconds=duration_seconds,
             )
         except Exception as exc:
             if not allow_format_fallback:
@@ -568,6 +576,7 @@ def encode_audio(
                 audio_bytes=encode_wav(arr, sample_rate),
                 mime_type=FORMAT_MIME_TYPES["wav"],
                 sample_rate=sample_rate,
+                duration_seconds=duration_seconds,
             )
     else:
         pass
@@ -585,7 +594,10 @@ def encode_audio(
                 format="FLAC",
             )
             return EncodedAudio(
-                audio_bytes=buf.getvalue(), mime_type=mime, sample_rate=sample_rate
+                audio_bytes=buf.getvalue(),
+                mime_type=mime,
+                sample_rate=sample_rate,
+                duration_seconds=duration_seconds,
             )
         except ImportError:
             if not allow_format_fallback:
@@ -601,6 +613,7 @@ def encode_audio(
                 audio_bytes=encode_wav(arr, sample_rate),
                 mime_type=FORMAT_MIME_TYPES["wav"],
                 sample_rate=sample_rate,
+                duration_seconds=duration_seconds,
             )
     else:
         pass
@@ -614,6 +627,7 @@ def encode_audio(
         audio_bytes=encode_wav(arr, sample_rate),
         mime_type=FORMAT_MIME_TYPES["wav"],
         sample_rate=sample_rate,
+        duration_seconds=duration_seconds,
     )
 
 
