@@ -269,6 +269,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/fish_audio.html">Fish Audio</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/fishaudio_drama3.html">Fish Audio Drama 3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/fishaudio_realtime1_mini.html">Fish Audio Realtime1-Mini</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/fishaudio_s2_pro.html">Fish Audio S2-Pro</a></li>
 </ul>
 </details></li>
@@ -637,6 +638,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-with-motion-miburi">Native Full Duplex with Motion: MIBURI</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-nemotron-voicechat">Native Full Duplex: Nemotron VoiceChat</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-haru">Native Full Duplex: Haru</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-fish-realtime1-mini">Turn-Based: Fish Realtime1-Mini</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-qwen3-omni">Turn-Based: Qwen3-Omni</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade">Streaming Cascade</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#recovering-false-barge-ins">Recovering false barge-ins</a></li>
@@ -726,6 +728,14 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">run-native-duplex</span></code></p></td>
 </tr>
 <tr class="row-odd"><td><p>Turn-based</p></td>
+<td><p>ATD detects turns, the Thinker answers from audio, and S2-Pro speaks</p></td>
+<td><p>Fish Realtime1-Mini</p></td>
+<td><p>2 H200</p></td>
+<td><p><a class="reference internal" href="#turn-based-fish-realtime1-mini"><span class="std std-ref">Fish Realtime1-Mini</span></a></p></td>
+<td><p>—</p></td>
+<td><p>—</p></td>
+</tr>
+<tr class="row-even"><td><p>Turn-based</p></td>
 <td><p>One omni model answers each user turn; the server’s VAD ends the turn, and speaking over a reply interrupts it</p></td>
 <td><p>Qwen3-Omni-30B-A3B-Instruct</p></td>
 <td><p>2 H100 or 1 H200</p></td>
@@ -733,7 +743,7 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">qwen3-omni</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-turn-based-duplex</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p>Cascaded</p></td>
+<tr class="row-odd"><td><p>Cascaded</p></td>
 <td><p>Separate ASR, LLM and TTS services, composed by the server with VAD, conversation history, turn taking and interruption</p></td>
 <td><p>Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS-12Hz-1.7B-Base</p></td>
 <td><p>1 or 2, by profile</p></td>
@@ -774,11 +784,15 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">haru-speech==0.1.1</span></code> (the <code class="docutils literal notranslate"><span class="pre">haru</span></code> extra)</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">higurashi-ai/Haru-4B</span></code> or <code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">higurashi-ai/Haru-122B-A10B-Preview</span></code> (see <a class="reference internal" href="../cookbook/haru.html"><span class="std std-doc">Haru</span></a>)</p></td>
 </tr>
-<tr class="row-even"><td><p>Turn-based: Qwen3-Omni</p></td>
+<tr class="row-even"><td><p>Turn-based: Fish Realtime1-Mini</p></td>
+<td><p>S2-Pro codec dependencies</p></td>
+<td><p><a class="reference internal" href="../cookbook/fishaudio_realtime1_mini.html"><span class="std std-doc">Fish Audio Realtime1-Mini</span></a></p></td>
+</tr>
+<tr class="row-odd"><td><p>Turn-based: Qwen3-Omni</p></td>
 <td><p>None</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">Qwen/Qwen3-Omni-30B-A3B-Instruct</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p>Cascaded</p></td>
+<tr class="row-even"><td><p>Cascaded</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">websockets</span> <span class="pre">httpx</span></code>, the dependencies of <a class="reference internal" href="../cookbook/qwen3_asr.html"><span class="std std-doc">Qwen3-ASR</span></a> and <a class="reference internal" href="../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS</span></a>, and a separate venv for the <a class="reference internal" href="#the-forced-alignment-worker"><span class="std std-ref">forced-alignment worker</span></a></p></td>
 <td><p>The profile’s models; see <a class="reference internal" href="#streaming-cascade"><span class="std std-ref">Streaming Cascade</span></a></p></td>
 </tr>
@@ -1126,6 +1140,57 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class
 <p>The server warms up <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> sessions before reporting ready. The WebSocket at <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> accepts 24 kHz mono PCM16 and streams 24 kHz speech with text. Haru processes each 3,200-sample frame as it arrives. <code class="docutils literal notranslate"><span class="pre">sglang.unit.done</span></code> acknowledges each 400 ms of input. Ending input pads the last unit with silence.</p>
 <p>Set a character prompt in <code class="docutils literal notranslate"><span class="pre">session.instructions</span></code> and upload a reference voice as a base64 PCM16 WAV in <code class="docutils literal notranslate"><span class="pre">session.sglang.reference_audio</span></code>. <code class="docutils literal notranslate"><span class="pre">session.sglang.sampling</span></code> accepts <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_k</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">guidance_scale</span></code>, <code class="docutils literal notranslate"><span class="pre">seed</span></code>, <code class="docutils literal notranslate"><span class="pre">speak_first</span></code>, <code class="docutils literal notranslate"><span class="pre">eop_bias</span></code>, and <code class="docutils literal notranslate"><span class="pre">dry</span></code>. With <code class="docutils literal notranslate"><span class="pre">speak_first</span></code> enabled, the server sends the initial audio frame after <code class="docutils literal notranslate"><span class="pre">session.updated</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> ends the current response. The next input frame continues the same model session and starts a new response.</p>
+</section>
+<section id="turn-based-fish-realtime1-mini">
+<h3>Turn-Based: Fish Realtime1-Mini<a class="headerlink" href="#turn-based-fish-realtime1-mini" title="Link to this heading">#</a></h3>
+<p><a class="reference internal" href="../cookbook/fishaudio_realtime1_mini.html"><span class="std std-doc">Fish Audio Realtime1-Mini</span></a> connects an audio turn detector (ATD) to the Thinker and S2-Pro. The cookbook covers checkpoint downloads, GPU placement and the browser demo.</p>
+<p>The Session graph accepts 40 ms units of 16 kHz mono PCM16. By default, ATD evaluates 320 ms at a time, including during playback.</p>
+<ul class="simple">
+<li><p>A backchannel during playback leaves the reply alone. A barge-in cancels it.</p></li>
+<li><p>An eager end starts a private draft. Resumed speech discards it. Only a committed turn reaches the speaker.</p></li>
+<li><p>A confirmed end, a client commit, end of input or the utterance limit can commit an open turn.</p></li>
+</ul>
+<p>Use trusted local checkpoints. From the repository root, export the native Thinker’s text weights once and serve them alongside its audio encoder.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.models.fish_realtime.export_text<span class="w"> </span>--model-path<span class="w"> </span>checkpoints/realtime1-mini-thinker<span class="w"> </span>--output<span class="w"> </span>checkpoints/realtime1-mini-thinker-srt
+<span class="nv">HF_HUB_OFFLINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/fish_realtime/thinker.yaml<span class="w"> </span>--thinker.factory.trust_checkpoint_code<span class="w"> </span><span class="nb">true</span><span class="w"> </span>--model-name<span class="w"> </span>fishaudio/realtime1-mini-thinker<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8003</span>
+</pre></div>
+</div>
+<p>The native voice profile skips extended reasoning. The Transformers reference Thinker uses reasoning and can serve the same endpoint without the text export.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">HF_HUB_OFFLINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.models.fish_realtime.thinker<span class="w"> </span>--model-path<span class="w"> </span>checkpoints/realtime1-mini-thinker<span class="w"> </span>--atd-path<span class="w"> </span>checkpoints/realtime1-mini-atd<span class="w"> </span>--trust-checkpoint-code<span class="w"> </span>--port<span class="w"> </span><span class="m">8003</span>
+</pre></div>
+</div>
+<p>Start S2-Pro in a separate terminal. Once both services answer <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/v1/models</span></code>, start the Session server. For remote services, change the two <code class="docutils literal notranslate"><span class="pre">base_url</span></code> fields in the profile. S2-Pro must be able to read <code class="docutils literal notranslate"><span class="pre">session_nodes.tts.reference_audio_path</span></code> on its own host to use the same voice for every sentence.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/configs/s2pro_tts.yaml<span class="w"> </span>--model-path<span class="w"> </span>checkpoints/s2-pro<span class="w"> </span>--model-name<span class="w"> </span>fishaudio/s2-pro<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8005</span>
+<span class="nv">HF_HUB_OFFLINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/fish_realtime/session.yaml<span class="w"> </span>--model-path<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/checkpoints/realtime1-mini-thinker"</span><span class="w"> </span>--fish_atd.factory.checkpoint_dir<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/checkpoints/realtime1-mini-atd"</span><span class="w"> </span>--fish_atd.factory.trust_checkpoint_code<span class="w"> </span><span class="nb">true</span><span class="w"> </span>--enable-realtime<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+curl<span class="w"> </span>--fail<span class="w"> </span>http://127.0.0.1:8000/v1/realtime/capabilities
+</pre></div>
+</div>
+<p>Expect <code class="docutils literal notranslate"><span class="pre">interaction:</span> <span class="pre">turn_based</span></code>, <code class="docutils literal notranslate"><span class="pre">native_full_duplex:</span> <span class="pre">false</span></code>, <code class="docutils literal notranslate"><span class="pre">supports_cancel:</span> <span class="pre">true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;turn_control&quot;:[&quot;semantic_vad&quot;,&quot;server_vad&quot;,null]</span></code>. Fish sets <code class="docutils literal notranslate"><span class="pre">supports_turn_detection_overrides</span></code> to <code class="docutils literal notranslate"><span class="pre">false</span></code>. Select a mode with <code class="docutils literal notranslate"><span class="pre">session.audio.input.turn_detection</span></code> in <code class="docutils literal notranslate"><span class="pre">session.update</span></code>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Value</p></th>
+<th class="head"><p>Turn handling</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">{&quot;type&quot;:&quot;semantic_vad&quot;}</span></code> (default)</p></td>
+<td><p>Fish ATD decides when to start, draft and commit a reply.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">{&quot;type&quot;:&quot;server_vad&quot;}</span></code></p></td>
+<td><p>Silero ends a turn after 800 ms of silence. Long pauses can split a turn. Detected speech during playback, including echo, can interrupt the reply.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">null</span></code> (API only)</p></td>
+<td><p>Send <code class="docutils literal notranslate"><span class="pre">input_audio_buffer.commit</span></code> after each utterance.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Each non-streaming <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> includes whole-utterance <code class="docutils literal notranslate"><span class="pre">input_audio</span></code> WAV parts. The Thinker returns speakable text in <code class="docutils literal notranslate"><span class="pre">message.content</span></code>. The example has no ASR stage, persistent Thinker KV cache or tool execution.</p>
+<p>Playback runs from commit to delivery of the terminal event in the graph. On cancellation, clients must discard buffered audio. The session omits interrupted assistant text from history because it has no sample-accurate playback acknowledgment.</p>
+<p>To compare detector events, timestamps and PCM with the checkpoint’s reference before starting the services, run the opt-in GPU test.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">HF_HUB_OFFLINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">FISH_ATD_TRUST_CHECKPOINT_CODE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">FISH_ATD_CHECKPOINT_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/checkpoints/realtime1-mini-atd"</span><span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/test_model/test_fish_realtime_atd_golden.py
+</pre></div>
+</div>
 </section>
 <section id="turn-based-qwen3-omni">
 <h3>Turn-Based: Qwen3-Omni<a class="headerlink" href="#turn-based-qwen3-omni" title="Link to this heading">#</a></h3>
@@ -1550,7 +1615,7 @@ hf<span class="w"> </span>download<span class="w"> </span>thinkingmachines/Inkli
 </tr>
 </thead>
 <tbody>
-<tr class="row-even"><td><p>Native models and the Qwen3-Omni Session graph</p></td>
+<tr class="row-even"><td><p>Session graphs for native models, Fish Realtime1-Mini and Qwen3-Omni</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">playground/realtime/app.py</span> <span class="pre">--api-base</span> <span class="pre">http://127.0.0.1:8000</span> <span class="pre">--port</span> <span class="pre">8080</span></code></p></td>
 </tr>
 <tr class="row-odd"><td><p>Streaming cascade</p></td>
@@ -4647,6 +4712,7 @@ interruption or reply-boundary detection to VoiceChat.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-with-motion-miburi">Native Full Duplex with Motion: MIBURI</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-nemotron-voicechat">Native Full Duplex: Nemotron VoiceChat</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-full-duplex-haru">Native Full Duplex: Haru</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-fish-realtime1-mini">Turn-Based: Fish Realtime1-Mini</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#turn-based-qwen3-omni">Turn-Based: Qwen3-Omni</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-cascade">Streaming Cascade</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#recovering-false-barge-ins">Recovering false barge-ins</a></li>
