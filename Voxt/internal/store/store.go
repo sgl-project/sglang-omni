@@ -362,6 +362,11 @@ type Meetings interface {
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
 	ReplaceSegments(ctx context.Context, seq int64, src SegmentSource, segs []MeetingSegment) error
+	// SaveMatchedTracks replaces both tracks together only if the meeting still
+	// has the same recording, names and transcript as when matching started.
+	SaveMatchedTracks(ctx context.Context, before Meeting, previous []MeetingSegment, tracks map[SegmentSource][]MeetingSegment) (bool, error)
+	// InterruptMatching updates the retry status without restoring a deleted recording.
+	InterruptMatching(ctx context.Context, before Meeting, until time.Time) error
 	Meeting(ctx context.Context, id string) (Meeting, []MeetingSegment, error)
 	ListMeetings(ctx context.Context, q MeetingQuery) ([]Meeting, error)
 	DeleteMeeting(ctx context.Context, id string) error

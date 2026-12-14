@@ -7,11 +7,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 func TestVoiceAssignmentIsOneToOne(t *testing.T) {
@@ -55,7 +57,7 @@ func TestVoiceMatchingBoundaries(t *testing.T) {
 }
 
 func TestVoiceMatchingReprocess(t *testing.T) {
-	for _, mode := range []string{"off", "on", "failed", "invalid", "partial", "revoked"} {
+	for _, mode := range []string{"off", "on", "failed", "invalid", "partial", "revoked", "rename", "edit", "expire"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 130, []string{"local", "local"}, nil)
 			cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true, KeepAudio: true} }
@@ -72,6 +74,18 @@ func TestVoiceMatchingReprocess(t *testing.T) {
 			cfg.Diarizer = func(context.Context) (asr.Diarizer, error) { return d, nil }
 			permission, revoke := context.WithCancel(ctx)
 			defer revoke()
+			names := map[string]string{"s1": "Ann", "s2": "Bob"}
+			change := mode == "rename" || mode == "edit" || mode == "expire"
+			if change {
+				// Establish the numbered transcript the user is editing.
+				if err := NewManager(cfg).Reprocess(ctx, mt.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, before, err := repo.Meeting(ctx, mt.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			calls := 0
 			voice := &VoiceModel{consent: permission, revoke: revoke, encode: func(ctx context.Context, _ [][]byte) ([]voiceVector, error) {
 				calls++
@@ -85,6 +99,28 @@ func TestVoiceMatchingReprocess(t *testing.T) {
 				case "revoked":
 					revoke()
 					<-ctx.Done()
+				case "rename":
+					if err := repo.RenameSpeakers(ctx, mt.ID, names); err != nil {
+						t.Fatal(err)
+					}
+				case "edit":
+					row := &before[len(before)-1]
+					row.Text, row.Translation = "edited", "translated"
+					if err := repo.UpdateSegmentTexts(ctx, mt.Seq, map[int]string{row.Idx: row.Text}); err != nil {
+						t.Fatal(err)
+					}
+					if err := repo.UpdateSegmentTranslation(ctx, mt.Seq, row.Idx, row.Translation); err != nil {
+						t.Fatal(err)
+					}
+				case "expire":
+					current, _, err := repo.Meeting(ctx, mt.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					current.Audio = ""
+					if err := repo.UpdateMeeting(ctx, current); err != nil {
+						t.Fatal(err)
+					}
 				}
 				return []voiceVector{{1}, {0, 1}, {0, 1}, {1}}, nil
 			}}
@@ -95,11 +131,26 @@ func TestVoiceMatchingReprocess(t *testing.T) {
 				return voice
 			}
 			m := NewManager(cfg)
+			if change {
+				if err := m.Reprocess(ctx, mt.ID); !errors.Is(err, ErrFinalizeRetry) {
+					t.Fatalf("expected a stale pass, got %v", err)
+				}
+				saved, rows, err := repo.Meeting(ctx, mt.ID)
+				if err != nil || calls != 1 || !slices.Equal(rows, before) {
+					t.Fatalf("stale pass replaced transcript: %v, calls=%d", err, calls)
+				}
+				if mode == "rename" && !maps.Equal(speakerNames(saved.Speakers), names) {
+					t.Fatal("lost concurrent rename")
+				}
+				if mode == "expire" && saved.Audio != "" {
+					t.Fatal("restored expired recording")
+				}
+				return
+			}
 			want := []string{"s1", "s2", "s1", "s2"}
 			if mode == "on" {
 				want = []string{"s1", "s2", "s2", "s1"}
 			}
-			names := map[string]string{"s1": "Ann", "s2": "Bob"}
 			for pass := 0; pass < 3; pass++ {
 				if pass == 1 {
 					if err := m.RenameSpeakers(ctx, mt.ID, names); err != nil {
@@ -125,6 +176,52 @@ func TestVoiceMatchingReprocess(t *testing.T) {
 				t.Fatalf("encoder calls: %d", calls)
 			}
 		})
+	}
+}
+
+func TestVoiceMatchingTrackFailure(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 5, []string{"replacement"}, nil)
+		cfg.Settings = func() settings.Meeting { return settings.Meeting{Speakers: true} }
+		cfg.VoiceModel = func() *VoiceModel { return &VoiceModel{consent: ctx} }
+		if err := repo.AppendSegments(ctx, mt.Seq, []store.MeetingSegment{
+			{Idx: 0, Source: store.SegmentMic, Text: "original", Translation: "saved"},
+			{Idx: 1, Source: store.SegmentSystem, Speaker: "s1", Text: "remote"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, before, err := repo.Meeting(ctx, mt.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed := errors.New("diarizer failed after mic transcription")
+		cfg.Diarizer = func(context.Context) (asr.Diarizer, error) {
+			if expire {
+				current, _, err := repo.Meeting(ctx, mt.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				current.Audio = ""
+				if err := repo.UpdateMeeting(ctx, current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil, failed
+		}
+		if err := NewManager(cfg).Reprocess(ctx, mt.ID); !errors.Is(err, failed) {
+			t.Fatalf("lost recognition error: %v", err)
+		}
+		saved, rows, err := repo.Meeting(ctx, mt.ID)
+		if err != nil || !slices.Equal(rows, before) {
+			t.Fatalf("partial save after track failure: %+v, err=%v", rows, err)
+		}
+		if expire {
+			if saved.Audio != "" || !saved.AudioUntil.IsZero() || saved.Status != store.MeetingDone {
+				t.Fatalf("restored expired recording: %+v", saved)
+			}
+		} else if saved.Audio != mt.Audio || saved.AudioUntil.IsZero() || saved.Status != store.MeetingInterrupted {
+			t.Fatalf("missing retry recording: %+v", saved)
+		}
 	}
 }
 

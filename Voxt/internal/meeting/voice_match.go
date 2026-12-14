@@ -8,11 +8,45 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 type voicePass struct {
 	model  *VoiceModel
 	labels map[int]string
+}
+
+func trackRows(src Source, segs []Segment) []store.MeetingSegment {
+	rows := make([]store.MeetingSegment, 0, len(segs))
+	for _, s := range segs {
+		rows = append(rows, segmentToStore(s, src))
+	}
+	return rows
+}
+
+// The inference can outlast a rename, transcript edit or recording expiry.
+// Commit both tracks against the same snapshot, including on encoder failure.
+func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previous []store.MeetingSegment, done map[Source][]Segment) error {
+	tracks := make(map[store.SegmentSource][]store.MeetingSegment)
+	for src, segs := range done {
+		if src == SourceSystem && len(v.labels) != 0 && v.model.consent.Err() == nil {
+			for i, id := range v.labels {
+				segs[i].Speaker = id
+			}
+		} else {
+			keepLiveSpeakers(segs, src, previous, nil)
+		}
+		tracks[toSegmentSource(src)] = trackRows(src, segs)
+	}
+	saved, err := cfg.Store.SaveMatchedTracks(ctx, mt, previous, tracks)
+	if err != nil {
+		return err
+	}
+	if !saved {
+		return ErrFinalizeRetry
+	}
+	mt.Status = store.MeetingDone
+	return applyAudioRetention(ctx, cfg, mt, fromStoreMode(mt.Mode), true)
 }
 
 type voiceVector [192]float32

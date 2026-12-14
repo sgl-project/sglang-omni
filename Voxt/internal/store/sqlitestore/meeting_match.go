@@ -1,0 +1,79 @@
+package sqlitestore
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+)
+
+// The plugin batches SQL statements without a transaction callback. Capture
+// the decision once, before either DELETE changes the snapshot being checked.
+const matchSnapshot = `CREATE TEMP TABLE matched_meeting AS
+SELECT seq FROM meetings
+WHERE seq = ? AND id = ? AND audio = ? AND speakers = ? AND status = ?
+AND (SELECT count(*) FROM meeting_segments WHERE meeting_seq = meetings.seq) = ?
+AND NOT EXISTS (
+  SELECT idx, source, speaker, start_ms, end_ms, text, translation, final
+  FROM meeting_segments WHERE meeting_seq = meetings.seq
+  EXCEPT
+  SELECT value ->> '$.Idx', value ->> '$.Source', value ->> '$.Speaker',
+         value ->> '$.StartMS', value ->> '$.EndMS', value ->> '$.Text',
+         value ->> '$.Translation', value ->> '$.Final' FROM json_each(?)
+)`
+
+func (r *meetingsRepo) SaveMatchedTracks(ctx context.Context, before store.Meeting, previous []store.MeetingSegment, tracks map[store.SegmentSource][]store.MeetingSegment) (bool, error) {
+	snapshot, err := json.Marshal(previous)
+	if err != nil {
+		return false, err
+	}
+	stmts := []sqlite.Statement{{SQL: matchSnapshot, Args: []any{
+		before.Seq, before.ID, before.Audio, before.Speakers, string(before.Status), len(previous), string(snapshot),
+	}}}
+	next := 0
+	for _, row := range previous {
+		next = max(next, row.Idx+1)
+	}
+	for _, src := range segmentSources {
+		rows, ok := tracks[src]
+		if !ok {
+			continue
+		}
+		stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM meeting_segments
+WHERE meeting_seq IN (SELECT seq FROM matched_meeting) AND source = ?`, Args: []any{string(src)}})
+		for _, row := range rows {
+			if row.Source != src {
+				return false, fmt.Errorf("meeting segment source: %w", core.ErrInvalid)
+			}
+			stmts = append(stmts, sqlite.Statement{SQL: `INSERT INTO meeting_segments
+(meeting_seq, idx, source, speaker, start_ms, end_ms, text, translation, final)
+SELECT seq, ?, ?, ?, ?, ?, ?, ?, ? FROM matched_meeting`,
+				Args: []any{next, string(src), row.Speaker, row.StartMS, row.EndMS, row.Text, row.Translation, bool01(row.Final)}})
+			next++
+		}
+	}
+	finish := len(stmts)
+	stmts = append(stmts,
+		sqlite.Statement{SQL: `UPDATE meetings SET status = 'done', audio_until = NULL
+WHERE seq IN (SELECT seq FROM matched_meeting)`},
+		sqlite.Statement{SQL: `DROP TABLE temp.matched_meeting`})
+	results, err := r.db.Transaction(ctx, stmts)
+	if err != nil {
+		return false, wrap("meeting matched tracks", err)
+	}
+	return results[finish].Changes == 1, nil
+}
+
+func (r *meetingsRepo) InterruptMatching(ctx context.Context, before store.Meeting, until time.Time) error {
+	// A retry needs the recording. Never extend an existing deletion deadline.
+	_, err := r.db.Execute(ctx, `UPDATE meetings SET
+status = CASE WHEN audio = '' THEN 'done' ELSE 'interrupted' END,
+audio_until = CASE WHEN audio = '' THEN NULL WHEN coalesce(audio_until, 0) = 0 THEN ? ELSE audio_until END
+WHERE seq = ? AND id = ? AND status = 'finishing' AND (audio = ? OR audio = '')`,
+		untilMS(until), before.Seq, before.ID, before.Audio)
+	return wrap("interrupt meeting matching", err)
+}

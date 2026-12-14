@@ -148,18 +148,24 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if micOK && len(sys) > 0 {
 		done[SourceMic] = dropEchoes(mic, sys)
 	}
+	if voices.model != nil {
+		if first == nil {
+			first = voices.save(ctx, cfg, current, previous, done)
+		}
+		if first != nil {
+			// A failed track invalidates the whole proposal, including the mic.
+			if err := cfg.Store.InterruptMatching(ctx, current, retryAudioUntil(cfg, current)); err != nil {
+				return errors.Join(first, err)
+			}
+		}
+		return first
+	}
 	for _, src := range sources {
 		segs, ok := done[src]
 		if !ok {
 			continue
 		}
-		if src == SourceSystem && len(voices.labels) != 0 && voices.model.consent.Err() == nil && ctx.Err() == nil {
-			for i, id := range voices.labels {
-				segs[i].Speaker = id
-			}
-		} else {
-			keepLiveSpeakers(segs, src, previous, names)
-		}
+		keepLiveSpeakers(segs, src, previous, names)
 		if src == SourceSystem && kept != nil {
 			if writer, ok := cfg.Store.(segmentSpeakerWriter); ok {
 				if err := writer.UpdateSegmentSpeakers(ctx, mt.Seq, missingSpeakerLabels(previous, segs)); err != nil && first == nil {
@@ -168,11 +174,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 			}
 			continue
 		}
-		rows := make([]store.MeetingSegment, 0, len(segs))
-		for _, s := range segs {
-			rows = append(rows, segmentToStore(s, src))
-		}
-		if err := cfg.Store.ReplaceSegments(ctx, mt.Seq, toSegmentSource(src), rows); err != nil && first == nil {
+		if err := cfg.Store.ReplaceSegments(ctx, mt.Seq, toSegmentSource(src), trackRows(src, segs)); err != nil && first == nil {
 			first = err
 		}
 	}
@@ -562,15 +564,20 @@ func readTrackPCM(cfg Config, path string) ([]byte, int, error) {
 	return pcm, rate, nil
 }
 
-func markFinalizeFailed(ctx context.Context, cfg Config, mt store.Meeting) error {
+func retryAudioUntil(cfg Config, mt store.Meeting) time.Time {
 	mode := fromStoreMode(mt.Mode)
 	now := time.Now()
 	if cfg.Now != nil {
 		now = cfg.Now()
 	}
 	if !cfg.Privacy().KeepAudio && !mode.KeepsAudio() {
-		mt.AudioUntil = now.Add(7 * 24 * time.Hour)
+		return now.Add(7 * 24 * time.Hour)
 	}
+	return mt.AudioUntil
+}
+
+func markFinalizeFailed(ctx context.Context, cfg Config, mt store.Meeting) error {
+	mt.AudioUntil = retryAudioUntil(cfg, mt)
 	mt.Status = store.MeetingInterrupted
 	return cfg.Store.UpdateMeeting(ctx, mt)
 }
