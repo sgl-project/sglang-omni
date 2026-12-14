@@ -43,6 +43,7 @@ class FishRealtimePipelineConfig(StreamingCascadePipelineConfig):
 
 
 class FishThinkerFactoryArgs(FactoryArgs):
+    enable_thinking: StrictBool | None = None
     text_path: str | None = None
     atd_path: str | None = None
     trust_checkpoint_code: StrictBool = False

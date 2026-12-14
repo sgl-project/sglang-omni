@@ -26,23 +26,31 @@ def payload(stream=False):
     )
 
 
-def stage(manager, ids, rows):
+def stage(manager, ids, rows, *, enable_thinking=True, generated=""):
     instance = object.__new__(FishThinkerScheduler)
     instance.frontend = SimpleNamespace(
         prepare=lambda body, cancel: (ids, rows),
+        enable_thinking=enable_thinking,
         audio_pad_id=17,
         eos=2,
-        tokenizer=SimpleNamespace(
-            decode=lambda tokens, skip_special_tokens: "hidden</think>answer"
-        ),
+        tokenizer=SimpleNamespace(decode=lambda tokens, skip_special_tokens: generated),
     )
     instance.engine = SimpleNamespace(tokenizer_manager=manager)
     instance.encoder_pool = ThreadPoolExecutor(max_workers=1)
     return instance
 
 
-@pytest.mark.parametrize("with_audio", [False, True])
-def test_engine_injects_only_audio_and_publishes_spoken_answer(with_audio):
+@pytest.mark.parametrize(
+    "with_audio,enable_thinking,generated,answer",
+    [
+        (False, True, "hidden</think>answer", "answer"),
+        (True, False, "answer", "answer"),
+        (True, True, "unfinished reasoning", ""),
+    ],
+)
+def test_engine_injects_only_audio_and_publishes_spoken_answer(
+    with_audio: bool, enable_thinking: bool, generated: str, answer: str
+) -> None:
     rows = torch.randn(2, 4) if with_audio else None
     ids = [3, 17, 19, 17] if with_audio else [1, 4]
 
@@ -69,10 +77,12 @@ def test_engine_injects_only_audio_and_publishes_spoken_answer(with_audio):
     manager = SimpleNamespace(
         model_config=SimpleNamespace(context_len=64), generate_request=generate
     )
-    scheduler = stage(manager, ids, rows)
+    scheduler = stage(
+        manager, ids, rows, enable_thinking=enable_thinking, generated=generated
+    )
     with scheduler.encoder_pool:
         out = asyncio.run(scheduler.complete(payload())).data
-    assert out["text"] == "answer"
+    assert out["text"] == answer
     assert out["finish_reason"] == "stop"
     assert out["usage"]["total_tokens"] == len(ids) + 4
 

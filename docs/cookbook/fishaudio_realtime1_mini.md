@@ -21,7 +21,7 @@ The following setup uses two H200 GPUs. Run each service in its own terminal. Ke
 
 ### Thinker on GPU 0
 
-Export the text weights once, then start the native SGLang engine.
+Export the text weights once, then start the native SGLang engine. The voice profile skips extended reasoning so the caller can hear a reply before the next turn. To enable reasoning, add `--thinker.factory.enable_thinking true`.
 
 ```bash
 python -m sglang_omni.models.fish_realtime.export_text \
@@ -72,9 +72,9 @@ python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 
 ## Latency and limitations
 
-On two H200s with the native Thinker and `max_tokens=512`, the local client received the first audio a median of 1.72 s after sending the last voiced input packet (range 1.54–1.98 s, 16 answered turns). Five additional turns timed out.
+In an earlier run on two H200s with native reasoning enabled and `max_tokens=512`, the local client received the first audio a median of 1.72 s after sending the last voiced input packet (range 1.54–1.98 s, 16 answered turns). Five additional turns timed out.
 
 - ATD missed the same synthetic restaurant reservation question after earlier turns in five sessions. The checkpoint reproduced the miss offline. Use manual turns if the detector misses speech.
-- Reasoning shares the reply budget. The dialog defaults to 2,048 tokens because a 512-token budget sometimes ran out before the Thinker produced speakable text.
+- The dialog requests up to 2,048 tokens. With reasoning enabled, the Thinker can use the entire budget before producing any speech.
 - The example admits one session, commits at 60 seconds of speech and retains four exchanges. Each Thinker request includes the retained audio. Long histories can exceed the engine context.
 - Interruptions cancel replies. The session cannot track exactly which words the listener heard. See the [full-duplex guide](../developer_reference/full_duplex_guide.md#turn-based-fish-realtime1-mini) for turn handling and the reference Thinker.

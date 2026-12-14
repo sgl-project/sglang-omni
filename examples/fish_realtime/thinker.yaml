@@ -3,6 +3,7 @@ model_path: checkpoints/realtime1-mini-thinker
 stages:
   thinker:
     factory:
+      enable_thinking: false
       atd_path: checkpoints/realtime1-mini-atd
       text_path: checkpoints/realtime1-mini-thinker-srt
     engine:

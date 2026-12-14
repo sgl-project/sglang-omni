@@ -159,7 +159,13 @@ class FishFrontend:
     """Fish chat template and encoder; does not construct a text model."""
 
     def __init__(
-        self, path: Path, companion: str, trust_checkpoint_code: bool, *, device: str
+        self,
+        path: Path,
+        companion: str,
+        trust_checkpoint_code: bool,
+        *,
+        device: str,
+        enable_thinking: bool,
     ) -> None:
         raw = json.loads((path / "config.json").read_text())
         if (
@@ -172,6 +178,7 @@ class FishFrontend:
             )
         else:
             pass
+        self.enable_thinking = enable_thinking
         package = atd_package(companion, trust_checkpoint_code)
         audio_module = atd_module(package, "audio_encoder_fish_atd")
         frontend = atd_module(package, "audio_mel")
@@ -288,8 +295,15 @@ class FishFrontend:
                 content = "".join(spans)
             messages.append({"role": message.role, "content": content})
         prompt = self.tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=self.enable_thinking,
         )
+        if not self.enable_thinking and not prompt.rstrip().endswith("</think>"):
+            raise ValueError("Fish chat template did not close the reasoning block")
+        else:
+            pass
         ids = self.tokenizer(prompt, add_special_tokens=False).input_ids
         if len(ids) + request.max_tokens > self.context_limit:
             raise ValueError("prompt exceeds reference service context budget")
@@ -313,7 +327,9 @@ class FishThinker(FishFrontend):
 
         from sglang_omni.models.fishaudio_drama3.text_config import fish_text_kwargs
 
-        super().__init__(path, companion, trust_checkpoint_code, device="cuda")
+        super().__init__(
+            path, companion, trust_checkpoint_code, device="cuda", enable_thinking=True
+        )
         raw = json.loads((path / "config.json").read_text())
         text_config = Qwen3_5MoeTextConfig(**fish_text_kwargs(raw["text_config"]))
         with init_empty_weights(include_buffers=False):
@@ -358,9 +374,9 @@ class FishThinker(FishFrontend):
         return speakable_text(generated), reason
 
 
-def speakable_text(generated: str) -> str:
-    _, closed, speech = generated.partition("</think>")
-    if not closed or any(
+def speakable_text(generated: str, *, enable_thinking: bool = True) -> str:
+    speech = generated.partition("</think>")[2] if enable_thinking else generated
+    if any(
         marker in speech.lower()
         for marker in (
             "<think",

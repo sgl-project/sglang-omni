@@ -250,7 +250,7 @@ python -m sglang_omni.models.fish_realtime.export_text --model-path checkpoints/
 HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_realtime/thinker.yaml --thinker.factory.trust_checkpoint_code true --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
 ```
 
-The Transformers reference Thinker can serve the same endpoint without the text export.
+The native voice profile skips extended reasoning. The Transformers reference Thinker uses reasoning and can serve the same endpoint without the text export.
 
 ```bash
 HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 python -m sglang_omni.models.fish_realtime.thinker --model-path checkpoints/realtime1-mini-thinker --atd-path checkpoints/realtime1-mini-atd --trust-checkpoint-code --port 8003

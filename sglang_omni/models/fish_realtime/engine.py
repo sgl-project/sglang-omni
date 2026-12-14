@@ -120,7 +120,9 @@ class FishThinkerScheduler(NativeEngineScheduler):
         generated = self.frontend.tokenizer.decode(tokens, skip_special_tokens=False)
         prompt, completion = meta["prompt_tokens"], meta["completion_tokens"]
         payload.data = {
-            "text": speakable_text(generated),
+            "text": speakable_text(
+                generated, enable_thinking=self.frontend.enable_thinking
+            ),
             "modality": "text",
             "finish_reason": reason,
             "usage": {
@@ -144,6 +146,7 @@ def create_scheduler(
     atd_path: str | None = None,
     text_path: str | None = None,
     trust_checkpoint_code: bool = False,
+    enable_thinking: bool = True,
     device: str | None = None,
     gpu_id: int | None = None,
     runtime_gpu_ids: list[int] | None = None,
@@ -184,7 +187,11 @@ def create_scheduler(
     )
     # Note (wenyao): SRT sizes its KV pool from the memory left after the encoder loads.
     frontend = FishFrontend(
-        path, atd_path, trust_checkpoint_code, device=str(concrete_device)
+        path,
+        atd_path,
+        trust_checkpoint_code,
+        device=str(concrete_device),
+        enable_thinking=enable_thinking,
     )
     engine = Engine(**kwargs)
     try:
