@@ -16,6 +16,8 @@ from sglang_omni.models.fish_realtime.atd_node import (
     FISH_PLAYBACK,
 )
 from sglang_omni.models.fish_realtime.checkpoint import atd_module, atd_package
+from sglang_omni.models.vad.node import TURN_DETECTION_FIELDS
+from sglang_omni.models.vad.session import turn_detection_config
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
@@ -47,9 +49,6 @@ ATD_LOOKAHEAD_BYTES = 240 * PCM16_BYTES_PER_SAMPLE
 SERVER_VAD_FRAME_BYTES = VAD_FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE
 BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ // 1000
 SERVER_VAD_SILENCE_DURATION_MS = 800
-SERVER_VAD_FIELDS = frozenset(
-    {"threshold", "prefix_padding_ms", "silence_duration_ms", "min_speech_duration_ms"}
-)
 PCM16_FULL_SCALE = 32768
 CONTIGUITY_TOLERANCE_MS = 0.001
 
@@ -84,29 +83,27 @@ class FishAtdHooks(SessionHooks):
         settings: Mapping[str, object],
     ) -> tuple[TurnMode | None, VADConfig]:
         """The turn mode a Session selects, with the Silero settings server_vad uses."""
+        # note (Wenyao Gao): session.update deep-merges turn_detection, so a
+        # semantic_vad update can carry server_vad fields from earlier; a missing
+        # type means server_vad, as in serve/realtime/negotiation.py.
         turn_detection = settings.get("turn_detection", {"type": SEMANTIC_VAD})
         vad_config = VADConfig(silence_duration_ms=SERVER_VAD_SILENCE_DURATION_MS)
         if turn_detection is None:
             return None, vad_config
-        elif turn_detection == {"type": SEMANTIC_VAD}:
-            return SEMANTIC_VAD, vad_config
-        elif (
-            isinstance(turn_detection, Mapping)
-            and turn_detection.get("type") == SERVER_VAD
-            and turn_detection.keys() <= SERVER_VAD_FIELDS | {"type"}
+        elif not isinstance(turn_detection, Mapping) or not (
+            turn_detection.keys() <= {"type", *TURN_DETECTION_FIELDS}
         ):
-            return SERVER_VAD, replace(
-                vad_config,
-                **{
-                    field: value
-                    for field, value in turn_detection.items()
-                    if field in SERVER_VAD_FIELDS and value is not None
-                },
+            raise ValueError(
+                "Fish turn_detection takes a type and the server_vad fields "
+                f"{', '.join(TURN_DETECTION_FIELDS)}; semantic_vad has no tuning fields"
             )
+        elif turn_detection.get("type", SERVER_VAD) == SEMANTIC_VAD:
+            return SEMANTIC_VAD, vad_config
+        elif turn_detection.get("type", SERVER_VAD) == SERVER_VAD:
+            return SERVER_VAD, turn_detection_config(vad_config, settings)
         else:
             raise ValueError(
-                "Fish semantic_vad takes no tuning fields; server_vad takes threshold, "
-                "prefix_padding_ms, silence_duration_ms and min_speech_duration_ms"
+                f"Fish has no turn_detection type {turn_detection['type']!r}"
             )
 
     def set_mode(self, mode: TurnMode | None, vad_config: VADConfig) -> None:

@@ -262,7 +262,7 @@ HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 sgl-omni serve --config examples/fish_re
 curl --fail http://127.0.0.1:8000/v1/realtime/capabilities
 ```
 
-Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Select a mode with `session.audio.input.turn_detection` in `session.update`. With `server_vad`, Fish applies `threshold`, `prefix_padding_ms`, `silence_duration_ms` and `min_speech_duration_ms`; with `semantic_vad` it rejects any tuning field, such as `eagerness`.
+Expect `interaction: turn_based`, `native_full_duplex: false`, `supports_cancel: true` and `"turn_control":["semantic_vad","server_vad",null]`. Select a mode with `session.audio.input.turn_detection` in `session.update`. With `server_vad`, Fish applies `threshold`, `prefix_padding_ms`, `silence_duration_ms` and `min_speech_duration_ms`; with `semantic_vad` it ignores those fields and rejects other tuning fields, such as `eagerness`.
 
 | Value | Turn handling |
 | --- | --- |
