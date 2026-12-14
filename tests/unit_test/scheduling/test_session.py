@@ -22,16 +22,14 @@ from sglang.srt.managers.schedule_batch import (
     FINISH_LENGTH,
     Req,
     ReqKvInfo,
-)
-from sglang.srt.managers.scheduler_components.request_list import (
-    IndexedReqList,
-    ListKind,
+    ScheduleBatch,
 )
 from sglang.srt.mem_cache.allocator.swa import SWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams, MatchResult
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import Session
@@ -71,6 +69,13 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
 )
+from sglang_omni.scheduling.types import (
+    ModelRunnerOutput,
+    RequestOutput,
+    SchedulerOutput,
+    SchedulerRequest,
+)
+from tests.unit_test.fixtures.ar_session import ar_session_scheduler
 from tests.unit_test.fixtures.session_outputs import control_chunk
 from tests.unit_test.fixtures.session_pipeline import (
     compute_registered,
@@ -713,37 +718,10 @@ def speculative_admission_scheduler(
     enable_plain_fallback: bool = False,
 ) -> OmniScheduler[SGLangARRequestData]:
     """An AR scheduler with a DFlash draft and an 8191-token request limit."""
-    scheduler = object.__new__(OmniScheduler)
-    scheduler.enable_overlap = False
-    scheduler.scheduler_thread_id = None
-    scheduler.is_entry_rank = True
-    scheduler.inbox = queue.Queue()
-    scheduler.outbox = queue.Queue()
-    scheduler.request_admission_lock = threading.RLock()
-    scheduler.deferred_request_payloads = {}
-    scheduler.pending_request_builds = {}
-    scheduler.pending_request_admissions = {}
-    scheduler.pending_stream_ingress = {}
-    scheduler.aborted_request_ids = set()
-    scheduler.aborted_request_id_order = deque()
-    scheduler.dirty_deferred_request_ids = set()
-    scheduler.first_emit_done = set()
-    scheduler.prefill_start_done = set()
-    scheduler.prefill_end_done = set()
-    scheduler.backlogged_request_build_payloads = deque()
-    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
-    scheduler.running_batch = SimpleNamespace(reqs=[], batch_is_full=False)
-    scheduler.cur_batch = None
-    scheduler.last_batch = None
+    scheduler = ar_session_scheduler()
     scheduler._pending_chunked_abort_req = (
         None  # noqa: leading-underscore  # upstream scheduler contract
     )
-    scheduler.decode_batch_states = {}
-    scheduler.previous_pending_decode = None
-    scheduler.async_pending = None
-    scheduler.result_queue = deque()
-    scheduler.request_finished_callback = None
-    scheduler.abort_callback = None
     scheduler.prompt_cache_epoch = 0
     scheduler.max_queued_requests = None
     scheduler.enable_priority_scheduling = False
@@ -900,6 +878,210 @@ def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
         assert scheduler.outbox.empty()
         assert list(scheduler.waiting_queue) == [request]
         assert request.sampling_params.max_new_tokens == expected_new_tokens
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "complete",
+        "batch_error",
+        "terminal_error",
+        "abort",
+        "abort_waiter",
+        "late_waiter",
+        "close",
+        "queue_full",
+    ],
+)
+def test_continuation_resolves_deferred_append(ending: str) -> None:
+    """A failed continuation silently dropped the next append after answering the first."""
+    scheduler = ar_session_scheduler()
+    scheduler.request_build_executor = None
+    scheduler.max_running_requests = 1
+    scheduler.session_controller.open.return_value = SimpleNamespace(success=True)
+    identity = SessionIdentity("continuation")
+    adapter = Mock(spec=ARSessionAdapter)
+    adapter.prepare_unit.return_value = ARSessionPreparation()
+    bridge = ARSessionBridge(scheduler, adapter)
+    scheduler.session_bridge = bridge
+    bridge.sessions[identity.id] = BridgeSession(session_identity=identity)
+    chunk = TimedChunk("audio", 0, 80, 0, b"pcm")
+    operation = SessionOperation("append", identity, ("thinker", "talker"), chunk)
+    first = StagePayload(
+        "first",
+        OmniRequest(None, metadata={SESSION_METADATA_KEY: operation.to_dict()}),
+        {},
+    )
+    adapter.early_result.return_value = first
+    assert scheduler.route_session_input(first)
+    request = Req(
+        rid="first",
+        origin_input_text="",
+        origin_input_ids=[1],
+        sampling_params=SamplingParams(max_new_tokens=1),
+        vocab_size=128,
+    )
+    request_data = SGLangARRequestData(req=request, stage_payload=first)
+    request.omni_data = request_data
+    request._omni_terminal_claimed = (
+        False  # noqa: leading-underscore  # scheduler request state
+    )
+    unit = bridge.units_by_request_id["first"]
+    unit.session_request = request
+    unit.is_enqueued = True
+    batch = ScheduleBatch(reqs=[request], forward_mode=ForwardMode.DECODE)
+    scheduler.running_batch = batch
+    scheduler.emit_stream_output(
+        SchedulerOutput([SchedulerRequest("first", data=request_data)], batch),
+        ModelRunnerOutput(outputs={"first": RequestOutput("first")}),
+    )
+    message = scheduler.outbox.get_nowait()
+    assert (message.type, message.data) == ("result", first)
+    waiting = operation_payload("waiting", "append", identity, replace(chunk, seq=1))
+    error = RuntimeError("continuation failed")
+    if ending == "queue_full":
+        scheduler.max_queued_requests = 1
+        scheduler.backlogged_request_build_payloads.append(
+            replace(waiting, request_id="other")
+        )
+        rejected = replace(waiting, request_id="rejected")
+        scheduler.process_input_requests([rejected])
+        message = scheduler.outbox.get_nowait()
+        assert (message.request_id, message.type) == ("rejected", "error")
+        assert isinstance(message.data, QueueFullError)
+        assert unit.waiting_request_id is None
+        assert bridge.sessions[identity.id].unit is unit
+        scheduler.abort("other")
+    else:
+        pass
+    if ending != "late_waiter":
+        scheduler.process_input_requests([waiting])
+        assert scheduler.queued_admission_count() == 1
+        assert not scheduler.take_deferred_request_payloads()
+    else:
+        pass
+    if ending in ("batch_error", "late_waiter"):
+        scheduler.handle_batch_failure(batch, error)
+    elif ending == "close":
+        scheduler.process_input_requests(
+            [operation_payload("close", "close", identity)]
+        )
+        closed = scheduler.outbox.get_nowait()
+        assert (closed.request_id, closed.type, closed.data.data) == (
+            "close",
+            "result",
+            {"closed": True},
+        )
+        assert "waiting" in scheduler.aborted_request_ids
+        assert not bridge.sessions and not bridge.units_by_request_id
+        assert not scheduler.take_deferred_request_payloads()
+        assert scheduler.queued_admission_count() == 0
+        assert scheduler.outbox.empty()
+        return
+    elif ending == "abort":
+        scheduler.abort("first")
+    else:
+        if ending == "terminal_error":
+            adapter.finish_continuation.side_effect = error
+        elif ending == "abort_waiter":
+            scheduler.abort("waiting")
+            assert scheduler.queued_admission_count() == 0
+            assert not scheduler.deferred_request_payloads
+        else:
+            pass
+        request.finish_outside_step(FINISH_LENGTH(length=1))
+        with get_context().override_server_args():
+            scheduler.stream_output([request])
+        adapter.finish_continuation.assert_called_once_with(request_data)
+    if ending in ("complete", "queue_full"):
+        assert scheduler.take_deferred_request_payloads() == [waiting]
+        assert scheduler.route_session_input(waiting)
+    else:
+        assert not scheduler.deferred_request_payloads
+        assert not scheduler.take_deferred_request_payloads()
+        assert not bridge.units_by_request_id
+        assert bridge.sessions[identity.id].unit is None
+    if ending in ("batch_error", "terminal_error"):
+        message = scheduler.outbox.get_nowait()
+        assert (message.request_id, message.type, message.data) == (
+            "waiting",
+            "error",
+            error,
+        )
+    else:
+        pass
+    assert scheduler.queued_admission_count() == 0
+    assert not scheduler.dirty_deferred_request_ids
+    if ending in ("batch_error", "terminal_error", "late_waiter"):
+        later = replace(waiting, request_id="later")
+        scheduler.process_input_requests([later])
+        rejected = scheduler.outbox.get_nowait()
+        assert (rejected.request_id, rejected.type) == ("later", "error")
+        assert "continuation failed" in str(rejected.data)
+        reopened = replace(identity, open_index=2)
+        adapter.open.return_value = None
+        scheduler.process_input_requests(
+            [
+                operation_payload("close", "close", identity),
+                operation_payload("reopen", "open", reopened),
+            ]
+        )
+        assert scheduler.outbox.get_nowait().data.data == {"closed": True}
+        assert scheduler.outbox.get_nowait().data.data == {"opened": True}
+        with pytest.raises(ValueError, match="stale"):
+            scheduler.route_session_input(waiting)
+        assert scheduler.route_session_input(
+            operation_payload("fresh", "append", reopened, chunk)
+        )
+    else:
+        pass
+    assert scheduler.outbox.empty()
+
+
+@pytest.mark.parametrize("failure_stage", ["open", "prefill", "close_during_prefill"])
+def test_failed_ar_open_releases_session_for_reopen(
+    failure_stage: Literal["open", "prefill", "close_during_prefill"],
+) -> None:
+    """An opening failure left the session id and the only native slot occupied."""
+    identity = SessionIdentity("session-1")
+    scheduler = ar_session_scheduler()
+    scheduler.max_running_requests = 1
+    scheduler.session_controller.open.return_value = SimpleNamespace(success=True)
+    adapter = Mock(spec=ARSessionAdapter)
+    bridge = ARSessionBridge(scheduler, adapter)
+    scheduler.session_bridge = bridge
+    opening = operation_payload("open-1", "open", identity)
+    opening_chunk = TimedChunk("audio", 0, 0, 0, b"")
+    if failure_stage == "open":
+        adapter.open.side_effect = ValueError("invalid prompt")
+        with pytest.raises(ValueError, match="invalid prompt"):
+            OmniScheduler.route_session_input(scheduler, opening)
+        adapter.open.side_effect = None
+    else:
+        adapter.open.return_value = opening_chunk
+        assert OmniScheduler.route_session_input(scheduler, opening)
+        if failure_stage == "close_during_prefill":
+            closing = operation_payload("close-1", "close", identity)
+            assert not OmniScheduler.route_session_input(scheduler, closing)
+            assert scheduler.outbox.get_nowait().data.data == {"closed": True}
+        else:
+            error = ValueError("prefill rejected")
+            bridge.create_session_request = Mock(side_effect=error)
+            OmniScheduler.enqueue_built_request(scheduler, opening, False, Mock())
+            message = scheduler.outbox.get_nowait()
+            assert (message.request_id, message.type, message.data) == (
+                "open-1",
+                "error",
+                error,
+            )
+    adapter.close.assert_called_once_with(identity)
+    scheduler.session_controller.close.assert_called_once()
+    assert not bridge.units_by_request_id
+    adapter.open.return_value = opening_chunk
+    reopened = operation_payload("open-2", "open", replace(identity, open_index=2))
+    assert OmniScheduler.route_session_input(scheduler, reopened)
+    bridge.complete("open-2")
+    assert bridge.sessions[identity.id].session_identity.open_index == 2
 
 
 def test_an_ar_stage_holds_the_read_takes_a_control_and_answers_the_read_at_close():

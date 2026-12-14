@@ -142,6 +142,9 @@ class Capabilities:
     supports_priority_output_control: bool = False
     input_channels: tuple[int, ...] = (1,)
     output_channels: tuple[int, ...] = (1,)
+    # Only real audio earns a unit receipt; a separate empty EOS triggers the drain.
+    separate_audio_eos: bool = False
+    ordered_tool_inputs: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -154,6 +157,12 @@ class Capabilities:
             raise ValueError("positive rates and cadence required")
         elif self.input_sample_rate_hz * self.native_unit_ms % MS_PER_SECOND:
             raise ValueError("native cadence must contain whole samples")
+        elif (self.separate_audio_eos or self.ordered_tool_inputs) and (
+            self.interaction != "native" or self.native_input_frame_samples is not None
+        ):
+            raise ValueError(
+                "separate_audio_eos and ordered_tool_inputs require whole native units"
+            )
         elif self.native_input_frame_samples is not None and (
             self.interaction != "native"
             or self.input_modalities != ("audio",)
