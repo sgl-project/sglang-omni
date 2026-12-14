@@ -24,6 +24,7 @@ report	fix	symptom	level	check
 #3950	#3952	A local server's Model menu does not list the models the server has	L	TestOllamaModelMenuListsServer
 #3981	#3992	The live meeting transcript repeats a phrase in a loop	L	TestCollapseLoops
 #3981	#4544	The final meeting transcript repeats a hallucinated phrase in a loop	L	TestFinalPassCollapsesRepeatedText
+#3981	#4710	The meeting transcript repeats a phrase when the diarizer returns text without speaker segments	L	TestUnlabeledDiarizerFallback
 #3982	#3994	A meeting's microphone track repeats speech from the system track in the saved transcript	L	TestFinalizeDropsMicEcho
 #3982	#3994	A meeting's microphone track repeats speech from the system track in the live transcript	L	TestCommitSegmentDropsLiveEcho
 #3983	#3995	A meeting stream's rotation sends the first ten minutes again	L	TestLiveRotateFinalDoesNotRepeat
@@ -92,5 +93,6 @@ report	fix	symptom	level	check
 #4926	#4926	Rewrite card says "Recognising…" while the spoken instruction is polished, and nothing when the polish fails	L	TestRewriteCardSaysThePolish
 #4930	#4930	A long translation on the answer card shows no scroll bar, so it looks cut off	L	TestAnswerCardShowsScrollThumb
 #4953	#4955	Settings → Permissions never says System audio recording is allowed: "Asked: check System Settings" after Allow, "Unknown" again after a restart	L	TestPermissionsMeetingSystemAudio
+#4911	#4912	Qwen3-ASR echoes of dictionary terms separated by full stops escape the echo filter	L	TestFinalEcho
 #5158	#5158	An English word or number put right into the head-start answer loses the space the answer keeps between Chinese and English	L	TestHeadMatch
 #5187	#5220	Transcribe pastes a streamed cleanup error instead of the recognized speech and logs a successful request	L	TestCleanupErrorEnvelope
