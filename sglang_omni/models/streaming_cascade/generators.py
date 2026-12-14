@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Generator kinds: reply text, or the tool calls the model makes, from the conversation."""
 
+import asyncio
 import json
+import math
 import re
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Literal
@@ -55,6 +57,8 @@ CHAT_REQUEST_FIELDS = frozenset(
     }
 )
 WARM_UP_MESSAGES = [ChatMessage(role="user", content="Hi")]
+# Held arguments flush early once they reach this many characters, so a burst from the chat service cannot grow a partial chunk without bound.
+MAX_HELD_ARGUMENT_CHARS = 256
 
 
 class ToolFunction(BaseModel):
@@ -71,6 +75,8 @@ class OpenAIChatGeneratorConfig(ComponentConfig):
     """tools are the functions the model may call; a completion that calls them ends in a tool_call chunk instead of turn.done.
 
     required_call_opening is the text the model writes to open the call a prompt requires, such as the qwen3_coder tags that open a tts_start call up to its text; it goes as an assistant message the model continues, so decoding starts at the call's argument.
+
+    partial_call_window_ms joins the pieces of a call's arguments that arrive within this long of the last partial tool_call chunk into one chunk; the first piece always goes out at once, held pieces go out early once they reach MAX_HELD_ARGUMENT_CHARS characters, and 0 sends every piece as it arrives.
     """
 
     kind: Literal["openai_chat"] = "openai_chat"
@@ -83,6 +89,7 @@ class OpenAIChatGeneratorConfig(ComponentConfig):
     constrain_style_tags: bool = False
     tools: list[ToolFunction] = Field(default_factory=list)
     required_call_opening: str = ""
+    partial_call_window_ms: float = Field(default=0, ge=0, allow_inf_nan=False)
 
     @field_validator("tools")
     @classmethod
@@ -217,68 +224,123 @@ class OpenAIChatGenerator(Replier):
         names: dict[int, str] = {}
         arguments: dict[int, list[str]] = {}
         is_truncated = False
-        async for choice in self.complete(messages, tool_choice):
-            delta = choice.delta
-            if choice.finish_reason == "length":
-                is_truncated = True
+        event_loop = asyncio.get_running_loop()
+        current_task = asyncio.current_task()
+        assert current_task is not None
+        window_s = self.config.partial_call_window_ms / 1000
+        unsent_arguments: list[str] = []
+        send_timer: asyncio.TimerHandle | None = None
+        last_sent_at_s = -math.inf
+
+        def send_partial_call() -> None:
+            nonlocal send_timer, last_sent_at_s
+            if send_timer is not None:
+                send_timer.cancel()
+                send_timer = None
             else:
                 pass
-            received = partial_tag + (delta.content or "")
-            tag_start = received.rfind("[")
-            tail = received[tag_start:].lower()
-            if (
-                tag_start >= 0
-                and not tail.endswith("]")
-                and any(f"[{name}]".startswith(tail) for name in style_names)
-            ):
-                received, partial_tag = received[:tag_start], received[tag_start:]
+            # note (Lusha Li): a reply cancelled by an interrupt must not send the pieces it still holds into the turn that ended, even when its timer fires in the same event-loop tick before finally runs.
+            if current_task.cancelling():
+                unsent_arguments.clear()
+                return
             else:
-                partial_tag = ""
-            pieces = style_tag.split(received) if self.styles else [received]
-            for index, piece in enumerate(pieces):
-                if index % 2 == 1:
-                    style = style_names[piece.lower()]
-                    is_after_tag = True
-                elif is_after_tag and not piece.strip():
-                    pass
-                elif is_after_tag:
-                    emit(text_chunk(piece.lstrip(), turn, language, style))
-                    is_after_tag = False
-                elif piece:
-                    emit(text_chunk(piece, turn, language, style))
-                else:
-                    pass
-            for fragment in delta.tool_calls or ():
-                function = fragment.function or FunctionDelta()
-                if fragment.id:
-                    ids[fragment.index] = fragment.id
-                else:
-                    pass
-                if function.name:
-                    names[fragment.index] = function.name
-                else:
-                    pass
-                if function.arguments:
-                    arguments.setdefault(fragment.index, []).append(function.arguments)
-                else:
-                    pass
-                # The first call's arguments go out as they arrive, so a dialog that speaks through it can start before the completion ends.
-                if function.arguments and fragment.index == 0 and 0 in names:
-                    emit(
-                        tool_call_chunk(
-                            [
-                                ToolCall(
-                                    id=ids.get(0, f"call_{turn}_0"),
-                                    name=names[0],
-                                    arguments=function.arguments,
-                                )
-                            ],
-                            turn,
-                            is_partial=True,
-                        )
+                pass
+            if unsent_arguments:
+                joined_arguments = "".join(unsent_arguments)
+                unsent_arguments.clear()
+                last_sent_at_s = event_loop.time()
+                emit(
+                    tool_call_chunk(
+                        [
+                            ToolCall(
+                                id=ids.get(0, f"call_{turn}_0"),
+                                name=names[0],
+                                arguments=joined_arguments,
+                            )
+                        ],
+                        turn,
+                        is_partial=True,
                     )
+                )
+            else:
+                pass
+
+        try:
+            async for choice in self.complete(messages, tool_choice):
+                delta = choice.delta
+                if choice.finish_reason == "length":
+                    is_truncated = True
                 else:
                     pass
+                if delta.content:
+                    send_partial_call()
+                else:
+                    pass
+                received = partial_tag + (delta.content or "")
+                tag_start = received.rfind("[")
+                tail = received[tag_start:].lower()
+                if (
+                    tag_start >= 0
+                    and not tail.endswith("]")
+                    and any(f"[{name}]".startswith(tail) for name in style_names)
+                ):
+                    received, partial_tag = received[:tag_start], received[tag_start:]
+                else:
+                    partial_tag = ""
+                pieces = style_tag.split(received) if self.styles else [received]
+                for index, piece in enumerate(pieces):
+                    if index % 2 == 1:
+                        style = style_names[piece.lower()]
+                        is_after_tag = True
+                    elif is_after_tag and not piece.strip():
+                        pass
+                    elif is_after_tag:
+                        emit(text_chunk(piece.lstrip(), turn, language, style))
+                        is_after_tag = False
+                    elif piece:
+                        emit(text_chunk(piece, turn, language, style))
+                    else:
+                        pass
+                for fragment in delta.tool_calls or ():
+                    function = fragment.function or FunctionDelta()
+                    if fragment.id:
+                        ids[fragment.index] = fragment.id
+                    else:
+                        pass
+                    if function.name:
+                        names[fragment.index] = function.name
+                    else:
+                        pass
+                    if function.arguments:
+                        arguments.setdefault(fragment.index, []).append(
+                            function.arguments
+                        )
+                    else:
+                        pass
+                    # Stream the first call's arguments (coalesced within partial_call_window_ms when set) so a dialog that speaks through it can start before the completion ends.
+                    if function.arguments and fragment.index == 0 and 0 in names:
+                        unsent_arguments.append(function.arguments)
+                        send_at_s = last_sent_at_s + window_s
+                        if (
+                            event_loop.time() >= send_at_s
+                            or sum(map(len, unsent_arguments))
+                            >= MAX_HELD_ARGUMENT_CHARS
+                        ):
+                            send_partial_call()
+                        elif send_timer is None:
+                            send_timer = event_loop.call_at(
+                                send_at_s, send_partial_call
+                            )
+                        else:
+                            pass
+                    else:
+                        pass
+            send_partial_call()
+        finally:
+            if send_timer is not None:
+                send_timer.cancel()
+            else:
+                pass
         if partial_tag:
             emit(text_chunk(partial_tag, turn, language, style))
         else:

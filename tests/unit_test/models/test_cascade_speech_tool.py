@@ -3,12 +3,15 @@
 
 import asyncio
 import json
+import math
+import time
 from pathlib import Path
 
 import httpx
 import numpy as np
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from sglang_omni.models.streaming_cascade.base import (
     ChatMessage,
@@ -847,6 +850,268 @@ async def test_the_generator_joins_call_fragments_into_one_chunk_and_leaves_the_
         ToolCall(id="call_a", name="tts_start", arguments={"text": "Hi."})
     ]
     assert REPLY_TRUNCATED not in outputs[3].payload
+
+
+def call_piece(arguments: str, name: str | None = None) -> ChatChoice:
+    return ChatChoice(
+        delta=ChatDelta(
+            tool_calls=[
+                ToolCallDelta(
+                    index=0, function=FunctionDelta(name=name, arguments=arguments)
+                )
+            ]
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_generator_joins_the_call_pieces_of_one_window_into_one_partial_chunk():
+    generator = tool_generator(partial_call_window_ms=100)
+    pieces = ['{"te', 'xt": "', "One. ", "Two. ", "Three.", '"}']
+    second_emitted = asyncio.Event()
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        yield call_piece(pieces[0], "tts_start")
+        for piece in pieces[1:4]:
+            yield call_piece(piece)
+        # Wait for the timer to flush the held pieces while the model writes nothing, then send the rest inside the new window.
+        await asyncio.wait_for(second_emitted.wait(), timeout=2.0)
+        for piece in pieces[4:]:
+            yield call_piece(piece)
+
+    generator.complete = complete
+    outputs = []
+
+    def record(chunk: TimedChunk) -> None:
+        outputs.append(chunk)
+        if len(outputs) == 2:
+            second_emitted.set()
+        else:
+            pass
+
+    await generator.reply([ChatMessage(role="user", content="q")], 1, None, record)
+    await generator.close()
+    partial = [
+        tool_calls_of(output)[0].arguments
+        for output in outputs
+        if is_partial_call(output)
+    ]
+    # The first piece goes out at once, the three behind it at the end of the window, and the rest before the complete call.
+    assert partial == ['{"te', 'xt": "One. Two. ', 'Three."}']
+    assert [is_partial_call(output) for output in outputs] == [True, True, True, False]
+    assert tool_calls_of(outputs[-1])[0].arguments == {"text": "One. Two. Three."}
+
+
+@pytest.mark.asyncio
+async def test_the_generator_sends_held_call_pieces_early_once_they_reach_the_size_limit():
+    generator = tool_generator(partial_call_window_ms=10000)
+    burst = "x" * 128
+    sent_burst = asyncio.Event()
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        yield call_piece('{"text": "', "tts_start")
+        for _ in range(2):
+            yield call_piece(burst)
+        sent_burst.set()
+        await asyncio.sleep(10)
+
+    generator.complete = complete
+    outputs = []
+    reply = asyncio.ensure_future(
+        generator.reply(
+            [ChatMessage(role="user", content="q")], 1, None, outputs.append
+        )
+    )
+    await sent_burst.wait()
+    reply.cancel()
+    await asyncio.wait({reply})
+    await generator.close()
+    # The window is far from over, yet 256 held characters hit the limit and go out as one chunk.
+    assert [len(tool_calls_of(output)[0].arguments) for output in outputs] == [10, 256]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_reply_drops_held_call_pieces_when_its_timer_fires_in_the_same_tick():
+    generator = tool_generator(partial_call_window_ms=200)
+    held = asyncio.Event()
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        yield call_piece('{"text": "', "tts_start")
+        yield call_piece("held")
+        held.set()
+        await asyncio.sleep(10)
+
+    generator.complete = complete
+    outputs = []
+    reply = asyncio.ensure_future(
+        generator.reply(
+            [ChatMessage(role="user", content="q")], 1, None, outputs.append
+        )
+    )
+    await held.wait()
+    # Blocking the loop past both deadlines forces cancel and the flush timer into one tick deterministically, so the timer runs before reply's finally block.
+    asyncio.get_running_loop().call_later(0.0, reply.cancel)
+    time.sleep(0.22)
+    await asyncio.wait({reply})
+    await generator.close()
+    assert [tool_calls_of(output)[0].arguments for output in outputs] == ['{"text": "']
+
+
+@pytest.mark.asyncio
+async def test_a_piece_arriving_after_a_quiet_gap_goes_out_at_once():
+    generator = tool_generator(partial_call_window_ms=30)
+    emitted_count_after_gap = 0
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        nonlocal emitted_count_after_gap
+        yield call_piece('{"text": "', "tts_start")
+        # Wait longer than the window with nothing held; the next piece must emit immediately without arming a timer.
+        await asyncio.sleep(0.05)
+        yield call_piece('Hi."}')
+        emitted_count_after_gap = len(outputs)
+
+    generator.complete = complete
+    outputs = []
+    await generator.reply(
+        [ChatMessage(role="user", content="q")], 1, None, outputs.append
+    )
+    await generator.close()
+    assert emitted_count_after_gap == 2
+    assert [
+        tool_calls_of(output)[0].arguments
+        for output in outputs
+        if is_partial_call(output)
+    ] == ['{"text": "', 'Hi."}']
+
+
+@pytest.mark.asyncio
+async def test_a_second_tool_call_does_not_leak_into_the_first_calls_held_partial_chunks():
+    generator = tool_generator(partial_call_window_ms=10000)
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        yield call_piece('{"text": "', "tts_start")
+        yield call_piece('Hi."}')
+        yield ChatChoice(
+            delta=ChatDelta(
+                tool_calls=[
+                    ToolCallDelta(
+                        index=1,
+                        id="call_second",
+                        function=FunctionDelta(
+                            name="other_tool", arguments='{"key": 1}'
+                        ),
+                    )
+                ]
+            )
+        )
+
+    generator.complete = complete
+    outputs = []
+    await generator.reply(
+        [ChatMessage(role="user", content="q")], 1, None, outputs.append
+    )
+    await generator.close()
+    partial = [
+        tool_calls_of(output)[0] for output in outputs if is_partial_call(output)
+    ]
+    assert [(call.name, call.arguments) for call in partial] == [
+        ("tts_start", '{"text": "'),
+        ("tts_start", 'Hi."}'),
+    ]
+    assert tool_calls_of(outputs[-1]) == [
+        ToolCall(id="call_1_0", name="tts_start", arguments={"text": "Hi."}),
+        ToolCall(id="call_second", name="other_tool", arguments={"key": 1}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_errored_reply_sends_none_of_the_call_pieces_it_held():
+    generator = tool_generator(partial_call_window_ms=50)
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        yield call_piece('{"text": "', "tts_start")
+        yield call_piece("held")
+        raise RuntimeError("stream broke")
+
+    generator.complete = complete
+    outputs = []
+    with pytest.raises(RuntimeError, match="stream broke"):
+        await generator.reply(
+            [ChatMessage(role="user", content="q")], 1, None, outputs.append
+        )
+    await asyncio.sleep(0.08)
+    await generator.close()
+    assert [tool_calls_of(output)[0].arguments for output in outputs] == ['{"text": "']
+
+
+@pytest.mark.asyncio
+async def test_text_delta_flushes_held_call_pieces_before_emitting_text():
+    generator = tool_generator(partial_call_window_ms=10000)
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        yield call_piece('{"text": "', "tts_start")
+        yield call_piece('Hi."}')
+        yield ChatChoice(delta=ChatDelta(content="after"))
+
+    generator.complete = complete
+    outputs = []
+    await generator.reply(
+        [ChatMessage(role="user", content="q")], 1, None, outputs.append
+    )
+    await generator.close()
+    assert [output.format for output in outputs] == [
+        TOOL_CALL,
+        TOOL_CALL,
+        TEXT_DELTA,
+        TOOL_CALL,
+    ]
+    assert [
+        is_partial_call(output) for output in outputs if output.format == TOOL_CALL
+    ] == [
+        True,
+        True,
+        False,
+    ]
+    assert tool_calls_of(outputs[1])[0].arguments == 'Hi."}'
+    assert outputs[2].payload["text"] == "after"
+
+
+@pytest.mark.asyncio
+async def test_a_truncated_call_flushes_held_pieces_before_the_final_call():
+    generator = tool_generator(partial_call_window_ms=10000)
+
+    async def complete(messages: list[ChatMessage], tool_choice: str | None):
+        yield call_piece('{"text": "', "tts_start")
+        yield ChatChoice(
+            delta=ChatDelta(
+                tool_calls=[
+                    ToolCallDelta(index=0, function=FunctionDelta(arguments="Cut off"))
+                ]
+            ),
+            finish_reason="length",
+        )
+
+    generator.complete = complete
+    outputs = []
+    await generator.reply(
+        [ChatMessage(role="user", content="q")], 1, None, outputs.append
+    )
+    await generator.close()
+    assert [is_partial_call(output) for output in outputs] == [True, True, False]
+    assert [tool_calls_of(output)[0].arguments for output in outputs[:2]] == [
+        '{"text": "',
+        "Cut off",
+    ]
+    assert outputs[2].payload.get(REPLY_TRUNCATED) is True
+    assert tool_calls_of(outputs[2])[0].arguments == '{"text": "Cut off'
+
+
+@pytest.mark.parametrize("window_ms", [-1.0, math.inf, math.nan])
+def test_partial_call_window_ms_rejects_negative_or_non_finite_values(
+    window_ms: float,
+):
+    with pytest.raises(ValidationError):
+        tool_generator(partial_call_window_ms=window_ms)
 
 
 @pytest.mark.asyncio
