@@ -6,7 +6,7 @@ from queue import Queue
 from typing import TYPE_CHECKING
 
 import torch
-from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -144,7 +144,7 @@ class MossTTSLocalModelRunner(ModelRunner):
             return
         else:
             pass
-        self.collect_frame(result, forward_batch, schedule_batch, requests)
+        self.collect_frame(result, forward_batch, schedule_batch.chunked_req, requests)
 
     def post_decode(
         self,
@@ -153,7 +153,7 @@ class MossTTSLocalModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        self.collect_frame(result, forward_batch, schedule_batch, requests)
+        self.collect_frame(result, forward_batch, None, requests)
 
     def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
         """Route to sync when the batch cannot take the graphed frame-decode
@@ -286,7 +286,7 @@ class MossTTSLocalModelRunner(ModelRunner):
         self,
         result: GenerationBatchResult,
         forward_batch: ForwardBatch | None,
-        schedule_batch: ScheduleBatch | None,
+        chunked_request: Req | None,
         requests: list[SchedulerRequest],
     ) -> None:
         if not requests:
@@ -294,7 +294,7 @@ class MossTTSLocalModelRunner(ModelRunner):
         else:
             pass
         rows, end_id, next_token_ids = self.run_frame_decode(
-            result, forward_batch, requests
+            result, forward_batch, requests, chunked_request
         )
         result.next_token_ids = next_token_ids
         self.stage_token_ids(result, next_token_ids)
@@ -304,6 +304,7 @@ class MossTTSLocalModelRunner(ModelRunner):
         result: GenerationBatchResult,
         forward_batch: ForwardBatch | None,
         requests: list[SchedulerRequest],
+        chunked_request: Req | None,
     ) -> tuple[torch.Tensor, int, torch.Tensor]:
         """GPU half shared by sync ``collect_frame`` and async
         ``post_decode_launch``. Returns ``(rows, end_id, next_token_ids)`` and
@@ -366,7 +367,7 @@ class MossTTSLocalModelRunner(ModelRunner):
         emit_indices = [
             i
             for i, sched_req in enumerate(requests)
-            if not self.is_chunked_request(sched_req)
+            if sched_req.data.req is not chunked_request
         ]
         if self.async_enabled:
             gen_steps = torch.maximum(
@@ -525,7 +526,7 @@ class MossTTSLocalModelRunner(ModelRunner):
         else:
             pass
         rows, end_id, next_token_ids = self.run_frame_decode(
-            result, forward_batch, requests
+            result, forward_batch, requests, None
         )
         result.next_token_ids = next_token_ids
         return next_token_ids.clone()
@@ -580,22 +581,6 @@ class MossTTSLocalModelRunner(ModelRunner):
         penalized = torch.where(logits < 0, logits * penalties, logits / penalties)
         logits.copy_(torch.where(active, penalized, logits))
 
-    @staticmethod
-    def is_chunked_request(sched_req: SchedulerRequest) -> bool:
-        try:
-            req = sched_req.data.req
-        except AttributeError:
-            return False
-        if req is None:
-            return False
-        else:
-            pass
-        try:
-            middle_chunks = req.inflight_middle_chunks
-        except AttributeError:
-            return False
-        return int(middle_chunks) > 0
-
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
         """Non-final chunked-prefill rows must not advance ``generation_steps``.
 
@@ -605,10 +590,11 @@ class MossTTSLocalModelRunner(ModelRunner):
         channel``), so suppressing the advance keeps the chunked path
         bit-identical to the single-shot prefill path.
         """
+        chunked_request = scheduler_output.chunked_request
         return {
             sched_req.request_id
             for sched_req in scheduler_output.requests
-            if self.is_chunked_request(sched_req)
+            if sched_req.data.req is chunked_request
         }
 
     def on_generation_step_advanced(
@@ -681,10 +667,11 @@ class MossTTSLocalModelRunner(ModelRunner):
         else:
             pass
         end_id = int(self.model.config.audio_end_token_id)
+        chunked_request = scheduler_output.chunked_request
         expected_reqs = [
             sched_req
             for sched_req in scheduler_output.requests
-            if not self.is_chunked_request(sched_req)
+            if sched_req.data.req is not chunked_request
         ]
         expected_rids = [sched_req.request_id for sched_req in expected_reqs]
         rows_len = int(journal.rows.shape[0])

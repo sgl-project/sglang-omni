@@ -41,7 +41,6 @@ const (
 	// NSApplicationPresentationOptions
 	presentationAutoHideMenuBar = 1 << 2
 	presentationFullScreen      = 1 << 10
-	presentationAutoHideToolbar = 1 << 11
 )
 
 var (
@@ -172,11 +171,8 @@ func (w *window) create() {
 			send(send(w.win, "standardWindowButton:", i), "setHidden:", 1)
 		}
 	}
-	if o.TitleBarStyle == "hiddenInset" && !o.Frameless {
-		tb := send(send(class("NSToolbar"), "alloc"), "initWithIdentifier:", uintptr(nsString("mygo.titlebar")))
-		send(tb, "setShowsBaselineSeparator:", 0)
-		send(w.win, "setToolbar:", uintptr(tb))
-		release(tb)
+	if w.insetTitleBar() {
+		w.setInsetToolbar(true)
 	}
 	if o.MinSize.Width > 0 || o.MinSize.Height > 0 {
 		w.SetMinimumSize(o.MinSize)
@@ -950,6 +946,8 @@ func (w *window) styleEffect() {
 	var appearance id
 	if s.Dark {
 		appearance = send(class("NSAppearance"), "appearanceNamed:", uintptr(nsString("NSAppearanceNameDarkAqua")))
+	} else if s.Light {
+		appearance = send(class("NSAppearance"), "appearanceNamed:", uintptr(nsString("NSAppearanceNameAqua")))
 	}
 	send(w.effect, "setAppearance:", uintptr(appearance))
 }
@@ -980,6 +978,28 @@ func (w *window) StartDrag() {
 	if w.lastMouseDown != 0 {
 		send(w.win, "performWindowDragWithEvent:", uintptr(w.lastMouseDown))
 	}
+}
+
+// insetTitleBar reports the inset title bar, whose traffic lights an empty
+// toolbar moves in from the corner (setInsetToolbar).
+func (w *window) insetTitleBar() bool {
+	return !w.opts.Frameless && w.opts.TitleBarStyle == "hiddenInset"
+}
+
+// setInsetToolbar gives the window the empty toolbar of an inset title
+// bar, or takes it away. Full screen has no room for it: AppKit shows a
+// window's toolbar with the menu bar there, an opaque band of nothing over
+// the top of the page, so the window takes it off for full screen and puts
+// it back after, as Electron does.
+func (w *window) setInsetToolbar(on bool) {
+	if !on {
+		send(w.win, "setToolbar:", 0)
+		return
+	}
+	tb := send(send(class("NSToolbar"), "alloc"), "initWithIdentifier:", uintptr(nsString("mygo.titlebar")))
+	send(tb, "setShowsBaselineSeparator:", 0)
+	send(w.win, "setToolbar:", uintptr(tb))
+	release(tb)
 }
 
 // hiddenTitleBar reports a TitleBarStyle that hides the title bar but keeps
@@ -1599,15 +1619,10 @@ func registerWindowClasses() {
 					w.h.Restored()
 				}
 			}),
-			// The toolbar that insets the traffic lights holds no items: in
-			// full screen it hides with the menu bar instead of covering the
-			// top of the page.
-			method("window:willUseFullScreenPresentationOptions:", func(self id, _ objc.SEL, win id, proposed uint) uint {
-				const autoHide = presentationFullScreen | presentationAutoHideMenuBar
-				if send(win, "toolbar") != 0 && proposed&autoHide == autoHide {
-					return proposed | presentationAutoHideToolbar
+			method("windowWillEnterFullScreen:", func(self id, _ objc.SEL, n id) {
+				if w := b().windowFor(self); w != nil && w.insetTitleBar() {
+					w.setInsetToolbar(false)
 				}
-				return proposed
 			}),
 			method("windowDidEnterFullScreen:", func(self id, _ objc.SEL, n id) {
 				if w := b().windowFor(self); w != nil {
@@ -1619,6 +1634,9 @@ func registerWindowClasses() {
 			}),
 			method("windowDidExitFullScreen:", func(self id, _ objc.SEL, n id) {
 				if w := b().windowFor(self); w != nil {
+					if w.insetTitleBar() {
+						w.setInsetToolbar(true)
+					}
 					w.layoutTrafficLights()
 					w.h.LeftFullScreen()
 					if w.hiddenTitleBar() {

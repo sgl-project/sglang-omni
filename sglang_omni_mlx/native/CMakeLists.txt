@@ -66,6 +66,7 @@ add_library(common STATIC
   src/common/dflash_draft.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
+  src/common/gpu_clock.cpp
   src/common/kaldi_fbank.cpp
   src/common/kv_cache.cpp
   src/common/layers.cpp
@@ -537,6 +538,12 @@ add_executable(audio_chunk_test EXCLUDE_FROM_ALL tests/audio_chunk_test.cpp)
 target_link_libraries(audio_chunk_test PRIVATE common)
 target_compile_options(audio_chunk_test PRIVATE -Wall -Wextra)
 set_target_properties(audio_chunk_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
+target_link_libraries(dflash_draft_test PRIVATE common)
+target_compile_options(dflash_draft_test PRIVATE -Wall -Wextra)
+set_target_properties(dflash_draft_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
 add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)

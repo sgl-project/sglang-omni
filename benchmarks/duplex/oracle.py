@@ -169,6 +169,8 @@ def evaluate_trace(
     else:
         pass
     turn_based = profile_contract.protocol == "turn_based"
+    terminal_reasons = TERMINAL_REASONS.copy()
+    ended_terminals = NATIVE_ENDED_TERMINALS.copy()
     unit_duration_ms = profile_contract.native_unit_ms
     input_bytes_per_unit = INPUT_SAMPLE_RATE * unit_duration_ms // 1000 * 2
     required_capabilities = {
@@ -353,6 +355,18 @@ def evaluate_trace(
                     "session ID changed",
                 )
                 session_extension = session_fields.get("sglang")
+                if (
+                    profile == "minicpmo-native-pr2377"
+                    and isinstance(session_extension, dict)
+                    and session_extension.get("finish_mode") == "input_end"
+                ):
+                    terminal_reasons["input_end"] = (
+                        "incomplete",
+                        "sglang.input_audio.end",
+                    )
+                    ended_terminals.add(("incomplete", "input_end"))
+                else:
+                    pass
                 granted_capabilities = (
                     session_extension.get("granted")
                     if isinstance(session_extension, dict)
@@ -549,12 +563,12 @@ def evaluate_trace(
                             )
                         else:
                             check(
-                                reason in TERMINAL_REASONS
+                                reason in terminal_reasons
                                 or (status, reason) == NATIVE_CUT_TERMINAL,
                                 f"unsupported response terminal reason: {reason}",
                             )
-                        if not turn_based and reason in TERMINAL_REASONS:
-                            expected_status, required_command_type = TERMINAL_REASONS[
+                        if not turn_based and reason in terminal_reasons:
+                            expected_status, required_command_type = terminal_reasons[
                                 reason
                             ]
                             check(
@@ -572,8 +586,7 @@ def evaluate_trace(
                             pass
                         # note (wenyao): The pump consumes EOS before enqueueing drain.
                         check(
-                            (status, reason) not in NATIVE_ENDED_TERMINALS
-                            or not drained,
+                            (status, reason) not in ended_terminals or not drained,
                             "native completed terminal after the drain receipt",
                         )
                         check(
@@ -750,11 +763,10 @@ def evaluate_trace(
             )
         else:
             check(
-                (response_state.terminal, response_state.reason)
-                in NATIVE_ENDED_TERMINALS,
+                (response_state.terminal, response_state.reason) in ended_terminals,
                 f"response {response_id} ended {response_state.terminal}/"
-                f"{response_state.reason}, expected completed/stop or "
-                "incomplete/max_output_tokens",
+                f"{response_state.reason}, expected "
+                + " or ".join("/".join(pair) for pair in sorted(ended_terminals)),
             )
     coverage = {
         "input_output_overlap": bool(audio_times)

@@ -22,6 +22,24 @@ Use the selector below to generate the exact launch command for your configurati
 <div id="sgl-server-gen-mount"></div>
 ```
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). The Thinker runs on NPUs 2 and 3, the Talker on NPU 1, and the encoders and Code2Wav on NPU 0. This configuration disables graph replay for both the Thinker and the Talker.
+
+```bash
+sgl-omni serve \
+  --model-path Qwen/Qwen3-Omni-30B-A3B-Instruct \
+  --thinker.engine.disable_cuda_graph true \
+  --thinker.gpu "[2, 3]" \
+  --thinker.tp_size 2 \
+  --talker_ar.gpu 1 \
+  --code2wav.gpu 0 \
+  --talker_ar.engine.disable_cuda_graph true \
+  --image_encoder.gpu 0
+```
+
+For a [spoken reply](../basic_usage/omni.md#speech-output), set `modalities` to `["text", "audio"]` in the request.
+
 ## Compatibility Matrix
 
 Colocated topology requires `--config examples/configs/qwen3_omni_colocated_h20.yaml` (or `qwen3_omni_colocated_h200.yaml` on H200) to set per-stage GPU memory budgets.
@@ -239,7 +257,7 @@ The session profile serves Qwen3-Omni as a turn-based realtime voice assistant o
 
 ## Speculative Decoding
 
-The thinker can verify tokens proposed by SpeechSpec's DFlash draft [`yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8`](https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8) or EAGLE3 draft [`yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio`](https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio) on a text-only server or in the session profile.
+The thinker can verify tokens proposed by SpeechSpec's DFlash draft [`yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8`](https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8) or EAGLE3 draft [`yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio`](https://huggingface.co/yuekai/qwen3_omni_30b_a3b_instruct_eagle3_audio).
 
 ```bash
 # DFlash: one 8-token block per step
@@ -249,6 +267,7 @@ sgl-omni serve \
   --thinker.engine.speculative_algorithm DFLASH \
   --thinker.engine.speculative_draft_model_path yuekai/qwen3_omni_30b_a3b_instruct_dflash_block8 \
   --thinker.engine.speculative_num_draft_tokens 8 \
+  --preprocessing.factory.max_concurrency 4 \
   --port 8000
 
 # EAGLE3: a 3-step chain
@@ -263,17 +282,66 @@ sgl-omni serve \
   --port 8000
 ```
 
-- **Acceptance statistics.** Set `return_spec_tokens_details: true` to include thinker draft statistics in `sglext.spec_tokens_details`.
-- **Context.** These drafts have an 8,192-token context; the prompt, output budget, and speculative reservations must fit. Set `--preprocessing.factory.max_seq_len 8192` to reject oversized prompts early.
-- **Sampling.** Use `repetition_penalty=1`, `frequency_penalty=0`, and `presence_penalty=0`. A sampled request also needs `min_p=0`; a greedy request keeps `min_p`. Disable logprobs and `return_hidden_states`. For `/generate`, set `return_logprob: false`.
-- **Scheduling.** Speculative decoding is synchronous by default. Add `--thinker.factory.enable_async_decode true` to overlap work. With `--thinker.factory.async_decode_min_batch_size` set above 1, a decode batch smaller than it, or a prefill after which fewer requests than it are decoding, has its result processed before the next batch is chosen; other batches overlap. Mixed prefill/decode batches (`enable_mixed_chunk=true`) and weight updates are unsupported with a draft.
-- **Overlap trade-offs.** Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput.
-- **Prefill boundary.** Set `SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP=1` before launch to process the previous prefill batch's result before launching the next consecutive prefill batch. This can lower TTFT at a throughput cost; decode rounds still follow `async_decode_min_batch_size`.
-- **Execution failure.** A failure during speculative overlap stops the pipeline and fails pending requests.
-- **Speech output.** A request server needs `--text-only` with a draft. The session profile keeps speech output with either draft.
-- **Sessions.** The session profile takes either draft with synchronous decoding. The draft's 8,192-token context bounds the whole conversation, so add `--thinker.factory.max_seq_len 8192 --preprocessing.factory.max_seq_len 8192` to the session command along with the draft flags above.
+Our DFlash draft [`wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash) is Apache-2.0 and keeps the thinker's 65,536-token context, so it needs no `max_seq_len` cap:
 
-On a single H20, EAGLE3 delivered lower request throughput than the no-draft baseline on both MMMU and MMSU. Use `qwen3_omni_eagle3.yaml` to benchmark EAGLE3.
+```bash
+sgl-omni serve \
+  --model-path Qwen/Qwen3-Omni-30B-A3B-Instruct \
+  --text-only \
+  --thinker.engine.speculative_algorithm DFLASH \
+  --thinker.engine.speculative_draft_model_path wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash \
+  --thinker.engine.speculative_num_draft_tokens 8 \
+  --preprocessing.factory.max_concurrency 4 \
+  --port 8000
+```
+
+- **Acceptance statistics.** Set `return_spec_tokens_details: true` to include thinker draft statistics in `sglext.spec_tokens_details`.
+- **Context.** SpeechSpec's drafts have an 8,192-token context; the prompt, output budget, and speculative reservations must fit. Set `--preprocessing.factory.max_seq_len 8192` to reject oversized prompts early.
+- **Sampling.** On CUDA, DFlash and EAGLE3 with `--thinker.engine.speculative_eagle_topk 1` apply `repetition_penalty` exactly as decoding without the draft does; a wider EAGLE3 tree needs `repetition_penalty=1` and `presence_penalty=0`, because the runner takes no ownership of either there. `presence_penalty` applies exactly too, on this model, MiniCPM-o and Ming-3.0-audio-flash: the scheduler takes the value over at admission, so SGLang's own relaxed presence never reaches the verify rows, and a prefill after a retraction gets it over the output the request kept. Another model's chat stage ignores the field as it did before. Use `frequency_penalty=0`. DFlash on CUDA also applies `min_p` exactly. Under EAGLE3 a sampled request needs `min_p=0`, except on CUDA with `top_p=1` and no logprobs, where `min_p` applies exactly; a greedy request keeps `min_p`. Logprobs are returned for every token, each computed from the verify logits as decoding without the draft computes it: after `presence_penalty` and `repetition_penalty`, in that order, and before top-k, top-p and `min_p`. Disable `return_hidden_states`.
+- **Scheduling.** With the DFlash draft, a request server overlaps each verify round with host work by default. Add `--thinker.factory.enable_async_decode false` to run the synchronous verify loop instead. EAGLE3 and the session profile are synchronous by default; add `--thinker.factory.enable_async_decode true` to overlap EAGLE3. With `--thinker.factory.async_decode_min_batch_size` set above 1, a decode batch smaller than it has its result processed before the next batch is chosen; larger decode batches overlap. Mixed prefill/decode batches (`enable_mixed_chunk=true`) and weight updates are unsupported with a draft.
+- **Prefill drain.** With overlap, the scheduler processes every prefill's result before it chooses the next batch by default, so a new request's first text token does not wait for the verify round launched after its prefill. Decode rounds still overlap. `--thinker.factory.prefill_drain_below_batch_size N` drains a prefill only while fewer than N requests are decoding, and values below 2 never drain. It applies only with the draft and overlap.
+- **Preprocessing.** The DFlash command above and `examples/configs/qwen3_omni_dflash.yaml` set `--preprocessing.factory.max_concurrency 4`. The draft serves requests faster, so with serial preprocessing more of them wait for it, and at 16 requests first text p95 was more than 5% later than the server without a draft in every scheduling mode. With 4 on both servers, the default was within 5% at every load from 1 to 16 requests on one H200. Preprocessing stays serial by default because threaded preprocessing changes how requests are batched in the thinker, which changed greedy answers in the Video-MME CI ([#1958](https://github.com/sgl-project/sglang-omni/pull/1958)); on MMMU, two serial runs already disagreed on as many answers as a serial and a threaded run.
+- **Overlap trade-offs.** Overlap can improve decode throughput, but prefill-heavy workloads or short outputs may have higher TTFT and lower throughput. The table below shows both on one H200.
+- **Prefill boundary.** Set `SGLANG_DISABLE_OVERLAP_AFTER_PREFILL=1` before launch to process a prefill batch's result before the next batch is scheduled. This can lower TTFT at a throughput cost; decode rounds still follow `async_decode_min_batch_size`.
+- **Execution failure.** A failure during speculative overlap stops the pipeline and fails pending requests.
+- **Speech output.** The commands above serve text only; drop `--text-only` to also serve speech. The draft speeds up the thinker only; the talker decodes without one and sets the pace, so speech requests gain little: on two H100s DFlash gave 4–8% more throughput on SeedTTS at 4–8 requests, while on open-ended spoken answers it was even on throughput and first audio p50 came 8–49 ms later. A talker that reads the thinker's final layer is unsupported with a draft; `Qwen/Qwen3-Omni-30B-A3B-Instruct` reads layer 24 of 48.
+- **Sessions.** The session profile takes either draft with synchronous decoding. With a SpeechSpec draft, its 8,192-token context bounds the whole conversation, so add `--thinker.factory.max_seq_len 8192 --preprocessing.factory.max_seq_len 8192` to the session command along with the draft flags above.
+
+DFlash against the same server without a draft, on one H200 with SGLang 0.5.23, streamed text, serial preprocessing and the prefix cache off (`python -m benchmarks.eval.speculative_sweep` with `examples/configs/qwen3_omni_dflash.yaml` before it set `max_concurrency: 4`). Each cell is the throughput ratio, then the first-text p95 difference. MMMU uses its first 200 samples and MMSU the 2,000 samples of `zhaochenyang20/mmsu-ci-2000`. Each cell is the mean of 4 runs; MMMU at 8 and 16 requests is the mean of 8 runs over two rounds. The synchronous row sets `enable_async_decode: false`, the overlap row `enable_async_decode: true`, and the default row also `prefill_drain_below_batch_size: 4096`, which drains every prefill at these loads.
+
+| Dataset | Scheduling | Concurrency 1 | 4 | 8 | 16 |
+|---|---|---:|---:|---:|---:|
+| MMMU | Synchronous | 1.29x, -41 ms | 1.31x, -16 ms | 1.34x, +101 ms | 1.44x, +68 ms |
+| MMMU | Overlap | 1.43x, +29 ms | 1.48x, +3 ms | 1.49x, +62 ms | 1.65x, +214 ms |
+| MMMU | Default (overlap and drain) | 1.43x, +2 ms | 1.43x, -46 ms | 1.48x, +29 ms | 1.60x, +118 ms |
+| MMSU | Synchronous | 0.91x, +0 ms | 0.89x, +6 ms | 0.85x, +14 ms | 0.77x, +29 ms |
+| MMSU | Overlap | 0.88x, +3 ms | 0.88x, +6 ms | 0.85x, +15 ms | 0.77x, +36 ms |
+| MMSU | Default (overlap and drain) | 0.86x, +1 ms | 0.86x, +2 ms | 0.84x, +14 ms | 0.76x, +30 ms |
+
+- **MMMU.** First-text differences between the three modes were within run-to-run noise: the standard deviation of per-run p95 was usually 10-80 ms, and a few single runs took 1.0-1.7 s. At 16 requests the default's delay was beyond that noise; Preprocessing above gives the cause and the setting that removes it.
+- **MMSU.** The answers are short, so the draft does not pay off in any scheduling mode.
+
+Our draft in a separate run, against the same server without a draft, on one H200 with the default scheduling, `--preprocessing.factory.max_concurrency 4` on both servers, streamed text and the prefix cache off. MMMU uses its first 200 samples and MMSU the first 500 of `ddwang2000/MMSU`, the client's default. Each cell is the mean of 2 runs per side (no draft, draft, draft, no draft): the throughput ratio, then the first-text p95 difference.
+
+| Dataset | Accepted per round | Concurrency 1 | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|
+| MMMU | 3.47 | 1.60x, +6 ms | 1.60x, -22 ms | 1.70x, +0 ms | 1.81x, -16 ms |
+| MMSU | 1.11 | 0.90x, -2 ms | 1.00x, -6 ms | 0.94x, +2 ms | 0.97x, +3 ms |
+
+Accuracy matched: MMMU 61.50–66.50% on both sides, MMSU 72.00–72.60% without the draft and 71.90–72.70% with it. MMSU answers are about one token, so no draft can save a decode step there.
+
+The three drafts side by side, each on one H100 with the same settings: the thinker at `gpu_memory_fraction` 0.92 and `max_seq_len` 8192, both encoders at 0.03, `--preprocessing.factory.max_concurrency 4`, streamed text and the prefix cache off. Each draft runs against the same server without a draft (no draft, draft, draft, no draft); MMMU uses its first 200 samples and MMSU the first 500 of `ddwang2000/MMSU`. Each cell is the throughput ratio.
+
+| Dataset | Draft | Accepted per round | Concurrency 1 | 4 | 8 | 16 |
+|---|---|---:|---:|---:|---:|---:|
+| MMMU | Ours | 3.42 | 1.46x | 1.57x | 1.66x | 1.96x |
+| MMMU | SpeechSpec DFlash | 2.93 | 1.31x | 1.43x | 1.56x | 1.73x |
+| MMMU | SpeechSpec EAGLE3 | 1.09 | 0.58x | 0.63x | 0.66x | 0.73x |
+| MMSU | Ours | 1.11 | 0.88x | 0.93x | 0.94x | 0.89x |
+| MMSU | SpeechSpec DFlash | 1.47 | 0.83x | 0.89x | 0.91x | 0.88x |
+| MMSU | SpeechSpec EAGLE3 | 1.02 | 0.92x | 0.99x | 0.93x | 0.96x |
+
+On MMMU, p95 latency is 47–60% lower with our draft, 39–56% lower with SpeechSpec's DFlash and 32–75% higher with EAGLE3. Accuracy matched for every draft (MMMU 58.50–64.50%, MMSU 71.70–72.70%) and no request failed. Use `qwen3_omni_eagle3.yaml` to benchmark EAGLE3.
 
 The shared speculative sweep supports `omni-mmmu` (image input) and `omni-mmsu` (audio input), both with streamed text output. Use `examples/configs/qwen3_omni_dflash.yaml` or `examples/configs/qwen3_omni_eagle3.yaml`; the sweep derives the matching no-draft configuration. For a small functional check:
 
@@ -282,10 +350,10 @@ CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.speculative_sweep \
   --draft-config examples/configs/qwen3_omni_dflash.yaml \
   --workload omni-mmmu --output-dir results/sweep/qwen3_omni_dflash_smoke \
   --concurrencies 1,2 --repeats 1 --max-samples 4 --order AB \
-  --skip-gpu-cleanup -- --repo-id zhaochenyang20/mmmu-ci-50 --max-tokens 128
+  --skip-gpu-cleanup -- --dataset-source zhaochenyang20/mmmu-ci-50 --max-tokens 128
 ```
 
-`--skip-gpu-cleanup` stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove `--max-samples`, `--concurrencies`, `--repeats`, `--order` and the client arguments after `--`. Use `-- --repo-id PATH` to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add `--prefix-cache` before `--`. Check the cached prompt token share in the report to verify reuse.
+`--skip-gpu-cleanup` stops only the managed server and skips the GPU memory release wait. Peak GPU memory covers the whole device, including any other processes. For the full c1–c64 ABBA sweep with three repeats per load, remove `--max-samples`, `--concurrencies`, `--repeats`, `--order` and the client arguments after `--`. Use `-- --dataset-source PATH` to compare both sides on the same local dataset. To measure repeated prefixes, pass a dataset with duplicated prompts and add `--prefix-cache` before `--`. Check the cached prompt token share in the report to verify reuse.
 
 The report includes accuracy, request throughput, end-to-end and first-text p95 latency, failures, sampled GPU memory, and KV and acceptance statistics from the server log.
 

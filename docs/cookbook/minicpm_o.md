@@ -12,7 +12,7 @@
 
 ### Installation requirements
 
-Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend NPU, see [Installation — NPU](../other_platforms/installation_npu.md#minicpm-o) for the launch command, configuration, and validated versions.
+Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend, see [Ascend NPU](#ascend-npu).
 
 ### Start the server and check readiness
 
@@ -22,6 +22,8 @@ sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000
 
 This serves chat with speech output. Add `--text-only` to serve text output only.
 
+Code2Wav runs in its own process, and CUDA MPS (`mps: auto`) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, `--mps off` is faster.
+
 In another terminal, check readiness:
 
 ```bash
@@ -29,6 +31,19 @@ curl -fS http://localhost:8000/health
 ```
 
 The server is ready when this returns HTTP 200 with `"status": "healthy"`. During startup, the endpoint may return HTTP 503 or refuse the connection.
+
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and start the speech server from the repository root.
+
+```bash
+python -m sglang_omni.cli serve \
+  --model-path openbmb/MiniCPM-o-4_5 \
+  --config examples/configs/minicpm_o_npu.yaml \
+  --port 8000
+```
+
+The [MiniCPM-o installation notes](../other_platforms/installation_npu.md#minicpm-o) list the tested software versions and explain how the encoders use NPU streams.
 
 ### Send a chat request
 
@@ -94,25 +109,52 @@ Pass the model directory, not the repository id:
 sgl-omni serve --model-path Realtime-Venus/Realtime-Venus-Omni --variant session --enable-realtime --port 8000
 ```
 
+### Realtime-Venus delegated tasks
+
+Realtime-Venus hands off what it cannot answer by itself, such as today's weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a `delegate` function call.
+
+The client runs the task. The session sends `response.function_call_arguments.done` with the name `delegate` and the arguments `{"task": "..."}`, and the client answers with the result:
+
+```json
+{"type": "conversation.item.create", "item": {"type": "function_call_output", "call_id": "<call_id>", "output": "It is sunny and 15 degrees in Shanghai."}}
+```
+
+The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.
+
+A client may declare the function in `session.tools` along with its other settings, as OpenAI Realtime clients do: `{"type": "function", "name": "delegate", "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}`. The session calls `delegate` whether the client declares it or not, and refuses any other function and any `tool_choice` but `auto`, since the model alone decides when it hands off a task.
+
 ## Speculative decoding
 
-To enable speculative decoding for the Thinker, use the multimodal [DSpark draft](https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm):
+On one CUDA GPU, the Thinker serves with its multimodal [DSpark draft](https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins, in the text and speech variants launched from `openbmb/MiniCPM-o-4_5`. The full-duplex session variant serves no draft. To serve without it:
 
 ```bash
 sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000 \
-  --thinker.engine.speculative_algorithm DSPARK \
-  --thinker.engine.speculative_draft_model_path Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm
+  --thinker.engine.disable_speculative_decoding true
 ```
 
 On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.
 
 Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
 
+## Talker speculative decoding
+
+Use a DSpark draft to propose several codec tokens per Talker step:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --variant speech \
+  --talker.engine.speculative_algorithm DSPARK \
+  --talker.engine.speculative_draft_model_path Qun1023/MiniCPM-o-4_5-talker-DSpark
+```
+
+Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker's codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default. Set `--talker.factory.enable_async_decode false` to run the Talker synchronously. Native full-duplex sessions use the ordinary Talker.
+
+On non-streaming speech requests, `seed` controls the Talker's codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.
+
 ## Known limitations
 
 - `/v1/audio/speech` output is non-streaming.
-- With a draft, requests with `frequency_penalty`, `presence_penalty`, logprobs, or a non-greedy `min_p` or `seed` are rejected; on CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
-- DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty` and `repetition_penalty`.
+- With a draft, requests with `frequency_penalty` are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply `presence_penalty` exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
+- DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty`, `presence_penalty` and `repetition_penalty`.
 - The limits shared by all omni models are in [Known Limitations](../basic_usage/omni.md#known-limitations).
 
 ## Next steps

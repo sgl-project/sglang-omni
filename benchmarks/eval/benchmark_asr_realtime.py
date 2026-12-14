@@ -53,13 +53,13 @@ from typing import Any
 
 import torch
 
+from benchmarks.benchmarker.options import positive_int, positive_int_list
 from benchmarks.dataset.prepare import DATASETS
 from benchmarks.dataset.seedtts import (
     SEEDTTS_DATASET_REVISION,
     SampleInput,
     load_seedtts_samples,
 )
-from benchmarks.eval.benchmark_asr_seedtts import _parse_concurrencies, _positive_int
 from benchmarks.metrics.wer import SampleOutput, calculate_wer_metrics
 from benchmarks.realtime_asr.client import (
     DEFAULT_TURN_DETECTION,
@@ -409,12 +409,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--concurrencies",
-        type=_parse_concurrencies,
+        type=positive_int_list,
         default=[1],
         help="Comma-separated simultaneous session counts; one result each.",
     )
     parser.add_argument("--mode", choices=MODES, default="vad")
-    parser.add_argument("--packet-ms", type=_positive_int, default=200)
+    parser.add_argument("--packet-ms", type=positive_int, default=200)
     parser.add_argument(
         "--no-pace",
         action="store_true",
@@ -422,7 +422,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--decode-interval-ms",
-        type=_positive_int,
+        type=positive_int,
         default=None,
         help="Audio between partial decodes; omit to keep the server default.",
     )

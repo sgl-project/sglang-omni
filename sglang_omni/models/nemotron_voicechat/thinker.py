@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import torch
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.nemotron_h import NemotronHForCausalLM
 from sglang.srt.runtime_context import get_schedule
-from sglang.srt.utils import add_prefix
 from torch import nn
 
 from sglang_omni.models.nemotron_voicechat.fusion import AddFusion

@@ -21,12 +21,11 @@ public struct SystemParams: Codable, Sendable {
     public var capture: CaptureParams { CaptureParams(sampleRate: sampleRate, frameMs: frameMs, levelHz: levelHz, maxSeconds: maxSeconds) }
 }
 
-/// What the process tap is asked for: every process's sound but VoxtNew's
-/// and the helper's, mixed to one mono stream, private to the helper, left
-/// audible to the user, on the default output.
+/// What the process tap is asked for, on the default output: the sound of
+/// every process but pids (exclusive) or of pids alone, mixed to one mono
+/// stream, private to the helper, and left audible to the user unless muted.
 public struct SystemTapPlan: Equatable, Sendable {
-    public var excludedPIDs: [Int32]
-    public var outputUID: String
+    public var pids: [Int32]
     public var mono = true
     public var mixdown = true
     public var isPrivate = true
@@ -34,11 +33,28 @@ public struct SystemTapPlan: Equatable, Sendable {
     public var exclusive = true
 }
 
-/// The tap for outputUID, leaving out ownPIDs (the helper and VoxtNew;
-/// 0, 1 and duplicates dropped).
-public func systemTapPlan(ownPIDs: [Int32], outputUID: String) -> SystemTapPlan {
+/// capture.system's tap, leaving out ownPIDs (the helper and VoxtNew; 0, 1
+/// and duplicates dropped).
+public func systemTapPlan(ownPIDs: [Int32]) -> SystemTapPlan {
     var seen = Set<Int32>()
-    return SystemTapPlan(excludedPIDs: ownPIDs.filter { $0 > 1 && seen.insert($0).inserted }, outputUID: outputUID)
+    return SystemTapPlan(pids: ownPIDs.filter { $0 > 1 && seen.insert($0).inserted })
+}
+
+/// The tap of the System Audio Recording self-test: the helper's sound
+/// alone, muted, so the tone it plays reaches the tap and not the speakers.
+public func systemAudioTestPlan(helperPID: Int32) -> SystemTapPlan {
+    SystemTapPlan(pids: [helperPID], muted: true, exclusive: false)
+}
+
+/// The self-test's tone, and the level a sample must pass to count as it:
+/// macOS gives an app without the permission samples of exactly zero, and
+/// the tone comes back at 0.7 to 1 times its level, by the output.
+public let systemAudioTestTone: Float = 0.02
+public let systemAudioTestFloor: Float = 0.001
+
+/// Whether samples hold the self-test's tone.
+public func systemAudioTestHeard(_ samples: UnsafeBufferPointer<Float>) -> Bool {
+    samples.contains { abs($0) > systemAudioTestFloor }
 }
 
 /// The recordings that run: at most one capture.start and one

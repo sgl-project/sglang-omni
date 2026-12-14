@@ -2,9 +2,28 @@
 
 SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Everything else runs on self-hosted runners (H100 machines for the GPU stages, an Intel Xeon host and an Intel GPU host), except Mac CI, which runs on GitHub's macOS runners but also needs its label.
 
-**A pull request runs none of the self-hosted CI until a maintainer adds CI labels.** Once labeled, every later push re-runs CI for as long as the labels stay. Draft pull requests are blocked from self-hosted CI even when they are labeled.
+**A fork pull request needs both stage selection and maintainer CI approval before self-hosted tests run.** A maintainer uses `/approve-ci` once for the PR, or `/tag-and-rerun-ci unit-test` to approve it and select tests together. These commands add `ci-approved`, which authorizes the PR and its future commits until removed. `/approve-ci <sha>` also checks that the current head matches the supplied SHA prefix; the resulting approval still covers future commits. Draft pull requests remain blocked.
 
 Two kinds of labels combine: a stage label runs a part of the self-hosted CI, and a model label picks the model it runs on. An ASR, TTS or Omni model label alone also runs the jobs that test its model. `.github/scripts/resolve_ci_labels.py` implements the [label rules](#label-rules), and every self-hosted workflow resolves its labels through that script.
+
+## PR approval
+
+`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver granted `can_approve_ci` in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator—including one delegated only `can_tag_run_ci_label` for test selection—is rejected unless that account also has `can_approve_ci`.
+
+Repository variable `CI_APPROVAL_MODE` selects how commits on a fork pull request are gated:
+
+- `pr` (default when `CI_APPROVAL_MODE` is unset): an authorized `ci-approved` label on the open PR's current head authorizes the PR and future pushes until the label is removed. Setting `SECBOT_SHADOW=true` runs `.github/workflows/_secbot-gate.yml` in non-blocking shadow mode for observation.
+- `commit` (also used as fail-closed fallback if `CI_APPROVAL_MODE` has an unknown non-empty value): requires both the authorized `ci-approved` label on the open PR (human per-PR grant) and a passing per-commit check from `.github/workflows/_secbot-gate.yml` bound to the live `(repo, PR, base_sha, head_sha)`. Ordinary `/approve-ci` only grants the `ci-approved` label and never bypasses the commit gate; only explicit `/approve-ci <sha> --force` posts a human override (`ci/run-ci-approved/pr-<num>/<base_sha>`) bound strictly to `(repo, PR, base_sha, head_sha)`. When the commit gate blocks a commit, `_secbot-gate.yml` posts one deduplicated override hint comment on the PR.
+
+Removing `ci-approved` revokes authorization and cancels the five protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks approval again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
+
+## Automatic CI labels
+
+The PR labeler adds `run-lint-only` to a non-draft, documentation-only pull request from a trusted contributor when it has no other CI label. For a rename, both the old and new paths must qualify as documentation. When a push includes code, the labeler removes a stale `run-lint-only` for any author.
+
+The interim policy trusts authors whose GitHub association is `OWNER`, `MEMBER` or `COLLABORATOR`, and individual accounts listed in `.github/CODEOWNERS` on the repository default branch. Account matching is case-insensitive and excludes team entries. If the file cannot be read, only the three GitHub associations qualify. Every automatic `run-*` label uses this policy. Triage labels such as `bug`, `enhancement` and `documentation` remain available to all authors and drafts.
+
+For other external contributors, including first-time authors and people with previously merged contributions, a maintainer reviews the changes, approves the fork workflow when GitHub requests it, and selects tests and grants PR approval, either separately or with `/tag-and-rerun-ci unit-test`.
 
 ## Choosing labels
 
@@ -28,11 +47,12 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Lint | GitHub-hosted | pre-commit | Every pull request |
 | Test Layout | GitHub-hosted | Test file location check | Every pull request except MLX-only ones |
 | Docs Check | GitHub-hosted | Sphinx documentation build and the documentation style checker's tests | Every pull request except MLX-only ones |
+| Docs Preview | GitHub-hosted | Deploys the Docs Check build to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and comments on the pull request with the link and, for each changed page, the base and the pull request rendered side by side with the changed blocks highlighted; the run summary repeats the links; removes the preview when the pull request closes or stops qualifying | A successful Docs Check run that changed `docs/` on a pull request that carries `documentation` and comes from a repository owner, member or collaborator, or that carries an authorized `ci-approved` label; or `/preview-docs` from a maintainer |
 | Playground Test | GitHub-hosted | The playground frontend tests | Every pull request except MLX-only ones |
 | Rust Router | GitHub-hosted | Rust router format, lint, tests and release build | Every pull request except MLX-only ones |
 | Release Docker Images Nightly (NPU) | GitHub-hosted | NPU configuration checks and an ARM64 image build | Pull requests that change its Dockerfile, installer, pyproject files or workflows |
 | Omni CI: PR Test | GitHub-hosted Linux and H100 | Eight CPU unit-test partitions on Ubuntu VMs and two H100 accelerator partitions | Any stage label except `run-mac-ci`, or a model label |
-| Omni CI: ASR | H100 | Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, and SeedTTS English and Chinese word error rate and speed on ARK-ASR-3B, Fun-ASR-Nano-2512, Qwen3-ASR-1.7B or Whisper-large-v3 | `run-asr-ci` for both jobs, or an ASR model label for the job that tests that model |
+| Omni CI: ASR | H100 | Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, SeedTTS English and Chinese word error rate and speed on ARK-ASR-3B, Fun-ASR-Nano-2512, Qwen3-ASR-1.7B or Whisper-large-v3, and realtime WebSocket transcription of SeedTTS English on Fun-ASR-Nano-2512 or Qwen3-ASR-1.7B | `run-asr-ci` for all three jobs, or an ASR model label for the jobs that test that model |
 | Omni CI: TTS | H100 | Voice cloning on SeedTTS with Higgs-TTS, MOSS-TTS, Qwen3-TTS or Fun-CosyVoice3: non-streaming and streaming speed, word error rate, speaker similarity and UTMOS, streaming consistency, first-audio latency for Qwen3-TTS, and a serving stress test on Higgs-TTS | `run-tts-ci` for every job, or a TTS model label for the jobs that test that model |
 | Omni CI: MPS | H100 | External CUDA MPS DP2 non-streaming validation, native MPS lifecycle validation, and native CUDA IPC weight-sharing lifecycle validation | `run-mps-ci` |
 | Omni CI: Omni | H100 | Qwen3-Omni or MiniCPM-o 4.5: thinker length limits, SeedTTS voice cloning, accuracy and speed on MMMU, MMSU, Video-MME and Video-AMME with text and spoken answers, a tensor parallel thinker, and Qwen3-Omni process replicas | `run-omni-ci`, or an Omni model label for that model |
@@ -87,15 +107,16 @@ The accelerator weights are per-file p90 estimates of the same kind, from the fi
 | --- | --- |
 | MOSS-TD multi-speaker | Multi-speaker transcription and diarization with MOSS-Transcribe-Diarize, behind a two-worker router: movies800 in offline and streaming mode, AISHELL-4 long-form audio and googletime. It gates character error rate and speed. |
 | SeedTTS ASR | The selected model on the SeedTTS English and Chinese splits. It gates word error rate on both splits, and throughput, latency and real-time factor on the English split. |
+| Realtime ASR | The selected model streams 200 SeedTTS English clips at wall-clock pace, eight sessions at a time, through `/v1/realtime?intent=transcription` with server VAD, then transcribes the same clips over `/v1/audio/transcriptions` on the same server. It gates the realtime event protocol, a final segment in every session, a scored transcript on both paths for every clip, and how far realtime word error rate falls behind HTTP on the same clips. First-partial and final latency are reported without a gate. |
 
-The two jobs share no data and run side by side. `run-asr-ci` runs both, and SeedTTS ASR draws its model at random unless a model label pins it. An ASR model label alone runs only the job that tests its model:
+The three jobs share no data and run side by side. `run-asr-ci` runs all three, and SeedTTS ASR and Realtime ASR each draw their model at random unless a model label pins it. An ASR model label alone runs only the jobs that test its model:
 
 | Model label | Job | Checkpoint | In the random pool |
 | --- | --- | --- | --- |
 | `run-moss-transcribe-diarize` | MOSS-TD multi-speaker | `OpenMOSS-Team/MOSS-Transcribe-Diarize` | Its only model |
 | `run-ark-asr-3b` | SeedTTS ASR | `AutoArk-AI/ARK-ASR-3B` with DFlash | Yes |
-| `run-fun-asr-nano-2512` | SeedTTS ASR | `FunAudioLLM/Fun-ASR-Nano-2512-hf` | Yes |
-| `run-qwen3-asr-1.7b` | SeedTTS ASR | `Qwen/Qwen3-ASR-1.7B` | Yes |
+| `run-fun-asr-nano-2512` | SeedTTS ASR, Realtime ASR | `FunAudioLLM/Fun-ASR-Nano-2512-hf` | Yes |
+| `run-qwen3-asr-1.7b` | SeedTTS ASR, Realtime ASR | `Qwen/Qwen3-ASR-1.7B` | Yes |
 | `run-whisper-large-v3` | SeedTTS ASR | `openai/whisper-large-v3` | Yes |
 
 ### TTS
@@ -104,7 +125,7 @@ The two jobs share no data and run side by side. `run-asr-ci` runs both, and See
 | --- | --- |
 | SeedTTS voice cloning | Voice cloning on SeedTTS English at concurrency 16, behind a two-worker router. A non-streaming run checks speed, word error rate, speaker similarity and UTMOS; a streaming run then checks speed and word error rate. Last, a consistency check compares the two runs: both cover all 1088 SeedTTS English samples, every streaming request finished, and streaming and non-streaming audio durations agree. |
 | streaming first audio | Median time to first playable audio under Poisson arrivals, with one worker alone on the GPU. Runs only on the two Qwen3-TTS checkpoints. |
-| Higgs serving stress | A mixed production workload over the REST, streaming and WebSocket endpoints through a two-worker router, always on Higgs-TTS. |
+| Higgs serving stress | A mixed production workload over the REST, streaming and WebSocket endpoints through a two-worker router, always on Higgs-TTS. The streaming REST load arrives open-loop from the stream stress tool, gated on first audio, chunk gaps, playback underrun and WER. |
 
 The first two jobs, the model jobs, test the selected model. `run-tts-ci` runs all three jobs, and the model jobs draw their model at random unless a model label pins it. A TTS model label alone runs the model jobs on its model, and `run-higgs-tts-3-4b` also runs Higgs serving stress. A TTS model label never selects MPS (see [MPS](#mps)).
 
@@ -169,7 +190,7 @@ The three jobs share the pull request's Full-Duplex-Bench assets, so they run on
 
 ## Hardware workflows
 
-Each hardware stage is its own workflow. Its gate checks live labels and skips draft blocking, label resolution and lint checks unless its stage label selects it. None of them has model labels. Each keeps a path filter, so a stage label alone does not force a run: a pull request that changes none of the stage's paths skips its tests.
+Each hardware stage is its own workflow. Its gate checks live labels and skips draft blocking, label resolution and lint checks unless its stage label selects it. None of them has model labels of its own, and a model label never selects a hardware stage; Intel XPU CI additionally runs a listed model's tests when a model label joins its stage label (see [XPU CI](#xpu-ci)). Each keeps a path filter, so a stage label alone does not force a run: a pull request that changes none of the stage's paths skips its tests.
 
 ### CPU CI
 
@@ -179,9 +200,11 @@ The stage label is `run-intel-cpu-ci`. `run-unit-test-ci-only` does not select t
 
 ### XPU CI
 
-XPU CI pulls or builds the Intel GPU image from `docker/xpu.Dockerfile` and runs the device layer tests in `tests/unit_test/xpu/test_device_layer.py` and the dots.tts flow head and tail tests. Its tests run when the pull request touches `sglang_omni/`, `tests/unit_test/xpu/`, `tests/unit_test/dots_tts/`, `pyproject_xpu.toml`, `scripts/xpu/`, `docker/xpu.Dockerfile` or the workflow itself.
+XPU CI pulls or builds the Intel GPU image from `docker/xpu.Dockerfile` and runs the test modules listed in the `Run Unit Test` step of `.github/workflows/omni-xpu-ci.yaml`. Its tests run when the pull request touches a path in that workflow's `xpu` filter.
 
 The stage label is `run-intel-xpu-ci`.
+
+With `run-intel-xpu-ci`, a model label also runs that model's tests on the Intel GPU when `XPU_TEST_PATH_BY_MODEL_LABEL` in `.github/scripts/resolve_ci_labels.py` lists it. `run-qwen3-asr-1.7b` runs `tests/unit_test/qwen3_asr/`, so `/tag-and-rerun-ci intel-xpu qwen3-asr` tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests. A model label without `run-intel-xpu-ci` runs only its H100 jobs. A new entry also belongs in the workflow's `xpu` filter, or a pull request that changes only that model's tests skips XPU CI.
 
 ### Mac CI
 
@@ -210,10 +233,10 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 | none | Nothing. The Omni CI gate, and the Mac CI gate when Mac CI starts, fail with `No CI label found`; the other hardware tests are skipped. |
 | `run-lint-only` | Nothing self-hosted. The gates succeed. |
 | `run-unit-test-ci-only` | Hosted CPU unit tests and H100 accelerator unit tests only. |
-| `run-asr-ci` | PR Test, then both ASR jobs, SeedTTS ASR on a random model from its pool. |
-| `run-asr-ci`, `run-qwen3-asr-1.7b` | PR Test, then both ASR jobs, SeedTTS ASR on Qwen3-ASR. |
-| `run-qwen3-asr-1.7b` | PR Test, then SeedTTS ASR on Qwen3-ASR. MOSS-TD multi-speaker does not run. |
-| `run-moss-transcribe-diarize` | PR Test, then MOSS-TD multi-speaker. SeedTTS ASR does not run. |
+| `run-asr-ci` | PR Test, then every ASR job, SeedTTS ASR and Realtime ASR each on a random model from its pool. |
+| `run-asr-ci`, `run-qwen3-asr-1.7b` | PR Test, then every ASR job, SeedTTS ASR and Realtime ASR on Qwen3-ASR. |
+| `run-qwen3-asr-1.7b` | PR Test, then SeedTTS ASR and Realtime ASR on Qwen3-ASR. MOSS-TD multi-speaker does not run. |
+| `run-moss-transcribe-diarize` | PR Test, then MOSS-TD multi-speaker. SeedTTS ASR and Realtime ASR do not run. |
 | `run-tts-ci` | PR Test, then every TTS job, the model jobs on a random model from their pool. |
 | `run-qwen3-tts-12hz-1.7b-base` | PR Test, then the TTS model jobs on Qwen3-TTS. Higgs serving stress and MPS do not run. |
 | `run-higgs-tts-3-4b` | PR Test, then every TTS job on Higgs-TTS. MPS does not run. |
@@ -275,7 +298,9 @@ It then re-runs all jobs of the newest completed run of each selected workflow o
 
 `/tag-run-ci-label` accepts the same short targets but only updates labels; it also requires at least one target. Labels added by the bot do not start workflows; push a commit or use a tag-and-rerun command to start them. `/rerun-failed-ci` retries failed jobs without changing labels or stopping active runs. PR authors can use it on their own PRs.
 
-A bot keeps one comment on a pull request with the `/tag-and-rerun-ci` targets that test what it changes. For a changed model directory it names the targets of the stages a model label selects, and of the Full-Duplex-Bench job of MiniCPM-o, Qwen3-Omni and the streaming cascade. For code that every model shares it names `asr`, `tts` and `omni` until a model stage is selected. The comment follows the labels and commits, and a maintainer still starts every run.
+`/preview-docs` deploys the Docs Preview of the pull request's current head, for a pull request from an external contributor or one that mixes code and documentation. It needs the same permission as `/approve-ci` and a successful Docs Check run that changed `docs/`. It adds no label, so it cancels no running CI. A documentation-only pull request from a repository member, or a pull request with an authorized `ci-approved` label, gets its preview at each Docs Check run without the command.
+
+A bot keeps one comment on an open pull request with the `/tag-and-rerun-ci` targets and `ci-approved` status needed to test what it changes. For a changed model directory it names the targets of the stages a model label selects, and of the Full-Duplex-Bench job of MiniCPM-o, Qwen3-Omni and the streaming cascade. For code that every model shares it names `asr`, `tts` and `omni` until a model stage is selected. When an approval-gated workflow is selected or suggested without valid CI approval, it prompts for `/approve-ci` (or notes that `/tag-and-rerun-ci` adds `ci-approved` automatically) instead of reporting all set; when CI approval is in place without any CI selection label for a gated path, it prompts for `/tag-and-rerun-ci unit-test` (or `mac` for MLX-only code changes) or adding `run-lint-only` manually. When the pull request changes `docs/` and has no preview comment yet, it also points to `/preview-docs`. The comment follows the labels and commits, and a maintainer still starts every run.
 
 ## Gate messages
 

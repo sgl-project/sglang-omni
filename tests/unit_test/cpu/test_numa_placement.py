@@ -1048,6 +1048,7 @@ def test_explicit_static_fraction_keeps_sglang_sizing(
         profile_available_bytes_from_numa_nodes=lambda: numa_bytes,
         cgroup_budget_bytes=lambda: cgroup_bytes,
         shared_budget=lambda compute: compute(),
+        _dflash_draft_kv_ring_bytes=lambda: 0,
     )
     if declared is not None:
         monkeypatch.setattr(runner, "get_process_gpu_memory_bytes", lambda _g: None)

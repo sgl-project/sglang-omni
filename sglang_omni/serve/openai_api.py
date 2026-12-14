@@ -83,6 +83,7 @@ from sglang_omni.http.favicon import register_favicon
 from sglang_omni.proto.admin import AdminResponse
 from sglang_omni.proto.session import SessionLimits
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.serve.audio_metrics import AudioMetrics
 from sglang_omni.serve.diarizations import register_diarizations
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import (
@@ -133,6 +134,7 @@ from sglang_omni.serve.speech_limits import (
     MAX_VOICE_UPLOAD_BODY_BYTES,
     MAX_VOICE_UPLOAD_BYTES,
 )
+from sglang_omni.serve.speech_metrics import SpeechMetricsMiddleware
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
 from sglang_omni.serve.speech_streaming import (
@@ -250,6 +252,7 @@ def create_app(
     architectures: list[str] | None = None,
     audio_chunking: ResolvedAudioChunking | None = None,
     interleaved_output: bool = False,
+    audio_metrics: AudioMetrics | None = None,
 ) -> FastAPI:
     """Create a FastAPI application with OpenAI-compatible endpoints.
 
@@ -321,6 +324,10 @@ def create_app(
         VoiceUploadBodyLimitMiddleware,
         max_bytes=MAX_VOICE_UPLOAD_BODY_BYTES,
     )
+    if audio_metrics is not None:
+        app.add_middleware(SpeechMetricsMiddleware, metrics=audio_metrics)
+    else:
+        pass
 
     # Store references in app state for access from route handlers
     app.state.client = client
@@ -393,6 +400,7 @@ def create_app(
                 if realtime_deployment is not None
                 else SessionLimits()
             ),
+            readiness_denial=lambda: session_readiness_denial(app),
         )
     else:
         pass
@@ -1403,6 +1411,7 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         top_k=req.top_k,
         min_p=req.min_p,
         repetition_penalty=req.repetition_penalty,
+        presence_penalty=req.presence_penalty,
         stop=stop,
         seed=req.seed,
         max_new_tokens=req.effective_max_tokens,
@@ -1809,6 +1818,15 @@ def realtime_unavailable_response(message: str) -> JSONResponse:
     )
 
 
+def session_readiness_denial(app: FastAPI) -> JSONResponse | None:
+    if app.state.server_status is ServerStatus.UP and app.state.client.health().get(
+        "running", False
+    ):
+        return None
+    else:
+        return realtime_unavailable_response("instance is not ready")
+
+
 def register_realtime(app: FastAPI) -> None:
     """Mount the OpenAI-compatible WebSocket Realtime endpoint."""
     from sglang_omni.audio.smart_turn import load_smart_turn
@@ -1843,8 +1861,9 @@ def register_realtime(app: FastAPI) -> None:
 
         @app.get("/v1/realtime/capabilities", response_model=None)
         async def realtime_capabilities() -> CapabilityResponse | JSONResponse:
-            if not client.health().get("running", False):
-                return realtime_unavailable_response("instance is not ready")
+            denial = session_readiness_denial(app)
+            if denial is not None:
+                return denial
             else:
                 return {
                     "model": model_name,
@@ -1857,7 +1876,10 @@ def register_realtime(app: FastAPI) -> None:
 
     @app.websocket("/v1/realtime")
     async def realtime(websocket: WebSocket) -> None:
-        if deployment is not None and len(manager.sessions) >= (
+        denial = session_readiness_denial(app)
+        if denial is not None:
+            await websocket.send_denial_response(denial)
+        elif deployment is not None and len(manager.sessions) >= (
             deployment.max_connections
         ):
             await websocket.send_denial_response(
@@ -1947,6 +1969,7 @@ def register_speech(app: FastAPI) -> None:
         except SpeechAPIError as exc:
             return speech_error_response(exc)
 
+        request.state.audio_streaming = req.stream
         if req.stream:
             try:
                 return await speech_audio_response(
@@ -1999,6 +2022,7 @@ def register_speech(app: FastAPI) -> None:
             # travels in the same X- header channel as usage.
             "X-Finish-Reason": result.finish_reason,
         }
+        request.state.audio_duration_s = result.duration_seconds
         if result.sample_rate is not None:
             headers["X-Sample-Rate"] = str(result.sample_rate)
         else:

@@ -18,7 +18,7 @@ from typing import Protocol
 import torch
 import torch._dynamo as dynamo
 import torch.nn.functional as F
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 
 from sglang_omni.models.fun_cosyvoice3.packed_dit import (
     CONV_CONTEXT_FRAMES,

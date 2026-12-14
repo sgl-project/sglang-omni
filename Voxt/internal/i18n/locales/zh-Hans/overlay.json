@@ -11,5 +11,6 @@
   "Session %d": "会话 %d",
   "Session %d, the current one. Double-click to rename.": "会话 %d，当前会话。双击可改名。",
   "Session title": "会话标题",
-  "Delete session %d": "删除会话 %d"
+  "Delete session %d": "删除会话 %d",
+  "Resize the card": "调整卡片大小"
 }

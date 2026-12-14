@@ -101,7 +101,7 @@ func (r *run) transcribeInput(raw string) compose.Input {
 	feature := r.settings.Features.Transcribe
 	text, marked := snippet.Mark(raw, r.snippets)
 	return compose.Input{
-		Task: compose.Transcribe, Cleanup: feature.Cleanup, Structure: feature.Structure, TaskPrompt: feature.Prompt,
+		Task: compose.Transcribe, PieceWords: r.settings.Tuning.Clean.PartWords, Cleanup: feature.Cleanup, Structure: feature.Structure, TaskPrompt: feature.Prompt,
 		MainLanguage: MainLanguage(r.settings, r.m.cfg.Locale()), OtherLanguages: r.settings.General.OtherLanguages, Text: text, Snippets: len(marked) > 0,
 		Glossary: r.glossary(), Dictionary: PromptDictionary(r.settings), Scene: r.composeScene(),
 	}
