@@ -192,12 +192,16 @@ func TestLivePreviewNeedsOneContinuousVoice(t *testing.T) {
 }
 
 func TestLivePreviewPacketPhase(t *testing.T) {
-	const packet, frame = 200 * time.Millisecond, 20 * time.Millisecond
+	t.Run("200ms", func(t *testing.T) { checkLivePreviewPacketPhase(t, 200*time.Millisecond, 20*time.Millisecond) })
+	t.Run("720ms", func(t *testing.T) { checkLivePreviewPacketPhase(t, 720*time.Millisecond, 10*time.Millisecond) })
+}
+
+func checkLivePreviewPacketPhase(t *testing.T, packet, frame time.Duration) {
 	for phase := time.Duration(0); phase < packet; phase += 40 * time.Millisecond {
 		m := &Manager{id: "t", state: StateRecording, voice: &voiceRun{}, snap: Snapshot{State: StateRecording}}
 		start := packet + phase
 		seen := 0
-		for batch := time.Duration(0); batch < 2*time.Second; batch += packet {
+		for batch := time.Duration(0); batch < start+2*time.Second; batch += packet {
 			var frames []speaker.Frame
 			for at := batch; at < batch+packet; at += frame {
 				f := speaker.Frame{Start: at, End: at + frame}
@@ -221,6 +225,42 @@ func TestLivePreviewPacketPhase(t *testing.T) {
 		}
 		if seen != 1 {
 			t.Errorf("phase %v: got %d previews", phase, seen)
+		}
+	}
+}
+
+func TestCrossingBeforeFadeInModelResponse(t *testing.T) {
+	// A returning voice crosses 600 ms inside a 720 ms response. A weak
+	// tail can precede a speaker change even if no second slot is clear yet.
+	for _, tc := range []struct {
+		tail float32
+		want string
+	}{
+		{.34, "s1"}, // Direct silence preserves the crossing.
+		{.35, ""},
+		{.389, ""}, // Rounded from a replay with a conflicting voice 10 ms after delivery.
+	} {
+		m := &Manager{id: "t", state: StateRecording, voice: &voiceRun{}, snap: Snapshot{State: StateRecording}}
+		const frame = 10 * time.Millisecond
+		m.observeVoiceFrames("t", []speaker.Frame{{End: 3 * time.Second, Scores: [8]float32{.95}}})
+		// 260 ms of silence, 1050 ms of clear speech, then a 130 ms tail.
+		frames := make([]speaker.Frame, 144)
+		for i := range frames {
+			at := 3*time.Second + time.Duration(i)*frame
+			frames[i] = speaker.Frame{Start: at, End: at + frame}
+			if i >= 26 && i < 130 {
+				frames[i].Scores[0] = .95
+			}
+		}
+		frames[130].Scores[0], frames[131].Scores[0], frames[132].Scores[0] = .701, tc.tail, .037
+		m.observeVoiceFrames("t", frames[:72])
+		m.observeVoiceFrames("t", frames[72:])
+		s := m.Current()
+		if got := s.LiveSpeakers[SourceSystem]; got != tc.want || (got != "" && s.SpeakerAt != 3860*time.Millisecond) {
+			t.Errorf("tail %.3f: got %q at %v, want %q", tc.tail, got, s.SpeakerAt, tc.want)
+		}
+		if m.acoustic.slots[0] != "s1" || len(m.acoustic.numbers) != 1 {
+			t.Fatalf("tail %.3f changed the confirmed identity", tc.tail)
 		}
 	}
 }
