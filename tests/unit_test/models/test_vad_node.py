@@ -81,7 +81,9 @@ class ScriptedDetector:
         self.resets = 0
         self.samples_consumed = 0
 
-    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[str, int]]:
+    def boundaries(
+        self, pcm: bytes, *, is_turn_open: bool | None
+    ) -> list[tuple[str, int]]:
         found = self.script.pop(0)
         for event, offset in found:
             self.is_speech = event == SPEECH_STARTED
@@ -89,7 +91,10 @@ class ScriptedDetector:
         self.samples_consumed += len(pcm) // 2
         return found
 
-    def reset(self) -> None:
+    def finish_utterance(self) -> None:
+        self.is_speech = False
+
+    def reset(self, *, preserve_utterance: bool = False) -> None:
         self.resets += 1
         self.is_speech = False
         self.samples_consumed = 0
