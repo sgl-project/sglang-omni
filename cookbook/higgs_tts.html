@@ -1477,7 +1477,7 @@ onomatopoeia gives the model the acoustic cue to realize the effect.</p></li>
 </section>
 <section id="performance">
 <h3>Performance<a class="headerlink" href="#performance" title="Link to this heading">#</a></h3>
-<p>Throughput on Seed-TTS EN (full set, <strong>N=1088</strong> per run). Client <code class="docutils literal notranslate"><span class="pre">--max-concurrency</span></code> sweep against a Higgs server (<code class="docutils literal notranslate"><span class="pre">max_running_requests=16</span></code>, bf16, CUDA Graph on). Each row is the <strong>mean of 3 runs</strong>. Hardware: <strong>1× H100</strong>.</p>
+<p>Throughput on Seed-TTS EN (full set, <strong>N=1088</strong> per run). Client <code class="docutils literal notranslate"><span class="pre">--concurrency</span></code> sweep against a Higgs server (<code class="docutils literal notranslate"><span class="pre">max_running_requests=16</span></code>, bf16, CUDA Graph on). Each row is the <strong>mean of 3 runs</strong>. Hardware: <strong>1× H100</strong>.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head text-right"><p>Concurrency</p></th>
@@ -1522,13 +1522,13 @@ onomatopoeia gives the model the acoustic cue to realize the effect.</p></li>
 </table>
 </div>
 <ul class="simple">
-<li><p><strong>Concurrency</strong> — Maximum number of in-flight client requests (<code class="docutils literal notranslate"><span class="pre">--max-concurrency</span></code>).</p></li>
+<li><p><strong>Concurrency</strong> — Maximum number of in-flight client requests (<code class="docutils literal notranslate"><span class="pre">--concurrency</span></code>).</p></li>
 <li><p><strong>Throughput (req/s)</strong> — Completed requests divided by total benchmark wall-clock time.</p></li>
 <li><p><strong>Mean latency</strong> — Average end-to-end time per request (send to full response received).</p></li>
 <li><p><strong>RTF (per-req)</strong> — Average ratio of processing time to generated audio duration per request. <code class="docutils literal notranslate"><span class="pre">&lt;1</span></code> is faster than real time.</p></li>
 <li><p><strong>audio_s/s</strong> — Total seconds of audio produced divided by total benchmark wall-clock time.</p></li>
 </ul>
-<p>To reproduce the results, follow the instructions in <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/eval/benchmark_tts_seedtts.py">this script</a>.</p>
+<p>To reproduce the results, run <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">run</span> <span class="pre">tts/seedtts-en</span></code> as described in the <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/README.md">benchmarks README</a>.</p>
 </section>
 </section>
 </section>

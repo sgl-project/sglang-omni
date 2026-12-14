@@ -652,20 +652,19 @@
 <p><a class="reference internal" href="../qwen3_tts.html"><span class="std std-doc">Back to the Qwen3-TTS quick start</span></a>.</p>
 <section id="benchmarking">
 <h2>Benchmarking<a class="headerlink" href="#benchmarking" title="Link to this heading">#</a></h2>
-<p>Prepare the SeedTTS dataset, then run the English split against 0.6B Base. The benchmark launches the configured TTS server on port 8000 and starts the ASR server after generation.</p>
+<p>Prepare the SeedTTS dataset, then run the English split against 0.6B Base. <code class="docutils literal notranslate"><span class="pre">run</span></code> launches the configured TTS server on port 8000 and stops it after generation; <code class="docutils literal notranslate"><span class="pre">score</span></code> then starts its own ASR server.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.dataset.prepare<span class="w"> </span>--dataset<span class="w"> </span>seedtts
 
-python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_tts_seedtts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--meta<span class="w"> </span>zhaochenyang20/seed-tts-eval-arrow<span class="w"> </span><span class="se">\</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>tts/seedtts-en<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--server-config<span class="w"> </span>examples/configs/qwen3_tts_0_6b.yaml<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--serve-config<span class="w"> </span>examples/configs/qwen3_tts_0_6b.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>results/qwen3_tts_0_6b_en<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--lang<span class="w"> </span>en<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--max-concurrency<span class="w"> </span><span class="m">16</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span>
+
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>score<span class="w"> </span>results/qwen3_tts_0_6b_en<span class="w"> </span>--metrics<span class="w"> </span>wer
 </pre></div>
 </div>
-<p>For the Chinese split, set <code class="docutils literal notranslate"><span class="pre">--lang</span> <span class="pre">zh</span></code> and use a separate output directory. For 1.7B Base, set <code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">Qwen/Qwen3-TTS-12Hz-1.7B-Base</span></code> and <code class="docutils literal notranslate"><span class="pre">--server-config</span> <span class="pre">examples/configs/qwen3_tts_1_7b.yaml</span></code>. See the <a class="reference internal" href="../../developer_reference/tts_bench.html"><span class="std std-doc">TTS benchmark reference</span></a> for methodology and additional workloads.</p>
+<p>For the Chinese split, run <code class="docutils literal notranslate"><span class="pre">tts/seedtts-zh</span></code> and use a separate output directory. For 1.7B Base, set <code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">Qwen/Qwen3-TTS-12Hz-1.7B-Base</span></code> and <code class="docutils literal notranslate"><span class="pre">--serve-config</span> <span class="pre">examples/configs/qwen3_tts_1_7b.yaml</span></code>. See the <a class="reference internal" href="../../developer_reference/tts_bench.html"><span class="std std-doc">TTS benchmark reference</span></a> for methodology and additional workloads.</p>
 </section>
 <section id="benchmark-results">
 <h2>Benchmark Results<a class="headerlink" href="#benchmark-results" title="Link to this heading">#</a></h2>

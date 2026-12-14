@@ -884,14 +884,11 @@ both <code class="docutils literal notranslate"><span class="pre">en</span></cod
 </div>
 <p>With the Ming-TTS server running on port 8000, generate each scenario by
 substituting its language, flags, and output directory in this command:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_tts_seedtts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--generate-only<span class="w"> </span>--use-existing-server<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>tts/seedtts-&lt;lang&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model<span class="w"> </span>ming-omni-tts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--meta<span class="w"> </span>zhaochenyang20/seed-tts-eval-arrow<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-dir<span class="w"> </span>&lt;output-directory&gt;<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--lang<span class="w"> </span>&lt;lang&gt;<span class="w"> </span>--ref-format<span class="w"> </span>references<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--max-new-tokens<span class="w"> </span><span class="m">256</span><span class="w"> </span>--max-concurrency<span class="w"> </span><span class="m">8</span><span class="w"> </span>--warmup<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--ref-format<span class="w"> </span>references<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-tokens<span class="w"> </span><span class="m">256</span><span class="w"> </span>--concurrency<span class="w"> </span><span class="m">8</span><span class="w"> </span>--warmup<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>&lt;scenario-flags&gt;
 </pre></div>
 </div>
@@ -902,17 +899,11 @@ another terminal:</p>
 <span class="w">  </span>--port<span class="w"> </span><span class="m">8100</span>
 </pre></div>
 </div>
-<p>Then transcribe each output directory with the same language and scenario
-flags used for generation:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_tts_seedtts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--transcribe-only<span class="w"> </span>--use-existing-server<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8100</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--model<span class="w"> </span>ming-omni-tts<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--meta<span class="w"> </span>zhaochenyang20/seed-tts-eval-arrow<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--output-dir<span class="w"> </span>&lt;output-directory&gt;<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--lang<span class="w"> </span>&lt;lang&gt;<span class="w"> </span>--ref-format<span class="w"> </span>references<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--max-new-tokens<span class="w"> </span><span class="m">256</span><span class="w"> </span>--max-concurrency<span class="w"> </span><span class="m">8</span><span class="w"> </span>--asr-concurrency<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>&lt;scenario-flags&gt;
+<p>Then transcribe each output directory; <code class="docutils literal notranslate"><span class="pre">score</span></code> reads the language and
+scenario from the run’s results:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>score<span class="w"> </span>&lt;output-directory&gt;<span class="w"> </span>--metrics<span class="w"> </span>wer<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr-base-url<span class="w"> </span>http://127.0.0.1:8100<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr-concurrency<span class="w"> </span><span class="m">1</span>
 </pre></div>
 </div>
 </section>
