@@ -272,6 +272,24 @@ And their own fields:
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | (no settings row) |
 
+**Match voiceprints after meetings** is off each time Voxt starts. Voxt never
+imports this permission from settings. Without it, the usual speaker labels,
+overlap matching and manual names still work.
+
+Voiceprints may count as biometric data. Check local requirements and get
+permission from participants before each meeting and before reprocessing a
+recording. For Chinese or English meetings, turn on MOSS speaker labels and
+the final pass. In Meeting settings, turn on voiceprint matching, confirm
+permission and select the local [3D-Speaker CAM++ ONNX model](https://huggingface.co/csukuangfj/speaker-embedding-models/blob/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx).
+Voxt checks the file and does not download it for you.
+
+Voxt compares remote voices on this Mac across sections of one recording.
+It skips transcripts with saved names and preserves confirmed live labels
+when a meeting ends. It does not save or upload voiceprints. The transcript
+keeps the resulting numbers, which can be wrong. Turning off matching or
+quitting Voxt stops matching without undoing saved labels. The recording's
+retention settings are separate.
+
 ### Dictionary (Dictionary page)
 
 | Path | Type | Default | Meaning |

@@ -107,6 +107,13 @@ func meetingASRSettings(c *ui.Context, state settingsMeetingViewState, actions s
 			}
 		})
 	strategyPicture(c, "mt-speakers", i18n.T("While it records"), i18n.T("After it ends: you wait"), state.Speakers, meetingSpeakerBlocks, "")
+	enabled := state.VoiceMatching
+	settingRowNote(c, "mt-voice-matching", i18n.T("Match voiceprints after meetings"),
+		i18n.T("Optional for MOSS speaker labels. Uses a local CAM++ model to match remote voices within one meeting. Turns off when you quit Voxt."), func() {
+			if ui.Switch(c.Key("mt-voice-matching-sw"), &enabled).Label(i18n.T("Match voiceprints after meetings")).Changed() {
+				actions.setVoiceMatching(enabled)
+			}
+		})
 }
 
 // meetingSpeakerBlocks draws each speaker-label choice: the lines

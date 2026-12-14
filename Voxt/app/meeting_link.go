@@ -9,6 +9,7 @@ import (
 	"context"
 	"net/url"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -27,6 +28,8 @@ import (
 const meetingLogSource = "meeting"
 
 type meetingState struct {
+	voiceModel              atomic.Pointer[meeting.VoiceModel]
+	voiceSetup              int
 	enableSpeakersOnInstall bool
 	speakerSetupGeneration  int
 	meetMgr                 *meeting.Manager
@@ -68,6 +71,7 @@ func (a *app) openMeetings() {
 		},
 		Diarizer:      a.meetingDiarizer,
 		DiarizerReady: a.meetingMTDReady,
+		VoiceModel:    a.voiceModel.Load,
 		VAD:           a.meetingVAD(),
 		Compress:      macx.EncodeAAC,
 		Decode:        macx.ReadAudioFile,

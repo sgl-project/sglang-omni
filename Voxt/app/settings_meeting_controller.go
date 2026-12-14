@@ -57,7 +57,8 @@ func (a *app) meetingSettingsModel() settingsMeetingViewState {
 		percent = int(min(speakerStatus.Done*100/speakerStatus.Total, 100))
 	}
 	return buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
-		SpeakerReady: speakerStatus.Installed, SpeakerOnDisk: speakerStatus.OnDisk, SpeakerDownloading: speakerStatus.Downloading, SpeakerProgress: percent, SpeakerFailed: speakerStatus.Err != nil,
+		VoiceMatching: a.voiceModel.Load() != nil,
+		SpeakerReady:  speakerStatus.Installed, SpeakerOnDisk: speakerStatus.OnDisk, SpeakerDownloading: speakerStatus.Downloading, SpeakerProgress: percent, SpeakerFailed: speakerStatus.Err != nil,
 		Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
 		AutomaticTranslate: session.TranslateTarget(a.prefs, i18n.Locale(), ""),
 	})
@@ -111,6 +112,9 @@ func (a *app) setMeetingLanguage(languageCode string) {
 // is recording reads it again when it ends: turned on midway, its system
 // track is recognised again after the end.
 func (a *app) setMeetingSpeakers(on bool) {
+	if !on {
+		a.setVoiceMatching(false)
+	}
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Speakers = on })
 }
 

@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,6 +11,32 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
+
+func mtdSpeaker(speaker string) string {
+	n, ok := strings.CutPrefix(speaker, "S")
+	if !ok {
+		return ""
+	}
+	id := "s" + strings.TrimLeft(n, "0")
+	if speakerNumber(id) == 0 {
+		return ""
+	}
+	return id
+}
+
+// mtdLabel is a global speaker in the prompt's own format (s2 -> S02), so
+// the next chunk continues the numbers it sees.
+func mtdLabel(speaker string) string {
+	n, ok := strings.CutPrefix(speaker, "s")
+	if !ok {
+		return speaker
+	}
+	v, err := strconv.Atoi(n)
+	if err != nil || v <= 0 {
+		return speaker
+	}
+	return fmt.Sprintf("S%02d", v)
+}
 
 // An anchor S01 → s2 displaces S02, but does not prove S02 was the old s1.
 func separateSpeakerAnchors(parts []asr.SpeakerSegment, anchors map[string]string, used map[string]bool) {

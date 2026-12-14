@@ -43,6 +43,7 @@ type settingsMeetingActions interface {
 	setMeetingDetect(detect bool)
 	setMeetingAutoStart(auto bool)
 	setMeetingLiveSpeakers(enabled bool)
+	setVoiceMatching(enabled bool)
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingSpeakers(on bool)

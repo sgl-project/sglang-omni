@@ -155,6 +155,9 @@ type Config struct {
 	// DiarizerReady says, without loading MOSS, whether Diarizer would
 	// give a diarizer; nil means it would.
 	DiarizerReady func() bool
+	// VoiceModel is an independent, revocable opt-in for the MOSS final pass.
+	// A nil function or result keeps the normal speaker anchors.
+	VoiceModel func() *VoiceModel
 	// VAD finds speech regions for the final pass; nil uses energy analysis.
 	VAD vad.Model
 	// Compress writes a kept recording's WAV as AAC at out once the meeting

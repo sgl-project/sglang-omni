@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -65,6 +64,13 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		live = nil
 	}
 	mtdReady := mode.Diarize() && prefs.Speakers && cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
+	names := speakerNames(current.Speakers)
+	var voices voicePass
+	// Never infer a different identity for a named transcript or overwrite
+	// confirmed live labels. Snapshot permission before starting recognition.
+	if mtdReady && kept == nil && len(names) == 0 && !live.has(SourceSystem) && cfg.VoiceModel != nil {
+		voices.model = cfg.VoiceModel()
+	}
 	if kept != nil && (!mtdReady || live.has(SourceSystem)) {
 		sources = slices.DeleteFunc(sources, func(src Source) bool { return src == SourceSystem })
 	}
@@ -111,7 +117,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 			speech = ts.speech
 		}
 		head, after := live.take(src, speech)
-		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, diarize, head, after, func(p float64) {
+		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, diarize, head, after, &voices, func(p float64) {
 			if onProgress != nil {
 				onProgress(from + p*share)
 			}
@@ -147,7 +153,13 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		if !ok {
 			continue
 		}
-		keepLiveSpeakers(segs, src, previous, speakerNames(current.Speakers))
+		if src == SourceSystem && len(voices.labels) != 0 && voices.model.consent.Err() == nil && ctx.Err() == nil {
+			for i, id := range voices.labels {
+				segs[i].Speaker = id
+			}
+		} else {
+			keepLiveSpeakers(segs, src, previous, names)
+		}
 		if src == SourceSystem && kept != nil {
 			if writer, ok := cfg.Store.(segmentSpeakerWriter); ok {
 				if err := writer.UpdateSegmentSpeakers(ctx, mt.Seq, missingSpeakerLabels(previous, segs)); err != nil && first == nil {
@@ -189,7 +201,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 // nil segments mean the track has nothing to replace (no file, or no
 // audio). head is what its pieces recognised while it recorded, up to
 // sample from: only the rest is recognised now.
-func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *trackSpeech, diarize bool, head []Segment, from int, onProgress func(float64)) ([]Segment, error) {
+func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *trackSpeech, diarize bool, head []Segment, from int, voices *voicePass, onProgress func(float64)) ([]Segment, error) {
 	if ts == nil {
 		return nil, nil
 	}
@@ -232,6 +244,12 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 				}
 				if segs == nil {
 					segs = []Segment{}
+				}
+				if voices != nil && voices.model != nil && rate == asr.SampleRate {
+					voices.labels, err = voices.model.match(ctx, segs, pcm)
+					if err != nil && cfg.Warn != nil && voices.model.consent.Err() == nil {
+						cfg.Warn("Voice matching failed. Kept the original speaker labels.")
+					}
 				}
 				return segs, nil
 			}
@@ -360,32 +378,6 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		onProgress(1)
 	}
 	return out, nil
-}
-
-func mtdSpeaker(speaker string) string {
-	n, ok := strings.CutPrefix(speaker, "S")
-	if !ok {
-		return ""
-	}
-	id := "s" + strings.TrimLeft(n, "0")
-	if speakerNumber(id) == 0 {
-		return ""
-	}
-	return id
-}
-
-// mtdLabel is a global speaker in the prompt's own format (s2 -> S02), so
-// the next chunk continues the numbers it sees.
-func mtdLabel(speaker string) string {
-	n, ok := strings.CutPrefix(speaker, "s")
-	if !ok {
-		return speaker
-	}
-	v, err := strconv.Atoi(n)
-	if err != nil || v <= 0 {
-		return speaker
-	}
-	return fmt.Sprintf("S%02d", v)
 }
 
 // labeledLine uses recording time, not the current request's clock.

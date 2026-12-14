@@ -13,6 +13,7 @@ import (
 )
 
 type settingsMeetingViewState struct {
+	VoiceMatching                bool                        `json:"voice_matching,omitempty"`
 	LiveSpeakers                 bool                        `json:"live_speakers"`
 	SpeakerReady                 bool                        `json:"speaker_ready"`
 	SpeakerOnDisk                bool                        `json:"speaker_on_disk,omitempty"`
@@ -43,6 +44,7 @@ type settingsMeetingViewState struct {
 }
 
 type settingsMeetingStateInput struct {
+	VoiceMatching                                                  bool
 	SpeakerReady, SpeakerOnDisk, SpeakerDownloading, SpeakerFailed bool
 	SpeakerProgress                                                int
 	Meeting                                                        settings.Meeting
@@ -61,8 +63,9 @@ type settingsMeetingStateInput struct {
 
 func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMeetingStateInput) settingsMeetingViewState {
 	state := settingsMeetingViewState{
-		LiveSpeakers: input.Meeting.LiveSpeakers,
-		SpeakerReady: input.SpeakerReady, SpeakerOnDisk: input.SpeakerOnDisk, SpeakerDownloading: input.SpeakerDownloading, SpeakerProgress: input.SpeakerProgress, SpeakerFailed: input.SpeakerFailed,
+		VoiceMatching: input.VoiceMatching,
+		LiveSpeakers:  input.Meeting.LiveSpeakers,
+		SpeakerReady:  input.SpeakerReady, SpeakerOnDisk: input.SpeakerOnDisk, SpeakerDownloading: input.SpeakerDownloading, SpeakerProgress: input.SpeakerProgress, SpeakerFailed: input.SpeakerFailed,
 		CaptureModeOptions: []settingsLanguageViewState{
 			{Label: translator.T("Full meeting (microphone and system audio)")},
 			{Code: "subtitles", Label: translator.T("Subtitles (system audio only)")},

@@ -282,3 +282,7 @@ func (host *meetingDemoHost) changeShortcutPrompt(path string) {
 func (host *meetingDemoHost) setMeetingLiveSpeakers(enabled bool) {
 	host.record("setMeetingLiveSpeakers %t", enabled)
 }
+
+func (host *meetingDemoHost) setVoiceMatching(enabled bool) {
+	host.record("setVoiceMatching %t", enabled)
+}
