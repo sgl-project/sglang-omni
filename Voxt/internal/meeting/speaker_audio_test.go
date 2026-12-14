@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -118,6 +119,67 @@ func TestSpeakerQueueIsBoundedWhileModelLoads(t *testing.T) {
 	case <-warnings:
 	default:
 		t.Fatal("missing classifier failure warning")
+	}
+}
+
+func TestFinishWithQueuedSpeakerAudio(t *testing.T) {
+	for _, scenario := range []string{"slow load", "stalled", "no audio"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m, _, _ := liveFixture(t, settings.MeetingTuning{})
+				m.cfg.Dir = t.TempDir()
+				m.cfg.System = &speakerTestCapture{stopped: make(chan struct{})}
+				m.cfg.Mic = &speakerTestCapture{stopped: make(chan struct{})}
+				m.cfg.Settings = func() settings.Meeting {
+					return settings.Meeting{LiveSpeakers: true, NoFinalPass: true, NoAutoSummary: true}
+				}
+				ready := make(chan struct{})
+				model := &voiceTestModel{ready: ready}
+				m.cfg.SpeakerModel = model
+				var warned bool
+				m.cfg.Warn = func(msg string) { warned = true }
+				ctx := t.Context()
+				id, err := m.Start(ctx, StartRequest{Mode: ModeMeeting})
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.commitSegment(Segment{
+					Source: SourceSystem, Start: 26 * time.Second, End: 30 * time.Second,
+					Text: "Please keep the final speaker label on this line.", Final: true,
+				}, nil)
+				m.segWrites.Wait()
+				if scenario != "no audio" {
+					m.voice.offer(0, make([]byte, speakerQueueBytes))
+				}
+				if scenario == "slow load" {
+					time.AfterFunc(3*time.Second, func() { close(ready) })
+				}
+				start := time.Now()
+				elapsed := m.timeline.Elapsed()
+				if err := m.Finish(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+				mt, rows, err := m.cfg.Store.Meeting(ctx, id)
+				if err != nil || len(rows) != 1 || rows[0].Text == "" || mt.DurationMS != elapsed.Milliseconds() {
+					t.Fatalf("duration=%d rows=%+v err=%v", mt.DurationMS, rows, err)
+				}
+				switch scenario {
+				case "no audio":
+					if warned || time.Since(start) != 0 {
+						t.Fatalf("unused classifier: warned=%v wait=%v", warned, time.Since(start))
+					}
+				case "stalled":
+					if !warned || rows[0].Speaker != "" || time.Since(start) != 10*time.Second {
+						t.Fatalf("stalled: warned=%v speaker=%q wait=%v", warned, rows[0].Speaker, time.Since(start))
+					}
+				case "slow load":
+					// The last four seconds belong to the second voice; padding has no caption.
+					if warned || rows[0].Speaker != "s2" || model.at != 30*time.Second+1200*time.Millisecond {
+						t.Fatalf("slow load: warned=%v speaker=%q processed=%v", warned, rows[0].Speaker, model.at)
+					}
+				}
+			})
+		})
 	}
 }
 

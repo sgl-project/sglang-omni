@@ -34,6 +34,7 @@ type voiceRun struct {
 	bytes   atomic.Int64
 	mu      sync.Mutex
 	closed  bool
+	hasPCM  bool
 	model   speaker.Model
 	update  func([]speaker.Frame)
 	warn    func(string)
@@ -67,6 +68,7 @@ func (r *voiceRun) offer(at time.Duration, pcm []byte) {
 		packet := voicePacket{at: at, pcm: append([]byte(nil), pcm[:n]...)}
 		select {
 		case r.queue <- packet:
+			r.hasPCM = true
 			r.mu.Unlock()
 		default:
 			r.bytes.Add(-int64(n))
@@ -81,20 +83,28 @@ func (r *voiceRun) offer(at time.Duration, pcm []byte) {
 
 // drain advances the right context with silence without resetting voice
 // identities. Pausing/resuming does not recreate or renumber the model.
-func (r *voiceRun) drain(ctx context.Context) {
+func (r *voiceRun) drain(ctx context.Context) error {
+	r.mu.Lock()
+	hasPCM := r.hasPCM
+	r.mu.Unlock()
+	if !hasPCM {
+		return nil // no right context to flush while an unused model loads
+	}
 	barrier := make(chan struct{})
 	select {
 	case r.queue <- voicePacket{barrier: barrier}:
 	case <-ctx.Done():
-		return
+		return ctx.Err()
 	case <-r.done:
-		return
+		return nil // the worker reports its own failures
 	}
 	select {
 	case <-barrier:
 	case <-ctx.Done():
+		return ctx.Err()
 	case <-r.done:
 	}
+	return nil
 }
 
 var errVoiceClosed = errors.New("speaker stream closed by meeting")

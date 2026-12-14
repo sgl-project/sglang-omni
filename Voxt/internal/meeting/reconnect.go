@@ -96,8 +96,15 @@ func (m *Manager) interrupt(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return nil
 	}
+	id = m.id
 	m.stopAllTracksLocked()
-	m.stopVoiceLocked()
+	if m.id == id {
+		m.finishVoiceLocked(ctx, 2*time.Second)
+	}
+	if m.id != id {
+		m.mu.Unlock()
+		return ErrNoMeeting
+	}
 	if m.archive != nil {
 		_ = m.archive.Close()
 	}

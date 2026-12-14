@@ -310,15 +310,24 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 		return ErrNoMeeting
 	}
 	m.stopAllTracksLocked()
-	m.stopVoiceLocked()
+	if m.id != id || m.state != StateFinishing {
+		m.mu.Unlock()
+		return ErrNoMeeting
+	}
+	ended := m.cfg.Now()
+	elapsed := m.timeline.Elapsed()
+	// Allow one slow classifier request at End, without counting it as recording time.
+	m.finishVoiceLocked(ctx, 10*time.Second)
+	if m.id != id || m.state != StateFinishing {
+		m.mu.Unlock()
+		return ErrNoMeeting
+	}
 	if m.archive != nil {
 		_ = m.archive.Close()
 	}
 	if m.cancel != nil {
 		m.cancel()
 	}
-	ended := m.cfg.Now()
-	elapsed := m.timeline.Elapsed()
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
 		Status: store.MeetingDone, Mode: toStoreMode(m.mode),
@@ -544,14 +553,6 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 		wg.Go(tr.stop)
 	}
 	wg.Wait()
-	m.mu.Lock()
-	voice := m.voice
-	m.mu.Unlock()
-	if voice != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		voice.drain(ctx)
-		cancel()
-	}
 	m.segWrites.Wait() // the last words are in the store before the meeting ends
 	m.mu.Lock()
 }

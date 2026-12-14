@@ -326,6 +326,24 @@ func (m *Manager) switchSpeakerModeLocked() {
 	m.acoustic.acceptFrom = m.acoustic.pausedAt
 }
 
+// Keep the worker attached until it has saved the last confirmed labels.
+func (m *Manager) finishVoiceLocked(ctx context.Context, limit time.Duration) {
+	voice, id := m.voice, m.id
+	if voice != nil && m.mode.Diarize() && m.cfg.Settings().LiveSpeakers {
+		m.mu.Unlock()
+		ctx, cancel := context.WithTimeout(ctx, limit)
+		err := voice.drain(ctx)
+		cancel()
+		if err != nil {
+			m.speakerStopped(id, "final speaker labels may be incomplete: "+err.Error())
+		}
+		m.mu.Lock()
+	}
+	if m.voice == voice {
+		m.stopVoiceLocked()
+	}
+}
+
 // stopVoiceLocked releases the classifier before meeting metadata is saved.
 // The manager lock is released while its bounded worker shuts down.
 func (m *Manager) stopVoiceLocked() {
