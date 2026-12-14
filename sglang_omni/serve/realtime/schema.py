@@ -231,7 +231,6 @@ class GrantedCapabilities(TypedDict, total=False):
     native_full_duplex: bool
     proactive_output: bool
     turn_control: list[str | None]
-    supports_turn_detection_overrides: bool
     client_commit: bool
     input_modalities: list[str]
     output_modalities: list[str]

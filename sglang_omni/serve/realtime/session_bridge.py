@@ -128,7 +128,6 @@ def capabilities_of(
         output_modalities=output_modalities,
         max_granted_modalities=len(output_modalities),
         turn_control=(*ports.turn_detection_types, None),
-        supports_turn_detection_overrides=ports.supports_turn_detection_overrides,
         native_unit_ms=ports.unit_ms,
         tail_policy="flush",
         input_modalities=ports.input_modalities,

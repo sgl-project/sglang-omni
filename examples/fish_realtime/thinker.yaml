@@ -5,8 +5,6 @@ stages:
     factory:
       enable_thinking: false
       atd_path: checkpoints/realtime1-mini-atd
-      # No text_path: the text backbone loads in memory from the original
-      # thinker checkpoint (model_path), with nothing exported to disk.
     engine:
       mem_fraction_static: 0.94
       context_length: 8192

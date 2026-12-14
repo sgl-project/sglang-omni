@@ -1,14 +1,9 @@
 config_cls: FishRealtimePipelineConfig
-model_path: /root/checkpoints/realtime1-mini-thinker
+model_path: checkpoints/realtime1-mini-thinker
 name: fish-realtime1-mini
 max_sessions: 1
 unit_ms: 40
 max_output_lead_ms: 160
-
-stages:
-  fish_atd:
-    factory:
-      checkpoint_dir: /root/checkpoints/realtime1-mini-atd
 
 session_nodes:
   fish_atd:
