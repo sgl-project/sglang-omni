@@ -23,8 +23,7 @@ from scripts.docs_review.transport import (
 )
 
 PROMPT_PATHS = tuple(
-    Path(__file__).with_name(name)
-    for name in ("skill.md", "skill_addendum.md", "memory.md")
+    Path(__file__).with_name(name) for name in ("skill.md", "memory.md")
 )
 DOCUMENTATION_SUFFIXES = tuple(sorted(DOCUMENTATION_SUFFIX_SET))
 SUBMIT_TOOL_NAME = "submit_findings"
