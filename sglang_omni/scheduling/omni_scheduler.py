@@ -4163,15 +4163,14 @@ class OmniScheduler(Generic[RequestDataT]):
 
             self.first_emit_done.discard(rid)
             if result is not None:
-                self.outbox.put(
-                    OutgoingMessage(
-                        request_id=rid,
-                        type="result",
-                        data=result,
-                    )
-                )
+                self.emit_request_result(rid, result)
             else:
                 pass
+
+    def emit_request_result(self, request_id: str, result: StagePayload) -> None:
+        self.outbox.put(
+            OutgoingMessage(request_id=request_id, type="result", data=result)
+        )
 
     def emit_speculative_tokens(
         self, request: Req, request_data: SGLangARRequestData
