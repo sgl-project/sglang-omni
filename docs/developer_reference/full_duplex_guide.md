@@ -256,7 +256,7 @@ The native voice profile skips extended reasoning. The Transformers reference Th
 HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES=0 python -m sglang_omni.models.fish_realtime.thinker --model-path checkpoints/realtime1-mini-thinker --atd-path checkpoints/realtime1-mini-atd --trust-checkpoint-code --port 8003
 ```
 
-Start S2-Pro in a separate terminal. Once both services answer `GET /v1/models`, start the Session server. For remote services, change the two `base_url` fields in the profile.
+Start S2-Pro in a separate terminal. Once both services answer `GET /v1/models`, start the Session server. For remote services, change the two `base_url` fields in the profile. S2-Pro must be able to read `session_nodes.tts.reference_audio_path` on its own host to use the same voice for every sentence.
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 sgl-omni serve --config examples/configs/s2pro_tts.yaml --model-path checkpoints/s2-pro --model-name fishaudio/s2-pro --host 127.0.0.1 --port 8005

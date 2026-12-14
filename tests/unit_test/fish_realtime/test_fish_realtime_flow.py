@@ -106,7 +106,12 @@ async def test_pcm_to_eager_draft_commit_and_speech():
         return httpx.Response(
             200,
             json={
-                "choices": [{"finish_reason": "stop", "message": {"content": "Hello."}}]
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "Hello. How can I help?"},
+                    }
+                ]
             },
         )
 
@@ -114,7 +119,7 @@ async def test_pcm_to_eager_draft_commit_and_speech():
         assert request.url.path == "/v1/audio/speech"
         body = json.loads(request.content)
         assert body["response_format"] == "pcm" and body["stream"]
-        spoken.append(body["input"])
+        spoken.append(body)
         return httpx.Response(
             200, headers={"X-Sample-Rate": "24000"}, content=b"\x00\x40" * 1000
         )
@@ -177,7 +182,11 @@ async def test_pcm_to_eager_draft_commit_and_speech():
                 )
         await asyncio.wait_for(delivered.wait(), 3)
         assert heard == [pcm[: 2 * 2 * 5120]]
-        assert spoken == ["Hello."]
+        assert [body["input"] for body in spoken] == ["Hello.", "How can I help?"]
+        (reference,) = spoken[0]["references"]
+        assert spoken[1]["references"] == [reference]
+        assert (PROFILE.parents[2] / reference["audio_path"]).is_file()
+        assert reference["text"].strip()
         assert [c.format for c in public].count(TEXT_DELTA) == 1
         assert any(c.format == PCM_F32 for c in public)
         assert sum(control_type(c) == TURN_DONE for c in public) == 1
