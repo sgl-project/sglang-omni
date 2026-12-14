@@ -100,7 +100,10 @@ SAMPLING_FIELDS = {
     "max_new_tokens_per_unit": "max_tokens",
 }
 # `turn_detection` belongs to the VAD node of the Session; the cascade takes the key and changes nothing.
-UPDATE_KEYS = frozenset({"nodes", "instructions", "sampling", "turn_detection"})
+# note (ratish): avatar belongs to the Session's talking-head node, which reads it at open; the cascade takes the key and changes nothing.
+UPDATE_KEYS = frozenset(
+    {"nodes", "instructions", "sampling", "turn_detection", "avatar"}
+)
 
 
 def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[str]:

@@ -112,6 +112,12 @@ def test_the_liveact_profile_is_the_inkling_profile_with_a_speech_video_node_on_
     assert port.params["reply_media_wait_ms"] == 1600 + 100 + 1200
 
 
+def test_the_liveact_profiles_component_nodes_open_a_session_that_sets_an_avatar():
+    """The bundled profile's component nodes take a Session's avatar and keep their settings."""
+    settings = ConfigManager.from_file(str(LIVEACT_PROFILE)).config.component_graph()
+    assert settings.apply({"avatar": {"prompt": "smile", "seed": 7}}) == settings
+
+
 def test_only_the_streaming_cascade_offers_the_liveact_stage():
     assert LIVEACT_STAGE not in Qwen3OmniSessionPipelineConfig.groups_by_stage()
 
