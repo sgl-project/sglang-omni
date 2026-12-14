@@ -3,6 +3,7 @@ package meeting
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -53,11 +54,11 @@ func keepLiveSpeakers(segments []Segment, source Source, live []store.MeetingSeg
 		return
 	}
 	turns := labeledSystemTrack(live)
-	// Plain file ASR has no speaker slots to remap. Keep its new words and
-	// use only previous final turns that cover the entire new caption.
+	// Plain ASR supplies new words but no speaker slots. A pause commits
+	// text before ASR Final, independently of speaker confirmation.
 	if !slices.ContainsFunc(segments, func(s Segment) bool { return s.Speaker != "" }) {
 		for i := range turns {
-			if !turns[i].Final {
+			if !turns[i].Final && strings.TrimSpace(turns[i].Text) == "" {
 				turns[i].Speaker = ""
 			}
 		}

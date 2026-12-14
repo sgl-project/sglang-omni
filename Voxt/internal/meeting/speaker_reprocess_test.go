@@ -38,6 +38,51 @@ func TestPlainRetranscriptionUsesOnlyOneConfirmedCoveringTurn(t *testing.T) {
 	}
 }
 
+func TestReprocessKeepsConfirmedSpeakerOnPauseCommit(t *testing.T) {
+	ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 2, []string{"local"}, []string{"new words"})
+	var c Committer
+	c.Partial("old words")
+	line, ok := c.Tick(2*time.Second, time.Second)
+	if !ok || line.Final {
+		t.Fatal("expected a pause commit before ASR final")
+	}
+	line.Source, line.Speaker = SourceSystem, "s1"
+	if err := repo.AppendSegments(ctx, mt.Seq, []store.MeetingSegment{line.Row()}); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(cfg)
+	if err := m.RenameSpeakers(ctx, mt.ID, map[string]string{"s1": "Pat"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reprocess(ctx, mt.ID); err != nil {
+		t.Fatal(err)
+	}
+	saved, rows, err := repo.Meeting(ctx, mt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := labeledSystemTrack(rows)
+	if len(remote) != 1 || remote[0].Text != "new words" || remote[0].Speaker != "s1" || speakerNames(saved.Speakers)["s1"] != "Pat" {
+		t.Fatalf("retranscribed rows: %+v, names: %s", rows, saved.Speakers)
+	}
+}
+
+func TestPlainRetranscriptionRejectsUncertainPauseRows(t *testing.T) {
+	for _, row := range []store.MeetingSegment{
+		{Speaker: "s1", Text: " \t"},
+		{Speaker: "~1", Text: "preview"},
+		{Speaker: "s01", Text: "invalid ID"},
+		{Speaker: "s1", Text: "partial coverage", StartMS: 1},
+	} {
+		row.Source, row.EndMS = store.SegmentSystem, 2000
+		got := []Segment{{End: 2 * time.Second, Text: "new words"}}
+		keepLiveSpeakers(got, SourceSystem, []store.MeetingSegment{row}, map[string]string{"s1": "Pat"})
+		if got[0].Speaker != "" {
+			t.Errorf("inherited %q from %+v", got[0].Speaker, row)
+		}
+	}
+}
+
 func TestReprocessSpeakerBoundary(t *testing.T) {
 	old := []store.MeetingSegment{
 		{Source: store.SegmentSystem, Speaker: "s7", EndMS: 60000, Final: true},
