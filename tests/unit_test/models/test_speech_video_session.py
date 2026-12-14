@@ -853,16 +853,19 @@ def test_a_session_that_sets_an_avatar_field_its_stage_does_not_render_by_is_ref
         stop(hooks, renderer)
 
 
-def test_a_failed_preparation_fails_its_session_at_its_first_chunk():
+def test_a_failed_preparation_fails_its_session_at_its_next_audio():
+    """A preparation that fails is reported with the Session's next audio, when a reader is there to take the error, and no chunk renders."""
     renderer = PreparingRenderer()
     session = Session(video_hooks(renderer))
     try:
         renderer.prepared.set_exception(RuntimeError("no portrait"))
+        assert session.errors == []
         session.user(0)
+        assert [str(error) for error in session.errors] == ["no portrait"]
         session.speech(500, turn=1)
-        session.wait_for(lambda: session.errors)
-        assert str(session.errors[0]) == "no portrait"
-        assert renderer.windows == []
+        session.user(200)
+        assert len(session.errors) == 1
+        assert renderer.windows == [] and session.outputs == []
     finally:
         stop(session.hooks, renderer)
 

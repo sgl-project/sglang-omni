@@ -182,6 +182,8 @@ class SpeechSession:
     pending_interrupts: list[tuple[int | None, int]] = field(default_factory=list)
     # note (ratish): The chunk at the cursor renders although no reply speaks in it, so the mouth of a reply cut on screen closes.
     closes_mouth: bool = False
+    # note (ratish): A failed preparation, kept until the Session's next append: the scheduler drops an error while no reader has attached, and an append comes after the reader.
+    unreported_error: BaseException | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -229,12 +231,13 @@ class SpeechVideoHooks(SessionHooks):
         with self.lock:
             prepared = self.renderer.prepare_state(settings)
             state = prepared.result() if prepared.done() else PREPARING
-            self.sessions[session_identity] = SpeechSession(
+            session = SpeechSession(
                 replies=ReplyTrack.at_rate(self.speech_sample_rate_hz),
                 state=state,
                 prepared=prepared,
                 idle_picture=idle_picture,
             )
+            self.sessions[session_identity] = session
             if self.thread is None:
                 self.thread = threading.Thread(
                     target=self.render_sessions, name="speech-video", daemon=True
@@ -244,12 +247,27 @@ class SpeechVideoHooks(SessionHooks):
                 pass
         # Note (Junnan Li): A Future already done runs a callback as it is added, so the callback, which takes the lock, is added after it.
         if state is PREPARING:
-            prepared.add_done_callback(lambda _: self.notify())
+            prepared.add_done_callback(
+                lambda _: self.finish_preparing(session_identity, session)
+            )
         else:
             pass
 
-    def notify(self) -> None:
+    def finish_preparing(
+        self, session_identity: SessionIdentity, session: SpeechSession
+    ) -> None:
+        error = session.prepared.exception()
         with self.lock:
+            if (
+                error is not None
+                and session.error is None
+                and self.sessions.get(session_identity) is session
+            ):
+                logger.error(f"preparing {session_identity} failed", exc_info=error)
+                session.error = error
+                session.unreported_error = error
+            else:
+                pass
             self.wake.notify_all()
 
     def attach_output_stream(
@@ -279,6 +297,7 @@ class SpeechVideoHooks(SessionHooks):
     ) -> StagePayload:
         with self.lock:
             session = self.sessions[context.session_identity]
+            unreported, session.unreported_error = session.unreported_error, None
             if chunk.format == PCM16 and isinstance(chunk.payload, bytes):
                 start = round(chunk.t_start_ms * self.input_sample_rate_hz / 1000)
                 session.user_end = max(
@@ -313,6 +332,11 @@ class SpeechVideoHooks(SessionHooks):
                 )
             self.advance(session)
             self.wake.notify_all()
+        if unreported is not None:
+            assert session.fail is not None
+            session.fail(unreported)
+        else:
+            pass
         payload.data = {"accepted": True}
         return payload
 
