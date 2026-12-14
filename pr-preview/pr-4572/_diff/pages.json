@@ -1,0 +1,221 @@
+{
+  "changed": [
+    {
+      "page": "README.html",
+      "title": "SGLang-Omni Documentation",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "basic_usage/asr.html",
+      "title": "ASR Model Usage",
+      "added": 5,
+      "removed": 2
+    },
+    {
+      "page": "cookbook/auk.html",
+      "title": "AuK",
+      "added": 5,
+      "removed": 5
+    },
+    {
+      "page": "cookbook/companies/fish_audio.html",
+      "title": "Fish Audio",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/companies/fun_audio_llm.html",
+      "title": "FunAudioLLM",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/companies/inclusionai.html",
+      "title": "InclusionAI",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "cookbook/companies/nvidia.html",
+      "title": "NVIDIA",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "cookbook/companies/openmoss.html",
+      "title": "OpenMOSS",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/companies/qwen.html",
+      "title": "Qwen",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "cookbook/dots_tts.html",
+      "title": "dots.tts",
+      "added": 19,
+      "removed": 14
+    },
+    {
+      "page": "cookbook/flashhead.html",
+      "title": "FlashHead",
+      "added": 20,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/fun_cosyvoice3.html",
+      "title": "Fun-CosyVoice3",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/haru.html",
+      "title": "Haru",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/higgs_tts.html",
+      "title": "Higgs TTS",
+      "added": 8,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/ming_tts.html",
+      "title": "Ming-Omni-TTS",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/moss_tts.html",
+      "title": "MOSS-TTS",
+      "added": 5,
+      "removed": 5
+    },
+    {
+      "page": "cookbook/moss_tts_local.html",
+      "title": "MOSS-TTS-Local",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/musetalk.html",
+      "title": "MuseTalk",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "cookbook/nemotron3_5_asr.html",
+      "title": "Nemotron 3.5 ASR",
+      "added": 66,
+      "removed": 51
+    },
+    {
+      "page": "cookbook/nemotron_transcribe.html",
+      "title": "Nemotron Transcribe",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/qwen3_tts/benchmarks.html",
+      "title": "Qwen3-TTS Benchmarks",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/qwen3_tts/reference.html",
+      "title": "Qwen3-TTS Reference",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/qwen3_tts/tuning.html",
+      "title": "Qwen3-TTS Tuning",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "cookbook/whisper_asr.html",
+      "title": "Whisper ASR",
+      "added": 5,
+      "removed": 4
+    },
+    {
+      "page": "cookbook/zonos2.html",
+      "title": "Zonos2",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "design/whisper_beam_search.html",
+      "title": "Whisper beam search with N-best output (design note)",
+      "added": 2,
+      "removed": 3
+    },
+    {
+      "page": "developer_reference/ci_labels.html",
+      "title": "CI Workflows and Labels",
+      "added": 23,
+      "removed": 14
+    },
+    {
+      "page": "developer_reference/config.html",
+      "title": "Config",
+      "added": 29,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 241,
+      "removed": 11
+    },
+    {
+      "page": "developer_reference/tts_bench.html",
+      "title": "TTS benchmark runbook",
+      "added": 25,
+      "removed": 25
+    },
+    {
+      "page": "developer_reference/tts_model_integration.html",
+      "title": "TTS Model Integration",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "get_started/voxt-tutorials/en/start.html",
+      "title": "Install Voxt and download a speech model",
+      "added": 6,
+      "removed": 6
+    },
+    {
+      "page": "get_started/voxt-tutorials/start.html",
+      "title": "\u5b89\u88c5 Voxt \u548c\u4e0b\u8f7d\u8bed\u97f3\u8bc6\u522b\u6a21\u578b",
+      "added": 6,
+      "removed": 6
+    },
+    {
+      "page": "index.html",
+      "title": "Welcome to SGLang-Omni",
+      "added": 2,
+      "removed": 1
+    },
+    {
+      "page": "other_platforms/installation_xpu.html",
+      "title": "Installation \u2014 Intel XPU",
+      "added": 26,
+      "removed": 8
+    }
+  ],
+  "added": [
+    "cookbook/cohere_asr_v2.html",
+    "cookbook/companies/cohere.html",
+    "cookbook/companies/google_deepmind.html",
+    "cookbook/magenta_rt3.html"
+  ],
+  "removed": []
+}

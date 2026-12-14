@@ -1,0 +1,1384 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../" >
+
+  <head><meta name="robots" content="noindex, nofollow">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Config &#8212; SGLang</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../_static/styles/theme.css?digest=90905a2f556bf617f1a9" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=90905a2f556bf617f1a9" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=03e43079" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/sphinx-book-theme.css?v=4418a689" />
+    <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../_static/css/custom_log.css?v=3b484c19" />
+    <link rel="stylesheet" type="text/css" href="../_static/css/custom_log.css?v=3b484c19" />
+    <link rel="stylesheet" type="text/css" href="../_static/css/voxt_anim.css?v=cf61687c" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="../_static/scripts/fontawesome.js?digest=90905a2f556bf617f1a9"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9" />
+
+    <script src="../_static/documentation_options.js?v=7f7c277e"></script>
+    <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../_static/copybutton.js?v=ccdb6887"></script>
+    <script src="../_static/scripts/sphinx-book-theme.js?v=fab101a9"></script>
+    <script crossorigin="anonymous" integrity="sha256-Ae2Vz/4ePdIu6ZyI/5ZGsYnb+m0JlOmKPjt6XZ9JJkA=" src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.4/require.min.js"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'developer_reference/config';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script src="../_static/js/sidebar_company_toggle.js?v=4014cbb0"></script>
+    <script src="../_static/js/qwen3_omni_server_generator.js?v=d7738e8a"></script>
+    <script src="../_static/js/ming_omni_server_generator.js?v=7979a72f"></script>
+    <script src="../_static/js/voxt_anim.js?v=29b2ca9c"></script>
+    <link rel="icon" href="../_static/logo.ico"/>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="Adding a Parameter" href="adding_parameters.html" />
+    <link rel="prev" title="Pipeline Overview" href="pipeline.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="0.2.0" />
+    <meta name="docbuild:last-update" content="Dec 14, 2026"/>
+  
+    
+    <script src="../_static/searchtools.js"></script>
+    <script src="../_static/language_data.js"></script>
+    <script src="../searchindex.js"></script>
+  
+  </head>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4572 at commit 32b91591dfd0. Nothing here is an approval.</div>
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search..."
+         aria-label="Search..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+    <button class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page">
+      <span class="fa-solid fa-outdent"></span>
+    </button>
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+      <dialog id="pst-primary-sidebar-modal"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+    
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../_static/sgl-omni-logo.svg" class="logo__image only-light" alt="SGLang - Home"/>
+    <img src="../_static/sgl-omni-logo.svg" class="logo__image only-dark pst-js-only" alt="SGLang - Home"/>
+  
+  
+</a></div>
+        <div class="sidebar-primary-item">
+
+<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button></div>
+        <div class="sidebar-primary-item"><nav class="bd-links bd-docs-nav" aria-label="Main">
+    <div class="bd-toc-item navbar-nav active">
+        <p aria-level="2" class="caption" role="heading"><span class="caption-text">Get Started</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../index.html">Welcome to SGLang-Omni</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../get_started/quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../get_started/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../get_started/examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../get_started/troubleshooting.html">Troubleshooting</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Voxt</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="../get_started/voxt.html">Quickstart</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../get_started/voxt-tutorials/en/index.html">Voxt tutorials</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/start.html">Install Voxt and download a speech model</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/byok.html">Set up Voxt with your own API key (BYOK)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/translate.html">Translate with Voxt</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/transcribe.html">Transcribe what you say with Voxt</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/rewrite.html">Rewrite text with Voxt</a></li>
+</ul>
+</details></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../get_started/voxt-tutorials/index.html">Voxt 上手教程</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/start.html">安装 Voxt 和下载语音识别模型</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/byok.html">用自己的 API Key 配置 Voxt（BYOK）</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/translate.html">用 Voxt 翻译</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/transcribe.html">用 Voxt 把说的话转录成文字</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/rewrite.html">用 Voxt 改写文字（转写）</a></li>
+</ul>
+</details></li>
+</ul>
+</details></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Other Platforms</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_apple_silicon.html">Apple Silicon</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_npu.html">Ascend NPU</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_xpu.html">Intel XPU</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_cpu.html">Intel CPU</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_musa.html">Moore Threads MUSA</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Cookbook</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/autoark_ai.html">AutoArk AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/arkasr.html">ARK-ASR-3B</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/boson_ai.html">Boson AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/higgs_tts.html">Higgs TTS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/cohere.html">Cohere</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/cohere_asr_v2.html">Cohere Transcribe 2 Nano</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/dots_studio.html">Dots Studio</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/dots_tts.html">dots.tts</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/firered_tts3.html">FireRedTTS3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/fish_audio.html">Fish Audio</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/fishaudio_drama3.html">Fish Audio Drama 3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/fishaudio_s2_pro.html">Fish Audio S2-Pro</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/fun_audio_llm.html">FunAudioLLM</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/fun_asr.html">Fun-ASR-Nano</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/fun_cosyvoice3.html">Fun-CosyVoice3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/google_deepmind.html">Google DeepMind</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/magenta_rt3.html">Magenta RealTime 3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/higurashi_ai.html">Higurashi AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/haru.html">Haru</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_asr.html">Ming-3.0-asr-tiny</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_audio.html">Ming-3.0-audio-flash</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/ming3_tts.html">Ming-3.0-TTS</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/ming_omni.html">Ming-Omni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/ming_tts.html">Ming-Omni-TTS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/map.html">M·A·P</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/yue2.html">YuE2</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/minimax.html">MiniMax</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/minimax_music3.html">MiniMax Music 3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/mistral_ai.html">Mistral AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/voxtral_tts.html">Voxtral TTS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/nvidia.html">NVIDIA</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/cosmos3_nano.html">Cosmos3 Nano serving</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/nemotron_diarization.html">Nemotron 3 Diarization</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/nemotron3_5_asr.html">Nemotron 3.5 ASR</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/nemotron_transcribe.html">Nemotron Transcribe</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/nemotron_voicechat.html">NemotronLabs VoiceChat</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/personaplex.html">PersonaPlex</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openai.html">OpenAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/whisper_asr.html">Whisper ASR</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o.html">MiniCPM-o</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openmoss.html">OpenMOSS</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_transcribe_diarize.html">MOSS-Transcribe-Diarize</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts.html">MOSS-TTS</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/moss_tts_local.html">MOSS-TTS-Local</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/qwen.html">Qwen</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/qwen3_asr.html">Qwen3-ASR</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/qwen3_omni.html">Qwen3-Omni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/qwen3_tts.html">Qwen3-TTS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/soul_ai_lab.html">Soul AI Lab</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/flashhead.html">FlashHead</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/tencent.html">Tencent</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/auk.html">AuK</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/hy_simulmt.html">Hy-SimulMT</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/musetalk.html">MuseTalk</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/zyphra.html">Zyphra</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/zonos2.html">Zonos2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/zonos3.html">Zonos3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
+</ul>
+</details></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">General Usage</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/native_chat_stage.html">Native Chat Stage</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/audio_translations.html">Audio Translations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/tts.html">TTS Model Usage</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/asr.html">ASR Model Usage</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/omni.html">Omni Model Usage</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/process_topology.html">Process Topology, Replicas, and GPU Sharing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/tts_process_topology.html">TTS Process Topology</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/process_topology_migration.html">Process Topology Migration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/omni_router.html">SGLang-Omni Router</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/mps_dp.html">Same-GPU Data Parallelism with CUDA MPS</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/native_media_routes.html">Native Media Routes</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Developer Reference</span></p>
+<ul class="current nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="main.html">Architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="contribution_guide.html">Contribution Guide</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="mlx/index.html">Native MLX</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="mlx/long_audio.html">ASR long-recording measurements</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="apiserver_design.html">API Server Design</a></li>
+<li class="toctree-l1"><a class="reference internal" href="pipeline.html">Pipeline Overview</a></li>
+<li class="toctree-l1 current active"><a class="current reference internal" href="#">Config</a></li>
+<li class="toctree-l1"><a class="reference internal" href="adding_parameters.html">Adding a Parameter</a></li>
+<li class="toctree-l1"><a class="reference internal" href="communication.html">Communication</a></li>
+<li class="toctree-l1"><a class="reference internal" href="reference_encode_service.html">Reference Encode Service</a></li>
+<li class="toctree-l1"><a class="reference internal" href="profiler.html">Request-level profiler</a></li>
+<li class="toctree-l1"><a class="reference internal" href="qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
+<li class="toctree-l1"><a class="reference internal" href="qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="full_duplex_guide.html">Full-Duplex Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="tts_bench.html">TTS benchmark runbook</a></li>
+<li class="toctree-l1"><a class="reference internal" href="tts_model_integration.html">TTS Model Integration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="asr_bench.html">ASR benchmark runbook</a></li>
+<li class="toctree-l1"><a class="reference internal" href="omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l1"><a class="reference internal" href="omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rl_admin_control.html">RL Admin Control</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ci_labels.html">CI Workflows and Labels</a></li>
+<li class="toctree-l1"><a class="reference internal" href="bump_version.html">Bumping the SGLang Pin</a></li>
+</ul>
+
+    </div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+
+<div class="sbt-scroll-pixel-helper"></div>
+
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item"><button class="sidebar-toggle primary-toggle btn btn-sm" title="Toggle primary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+  <span class="fa-solid fa-bars"></span>
+</button></div>
+      
+    </div>
+  
+  
+    <div class="header-article-items__end">
+      
+        <div class="header-article-item">
+
+<div class="article-header-buttons">
+
+
+
+
+
+<div class="dropdown dropdown-source-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Source repositories">
+    <i class="fab fa-github"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="https://github.com/sgl-project/sglang-omni" target="_blank"
+   class="btn btn-sm btn-source-repository-button dropdown-item"
+   title="Source repository"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fab fa-github"></i>
+  </span>
+<span class="btn__text-container">Repository</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/sgl-project/sglang-omni/blob/main/docs/developer_reference/config.md?plain=1" target="_blank"
+   class="btn btn-sm btn-source-file-button dropdown-item"
+   title="Show source"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-code"></i>
+  </span>
+<span class="btn__text-container">Show source</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/sgl-project/sglang-omni/edit/main/docs/developer_reference/config.md" target="_blank"
+   class="btn btn-sm btn-source-edit-button dropdown-item"
+   title="Suggest edit"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-pencil-alt"></i>
+  </span>
+<span class="btn__text-container">Suggest edit</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/sgl-project/sglang-omni/issues/new?title=Issue%20on%20page%20%2Fdeveloper_reference/config.html&body=Your%20issue%20content%20here." target="_blank"
+   class="btn btn-sm btn-source-issues-button dropdown-item"
+   title="Open an issue"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-lightbulb"></i>
+  </span>
+<span class="btn__text-container">Open issue</span>
+</a>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+
+
+<div class="dropdown dropdown-download-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Download this page">
+    <i class="fas fa-download"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="../_sources/developer_reference/config.md" target="_blank"
+   class="btn btn-sm btn-download-source-button dropdown-item"
+   title="Download source file"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file"></i>
+  </span>
+<span class="btn__text-container">.md</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li>
+<button onclick="window.print()"
+  class="btn btn-sm btn-download-pdf-button dropdown-item"
+  title="Print to PDF"
+  data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file-pdf"></i>
+  </span>
+<span class="btn__text-container">.pdf</span>
+</button>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+<button onclick="toggleFullScreen()"
+  class="btn btn-sm btn-fullscreen-button pst-navbar-icon"
+  title="Fullscreen mode"
+  data-bs-placement="bottom" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-expand"></i>
+  </span>
+
+</button>
+
+
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+  </ul>
+</div>
+
+
+<button class="btn btn-sm pst-navbar-icon search-button search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass fa-lg"></i>
+</button>
+<button class="sidebar-toggle secondary-toggle btn btn-sm pst-navbar-icon" title="Toggle secondary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <span class="fa-solid fa-list"></span>
+</button>
+</div></div>
+      
+    </div>
+  
+</div>
+</div>
+              
+              
+
+<div id="jb-print-docs-body" class="onlyprint">
+    <h1>Config</h1>
+    <!-- Table of contents -->
+    <div id="print-main-content">
+        <div id="jb-print-toc">
+            
+            <div>
+                <h2> Contents </h2>
+            </div>
+            <nav aria-label="Page">
+                <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#declarative-config">Declarative Config</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#consumer-groups">Consumer Groups</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#setting-values-yaml-and-cli">Setting Values: YAML and CLI</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#metrics">Metrics</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stageconfig-reference"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipelineconfig-reference"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-fusion">Stage Fusion</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-values-reach-a-factory">How Values Reach a Factory</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#device-and-gpu-placement-contract">Device and GPU placement contract</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#runtime-prep-and-runner">Runtime Prep and Runner</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tensor-parallelism">Tensor Parallelism</a></li>
+</ul>
+            </nav>
+        </div>
+    </div>
+</div>
+
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section class="tex2jax_ignore mathjax_ignore" id="config">
+<h1>Config<a class="headerlink" href="#config" title="Link to this heading">#</a></h1>
+<p>SGLang-Omni uses declarative config as the contract between model-specific
+pipeline definitions and the model-agnostic runtime. <code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> describes
+the whole pipeline: model path, stage list, endpoints, and relay backend.
+<code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> describes one logical stage: how to construct it, where it runs,
+where its normal results go, and whether it participates in fan-in or streaming
+edges.</p>
+<p>The config layer is intentionally static. It should make topology, placement,
+and stage construction visible before the runtime starts; request-time behavior
+belongs in stages, schedulers, model runners, and model-local payload logic.</p>
+<section id="declarative-config">
+<h2>Declarative Config<a class="headerlink" href="#declarative-config" title="Link to this heading">#</a></h2>
+<p>Pipelines are declared with <code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> and <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> in the model’s
+<code class="docutils literal notranslate"><span class="pre">config.py</span></code>. Stage topology — which stages exist, how they route, where
+requests enter — lives here and only here; config files and CLI flags override
+settings on these stages but never add or remove them.</p>
+<p>Example:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Every non-TP stage must declare `process` explicitly — there is no implicit</span>
+<span class="c1"># default. Each stage below runs in its own OS process; multiple stages can</span>
+<span class="c1"># share an OS process by giving them the same `process` value (see</span>
+<span class="c1"># `Qwen3OmniSpeechColocatedPipelineConfig` for that pattern).</span>
+<span class="n">stages</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="n">StageConfig</span><span class="p">(</span>
+        <span class="n">name</span><span class="o">=</span><span class="s2">"preprocessing"</span><span class="p">,</span>
+        <span class="n">process</span><span class="o">=</span><span class="s2">"preprocessing"</span><span class="p">,</span>
+        <span class="n">factory_path</span><span class="o">=</span><span class="s2">"...create_preprocessing_executor"</span><span class="p">,</span>
+        <span class="nb">next</span><span class="o">=</span><span class="p">[</span><span class="s2">"image_encoder"</span><span class="p">,</span> <span class="s2">"audio_encoder"</span><span class="p">,</span> <span class="s2">"mm_aggregate"</span><span class="p">],</span>
+        <span class="n">project_payload</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"image_encoder"</span><span class="p">:</span> <span class="s2">"...project_preprocessing_to_image_encoder"</span><span class="p">,</span>
+            <span class="s2">"audio_encoder"</span><span class="p">:</span> <span class="s2">"...project_preprocessing_to_audio_encoder"</span><span class="p">,</span>
+            <span class="s2">"mm_aggregate"</span><span class="p">:</span> <span class="s2">"...project_preprocessing_to_mm_aggregate"</span><span class="p">,</span>
+        <span class="p">},</span>
+    <span class="p">),</span>
+    <span class="n">StageConfig</span><span class="p">(</span>
+        <span class="n">name</span><span class="o">=</span><span class="s2">"mm_aggregate"</span><span class="p">,</span>
+        <span class="n">process</span><span class="o">=</span><span class="s2">"mm_aggregate"</span><span class="p">,</span>
+        <span class="n">factory_path</span><span class="o">=</span><span class="s2">"...create_aggregate_executor"</span><span class="p">,</span>
+        <span class="n">wait_for</span><span class="o">=</span><span class="p">[</span><span class="s2">"preprocessing"</span><span class="p">,</span> <span class="s2">"image_encoder"</span><span class="p">,</span> <span class="s2">"audio_encoder"</span><span class="p">],</span>
+        <span class="n">merge_fn</span><span class="o">=</span><span class="s2">"...merge_for_thinker"</span><span class="p">,</span>
+        <span class="nb">next</span><span class="o">=</span><span class="s2">"thinker"</span><span class="p">,</span>
+    <span class="p">),</span>
+    <span class="n">EngineStageConfig</span><span class="p">(</span>               <span class="c1"># drives an SGLang engine, so engine.* exists</span>
+        <span class="n">name</span><span class="o">=</span><span class="s2">"thinker"</span><span class="p">,</span>
+        <span class="n">process</span><span class="o">=</span><span class="s2">"thinker"</span><span class="p">,</span>
+        <span class="n">factory_path</span><span class="o">=</span><span class="s2">"...create_sglang_thinker_executor_from_config"</span><span class="p">,</span>
+        <span class="n">factory</span><span class="o">=</span><span class="n">FactoryArgs</span><span class="p">(</span><span class="n">max_seq_len</span><span class="o">=</span><span class="mi">8192</span><span class="p">),</span>
+        <span class="n">gpu</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+        <span class="nb">next</span><span class="o">=</span><span class="p">[</span><span class="s2">"decode"</span><span class="p">,</span> <span class="s2">"talker_ar"</span><span class="p">],</span>
+        <span class="n">stream_to</span><span class="o">=</span><span class="p">[</span><span class="s2">"talker_ar"</span><span class="p">],</span>
+    <span class="p">),</span>
+    <span class="n">StageConfig</span><span class="p">(</span>
+        <span class="n">name</span><span class="o">=</span><span class="s2">"decode"</span><span class="p">,</span>
+        <span class="n">process</span><span class="o">=</span><span class="s2">"decode"</span><span class="p">,</span>
+        <span class="n">factory_path</span><span class="o">=</span><span class="s2">"...create_decode_executor"</span><span class="p">,</span>
+        <span class="n">terminal</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="p">),</span>
+<span class="p">]</span>
+</pre></div>
+</div>
+</section>
+<section id="consumer-groups">
+<h2>Consumer Groups<a class="headerlink" href="#consumer-groups" title="Link to this heading">#</a></h2>
+<p>Stage settings are grouped by the module that consumes them:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Group</p></th>
+<th class="head"><p>Consumer</p></th>
+<th class="head"><p>Examples</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>stage top level</p></td>
+<td><p>parent process: placement, process planning, wiring</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">gpu</span></code>, <code class="docutils literal notranslate"><span class="pre">tp_size</span></code>, <code class="docutils literal notranslate"><span class="pre">process</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">engine.*</span></code></p></td>
+<td><p>SGLang <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> (only on <code class="docutils literal notranslate"><span class="pre">EngineStageConfig</span></code> stages)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code>, <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code>, <code class="docutils literal notranslate"><span class="pre">disable_cuda_graph</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">factory.*</span></code></p></td>
+<td><p>the stage factory’s signature</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">dtype</span></code>, <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code>, <code class="docutils literal notranslate"><span class="pre">max_concurrency</span></code>, <code class="docutils literal notranslate"><span class="pre">enable_async_decode</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Each group declares its commonly tuned fields, which validate eagerly. <strong>Any
+other key passes through untouched</strong>: the group vocabularies belong to their
+consumers, so the entry side never format-checks unknown keys. A free-form
+<code class="docutils literal notranslate"><span class="pre">factory.*</span></code> key reaches the stage factory under its own name; a free-form
+<code class="docutils literal notranslate"><span class="pre">engine.*</span></code> key travels in the <code class="docutils literal notranslate"><span class="pre">server_args_overrides</span></code> mapping to SGLang,
+which rules on it. This is how factory-specific knobs are passed — what used
+to be a <code class="docutils literal notranslate"><span class="pre">factory_args</span></code> entry is now written under <code class="docutils literal notranslate"><span class="pre">factory.*</span></code>:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">latent_engine</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">num_steps</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span><span class="w">          </span><span class="c1"># not a declared FactoryArgs field; passed to the</span>
+<span class="w">                            </span><span class="c1"># factory as num_steps=4, validated by its signature</span>
+</pre></div>
+</div>
+<p>A value the factory does not accept is an error at stage construction, not a
+silent no-op.</p>
+<p><code class="docutils literal notranslate"><span class="pre">engine.disable_speculative_decoding:</span> <span class="pre">true</span></code> never reaches SGLang. It drops
+every <code class="docutils literal notranslate"><span class="pre">speculative_*</span></code> key from the stage’s <code class="docutils literal notranslate"><span class="pre">engine.*</span></code> block, whether the
+model’s defaults, a config file or the CLI set it, so one setting turns off
+the stage’s draft.</p>
+<p>The switch relies on one rule: a stage’s draft is set only through its
+<code class="docutils literal notranslate"><span class="pre">engine.speculative_*</span></code> keys, and its engine builder reads the draft from the
+overrides, as every current draft does. A draft set under <code class="docutils literal notranslate"><span class="pre">factory.*</span></code>, or
+turned on by an engine builder’s own defaults, would stay on. A new drafter
+follows the same rule, including one that is the model’s own code rather than
+an SGLang draft worker.</p>
+<p>Every published draft a stage serves has one entry in
+<code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code>: the draft repo, its full
+revision, the algorithm and its other <code class="docutils literal notranslate"><span class="pre">speculative_*</span></code> settings, the license
+and whether the model turns it on by default. A draft whose model card states
+no license stays off by default. No two entries share a draft repo. A stage
+can have several drafts of one algorithm, and at most one of them is on by
+default on each platform. A stage that names a registry draft without a <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_revision</span></code> key
+loads the entry’s revision. A revision the stage sets wins, and <code class="docutils literal notranslate"><span class="pre">none</span></code> loads
+the repo’s default branch. A cookbook command, an example config or a model’s
+defaults that serve the draft give that entry’s algorithm, draft repo and
+settings. They leave the revision out, and a revision they do give must match
+the entry. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> adds a default-on entry’s draft after every
+source is merged, so the model path and TP size that launch decide it. An
+entry is default-on through <code class="docutils literal notranslate"><span class="pre">is_default_on</span></code> on CUDA and through
+<code class="docutils literal notranslate"><span class="pre">is_default_on_xpu</span></code> on Intel XPU, and on no other platform. Its draft goes
+only to that entry’s model path, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin, or a
+Hugging Face cache snapshot of it, and only to a stage not placed on <code class="docutils literal notranslate"><span class="pre">cpu</span></code> with
+<code class="docutils literal notranslate"><span class="pre">tp_size</span></code> 1, or at most the entry’s <code class="docutils literal notranslate"><span class="pre">max_default_on_tp_size</span></code>, that sets neither <code class="docutils literal notranslate"><span class="pre">disable_speculative_decoding</span></code>,
+<code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk</span></code> nor a <code class="docutils literal notranslate"><span class="pre">speculative_algorithm</span></code> other than the entry’s. An entry with
+<code class="docutils literal notranslate"><span class="pre">max_default_on_running_requests</span></code> goes only to a stage whose
+<code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> is set and at most that. An entry with
+<code class="docutils literal notranslate"><span class="pre">min_default_on_gpu_memory_gib</span></code> goes only to a stage whose every GPU reports at
+least that much total memory, reading the GPUs from its process’s
+<code class="docutils literal notranslate"><span class="pre">replica_devices</span></code> when those are set; a GPU whose memory cannot be read counts
+as too small. Like the TP derivation, it
+fills only the <code class="docutils literal notranslate"><span class="pre">speculative_*</span></code> keys no source set.
+<code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> shows these keys and the engine block as written,
+and the pinned revision is added when the stage’s server args are built.
+<code class="docutils literal notranslate"><span class="pre">tests/unit_test/speculative/test_draft_registry.py</span></code> checks these rules, so a
+new draft adds its entry in the same change.</p>
+<p>A model measured on one GPU model has an entry in <code class="docutils literal notranslate"><span class="pre">sglang_omni/mps/replica_profiles.py</span></code>: the model path, the GPU’s NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> applies the entry after every source is merged and before the default-on draft, for that entry’s model path, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas’ reserved memory, fractions and byte reserves alike, is free. It writes the entry’s settings, <code class="docutils literal notranslate"><span class="pre">processes.&lt;name&gt;.num_replicas</span></code> and <code class="docutils literal notranslate"><span class="pre">replica_devices</span></code> on the pipeline’s GPU, and <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">on</span></code> unless a source set <code class="docutils literal notranslate"><span class="pre">mps</span></code>. A source that writes anything under <code class="docutils literal notranslate"><span class="pre">processes</span></code>, <code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">off</span></code>, a stage’s <code class="docutils literal notranslate"><span class="pre">process</span></code>, <code class="docutils literal notranslate"><span class="pre">tp_size</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> or <code class="docutils literal notranslate"><span class="pre">total_reserve_bytes</span></code>, an engine’s <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code>, <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code>, or any setting of the entry keeps its own config, and the launch logs why. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> makes the same decision on the host it runs on, and <code class="docutils literal notranslate"><span class="pre">config</span> <span class="pre">explain</span></code> names the profile as the source of what it wrote. <code class="docutils literal notranslate"><span class="pre">tests/unit_test/mps/test_mps_replica_profiles.py</span></code> checks that every config in <code class="docutils literal notranslate"><span class="pre">examples/mps_dp/&lt;gpu&gt;/</span></code> is its model’s entry at the file’s replica count, so a new entry adds its measured configs in the same change.</p>
+</section>
+<section id="setting-values-yaml-and-cli">
+<h2>Setting Values: YAML and CLI<a class="headerlink" href="#setting-values-yaml-and-cli" title="Link to this heading">#</a></h2>
+<p>There are exactly two user-facing spellings of one path language.</p>
+<p><strong>YAML</strong> — the <code class="docutils literal notranslate"><span class="pre">stages:</span></code> mapping, keyed by stage name:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MossTTSPipelineConfig</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">OpenMOSS-Team/MOSS-TTS</span>
+
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">tts_engine</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">tp_size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">mem_fraction_static</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.7</span>
+<span class="w">  </span><span class="nt">vocoder</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">dtype</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">bfloat16</span>
+</pre></div>
+</div>
+<p>Entries merge by name: a field the file does not write keeps the model’s
+default. Naming a stage the config class does not define is an error that
+lists the real stage names.</p>
+<p><strong>CLI</strong> — dotted flags with the <code class="docutils literal notranslate"><span class="pre">stages.</span></code> prefix implied; the flag starts
+from the stage name exactly as the mapping does:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>omni.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--tts_engine.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--tts_engine.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.7<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--vocoder.factory.dtype<span class="w"> </span>bfloat16<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--vocoder.process<span class="w"> </span>vocoder
+</pre></div>
+</div>
+<p>CLI text is coerced by the declared field type; free-form group keys fall
+back to YAML scalar parsing (<code class="docutils literal notranslate"><span class="pre">true</span></code> → bool, <code class="docutils literal notranslate"><span class="pre">7</span></code> → int). Writing one path
+twice at the same precedence is refused, never silently last-one-wins.
+The command line outranks the config file; an explicit dotted path outranks
+the broadcast flag below.</p>
+<p><strong>Shared values</strong> — the <code class="docutils literal notranslate"><span class="pre">shared:</span></code> selector list writes one value into several
+stages at once:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">shared</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">stages</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">preprocessing</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">latent_engine</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># or engine: true, exclude: [...]</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">num_steps</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
+</pre></div>
+</div>
+<p>The entry expands to one patch per matched stage before resolution. An
+explicit per-stage entry (under <code class="docutils literal notranslate"><span class="pre">stages:</span></code> or as a dotted flag) overrides the
+expansion; two <code class="docutils literal notranslate"><span class="pre">shared</span></code> entries writing one leaf conflict.</p>
+<p><strong>Broadcast flag</strong> — <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span> <span class="pre">0.7</span></code> fans one value out to every
+SGLang engine stage’s <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code>. It is the one convenience
+flag left; a dotted per-stage spelling overrides it without being a conflict.</p>
+<p><strong>Inspection</strong> — <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> prints the configuration a launch
+with the same arguments would use (<code class="docutils literal notranslate"><span class="pre">--show</span> <span class="pre">config|diff|provenance</span></code>), and
+<code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">explain</span> <span class="pre">PATH</span></code> names the source that set a value and what it
+overrode. Both run the same merge as <code class="docutils literal notranslate"><span class="pre">serve</span></code>.</p>
+</section>
+<section id="metrics">
+<h2>Metrics<a class="headerlink" href="#metrics" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">engine.enable_metrics:</span> <span class="pre">true</span></code> on an SGLang engine stage makes <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code>
+export that stage’s scheduler metrics in Prometheus format at <code class="docutils literal notranslate"><span class="pre">/metrics</span></code>. To
+turn it on for every engine stage:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">shared</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">engine</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</pre></div>
+</div>
+<p>or per stage, <code class="docutils literal notranslate"><span class="pre">--thinker.engine.enable_metrics</span> <span class="pre">true</span></code>. Each series carries a
+<code class="docutils literal notranslate"><span class="pre">stage</span></code> label with the stage name, besides SGLang’s <code class="docutils literal notranslate"><span class="pre">model_name</span></code> and rank
+labels, so two stages of one model stay apart. The launch adds it whether it
+starts from <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> or <code class="docutils literal notranslate"><span class="pre">launch_server</span></code>, other <code class="docutils literal notranslate"><span class="pre">extra_metric_labels</span></code>
+are kept but cannot replace <code class="docutils literal notranslate"><span class="pre">stage</span></code>, and <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">config</span> <span class="pre">resolve</span></code> shows it.</p>
+<p>For process replicas, the runtime sets <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to the zero-based replica index. Filter by <code class="docutils literal notranslate"><span class="pre">stage</span></code> to select the logical stage and by <code class="docutils literal notranslate"><span class="pre">stage_replica</span></code> to select an individual replica.</p>
+<p>With a speculative draft, <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_length</span></code> is the mean number of
+tokens each verify step keeps and <code class="docutils literal notranslate"><span class="pre">sglang:spec_accept_rate</span></code> the share of
+proposed draft tokens accepted. SGLang updates these gauges each time it logs
+decode stats (every 40 decode steps by default), so a falling acceptance
+length shows a draft that has stopped paying off on the traffic it serves.</p>
+<p>To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace <code class="docutils literal notranslate"><span class="pre">generation</span></code> with the name of the stage in your pipeline.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">generation</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">server_args_overrides</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">enable_metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</pre></div>
+</div>
+<p>Scrape the same <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> endpoint for the worker’s <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_*</span></code> series. For example, <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_requests_total{status=&quot;success&quot;,is_warmup=&quot;false&quot;}</span></code> counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The <code class="docutils literal notranslate"><span class="pre">sglang:diffusion_stage_host_latency_seconds</span></code> histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its <code class="docutils literal notranslate"><span class="pre">stage</span></code> label.</p>
+<p>Without <code class="docutils literal notranslate"><span class="pre">enable_metrics</span></code> on any stage, <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> is not served.</p>
+<p>The same stage switch also enables Omni HTTP-process speech playback metrics on that <code class="docutils literal notranslate"><span class="pre">/metrics</span></code> scrape for <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/audio/speech</span></code>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Metric</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_ttfp_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Request arrival to the first successful streamed audio payload send, in seconds.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_rtf</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Request arrival to final successful response send, divided by output audio duration after speed conversion and resampling.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_e2e_latency_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Request arrival to the final successful audio response send, excluding subsequent cleanup, in seconds.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_duration_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Generated audio duration after speed conversion and resampling, for responses the server finishes sending.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_chunk_interval_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Wall-clock interval between successful streamed audio payload sends, in seconds.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_playback_underrun_seconds</span></code></p></td>
+<td><p>Histogram</p></td>
+<td><p>Largest estimated playback-buffer underrun per completed stream with at least two non-empty audio chunks, in seconds.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sglang_omni:audio_continuity_ok_total{threshold_ms}</span></code></p></td>
+<td><p>Counter</p></td>
+<td><p>Completed streams with at least two non-empty audio chunks and a maximum underrun no larger than 50, 100, or 200 milliseconds.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The RTF and E2E latency histograms carry a <code class="docutils literal notranslate"><span class="pre">stream=&quot;true|false&quot;</span></code> label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.</p>
+</section>
+<section id="stageconfig-reference">
+<h2><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference<a class="headerlink" href="#stageconfig-reference" title="Link to this heading">#</a></h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
+<td><p>required</p></td>
+<td><p>Unique stage identifier. Set by the config class; a config file addresses stages by name and never renames them.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">factory_path</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
+<td><p>required</p></td>
+<td><p>Dotted import path to the stage factory.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">engine</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">EngineArgs</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>SGLang ServerArgs overrides. Exists only on <code class="docutils literal notranslate"><span class="pre">EngineStageConfig</span></code> stages; writing it elsewhere is a path error.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">factory</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">FactoryArgs</span></code></p></td>
+<td><p>empty</p></td>
+<td><p>Constructor kwargs for the stage factory, passed by field name. Unknown keys pass through.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">next</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code>, <code class="docutils literal notranslate"><span class="pre">list[str]</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Static downstream stage or stages for normal result routing.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">terminal</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">bool</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">False</span></code></p></td>
+<td><p>Marks a stage as terminal; terminal results are sent to the coordinator.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">route_fn</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Dotted function path for request-aware result routing. The function receives <code class="docutils literal notranslate"><span class="pre">(request_id,</span> <span class="pre">stage_output)</span></code> and returns a downstream stage name or list of stage names.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">gpu</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">int</span></code>, <code class="docutils literal notranslate"><span class="pre">list[int]</span></code>, or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>GPU id for the stage. <code class="docutils literal notranslate"><span class="pre">None</span></code> means CPU placement. A list is used for tensor parallel ranks.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">tp_size</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">int</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p>Number of tensor-parallel ranks. Must match <code class="docutils literal notranslate"><span class="pre">len(gpu)</span></code> when <code class="docutils literal notranslate"><span class="pre">gpu</span></code> is a list.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">float</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Per-stage-rank budget as a fraction of total physical GPU memory. Required per stage when multiple processes share one GPU.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">process</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>OS process group identifier. Non-TP stages with the same <code class="docutils literal notranslate"><span class="pre">process</span></code> value share a single OS process; every non-TP stage must declare one explicitly. For TP stages, <code class="docutils literal notranslate"><span class="pre">process</span></code> is optional and acts as a prefix for the derived rank-process names (<code class="docutils literal notranslate"><span class="pre">{process}_tp{rank}</span></code>); if unset, the stage name is used as the prefix.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">env</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
+<td><p>Per-stage env defaults applied in this stage’s worker process at spawn; never overrides <code class="docutils literal notranslate"><span class="pre">os.environ</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Upstream stages required before this stage can execute a request.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">wait_for_fn</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Dotted function path for request-aware fan-in source selection.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">merge_fn</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Dotted import path to the fan-in merge function. Required when <code class="docutils literal notranslate"><span class="pre">wait_for</span></code> is set.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stream_to</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
+<td><p>Static superset of streaming targets for chunks such as hidden states or codec codes.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stream_done_to_fn</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Dotted function path for request-aware stream-completion targets.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">project_payload</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
+<td><p>Optional target-stage to dotted projection function mapping used before writing a downstream payload.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">comm</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">CommConfig</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Per-stage communication pool and Mooncake options.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">http_routes</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
+<td><p>Path prefixes of HTTP routes this stage serves from its own process. The Omni server relays every request under them to the stage, so the routes start with the stage and the HTTP process never imports the runtime behind them. The stage’s scheduler provides the ASGI app through <code class="docutils literal notranslate"><span class="pre">http_app()</span></code>, and the stage must run as one instance.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Routing rule: set exactly one of <code class="docutils literal notranslate"><span class="pre">next</span></code> or <code class="docutils literal notranslate"><span class="pre">terminal=True</span></code>. <code class="docutils literal notranslate"><span class="pre">route_fn</span></code> is an
+optional request-aware override for stages that already declare <code class="docutils literal notranslate"><span class="pre">next</span></code>.
+Fan-in follows the same static-superset pattern: keep <code class="docutils literal notranslate"><span class="pre">wait_for</span></code> as the full
+set of possible upstream stages, and use <code class="docutils literal notranslate"><span class="pre">wait_for_fn</span></code> only to select the
+active per-request subset. When using <code class="docutils literal notranslate"><span class="pre">stream_done_to_fn</span></code>, keep <code class="docutils literal notranslate"><span class="pre">stream_to</span></code>
+as the static superset because runtime prep derives stream receivers from it.</p>
+</section>
+<section id="pipelineconfig-reference">
+<h2><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference<a class="headerlink" href="#pipelineconfig-reference" title="Link to this heading">#</a></h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
+<td><p>required</p></td>
+<td><p>Hugging Face model id or local checkpoint path.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stages</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">list[StageConfig]</span></code></p></td>
+<td><p>required</p></td>
+<td><p>Stage definitions. Config files override fields on them by name and cannot add or remove stages.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
+<td><p>Pipeline name. Used for reporting and runtime identification.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">entry_stage</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>first stage</p></td>
+<td><p>Declared by the config class when the first stage is not the entry. Not settable from a config file or the CLI.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">list[list[str]]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">[]</span></code></p></td>
+<td><p>Adjacent linear stage groups to colocate in one runtime process.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">env_defaults</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
+<td><p>Environment defaults applied before stage factory imports. Existing process values take precedence.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">mps</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">off</span></code>, <code class="docutils literal notranslate"><span class="pre">on</span></code>, or <code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">off</span></code></p></td>
+<td><p>Native CUDA MPS policy for eligible same-GPU worker processes.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">endpoints</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">EndpointsConfig</span></code></p></td>
+<td><p>IPC defaults</p></td>
+<td><p>Endpoint allocation settings.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">placement</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">PlacementConfig</span></code></p></td>
+<td><p>defaults</p></td>
+<td><p>Placement planning limits, e.g. <code class="docutils literal notranslate"><span class="pre">max_total_gpu_memory_fraction_per_gpu</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stream_delivery</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">StreamDeliveryConfig</span></code></p></td>
+<td><p>1 GiB</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">max_total_backlog_bytes</span></code>: undelivered stream bytes the coordinator may hold for all readers together; over it, the longest-idle streams fail. <code class="docutils literal notranslate"><span class="pre">none</span></code> turns it off.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">terminal_stages_fn</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Dotted function path for request-aware terminal-stage resolution.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">config_cls</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
+<td><p>class name</p></td>
+<td><p>Stored automatically and used when loading a saved config file.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Class-level hooks a model config may declare:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">stage_config_types:</span> <span class="pre">ClassVar[dict[str,</span> <span class="pre">type[StageConfig]]]</span></code> — the
+<code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass a named stage compiles paths against; mapping a
+stage to <code class="docutils literal notranslate"><span class="pre">EngineStageConfig</span></code> is what makes <code class="docutils literal notranslate"><span class="pre">engine.*</span></code> exist on it.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">stage_factory_kwargs(stage_name)</span></code> — constructor kwargs the pipeline author
+passes to the factory in code (wiring, not configuration). A user-set
+<code class="docutils literal notranslate"><span class="pre">factory.*</span></code> value with the same name overrides the hook’s value.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">tensor_parallel_server_args_overrides(stage_name,</span> <span class="pre">tp_size)</span></code> /
+<code class="docutils literal notranslate"><span class="pre">topology_gated_custom_all_reduce_stages()</span></code> — engine overrides derived from
+the resolved TP topology at launch.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">entry_stage_admission_limit()</span></code> returns how many requests one entry stage
+replica admits at once when that stage owns admission, such as a UMM
+controller. The coordinator caps in-flight requests at this value times the
+entry process replicas, or at the running+queued capacity of an engine stage
+when that is lower, since the entry stage may send any request to any engine
+stage. <code class="docutils literal notranslate"><span class="pre">None</span></code> (the default) derives the cap from the generation engine.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">StageConfig.check_launch_inputs()</span></code> — a <code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> subclass from
+<code class="docutils literal notranslate"><span class="pre">stage_config_types</span></code> overrides it to raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> for a file the
+stage’s factory would refuse, as the <code class="docutils literal notranslate"><span class="pre">speech_video</span></code> stage does for its
+avatar. <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span></code> calls it on every stage before it starts the
+services and the stage processes. The base method does nothing.</p></li>
+</ul>
+<p>Derived values are computed from stages, not manually maintained:
+<code class="docutils literal notranslate"><span class="pre">resolved_entry_stage</span></code>, <code class="docutils literal notranslate"><span class="pre">terminal_stages</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_placement</span></code>.</p>
+<section id="stage-fusion">
+<h3>Stage Fusion<a class="headerlink" href="#stage-fusion" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">fused_stages</span></code> is a framework-level colocation hint. It keeps every listed
+logical stage as a normal <code class="docutils literal notranslate"><span class="pre">Stage</span></code>; it does not create a synthetic scheduler.
+At runtime prep, each fused group adds a process-colocation constraint, and
+ordinary Stage routing can then use process-local dispatch for eligible hops.
+A group must be adjacent, linear, non-TP, and fit on at most one GPU.</p>
+</section>
+</section>
+<section id="how-values-reach-a-factory">
+<h2>How Values Reach a Factory<a class="headerlink" href="#how-values-reach-a-factory" title="Link to this heading">#</a></h2>
+<p>Two channels feed a stage factory, resolved in the parent process and applied
+against the factory signature in the worker:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>PipelineConfig.stage_factory_kwargs(name)      # author channel: code wiring
+stage.factory.*                                # config channel: by field name
+stage.engine.*  -&gt;  server_args_overrides      # config channel: one dict to SGLang
+</pre></div>
+</div>
+<p>Per key, the config channel wins over the author channel;
+<code class="docutils literal notranslate"><span class="pre">server_args_overrides</span></code> merges per key the same way. A configured key the
+factory does not accept raises at construction. Standard kwargs
+(<code class="docutils literal notranslate"><span class="pre">model_path</span></code>, <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>, <code class="docutils literal notranslate"><span class="pre">total_gpu_memory_fraction</span></code>) are injected only when
+the factory signature declares them; <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code> is owned by placement and is
+rejected from the author channel.</p>
+<section id="device-and-gpu-placement-contract">
+<h3>Device and GPU placement contract<a class="headerlink" href="#device-and-gpu-placement-contract" title="Link to this heading">#</a></h3>
+<p>A stage’s card is placement’s decision, made in the parent process from
+<code class="docutils literal notranslate"><span class="pre">stage.gpu</span></code> (or <code class="docutils literal notranslate"><span class="pre">processes.&lt;name&gt;.replica_devices</span></code> when configured, including a single replica)
+and handed to the factory as <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>. The factory’s <code class="docutils literal notranslate"><span class="pre">device</span></code> argument is
+only ever a device type: <code class="docutils literal notranslate"><span class="pre">cpu</span></code> to keep a stage on the host, or a platform
+type such as <code class="docutils literal notranslate"><span class="pre">cuda</span></code>/<code class="docutils literal notranslate"><span class="pre">npu</span></code> that must match the host. It never carries an
+index. <code class="docutils literal notranslate"><span class="pre">cuda:1</span></code> in a config is refused, and so are <code class="docutils literal notranslate"><span class="pre">factory.gpu_id</span></code> and the
+two memory-fraction kwargs listed in <code class="docutils literal notranslate"><span class="pre">PLACEMENT_OWNED_FACTORY_KWARGS</span></code>
+(<code class="docutils literal notranslate"><span class="pre">sglang_omni/config/schema.py</span></code>), because those are injected by placement.</p>
+<p>Replica devices take precedence over stage GPU IDs regardless of YAML/CLI precedence. Expansion logs the overridden stage GPU and effective replica assignments; CPU stages are unchanged. No special GPU sentinel is needed.</p>
+<p>Inside a factory the two values meet in one helper:</p>
+<ol class="arabic simple">
+<li><p>Declare both parameters, <code class="docutils literal notranslate"><span class="pre">device:</span> <span class="pre">str</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></code> and
+<code class="docutils literal notranslate"><span class="pre">gpu_id:</span> <span class="pre">int</span> <span class="pre">|</span> <span class="pre">None</span> <span class="pre">=</span> <span class="pre">None</span></code>. A GPU-placed stage whose factory has no
+<code class="docutils literal notranslate"><span class="pre">gpu_id</span></code> parameter is refused by name before any weight is loaded.</p></li>
+<li><p>Call <code class="docutils literal notranslate"><span class="pre">sglang_omni.utils.device.resolve_concrete_device(device,</span> <span class="pre">gpu_id)</span></code>.
+It checks the requested type against the host platform, takes the index
+from <code class="docutils literal notranslate"><span class="pre">gpu_id</span></code>, and only when neither side supplied one asks the host
+which card the process already sits on. Do not call <code class="docutils literal notranslate"><span class="pre">resolve_device_spec</span></code>
+from a factory and do not combine the two values by hand.</p></li>
+<li><p>A factory that builds SGLang <code class="docutils literal notranslate"><span class="pre">ServerArgs</span></code> itself writes the resolved
+type into <code class="docutils literal notranslate"><span class="pre">server_args_overrides[&quot;device&quot;]</span></code> through
+<code class="docutils literal notranslate"><span class="pre">sglang_omni.scheduling.sglang_backend.pin_resolved_device_type</span></code>, which
+also rejects an operator override that names a different device. The
+shared <code class="docutils literal notranslate"><span class="pre">SGLangGenerationEngineBuilder</span></code> already does this.</p></li>
+</ol>
+<p><code class="docutils literal notranslate"><span class="pre">tests/unit_test/test_stage_device_contract.py</span></code> sweeps every model, topology
+and stage in the repository against these rules; a new model is covered
+without registering anything. Because every GPU factory follows them, any
+GPU process can be given <code class="docutils literal notranslate"><span class="pre">num_replicas</span></code>/<code class="docutils literal notranslate"><span class="pre">replica_devices</span></code>
+(<code class="docutils literal notranslate"><span class="pre">basic_usage/process_topology.md</span></code>).</p>
+</section>
+</section>
+<section id="runtime-prep-and-runner">
+<h2>Runtime Prep and Runner<a class="headerlink" href="#runtime-prep-and-runner" title="Link to this heading">#</a></h2>
+<p>Runtime prep builds the resolved state used by the runner:</p>
+<ul class="simple">
+<li><p>validate stage names and static topology</p></li>
+<li><p>compute the entry stage and terminal stages</p></li>
+<li><p>allocate ZMQ endpoints</p></li>
+<li><p>carry dotted factory, merge, route, and projection paths into worker specs</p></li>
+<li><p>resolve both kwargs channels without importing stage factories</p></li>
+<li><p>build relay config from stage placement and relay backend</p></li>
+<li><p>wire stream targets and same-GPU stream fast paths</p></li>
+</ul>
+<p>Serving uses <code class="docutils literal notranslate"><span class="pre">MultiProcessPipelineRunner</span></code> for both single-process and
+multi-process topologies. Runtime prep first resolves GPU placement, then
+process topology: every non-TP stage must declare <code class="docutils literal notranslate"><span class="pre">process</span></code> explicitly, and
+explicit <code class="docutils literal notranslate"><span class="pre">stage.process</span></code> groups non-TP stages declaratively. A process group
+may contain CPU stages and stages on at most one GPU. Multiple process groups
+may share the same GPU only when per-stage <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> budgets are
+explicit and fit the configured placement limit.</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>pipeline/
+|-- stage_workers.py    # StageLaunchConfig, subprocess entrypoint, StageGroup
+|-- runtime_config.py   # endpoint/runtime-dir/placement prep
+`-- mp_runner.py        # Cross-stage orchestration and coordinator ownership
+</pre></div>
+</div>
+<p>The child process does not recompile the pipeline. The main process builds
+fully resolved, picklable stage/process specs; the child imports stage
+factories, builds schedulers, constructs <code class="docutils literal notranslate"><span class="pre">Stage</span></code> objects, signals ready, and
+runs one or more non-TP stages in the same event loop.</p>
+</section>
+<section id="tensor-parallelism">
+<h2>Tensor Parallelism<a class="headerlink" href="#tensor-parallelism" title="Link to this heading">#</a></h2>
+<p>Tensor parallelism inside a stage is orthogonal to pipeline parallelism between
+stages.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>...<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">4</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s2">"[0, 1, 2, 3]"</span>
+</pre></div>
+</div>
+<p>For <code class="docutils literal notranslate"><span class="pre">tp_size</span> <span class="pre">&gt;</span> <span class="pre">1</span></code>, the runner derives one process per TP rank. Each process runs
+the stage scheduler and model worker with a different <code class="docutils literal notranslate"><span class="pre">tp_rank</span></code> and GPU. NCCL
+collectives inside model forward keep TP ranks in lockstep. <code class="docutils literal notranslate"><span class="pre">StageConfig.process</span></code>
+is optional for TP stages; if set, it acts as the prefix for the derived
+per-rank process names (<code class="docutils literal notranslate"><span class="pre">{process}_tp{rank}</span></code>). TP ranks always own their OS
+process exclusively.</p>
+<p>Only rank 0 owns external stage IO:</p>
+<ul class="simple">
+<li><p>rank 0 receives ZMQ messages from the coordinator or previous stage</p></li>
+<li><p>rank 0 fans work and aborts out to follower ranks</p></li>
+<li><p>all ranks make the same scheduling decisions</p></li>
+<li><p>only rank 0 sends downstream results or terminal completions</p></li>
+</ul>
+<p>Each TP stage gets its own NCCL port allocation so multiple TP groups can exist
+inside one pipeline.</p>
+</section>
+</section>
+
+
+                </article>
+              
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="left-prev"
+       href="pipeline.html"
+       title="previous page">
+      <i class="fa-solid fa-angle-left"></i>
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">previous</p>
+        <p class="prev-next-title">Pipeline Overview</p>
+      </div>
+    </a>
+    <a class="right-next"
+       href="adding_parameters.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">Adding a Parameter</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+                <dialog id="pst-secondary-sidebar-modal"></dialog>
+                <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item"><div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> Contents
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#declarative-config">Declarative Config</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#consumer-groups">Consumer Groups</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#setting-values-yaml-and-cli">Setting Values: YAML and CLI</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#metrics">Metrics</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stageconfig-reference"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipelineconfig-reference"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-fusion">Stage Fusion</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-values-reach-a-factory">How Values Reach a Factory</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#device-and-gpu-placement-contract">Device and GPU placement contract</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#runtime-prep-and-runner">Runtime Prep and Runner</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tensor-parallelism">Tensor Parallelism</a></li>
+</ul>
+  </nav></div>
+
+</div></div>
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+<div class="bd-footer-content__inner container">
+  
+  <div class="footer-item">
+    
+<p class="component-author">
+By SGLang-Omni Team
+</p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+
+  <p class="copyright">
+    
+      © Copyright 2025-2026, SGLang-Omni.
+      <br/>
+    
+  </p>
+
+  </div>
+  
+  <div class="footer-item">
+    <p class="last-updated">
+  Last updated on Dec 14, 2026.
+  <br/>
+</p>
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+</div>
+          </footer>
+        
+
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="../_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9"></script>
+
+  <footer class="bd-footer">
+  </footer>
+  </body>
+</html>

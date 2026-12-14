@@ -1,0 +1,1750 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/whisper_asr.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4572 at commit 32b91591dfd0. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/whisper_asr.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/whisper_asr.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>1 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>4 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-whisper-asr">
+<h1 data-eq="1">Whisper ASR</h1>
+<p data-eq="2">Whisper ASR checkpoints can be started through the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint. This path remains experimental in the current SGLang-Omni tree; validate checkpoint-specific accuracy and operational behavior before production deployment.</p>
+<section id="b-prerequisites">
+<h2 data-eq="3">Prerequisites</h2>
+<p data-eq="4">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> or <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">Installation - Ascend NPU</span></a>, then download a Whisper checkpoint:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="5"><span></span>hf<span class="w"> </span>download<span class="w"> </span>openai/whisper-large-v3
+</pre></div>
+</div>
+</section>
+<section id="b-ascend-npu">
+<h2 data-eq="6">Ascend NPU</h2>
+<p data-eq="7">Follow <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU Installation</span></a> and use the SGLang/CANN runtime specified in <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/pyproject_npu.toml">pyproject_npu.toml</a>. Whisper runs on a single Ascend NPU in FP16. Select a device and start the service:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="8"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">ASCEND_RT_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">SGLANG_OMNI_PLATFORM_SPEC</span><span class="o">=</span>sglang_omni.platforms.npu.NPUOmniPlatform
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="9">Pipeline startup defaults to <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.50</span></code> on NPU and <code class="docutils literal notranslate"><span class="pre">0.85</span></code> elsewhere. Set <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.mem_fraction_static</span></code> in a pipeline YAML to override this budget; explicit values take precedence, including <code class="docutils literal notranslate"><span class="pre">0.85</span></code> on NPU. Direct Python calls to <code class="docutils literal notranslate"><span class="pre">create_sglang_whisper_asr_executor</span></code> bypass pipeline configuration and retain the original <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">float</span> <span class="pre">=</span> <span class="pre">0.85</span></code> default; pass <code class="docutils literal notranslate"><span class="pre">0.50</span></code> explicitly when needed.</p>
+<p data-eq="10">NPU decode graphs are disabled by default so Whisper can use the existing attention backend with ordinary decode. Prefill graph and compilation settings are preserved. Explicit graph overrides retain their precedence, but re-enabling NPU decode graphs is outside the validated scope. Ordinary decode can reduce throughput.</p>
+<p data-eq="11">The encoder uses NPU SDPA; the encoder CUDA Graph and optional dense-prefill optimizations described below apply to CUDA only.</p>
+</section>
+<section id="b-server-configuration">
+<h2 data-eq="12">Server Configuration</h2>
+<p data-eq="13">Whisper ASR runs a single ASR stage on one GPU/Ascend NPU.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="14"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="15">For Intel XPU installation and launch, see the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#whisper-asr-speech-to-text-single-xpu"><span class="std std-ref">Whisper XPU recipe</span></a>.</p>
+</section>
+<section id="b-encoder-cuda-graph">
+<h2 data-eq="16">Encoder CUDA Graph</h2>
+<p data-eq="17">The encoder CUDA Graph is enabled by default. With pre-LM encoding (the default), capture buckets follow <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> (8), so batches <strong>1/2/4/8</strong> are captured. <code class="docutils literal notranslate"><span class="pre">request_build_max_workers</span></code> defaults to 8, matching Qwen3-ASR and Fun-ASR. When <code class="docutils literal notranslate"><span class="pre">enable_pre_lm_encoder</span></code> is false, buckets follow the atomic prefill budget (<code class="docutils literal notranslate"><span class="pre">6144</span> <span class="pre">//</span> <span class="pre">1500</span> <span class="pre">=</span> <span class="pre">4</span></code>). To use eager encoder execution, override the pipeline configuration:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="18"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">WhisperASRPipelineConfig</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">whisper</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai/whisper-large-v3-turbo</span>
+
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_encoder_cuda_graph</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</pre></div>
+</div>
+<p data-eq="19">The graph is captured after SGLang’s generation graphs. With pre-LM off, raise <code class="docutils literal notranslate"><span class="pre">max_prefill_tokens</span></code> before configuring larger LM-side buckets (12/16). Each request uses the smallest captured bucket that fits its batch. Requests larger than every captured bucket, with a different feature shape, or without a successful capture run eagerly. Startup and first-replay logs identify the captured and executed buckets.</p>
+</section>
+<section id="b-breakable-prefill-cuda-graph">
+<h2 data-eq="20">Breakable Prefill CUDA Graph</h2>
+<p data-eq="21">The decoder body uses SGLang’s breakable prefill CUDA Graph backend by default.
+Whisper encoder states and cross-attention K/V are prepared outside the captured
+decoder body. The default capture ladder stops at the largest aggregate decoder
+token count atomic admission can form. The cap considers every reachable request
+count because a batch of more, shorter prompts can contain more decoder tokens
+than a batch sized from the longest possible request. With the default 6,144
+budget, 1,500 encoder placeholders, and at most 232 decoder tokens per request,
+the cap is 696. Startup logs report the capture cost and confirm the active
+buckets with <code class="docutils literal notranslate"><span class="pre">prefill</span> <span class="pre">CUDA</span> <span class="pre">graphs</span> <span class="pre">attested</span></code>.</p>
+<p data-eq="22">The current benchmark results were collected with
+<code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs_prefill=256</span></code>. To reproduce that capture profile and limit
+startup time and GPU memory, set the prefill graph cap explicitly:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="23"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">cuda_graph_max_bs_prefill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">256</span>
+</pre></div>
+</div>
+<p data-eq="24">Whisper runs three independently configured graph planes, each bucketed on its
+own axis; cross-attention K/V is written once per request between the first
+two and only read afterwards:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="25"><th class="head"><p>plane</p></th>
+<th class="head"><p>bucket axis</p></th>
+<th class="head"><p>config</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="26"><td><p>encoder forward</p></td>
+<td><p>batch size</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">enable_encoder_cuda_graph</span></code>, encoder graph buckets</p></td>
+</tr>
+<tr class="row-odd" data-eq="27"><td><p>decoder prefill body</p></td>
+<td><p>aggregate prefill tokens</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">cuda_graph_backend_prefill</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda_graph_bs_prefill</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="28"><td><p>decoder decode</p></td>
+<td><p>batch size</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">cuda_graph_bs</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="29">Disabling one plane leaves the other two active.</p>
+<p data-eq="30">To disable only the prefill graph while keeping decode and encoder CUDA Graphs
+enabled, override the ASR stage:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="31"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">WhisperASRPipelineConfig</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">whisper</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai/whisper-large-v3</span>
+
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">cuda_graph_backend_prefill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">disabled</span>
+</pre></div>
+</div>
+</section>
+<section id="b-prefill-coalescing">
+<h2 data-eq="32">Prefill Coalescing</h2>
+<p data-eq="33">Whisper builds requests with eight worker threads by default, matching other pre-LM ASR pipelines. The coalescing gate targets two requests, while the default 6,144-token atomic budget lets the LM scheduler admit up to four 1,504-token Whisper requests together. A partial batch waits for at most 6 ms only while another request build is pending; a single request and a partial batch with no remaining build work are released immediately.</p>
+<p data-eq="34"><code class="docutils literal notranslate"><span class="pre">request_build_max_pending</span></code> bounds submitted request-build futures, not the request backlog. When <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> is unset, requests beyond that pending-build limit remain queued for later construction. Setting <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> retains the configured finite-queue rejection behavior.</p>
+<p data-eq="35">Use <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests</span></code> and <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> to tune the gate. Set <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests:</span> <span class="pre">0</span></code> to disable only coalescing, or also set <code class="docutils literal notranslate"><span class="pre">request_build_max_workers:</span> <span class="pre">1</span></code> to restore the pre-optimization request-build path:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="36"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">request_build_max_workers</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">      </span><span class="nt">prefill_coalesce_requests</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span>
+</pre></div>
+</div>
+</section>
+<section id="b-async-decode">
+<h2 data-eq="37">Async Decode</h2>
+<p data-eq="38">Whisper enables the shared one-step-lookahead decode path at every batch size, including a single request. It overlaps the current decode step’s GPU work with the previous step’s host-side result processing. The default running-request limit is 64. Disable async decode on the stage to compare against synchronous decode or diagnose a request lifecycle issue:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="39"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.enable_async_decode<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+</section>
+<section id="b-speculative-decoding">
+<h2 data-eq="40">Speculative Decoding</h2>
+<p data-eq="41">Whisper large-v3 can draft with <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Whisper-large-v3-distil-draft">wilsonzheng0327/Whisper-large-v3-distil-draft</a>, distil-large-v3 fine-tuned on large-v3’s own transcripts in English, Chinese, Japanese and Cantonese. The draft shares the target’s encoder, so it reads the target’s encoder states through its own two-layer decoder. Each round it proposes <code class="docutils literal notranslate"><span class="pre">speculative_num_steps</span></code> tokens (7 by default) and the target checks them in one forward:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="42"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/whisper_large_v3_speculative.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="43">A request with a positive <code class="docutils literal notranslate"><span class="pre">temperature</span></code> samples under the draft: each draft token is accepted with probability min(1, p/q), the target’s probability over the draft’s, and the first rejected one is redrawn from the remainder, so the transcript follows the same distribution as without the draft. On the 1,000 English clips below at temperature 0.7, WER was 4.21% to 4.35% across three runs with the draft and 4.28% to 4.44% without it, the draft accepted 6.2 tokens per round, and throughput rose 13% at concurrency 1 and 12% at 8. Segment timestamps (<code class="docutils literal notranslate"><span class="pre">srt</span></code>, <code class="docutils literal notranslate"><span class="pre">vtt</span></code>) apply Whisper’s timestamp rules to every draft and verify token, and 299 of 300 <code class="docutils literal notranslate"><span class="pre">srt</span></code> files matched the server without the draft byte for byte. The draft was trained without timestamps and accepts about 4.7 tokens per round on them, so <code class="docutils literal notranslate"><span class="pre">srt</span></code> is 14% slower than without the draft at concurrency 1 and 4% faster at 8. It runs synchronously, so async decode is off. Like standard Whisper serving, speculative decoding leaves <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> disabled by default; when <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.enable_torch_compile:</span> <span class="pre">true</span></code> was enabled previously, first startup compiled the verify graphs for every decode batch size (about 14 minutes on an H200 cold, or 6 minutes with a warm compile cache).</p>
+<p data-eq="44">The config also sets <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size:</span> <span class="pre">2</span></code>. A draft scheduler pass is longer, so requests reach the encoder in bigger groups, and every clip in a group waits for the whole group. On one H100 with fresh SeedTTS Chinese clips at concurrency 16, over two runs each, the mean first streamed text was 142 to 146 ms with the default 8 and 124 ms with 2 (83 ms without a draft), and throughput rose from 67–69 to 72–73 req/s. On one H200 with the fresh English audio of the table below, over two runs each, draft throughput rose from 71–72 to 82–83 req/s at concurrency 32 and from 76–78 to 91–92 at 64 with 2, and p95 latency fell about 11%.</p>
+<p data-eq="45">Send the form field <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> (<code class="docutils literal notranslate"><span class="pre">spec_accept_length</span></code>, <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code>, the draft counts and the per-verify histogram) on <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses and on the streamed <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event. Audio long enough to be transcribed in chunks returns its chunks’ counts summed, with <code class="docutils literal notranslate"><span class="pre">spec_accept_length</span></code> as the upload’s output tokens per verify.</p>
+<p data-eq="46">On one H200 with the default 64 running requests, <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> 8, and <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.enable_torch_compile:</span> <span class="pre">true</span></code>, 1,000 English clips of 1 to 16 s (pipecat-ai/stt-benchmark-data), one warmup and one measured pass per concurrency, against the same server without a draft. Fresh audio misses the encoder cache on every request; repeated audio is the warmup’s clips again, so every request reuses its cached encoder output:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="47"><th class="head"><p>Audio</p></th>
+<th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>No draft req/s</p></th>
+<th class="head text-right"><p>Draft req/s</p></th>
+<th class="head text-right"><p>Throughput gain</p></th>
+<th class="head text-right"><p>No draft p95 latency (s)</p></th>
+<th class="head text-right"><p>Draft p95 latency (s)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="48"><td><p>Fresh</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>8.76</p></td>
+<td class="text-right"><p>11.14</p></td>
+<td class="text-right"><p>27%</p></td>
+<td class="text-right"><p>0.151</p></td>
+<td class="text-right"><p>0.125</p></td>
+</tr>
+<tr class="row-odd" data-eq="49"><td><p></p></td>
+<td class="text-right"><p>8</p></td>
+<td class="text-right"><p>35.66</p></td>
+<td class="text-right"><p>40.21</p></td>
+<td class="text-right"><p>13%</p></td>
+<td class="text-right"><p>0.322</p></td>
+<td class="text-right"><p>0.299</p></td>
+</tr>
+<tr class="row-even" data-eq="50"><td><p></p></td>
+<td class="text-right"><p>32</p></td>
+<td class="text-right"><p>64.25</p></td>
+<td class="text-right"><p>69.41</p></td>
+<td class="text-right"><p>8%</p></td>
+<td class="text-right"><p>0.720</p></td>
+<td class="text-right"><p>0.664</p></td>
+</tr>
+<tr class="row-odd" data-eq="51"><td><p></p></td>
+<td class="text-right"><p>64</p></td>
+<td class="text-right"><p>73.19</p></td>
+<td class="text-right"><p>77.19</p></td>
+<td class="text-right"><p>6%</p></td>
+<td class="text-right"><p>1.331</p></td>
+<td class="text-right"><p>1.214</p></td>
+</tr>
+<tr class="row-even" data-eq="52"><td><p>Repeated</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>10.51</p></td>
+<td class="text-right"><p>13.79</p></td>
+<td class="text-right"><p>31%</p></td>
+<td class="text-right"><p>0.132</p></td>
+<td class="text-right"><p>0.106</p></td>
+</tr>
+<tr class="row-odd" data-eq="53"><td><p></p></td>
+<td class="text-right"><p>8</p></td>
+<td class="text-right"><p>43.90</p></td>
+<td class="text-right"><p>53.34</p></td>
+<td class="text-right"><p>22%</p></td>
+<td class="text-right"><p>0.270</p></td>
+<td class="text-right"><p>0.234</p></td>
+</tr>
+<tr class="row-even" data-eq="54"><td><p></p></td>
+<td class="text-right"><p>32</p></td>
+<td class="text-right"><p>84.75</p></td>
+<td class="text-right"><p>117.03</p></td>
+<td class="text-right"><p>38%</p></td>
+<td class="text-right"><p>0.556</p></td>
+<td class="text-right"><p>0.424</p></td>
+</tr>
+<tr class="row-odd" data-eq="55"><td><p></p></td>
+<td class="text-right"><p>64</p></td>
+<td class="text-right"><p>114.63</p></td>
+<td class="text-right"><p>139.59</p></td>
+<td class="text-right"><p>22%</p></td>
+<td class="text-right"><p>0.843</p></td>
+<td class="text-right"><p>0.712</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="56">Corpus WER was 0.0365 in every run and no request failed. The draft accepted 7.0 tokens per round. 994 to 996 of the 1,000 transcripts matched the no-draft run, which matched itself on 995 to 1,000 across the two audio conditions. Fresh audio gains less because the encoder, which the draft does not shorten, is a larger share of each request. The draft’s other languages and long audio, repeated audio, measured on SGLang 0.5.22:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="57"><th class="head"><p>Set</p></th>
+<th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>No draft req/s</p></th>
+<th class="head text-right"><p>Draft req/s</p></th>
+<th class="head text-right"><p>Throughput gain</p></th>
+<th class="head text-right"><p>Error rate, no draft / draft</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="58"><td><p>FLEURS ja test, 300 clips</p></td>
+<td class="text-right"><p>1 / 8 / 32</p></td>
+<td class="text-right"><p>6.35 / 31.68 / 62.34</p></td>
+<td class="text-right"><p>9.13 / 38.52 / 83.87</p></td>
+<td class="text-right"><p>44% / 22% / 35%</p></td>
+<td class="text-right"><p>CER 0.0496 / 0.0495</p></td>
+</tr>
+<tr class="row-odd" data-eq="59"><td><p>FLEURS yue test, 300 clips</p></td>
+<td class="text-right"><p>1 / 8 / 32</p></td>
+<td class="text-right"><p>6.86 / 32.55 / 63.34</p></td>
+<td class="text-right"><p>8.44 / 36.31 / 78.36</p></td>
+<td class="text-right"><p>23% / 12% / 24%</p></td>
+<td class="text-right"><p>CER 0.1074 / 0.1069</p></td>
+</tr>
+<tr class="row-even" data-eq="60"><td><p>LongLibriHeavy 60 s, 200 clips</p></td>
+<td class="text-right"><p>1 / 4</p></td>
+<td class="text-right"><p>3.35 / 9.53</p></td>
+<td class="text-right"><p>4.54 / 12.63</p></td>
+<td class="text-right"><p>36% / 33%</p></td>
+<td class="text-right"><p>WER 0.1021 / 0.1022</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="61">Chinese transcripts are shorter, so the gain is smaller: on 500 SeedTTS ZH clips with 16 running requests, 14% to 18% at concurrency 1 and none at 16. The draft was trained on transcription in these four languages only and has not been measured on translation or on other languages.</p>
+</section>
+<section id="b-transcribe-audio">
+<h2 data-eq="62">Transcribe Audio</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="63"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="64"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
+
+<span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s2">"tests/data/query_to_cars.wav"</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+    <span class="n">resp</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">post</span><span class="p">(</span>
+        <span class="s2">"http://localhost:8000/v1/audio/transcriptions"</span><span class="p">,</span>
+        <span class="n">data</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"model"</span><span class="p">:</span> <span class="s2">"openai/whisper-large-v3"</span><span class="p">,</span>
+            <span class="s2">"response_format"</span><span class="p">:</span> <span class="s2">"json"</span><span class="p">,</span>
+        <span class="p">},</span>
+        <span class="n">files</span><span class="o">=</span><span class="p">{</span><span class="s2">"file"</span><span class="p">:</span> <span class="p">(</span><span class="s2">"query_to_cars.wav"</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="s2">"audio/wav"</span><span class="p">)},</span>
+        <span class="n">timeout</span><span class="o">=</span><span class="mi">300</span><span class="p">,</span>
+    <span class="p">)</span>
+
+<span class="n">resp</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">resp</span><span class="o">.</span><span class="n">json</span><span class="p">()[</span><span class="s2">"text"</span><span class="p">])</span>
+</pre></div>
+</div>
+</section>
+<section id="b-translate-audio">
+<h2 data-eq="65">Translate Audio</h2>
+<p data-eq="66">Whisper multilingual checkpoints can translate source speech to English via
+<code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>. Use a multilingual, non-turbo checkpoint: <code class="docutils literal notranslate"><span class="pre">*.en</span></code>
+checkpoints have no translate task, and <code class="docutils literal notranslate"><span class="pre">whisper-large-v3-turbo</span></code> was distilled
+without it.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="67"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/translations<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">language</span><span class="o">=</span>fr<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<p data-eq="68">For this endpoint, <code class="docutils literal notranslate"><span class="pre">language</span></code> is an optional source-language hint and a
+<strong>SGLang-Omni extension</strong>. OpenAI’s official audio translations request schema
+does not include <code class="docutils literal notranslate"><span class="pre">language</span></code>; the translation target is English in both APIs.
+See the <a class="reference internal" href="../../../basic_usage/audio_translations.html"><span class="std std-doc">audio translation support matrix</span></a>
+for response formats and other ASR models.</p>
+</section>
+<section id="b-request-parameters">
+<h2 data-eq="69">Request Parameters</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="70"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="71"><td><p><code class="docutils literal notranslate"><span class="pre">file</span></code></p></td>
+<td><p>file</p></td>
+<td><p>required</p></td>
+<td><p>Audio file uploaded as multipart form data</p></td>
+</tr>
+<tr class="row-odd" data-eq="72"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
+<td><p>string</p></td>
+<td><p>server default</p></td>
+<td><p>Model identifier</p></td>
+</tr>
+<tr class="mk mk-chg row-even" data-mk="b-29955"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Optional source-language hint; on translations this is a SGLang-Omni extension</p></td>
+</tr>
+<tr class="row-odd" data-eq="73"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Optional text used as Whisper prev-context conditioning</p></td>
+</tr>
+<tr class="row-even" data-eq="74"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, raw <code class="docutils literal notranslate"><span class="pre">text</span></code>, <code class="docutils literal notranslate"><span class="pre">srt</span></code>, or <code class="docutils literal notranslate"><span class="pre">vtt</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="75"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Sampling temperature; defaults to greedy decoding. A negative value returns HTTP 422</p></td>
+</tr>
+<tr class="row-even" data-eq="76"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
+<td><p>Above 1, makes tokens already in the transcript less likely; above 0, at most 2</p></td>
+</tr>
+<tr class="row-odd" data-eq="77"><td><p><code class="docutils literal notranslate"><span class="pre">beam_width</span></code></p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p>Beam search width, 1 to 16; above 1 the response carries the N-best (see <a class="reference internal" href="#b-beam-search"><span class="std std-ref">Beam Search</span></a>)</p></td>
+</tr>
+<tr class="row-even" data-eq="78"><td><p><code class="docutils literal notranslate"><span class="pre">beam_search_diversity_rate</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Ranking-only diversity bonus for beam search</p></td>
+</tr>
+<tr class="row-odd" data-eq="79"><td><p><code class="docutils literal notranslate"><span class="pre">beam_search_length_penalty</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
+<td><p>Beam search length penalty, from -10 to 10; <code class="docutils literal notranslate"><span class="pre">0</span></code> ranks hypotheses by their raw log-probability</p></td>
+</tr>
+<tr class="row-even" data-eq="80"><td><p><code class="docutils literal notranslate"><span class="pre">beam_search_early_stopping</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>When beam search stops: <code class="docutils literal notranslate"><span class="pre">false</span></code>, <code class="docutils literal notranslate"><span class="pre">true</span></code> or <code class="docutils literal notranslate"><span class="pre">never</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="81"><td><p><code class="docutils literal notranslate"><span class="pre">return_no_speech_prob</span></code></p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Return <code class="docutils literal notranslate"><span class="pre">sglext.no_speech_prob</span></code> (see <a class="reference internal" href="#b-no-speech-and-language-probabilities"><span class="std std-ref">No-Speech and Language Probabilities</span></a>)</p></td>
+</tr>
+<tr class="mk mk-chg row-even" data-mk="b-34126"><td><p><code class="docutils literal notranslate"><span class="pre">return_language_probability</span></code></p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Return <code class="docutils literal notranslate"><span class="pre">sglext.language_probability</span></code> (see <a class="reference internal" href="#b-no-speech-and-language-probabilities"><span class="std std-ref">No-Speech and Language Probabilities</span></a>)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="82">The serving route selects the internal <code class="docutils literal notranslate"><span class="pre">task</span></code> from the endpoint (<code class="docutils literal notranslate"><span class="pre">transcribe</span></code>
+or <code class="docutils literal notranslate"><span class="pre">translate</span></code>); it is not a public form field. The route uses the ASR stage
+default unless the pipeline is configured another way. For smoke tests, keep
+the request minimal and use <code class="docutils literal notranslate"><span class="pre">response_format=json</span></code>.</p>
+<p data-eq="83">For both transcription and translation, <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> request Whisper’s
+model-derived segment timestamps. Non-streaming subtitle requests are
+supported; <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> with either subtitle format returns HTTP 400.</p>
+</section>
+<section id="b-beam-search">
+<h2 data-eq="84">Beam Search</h2>
+<p data-eq="85">Set <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 1 to decode with beam search. The response keeps the best hypothesis in <code class="docutils literal notranslate"><span class="pre">text</span></code> and returns all <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> hypotheses, best first, in <code class="docutils literal notranslate"><span class="pre">sglext.n_best</span></code>, a SGLang-Omni extension:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="86"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">beam_width</span><span class="o">=</span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="87"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"sglext"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"n_best"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">      </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"cum_logprob"</span><span class="p">:</span><span class="w"> </span><span class="mf">-0.14</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"score"</span><span class="p">:</span><span class="w"> </span><span class="mf">-0.07</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"finish_reason"</span><span class="p">:</span><span class="w"> </span><span class="s2">"stop"</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"token_ids"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">286</span><span class="p">,</span><span class="w"> </span><span class="mi">50257</span><span class="p">],</span>
+<span class="w">        </span><span class="nt">"token_logprobs"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mf">-0.12</span><span class="p">,</span><span class="w"> </span><span class="mf">-0.02</span><span class="p">]</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">]</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p data-eq="88"><code class="docutils literal notranslate"><span class="pre">token_ids</span></code> and <code class="docutils literal notranslate"><span class="pre">token_logprobs</span></code> list the generated decoder tokens after the prompt (including the ending stop token when <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code> is <code class="docutils literal notranslate"><span class="pre">stop</span></code>) and each token’s unrenormalized log-probability without the diversity bonus (with <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> other than 1, <code class="docutils literal notranslate"><span class="pre">token_logprobs</span></code> and <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> are the penalized values, matching Hugging Face’s beam scores); <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> equals their sum up to float32 rounding, and <code class="docutils literal notranslate"><span class="pre">score</span></code> is <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> divided by the number of generated tokens, which orders the list. Selection and stopping follow Hugging Face <code class="docutils literal notranslate"><span class="pre">generate</span></code> with <code class="docutils literal notranslate"><span class="pre">num_beams</span></code>, <code class="docutils literal notranslate"><span class="pre">length_penalty=1.0</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping=False</span></code>, and every beam gets Whisper’s suppress, begin-suppress and timestamp rules before selection. <code class="docutils literal notranslate"><span class="pre">beam_search_diversity_rate</span></code> adds <code class="docutils literal notranslate"><span class="pre">rate</span> <span class="pre">*</span> <span class="pre">parent_beam_index</span></code> to each candidate’s ranking, where <code class="docutils literal notranslate"><span class="pre">parent_beam_index</span></code> is the previous-step rank (from 0) of the beam the candidate extends, as TensorRT-LLM’s beam search kernel does; the returned log-probabilities exclude the diversity bonus. Set <code class="docutils literal notranslate"><span class="pre">beam_search_diversity_mode=rank</span></code> to add <code class="docutils literal notranslate"><span class="pre">rate</span> <span class="pre">*</span> <span class="pre">(rank_within_parent</span> <span class="pre">%</span> <span class="pre">beam_width)</span></code> instead, the rule #4331 first specified; which of the two transcribes better at a given rate depends on the model.</p>
+<p data-eq="89">Greedy and beam requests share one server and one decode step, and beam requests take the async-decode lookahead as greedy requests do. A beam step selects its candidates on the device when it launches and commits them after it resolves, so a group runs one more step after the step that finishes it, and that step is discarded. A decode step whose batch also holds a timestamped greedy request runs without the lookahead, as it does without beams.</p>
+<p data-eq="90"><code class="docutils literal notranslate"><span class="pre">beam_search_length_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">beam_search_early_stopping</span></code> replace the two Hugging Face defaults above and behave like <code class="docutils literal notranslate"><span class="pre">generate</span></code>’s <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping</span></code>. <code class="docutils literal notranslate"><span class="pre">score</span></code> becomes <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> divided by the number of generated tokens raised to the length penalty, so <code class="docutils literal notranslate"><span class="pre">0</span></code> ranks by the raw log-probability. <code class="docutils literal notranslate"><span class="pre">false</span></code> stops once the best running beam, scored at its current length, cannot beat the worst finished hypothesis; <code class="docutils literal notranslate"><span class="pre">true</span></code> stops as soon as <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> hypotheses are finished; <code class="docutils literal notranslate"><span class="pre">never</span></code> scores the running beam at <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> instead when the length penalty is positive. TensorRT-LLM’s defaults, <code class="docutils literal notranslate"><span class="pre">length_penalty=0</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping=1</span></code>, are <code class="docutils literal notranslate"><span class="pre">beam_search_length_penalty=0</span></code> and <code class="docutils literal notranslate"><span class="pre">beam_search_early_stopping=true</span></code> here.</p>
+<p data-eq="91"><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> reaches beam requests the way TensorRT-LLM’s beam search and Hugging Face <code class="docutils literal notranslate"><span class="pre">generate</span></code> apply it: after the log-softmax, the log-probability of a token already in a beam’s sequence, decoder prompt included, is multiplied by the penalty, and the other tokens’ log-probabilities are left as they are. Greedy requests use SGLang’s penalty, which scales the logits before the softmax and counts generated tokens only.</p>
+<p data-eq="92">Beam search returns final transcripts only. These requests return HTTP 400 with <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 1: <code class="docutils literal notranslate"><span class="pre">stream=true</span></code>, <code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0, audio long enough to be split into chunks, <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>, and servers running speculative decoding. A <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 16 also returns 400. <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> carry <code class="docutils literal notranslate"><span class="pre">sglext.n_best</span></code>; <code class="docutils literal notranslate"><span class="pre">srt</span></code>, <code class="docutils literal notranslate"><span class="pre">vtt</span></code> and <code class="docutils literal notranslate"><span class="pre">text</span></code> are plain text and return the best hypothesis only.</p>
+</section>
+<section id="b-no-speech-and-language-probabilities">
+<h2 data-eq="93">No-Speech and Language Probabilities</h2>
+<p data-eq="94">Set <code class="docutils literal notranslate"><span class="pre">return_no_speech_prob=true</span></code> and <code class="docutils literal notranslate"><span class="pre">return_language_probability=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.no_speech_prob</span></code> and <code class="docutils literal notranslate"><span class="pre">sglext.language_probability</span></code>, SGLang-Omni extensions, on greedy and beam requests:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="95"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">beam_width</span><span class="o">=</span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">return_no_speech_prob</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">return_language_probability</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<div class="highlight-json notranslate"><div class="highlight"><pre class="mk mk-chg" data-mk="b-48232"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"sglext"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"n_best"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="err">...</span><span class="p">],</span>
+<span class="w">    </span><span class="nt">"no_speech_prob"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0021</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"language_probability"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.9873</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p class="mk mk-chg" data-mk="b-49164">Both come from the decoder’s distribution at <code class="docutils literal notranslate"><span class="pre">&lt;|startoftranscript|&gt;</span></code>, computed from the raw logits during prefill, as openai-whisper computes them. <code class="docutils literal notranslate"><span class="pre">no_speech_prob</span></code> is the probability of the no-speech token over the whole vocabulary. <code class="docutils literal notranslate"><span class="pre">language_probability</span></code> is the probability of the request’s language over the language tokens alone: the <code class="docutils literal notranslate"><span class="pre">language</span></code> the request names; when unset, English on <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> and the detected language on <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>; or the detected language on a language-detection request. A request has one value of each, so all hypotheses in <code class="docutils literal notranslate"><span class="pre">sglext.n_best</span></code> share them. A <code class="docutils literal notranslate"><span class="pre">prompt</span></code> sits before <code class="docutils literal notranslate"><span class="pre">&lt;|startoftranscript|&gt;</span></code> and so changes both.</p>
+<p data-eq="96"><code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> carry them on both <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> and <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>. Either field returns HTTP 400 with <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> and with audio long enough to be split into chunks, because each chunk has its own values.</p>
+</section>
+<section id="b-long-audio">
+<h2 data-eq="97">Long Audio</h2>
+<p data-eq="98">Whisper reads at most 30 seconds of audio in one request: the feature extractor works on a fixed 30-second mel window and drops everything past it.
+In SGLang-Omni, we transcribe longer uploads in chunks by splitting the audio at the quietest point near each 30-second boundary,
+running each chunk as its own engine request, and joining the transcripts back in order. By default, chunks decode independently and the caller’s
+<code class="docutils literal notranslate"><span class="pre">prompt</span></code> is sent to each chunk. Setting <code class="docutils literal notranslate"><span class="pre">condition_on_previous_text</span></code> to <code class="docutils literal notranslate"><span class="pre">true</span></code> makes chunks decode sequentially: the caller prompt conditions the
+first chunk, then each chunk uses the immediately preceding chunk’s decoded text as its prompt. If an enabled chunk contains a sustained repeated
+character cycle, it is retried once without previous context; the first result is discarded, and the retry result conditions the next chunk.
+The detector checks periods of 8–128 normalized letter, number, or combining-mark characters repeated at least three times. It does not
+depend on whitespace-delimited words, so it also covers languages without reliable word boundaries. A single Latin-script word repeated three
+times is excluded to preserve literal repetition. The three-copy threshold caught the observed pathological loops while producing zero retries
+on the submitted TED-LIUM evaluation; it remains a conservative recovery heuristic rather than a transcription guarantee.</p>
+<p data-eq="99">This opt-in is not identical to OpenAI Whisper’s <code class="docutils literal notranslate"><span class="pre">condition_on_previous_text=True</span></code>: OpenAI Whisper carries decoded token history across internal
+windows and can reset that history during fallback, while SGLang-Omni currently passes the previous server chunk’s decoded text. The current
+TED-LIUM evaluation did not show an accuracy or throughput advantage from enabling this implementation, so it remains disabled by default.
+Changing the default or implementing token-level parity should be evaluated in a separate PR.</p>
+<p data-eq="100">The behavior follows two kinds of values.</p>
+<p data-eq="101">The scheduling policy is yours to tune, with dotted flags or the matching
+YAML keys:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="102"><th class="head"><p>Name</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="103"><td><p><code class="docutils literal notranslate"><span class="pre">--audio_chunking.max_audio_clip_s</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">30</span></code></p></td>
+<td><p>Longest clip we send to the engine in one request, and therefore the chunk length. Unlike Qwen3-ASR you can only lower it: 30s is the hard edge of the model’s mel window.</p></td>
+</tr>
+<tr class="row-odd" data-eq="104"><td><p><code class="docutils literal notranslate"><span class="pre">--audio_chunking.max_concurrent_chunks</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">8</span></code></p></td>
+<td><p>Per-request concurrency cap used while chunks are independent. When previous-text conditioning is enabled, one request’s Whisper chunks decode in order while chunks from different requests can still batch together.</p></td>
+</tr>
+<tr class="row-even" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">--audio_chunking.max_total_audio_s</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">3600</span></code></p></td>
+<td><p>Upper limit on one upload; you get HTTP 400 above it. It bounds a single decoded waveform, not the total across uploads; that is the next knob’s job.</p></td>
+</tr>
+<tr class="row-odd" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">--audio_chunking.max_concurrent_long_audio_requests</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">max_running_requests</span> <span class="pre">//</span> <span class="pre">(2</span> <span class="pre">×</span> <span class="pre">max_concurrent_chunks)</span></code>, at least 1; <code class="docutils literal notranslate"><span class="pre">4</span></code> with the stock defaults</p></td>
+<td><p>How many long uploads the server admits at once. A long upload past the cap gets HTTP 503 instead of queueing; short uploads are never gated. The slot is taken before the upload is decoded and returned when its chunks are done.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="107">The last knob is the aggregate guard: decoded waveforms held at once are at
+most <code class="docutils literal notranslate"><span class="pre">max_concurrent_long_audio_requests</span> <span class="pre">×</span> <span class="pre">max_total_audio_s</span> <span class="pre">×</span> <span class="pre">16000</span> <span class="pre">×</span> <span class="pre">4</span></code>
+bytes (decoding itself has transient peaks above that), and long audio holds
+at most
+<code class="docutils literal notranslate"><span class="pre">max_concurrent_long_audio_requests</span> <span class="pre">×</span> <span class="pre">max_concurrent_chunks</span></code> engine slots at
+once. The default keeps that product at half of
+<code class="docutils literal notranslate"><span class="pre">--asr.engine.max_running_requests</span></code>; an explicit value whose product reaches
+<code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> logs a warning at startup, since short requests would
+then queue behind long audio whenever it is saturated.</p>
+<p data-eq="108">The model properties are ClassVars on <code class="docutils literal notranslate"><span class="pre">WhisperASRPipelineConfig</span></code>; no
+configuration path reaches them:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="109"><th class="head"><p>Name</p></th>
+<th class="head"><p>Value</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="110"><td><p><code class="docutils literal notranslate"><span class="pre">allow_audio_chunking</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Whisper transcribes an isolated chunk correctly, so chunking is on.</p></td>
+</tr>
+<tr class="row-odd" data-eq="111"><td><p><code class="docutils literal notranslate"><span class="pre">max_native_clip_s</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">30</span></code></p></td>
+<td><p>The mel-window edge. Streaming cannot chunk, so <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> takes audio up to 30s and gets HTTP 400 above that.</p></td>
+</tr>
+<tr class="row-even" data-eq="112"><td><p><code class="docutils literal notranslate"><span class="pre">min_tail_s</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p>Shortest final chunk worth transcribing; if the tail would be shorter, we move the previous cut earlier to absorb it, which keeps Whisper from hallucinating on very short clips.</p></td>
+</tr>
+<tr class="row-odd" data-eq="113"><td><p><code class="docutils literal notranslate"><span class="pre">condition_on_previous_text</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Whether Whisper serializes chunks and conditions each chunk on the preceding decoded text. Disabled chunks remain independent and can use the per-request concurrency cap.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="b-benchmarking">
+<h2 data-eq="114">Benchmarking</h2>
+<p data-eq="115">Use the shared SeedTTS benchmark for end-to-end concurrency, WER, latency, and throughput:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="116"><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>openai/whisper-base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">128</span><span class="w"> </span>--concurrency<span class="w"> </span><span class="m">1</span>,2,4,8,16,32<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--repeats<span class="w"> </span><span class="m">5</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span>--output-dir<span class="w"> </span>whisper_concurrency
+</pre></div>
+</div>
+<p data-eq="117">To reproduce the async-decode comparison below, resolve the pinned checkpoint and start each mode separately on the same GPU:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="118"><span></span><span class="nv">MODEL_REVISION</span><span class="o">=</span>06f233fe06e710322aca913c1bc4249a0d71fce1
+<span class="nv">MODEL_PATH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>
+<span class="w">  </span>hf<span class="w"> </span>download<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="s2">"</span><span class="nv">$MODEL_REVISION</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--quiet
+<span class="k">)</span><span class="s2">"</span>
+
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span><span class="s2">"</span><span class="nv">$MODEL_PATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.30<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+
+<span class="c1"># Replace the command above with this one for the synchronous baseline.</span>
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span><span class="s2">"</span><span class="nv">$MODEL_PATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.30<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.enable_async_decode<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="119">Run the same client command once per mode, changing only the output directory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="120"><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-revision<span class="w"> </span>06f233fe06e710322aca913c1bc4249a0d71fce1<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--revision<span class="w"> </span>27f4c1adee83b5b29b7c4b375f6b976324bda308<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,2,4,8,16,32,64<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">dtype</span><span class="o">=</span>float16<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">cuda_graph</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">torch_compile</span><span class="o">=</span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">max_running_requests</span><span class="o">=</span><span class="m">64</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">mem_fraction_static</span><span class="o">=</span><span class="m">0</span>.30<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--fingerprint<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>whisper_async
+</pre></div>
+</div>
+</section>
+<section id="b-benchmark-results">
+<h2 data-eq="121">Benchmark Results</h2>
+<p data-eq="122">The following W-PR1 results used the 20-sample SeedTTS EN subset on a single H200 with <code class="docutils literal notranslate"><span class="pre">openai/whisper-base</span></code> in FP16. Each mode ran one discarded warmup and three measured repeats per concurrency.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="123"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Eager req/s</p></th>
+<th class="head text-right"><p>CUDA Graph req/s</p></th>
+<th class="head text-right"><p>Throughput gain</p></th>
+<th class="head text-right"><p>Eager mean latency (s)</p></th>
+<th class="head text-right"><p>CUDA Graph mean latency (s)</p></th>
+<th class="head text-right"><p>Corpus WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="124"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>19.57</p></td>
+<td class="text-right"><p>20.29</p></td>
+<td class="text-right"><p>3.7%</p></td>
+<td class="text-right"><p>0.051</p></td>
+<td class="text-right"><p>0.049</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-odd" data-eq="125"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>28.41</p></td>
+<td class="text-right"><p>30.87</p></td>
+<td class="text-right"><p>8.7%</p></td>
+<td class="text-right"><p>0.070</p></td>
+<td class="text-right"><p>0.065</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-even" data-eq="126"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>37.90</p></td>
+<td class="text-right"><p>41.70</p></td>
+<td class="text-right"><p>10.0%</p></td>
+<td class="text-right"><p>0.104</p></td>
+<td class="text-right"><p>0.094</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-odd" data-eq="127"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>42.10</p></td>
+<td class="text-right"><p>49.00</p></td>
+<td class="text-right"><p>16.4%</p></td>
+<td class="text-right"><p>0.185</p></td>
+<td class="text-right"><p>0.158</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="128">All 480 W-PR1 measured requests completed successfully. Corpus WER was unchanged across eager and CUDA Graph modes at every concurrency.</p>
+<p data-eq="129">The following W-PR2 results were measured separately on the same H200 and 20-sample subset with five measured repeats plus one discarded warmup per concurrency. The baseline used one request-build worker with coalescing disabled; the attribution run used two workers with coalescing disabled; the optimized run used two workers, a batch target of two, and a pending-build-aware 6 ms deadline.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="130"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Baseline req/s</p></th>
+<th class="head text-right"><p>Two workers req/s</p></th>
+<th class="head text-right"><p>Coalesced req/s</p></th>
+<th class="head text-right"><p>Total gain</p></th>
+<th class="head text-right"><p>Gate gain</p></th>
+<th class="head text-right"><p>Baseline latency (s)</p></th>
+<th class="head text-right"><p>Coalesced latency (s)</p></th>
+<th class="head text-right"><p>Corpus WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="131"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>21.04</p></td>
+<td class="text-right"><p>22.51</p></td>
+<td class="text-right"><p>22.46</p></td>
+<td class="text-right"><p>6.8%</p></td>
+<td class="text-right"><p>-0.3%</p></td>
+<td class="text-right"><p>0.047</p></td>
+<td class="text-right"><p>0.044</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-odd" data-eq="132"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>30.45</p></td>
+<td class="text-right"><p>36.68</p></td>
+<td class="text-right"><p>41.96</p></td>
+<td class="text-right"><p>37.8%</p></td>
+<td class="text-right"><p>14.4%</p></td>
+<td class="text-right"><p>0.066</p></td>
+<td class="text-right"><p>0.047</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-even" data-eq="133"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>40.24</p></td>
+<td class="text-right"><p>55.62</p></td>
+<td class="text-right"><p>62.83</p></td>
+<td class="text-right"><p>56.2%</p></td>
+<td class="text-right"><p>13.0%</p></td>
+<td class="text-right"><p>0.097</p></td>
+<td class="text-right"><p>0.063</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-odd" data-eq="134"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>48.03</p></td>
+<td class="text-right"><p>75.93</p></td>
+<td class="text-right"><p>82.15</p></td>
+<td class="text-right"><p>71.0%</p></td>
+<td class="text-right"><p>8.2%</p></td>
+<td class="text-right"><p>0.161</p></td>
+<td class="text-right"><p>0.092</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="135">All 1,200 measured requests completed successfully. Corpus WER remained 0.0415 in all three modes and at every concurrency. Logs from the optimized run showed <code class="docutils literal notranslate"><span class="pre">Replaying</span> <span class="pre">Whisper</span> <span class="pre">encoder</span> <span class="pre">CUDA</span> <span class="pre">graph</span> <span class="pre">batch=2</span> <span class="pre">request_batch=2</span></code> and prefill batches with two sequences and 3,008 new tokens.</p>
+<p data-eq="136">The async-decode comparison used the 128-sample SeedTTS EN subset on the same H200 with <code class="docutils literal notranslate"><span class="pre">openai/whisper-large-v3</span></code> in FP16 (collected with <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> enabled), one discarded warmup, and three measured repeats per concurrency. The baseline disabled async decode; all other serving settings, including the 6,144-token prefill budget, were identical.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="137"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Sync req/s</p></th>
+<th class="head text-right"><p>Async req/s</p></th>
+<th class="head text-right"><p>Throughput change</p></th>
+<th class="head text-right"><p>Sync P95 (s)</p></th>
+<th class="head text-right"><p>Async P95 (s)</p></th>
+<th class="head text-right"><p>P95 change</p></th>
+<th class="head text-right"><p>Corpus WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="138"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>11.26</p></td>
+<td class="text-right"><p>11.44</p></td>
+<td class="text-right"><p>+1.6%</p></td>
+<td class="text-right"><p>0.117</p></td>
+<td class="text-right"><p>0.115</p></td>
+<td class="text-right"><p>-1.7%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-odd" data-eq="139"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>18.45</p></td>
+<td class="text-right"><p>19.53</p></td>
+<td class="text-right"><p>+5.8%</p></td>
+<td class="text-right"><p>0.140</p></td>
+<td class="text-right"><p>0.133</p></td>
+<td class="text-right"><p>-5.4%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-even" data-eq="140"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>27.40</p></td>
+<td class="text-right"><p>29.35</p></td>
+<td class="text-right"><p>+7.1%</p></td>
+<td class="text-right"><p>0.197</p></td>
+<td class="text-right"><p>0.185</p></td>
+<td class="text-right"><p>-6.2%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-odd" data-eq="141"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>38.77</p></td>
+<td class="text-right"><p>40.88</p></td>
+<td class="text-right"><p>+5.4%</p></td>
+<td class="text-right"><p>0.285</p></td>
+<td class="text-right"><p>0.268</p></td>
+<td class="text-right"><p>-6.2%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-even" data-eq="142"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>55.59</p></td>
+<td class="text-right"><p>57.90</p></td>
+<td class="text-right"><p>+4.2%</p></td>
+<td class="text-right"><p>0.396</p></td>
+<td class="text-right"><p>0.366</p></td>
+<td class="text-right"><p>-7.6%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-odd" data-eq="143"><td class="text-right"><p>32</p></td>
+<td class="text-right"><p>66.47</p></td>
+<td class="text-right"><p>69.91</p></td>
+<td class="text-right"><p>+5.2%</p></td>
+<td class="text-right"><p>0.691</p></td>
+<td class="text-right"><p>0.639</p></td>
+<td class="text-right"><p>-7.6%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="144">All 4,608 measured requests across both modes completed successfully, and all 2,304 paired transcripts matched exactly. Batch size 1 uses the synchronous fast path, so its 1.6% difference is run-to-run noise rather than async work. At concurrency 32, request-stage profiling measured 614.3 ms synchronous versus 585.5 ms asynchronous P95 from prefill completion to request completion. A separate async-only <code class="docutils literal notranslate"><span class="pre">openai/whisper-base</span></code> budget comparison showed why 6,144 is the default: relative to 4,096, scheduler queue P95 fell from 92.2 ms to 52.2 ms and throughput rose from 134.83 to 166.69 req/s.</p>
+</section>
+<section id="b-known-limitations">
+<h2 data-eq="145">Known Limitations</h2>
+<ul class="simple">
+<li><p data-eq="146">Whisper ASR remains experimental. Validate checkpoint-specific accuracy and
+operational behavior before production deployment.</p></li>
+<li><p data-eq="147"><code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> returns a single segment spanning the audio duration; <code class="docutils literal notranslate"><span class="pre">srt</span></code>
+and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> are not supported and return HTTP 400.</p></li>
+<li><p data-eq="148">Encoder CUDA Graph is enabled by default and requires SGLang generation CUDA
+Graph. Validate the selected buckets before production use.</p></li>
+<li><p data-eq="149">Audio encoding runs before LM admission by default
+(<code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size=8</span></code>, <code class="docutils literal notranslate"><span class="pre">request_build_max_workers=8</span></code>). Set
+<code class="docutils literal notranslate"><span class="pre">enable_pre_lm_encoder:</span> <span class="pre">false</span></code> under <code class="docutils literal notranslate"><span class="pre">stages.asr.factory</span></code> to run the
+encoder inside prefill again.</p></li>
+<li><p data-eq="150">The pre-LM encoder cache (<code class="docutils literal notranslate"><span class="pre">pre_lm_cache_max_entries=1024</span></code>) keeps its
+entries in page-locked (pinned) host memory so device-to-host and
+host-to-device copies run asynchronously on the DMA path instead of
+blocking a worker thread through a pageable bounce buffer. The whole
+budget (<code class="docutils literal notranslate"><span class="pre">entries</span> <span class="pre">×</span> <span class="pre">3.84</span> <span class="pre">MB</span></code> for large-v3, <code class="docutils literal notranslate"><span class="pre">≈3.9</span> <span class="pre">GB</span></code>) is locked at start-up
+and cannot be swapped; size container memory limits accordingly, or set
+<code class="docutils literal notranslate"><span class="pre">pre_lm_cache_pin_host_memory:</span> <span class="pre">false</span></code> to fall back to pageable memory.</p></li>
+<li><p data-eq="151">Prefill budget defaults to 6,144 tokens (<code class="docutils literal notranslate"><span class="pre">⌊6144/1500⌋=4</span></code>) under atomic
+admission (<code class="docutils literal notranslate"><span class="pre">chunked_prefill_size=0</span></code>). This caps LM-side prefill batching
+independently of the pre-LM encoder batch limit.</p></li>
+<li><p data-eq="152">Chunked prefill stays disabled because the Whisper encoder prefix must be
+admitted atomically. Requests that exceed the current prefill budget wait
+for the next batch instead of splitting the encoder prefix.</p></li>
+<li><p data-eq="153">First startup captures CUDA graphs; enabling <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.enable_torch_compile</span></code> can add several minutes to first startup.</p></li>
+<li><p data-eq="154">The endpoint accepts one uploaded file per request.</p></li>
+<li><p data-eq="155">Audio is resampled to 16 kHz before transcription.</p></li>
+<li><p data-eq="156"><code class="docutils literal notranslate"><span class="pre">prompt</span></code> conditions decoding via Whisper prev-context tokens. Only the last
+223 prompt tokens are kept (224 prev-context tokens including
+<code class="docutils literal notranslate"><span class="pre">&lt;|startofprev|&gt;</span></code>) — fewer when <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> is large, since prompt,
+task prefix, and output share Whisper’s 448-token decoder context.
+<code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> is likewise clamped to that context. The prompt must not
+contain Whisper special tokens.</p></li>
+</ul>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-whisper-asr">
+<h1 data-eq="1">Whisper ASR</h1>
+<p data-eq="2">Whisper ASR checkpoints can be started through the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint. This path remains experimental in the current SGLang-Omni tree; validate checkpoint-specific accuracy and operational behavior before production deployment.</p>
+<section id="h-prerequisites">
+<h2 data-eq="3">Prerequisites</h2>
+<p data-eq="4">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> or <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">Installation - Ascend NPU</span></a>, then download a Whisper checkpoint:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="5"><span></span>hf<span class="w"> </span>download<span class="w"> </span>openai/whisper-large-v3
+</pre></div>
+</div>
+</section>
+<section id="h-ascend-npu">
+<h2 data-eq="6">Ascend NPU</h2>
+<p data-eq="7">Follow <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU Installation</span></a> and use the SGLang/CANN runtime specified in <a class="reference external" href="https://github.com/sgl-project/sglang-omni/blob/main/pyproject_npu.toml">pyproject_npu.toml</a>. Whisper runs on a single Ascend NPU in FP16. Select a device and start the service:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="8"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">ASCEND_RT_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">SGLANG_OMNI_PLATFORM_SPEC</span><span class="o">=</span>sglang_omni.platforms.npu.NPUOmniPlatform
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="9">Pipeline startup defaults to <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.50</span></code> on NPU and <code class="docutils literal notranslate"><span class="pre">0.85</span></code> elsewhere. Set <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.mem_fraction_static</span></code> in a pipeline YAML to override this budget; explicit values take precedence, including <code class="docutils literal notranslate"><span class="pre">0.85</span></code> on NPU. Direct Python calls to <code class="docutils literal notranslate"><span class="pre">create_sglang_whisper_asr_executor</span></code> bypass pipeline configuration and retain the original <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">float</span> <span class="pre">=</span> <span class="pre">0.85</span></code> default; pass <code class="docutils literal notranslate"><span class="pre">0.50</span></code> explicitly when needed.</p>
+<p data-eq="10">NPU decode graphs are disabled by default so Whisper can use the existing attention backend with ordinary decode. Prefill graph and compilation settings are preserved. Explicit graph overrides retain their precedence, but re-enabling NPU decode graphs is outside the validated scope. Ordinary decode can reduce throughput.</p>
+<p data-eq="11">The encoder uses NPU SDPA; the encoder CUDA Graph and optional dense-prefill optimizations described below apply to CUDA only.</p>
+</section>
+<section id="h-server-configuration">
+<h2 data-eq="12">Server Configuration</h2>
+<p data-eq="13">Whisper ASR runs a single ASR stage on one GPU/Ascend NPU.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="14"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="15">For Intel XPU installation and launch, see the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#whisper-asr-speech-to-text-single-xpu"><span class="std std-ref">Whisper XPU recipe</span></a>.</p>
+</section>
+<section id="h-encoder-cuda-graph">
+<h2 data-eq="16">Encoder CUDA Graph</h2>
+<p data-eq="17">The encoder CUDA Graph is enabled by default. With pre-LM encoding (the default), capture buckets follow <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> (8), so batches <strong>1/2/4/8</strong> are captured. <code class="docutils literal notranslate"><span class="pre">request_build_max_workers</span></code> defaults to 8, matching Qwen3-ASR and Fun-ASR. When <code class="docutils literal notranslate"><span class="pre">enable_pre_lm_encoder</span></code> is false, buckets follow the atomic prefill budget (<code class="docutils literal notranslate"><span class="pre">6144</span> <span class="pre">//</span> <span class="pre">1500</span> <span class="pre">=</span> <span class="pre">4</span></code>). To use eager encoder execution, override the pipeline configuration:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="18"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">WhisperASRPipelineConfig</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">whisper</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai/whisper-large-v3-turbo</span>
+
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_encoder_cuda_graph</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</pre></div>
+</div>
+<p data-eq="19">The graph is captured after SGLang’s generation graphs. With pre-LM off, raise <code class="docutils literal notranslate"><span class="pre">max_prefill_tokens</span></code> before configuring larger LM-side buckets (12/16). Each request uses the smallest captured bucket that fits its batch. Requests larger than every captured bucket, with a different feature shape, or without a successful capture run eagerly. Startup and first-replay logs identify the captured and executed buckets.</p>
+</section>
+<section id="h-breakable-prefill-cuda-graph">
+<h2 data-eq="20">Breakable Prefill CUDA Graph</h2>
+<p data-eq="21">The decoder body uses SGLang’s breakable prefill CUDA Graph backend by default.
+Whisper encoder states and cross-attention K/V are prepared outside the captured
+decoder body. The default capture ladder stops at the largest aggregate decoder
+token count atomic admission can form. The cap considers every reachable request
+count because a batch of more, shorter prompts can contain more decoder tokens
+than a batch sized from the longest possible request. With the default 6,144
+budget, 1,500 encoder placeholders, and at most 232 decoder tokens per request,
+the cap is 696. Startup logs report the capture cost and confirm the active
+buckets with <code class="docutils literal notranslate"><span class="pre">prefill</span> <span class="pre">CUDA</span> <span class="pre">graphs</span> <span class="pre">attested</span></code>.</p>
+<p data-eq="22">The current benchmark results were collected with
+<code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs_prefill=256</span></code>. To reproduce that capture profile and limit
+startup time and GPU memory, set the prefill graph cap explicitly:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="23"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">cuda_graph_max_bs_prefill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">256</span>
+</pre></div>
+</div>
+<p data-eq="24">Whisper runs three independently configured graph planes, each bucketed on its
+own axis; cross-attention K/V is written once per request between the first
+two and only read afterwards:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="25"><th class="head"><p>plane</p></th>
+<th class="head"><p>bucket axis</p></th>
+<th class="head"><p>config</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="26"><td><p>encoder forward</p></td>
+<td><p>batch size</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">enable_encoder_cuda_graph</span></code>, encoder graph buckets</p></td>
+</tr>
+<tr class="row-odd" data-eq="27"><td><p>decoder prefill body</p></td>
+<td><p>aggregate prefill tokens</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">cuda_graph_backend_prefill</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda_graph_bs_prefill</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="28"><td><p>decoder decode</p></td>
+<td><p>batch size</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">cuda_graph_bs</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="29">Disabling one plane leaves the other two active.</p>
+<p data-eq="30">To disable only the prefill graph while keeping decode and encoder CUDA Graphs
+enabled, override the ASR stage:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="31"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">WhisperASRPipelineConfig</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">whisper</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai/whisper-large-v3</span>
+
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">cuda_graph_backend_prefill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">disabled</span>
+</pre></div>
+</div>
+</section>
+<section id="h-prefill-coalescing">
+<h2 data-eq="32">Prefill Coalescing</h2>
+<p data-eq="33">Whisper builds requests with eight worker threads by default, matching other pre-LM ASR pipelines. The coalescing gate targets two requests, while the default 6,144-token atomic budget lets the LM scheduler admit up to four 1,504-token Whisper requests together. A partial batch waits for at most 6 ms only while another request build is pending; a single request and a partial batch with no remaining build work are released immediately.</p>
+<p data-eq="34"><code class="docutils literal notranslate"><span class="pre">request_build_max_pending</span></code> bounds submitted request-build futures, not the request backlog. When <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> is unset, requests beyond that pending-build limit remain queued for later construction. Setting <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> retains the configured finite-queue rejection behavior.</p>
+<p data-eq="35">Use <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests</span></code> and <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> to tune the gate. Set <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests:</span> <span class="pre">0</span></code> to disable only coalescing, or also set <code class="docutils literal notranslate"><span class="pre">request_build_max_workers:</span> <span class="pre">1</span></code> to restore the pre-optimization request-build path:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="36"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">request_build_max_workers</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">      </span><span class="nt">prefill_coalesce_requests</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span>
+</pre></div>
+</div>
+</section>
+<section id="h-async-decode">
+<h2 data-eq="37">Async Decode</h2>
+<p data-eq="38">Whisper enables the shared one-step-lookahead decode path at every batch size, including a single request. It overlaps the current decode step’s GPU work with the previous step’s host-side result processing. The default running-request limit is 64. Disable async decode on the stage to compare against synchronous decode or diagnose a request lifecycle issue:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="39"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.enable_async_decode<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+</section>
+<section id="h-speculative-decoding">
+<h2 data-eq="40">Speculative Decoding</h2>
+<p data-eq="41">Whisper large-v3 can draft with <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Whisper-large-v3-distil-draft">wilsonzheng0327/Whisper-large-v3-distil-draft</a>, distil-large-v3 fine-tuned on large-v3’s own transcripts in English, Chinese, Japanese and Cantonese. The draft shares the target’s encoder, so it reads the target’s encoder states through its own two-layer decoder. Each round it proposes <code class="docutils literal notranslate"><span class="pre">speculative_num_steps</span></code> tokens (7 by default) and the target checks them in one forward:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="42"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/whisper_large_v3_speculative.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="43">A request with a positive <code class="docutils literal notranslate"><span class="pre">temperature</span></code> samples under the draft: each draft token is accepted with probability min(1, p/q), the target’s probability over the draft’s, and the first rejected one is redrawn from the remainder, so the transcript follows the same distribution as without the draft. On the 1,000 English clips below at temperature 0.7, WER was 4.21% to 4.35% across three runs with the draft and 4.28% to 4.44% without it, the draft accepted 6.2 tokens per round, and throughput rose 13% at concurrency 1 and 12% at 8. Segment timestamps (<code class="docutils literal notranslate"><span class="pre">srt</span></code>, <code class="docutils literal notranslate"><span class="pre">vtt</span></code>) apply Whisper’s timestamp rules to every draft and verify token, and 299 of 300 <code class="docutils literal notranslate"><span class="pre">srt</span></code> files matched the server without the draft byte for byte. The draft was trained without timestamps and accepts about 4.7 tokens per round on them, so <code class="docutils literal notranslate"><span class="pre">srt</span></code> is 14% slower than without the draft at concurrency 1 and 4% faster at 8. It runs synchronously, so async decode is off. Like standard Whisper serving, speculative decoding leaves <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> disabled by default; when <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.enable_torch_compile:</span> <span class="pre">true</span></code> was enabled previously, first startup compiled the verify graphs for every decode batch size (about 14 minutes on an H200 cold, or 6 minutes with a warm compile cache).</p>
+<p data-eq="44">The config also sets <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size:</span> <span class="pre">2</span></code>. A draft scheduler pass is longer, so requests reach the encoder in bigger groups, and every clip in a group waits for the whole group. On one H100 with fresh SeedTTS Chinese clips at concurrency 16, over two runs each, the mean first streamed text was 142 to 146 ms with the default 8 and 124 ms with 2 (83 ms without a draft), and throughput rose from 67–69 to 72–73 req/s. On one H200 with the fresh English audio of the table below, over two runs each, draft throughput rose from 71–72 to 82–83 req/s at concurrency 32 and from 76–78 to 91–92 at 64 with 2, and p95 latency fell about 11%.</p>
+<p data-eq="45">Send the form field <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> (<code class="docutils literal notranslate"><span class="pre">spec_accept_length</span></code>, <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code>, the draft counts and the per-verify histogram) on <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses and on the streamed <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event. Audio long enough to be transcribed in chunks returns its chunks’ counts summed, with <code class="docutils literal notranslate"><span class="pre">spec_accept_length</span></code> as the upload’s output tokens per verify.</p>
+<p data-eq="46">On one H200 with the default 64 running requests, <code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size</span></code> 8, and <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.enable_torch_compile:</span> <span class="pre">true</span></code>, 1,000 English clips of 1 to 16 s (pipecat-ai/stt-benchmark-data), one warmup and one measured pass per concurrency, against the same server without a draft. Fresh audio misses the encoder cache on every request; repeated audio is the warmup’s clips again, so every request reuses its cached encoder output:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="47"><th class="head"><p>Audio</p></th>
+<th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>No draft req/s</p></th>
+<th class="head text-right"><p>Draft req/s</p></th>
+<th class="head text-right"><p>Throughput gain</p></th>
+<th class="head text-right"><p>No draft p95 latency (s)</p></th>
+<th class="head text-right"><p>Draft p95 latency (s)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="48"><td><p>Fresh</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>8.76</p></td>
+<td class="text-right"><p>11.14</p></td>
+<td class="text-right"><p>27%</p></td>
+<td class="text-right"><p>0.151</p></td>
+<td class="text-right"><p>0.125</p></td>
+</tr>
+<tr class="row-odd" data-eq="49"><td><p></p></td>
+<td class="text-right"><p>8</p></td>
+<td class="text-right"><p>35.66</p></td>
+<td class="text-right"><p>40.21</p></td>
+<td class="text-right"><p>13%</p></td>
+<td class="text-right"><p>0.322</p></td>
+<td class="text-right"><p>0.299</p></td>
+</tr>
+<tr class="row-even" data-eq="50"><td><p></p></td>
+<td class="text-right"><p>32</p></td>
+<td class="text-right"><p>64.25</p></td>
+<td class="text-right"><p>69.41</p></td>
+<td class="text-right"><p>8%</p></td>
+<td class="text-right"><p>0.720</p></td>
+<td class="text-right"><p>0.664</p></td>
+</tr>
+<tr class="row-odd" data-eq="51"><td><p></p></td>
+<td class="text-right"><p>64</p></td>
+<td class="text-right"><p>73.19</p></td>
+<td class="text-right"><p>77.19</p></td>
+<td class="text-right"><p>6%</p></td>
+<td class="text-right"><p>1.331</p></td>
+<td class="text-right"><p>1.214</p></td>
+</tr>
+<tr class="row-even" data-eq="52"><td><p>Repeated</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>10.51</p></td>
+<td class="text-right"><p>13.79</p></td>
+<td class="text-right"><p>31%</p></td>
+<td class="text-right"><p>0.132</p></td>
+<td class="text-right"><p>0.106</p></td>
+</tr>
+<tr class="row-odd" data-eq="53"><td><p></p></td>
+<td class="text-right"><p>8</p></td>
+<td class="text-right"><p>43.90</p></td>
+<td class="text-right"><p>53.34</p></td>
+<td class="text-right"><p>22%</p></td>
+<td class="text-right"><p>0.270</p></td>
+<td class="text-right"><p>0.234</p></td>
+</tr>
+<tr class="row-even" data-eq="54"><td><p></p></td>
+<td class="text-right"><p>32</p></td>
+<td class="text-right"><p>84.75</p></td>
+<td class="text-right"><p>117.03</p></td>
+<td class="text-right"><p>38%</p></td>
+<td class="text-right"><p>0.556</p></td>
+<td class="text-right"><p>0.424</p></td>
+</tr>
+<tr class="row-odd" data-eq="55"><td><p></p></td>
+<td class="text-right"><p>64</p></td>
+<td class="text-right"><p>114.63</p></td>
+<td class="text-right"><p>139.59</p></td>
+<td class="text-right"><p>22%</p></td>
+<td class="text-right"><p>0.843</p></td>
+<td class="text-right"><p>0.712</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="56">Corpus WER was 0.0365 in every run and no request failed. The draft accepted 7.0 tokens per round. 994 to 996 of the 1,000 transcripts matched the no-draft run, which matched itself on 995 to 1,000 across the two audio conditions. Fresh audio gains less because the encoder, which the draft does not shorten, is a larger share of each request. The draft’s other languages and long audio, repeated audio, measured on SGLang 0.5.22:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="57"><th class="head"><p>Set</p></th>
+<th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>No draft req/s</p></th>
+<th class="head text-right"><p>Draft req/s</p></th>
+<th class="head text-right"><p>Throughput gain</p></th>
+<th class="head text-right"><p>Error rate, no draft / draft</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="58"><td><p>FLEURS ja test, 300 clips</p></td>
+<td class="text-right"><p>1 / 8 / 32</p></td>
+<td class="text-right"><p>6.35 / 31.68 / 62.34</p></td>
+<td class="text-right"><p>9.13 / 38.52 / 83.87</p></td>
+<td class="text-right"><p>44% / 22% / 35%</p></td>
+<td class="text-right"><p>CER 0.0496 / 0.0495</p></td>
+</tr>
+<tr class="row-odd" data-eq="59"><td><p>FLEURS yue test, 300 clips</p></td>
+<td class="text-right"><p>1 / 8 / 32</p></td>
+<td class="text-right"><p>6.86 / 32.55 / 63.34</p></td>
+<td class="text-right"><p>8.44 / 36.31 / 78.36</p></td>
+<td class="text-right"><p>23% / 12% / 24%</p></td>
+<td class="text-right"><p>CER 0.1074 / 0.1069</p></td>
+</tr>
+<tr class="row-even" data-eq="60"><td><p>LongLibriHeavy 60 s, 200 clips</p></td>
+<td class="text-right"><p>1 / 4</p></td>
+<td class="text-right"><p>3.35 / 9.53</p></td>
+<td class="text-right"><p>4.54 / 12.63</p></td>
+<td class="text-right"><p>36% / 33%</p></td>
+<td class="text-right"><p>WER 0.1021 / 0.1022</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="61">Chinese transcripts are shorter, so the gain is smaller: on 500 SeedTTS ZH clips with 16 running requests, 14% to 18% at concurrency 1 and none at 16. The draft was trained on transcription in these four languages only and has not been measured on translation or on other languages.</p>
+</section>
+<section id="h-transcribe-audio">
+<h2 data-eq="62">Transcribe Audio</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="63"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="64"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
+
+<span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s2">"tests/data/query_to_cars.wav"</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+    <span class="n">resp</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">post</span><span class="p">(</span>
+        <span class="s2">"http://localhost:8000/v1/audio/transcriptions"</span><span class="p">,</span>
+        <span class="n">data</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"model"</span><span class="p">:</span> <span class="s2">"openai/whisper-large-v3"</span><span class="p">,</span>
+            <span class="s2">"response_format"</span><span class="p">:</span> <span class="s2">"json"</span><span class="p">,</span>
+        <span class="p">},</span>
+        <span class="n">files</span><span class="o">=</span><span class="p">{</span><span class="s2">"file"</span><span class="p">:</span> <span class="p">(</span><span class="s2">"query_to_cars.wav"</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="s2">"audio/wav"</span><span class="p">)},</span>
+        <span class="n">timeout</span><span class="o">=</span><span class="mi">300</span><span class="p">,</span>
+    <span class="p">)</span>
+
+<span class="n">resp</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">resp</span><span class="o">.</span><span class="n">json</span><span class="p">()[</span><span class="s2">"text"</span><span class="p">])</span>
+</pre></div>
+</div>
+</section>
+<section id="h-translate-audio">
+<h2 data-eq="65">Translate Audio</h2>
+<p data-eq="66">Whisper multilingual checkpoints can translate source speech to English via
+<code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>. Use a multilingual, non-turbo checkpoint: <code class="docutils literal notranslate"><span class="pre">*.en</span></code>
+checkpoints have no translate task, and <code class="docutils literal notranslate"><span class="pre">whisper-large-v3-turbo</span></code> was distilled
+without it.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="67"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/translations<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">language</span><span class="o">=</span>fr<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<p data-eq="68">For this endpoint, <code class="docutils literal notranslate"><span class="pre">language</span></code> is an optional source-language hint and a
+<strong>SGLang-Omni extension</strong>. OpenAI’s official audio translations request schema
+does not include <code class="docutils literal notranslate"><span class="pre">language</span></code>; the translation target is English in both APIs.
+See the <a class="reference internal" href="../../../basic_usage/audio_translations.html"><span class="std std-doc">audio translation support matrix</span></a>
+for response formats and other ASR models.</p>
+</section>
+<section id="h-request-parameters">
+<h2 data-eq="69">Request Parameters</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="70"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="71"><td><p><code class="docutils literal notranslate"><span class="pre">file</span></code></p></td>
+<td><p>file</p></td>
+<td><p>required</p></td>
+<td><p>Audio file uploaded as multipart form data</p></td>
+</tr>
+<tr class="row-odd" data-eq="72"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
+<td><p>string</p></td>
+<td><p>server default</p></td>
+<td><p>Model identifier</p></td>
+</tr>
+<tr class="mk mk-chg row-even" data-mk="h-29955"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Source language, such as <code class="docutils literal notranslate"><span class="pre">fr</span></code>; unset, it is detected from the audio. On translations this is a SGLang-Omni extension</p></td>
+</tr>
+<tr class="row-odd" data-eq="73"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Optional text used as Whisper prev-context conditioning</p></td>
+</tr>
+<tr class="row-even" data-eq="74"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, raw <code class="docutils literal notranslate"><span class="pre">text</span></code>, <code class="docutils literal notranslate"><span class="pre">srt</span></code>, or <code class="docutils literal notranslate"><span class="pre">vtt</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="75"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Sampling temperature; defaults to greedy decoding. A negative value returns HTTP 422</p></td>
+</tr>
+<tr class="row-even" data-eq="76"><td><p><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
+<td><p>Above 1, makes tokens already in the transcript less likely; above 0, at most 2</p></td>
+</tr>
+<tr class="row-odd" data-eq="77"><td><p><code class="docutils literal notranslate"><span class="pre">beam_width</span></code></p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p>Beam search width, 1 to 16; above 1 the response carries the N-best (see <a class="reference internal" href="#h-beam-search"><span class="std std-ref">Beam Search</span></a>)</p></td>
+</tr>
+<tr class="row-even" data-eq="78"><td><p><code class="docutils literal notranslate"><span class="pre">beam_search_diversity_rate</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Ranking-only diversity bonus for beam search</p></td>
+</tr>
+<tr class="row-odd" data-eq="79"><td><p><code class="docutils literal notranslate"><span class="pre">beam_search_length_penalty</span></code></p></td>
+<td><p>float</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
+<td><p>Beam search length penalty, from -10 to 10; <code class="docutils literal notranslate"><span class="pre">0</span></code> ranks hypotheses by their raw log-probability</p></td>
+</tr>
+<tr class="row-even" data-eq="80"><td><p><code class="docutils literal notranslate"><span class="pre">beam_search_early_stopping</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>When beam search stops: <code class="docutils literal notranslate"><span class="pre">false</span></code>, <code class="docutils literal notranslate"><span class="pre">true</span></code> or <code class="docutils literal notranslate"><span class="pre">never</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="81"><td><p><code class="docutils literal notranslate"><span class="pre">return_no_speech_prob</span></code></p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Return <code class="docutils literal notranslate"><span class="pre">sglext.no_speech_prob</span></code> (see <a class="reference internal" href="#h-no-speech-and-language-probabilities"><span class="std std-ref">No-Speech and Language Probabilities</span></a>)</p></td>
+</tr>
+<tr class="mk mk-chg row-even" data-mk="h-34237"><td><p><code class="docutils literal notranslate"><span class="pre">return_language_probability</span></code></p></td>
+<td><p>bool</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Return <code class="docutils literal notranslate"><span class="pre">sglext.language_probability</span></code> and <code class="docutils literal notranslate"><span class="pre">sglext.language</span></code> (see <a class="reference internal" href="#h-no-speech-and-language-probabilities"><span class="std std-ref">No-Speech and Language Probabilities</span></a>)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="82">The serving route selects the internal <code class="docutils literal notranslate"><span class="pre">task</span></code> from the endpoint (<code class="docutils literal notranslate"><span class="pre">transcribe</span></code>
+or <code class="docutils literal notranslate"><span class="pre">translate</span></code>); it is not a public form field. The route uses the ASR stage
+default unless the pipeline is configured another way. For smoke tests, keep
+the request minimal and use <code class="docutils literal notranslate"><span class="pre">response_format=json</span></code>.</p>
+<p class="mk mk-add" data-mk="h-35485">Without <code class="docutils literal notranslate"><span class="pre">language</span></code>, a transcription first detects it with one extra decoder step on the same audio, which picks the most likely language as openai-whisper’s <code class="docutils literal notranslate"><span class="pre">detect_language</span></code> does, and then transcribes in that language. This holds for greedy, beam and streaming requests; <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> reports the detected language, and so does <code class="docutils literal notranslate"><span class="pre">sglext.language</span></code> with <code class="docutils literal notranslate"><span class="pre">return_language_probability=true</span></code>. Requests take a code such as <code class="docutils literal notranslate"><span class="pre">fr</span></code>; responses name the language, such as <code class="docutils literal notranslate"><span class="pre">french</span></code>, as OpenAI’s <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> does. A long upload detects once, on the first chunk with speech, and every chunk uses that language. English-only (<code class="docutils literal notranslate"><span class="pre">*.en</span></code>) checkpoints transcribe in English. Naming <code class="docutils literal notranslate"><span class="pre">language</span></code> skips the extra step.</p>
+<p data-eq="83">For both transcription and translation, <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> request Whisper’s
+model-derived segment timestamps. Non-streaming subtitle requests are
+supported; <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> with either subtitle format returns HTTP 400.</p>
+</section>
+<section id="h-beam-search">
+<h2 data-eq="84">Beam Search</h2>
+<p data-eq="85">Set <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 1 to decode with beam search. The response keeps the best hypothesis in <code class="docutils literal notranslate"><span class="pre">text</span></code> and returns all <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> hypotheses, best first, in <code class="docutils literal notranslate"><span class="pre">sglext.n_best</span></code>, a SGLang-Omni extension:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="86"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">beam_width</span><span class="o">=</span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="87"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"sglext"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"n_best"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">      </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"cum_logprob"</span><span class="p">:</span><span class="w"> </span><span class="mf">-0.14</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"score"</span><span class="p">:</span><span class="w"> </span><span class="mf">-0.07</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"finish_reason"</span><span class="p">:</span><span class="w"> </span><span class="s2">"stop"</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">"token_ids"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">286</span><span class="p">,</span><span class="w"> </span><span class="mi">50257</span><span class="p">],</span>
+<span class="w">        </span><span class="nt">"token_logprobs"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mf">-0.12</span><span class="p">,</span><span class="w"> </span><span class="mf">-0.02</span><span class="p">]</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">]</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p data-eq="88"><code class="docutils literal notranslate"><span class="pre">token_ids</span></code> and <code class="docutils literal notranslate"><span class="pre">token_logprobs</span></code> list the generated decoder tokens after the prompt (including the ending stop token when <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code> is <code class="docutils literal notranslate"><span class="pre">stop</span></code>) and each token’s unrenormalized log-probability without the diversity bonus (with <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> other than 1, <code class="docutils literal notranslate"><span class="pre">token_logprobs</span></code> and <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> are the penalized values, matching Hugging Face’s beam scores); <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> equals their sum up to float32 rounding, and <code class="docutils literal notranslate"><span class="pre">score</span></code> is <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> divided by the number of generated tokens, which orders the list. Selection and stopping follow Hugging Face <code class="docutils literal notranslate"><span class="pre">generate</span></code> with <code class="docutils literal notranslate"><span class="pre">num_beams</span></code>, <code class="docutils literal notranslate"><span class="pre">length_penalty=1.0</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping=False</span></code>, and every beam gets Whisper’s suppress, begin-suppress and timestamp rules before selection. <code class="docutils literal notranslate"><span class="pre">beam_search_diversity_rate</span></code> adds <code class="docutils literal notranslate"><span class="pre">rate</span> <span class="pre">*</span> <span class="pre">parent_beam_index</span></code> to each candidate’s ranking, where <code class="docutils literal notranslate"><span class="pre">parent_beam_index</span></code> is the previous-step rank (from 0) of the beam the candidate extends, as TensorRT-LLM’s beam search kernel does; the returned log-probabilities exclude the diversity bonus. Set <code class="docutils literal notranslate"><span class="pre">beam_search_diversity_mode=rank</span></code> to add <code class="docutils literal notranslate"><span class="pre">rate</span> <span class="pre">*</span> <span class="pre">(rank_within_parent</span> <span class="pre">%</span> <span class="pre">beam_width)</span></code> instead, the rule #4331 first specified; which of the two transcribes better at a given rate depends on the model.</p>
+<p data-eq="89">Greedy and beam requests share one server and one decode step, and beam requests take the async-decode lookahead as greedy requests do. A beam step selects its candidates on the device when it launches and commits them after it resolves, so a group runs one more step after the step that finishes it, and that step is discarded. A decode step whose batch also holds a timestamped greedy request runs without the lookahead, as it does without beams.</p>
+<p data-eq="90"><code class="docutils literal notranslate"><span class="pre">beam_search_length_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">beam_search_early_stopping</span></code> replace the two Hugging Face defaults above and behave like <code class="docutils literal notranslate"><span class="pre">generate</span></code>’s <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping</span></code>. <code class="docutils literal notranslate"><span class="pre">score</span></code> becomes <code class="docutils literal notranslate"><span class="pre">cum_logprob</span></code> divided by the number of generated tokens raised to the length penalty, so <code class="docutils literal notranslate"><span class="pre">0</span></code> ranks by the raw log-probability. <code class="docutils literal notranslate"><span class="pre">false</span></code> stops once the best running beam, scored at its current length, cannot beat the worst finished hypothesis; <code class="docutils literal notranslate"><span class="pre">true</span></code> stops as soon as <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> hypotheses are finished; <code class="docutils literal notranslate"><span class="pre">never</span></code> scores the running beam at <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> instead when the length penalty is positive. TensorRT-LLM’s defaults, <code class="docutils literal notranslate"><span class="pre">length_penalty=0</span></code> and <code class="docutils literal notranslate"><span class="pre">early_stopping=1</span></code>, are <code class="docutils literal notranslate"><span class="pre">beam_search_length_penalty=0</span></code> and <code class="docutils literal notranslate"><span class="pre">beam_search_early_stopping=true</span></code> here.</p>
+<p data-eq="91"><code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> reaches beam requests the way TensorRT-LLM’s beam search and Hugging Face <code class="docutils literal notranslate"><span class="pre">generate</span></code> apply it: after the log-softmax, the log-probability of a token already in a beam’s sequence, decoder prompt included, is multiplied by the penalty, and the other tokens’ log-probabilities are left as they are. Greedy requests use SGLang’s penalty, which scales the logits before the softmax and counts generated tokens only.</p>
+<p data-eq="92">Beam search returns final transcripts only. These requests return HTTP 400 with <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 1: <code class="docutils literal notranslate"><span class="pre">stream=true</span></code>, <code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0, audio long enough to be split into chunks, <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>, and servers running speculative decoding. A <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 16 also returns 400. <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> carry <code class="docutils literal notranslate"><span class="pre">sglext.n_best</span></code>; <code class="docutils literal notranslate"><span class="pre">srt</span></code>, <code class="docutils literal notranslate"><span class="pre">vtt</span></code> and <code class="docutils literal notranslate"><span class="pre">text</span></code> are plain text and return the best hypothesis only.</p>
+</section>
+<section id="h-no-speech-and-language-probabilities">
+<h2 data-eq="93">No-Speech and Language Probabilities</h2>
+<p data-eq="94">Set <code class="docutils literal notranslate"><span class="pre">return_no_speech_prob=true</span></code> and <code class="docutils literal notranslate"><span class="pre">return_language_probability=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.no_speech_prob</span></code> and <code class="docutils literal notranslate"><span class="pre">sglext.language_probability</span></code>, SGLang-Omni extensions, on greedy and beam requests:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="95"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">beam_width</span><span class="o">=</span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">return_no_speech_prob</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">return_language_probability</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<div class="highlight-json notranslate"><div class="highlight"><pre class="mk mk-chg" data-mk="h-49872"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"sglext"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"n_best"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="err">...</span><span class="p">],</span>
+<span class="w">    </span><span class="nt">"no_speech_prob"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0021</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"language_probability"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.9873</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"language"</span><span class="p">:</span><span class="w"> </span><span class="s2">"english"</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p class="mk mk-chg" data-mk="h-50971">Both come from the decoder’s distribution at <code class="docutils literal notranslate"><span class="pre">&lt;|startoftranscript|&gt;</span></code>, computed from the raw logits during prefill, as openai-whisper computes them. <code class="docutils literal notranslate"><span class="pre">no_speech_prob</span></code> is the probability of the no-speech token over the whole vocabulary. <code class="docutils literal notranslate"><span class="pre">language_probability</span></code> is the probability of the request’s language over the language tokens alone: the <code class="docutils literal notranslate"><span class="pre">language</span></code> the request names, or the detected one when it names none or only detects the language. <code class="docutils literal notranslate"><span class="pre">return_language_probability=true</span></code> also returns that language in <code class="docutils literal notranslate"><span class="pre">sglext.language</span></code>. A request has one value of each, so all hypotheses in <code class="docutils literal notranslate"><span class="pre">sglext.n_best</span></code> share them. A <code class="docutils literal notranslate"><span class="pre">prompt</span></code> sits before <code class="docutils literal notranslate"><span class="pre">&lt;|startoftranscript|&gt;</span></code> and so changes both.</p>
+<p data-eq="96"><code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> carry them on both <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> and <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>. Either field returns HTTP 400 with <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> and with audio long enough to be split into chunks, because each chunk has its own values.</p>
+</section>
+<section id="h-long-audio">
+<h2 data-eq="97">Long Audio</h2>
+<p data-eq="98">Whisper reads at most 30 seconds of audio in one request: the feature extractor works on a fixed 30-second mel window and drops everything past it.
+In SGLang-Omni, we transcribe longer uploads in chunks by splitting the audio at the quietest point near each 30-second boundary,
+running each chunk as its own engine request, and joining the transcripts back in order. By default, chunks decode independently and the caller’s
+<code class="docutils literal notranslate"><span class="pre">prompt</span></code> is sent to each chunk. Setting <code class="docutils literal notranslate"><span class="pre">condition_on_previous_text</span></code> to <code class="docutils literal notranslate"><span class="pre">true</span></code> makes chunks decode sequentially: the caller prompt conditions the
+first chunk, then each chunk uses the immediately preceding chunk’s decoded text as its prompt. If an enabled chunk contains a sustained repeated
+character cycle, it is retried once without previous context; the first result is discarded, and the retry result conditions the next chunk.
+The detector checks periods of 8–128 normalized letter, number, or combining-mark characters repeated at least three times. It does not
+depend on whitespace-delimited words, so it also covers languages without reliable word boundaries. A single Latin-script word repeated three
+times is excluded to preserve literal repetition. The three-copy threshold caught the observed pathological loops while producing zero retries
+on the submitted TED-LIUM evaluation; it remains a conservative recovery heuristic rather than a transcription guarantee.</p>
+<p data-eq="99">This opt-in is not identical to OpenAI Whisper’s <code class="docutils literal notranslate"><span class="pre">condition_on_previous_text=True</span></code>: OpenAI Whisper carries decoded token history across internal
+windows and can reset that history during fallback, while SGLang-Omni currently passes the previous server chunk’s decoded text. The current
+TED-LIUM evaluation did not show an accuracy or throughput advantage from enabling this implementation, so it remains disabled by default.
+Changing the default or implementing token-level parity should be evaluated in a separate PR.</p>
+<p data-eq="100">The behavior follows two kinds of values.</p>
+<p data-eq="101">The scheduling policy is yours to tune, with dotted flags or the matching
+YAML keys:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="102"><th class="head"><p>Name</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="103"><td><p><code class="docutils literal notranslate"><span class="pre">--audio_chunking.max_audio_clip_s</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">30</span></code></p></td>
+<td><p>Longest clip we send to the engine in one request, and therefore the chunk length. Unlike Qwen3-ASR you can only lower it: 30s is the hard edge of the model’s mel window.</p></td>
+</tr>
+<tr class="row-odd" data-eq="104"><td><p><code class="docutils literal notranslate"><span class="pre">--audio_chunking.max_concurrent_chunks</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">8</span></code></p></td>
+<td><p>Per-request concurrency cap used while chunks are independent. When previous-text conditioning is enabled, one request’s Whisper chunks decode in order while chunks from different requests can still batch together.</p></td>
+</tr>
+<tr class="row-even" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">--audio_chunking.max_total_audio_s</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">3600</span></code></p></td>
+<td><p>Upper limit on one upload; you get HTTP 400 above it. It bounds a single decoded waveform, not the total across uploads; that is the next knob’s job.</p></td>
+</tr>
+<tr class="row-odd" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">--audio_chunking.max_concurrent_long_audio_requests</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">max_running_requests</span> <span class="pre">//</span> <span class="pre">(2</span> <span class="pre">×</span> <span class="pre">max_concurrent_chunks)</span></code>, at least 1; <code class="docutils literal notranslate"><span class="pre">4</span></code> with the stock defaults</p></td>
+<td><p>How many long uploads the server admits at once. A long upload past the cap gets HTTP 503 instead of queueing; short uploads are never gated. The slot is taken before the upload is decoded and returned when its chunks are done.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="107">The last knob is the aggregate guard: decoded waveforms held at once are at
+most <code class="docutils literal notranslate"><span class="pre">max_concurrent_long_audio_requests</span> <span class="pre">×</span> <span class="pre">max_total_audio_s</span> <span class="pre">×</span> <span class="pre">16000</span> <span class="pre">×</span> <span class="pre">4</span></code>
+bytes (decoding itself has transient peaks above that), and long audio holds
+at most
+<code class="docutils literal notranslate"><span class="pre">max_concurrent_long_audio_requests</span> <span class="pre">×</span> <span class="pre">max_concurrent_chunks</span></code> engine slots at
+once. The default keeps that product at half of
+<code class="docutils literal notranslate"><span class="pre">--asr.engine.max_running_requests</span></code>; an explicit value whose product reaches
+<code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> logs a warning at startup, since short requests would
+then queue behind long audio whenever it is saturated.</p>
+<p data-eq="108">The model properties are ClassVars on <code class="docutils literal notranslate"><span class="pre">WhisperASRPipelineConfig</span></code>; no
+configuration path reaches them:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="109"><th class="head"><p>Name</p></th>
+<th class="head"><p>Value</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="110"><td><p><code class="docutils literal notranslate"><span class="pre">allow_audio_chunking</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Whisper transcribes an isolated chunk correctly, so chunking is on.</p></td>
+</tr>
+<tr class="row-odd" data-eq="111"><td><p><code class="docutils literal notranslate"><span class="pre">max_native_clip_s</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">30</span></code></p></td>
+<td><p>The mel-window edge. Streaming cannot chunk, so <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> takes audio up to 30s and gets HTTP 400 above that.</p></td>
+</tr>
+<tr class="row-even" data-eq="112"><td><p><code class="docutils literal notranslate"><span class="pre">min_tail_s</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p>Shortest final chunk worth transcribing; if the tail would be shorter, we move the previous cut earlier to absorb it, which keeps Whisper from hallucinating on very short clips.</p></td>
+</tr>
+<tr class="row-odd" data-eq="113"><td><p><code class="docutils literal notranslate"><span class="pre">condition_on_previous_text</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Whether Whisper serializes chunks and conditions each chunk on the preceding decoded text. Disabled chunks remain independent and can use the per-request concurrency cap.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="h-benchmarking">
+<h2 data-eq="114">Benchmarking</h2>
+<p data-eq="115">Use the shared SeedTTS benchmark for end-to-end concurrency, WER, latency, and throughput:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="116"><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>openai/whisper-base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">128</span><span class="w"> </span>--concurrency<span class="w"> </span><span class="m">1</span>,2,4,8,16,32<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--repeats<span class="w"> </span><span class="m">5</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span>--output-dir<span class="w"> </span>whisper_concurrency
+</pre></div>
+</div>
+<p data-eq="117">To reproduce the async-decode comparison below, resolve the pinned checkpoint and start each mode separately on the same GPU:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="118"><span></span><span class="nv">MODEL_REVISION</span><span class="o">=</span>06f233fe06e710322aca913c1bc4249a0d71fce1
+<span class="nv">MODEL_PATH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>
+<span class="w">  </span>hf<span class="w"> </span>download<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--revision<span class="w"> </span><span class="s2">"</span><span class="nv">$MODEL_REVISION</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--quiet
+<span class="k">)</span><span class="s2">"</span>
+
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span><span class="s2">"</span><span class="nv">$MODEL_PATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.30<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+
+<span class="c1"># Replace the command above with this one for the synchronous baseline.</span>
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span><span class="s2">"</span><span class="nv">$MODEL_PATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.30<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.enable_async_decode<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="119">Run the same client command once per mode, changing only the output directory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="120"><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model<span class="w"> </span>openai/whisper-large-v3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-revision<span class="w"> </span>06f233fe06e710322aca913c1bc4249a0d71fce1<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--revision<span class="w"> </span>27f4c1adee83b5b29b7c4b375f6b976324bda308<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,2,4,8,16,32,64<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">dtype</span><span class="o">=</span>float16<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">cuda_graph</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">torch_compile</span><span class="o">=</span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">max_running_requests</span><span class="o">=</span><span class="m">64</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--server-info<span class="w"> </span><span class="nv">mem_fraction_static</span><span class="o">=</span><span class="m">0</span>.30<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--fingerprint<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>whisper_async
+</pre></div>
+</div>
+</section>
+<section id="h-benchmark-results">
+<h2 data-eq="121">Benchmark Results</h2>
+<p data-eq="122">The following W-PR1 results used the 20-sample SeedTTS EN subset on a single H200 with <code class="docutils literal notranslate"><span class="pre">openai/whisper-base</span></code> in FP16. Each mode ran one discarded warmup and three measured repeats per concurrency.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="123"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Eager req/s</p></th>
+<th class="head text-right"><p>CUDA Graph req/s</p></th>
+<th class="head text-right"><p>Throughput gain</p></th>
+<th class="head text-right"><p>Eager mean latency (s)</p></th>
+<th class="head text-right"><p>CUDA Graph mean latency (s)</p></th>
+<th class="head text-right"><p>Corpus WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="124"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>19.57</p></td>
+<td class="text-right"><p>20.29</p></td>
+<td class="text-right"><p>3.7%</p></td>
+<td class="text-right"><p>0.051</p></td>
+<td class="text-right"><p>0.049</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-odd" data-eq="125"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>28.41</p></td>
+<td class="text-right"><p>30.87</p></td>
+<td class="text-right"><p>8.7%</p></td>
+<td class="text-right"><p>0.070</p></td>
+<td class="text-right"><p>0.065</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-even" data-eq="126"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>37.90</p></td>
+<td class="text-right"><p>41.70</p></td>
+<td class="text-right"><p>10.0%</p></td>
+<td class="text-right"><p>0.104</p></td>
+<td class="text-right"><p>0.094</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-odd" data-eq="127"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>42.10</p></td>
+<td class="text-right"><p>49.00</p></td>
+<td class="text-right"><p>16.4%</p></td>
+<td class="text-right"><p>0.185</p></td>
+<td class="text-right"><p>0.158</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="128">All 480 W-PR1 measured requests completed successfully. Corpus WER was unchanged across eager and CUDA Graph modes at every concurrency.</p>
+<p data-eq="129">The following W-PR2 results were measured separately on the same H200 and 20-sample subset with five measured repeats plus one discarded warmup per concurrency. The baseline used one request-build worker with coalescing disabled; the attribution run used two workers with coalescing disabled; the optimized run used two workers, a batch target of two, and a pending-build-aware 6 ms deadline.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="130"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Baseline req/s</p></th>
+<th class="head text-right"><p>Two workers req/s</p></th>
+<th class="head text-right"><p>Coalesced req/s</p></th>
+<th class="head text-right"><p>Total gain</p></th>
+<th class="head text-right"><p>Gate gain</p></th>
+<th class="head text-right"><p>Baseline latency (s)</p></th>
+<th class="head text-right"><p>Coalesced latency (s)</p></th>
+<th class="head text-right"><p>Corpus WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="131"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>21.04</p></td>
+<td class="text-right"><p>22.51</p></td>
+<td class="text-right"><p>22.46</p></td>
+<td class="text-right"><p>6.8%</p></td>
+<td class="text-right"><p>-0.3%</p></td>
+<td class="text-right"><p>0.047</p></td>
+<td class="text-right"><p>0.044</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-odd" data-eq="132"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>30.45</p></td>
+<td class="text-right"><p>36.68</p></td>
+<td class="text-right"><p>41.96</p></td>
+<td class="text-right"><p>37.8%</p></td>
+<td class="text-right"><p>14.4%</p></td>
+<td class="text-right"><p>0.066</p></td>
+<td class="text-right"><p>0.047</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-even" data-eq="133"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>40.24</p></td>
+<td class="text-right"><p>55.62</p></td>
+<td class="text-right"><p>62.83</p></td>
+<td class="text-right"><p>56.2%</p></td>
+<td class="text-right"><p>13.0%</p></td>
+<td class="text-right"><p>0.097</p></td>
+<td class="text-right"><p>0.063</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+<tr class="row-odd" data-eq="134"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>48.03</p></td>
+<td class="text-right"><p>75.93</p></td>
+<td class="text-right"><p>82.15</p></td>
+<td class="text-right"><p>71.0%</p></td>
+<td class="text-right"><p>8.2%</p></td>
+<td class="text-right"><p>0.161</p></td>
+<td class="text-right"><p>0.092</p></td>
+<td class="text-right"><p>0.0415</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="135">All 1,200 measured requests completed successfully. Corpus WER remained 0.0415 in all three modes and at every concurrency. Logs from the optimized run showed <code class="docutils literal notranslate"><span class="pre">Replaying</span> <span class="pre">Whisper</span> <span class="pre">encoder</span> <span class="pre">CUDA</span> <span class="pre">graph</span> <span class="pre">batch=2</span> <span class="pre">request_batch=2</span></code> and prefill batches with two sequences and 3,008 new tokens.</p>
+<p data-eq="136">The async-decode comparison used the 128-sample SeedTTS EN subset on the same H200 with <code class="docutils literal notranslate"><span class="pre">openai/whisper-large-v3</span></code> in FP16 (collected with <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> enabled), one discarded warmup, and three measured repeats per concurrency. The baseline disabled async decode; all other serving settings, including the 6,144-token prefill budget, were identical.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="137"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Sync req/s</p></th>
+<th class="head text-right"><p>Async req/s</p></th>
+<th class="head text-right"><p>Throughput change</p></th>
+<th class="head text-right"><p>Sync P95 (s)</p></th>
+<th class="head text-right"><p>Async P95 (s)</p></th>
+<th class="head text-right"><p>P95 change</p></th>
+<th class="head text-right"><p>Corpus WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="138"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>11.26</p></td>
+<td class="text-right"><p>11.44</p></td>
+<td class="text-right"><p>+1.6%</p></td>
+<td class="text-right"><p>0.117</p></td>
+<td class="text-right"><p>0.115</p></td>
+<td class="text-right"><p>-1.7%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-odd" data-eq="139"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>18.45</p></td>
+<td class="text-right"><p>19.53</p></td>
+<td class="text-right"><p>+5.8%</p></td>
+<td class="text-right"><p>0.140</p></td>
+<td class="text-right"><p>0.133</p></td>
+<td class="text-right"><p>-5.4%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-even" data-eq="140"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>27.40</p></td>
+<td class="text-right"><p>29.35</p></td>
+<td class="text-right"><p>+7.1%</p></td>
+<td class="text-right"><p>0.197</p></td>
+<td class="text-right"><p>0.185</p></td>
+<td class="text-right"><p>-6.2%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-odd" data-eq="141"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>38.77</p></td>
+<td class="text-right"><p>40.88</p></td>
+<td class="text-right"><p>+5.4%</p></td>
+<td class="text-right"><p>0.285</p></td>
+<td class="text-right"><p>0.268</p></td>
+<td class="text-right"><p>-6.2%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-even" data-eq="142"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>55.59</p></td>
+<td class="text-right"><p>57.90</p></td>
+<td class="text-right"><p>+4.2%</p></td>
+<td class="text-right"><p>0.396</p></td>
+<td class="text-right"><p>0.366</p></td>
+<td class="text-right"><p>-7.6%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+<tr class="row-odd" data-eq="143"><td class="text-right"><p>32</p></td>
+<td class="text-right"><p>66.47</p></td>
+<td class="text-right"><p>69.91</p></td>
+<td class="text-right"><p>+5.2%</p></td>
+<td class="text-right"><p>0.691</p></td>
+<td class="text-right"><p>0.639</p></td>
+<td class="text-right"><p>-7.6%</p></td>
+<td class="text-right"><p>0.0084</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="144">All 4,608 measured requests across both modes completed successfully, and all 2,304 paired transcripts matched exactly. Batch size 1 uses the synchronous fast path, so its 1.6% difference is run-to-run noise rather than async work. At concurrency 32, request-stage profiling measured 614.3 ms synchronous versus 585.5 ms asynchronous P95 from prefill completion to request completion. A separate async-only <code class="docutils literal notranslate"><span class="pre">openai/whisper-base</span></code> budget comparison showed why 6,144 is the default: relative to 4,096, scheduler queue P95 fell from 92.2 ms to 52.2 ms and throughput rose from 134.83 to 166.69 req/s.</p>
+</section>
+<section id="h-known-limitations">
+<h2 data-eq="145">Known Limitations</h2>
+<ul class="simple">
+<li><p data-eq="146">Whisper ASR remains experimental. Validate checkpoint-specific accuracy and
+operational behavior before production deployment.</p></li>
+<li><p data-eq="147"><code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> returns a single segment spanning the audio duration; <code class="docutils literal notranslate"><span class="pre">srt</span></code>
+and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> are not supported and return HTTP 400.</p></li>
+<li><p data-eq="148">Encoder CUDA Graph is enabled by default and requires SGLang generation CUDA
+Graph. Validate the selected buckets before production use.</p></li>
+<li><p data-eq="149">Audio encoding runs before LM admission by default
+(<code class="docutils literal notranslate"><span class="pre">pre_lm_max_batch_size=8</span></code>, <code class="docutils literal notranslate"><span class="pre">request_build_max_workers=8</span></code>). Set
+<code class="docutils literal notranslate"><span class="pre">enable_pre_lm_encoder:</span> <span class="pre">false</span></code> under <code class="docutils literal notranslate"><span class="pre">stages.asr.factory</span></code> to run the
+encoder inside prefill again.</p></li>
+<li><p data-eq="150">The pre-LM encoder cache (<code class="docutils literal notranslate"><span class="pre">pre_lm_cache_max_entries=1024</span></code>) keeps its
+entries in page-locked (pinned) host memory so device-to-host and
+host-to-device copies run asynchronously on the DMA path instead of
+blocking a worker thread through a pageable bounce buffer. The whole
+budget (<code class="docutils literal notranslate"><span class="pre">entries</span> <span class="pre">×</span> <span class="pre">3.84</span> <span class="pre">MB</span></code> for large-v3, <code class="docutils literal notranslate"><span class="pre">≈3.9</span> <span class="pre">GB</span></code>) is locked at start-up
+and cannot be swapped; size container memory limits accordingly, or set
+<code class="docutils literal notranslate"><span class="pre">pre_lm_cache_pin_host_memory:</span> <span class="pre">false</span></code> to fall back to pageable memory.</p></li>
+<li><p data-eq="151">Prefill budget defaults to 6,144 tokens (<code class="docutils literal notranslate"><span class="pre">⌊6144/1500⌋=4</span></code>) under atomic
+admission (<code class="docutils literal notranslate"><span class="pre">chunked_prefill_size=0</span></code>). This caps LM-side prefill batching
+independently of the pre-LM encoder batch limit.</p></li>
+<li><p data-eq="152">Chunked prefill stays disabled because the Whisper encoder prefix must be
+admitted atomically. Requests that exceed the current prefill budget wait
+for the next batch instead of splitting the encoder prefix.</p></li>
+<li><p data-eq="153">First startup captures CUDA graphs; enabling <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.enable_torch_compile</span></code> can add several minutes to first startup.</p></li>
+<li><p data-eq="154">The endpoint accepts one uploaded file per request.</p></li>
+<li><p data-eq="155">Audio is resampled to 16 kHz before transcription.</p></li>
+<li><p data-eq="156"><code class="docutils literal notranslate"><span class="pre">prompt</span></code> conditions decoding via Whisper prev-context tokens. Only the last
+223 prompt tokens are kept (224 prev-context tokens including
+<code class="docutils literal notranslate"><span class="pre">&lt;|startofprev|&gt;</span></code>) — fewer when <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> is large, since prompt,
+task prefix, and output share Whisper’s 448-token decoder context.
+<code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> is likewise clamped to that context. The prompt must not
+contain Whisper special tokens.</p></li>
+</ul>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-29955", "b-29955"], ["h-34237", "b-34126"], ["h-49872", "b-48232"], ["h-50971", "b-49164"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>

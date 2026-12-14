@@ -1,0 +1,510 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/qwen3_tts/tuning.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4572 at commit 32b91591dfd0. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/qwen3_tts/tuning.html</h1><p class="links"><a href="../../../index.html">All changed pages</a> &middot; <a href="../../../../cookbook/qwen3_tts/tuning.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>3 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-qwen3-tts-tuning">
+<h1 data-eq="1">Qwen3-TTS Tuning</h1>
+<p data-eq="2"><a class="reference internal" href="../../../../cookbook/qwen3_tts.html"><span class="std std-doc">Back to the Qwen3-TTS quick start</span></a>.</p>
+<section id="b-server-readiness">
+<h2 data-eq="3">Server Readiness</h2>
+<p data-eq="4">Before it reports ready, the server sends itself a streaming speech request in its checkpoint’s mode, once per replica of its most replicated process, one after another: CustomVoice uses its first built-in speaker, VoiceDesign a short voice description, and Base a one-second tone as its reference clip. <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns 503 with status <code class="docutils literal notranslate"><span class="pre">starting</span></code> until these requests finish, so the first requests after that do not wait for the kernel loading and first-use setup of the speech path. The sampler is compiled for single and batched requests while the model loads, so the first concurrent requests need no warmup of their own. A failed warmup stops the server. <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_WARMUP_TIMEOUT</span></code> (seconds, default 600) bounds each request, and <code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code> reports ready without them.</p>
+</section>
+<section id="b-overload-admission-policy">
+<span id="b-overload--admission-policy"></span><h2 data-eq="5">Overload / admission policy</h2>
+<p data-eq="6">Two SGLang generation-stage knobs bound how the server behaves past saturation:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="7"><th class="head"><p>Knob</p></th>
+<th class="head"><p>Meaning</p></th>
+<th class="head"><p>Qwen3-TTS default</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="8"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_running_requests</span></code></p></td>
+<td><p>Concurrent running slots</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">64</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="9"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_queued_requests</span></code></p></td>
+<td><p>Waiting-queue depth before fast-reject</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">64</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="10">Every request enters the waiting queue first, so <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> must be <strong>≥ 1</strong>. Capacity is about <code class="docutils literal notranslate"><span class="pre">running</span> <span class="pre">+</span> <span class="pre">queued</span></code>. Extra arrivals get HTTP <strong>503</strong> (<code class="docutils literal notranslate"><span class="pre">The</span> <span class="pre">request</span> <span class="pre">queue</span> <span class="pre">is</span> <span class="pre">full.</span></code>) before preprocessing, or later if the AR waiting queue or request-build backlog is full. Qwen3-TTS defaults to 4 request-build workers with pending depth 16.</p>
+<p data-eq="11">A finished request no longer counts toward that capacity, but its streamed audio waits in the API process until the client reads it. <code class="docutils literal notranslate"><span class="pre">--stream_delivery.max_total_backlog_bytes</span></code> caps the undelivered stream bytes all requests may hold together, per API process (default <code class="docutils literal notranslate"><span class="pre">1073741824</span></code>, 1 GiB; <code class="docutils literal notranslate"><span class="pre">none</span></code> turns it off).</p>
+<p data-eq="12">A client that reads at least as fast as audio is generated holds almost nothing in the API process. A slower client holds the audio that is generated but not yet in its socket buffers; 24 kHz float32 audio is about 96 kB per second. This includes a client that reads at playback speed while generation runs faster than real time, once its socket buffers are full.</p>
+<p data-eq="13">Over the cap, the streams whose readers have been idle longest fail first, until the total fits. A failed stream’s generation is aborted if it is still running. SSE (<code class="docutils literal notranslate"><span class="pre">stream_format=sse</span></code>) and WebSocket clients get an error event with <code class="docutils literal notranslate"><span class="pre">The</span> <span class="pre">request</span> <span class="pre">queue</span> <span class="pre">is</span> <span class="pre">full.</span></code>; a raw PCM stream is closed early. New requests are not refused because of the cap. <code class="docutils literal notranslate"><span class="pre">/health</span></code> reports the backlog under <code class="docutils literal notranslate"><span class="pre">stream_delivery</span></code>, including the held bytes, open streams and failed streams.</p>
+<p data-eq="14">To change the ceiling, set <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> and <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> together:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="15"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_0_6b.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.engine.max_running_requests<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.engine.max_queued_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-chg" data-mk="b-6093">Stepped <code class="docutils literal notranslate"><span class="pre">--concurrencies</span></code> is a closed-loop client: it never holds more than N in-flight requests, so past-ceiling load is a burst that drains. Keep offered load above <code class="docutils literal notranslate"><span class="pre">max_running_requests</span> <span class="pre">+</span> <span class="pre">max_queued_requests</span></code> for a duration with open-loop sustained overshoot:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-chg" data-mk="b-6622"><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.eval.benchmark_tts_seedtts<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--generate-only<span class="w"> </span>--use-existing-server<span class="w"> </span>--stream<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-running-requests<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-queued-requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--sustained-overshoot<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--overshoot-duration-s<span class="w"> </span><span class="m">10</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">64</span>
+</pre></div>
+</div>
+<p data-eq="16">Arrivals default to <code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">×</span> <span class="pre">capacity</span></code> (<code class="docutils literal notranslate"><span class="pre">--request-rate</span></code> overrides). Stats are on successes only; artifacts land in <code class="docutils literal notranslate"><span class="pre">&lt;output-dir&gt;/overshoot/</span></code>.</p>
+<p class="mk mk-chg" data-mk="b-8279">A closed-loop <code class="docutils literal notranslate"><span class="pre">--concurrencies</span> <span class="pre">16,32,48,64</span></code> sweep is still available for comparing healthy vs past-ceiling points, but it does not hold overshoot. Each concurrency writes inspectable artifacts under <code class="docutils literal notranslate"><span class="pre">&lt;output-dir&gt;/c&lt;N&gt;/</span></code>.</p>
+</section>
+<section id="b-prefill-cuda-graphs">
+<h2 data-eq="17">Prefill CUDA graphs</h2>
+<p data-eq="18">Qwen3-TTS replays prefills as CUDA graphs. Base and CustomVoice use the full backend, VoiceDesign the breakable backend.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="19"><th class="head"><p>Knob</p></th>
+<th class="head"><p>Meaning</p></th>
+<th class="head"><p>Default</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_backend_prefill</span></code></p></td>
+<td><p>Prefill graph backend (<code class="docutils literal notranslate"><span class="pre">full</span></code>, <code class="docutils literal notranslate"><span class="pre">breakable</span></code> or <code class="docutils literal notranslate"><span class="pre">disabled</span></code>)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">full</span></code> on Base and CustomVoice, <code class="docutils literal notranslate"><span class="pre">breakable</span></code> on VoiceDesign</p></td>
+</tr>
+<tr class="row-odd" data-eq="21"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_bs_prefill</span></code></p></td>
+<td><p>Prefill token counts to capture</p></td>
+<td><p>a ladder from <code class="docutils literal notranslate"><span class="pre">1</span></code> up to the chunked prefill size</p></td>
+</tr>
+<tr class="row-even" data-eq="22"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_max_bs_prefill</span></code></p></td>
+<td><p>Cap for the ladder</p></td>
+<td><p>the chunked prefill size</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="23"><code class="docutils literal notranslate"><span class="pre">full</span></code> captures the whole prefill transformer, attention included, as one graph per token count. <code class="docutils literal notranslate"><span class="pre">breakable</span></code> captures the layers in segments and runs attention between them. <code class="docutils literal notranslate"><span class="pre">full</span></code> needs the <code class="docutils literal notranslate"><span class="pre">fa3</span></code>, <code class="docutils literal notranslate"><span class="pre">fa4</span></code> or <code class="docutils literal notranslate"><span class="pre">flashinfer</span></code> attention backend. With another attention backend, Base and CustomVoice use <code class="docutils literal notranslate"><span class="pre">breakable</span></code>, and an explicit <code class="docutils literal notranslate"><span class="pre">full</span></code> fails at startup.</p>
+<p data-eq="24">On Hopper GPUs the full graph runs its prefill attention on <code class="docutils literal notranslate"><span class="pre">fa4</span></code> and holds every running request, unless you set <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span></code>, <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.prefill_attention_backend</span></code> or an FP8 <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.kv_cache_dtype</span></code>. Decode keeps its own attention backend.</p>
+<p data-eq="25">The ladder reaches the chunked prefill size, which the server picks from the GPU’s memory (8192 tokens on an 80 GB GPU), so prefills batched together under load still replay. It starts at <code class="docutils literal notranslate"><span class="pre">1</span></code> because a prompt that is already cached prefills a single token.</p>
+<p data-eq="26">Opt out with <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_backend_prefill</span> <span class="pre">disabled</span></code>. The default adds a few seconds of graph capture at startup. Setting <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs_prefill</span></code> rebuilds the ladder up to the new cap, and declaring <code class="docutils literal notranslate"><span class="pre">cuda_graph_bs_prefill</span></code> yourself keeps your list as is.</p>
+</section>
+<section id="b-prefill-admission-coalescing">
+<h2 data-eq="27">Prefill Admission Coalescing</h2>
+<p data-eq="28">Under concurrent load, the <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> stage can coalesce prefill admission: instead of admitting each prepared request into its own prefill batch, the scheduler can briefly hold admission so that multiple ready requests are prefilled together.</p>
+<p data-eq="29">A prefill step has a largely fixed scheduler cost, so fuller batches can reduce prefill overhead. The end-to-end benefit depends on whether that saving outweighs the extra admission delay and any resulting reduction in decode occupancy.</p>
+<p data-eq="30">Coalescing is <strong>off by default</strong> and opt-in through the <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> factory configuration:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="31"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.factory.prefill_coalesce_requests<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.factory.prefill_coalesce_wait_ms<span class="w"> </span><span class="m">30</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="32">or per-stage in YAML:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="33"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">tts_engine</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">prefill_coalesce_requests</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<span class="w">      </span><span class="nt">prefill_coalesce_wait_ms</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30.0</span>
+</pre></div>
+</div>
+<p data-eq="34">The gate engages only when <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests</span> <span class="pre">&gt;=</span> <span class="pre">2</span></code>. Once engaged, admission is released as soon as any of the following holds:</p>
+<ul class="simple">
+<li><p data-eq="35">decode is idle, so a ready request can start immediately;</p></li>
+<li><p data-eq="36">the waiting queue reaches <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests</span></code>;</p></li>
+<li><p data-eq="37">the oldest waiting request has waited <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code>.</p></li>
+</ul>
+<p data-eq="38"><code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> is therefore an upper bound on the added admission wait. Admission may be released earlier if the target queue size is reached.</p>
+<p data-eq="39">The values above are an example for the Qwen3-TTS workload and are not intended as universal defaults. Match both <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests</span></code> and <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> to the workload you actually serve. Coalescing is most useful when natural prefill batches are small and a short hold can increase batching without materially reducing decode occupancy. If the wait is too long, the reduced decode occupancy can offset the prefill savings.</p>
+<p data-eq="40">Leave coalescing disabled for latency-sensitive traffic or workloads where the added wait does not produce enough additional batching.</p>
+</section>
+<section id="b-process-topology">
+<h2 data-eq="41">Process topology</h2>
+<p data-eq="42">See <a class="reference internal" href="../../../../basic_usage/tts_process_topology.html"><span class="std std-doc">TTS Process Topology</span></a> for placement rules. The following recipe isolates Qwen3-TTS reference preprocessing.</p>
+<p data-eq="43">By default all three stages share one process. Per-request reference preprocessing (speech-tokenizer encode, speaker embedding, prompt embedding) then competes with the AR scheduler and the vocoder for the same interpreter, which caps single-replica throughput once concurrency passes ~32. Moving the preprocessing stage to its own process removes that contention: the stage loads a prompt-only frontend (embedding tables, text projection, predictor codec embeddings, speaker encoder) plus the speech tokenizer, together about 2.2 GB of GPU memory for the extra process on a 1.7B checkpoint, and ships the prepared prompt tensors to the engine through the payload. Every GPU stage must then declare a memory fraction, and the engine’s static fraction has to agree with the one it declares:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="44"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--preprocessing.process<span class="w"> </span>tts_frontend<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--preprocessing.gpu<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--preprocessing.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.05<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.75<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.75<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.12
+</pre></div>
+</div>
+<p data-eq="45"><code class="docutils literal notranslate"><span class="pre">--vocoder.process</span> <span class="pre">vocoder</span></code> composes with it (lower <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> to 0.72 and give the vocoder 0.15). Six SeedTTS samples at a fixed seed produced identical PCM in both layouts; the extra process costs its CUDA context plus the frontend weights.</p>
+</section>
+<section id="b-codec-decoding-defaults">
+<h2 data-eq="46">Codec decoding defaults</h2>
+<p data-eq="47">Streaming decodes run on the stateful incremental codec by default: each follow-up chunk decodes only its fresh frames against per-stream state, held in a preallocated arena when decoding asynchronously, and the follow-up workers collect for 4 ms. On NVIDIA, AMD and MUSA GPUs steady-state cohorts also decode asynchronously on a priority stream and replay CUDA graphs whose decode step is <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code>d, which costs about a minute of startup compiling the steady shapes. The left-context decoder remains available as a rollback:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="48"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">vocoder</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_stateful_codec_decoder</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</pre></div>
+</div>
+<p data-eq="49"><code class="docutils literal notranslate"><span class="pre">incremental_codec_cuda_graph</span></code>, <code class="docutils literal notranslate"><span class="pre">incremental_codec_compile</span></code>, <code class="docutils literal notranslate"><span class="pre">async_decode</span></code> and <code class="docutils literal notranslate"><span class="pre">followup_batch_wait_ms</span></code> are the individual switches. Measured on one H100 80GB at 20 requests per second, three client seeds of roughly 1200 requests each: the default path holds 0.6% to 2.3% of streams underrun against 20.9% for the left-context decoder, with first playable audio at 55 to 58 ms against 82 to 89 ms.</p>
+<p data-eq="50">With asynchronous stateful decode, each stream holds one of <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code> from its first decode to its last, and its last decode comes after its engine slot frees. So the vocoder can hold every request the server admits at once, and <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code> defaults to the server’s in-flight cap: <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> plus <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code>, times the engine replicas (128 with the defaults). Requests bind to replicas round-robin with no cap per replica, so each vocoder replica takes the whole cap. Streams past the slots decode eagerly on the left-context path, which costs more per chunk. At startup the vocoder logs the decode graphs it captured and warns when <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.codec_state_slots</span></code> is set below the cap. A server whose <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> is unbounded has no cap to size from, so with asynchronous stateful decode it starts only with <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.codec_state_slots</span></code> set to a positive integer, and warns that streams past those slots decode on the left-context path. A slot takes 2.74 MiB on the 1.7B checkpoints. With the window graphs below, non-streaming requests get as many rows again, so the arena grows by 5.48 MiB for every request the in-flight cap adds. In the default layout the vocoder shares the engine’s process and GPU and allocates the arena before the engine measures free memory for its KV pool, so with the default memory fraction most of that memory comes out of the KV pool. A vocoder on its own GPU takes the arena from that GPU instead. Setting <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code> below the cap trades that memory against left-context decodes under overload.</p>
+<p data-eq="51">The cap counts a request until its result, or until the server publishes its abort or failure. The vocoder returns a stream’s slot only once it has handled the abort and any decode of the stream already running has finished, so a stream admitted in that moment can find the slots full and decode on the left-context path to its end.</p>
+<p data-eq="52">A synchronous stateful decode keeps each stream’s state on the stream and allocates no slots, so it needs no <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code>. That covers Intel XPU, CPU and Apple MPS, which decode synchronously by default, <code class="docutils literal notranslate"><span class="pre">async_decode:</span> <span class="pre">false</span></code>, and deterministic inference. To opt in on Intel GPUs, follow the <a class="reference internal" href="../../../../other_platforms/installation_xpu.html#qwen3-tts-text-to-speech-single-xpu"><span class="std std-ref">Qwen3-TTS XPU recipe</span></a>. The Ascend NPU examples turn asynchronous decode on, so they size their arenas from their own small caps. For NPU defaults and configuration, see <a class="reference internal" href="../../../../cookbook/qwen3_tts/platforms.html#ascend-npu-baseline"><span class="std std-ref">Ascend NPU baseline</span></a>. The left-context rollback above keeps no Codec state at all, so it allocates no slots either, also when its decodes run on the asynchronous workers.</p>
+<p data-eq="53">On CUDA with asynchronous stateful decode and the window graphs, non-streaming requests decode on the same stateful decoder, on rows of their own. Each finished request holds one row from its first window replay to its last, with the first decode of a Base request on the tail graphs. A non-streaming request counts in the same in-flight cap as a stream, so the arena keeps as many rows for non-streaming requests as <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code>, and the startup line reports both sets. Streams never take those rows, so a non-streaming request never waits for a stream’s row and never sends a stream to the left-context path. A replay still decodes at most the largest batch the graphs capture, so the requests past it wait for a later replay, not for a row. With <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code> below the cap, a non-streaming request that finds those rows held waits for one to free instead of decoding eagerly. Any other mode decodes non-streaming requests whole, on the whole-utterance graphs where they are captured, and keeps no rows for them. A server whose window graphs fail to capture does the same but keeps its rows allocated.</p>
+<p data-eq="54">Each follow-up batch sorts the stateful decoder’s cohorts, and the rows within each, by playback deadline: the nearest cohort launches first and its nearest rows fill the first graph-sized group. Left-context decodes keep queue order. The follow-up workers also commit each in-flight cohort as soon as its decode has finished, checked at the top of the worker loop and before each launch, instead of at the next drain.</p>
+</section>
+<section id="b-first-audio-chunk-ramp">
+<h2 data-eq="55">First-audio chunk ramp</h2>
+<p data-eq="56">For latency-sensitive deployments the whole early chunk schedule can be configured server-side with <code class="docutils literal notranslate"><span class="pre">stream_chunk_ramp</span></code> on the vocoder stage: entry <code class="docutils literal notranslate"><span class="pre">i</span></code> sizes streaming decode chunk <code class="docutils literal notranslate"><span class="pre">i</span> <span class="pre">+</span> <span class="pre">1</span></code> in codec frames, and past the ramp the steady stride takes over, so <code class="docutils literal notranslate"><span class="pre">[2,</span> <span class="pre">4,</span> <span class="pre">8]</span></code> yields a <code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">-&gt;</span> <span class="pre">4</span> <span class="pre">-&gt;</span> <span class="pre">8</span> <span class="pre">-&gt;</span> <span class="pre">8</span> <span class="pre">-&gt;</span> <span class="pre">...</span></code> schedule. Set it through a pipeline config file:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="57"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Qwen3TTSPipelineConfig</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Qwen/Qwen3-TTS-12Hz-0.6B-Base</span>
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">vocoder</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">stream_chunk_ramp</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">2</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">4</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">8</span><span class="p p-Indicator">]</span>
+</pre></div>
+</div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="58"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>qwen3_tts_ramp.yaml
+</pre></div>
+</div>
+<p data-eq="59">Smaller early chunks lower time-to-first-audio but start playback with less buffered audio, so the continuity cost grows with concurrency. The default <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">2,</span> <span class="pre">4]</span></code> is the most aggressive schedule and suits low concurrency; prefer <code class="docutils literal notranslate"><span class="pre">[2,</span> <span class="pre">4,</span> <span class="pre">8]</span></code> at moderate concurrency and <code class="docutils literal notranslate"><span class="pre">[4,</span> <span class="pre">8]</span></code> for saturated serving, where the wider first chunk buys back the playback cushion. The ramp is mutually exclusive with the legacy <code class="docutils literal notranslate"><span class="pre">initial_chunk_frames</span></code> / <code class="docutils literal notranslate"><span class="pre">stream_initial_followup_stride</span></code> options, its first entry must not exceed the steady stride, and a per-request <code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> still overrides only the first chunk.</p>
+</section>
+<section id="b-deterministic-inference">
+<h2 data-eq="60">Deterministic Inference</h2>
+<p data-eq="61">Dynamic batching can change Qwen3-TTS codec and waveform outputs even when the prompt, reference audio, and seed are unchanged. Both the 0.6B and 1.7B Base checkpoints provide an opt-in deterministic mode:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="62"><span></span><span class="nt">enable_deterministic_inference</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</pre></div>
+</div>
+<p data-eq="63">When enabled, the same prompt, reference audio, and seed produce byte-identical PCM across runtime batch sizes. This mode reduces throughput because it serializes reference preprocessing and vocoder decoding and disables both the initial and follow-up vocoder graph-capture paths (<code class="docutils literal notranslate"><span class="pre">initial_cuda_graph</span></code> and <code class="docutils literal notranslate"><span class="pre">followup_cuda_graph</span></code>), so it is disabled by default.</p>
+</section>
+<section id="b-optional-cutedsl-decode">
+<h2 data-eq="64">Optional CuTeDSL decode</h2>
+<p data-eq="65">Install the optional dependency with <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-e</span> <span class="pre">'.[qwen3-tts-cutedsl]'</span></code>, then set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_QTTS_BACKEND=cutedsl</span></code> before launching the server. Leave it unset, or set it to <code class="docutils literal notranslate"><span class="pre">default</span></code>, for the existing implementation. Both talker and code predictor use the same selector.</p>
+<p data-eq="66">The kernels fuse input RMSNorm, QKV projection, Q/K normalization, RoPE and cache stores before attention, and output projection, residual addition, RMSNorm and the MLP after attention. Weights are packed once after loading; these copies add GPU memory because the originals remain for prefill and fallback. Online weight updates are rejected while this backend is active. K/V writes use the existing cache directly.</p>
+<p data-eq="67">Compiled attention kernels are shared within each 16/32-row tile bucket; live batch size, K/V capacity and RoPE table length are symbolic. Sampling and embedding kernels also reuse binaries across batch sizes. Model dimensions, dtypes, layouts, tail masking, fusion flags and scheduling choices remain specialization keys. CUDA graphs and per-batch workspaces are separate from this compilation cache.</p>
+<p data-eq="68">Warm each batch size before CUDA graph capture so workspace initialization stays outside replay. Norm weights are borrowed immutable tensors, and input/Q/K norms use the model’s common RMSNorm epsilon. Gumbel draws deliberately remain FP64, including endpoint handling, to preserve the default CUDA sampler’s behavior even on Blackwell; the faster FP32 variant changes seeded draws.</p>
+<p data-eq="69">On Hopper and datacenter Blackwell, the same selector also enables predictor sampling/embedding fusion and BF16 SnakeBeta in the vocoder. Greedy and top-k buckets 50/64/128 fuse token selection, code-buffer writes, embedding accumulation and optional projected lookup; other sampling settings retain their filtering/tie order and use separate embedding lookup. Prefiltered sampling supports up to 2048 candidates. SnakeBeta prepares immutable coefficients after weight loading and preserves eager BF16 rounding, including an exact BF16 sine table for large tensors. Unsupported layouts, dtypes and devices retain the existing implementations. Attention, preprocessing and scheduling are unchanged.</p>
+<p data-eq="70">With fused vocoder activation enabled, BF16 full/window decoding also uses causal Conv1D + bias + SnakeBeta and Conv1D + bias + residual kernels. Supported convolutions have stride/groups one and channel counts divisible by 32; transposed convolutions and the final one-channel convolution use channels-last cuDNN. Weights are packed after loading and remain immutable. Batch size and audio length are runtime parameters, so graph buckets reuse compiled kernels. Stateful incremental decoding uses CuTeDSL pointwise Conv1D and retains the default fused bias/residual/SnakeBeta activation. Convolution history and KV rings stay in place; remaining BF16 state gathers/scatters are batched into one kernel each. BF16 convolution reduction order can change waveform values; this is not bitwise-equivalent decoding.</p>
+<p data-eq="71">The transformer blocks support BF16, TP1, 0.6B/1.7B Qwen3-TTS, decode batches of 1–32 on full SM90/SM100/SM103 GPUs with at least 96 SMs. Devices below this minimum, including H20, keep the default transformer blocks; eligible auxiliary and vocoder kernels can still use CuTeDSL. The predictor’s two-token prefix also uses these blocks for batches up to 16, with causal attention. The post-attention kernels require a cooperative grid of 24 resident four-CTA clusters; MIG and SM-partitioned contexts are not supported. Talker prefill, larger batches, unsupported weight layouts and other GPU architectures keep the default transformer blocks. Deterministic and batch-invariant modes also keep the default transformer blocks. The custom kernels are imported only when this backend is selected.</p>
+<p data-eq="72">The predictor follows the default fused predictor’s rounding, norm accumulation and split-K order, and reuses its attention kernel. The 0.6B talker preserves the FP32 residual sum through RMSNorm and stores a separate BF16 residual carry; the 1.7B talker retains BF16-rounded residuals. GEMM accumulation and convolution reduction can still differ, so generated tokens and waveforms need not match exactly. Validate speech quality for your workload before deployment.</p>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-qwen3-tts-tuning">
+<h1 data-eq="1">Qwen3-TTS Tuning</h1>
+<p data-eq="2"><a class="reference internal" href="../../../../cookbook/qwen3_tts.html"><span class="std std-doc">Back to the Qwen3-TTS quick start</span></a>.</p>
+<section id="h-server-readiness">
+<h2 data-eq="3">Server Readiness</h2>
+<p data-eq="4">Before it reports ready, the server sends itself a streaming speech request in its checkpoint’s mode, once per replica of its most replicated process, one after another: CustomVoice uses its first built-in speaker, VoiceDesign a short voice description, and Base a one-second tone as its reference clip. <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns 503 with status <code class="docutils literal notranslate"><span class="pre">starting</span></code> until these requests finish, so the first requests after that do not wait for the kernel loading and first-use setup of the speech path. The sampler is compiled for single and batched requests while the model loads, so the first concurrent requests need no warmup of their own. A failed warmup stops the server. <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_WARMUP_TIMEOUT</span></code> (seconds, default 600) bounds each request, and <code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code> reports ready without them.</p>
+</section>
+<section id="h-overload-admission-policy">
+<span id="h-overload--admission-policy"></span><h2 data-eq="5">Overload / admission policy</h2>
+<p data-eq="6">Two SGLang generation-stage knobs bound how the server behaves past saturation:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="7"><th class="head"><p>Knob</p></th>
+<th class="head"><p>Meaning</p></th>
+<th class="head"><p>Qwen3-TTS default</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="8"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_running_requests</span></code></p></td>
+<td><p>Concurrent running slots</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">64</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="9"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_queued_requests</span></code></p></td>
+<td><p>Waiting-queue depth before fast-reject</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">64</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="10">Every request enters the waiting queue first, so <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> must be <strong>≥ 1</strong>. Capacity is about <code class="docutils literal notranslate"><span class="pre">running</span> <span class="pre">+</span> <span class="pre">queued</span></code>. Extra arrivals get HTTP <strong>503</strong> (<code class="docutils literal notranslate"><span class="pre">The</span> <span class="pre">request</span> <span class="pre">queue</span> <span class="pre">is</span> <span class="pre">full.</span></code>) before preprocessing, or later if the AR waiting queue or request-build backlog is full. Qwen3-TTS defaults to 4 request-build workers with pending depth 16.</p>
+<p data-eq="11">A finished request no longer counts toward that capacity, but its streamed audio waits in the API process until the client reads it. <code class="docutils literal notranslate"><span class="pre">--stream_delivery.max_total_backlog_bytes</span></code> caps the undelivered stream bytes all requests may hold together, per API process (default <code class="docutils literal notranslate"><span class="pre">1073741824</span></code>, 1 GiB; <code class="docutils literal notranslate"><span class="pre">none</span></code> turns it off).</p>
+<p data-eq="12">A client that reads at least as fast as audio is generated holds almost nothing in the API process. A slower client holds the audio that is generated but not yet in its socket buffers; 24 kHz float32 audio is about 96 kB per second. This includes a client that reads at playback speed while generation runs faster than real time, once its socket buffers are full.</p>
+<p data-eq="13">Over the cap, the streams whose readers have been idle longest fail first, until the total fits. A failed stream’s generation is aborted if it is still running. SSE (<code class="docutils literal notranslate"><span class="pre">stream_format=sse</span></code>) and WebSocket clients get an error event with <code class="docutils literal notranslate"><span class="pre">The</span> <span class="pre">request</span> <span class="pre">queue</span> <span class="pre">is</span> <span class="pre">full.</span></code>; a raw PCM stream is closed early. New requests are not refused because of the cap. <code class="docutils literal notranslate"><span class="pre">/health</span></code> reports the backlog under <code class="docutils literal notranslate"><span class="pre">stream_delivery</span></code>, including the held bytes, open streams and failed streams.</p>
+<p data-eq="14">To change the ceiling, set <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> and <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> together:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="15"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_0_6b.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.engine.max_running_requests<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.engine.max_queued_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-chg" data-mk="h-6093">Stepped <code class="docutils literal notranslate"><span class="pre">--concurrency</span></code> is a closed-loop client: it never holds more than N in-flight requests, so past-ceiling load is a burst that drains. Keep offered load above <code class="docutils literal notranslate"><span class="pre">max_running_requests</span> <span class="pre">+</span> <span class="pre">max_queued_requests</span></code> for a duration with open-loop sustained overshoot:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-chg" data-mk="h-6620"><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>tts/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--stream<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-running-requests<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-queued-requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--duration<span class="w"> </span><span class="m">10</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--max-samples<span class="w"> </span><span class="m">64</span>
+</pre></div>
+</div>
+<p data-eq="16">Arrivals default to <code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">×</span> <span class="pre">capacity</span></code> (<code class="docutils literal notranslate"><span class="pre">--request-rate</span></code> overrides). Stats are on successes only; artifacts land in <code class="docutils literal notranslate"><span class="pre">&lt;output-dir&gt;/overshoot/</span></code>.</p>
+<p class="mk mk-chg" data-mk="h-7991">A closed-loop <code class="docutils literal notranslate"><span class="pre">--concurrency</span> <span class="pre">16,32,48,64</span></code> sweep is still available for comparing healthy vs past-ceiling points, but it does not hold overshoot. Each concurrency writes inspectable artifacts under <code class="docutils literal notranslate"><span class="pre">&lt;output-dir&gt;/c&lt;N&gt;/</span></code>.</p>
+</section>
+<section id="h-prefill-cuda-graphs">
+<h2 data-eq="17">Prefill CUDA graphs</h2>
+<p data-eq="18">Qwen3-TTS replays prefills as CUDA graphs. Base and CustomVoice use the full backend, VoiceDesign the breakable backend.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="19"><th class="head"><p>Knob</p></th>
+<th class="head"><p>Meaning</p></th>
+<th class="head"><p>Default</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_backend_prefill</span></code></p></td>
+<td><p>Prefill graph backend (<code class="docutils literal notranslate"><span class="pre">full</span></code>, <code class="docutils literal notranslate"><span class="pre">breakable</span></code> or <code class="docutils literal notranslate"><span class="pre">disabled</span></code>)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">full</span></code> on Base and CustomVoice, <code class="docutils literal notranslate"><span class="pre">breakable</span></code> on VoiceDesign</p></td>
+</tr>
+<tr class="row-odd" data-eq="21"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_bs_prefill</span></code></p></td>
+<td><p>Prefill token counts to capture</p></td>
+<td><p>a ladder from <code class="docutils literal notranslate"><span class="pre">1</span></code> up to the chunked prefill size</p></td>
+</tr>
+<tr class="row-even" data-eq="22"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_max_bs_prefill</span></code></p></td>
+<td><p>Cap for the ladder</p></td>
+<td><p>the chunked prefill size</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="23"><code class="docutils literal notranslate"><span class="pre">full</span></code> captures the whole prefill transformer, attention included, as one graph per token count. <code class="docutils literal notranslate"><span class="pre">breakable</span></code> captures the layers in segments and runs attention between them. <code class="docutils literal notranslate"><span class="pre">full</span></code> needs the <code class="docutils literal notranslate"><span class="pre">fa3</span></code>, <code class="docutils literal notranslate"><span class="pre">fa4</span></code> or <code class="docutils literal notranslate"><span class="pre">flashinfer</span></code> attention backend. With another attention backend, Base and CustomVoice use <code class="docutils literal notranslate"><span class="pre">breakable</span></code>, and an explicit <code class="docutils literal notranslate"><span class="pre">full</span></code> fails at startup.</p>
+<p data-eq="24">On Hopper GPUs the full graph runs its prefill attention on <code class="docutils literal notranslate"><span class="pre">fa4</span></code> and holds every running request, unless you set <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span></code>, <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.prefill_attention_backend</span></code> or an FP8 <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.kv_cache_dtype</span></code>. Decode keeps its own attention backend.</p>
+<p data-eq="25">The ladder reaches the chunked prefill size, which the server picks from the GPU’s memory (8192 tokens on an 80 GB GPU), so prefills batched together under load still replay. It starts at <code class="docutils literal notranslate"><span class="pre">1</span></code> because a prompt that is already cached prefills a single token.</p>
+<p data-eq="26">Opt out with <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.cuda_graph_backend_prefill</span> <span class="pre">disabled</span></code>. The default adds a few seconds of graph capture at startup. Setting <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs_prefill</span></code> rebuilds the ladder up to the new cap, and declaring <code class="docutils literal notranslate"><span class="pre">cuda_graph_bs_prefill</span></code> yourself keeps your list as is.</p>
+</section>
+<section id="h-prefill-admission-coalescing">
+<h2 data-eq="27">Prefill Admission Coalescing</h2>
+<p data-eq="28">Under concurrent load, the <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> stage can coalesce prefill admission: instead of admitting each prepared request into its own prefill batch, the scheduler can briefly hold admission so that multiple ready requests are prefilled together.</p>
+<p data-eq="29">A prefill step has a largely fixed scheduler cost, so fuller batches can reduce prefill overhead. The end-to-end benefit depends on whether that saving outweighs the extra admission delay and any resulting reduction in decode occupancy.</p>
+<p data-eq="30">Coalescing is <strong>off by default</strong> and opt-in through the <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> factory configuration:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="31"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_1_7b.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.factory.prefill_coalesce_requests<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.factory.prefill_coalesce_wait_ms<span class="w"> </span><span class="m">30</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="32">or per-stage in YAML:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="33"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">tts_engine</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">prefill_coalesce_requests</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<span class="w">      </span><span class="nt">prefill_coalesce_wait_ms</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30.0</span>
+</pre></div>
+</div>
+<p data-eq="34">The gate engages only when <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests</span> <span class="pre">&gt;=</span> <span class="pre">2</span></code>. Once engaged, admission is released as soon as any of the following holds:</p>
+<ul class="simple">
+<li><p data-eq="35">decode is idle, so a ready request can start immediately;</p></li>
+<li><p data-eq="36">the waiting queue reaches <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests</span></code>;</p></li>
+<li><p data-eq="37">the oldest waiting request has waited <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code>.</p></li>
+</ul>
+<p data-eq="38"><code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> is therefore an upper bound on the added admission wait. Admission may be released earlier if the target queue size is reached.</p>
+<p data-eq="39">The values above are an example for the Qwen3-TTS workload and are not intended as universal defaults. Match both <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_requests</span></code> and <code class="docutils literal notranslate"><span class="pre">prefill_coalesce_wait_ms</span></code> to the workload you actually serve. Coalescing is most useful when natural prefill batches are small and a short hold can increase batching without materially reducing decode occupancy. If the wait is too long, the reduced decode occupancy can offset the prefill savings.</p>
+<p data-eq="40">Leave coalescing disabled for latency-sensitive traffic or workloads where the added wait does not produce enough additional batching.</p>
+</section>
+<section id="h-process-topology">
+<h2 data-eq="41">Process topology</h2>
+<p data-eq="42">See <a class="reference internal" href="../../../../basic_usage/tts_process_topology.html"><span class="std std-doc">TTS Process Topology</span></a> for placement rules. The following recipe isolates Qwen3-TTS reference preprocessing.</p>
+<p data-eq="43">By default all three stages share one process. Per-request reference preprocessing (speech-tokenizer encode, speaker embedding, prompt embedding) then competes with the AR scheduler and the vocoder for the same interpreter, which caps single-replica throughput once concurrency passes ~32. Moving the preprocessing stage to its own process removes that contention: the stage loads a prompt-only frontend (embedding tables, text projection, predictor codec embeddings, speaker encoder) plus the speech tokenizer, together about 2.2 GB of GPU memory for the extra process on a 1.7B checkpoint, and ships the prepared prompt tensors to the engine through the payload. Every GPU stage must then declare a memory fraction, and the engine’s static fraction has to agree with the one it declares:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="44"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--preprocessing.process<span class="w"> </span>tts_frontend<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--preprocessing.gpu<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--preprocessing.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.05<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.75<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.75<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.12
+</pre></div>
+</div>
+<p data-eq="45"><code class="docutils literal notranslate"><span class="pre">--vocoder.process</span> <span class="pre">vocoder</span></code> composes with it (lower <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> to 0.72 and give the vocoder 0.15). Six SeedTTS samples at a fixed seed produced identical PCM in both layouts; the extra process costs its CUDA context plus the frontend weights.</p>
+</section>
+<section id="h-codec-decoding-defaults">
+<h2 data-eq="46">Codec decoding defaults</h2>
+<p data-eq="47">Streaming decodes run on the stateful incremental codec by default: each follow-up chunk decodes only its fresh frames against per-stream state, held in a preallocated arena when decoding asynchronously, and the follow-up workers collect for 4 ms. On NVIDIA, AMD and MUSA GPUs steady-state cohorts also decode asynchronously on a priority stream and replay CUDA graphs whose decode step is <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code>d, which costs about a minute of startup compiling the steady shapes. The left-context decoder remains available as a rollback:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="48"><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">vocoder</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_stateful_codec_decoder</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</pre></div>
+</div>
+<p data-eq="49"><code class="docutils literal notranslate"><span class="pre">incremental_codec_cuda_graph</span></code>, <code class="docutils literal notranslate"><span class="pre">incremental_codec_compile</span></code>, <code class="docutils literal notranslate"><span class="pre">async_decode</span></code> and <code class="docutils literal notranslate"><span class="pre">followup_batch_wait_ms</span></code> are the individual switches. Measured on one H100 80GB at 20 requests per second, three client seeds of roughly 1200 requests each: the default path holds 0.6% to 2.3% of streams underrun against 20.9% for the left-context decoder, with first playable audio at 55 to 58 ms against 82 to 89 ms.</p>
+<p data-eq="50">With asynchronous stateful decode, each stream holds one of <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code> from its first decode to its last, and its last decode comes after its engine slot frees. So the vocoder can hold every request the server admits at once, and <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code> defaults to the server’s in-flight cap: <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> plus <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code>, times the engine replicas (128 with the defaults). Requests bind to replicas round-robin with no cap per replica, so each vocoder replica takes the whole cap. Streams past the slots decode eagerly on the left-context path, which costs more per chunk. At startup the vocoder logs the decode graphs it captured and warns when <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.codec_state_slots</span></code> is set below the cap. A server whose <code class="docutils literal notranslate"><span class="pre">max_queued_requests</span></code> is unbounded has no cap to size from, so with asynchronous stateful decode it starts only with <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.codec_state_slots</span></code> set to a positive integer, and warns that streams past those slots decode on the left-context path. A slot takes 2.74 MiB on the 1.7B checkpoints. With the window graphs below, non-streaming requests get as many rows again, so the arena grows by 5.48 MiB for every request the in-flight cap adds. In the default layout the vocoder shares the engine’s process and GPU and allocates the arena before the engine measures free memory for its KV pool, so with the default memory fraction most of that memory comes out of the KV pool. A vocoder on its own GPU takes the arena from that GPU instead. Setting <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code> below the cap trades that memory against left-context decodes under overload.</p>
+<p data-eq="51">The cap counts a request until its result, or until the server publishes its abort or failure. The vocoder returns a stream’s slot only once it has handled the abort and any decode of the stream already running has finished, so a stream admitted in that moment can find the slots full and decode on the left-context path to its end.</p>
+<p data-eq="52">A synchronous stateful decode keeps each stream’s state on the stream and allocates no slots, so it needs no <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code>. That covers Intel XPU, CPU and Apple MPS, which decode synchronously by default, <code class="docutils literal notranslate"><span class="pre">async_decode:</span> <span class="pre">false</span></code>, and deterministic inference. To opt in on Intel GPUs, follow the <a class="reference internal" href="../../../../other_platforms/installation_xpu.html#qwen3-tts-text-to-speech-single-xpu"><span class="std std-ref">Qwen3-TTS XPU recipe</span></a>. The Ascend NPU examples turn asynchronous decode on, so they size their arenas from their own small caps. For NPU defaults and configuration, see <a class="reference internal" href="../../../../cookbook/qwen3_tts/platforms.html#ascend-npu-baseline"><span class="std std-ref">Ascend NPU baseline</span></a>. The left-context rollback above keeps no Codec state at all, so it allocates no slots either, also when its decodes run on the asynchronous workers.</p>
+<p data-eq="53">On CUDA with asynchronous stateful decode and the window graphs, non-streaming requests decode on the same stateful decoder, on rows of their own. Each finished request holds one row from its first window replay to its last, with the first decode of a Base request on the tail graphs. A non-streaming request counts in the same in-flight cap as a stream, so the arena keeps as many rows for non-streaming requests as <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code>, and the startup line reports both sets. Streams never take those rows, so a non-streaming request never waits for a stream’s row and never sends a stream to the left-context path. A replay still decodes at most the largest batch the graphs capture, so the requests past it wait for a later replay, not for a row. With <code class="docutils literal notranslate"><span class="pre">codec_state_slots</span></code> below the cap, a non-streaming request that finds those rows held waits for one to free instead of decoding eagerly. Any other mode decodes non-streaming requests whole, on the whole-utterance graphs where they are captured, and keeps no rows for them. A server whose window graphs fail to capture does the same but keeps its rows allocated.</p>
+<p data-eq="54">Each follow-up batch sorts the stateful decoder’s cohorts, and the rows within each, by playback deadline: the nearest cohort launches first and its nearest rows fill the first graph-sized group. Left-context decodes keep queue order. The follow-up workers also commit each in-flight cohort as soon as its decode has finished, checked at the top of the worker loop and before each launch, instead of at the next drain.</p>
+</section>
+<section id="h-first-audio-chunk-ramp">
+<h2 data-eq="55">First-audio chunk ramp</h2>
+<p data-eq="56">For latency-sensitive deployments the whole early chunk schedule can be configured server-side with <code class="docutils literal notranslate"><span class="pre">stream_chunk_ramp</span></code> on the vocoder stage: entry <code class="docutils literal notranslate"><span class="pre">i</span></code> sizes streaming decode chunk <code class="docutils literal notranslate"><span class="pre">i</span> <span class="pre">+</span> <span class="pre">1</span></code> in codec frames, and past the ramp the steady stride takes over, so <code class="docutils literal notranslate"><span class="pre">[2,</span> <span class="pre">4,</span> <span class="pre">8]</span></code> yields a <code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">-&gt;</span> <span class="pre">4</span> <span class="pre">-&gt;</span> <span class="pre">8</span> <span class="pre">-&gt;</span> <span class="pre">8</span> <span class="pre">-&gt;</span> <span class="pre">...</span></code> schedule. Set it through a pipeline config file:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="57"><span></span><span class="nt">config_cls</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Qwen3TTSPipelineConfig</span>
+<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Qwen/Qwen3-TTS-12Hz-0.6B-Base</span>
+<span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">vocoder</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">stream_chunk_ramp</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">2</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">4</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">8</span><span class="p p-Indicator">]</span>
+</pre></div>
+</div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="58"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>qwen3_tts_ramp.yaml
+</pre></div>
+</div>
+<p data-eq="59">Smaller early chunks lower time-to-first-audio but start playback with less buffered audio, so the continuity cost grows with concurrency. The default <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">2,</span> <span class="pre">4]</span></code> is the most aggressive schedule and suits low concurrency; prefer <code class="docutils literal notranslate"><span class="pre">[2,</span> <span class="pre">4,</span> <span class="pre">8]</span></code> at moderate concurrency and <code class="docutils literal notranslate"><span class="pre">[4,</span> <span class="pre">8]</span></code> for saturated serving, where the wider first chunk buys back the playback cushion. The ramp is mutually exclusive with the legacy <code class="docutils literal notranslate"><span class="pre">initial_chunk_frames</span></code> / <code class="docutils literal notranslate"><span class="pre">stream_initial_followup_stride</span></code> options, its first entry must not exceed the steady stride, and a per-request <code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> still overrides only the first chunk.</p>
+</section>
+<section id="h-deterministic-inference">
+<h2 data-eq="60">Deterministic Inference</h2>
+<p data-eq="61">Dynamic batching can change Qwen3-TTS codec and waveform outputs even when the prompt, reference audio, and seed are unchanged. Both the 0.6B and 1.7B Base checkpoints provide an opt-in deterministic mode:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre data-eq="62"><span></span><span class="nt">enable_deterministic_inference</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</pre></div>
+</div>
+<p data-eq="63">When enabled, the same prompt, reference audio, and seed produce byte-identical PCM across runtime batch sizes. This mode reduces throughput because it serializes reference preprocessing and vocoder decoding and disables both the initial and follow-up vocoder graph-capture paths (<code class="docutils literal notranslate"><span class="pre">initial_cuda_graph</span></code> and <code class="docutils literal notranslate"><span class="pre">followup_cuda_graph</span></code>), so it is disabled by default.</p>
+</section>
+<section id="h-optional-cutedsl-decode">
+<h2 data-eq="64">Optional CuTeDSL decode</h2>
+<p data-eq="65">Install the optional dependency with <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-e</span> <span class="pre">'.[qwen3-tts-cutedsl]'</span></code>, then set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_QTTS_BACKEND=cutedsl</span></code> before launching the server. Leave it unset, or set it to <code class="docutils literal notranslate"><span class="pre">default</span></code>, for the existing implementation. Both talker and code predictor use the same selector.</p>
+<p data-eq="66">The kernels fuse input RMSNorm, QKV projection, Q/K normalization, RoPE and cache stores before attention, and output projection, residual addition, RMSNorm and the MLP after attention. Weights are packed once after loading; these copies add GPU memory because the originals remain for prefill and fallback. Online weight updates are rejected while this backend is active. K/V writes use the existing cache directly.</p>
+<p data-eq="67">Compiled attention kernels are shared within each 16/32-row tile bucket; live batch size, K/V capacity and RoPE table length are symbolic. Sampling and embedding kernels also reuse binaries across batch sizes. Model dimensions, dtypes, layouts, tail masking, fusion flags and scheduling choices remain specialization keys. CUDA graphs and per-batch workspaces are separate from this compilation cache.</p>
+<p data-eq="68">Warm each batch size before CUDA graph capture so workspace initialization stays outside replay. Norm weights are borrowed immutable tensors, and input/Q/K norms use the model’s common RMSNorm epsilon. Gumbel draws deliberately remain FP64, including endpoint handling, to preserve the default CUDA sampler’s behavior even on Blackwell; the faster FP32 variant changes seeded draws.</p>
+<p data-eq="69">On Hopper and datacenter Blackwell, the same selector also enables predictor sampling/embedding fusion and BF16 SnakeBeta in the vocoder. Greedy and top-k buckets 50/64/128 fuse token selection, code-buffer writes, embedding accumulation and optional projected lookup; other sampling settings retain their filtering/tie order and use separate embedding lookup. Prefiltered sampling supports up to 2048 candidates. SnakeBeta prepares immutable coefficients after weight loading and preserves eager BF16 rounding, including an exact BF16 sine table for large tensors. Unsupported layouts, dtypes and devices retain the existing implementations. Attention, preprocessing and scheduling are unchanged.</p>
+<p data-eq="70">With fused vocoder activation enabled, BF16 full/window decoding also uses causal Conv1D + bias + SnakeBeta and Conv1D + bias + residual kernels. Supported convolutions have stride/groups one and channel counts divisible by 32; transposed convolutions and the final one-channel convolution use channels-last cuDNN. Weights are packed after loading and remain immutable. Batch size and audio length are runtime parameters, so graph buckets reuse compiled kernels. Stateful incremental decoding uses CuTeDSL pointwise Conv1D and retains the default fused bias/residual/SnakeBeta activation. Convolution history and KV rings stay in place; remaining BF16 state gathers/scatters are batched into one kernel each. BF16 convolution reduction order can change waveform values; this is not bitwise-equivalent decoding.</p>
+<p data-eq="71">The transformer blocks support BF16, TP1, 0.6B/1.7B Qwen3-TTS, decode batches of 1–32 on full SM90/SM100/SM103 GPUs with at least 96 SMs. Devices below this minimum, including H20, keep the default transformer blocks; eligible auxiliary and vocoder kernels can still use CuTeDSL. The predictor’s two-token prefix also uses these blocks for batches up to 16, with causal attention. The post-attention kernels require a cooperative grid of 24 resident four-CTA clusters; MIG and SM-partitioned contexts are not supported. Talker prefill, larger batches, unsupported weight layouts and other GPU architectures keep the default transformer blocks. Deterministic and batch-invariant modes also keep the default transformer blocks. The custom kernels are imported only when this backend is selected.</p>
+<p data-eq="72">The predictor follows the default fused predictor’s rounding, norm accumulation and split-K order, and reuses its attention kernel. The 0.6B talker preserves the FP32 residual sum through RMSNorm and stores a separate BF16 residual carry; the 1.7B talker retains BF16-rounded residuals. GEMM accumulation and convolution reduction can still differ, so generated tokens and waveforms need not match exactly. Validate speech quality for your workload before deployment.</p>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-6093", "b-6093"], ["h-6620", "b-6622"], ["h-7991", "b-8279"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>

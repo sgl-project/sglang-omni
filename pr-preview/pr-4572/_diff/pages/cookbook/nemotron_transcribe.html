@@ -1,0 +1,591 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/nemotron_transcribe.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4572 at commit 32b91591dfd0. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/nemotron_transcribe.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/nemotron_transcribe.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>1 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-nemotron-transcribe">
+<h1 data-eq="1">Nemotron Transcribe</h1>
+<p data-eq="2"><a class="reference external" href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B">Nemotron Transcribe 30B-A4B</a> serves whole-file transcription through <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>. A native PyTorch frontend, speech transformer, and Sortformer speaker-fusion encoder produce audio embeddings for SGLang’s NemotronH decoder. The serving path does not require NeMo.</p>
+<p data-eq="3">This integration accepts consolidated NeMo SpeechLM checkpoints with the <code class="docutils literal notranslate"><span class="pre">Nemotron3_5TranscribeForConditionalGeneration</span></code> architecture, a NemotronH <code class="docutils literal notranslate"><span class="pre">llm_config</span></code>, and <code class="docutils literal notranslate"><span class="pre">perception</span></code> and <code class="docutils literal notranslate"><span class="pre">pe_encoder_config</span></code> sections. Earlier checkpoints using <code class="docutils literal notranslate"><span class="pre">NeMoSpeechLMForConditionalGeneration</span></code> are also supported. The <a class="reference external" href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-FP8">FP8 checkpoint</a> loads its decoder through SGLang’s ModelOpt FP8 path. Its speech encoder stores 128 transformer linears as FP8 with static per-tensor weight and input scales; they run as FP8 GEMMs on CUDA GPUs with compute capability 8.9 or newer and are dequantized to BF16 elsewhere. Compile the encoder with <code class="docutils literal notranslate"><span class="pre">--asr.factory.compile_perception</span> <span class="pre">true</span></code> to fuse the activation quantization into neighboring kernels; an eager FP8 encoder is slower than BF16. The checkpoint directory must contain its tokenizer files and matching model weights from the same checkpoint revision. The loader creates a small configuration shim and reads the original weights without copying them.</p>
+<section id="b-serve-a-checkpoint">
+<h2 data-eq="4">Serve a checkpoint</h2>
+<p data-eq="5">Install SGLang-Omni following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>, then download the checkpoint:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="6"><span></span>hf<span class="w"> </span>download<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B
+</pre></div>
+</div>
+<p data-eq="7">For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">Nemotron Transcribe XPU recipe</span></a>: 24 GB cards need the stage sharded across four of them.</p>
+<p data-eq="8">The BF16 30B-A4B checkpoint was validated on one H100 80 GB. Leave memory for audio encoding and graph workspaces in addition to the weights and KV cache:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="10">On a fresh install, the first launch also builds FlashInfer kernels, which can take longer than the default 600 second startup timeout. Set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_STARTUP_TIMEOUT=1800</span></code> for that launch.</p>
+<p data-eq="11">The <a class="reference external" href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-NVFP4">NVFP4 checkpoint</a> loads through SGLang’s ModelOpt mixed-precision path: its Mamba projections and 128 speech encoder linears are FP8, and its experts, shared experts, and attention projections are NVFP4. Native NVFP4 kernels require a Blackwell GPU. On SM100 Blackwell GPUs, launch automatically selects <code class="docutils literal notranslate"><span class="pre">flashinfer_cutlass</span></code> for MoE (avoiding unpadded static-activation TRT-LLM NVFP4 MoE at size 2688) and <code class="docutils literal notranslate"><span class="pre">flashinfer_trtllm</span></code> for dense FP4 GEMMs (avoiding post-readiness CuTe-DSL JIT compilation on variable audio prefill lengths). Alternatively, set <code class="docutils literal notranslate"><span class="pre">SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION=1</span></code> with <code class="docutils literal notranslate"><span class="pre">--asr.engine.moe_runner_backend</span> <span class="pre">flashinfer_trtllm</span></code> to run 512-aligned TRT-LLM NVFP4 MoE with per-token activation scaling. On Hopper GPUs, both dense NVFP4 linears and MoE layers automatically select Marlin to run NVFP4 weights with BF16 activations. To override the dense FP4 GEMM backend explicitly, pass <code class="docutils literal notranslate"><span class="pre">--asr.engine.fp4_gemm_runner_backend</span></code> (for example <code class="docutils literal notranslate"><span class="pre">marlin</span></code>, <code class="docutils literal notranslate"><span class="pre">flashinfer_cutedsl</span></code>, <code class="docutils literal notranslate"><span class="pre">flashinfer_cutlass</span></code>, or <code class="docutils literal notranslate"><span class="pre">flashinfer_trtllm</span></code>).</p>
+<p data-eq="12">The pipeline runs one ASR stage. It accepts uploads up to one hour, resamples to mono 16 kHz, and keeps each upload as one decoder request. Measured transcripts are the short clips in <a class="reference internal" href="#b-short-clip-validation"><span class="std std-ref">Short-clip validation</span></a>: 4.352 s and 5.855 s. A one-hour recording can repeat sentences until the 16384-token response budget. The HTTP status stays 200. <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> then include <code class="docutils literal notranslate"><span class="pre">&quot;finish_reason&quot;:</span> <span class="pre">&quot;length&quot;</span></code>. <code class="docutils literal notranslate"><span class="pre">text</span></code> sets <code class="docutils literal notranslate"><span class="pre">X-Finish-Reason:</span> <span class="pre">length</span></code>. A stream puts the same reason on <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code>. The encoder processes the recording in checkpoint-defined windows with left and right context; the default checkpoint uses 40-second core windows.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="13"><th class="head"><p>Setting</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Purpose</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="14"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.engine.max_running_requests</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">64</span></code></p></td>
+<td><p>Maximum concurrent decoder requests</p></td>
+</tr>
+<tr class="row-odd" data-eq="15"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.encoder_max_batch_size</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">8</span></code></p></td>
+<td><p>Maximum waveforms per encoder invocation</p></td>
+</tr>
+<tr class="row-even" data-eq="16"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.context_length</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">73728</span></code></p></td>
+<td><p>Decoder context budget in tokens</p></td>
+</tr>
+<tr class="row-odd" data-eq="17"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.max_new_tokens</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">16384</span></code></p></td>
+<td><p>Response token budget; <code class="docutils literal notranslate"><span class="pre">length</span></code> means the transcript stopped there</p></td>
+</tr>
+<tr class="row-even" data-eq="18"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.chunked_prefill_size</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">4096</span></code></p></td>
+<td><p>Decoder prefill chunk in tokens</p></td>
+</tr>
+<tr class="row-odd" data-eq="19"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.mm_embedding_cache_size_bytes</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code>, 512 MiB per rank above one rank</p></td>
+<td><p>Audio embedding cache capacity</p></td>
+</tr>
+<tr class="row-even" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.compile_perception</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Compile encoder transformer layers</p></td>
+</tr>
+<tr class="row-odd" data-eq="21"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.perception_cuda_graphs</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Capture encoder graphs; requires compilation</p></td>
+</tr>
+<tr class="row-even" data-eq="22"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.perception_fp8</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Run an FP8 checkpoint’s encoder linears as FP8 GEMMs; <code class="docutils literal notranslate"><span class="pre">false</span></code> dequantizes them to BF16</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="23">Decoder CUDA graphs are enabled. Decoder compilation is unsupported in this integration; use encoder compilation to reduce launch overhead. Encoder batch size bounds activation memory separately from decoder concurrency. For longer audio or a smaller GPU, reduce the encoder batch size and choose a memory fraction that still fits the model weights.</p>
+</section>
+<section id="b-transcribe-an-upload">
+<h2 data-eq="24">Transcribe an upload</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="25"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<p data-eq="26">The default instruction asks for a verbatim transcript in the spoken language. Supply <code class="docutils literal notranslate"><span class="pre">prompt</span></code> to replace that instruction:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="27"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@recording.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="s1">'prompt=Produce a verbatim transcript of the audio.'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>text
+</pre></div>
+</div>
+<p data-eq="28">Set <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> to receive text deltas as Server-Sent Events. The server encodes the uploaded audio before generating text; this is not live PCM streaming. Word timestamps, speaker-attributed output, translation, and <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> are outside this integration.</p>
+</section>
+<section id="b-mtp-decoding">
+<h2 data-eq="29">MTP decoding</h2>
+<p data-eq="30">The checkpoint includes a multi-token prediction (MTP) layer that the decoder can use as a NEXTN draft, so decoding needs no separate draft model. On CUDA, the launch above serves it by default on a GPU with at least 128 GiB of memory, such as an H200, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins. On a smaller GPU it serves without the draft, because the draft’s verify state does not fit beside the weights at the default 64 slots (see below). To serve without it on any GPU:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="31"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="32">The registry pins the checkpoint revision whose MTP layer was validated with this integration. The decoder and the draft load from the same snapshot, so leave <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_path</span></code> and <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_revision</span></code> unset. The draft proposes 3 tokens per step by default (<code class="docutils literal notranslate"><span class="pre">speculative_num_steps</span> <span class="pre">3</span></code>, <code class="docutils literal notranslate"><span class="pre">speculative_num_draft_tokens</span> <span class="pre">4</span></code>).</p>
+<p data-eq="33">On one H100 80 GB, MTP at the default 64 slots runs out of memory at startup: to roll the Mamba layers back after verify, SGLang keeps an fp32 SSM state per draft token for every decoder slot, 11.7 GB at 64 slots. To use MTP there, limit the decoder to 8 slots. Each request then keeps 8,996 KV tokens, in line with the 9,199 tokens per request of the default launch without the draft (64 slots):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="34"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.revision<span class="w"> </span>c17667641642c4265ff2b7037dd101b7d4567634<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_algorithm<span class="w"> </span>NEXTN<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="35">Usage notes:</p>
+<ul class="simple">
+<li><p data-eq="36">Keep <code class="docutils literal notranslate"><span class="pre">speculative_eagle_topk</span> <span class="pre">1</span></code> and set <code class="docutils literal notranslate"><span class="pre">speculative_num_draft_tokens</span></code> to <code class="docutils literal notranslate"><span class="pre">speculative_num_steps</span></code> plus one. The MTP layer drafts a single chain, and the launch fails with the setting to change otherwise.</p></li>
+<li><p data-eq="37"><code class="docutils literal notranslate"><span class="pre">EAGLE</span></code> is accepted as another name for <code class="docutils literal notranslate"><span class="pre">NEXTN</span></code>. Separate draft models, EAGLE3, multi-layer EAGLE, and mixed chunking are rejected at launch.</p></li>
+<li><p data-eq="38">The launch fails if the checkpoint is missing any <code class="docutils literal notranslate"><span class="pre">llm.mtp.*</span></code> tensor the draft needs, or has one the draft cannot place.</p></li>
+<li><p data-eq="39">To disable MTP where it is on, add <code class="docutils literal notranslate"><span class="pre">--asr.engine.disable_speculative_decoding</span> <span class="pre">true</span></code>.</p></li>
+<li><p data-eq="40">Send the form field <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> with the acceptance statistics on <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses.</p></li>
+<li><p data-eq="41"><code class="docutils literal notranslate"><span class="pre">--asr.engine.speculative_num_steps</span> <span class="pre">7</span></code> raised the H200 speedup at concurrency 16 to 1.30x, but its rollback state takes 23.5 GB, and an H100 then starts with at most 4 slots.</p></li>
+</ul>
+<p data-eq="42">Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with <code class="docutils literal notranslate"><span class="pre">--inputs</span> <span class="pre">unique</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="43"><th class="head"><p>Client concurrency</p></th>
+<th class="head text-right"><p>No draft RTFx</p></th>
+<th class="head text-right"><p>MTP RTFx</p></th>
+<th class="head text-right"><p>Speedup</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="44"><td><p>1</p></td>
+<td class="text-right"><p>30.2</p></td>
+<td class="text-right"><p>37.5</p></td>
+<td class="text-right"><p>1.24x</p></td>
+</tr>
+<tr class="row-odd" data-eq="45"><td><p>8</p></td>
+<td class="text-right"><p>74.4</p></td>
+<td class="text-right"><p>95.7</p></td>
+<td class="text-right"><p>1.29x</p></td>
+</tr>
+<tr class="row-even" data-eq="46"><td><p>16</p></td>
+<td class="text-right"><p>115.3</p></td>
+<td class="text-right"><p>137.5</p></td>
+<td class="text-right"><p>1.19x</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="47">Each verify step accepts 3.82 tokens on average, out of a possible 4, and 95.4% of drafts are accepted. Averaged over the three concurrencies, corpus WER is 0.977% without the draft and 0.952% with it. Verify and plain decode run different kernels, so a near-tie token can flip and a few transcripts differ. The mean absolute WER change between the two modes is at most 0.043 percentage points, close to the 0.023 to 0.030 points between two runs without the draft.</p>
+<p data-eq="48">On one H100 80 GB with 8 slots, on the first 50 SeedTTS English clips, MTP raised RTFx at concurrency 1 from 39.4 to 55.5 (1.41x). At 8 concurrent requests it reached 141.7 RTFx, while the server without a draft reached 247.1 at 64. On an H100, use the draft for latency at low load and leave it off for peak throughput.</p>
+</section>
+<section id="b-compile-the-encoder">
+<h2 data-eq="49">Compile the encoder</h2>
+<p data-eq="50">Enable compilation and encoder CUDA graphs independently of decoder graphs:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="51"><span></span><span class="nv">SGLANG_FLASHINFER_AUTOTUNE_EXTEND</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="nv">SGLANG_FLASHINFER_AUTOTUNE_CACHE</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.encoder_max_batch_size<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.request_build_max_workers<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.request_build_max_pending<span class="w"> </span><span class="m">256</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.compile_perception<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.perception_compile_mode<span class="w"> </span>default<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.perception_cuda_graphs<span class="w"> </span><span class="nb">true</span>
+</pre></div>
+</div>
+<p data-eq="52">The first requests compile kernels and capture encoder shapes. Exclude this warmup from throughput measurements. Single-request serving uses static encoder compilation; concurrent serving uses dynamic batch shapes. Explicit encoder graphs use private pools and cache at most four shapes per encoder. Additional shapes run without capturing more graphs. <code class="docutils literal notranslate"><span class="pre">default</span></code> is the pipeline default and skips Inductor’s kernel search. <code class="docutils literal notranslate"><span class="pre">max-autotune-no-cudagraphs</span></code> times candidates on the serving GPU and keeps graph ownership outside Inductor.</p>
+<p data-eq="53">For c=1, set both decoder limits to <code class="docutils literal notranslate"><span class="pre">1</span></code>. For long recordings, start with the default encoder batch cap rather than this profile’s cap of <code class="docutils literal notranslate"><span class="pre">32</span></code>.</p>
+</section>
+<section id="b-validate-the-integration">
+<h2 data-eq="54">Validate the integration</h2>
+<p data-eq="55">The unit suite covers pipeline registration, checkpoint conversion, tensor mapping, placeholder counts, request validation, text streaming, mel features, rotary positions, encoder padding, and graph replay across changed inputs.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="56"><span></span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/unit_test/nemotron_transcribe
+</pre></div>
+</div>
+<p data-eq="57">CPU tests run without checkpoint downloads. CUDA tests skip when CUDA is unavailable.</p>
+<p data-eq="58">RTFx is successful audio seconds divided by elapsed wall time, excluding warmup. Short-clip throughput and normalized transcript agreement do not establish WER on a representative evaluation corpus.</p>
+</section>
+<section id="b-benchmark-on-a-corpus">
+<h2 data-eq="59">Benchmark on a corpus</h2>
+<p data-eq="60">Use the shared ASR benchmark against the server name from the launch command:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="61"><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.dataset.prepare<span class="w"> </span>--dataset<span class="w"> </span>seedtts
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,16<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--no-monitor
+</pre></div>
+</div>
+<p data-eq="62">This reports corpus WER, RTFx, and request latency. The resource monitor is disabled in this example to keep GPU sampling out of timed runs. Corpus WER results for this checkpoint are not included in the short-clip validation.</p>
+</section>
+<section id="b-short-clip-validation">
+<h2 data-eq="63">Short-clip validation</h2>
+<p data-eq="64">On 2026-10-27, the default launch above ran on one H100 80 GB with BF16 and SGLang 0.5.22, keeping 64 decoder slots with encoder compilation and encoder graphs disabled.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="65"><th class="head"><p>Client concurrency</p></th>
+<th class="head"><p>Median RTFx</p></th>
+<th class="head"><p>RTFx range</p></th>
+<th class="head"><p>Median p50</p></th>
+<th class="head"><p>Median p90</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="66"><td><p>1</p></td>
+<td><p>23.40</p></td>
+<td><p>23.31 to 23.41</p></td>
+<td><p>0.220 s</p></td>
+<td><p>0.229 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="67"><td><p>16</p></td>
+<td><p>102.17</p></td>
+<td><p>100.22 to 104.91</p></td>
+<td><p>0.716 s</p></td>
+<td><p>0.999 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="68">Each concurrency had three rounds of 256 measured requests on two English clips lasting 4.352 s and 5.855 s, with warmup requests excluded. All 1,536 measured requests succeeded with matching transcripts. These measurements cover short clips and do not establish long-audio throughput or corpus WER.</p>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-nemotron-transcribe">
+<h1 data-eq="1">Nemotron Transcribe</h1>
+<p data-eq="2"><a class="reference external" href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B">Nemotron Transcribe 30B-A4B</a> serves whole-file transcription through <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>. A native PyTorch frontend, speech transformer, and Sortformer speaker-fusion encoder produce audio embeddings for SGLang’s NemotronH decoder. The serving path does not require NeMo.</p>
+<p data-eq="3">This integration accepts consolidated NeMo SpeechLM checkpoints with the <code class="docutils literal notranslate"><span class="pre">Nemotron3_5TranscribeForConditionalGeneration</span></code> architecture, a NemotronH <code class="docutils literal notranslate"><span class="pre">llm_config</span></code>, and <code class="docutils literal notranslate"><span class="pre">perception</span></code> and <code class="docutils literal notranslate"><span class="pre">pe_encoder_config</span></code> sections. Earlier checkpoints using <code class="docutils literal notranslate"><span class="pre">NeMoSpeechLMForConditionalGeneration</span></code> are also supported. The <a class="reference external" href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-FP8">FP8 checkpoint</a> loads its decoder through SGLang’s ModelOpt FP8 path. Its speech encoder stores 128 transformer linears as FP8 with static per-tensor weight and input scales; they run as FP8 GEMMs on CUDA GPUs with compute capability 8.9 or newer and are dequantized to BF16 elsewhere. Compile the encoder with <code class="docutils literal notranslate"><span class="pre">--asr.factory.compile_perception</span> <span class="pre">true</span></code> to fuse the activation quantization into neighboring kernels; an eager FP8 encoder is slower than BF16. The checkpoint directory must contain its tokenizer files and matching model weights from the same checkpoint revision. The loader creates a small configuration shim and reads the original weights without copying them.</p>
+<section id="h-serve-a-checkpoint">
+<h2 data-eq="4">Serve a checkpoint</h2>
+<p data-eq="5">Install SGLang-Omni following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>, then download the checkpoint:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="6"><span></span>hf<span class="w"> </span>download<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B
+</pre></div>
+</div>
+<p data-eq="7">For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">Nemotron Transcribe XPU recipe</span></a>: 24 GB cards need the stage sharded across four of them.</p>
+<p data-eq="8">The BF16 30B-A4B checkpoint was validated on one H100 80 GB. Leave memory for audio encoding and graph workspaces in addition to the weights and KV cache:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="9"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="10">On a fresh install, the first launch also builds FlashInfer kernels, which can take longer than the default 600 second startup timeout. Set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_STARTUP_TIMEOUT=1800</span></code> for that launch.</p>
+<p data-eq="11">The <a class="reference external" href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-NVFP4">NVFP4 checkpoint</a> loads through SGLang’s ModelOpt mixed-precision path: its Mamba projections and 128 speech encoder linears are FP8, and its experts, shared experts, and attention projections are NVFP4. Native NVFP4 kernels require a Blackwell GPU. On SM100 Blackwell GPUs, launch automatically selects <code class="docutils literal notranslate"><span class="pre">flashinfer_cutlass</span></code> for MoE (avoiding unpadded static-activation TRT-LLM NVFP4 MoE at size 2688) and <code class="docutils literal notranslate"><span class="pre">flashinfer_trtllm</span></code> for dense FP4 GEMMs (avoiding post-readiness CuTe-DSL JIT compilation on variable audio prefill lengths). Alternatively, set <code class="docutils literal notranslate"><span class="pre">SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION=1</span></code> with <code class="docutils literal notranslate"><span class="pre">--asr.engine.moe_runner_backend</span> <span class="pre">flashinfer_trtllm</span></code> to run 512-aligned TRT-LLM NVFP4 MoE with per-token activation scaling. On Hopper GPUs, both dense NVFP4 linears and MoE layers automatically select Marlin to run NVFP4 weights with BF16 activations. To override the dense FP4 GEMM backend explicitly, pass <code class="docutils literal notranslate"><span class="pre">--asr.engine.fp4_gemm_runner_backend</span></code> (for example <code class="docutils literal notranslate"><span class="pre">marlin</span></code>, <code class="docutils literal notranslate"><span class="pre">flashinfer_cutedsl</span></code>, <code class="docutils literal notranslate"><span class="pre">flashinfer_cutlass</span></code>, or <code class="docutils literal notranslate"><span class="pre">flashinfer_trtllm</span></code>).</p>
+<p data-eq="12">The pipeline runs one ASR stage. It accepts uploads up to one hour, resamples to mono 16 kHz, and keeps each upload as one decoder request. Measured transcripts are the short clips in <a class="reference internal" href="#h-short-clip-validation"><span class="std std-ref">Short-clip validation</span></a>: 4.352 s and 5.855 s. A one-hour recording can repeat sentences until the 16384-token response budget. The HTTP status stays 200. <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> then include <code class="docutils literal notranslate"><span class="pre">&quot;finish_reason&quot;:</span> <span class="pre">&quot;length&quot;</span></code>. <code class="docutils literal notranslate"><span class="pre">text</span></code> sets <code class="docutils literal notranslate"><span class="pre">X-Finish-Reason:</span> <span class="pre">length</span></code>. A stream puts the same reason on <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code>. The encoder processes the recording in checkpoint-defined windows with left and right context; the default checkpoint uses 40-second core windows.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="13"><th class="head"><p>Setting</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Purpose</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="14"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.engine.max_running_requests</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">64</span></code></p></td>
+<td><p>Maximum concurrent decoder requests</p></td>
+</tr>
+<tr class="row-odd" data-eq="15"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.encoder_max_batch_size</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">8</span></code></p></td>
+<td><p>Maximum waveforms per encoder invocation</p></td>
+</tr>
+<tr class="row-even" data-eq="16"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.context_length</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">73728</span></code></p></td>
+<td><p>Decoder context budget in tokens</p></td>
+</tr>
+<tr class="row-odd" data-eq="17"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.max_new_tokens</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">16384</span></code></p></td>
+<td><p>Response token budget; <code class="docutils literal notranslate"><span class="pre">length</span></code> means the transcript stopped there</p></td>
+</tr>
+<tr class="row-even" data-eq="18"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.chunked_prefill_size</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">4096</span></code></p></td>
+<td><p>Decoder prefill chunk in tokens</p></td>
+</tr>
+<tr class="row-odd" data-eq="19"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.mm_embedding_cache_size_bytes</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0</span></code>, 512 MiB per rank above one rank</p></td>
+<td><p>Audio embedding cache capacity</p></td>
+</tr>
+<tr class="row-even" data-eq="20"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.compile_perception</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Compile encoder transformer layers</p></td>
+</tr>
+<tr class="row-odd" data-eq="21"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.perception_cuda_graphs</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>Capture encoder graphs; requires compilation</p></td>
+</tr>
+<tr class="row-even" data-eq="22"><td><p><code class="docutils literal notranslate"><span class="pre">--asr.factory.perception_fp8</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Run an FP8 checkpoint’s encoder linears as FP8 GEMMs; <code class="docutils literal notranslate"><span class="pre">false</span></code> dequantizes them to BF16</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="23">Decoder CUDA graphs are enabled. Decoder compilation is unsupported in this integration; use encoder compilation to reduce launch overhead. Encoder batch size bounds activation memory separately from decoder concurrency. For longer audio or a smaller GPU, reduce the encoder batch size and choose a memory fraction that still fits the model weights.</p>
+</section>
+<section id="h-transcribe-an-upload">
+<h2 data-eq="24">Transcribe an upload</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="25"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>json
+</pre></div>
+</div>
+<p data-eq="26">The default instruction asks for a verbatim transcript in the spoken language. Supply <code class="docutils literal notranslate"><span class="pre">prompt</span></code> to replace that instruction:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="27"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@recording.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="s1">'prompt=Produce a verbatim transcript of the audio.'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>text
+</pre></div>
+</div>
+<p data-eq="28">Set <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> to receive text deltas as Server-Sent Events. The server encodes the uploaded audio before generating text; this is not live PCM streaming. Word timestamps, speaker-attributed output, translation, and <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> are outside this integration.</p>
+</section>
+<section id="h-mtp-decoding">
+<h2 data-eq="29">MTP decoding</h2>
+<p data-eq="30">The checkpoint includes a multi-token prediction (MTP) layer that the decoder can use as a NEXTN draft, so decoding needs no separate draft model. On CUDA, the launch above serves it by default on a GPU with at least 128 GiB of memory, such as an H200, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins. On a smaller GPU it serves without the draft, because the draft’s verify state does not fit beside the weights at the default 64 slots (see below). To serve without it on any GPU:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="31"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="32">The registry pins the checkpoint revision whose MTP layer was validated with this integration. The decoder and the draft load from the same snapshot, so leave <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_path</span></code> and <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_revision</span></code> unset. The draft proposes 3 tokens per step by default (<code class="docutils literal notranslate"><span class="pre">speculative_num_steps</span> <span class="pre">3</span></code>, <code class="docutils literal notranslate"><span class="pre">speculative_num_draft_tokens</span> <span class="pre">4</span></code>).</p>
+<p data-eq="33">On one H100 80 GB, MTP at the default 64 slots runs out of memory at startup: to roll the Mamba layers back after verify, SGLang keeps an fp32 SSM state per draft token for every decoder slot, 11.7 GB at 64 slots. To use MTP there, limit the decoder to 8 slots. Each request then keeps 8,996 KV tokens, in line with the 9,199 tokens per request of the default launch without the draft (64 slots):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="34"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.revision<span class="w"> </span>c17667641642c4265ff2b7037dd101b7d4567634<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_algorithm<span class="w"> </span>NEXTN<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="35">Usage notes:</p>
+<ul class="simple">
+<li><p data-eq="36">Keep <code class="docutils literal notranslate"><span class="pre">speculative_eagle_topk</span> <span class="pre">1</span></code> and set <code class="docutils literal notranslate"><span class="pre">speculative_num_draft_tokens</span></code> to <code class="docutils literal notranslate"><span class="pre">speculative_num_steps</span></code> plus one. The MTP layer drafts a single chain, and the launch fails with the setting to change otherwise.</p></li>
+<li><p data-eq="37"><code class="docutils literal notranslate"><span class="pre">EAGLE</span></code> is accepted as another name for <code class="docutils literal notranslate"><span class="pre">NEXTN</span></code>. Separate draft models, EAGLE3, multi-layer EAGLE, and mixed chunking are rejected at launch.</p></li>
+<li><p data-eq="38">The launch fails if the checkpoint is missing any <code class="docutils literal notranslate"><span class="pre">llm.mtp.*</span></code> tensor the draft needs, or has one the draft cannot place.</p></li>
+<li><p data-eq="39">To disable MTP where it is on, add <code class="docutils literal notranslate"><span class="pre">--asr.engine.disable_speculative_decoding</span> <span class="pre">true</span></code>.</p></li>
+<li><p data-eq="40">Send the form field <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> with the acceptance statistics on <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses.</p></li>
+<li><p data-eq="41"><code class="docutils literal notranslate"><span class="pre">--asr.engine.speculative_num_steps</span> <span class="pre">7</span></code> raised the H200 speedup at concurrency 16 to 1.30x, but its rollback state takes 23.5 GB, and an H100 then starts with at most 4 slots.</p></li>
+</ul>
+<p data-eq="42">Speed against the same server without a draft, on one H200 with BF16, SGLang 0.5.23 and greedy decoding. The corpus is the full SeedTTS English set (666 clips) with <code class="docutils literal notranslate"><span class="pre">--inputs</span> <span class="pre">unique</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="43"><th class="head"><p>Client concurrency</p></th>
+<th class="head text-right"><p>No draft RTFx</p></th>
+<th class="head text-right"><p>MTP RTFx</p></th>
+<th class="head text-right"><p>Speedup</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="44"><td><p>1</p></td>
+<td class="text-right"><p>30.2</p></td>
+<td class="text-right"><p>37.5</p></td>
+<td class="text-right"><p>1.24x</p></td>
+</tr>
+<tr class="row-odd" data-eq="45"><td><p>8</p></td>
+<td class="text-right"><p>74.4</p></td>
+<td class="text-right"><p>95.7</p></td>
+<td class="text-right"><p>1.29x</p></td>
+</tr>
+<tr class="row-even" data-eq="46"><td><p>16</p></td>
+<td class="text-right"><p>115.3</p></td>
+<td class="text-right"><p>137.5</p></td>
+<td class="text-right"><p>1.19x</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="47">Each verify step accepts 3.82 tokens on average, out of a possible 4, and 95.4% of drafts are accepted. Averaged over the three concurrencies, corpus WER is 0.977% without the draft and 0.952% with it. Verify and plain decode run different kernels, so a near-tie token can flip and a few transcripts differ. The mean absolute WER change between the two modes is at most 0.043 percentage points, close to the 0.023 to 0.030 points between two runs without the draft.</p>
+<p data-eq="48">On one H100 80 GB with 8 slots, on the first 50 SeedTTS English clips, MTP raised RTFx at concurrency 1 from 39.4 to 55.5 (1.41x). At 8 concurrent requests it reached 141.7 RTFx, while the server without a draft reached 247.1 at 64. On an H100, use the draft for latency at low load and leave it off for peak throughput.</p>
+<p class="mk mk-add" data-mk="h-20741">On Intel XPU the draft is opt-in and needs tensor parallelism: four Arc Pro B60 cards serve it at 16 slots, 1.29-1.40x the requests per second of the 64-slot server without a draft at 1 concurrent request and 1.16-1.20x at 64. The <a class="reference internal" href="../../../other_platforms/installation_xpu.html#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">XPU guide</span></a> has the launch and the oneCCL version it needs. The draft verifies greedily there, so a request that samples more than one token returns HTTP 400.</p>
+</section>
+<section id="h-compile-the-encoder">
+<h2 data-eq="49">Compile the encoder</h2>
+<p data-eq="50">Enable compilation and encoder CUDA graphs independently of decoder graphs:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="51"><span></span><span class="nv">SGLANG_FLASHINFER_AUTOTUNE_EXTEND</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="nv">SGLANG_FLASHINFER_AUTOTUNE_CACHE</span><span class="o">=</span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.encoder_max_batch_size<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.request_build_max_workers<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.request_build_max_pending<span class="w"> </span><span class="m">256</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.compile_perception<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.perception_compile_mode<span class="w"> </span>default<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.factory.perception_cuda_graphs<span class="w"> </span><span class="nb">true</span>
+</pre></div>
+</div>
+<p data-eq="52">The first requests compile kernels and capture encoder shapes. Exclude this warmup from throughput measurements. Single-request serving uses static encoder compilation; concurrent serving uses dynamic batch shapes. Explicit encoder graphs use private pools and cache at most four shapes per encoder. Additional shapes run without capturing more graphs. <code class="docutils literal notranslate"><span class="pre">default</span></code> is the pipeline default and skips Inductor’s kernel search. <code class="docutils literal notranslate"><span class="pre">max-autotune-no-cudagraphs</span></code> times candidates on the serving GPU and keeps graph ownership outside Inductor.</p>
+<p data-eq="53">For c=1, set both decoder limits to <code class="docutils literal notranslate"><span class="pre">1</span></code>. For long recordings, start with the default encoder batch cap rather than this profile’s cap of <code class="docutils literal notranslate"><span class="pre">32</span></code>.</p>
+</section>
+<section id="h-validate-the-integration">
+<h2 data-eq="54">Validate the integration</h2>
+<p data-eq="55">The unit suite covers pipeline registration, checkpoint conversion, tensor mapping, placeholder counts, request validation, text streaming, mel features, rotary positions, encoder padding, and graph replay across changed inputs.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="56"><span></span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/unit_test/nemotron_transcribe
+</pre></div>
+</div>
+<p data-eq="57">CPU tests run without checkpoint downloads. CUDA tests skip when CUDA is unavailable.</p>
+<p data-eq="58">RTFx is successful audio seconds divided by elapsed wall time, excluding warmup. Short-clip throughput and normalized transcript agreement do not establish WER on a representative evaluation corpus.</p>
+</section>
+<section id="h-benchmark-on-a-corpus">
+<h2 data-eq="59">Benchmark on a corpus</h2>
+<p data-eq="60">Use the shared ASR benchmark against the server name from the launch command:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="61"><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks.dataset.prepare<span class="w"> </span>--dataset<span class="w"> </span>seedtts
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--base-url<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--model<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">1</span>,16<span class="w"> </span>--repeats<span class="w"> </span><span class="m">3</span><span class="w"> </span>--cache<span class="w"> </span>warm<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--no-monitor
+</pre></div>
+</div>
+<p data-eq="62">This reports corpus WER, RTFx, and request latency. The resource monitor is disabled in this example to keep GPU sampling out of timed runs. Corpus WER results for this checkpoint are not included in the short-clip validation.</p>
+</section>
+<section id="h-short-clip-validation">
+<h2 data-eq="63">Short-clip validation</h2>
+<p data-eq="64">On 2026-10-27, the default launch above ran on one H100 80 GB with BF16 and SGLang 0.5.22, keeping 64 decoder slots with encoder compilation and encoder graphs disabled.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="65"><th class="head"><p>Client concurrency</p></th>
+<th class="head"><p>Median RTFx</p></th>
+<th class="head"><p>RTFx range</p></th>
+<th class="head"><p>Median p50</p></th>
+<th class="head"><p>Median p90</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="66"><td><p>1</p></td>
+<td><p>23.40</p></td>
+<td><p>23.31 to 23.41</p></td>
+<td><p>0.220 s</p></td>
+<td><p>0.229 s</p></td>
+</tr>
+<tr class="row-odd" data-eq="67"><td><p>16</p></td>
+<td><p>102.17</p></td>
+<td><p>100.22 to 104.91</p></td>
+<td><p>0.716 s</p></td>
+<td><p>0.999 s</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="68">Each concurrency had three rounds of 256 measured requests on two English clips lasting 4.352 s and 5.855 s, with warmup requests excluded. All 1,536 measured requests succeeded with matching transcripts. These measurements cover short clips and do not establish long-audio throughput or corpus WER.</p>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
