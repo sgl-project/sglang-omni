@@ -16,7 +16,8 @@ tests/
 │   ├── test_asr_ci_seedtts.py
 │   ├── test_asr_ci_realtime.py
 │   ├── test_fun_asr_realtime.py
-│   └── test_haru_realtime.py
+│   ├── test_haru_realtime.py
+│   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
@@ -184,6 +185,13 @@ tests/
     │   ├── test_moe_checkpoint.py
     │   ├── test_realtime.py
     │   └── test_runner.py
+    ├── amphionlive/
+    │   ├── test_e2e.py
+    │   ├── test_export.py
+    │   ├── test_perception.py
+    │   ├── test_talker.py
+    │   ├── test_talker_utils.py
+    │   └── test_thinker.py
     ├── personaplex/
     │   ├── test_code2wav_stream.py
     │   ├── test_depformer.py
@@ -976,6 +984,17 @@ that happened to contain an older version of the test.
   decode CUDA graph and how conversations borrow codec streams and prompts.
   Tests run on CPU without model weights and require SGLang and `haru-speech`,
   but do not start an engine.
+
+- `unit_test/amphionlive/`: AmphionLive-1.0 80 ms full-duplex perception,
+  thinker, talker, HF bundle export, and end-to-end session adapter tests
+  covering streaming Nemotron FastConformer framing, batched audio-text fusion
+  and barge-in yield head, 9B hybrid and 4B/1.7B dense CUDA graph policies,
+  native Dots.TTS DiT/vocoder equivalence, pipeline config registration, and
+  the `/v1/realtime` adapter. Non-accelerator tests run on CPU
+  without model weights (`test_thinker.py` requires SGLang); the synthetic-weights
+  dense CUDA graph replay test is marked `accelerator`, and optional real-checkpoint
+  parity tests are marked `accelerator`, `benchmark`, and `serial`. Live
+  multi-process server smoke coverage lives in `test_model/test_amphionlive_realtime.py`.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence
