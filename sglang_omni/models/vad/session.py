@@ -20,6 +20,7 @@ from sglang_omni.proto.streams import (
     COMMIT,
     CONFIGURE,
     CONTROL,
+    PAUSE_COMPLETE,
     PCM16,
     SEMANTIC_VAD,
     SESSION_CONTROL,
@@ -57,6 +58,10 @@ class SpeechDetector(Protocol):
     samples_consumed: int
 
     def boundaries(self, pcm: bytes) -> list[tuple[str, int]]: ...
+
+    def mark_pause_complete(
+        self, last_speech_offset: int, silence_duration_ms: int
+    ) -> None: ...
 
     def reset(self) -> None: ...
 
@@ -96,13 +101,21 @@ def turn_detection_config(
         )
 
 
-def boundary_chunk(event: str, t_ms: float) -> TimedChunk:
+def boundary_chunk(
+    event: str, t_ms: float, silence_duration_ms: int | None = None
+) -> TimedChunk:
+    """A speech boundary at t_ms; a speech.paused also carries the silence_duration_ms after which its detector stops the utterance there."""
     return TimedChunk(
         CONTROL,
         t_ms,
         0,
         0,
-        {"type": event, "t_ms": t_ms},
+        {"type": event, "t_ms": t_ms}
+        | (
+            {}
+            if silence_duration_ms is None
+            else {"silence_duration_ms": silence_duration_ms}
+        ),
         format=(
             SESSION_CONTROL_INTERNAL
             if event in (SPEECH_PAUSED, SPEECH_RESUMED)
@@ -217,6 +230,18 @@ class DetectorSession:
                 for event, sample_offset in self.detector.boundaries(pcm)
             ]
 
+    def mark_pause_complete(self, pause_ms: float, silence_duration_ms: int) -> None:
+        """Pass on the mark for the speech.paused reported at pause_ms; one from before a commit names no pause of this detector."""
+        if self.origin_ms is None:
+            pass
+        else:
+            self.detector.mark_pause_complete(
+                round(
+                    (pause_ms - self.origin_ms) * SESSION_INPUT_SAMPLE_RATE_HZ / 1000
+                ),
+                silence_duration_ms,
+            )
+
     def reset(self) -> None:
         self.detector.reset()
         self.origin_ms = None
@@ -244,6 +269,15 @@ class VADHooks(SessionHooks):
     def close(self, session_identity: SessionIdentity) -> None:
         del self.sessions[session_identity]
 
+    def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
+        """Take a pause mark from the graph; one for a pause that is gone changes nothing, since a control that raises fails the whole graph."""
+        if control_type(event) == PAUSE_COMPLETE:
+            self.sessions[session_identity].mark_pause_complete(
+                float(event.payload["t_ms"]), int(event.payload["silence_duration_ms"])
+            )
+        else:
+            pass
+
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
     ) -> StagePayload:
@@ -254,7 +288,17 @@ class VADHooks(SessionHooks):
                 if event == SPEECH_STARTED:
                     context.emit(session.speech_started_chunk(boundary_time_ms))
                 else:
-                    context.emit(boundary_chunk(event, boundary_time_ms))
+                    context.emit(
+                        boundary_chunk(
+                            event,
+                            boundary_time_ms,
+                            (
+                                session.detector.config.silence_duration_ms
+                                if event == SPEECH_PAUSED
+                                else None
+                            ),
+                        )
+                    )
         elif chunk_control_type == COMMIT:
             session.reset()
         elif chunk_control_type == CONFIGURE:
