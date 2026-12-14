@@ -139,7 +139,7 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 		if tr.silero && tr.live.spoke() != was {
 			tr.mgr.noteSpeech()
 		}
-		tr.mgr.updateLive(tr.src, inScript(tr.live.LiveText(), "", tr.script), tr.owner)
+		tr.updateLive(inScript(tr.live.LiveText(), "", tr.script))
 		return nil
 	}
 	for _, u := range tr.cutter.Push(pcm) {
@@ -165,7 +165,7 @@ func (tr *trackTranscriber) closeVADStream() {
 func (tr *trackTranscriber) finish(ctx context.Context) error {
 	defer tr.closeVADStream()
 	if tr.live != nil {
-		tr.mgr.updateLive(tr.src, "", tr.owner)
+		tr.updateLive("")
 		return tr.live.Finish(ctx)
 	}
 	for _, u := range tr.cutter.Flush() {
@@ -290,11 +290,16 @@ func (tr *trackTranscriber) transcribeFile(ctx context.Context, u Utterance) {
 	tr.mgr.commitSegment(seg, tr.owner)
 }
 
-func (m *Manager) updateLive(src Source, text string, expected *track) {
+func (tr *trackTranscriber) updateLive(text string) {
+	m, src := tr.mgr, tr.src
 	m.mu.Lock()
-	if expected != nil && m.tracks[src] != expected {
+	if tr.owner != nil && m.tracks[src] != tr.owner {
 		m.mu.Unlock()
 		return
+	}
+	if src == SourceSystem {
+		m.snap.LiveSystemStart = tr.timeBase + tr.live.committer.phraseStart
+		m.snap.LiveSystemEnd = tr.timeBase + tr.live.timeline
 	}
 	live := map[Source]string{} // a new map: snapshots handed out keep theirs
 	for k, v := range m.snap.Live {

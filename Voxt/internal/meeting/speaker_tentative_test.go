@@ -48,6 +48,23 @@ func TestUnsureFramesDoNotHideAVoice(t *testing.T) {
 	}
 }
 
+func TestLiveSpeakerWindowFollowsSystemAudio(t *testing.T) {
+	m := NewManager(Config{})
+	tr := &trackTranscriber{mgr: m, src: SourceSystem, timeBase: 5 * time.Second, live: &Live{timeline: 2 * time.Second}}
+	tr.live.committer.BeginPhrase(time.Second)
+	tr.updateLive("reply")
+	before := m.Current()
+	tr.live.timeline += time.Second
+	tr.updateLive("reply")
+	mic := &trackTranscriber{mgr: m, src: SourceMic, live: &Live{}}
+	mic.updateLive("local")
+	after := m.Current()
+	if before.LiveSystemStart != 6*time.Second || before.LiveSystemEnd != 7*time.Second ||
+		after.LiveSystemStart != before.LiveSystemStart || after.LiveSystemEnd != 8*time.Second {
+		t.Fatalf("system window %v–%v then %v–%v", before.LiveSystemStart, before.LiveSystemEnd, after.LiveSystemStart, after.LiveSystemEnd)
+	}
+}
+
 func TestSpeakerConfirmedAtThreeSeconds(t *testing.T) {
 	var v acousticSpeakers
 	const step = 10 * time.Millisecond

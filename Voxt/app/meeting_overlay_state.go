@@ -229,10 +229,12 @@ func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.
 	for _, source := range []meeting.Source{meeting.SourceMic, meeting.SourceSystem} {
 		if text := snapshot.Live[source]; text != "" {
 			speaker := snapshot.LiveSpeakers[source]
-			// Recognition can start a new line before the classifier has
-			// returned any frames beyond the preceding remote line.
-			if source == meeting.SourceSystem && (snapshot.SpeakerAt <= systemEnd || snapshot.Elapsed-snapshot.SpeakerAt > 3*time.Second) {
-				speaker = ""
+			if source == meeting.SourceSystem {
+				// The classifier can lag behind a reply or run ahead of a blocked recognizer.
+				at := snapshot.SpeakerAt
+				if at <= max(systemEnd, snapshot.LiveSystemStart) || at > snapshot.LiveSystemEnd || snapshot.Elapsed-at > 3*time.Second {
+					speaker = ""
+				}
 			}
 			add(meetingOverlayTranscriptRow{
 				Key: "live/" + string(source), Who: meetingOverlayNamedSpeaker(translator, speaker, source, snapshot.Speakers), Text: text,

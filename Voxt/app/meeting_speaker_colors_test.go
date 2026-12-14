@@ -44,6 +44,7 @@ func TestLiveSpeakerDoesNotCrossPhraseBoundary(t *testing.T) {
 		Speakers:     map[string]string{"s1": "First"},
 		Segments:     []meeting.Segment{{ID: "a", Source: meeting.SourceSystem, End: time.Second, Text: "Previous."}},
 		SpeakerAt:    time.Second, Elapsed: 1500 * time.Millisecond,
+		LiveSystemEnd: 1500 * time.Millisecond,
 	}
 	check := func(want string) {
 		t.Helper()
@@ -56,7 +57,17 @@ func TestLiveSpeakerDoesNotCrossPhraseBoundary(t *testing.T) {
 	s.SpeakerAt = s.Elapsed
 	s.LiveSpeakers[meeting.SourceSystem] = "~2"
 	check("Speaker 2")
-	s.Elapsed += 4 * time.Second
+	s.SpeakerAt += time.Millisecond
+	check("Others") // the classifier has already heard the next reply
+	s.LiveSystemEnd = s.SpeakerAt
+	check("Speaker 2")
+	s.LiveSystemStart = s.SpeakerAt
+	s.LiveSystemEnd += time.Second
+	check("Others") // silence advanced the phrase without a committed line
+	s.SpeakerAt += time.Millisecond
+	s.Elapsed = s.SpeakerAt + 3*time.Second
+	check("Speaker 2")
+	s.Elapsed += time.Nanosecond
 	check("Others")
 }
 

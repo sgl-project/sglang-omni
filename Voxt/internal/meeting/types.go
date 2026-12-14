@@ -104,9 +104,12 @@ type Snapshot struct {
 	LiveSpeakers  map[Source]string
 	SpeakerFailed bool // stop name polling even when a higher-priority warning is visible
 	SpeakerAt     time.Duration
-	Segments      []Segment
-	Translate     string
-	Problem       *Problem
+	// System audio covered by the current partial, on the same clock as SpeakerAt.
+	LiveSystemStart time.Duration `json:"-"`
+	LiveSystemEnd   time.Duration `json:"-"`
+	Segments        []Segment
+	Translate       string
+	Problem         *Problem
 	// Mistake: it asks (StateAsking) because it ended with hardly anything
 	// heard, not because history is off (mistake.go).
 	Mistake bool
