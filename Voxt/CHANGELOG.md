@@ -7,10 +7,16 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Changed
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
+### Fixed
+- **Dictionary echo guard drops echoed terms separated by periods** (#4911): when a local speech model echoed dictionary terms on silence or background noise with periods between them (for example `Term A. Term B. Term C.`, or a phrase term followed by a list), Voxt previously stopped at the first period and left the earlier echoed terms in the transcript. It now checks consecutive term-only sentences together in one verification pass while keeping any earlier term sentence the user actually spoke.
+
 ### 中文
 
 #### 变更
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
+
+#### 修复
+- **词典回显保护也会清掉以句号分隔的回显词条**（#4911）：本地语音模型在静音或杂音上把词典词条按句号隔开背出来时（例如“词条 A。词条 B。词条 C。”，或短语词条后面跟一串词条），Voxt 以前在第一个句号处就停下，把前面的回显词条留在了结果里。现在会在同一次核对里把末尾连续的纯词条句一并清掉，同时保留用户真正说出的词条。
 
 ## [2.2.0] - 2026-12-09
 
@@ -50,7 +56,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Saved meeting recordings take about a tenth of the space**: once a meeting is saved, its audio is kept as M4A (AAC) instead of WAV; earlier recordings stay WAV until transcribed again.
 
 ### Fixed
-- **Dictionary echo guard drops echoed terms separated by periods** (#4911): when a local speech model echoed dictionary terms on silence or background noise with periods between them (for example `Term A. Term B. Term C.`, or a phrase term followed by a list), Voxt previously stopped at the first period and left the earlier echoed terms in the transcript. It now checks consecutive term-only sentences together in one verification pass while keeping any earlier term sentence the user actually spoke.
 - **Silence and background noise no longer turn into words** (#4834): during pauses, or with a fan or air conditioning running, Whisper and MOSS could write "Thank you", subtitle credits or random words. Silero VAD now checks the audio first, in dictation, live previews and meetings.
 - **With Translate's card off, a translation that has to show a card stays out of the sessions** (#5095): translating a selection on a web page, which Voxt cannot replace, no longer joins the open session: that session still shows its own answer, also after a restart.
 - **Translate no longer takes over a Rewrite card** (VX-177): with sessions on and Translate's card on, a translation replaced the open Rewrite session's card and kept that session's title. It now opens a session of its own, as a Rewrite does, and the Rewrite session keeps its card. With Translate's card off, the Rewrite card stays on screen while you translate, also while its answer is still being written, as it does while you dictate; before, it disappeared until the translation ended.
@@ -121,7 +126,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **保存的会议录音只占原来约十分之一的空间**：会议保存后，录音改存为 M4A（AAC）而非 WAV；之前的录音在重新转录后才转换。
 
 #### 修复
-- **词典回显保护也会清掉以句号分隔的回显词条**（#4911）：本地语音模型在静音或杂音上把词典词条按句号隔开背出来时（例如“词条 A。词条 B。词条 C。”，或短语词条后面跟一串词条），Voxt 以前在第一个句号处就停下，把前面的回显词条留在了结果里。现在会在同一次核对里把末尾连续的纯词条句一并清掉，同时保留用户真正说出的词条。
 - **静音和背景噪音不再变成文字**（#4834）：停顿时，或者开着风扇、空调时，Whisper 和 MOSS 可能写出“谢谢观看”、字幕组署名或者乱码。现在先由 Silero VAD 检查音频，听写、实时预览和会议都一样。
 - **翻译的卡片关着时，必须显示卡片的翻译不再进入会话**（#5095）：翻译网页上的选中文字（Voxt 无法替换网页文字）时，它不再并入当前会话，那个会话仍然显示自己的回答，重启之后也一样。
 - **翻译不再占用改写卡片**（VX-177）：打开会话、翻译的卡片也开着时，译文会替换当前改写会话的卡片，还沿用那个会话的标题。现在翻译像改写一样开一个自己的会话，改写会话的卡片留着。翻译的卡片关着时，翻译过程中改写卡片留在屏幕上（改写回答还在写时也一样），和转录时一样；以前它会消失，等翻译结束才回来。
