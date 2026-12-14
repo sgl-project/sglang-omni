@@ -179,22 +179,24 @@ def read_cgroup_stat(path: Path, key: str) -> int:
     return 0
 
 
-def cgroup_memory_limit_and_usage(
+def cgroup_memory_limits_and_usage(
     *,
     cgroup_root: Path = _CGROUP_ROOT,
     proc_self_cgroup: Path = _PROC_SELF_CGROUP,
-) -> tuple[int, int] | None:
-    """Limit and usage of the process's cgroup or ancestor with the least headroom; None if none has a limit.
+) -> list[tuple[int, int]]:
+    """Limit and usage of the process's cgroup and of every ancestor that has a limit.
 
-    Usage leaves out inactive file cache, which the kernel reclaims before it fails an allocation.
+    Each limit caps the process, and which one is tightest depends on the fraction applied
+    to it, so the caller sizes against all of them. Usage leaves out inactive file cache,
+    which the kernel reclaims before it fails an allocation.
     """
     v2_path, v1_memory_path = read_self_cgroup_paths(proc_self_cgroup, "memory")
     if v2_path is None and v1_memory_path is None:
-        return None
+        return []
     else:
         pass
 
-    tightest: tuple[int, int] | None = None
+    limits_and_usage: list[tuple[int, int]] = []
     for relative, controller_root, limit_name, usage_name, cache_name in (
         (v2_path, cgroup_root, "memory.max", "memory.current", "inactive_file"),
         (
@@ -214,13 +216,10 @@ def cgroup_memory_limit_and_usage(
                 usage = max(
                     usage - read_cgroup_stat(directory / "memory.stat", cache_name), 0
                 )
-                if tightest is None or limit - usage < tightest[0] - tightest[1]:
-                    tightest = (limit, usage)
-                else:
-                    pass
+                limits_and_usage.append((limit, usage))
             else:
                 pass
-    return tightest
+    return limits_and_usage
 
 
 def effective_cpu_count() -> int:

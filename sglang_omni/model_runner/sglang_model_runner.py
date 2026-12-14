@@ -43,7 +43,7 @@ from torch import nn
 
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.platforms import cpu_numa, cpu_numa_memory, current_platform
-from sglang_omni.utils.cpu import cgroup_memory_limit_and_usage
+from sglang_omni.utils.cpu import cgroup_memory_limits_and_usage
 from sglang_omni.utils.gpu_memory import (
     calculate_stage_budget_available_bytes,
     calculate_stage_load_delta_bytes,
@@ -344,34 +344,40 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
             return available_bytes
 
     def cgroup_budget_bytes(self, process_memory: int = 0) -> int | None:
-        """What a container memory limit leaves for this worker's KV cache; None without a limit.
+        """What container memory limits leave for this worker's KV cache; None without a limit.
 
-        Node sysfs ignores container limits. The container is one pool every worker draws on, so
-        what the pool has left after everything already loaded is split among the KV workers.
+        Node sysfs ignores container limits. Each limited cgroup is one pool every worker draws
+        on, so what it has left after everything already loaded is split among the KV workers.
+        The fraction makes a different cgroup the tightest, so every limited one is sized.
         """
-        cgroup = cgroup_memory_limit_and_usage()
-        if cgroup is None:
+        limits_and_usage = cgroup_memory_limits_and_usage()
+        if not limits_and_usage:
             return None
-        cgroup_limit_bytes, cgroup_usage_bytes = cgroup
+        else:
+            pass
         kv_worker_count = max(
             int(os.environ.get(cpu_numa_memory.KV_WORKER_COUNT_ENV, "1")), 1
         )
-        if self.total_gpu_memory_fraction is not None:
-            # A declared fraction is the stage's own share of the limit, as on a GPU.
-            available_bytes = min(
-                calculate_stage_budget_available_bytes(
-                    total_memory_bytes=cgroup_limit_bytes,
-                    accounted_memory_bytes=process_memory,
-                    memory_fraction=self.total_gpu_memory_fraction,
-                    accounted_memory_label="process_used",
-                ),
-                (cgroup_limit_bytes - cgroup_usage_bytes) // kv_worker_count,
-            )
-        else:
-            available_bytes = (
-                int(cgroup_limit_bytes * get_schedule().mem_fraction_static)
-                - cgroup_usage_bytes
-            ) // kv_worker_count
+        budgets = []
+        for cgroup_limit_bytes, cgroup_usage_bytes in limits_and_usage:
+            if self.total_gpu_memory_fraction is not None:
+                # A declared fraction is the stage's own share of the limit, as on a GPU.
+                available_bytes = min(
+                    calculate_stage_budget_available_bytes(
+                        total_memory_bytes=cgroup_limit_bytes,
+                        accounted_memory_bytes=process_memory,
+                        memory_fraction=self.total_gpu_memory_fraction,
+                        accounted_memory_label="process_used",
+                    ),
+                    (cgroup_limit_bytes - cgroup_usage_bytes) // kv_worker_count,
+                )
+            else:
+                available_bytes = (
+                    int(cgroup_limit_bytes * get_schedule().mem_fraction_static)
+                    - cgroup_usage_bytes
+                ) // kv_worker_count
+            budgets.append((available_bytes, cgroup_limit_bytes, cgroup_usage_bytes))
+        available_bytes, cgroup_limit_bytes, cgroup_usage_bytes = min(budgets)
         if available_bytes <= 0:
             raise RuntimeError(
                 "The cgroup memory limit leaves no KV-cache headroom: "
@@ -391,12 +397,13 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         processes the launcher pinned to the node. The memory already used is what this process
         holds on those nodes. The result is also capped by the nodes' free memory minus the
         non-static slack, since a strict membind fails past it, and takes the minimum across
-        tensor-parallel ranks so they size the same pool. Returns None when the process is not
-        bound to nodes.
+        tensor-parallel ranks so they size the same pool. Returns None on every rank when any
+        tensor-parallel rank is not bound to nodes.
         """
         nodes = cpu_numa.bound_nodes()
         total_memory = cpu_numa_memory.bound_node_total_bytes(nodes) if nodes else None
-        if total_memory is None:
+        # The ranks agree first, or a bound rank waits in a sizing reduction an unbound peer skips.
+        if self.min_across_tp_ranks(0 if total_memory is None else 1) == 0:
             return None
         else:
             pass

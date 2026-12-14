@@ -200,6 +200,7 @@ counts as used when other workers are placed. The result is also capped by the
 node's free memory, since a strict bind fails past it. When a cgroup memory limit applies, the container is one pool that every
 worker draws on: the limit × the static fraction, minus everything the container
 already holds (reclaimable inactive file cache excluded), divided among the KV workers (the processes with an SGLang engine).
+With nested limits, the smallest of these budgets over the cgroup and its limited ancestors applies.
 Tensor-parallel ranks use the smallest budget among them. A stage
 `gpu_memory_fraction` replaces the static fraction × share term; the node free memory,
 container and tensor-parallel caps still apply. Against the limit it is a share of the
@@ -207,11 +208,13 @@ limit, as on a GPU, also capped by the limit's current headroom divided among th
 workers. A stage `kv_cache_bytes` takes priority over all of this.
 
 Setting `engine.mem_fraction_static` yourself, with `--mem-fraction-static`, a
-`--<stage>.engine.mem_fraction_static` flag or a YAML config, keeps SGLang's own
+`--<stage>.engine.mem_fraction_static` flag, a YAML config or an example launcher's
+`--*-mem-fraction-static` flag, keeps SGLang's own
 sizing (free memory minus the non-static reserve) for those stages instead of
 this budget, as on GPU, unless the stage also declares a `gpu_memory_fraction`.
-A model's built-in default does not count as setting it. A process that is not bound to NUMA
-nodes keeps SGLang's own sizing too. SGLang reads the host's free memory,
+A model's built-in default does not count as setting it. A pipeline built in Python marks
+the stages it sets with `env={"SGLANG_OMNI_CPU_MEM_FRACTION_STATIC_SET": "1"}`. If any
+tensor-parallel rank of a stage is not bound to NUMA nodes, the stage keeps SGLang's own sizing too. SGLang reads the host's free memory,
 not a container limit, so under a cgroup memory limit the limit × the fraction you
 passed, minus what the container already holds and divided among the KV workers,
 only ever lowers that size. Tensor-parallel ranks still use the smallest result.

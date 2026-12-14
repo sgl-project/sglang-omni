@@ -65,8 +65,11 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
                 for spec in process_specs
                 if any(stage_spec.holds_kv_cache for stage_spec in spec.stage_specs)
             ),
+            # Replicas such as talker@r0 share the nodes set for their logical stage.
             stage_nodes={
-                stage_spec.stage_name: cpu_numa.parse_node_list(
+                cpu_numa.logical_stage_name(
+                    stage_spec.stage_name
+                ): cpu_numa.parse_node_list(
                     cpu_numa.STAGE_NODES_ENV,
                     stage_spec.stage_name,
                     stage_spec.env_defaults[cpu_numa.STAGE_NODES_ENV],

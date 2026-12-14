@@ -884,12 +884,14 @@ def _numa_budget(
     share: float,
     declared_fraction: float | None = None,
     peer_budget_gib: float | None = None,
-    cgroup_gib: tuple[int, int] | None = None,
+    cgroup_gib: list[tuple[int, int]] | None = None,
     worker_count: int = 1,
     reductions: list | None = None,
-) -> float:
+    bound: bool = True,
+    peer_bound: bool = True,
+) -> float | None:
     gib = 1 << 30
-    monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3])
+    monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3] if bound else None)
     monkeypatch.setattr(cpu_numa_memory, "bound_node_total_bytes", lambda _n: 250 * gib)
     monkeypatch.setattr(cpu_numa_memory, "process_node_bytes", lambda _n: 50 * gib)
     monkeypatch.setattr(cpu_numa_memory, "node_memory_share", lambda: share)
@@ -899,8 +901,8 @@ def _numa_budget(
     monkeypatch.setattr(
         runner, "get_schedule", lambda: SimpleNamespace(mem_fraction_static=0.9)
     )
-    cgroup = None if cgroup_gib is None else (cgroup_gib[0] * gib, cgroup_gib[1] * gib)
-    monkeypatch.setattr(runner, "cgroup_memory_limit_and_usage", lambda: cgroup)
+    cgroups = [(limit * gib, used * gib) for limit, used in cgroup_gib or []]
+    monkeypatch.setattr(runner, "cgroup_memory_limits_and_usage", lambda: cgroups)
     monkeypatch.setenv(cpu_numa_memory.KV_WORKER_COUNT_ENV, str(worker_count))
     world_size = 1 if peer_budget_gib is None else 2
     monkeypatch.setattr(
@@ -912,10 +914,19 @@ def _numa_budget(
     )
 
     if peer_budget_gib is not None:
+        agreed_on_binding = []
 
         def all_reduce_min(tensor, op, group) -> None:
+            if not agreed_on_binding:
+                agreed_on_binding.append(True)
+                tensor.fill_(min(tensor.item(), int(peer_bound)))
+                return
+            else:
+                pass
             if reductions is not None:
                 reductions.append(tensor.item())
+            else:
+                pass
             tensor.fill_(min(tensor.item(), int(peer_budget_gib * gib)))
 
         monkeypatch.setattr(runner.torch.distributed, "all_reduce", all_reduce_min)
@@ -932,7 +943,7 @@ def _numa_budget(
     available = runner.OmniKVCacheConfigurator.profile_available_bytes_from_numa_nodes(
         configurator
     )
-    return available / gib
+    return None if available is None else available / gib
 
 
 @pytest.mark.parametrize(
@@ -951,7 +962,7 @@ def _numa_budget(
             {
                 "node_free_gib": 200,
                 "share": 1.0,
-                "cgroup_gib": (200, 80),
+                "cgroup_gib": [(200, 80)],
                 "worker_count": 2,
             },
             50,
@@ -962,10 +973,20 @@ def _numa_budget(
                 "node_free_gib": 200,
                 "share": 1.0,
                 "declared_fraction": 0.4,
-                "cgroup_gib": (400, 380),
+                "cgroup_gib": [(400, 380)],
                 "worker_count": 2,
             },
             10,
+        ),
+        # The leaf has less raw headroom, but the parent leaves less at the 0.9 fraction:
+        # leaf 220 * 0.9 - 150 = 48, parent 1000 * 0.9 - 880 = 20.
+        (
+            {
+                "node_free_gib": 200,
+                "share": 1.0,
+                "cgroup_gib": [(220, 150), (1000, 880)],
+            },
+            20,
         ),
         # Tensor-parallel ranks size the pool by the smallest budget among them.
         ({"node_free_gib": 200, "share": 1.0, "peer_budget_gib": 80}, 80),
@@ -977,11 +998,36 @@ def _numa_budget(
         "declared_fraction_no_slack",
         "cgroup_remaining_per_worker",
         "cgroup_declared_headroom",
+        "cgroup_tightest_after_fraction",
         "tp_minimum",
     ],
 )
 def test_numa_budget(monkeypatch, kwargs, expected_gib) -> None:
     assert _numa_budget(monkeypatch, **kwargs) == pytest.approx(expected_gib)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"bound": False}, {"peer_bound": False}],
+    ids=["own_rank_unbound", "peer_rank_unbound"],
+)
+def test_numa_budget_falls_back_on_every_rank_when_one_is_unbound(
+    monkeypatch, kwargs
+) -> None:
+    reductions: list = []
+
+    assert (
+        _numa_budget(
+            monkeypatch,
+            node_free_gib=200,
+            share=1.0,
+            peer_budget_gib=80,
+            reductions=reductions,
+            **kwargs,
+        )
+        is None
+    )
+    assert reductions == []
 
 
 @pytest.mark.parametrize(
@@ -1169,6 +1215,20 @@ def test_stage_gpus_become_numa_nodes_beneath_the_env_map(nodes, monkeypatch) ->
     }
 
 
+def test_env_map_of_a_logical_stage_beats_the_stage_gpus_of_its_replicas(
+    nodes, monkeypatch
+) -> None:
+    specs = []
+    for name in ("talker@r0", "talker@r1"):
+        stage = _stage(name)
+        stage.env_defaults = {cpu_numa.STAGE_NODES_ENV: "0"}
+        specs.append(StageWorkerProcessSpec(process_name=name, stage_specs=[stage]))
+    platform = CPUOmniPlatform()
+    platform.plan_process_placement(specs)
+
+    assert platform.numa_plan.effective_numa_map({_MAP: "talker=2"}) == {"talker": (2,)}
+
+
 def test_explicit_bind_gets_the_share_of_its_node(nodes, monkeypatch) -> None:
     monkeypatch.delenv(_MAP, raising=False)
     monkeypatch.setattr(cpu_numa, "bound_nodes", lambda _env=None: [0])
@@ -1212,7 +1272,7 @@ def test_bound_nodes_skips_cpus_the_topology_hides_and_orders_the_nodes(
     assert cpu_numa.bound_nodes() is None
 
 
-def test_cgroup_memory_is_that_of_the_tightest_ancestor(tmp_path) -> None:
+def test_cgroup_memory_lists_every_limited_ancestor(tmp_path) -> None:
     leaf = tmp_path / "a" / "b"
     leaf.mkdir(parents=True)
     for directory, limit, used in (
@@ -1226,9 +1286,9 @@ def test_cgroup_memory_is_that_of_the_tightest_ancestor(tmp_path) -> None:
     proc = tmp_path / "proc_cgroup"
     proc.write_text("0::/a/b\n")
 
-    assert cpu_utils.cgroup_memory_limit_and_usage(
+    assert cpu_utils.cgroup_memory_limits_and_usage(
         cgroup_root=tmp_path, proc_self_cgroup=proc
-    ) == (80, 30)
+    ) == [(80, 30), (100, 30)]
 
 
 def test_cgroup_v1_memory_is_read_from_the_memory_controller(tmp_path) -> None:
@@ -1244,9 +1304,9 @@ def test_cgroup_v1_memory_is_read_from_the_memory_controller(tmp_path) -> None:
     proc = tmp_path / "proc_cgroup"
     proc.write_text("4:cpu,cpuacct:/x\n3:memory:/x\n")
 
-    assert cpu_utils.cgroup_memory_limit_and_usage(
+    assert cpu_utils.cgroup_memory_limits_and_usage(
         cgroup_root=tmp_path, proc_self_cgroup=proc
-    ) == (100, 40)
+    ) == [(100, 40)]
 
 
 def test_serve_reads_the_stage_gpus_the_command_line_sets() -> None:
