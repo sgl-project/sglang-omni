@@ -219,21 +219,33 @@ public final class AppModel: ObservableObject {
         try FileManager.default.copyItem(at: url, to: copy)
         let library = try await core.readLibrary(at: copy.path)
         var next = settings
-        let result = next.apply(library)
+        var result = next.apply(library)
+        for (account, key) in (library.keys ?? [:]).sorted(by: { $0.key < $1.key })
+        where !key.isEmpty && (keys.key(account) ?? "").isEmpty { // a key set here stays
+            try keys.setKey(key, for: account)
+            result.keys += 1
+        }
         settings = next
         saveNow()
         return result
     }
 
     /// Writes these settings as a library file for the Mac (Settings →
-    /// Storage → Import settings) or another iPhone; API keys stay here.
-    public func exportLibrary() async throws -> URL {
+    /// Storage → Import settings) or another iPhone; API keys stay here
+    /// unless includeKeys.
+    public func exportLibrary(includeKeys: Bool = false) async throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export", isDirectory: true)
         try? FileManager.default.removeItem(at: dir)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let day = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
         let url = dir.appendingPathComponent("Voxt-iPhone-settings-\(day).voxtlibrary")
-        try await core.writeLibrary(settings.library, to: url.path)
+        var library = settings.library
+        if includeKeys {
+            var accounts = [KeyAccount.languageModel(settings.languageModel.preset)]
+            if settings.speech.engine == .remote { accounts.append(KeyAccount.speech(settings.speech.preset)) }
+            library.keys = Dictionary(uniqueKeysWithValues: accounts.compactMap { a in keys.key(a).flatMap { $0.isEmpty ? nil : (a, $0) } })
+        }
+        try await core.writeLibrary(library, to: url.path)
         return url
     }
 
@@ -246,6 +258,9 @@ public final class AppModel: ObservableObject {
         do {
             let r = try await importLibrary(from: url)
             var lines = [L("Imported the settings: %d terms and %d snippets new or updated.", r.terms, r.snippets)]
+            if r.keys > 0 {
+                lines.append(L("Added %d API keys from the file. Delete the file now: it holds them in plain text.", r.keys))
+            }
             if r.keptSpeech {
                 lines.append(L("The Mac recognises speech with a model of its own, so speech recognition stays as set on this iPhone."))
             }

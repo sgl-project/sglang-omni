@@ -25,7 +25,14 @@ type PortableLibrary struct {
 	Settings settings.Portable
 	Terms    []store.Term // the active dictionary profile's
 	Snippets []snippet.Snippet
+	// Keys are API keys by Keychain account ("llm.openai"), only when the
+	// user ticked "Include API keys" on export: in plain text in the file.
+	Keys map[string]string
 }
+
+// KeysKey is the document a settings file keeps its API keys in, if any.
+// Only WritePortable writes it; a whole-library export never has one.
+const KeysKey = "keys:portable"
 
 // ReadPortable reads src, a library file, on a copy: opening a database
 // writes beside it, and src may be in a folder the app may only read.
@@ -69,6 +76,15 @@ func ReadPortable(ctx context.Context, src string) (PortableLibrary, error) {
 			return PortableLibrary{}, fmt.Errorf("the library's snippets: %w", err)
 		}
 		out.Snippets = l.Snippets
+	}
+	raw, ok, err = s.Documents().Get(ctx, KeysKey)
+	if err != nil {
+		return PortableLibrary{}, err
+	}
+	if ok {
+		if err := json.Unmarshal(raw, &out.Keys); err != nil {
+			return PortableLibrary{}, fmt.Errorf("the library's API keys: %w", err)
+		}
 	}
 	return out, nil
 }
@@ -118,12 +134,21 @@ func fillPortable(ctx context.Context, s *sqlitestore.Store, lib PortableLibrary
 			return fmt.Errorf("term %q: %w", t.Term, err)
 		}
 	}
-	if len(lib.Snippets) == 0 {
-		return nil
+	if len(lib.Snippets) > 0 {
+		if err := putJSON(ctx, s, snippet.Key, snippet.List{Snippets: lib.Snippets}); err != nil {
+			return err
+		}
 	}
-	doc, err := json.Marshal(snippet.List{Snippets: lib.Snippets})
+	if len(lib.Keys) > 0 {
+		return putJSON(ctx, s, KeysKey, lib.Keys)
+	}
+	return nil
+}
+
+func putJSON(ctx context.Context, s *sqlitestore.Store, key string, v any) error {
+	doc, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return s.Documents().Put(ctx, snippet.Key, doc)
+	return s.Documents().Put(ctx, key, doc)
 }

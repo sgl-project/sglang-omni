@@ -399,6 +399,7 @@ struct OtherLanguages: View {
 struct LibrarySection: View {
     @ObservedObject var model: AppModel
     @State private var importing = false
+    @State private var includeKeys = false
     @State private var exported: URL?
     @State private var exportError: String?
 
@@ -406,6 +407,13 @@ struct LibrarySection: View {
         Section {
             Button(L("Import settings from a file…")) { importing = true }
                 .accessibilityIdentifier("settings.library.import")
+            Toggle(L("Include API keys"), isOn: $includeKeys)
+                .accessibilityIdentifier("settings.library.keys")
+                .onChange(of: includeKeys) { _, _ in exported = nil } // the file made before no longer matches
+            if includeKeys {
+                Text(L("The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported."))
+                    .font(.footnote).foregroundStyle(.red)
+            }
             if let exported {
                 ShareLink(item: exported) { Label(L("Send the settings file…"), systemImage: "square.and.arrow.up") }
                     .accessibilityIdentifier("settings.library.share")
@@ -413,7 +421,7 @@ struct LibrarySection: View {
                 Button(L("Export settings")) {
                     Task {
                         do {
-                            exported = try await model.exportLibrary()
+                            exported = try await model.exportLibrary(includeKeys: includeKeys)
                         } catch {
                             exportError = error.localizedDescription
                         }
@@ -427,7 +435,7 @@ struct LibrarySection: View {
         } header: {
             Text(L("Mac and iPhone"))
         } footer: {
-            Text(L("On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys stay on each device."))
+            Text(L("On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys only when \"Include API keys\" was on."))
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.voxtLibrary]) { result in
             if case let .success(url) = result {

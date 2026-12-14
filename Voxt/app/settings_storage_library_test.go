@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
@@ -81,4 +83,77 @@ func TestMergeLibraryTermsDropsForeignIDs(t *testing.T) {
 			t.Fatalf("SGLang took the other Mac's id")
 		}
 	}
+}
+
+// Settings → Storage → Export settings carries the API keys only with
+// "Include API keys" ticked; Import settings saves those this Mac lacks
+// and keeps the ones it has.
+func TestExportSettingsKeysOnlyWhenTicked(t *testing.T) {
+	fromKeys := &memKeys{m: map[string]string{"llm.deepseek": "sk-from", "asr.aliyun": "sk-asr"}}
+	useKeys(t, fromKeys)
+	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Providers.LLM = []settings.Provider{{ID: "deepseek"}}
+		s.Providers.ASR = []settings.Provider{{ID: "aliyun"}}
+	})
+	dir := t.TempDir()
+	file := filepath.Join(dir, "plain.voxtlibrary")
+	oldSave, oldOpen := chooseExportFile, chooseLibraryFile
+	chooseExportFile = func(_ *app, _, _ string, then func(string)) { then(file) }
+	chooseLibraryFile = func(_ *app, then func(string)) { then(file) }
+	defer func() { chooseExportFile, chooseLibraryFile = oldSave, oldOpen }()
+	a.navigate("/settings/storage")
+	exported := func(name string) datadir.PortableLibrary {
+		t.Helper()
+		file = filepath.Join(dir, name)
+		scrollInto(t, tt, "Export settings…")
+		click(t, tt, "Export settings…")
+		eventually(t, "the file written", func() bool { frames(tt); return toasted(a, tt, "Exported the settings to "+name) })
+		lib, err := datadir.ReadPortable(context.Background(), file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lib
+	}
+	if lib := exported("plain.voxtlibrary"); lib.Keys != nil {
+		t.Fatalf("keys left the Mac unticked: %v", lib.Keys)
+	}
+	scrollInto(t, tt, "Include API keys")
+	if err := tt.ClickControl("Include API keys"); err != nil {
+		t.Fatal(err)
+	}
+	if !has(tt, "The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported.") {
+		t.Fatal("no warning with the box ticked")
+	}
+	if lib := exported("keys.voxtlibrary"); lib.Keys["llm.deepseek"] != "sk-from" || lib.Keys["asr.aliyun"] != "sk-asr" {
+		t.Fatalf("keys = %v", lib.Keys)
+	}
+
+	toKeys := &memKeys{m: map[string]string{"asr.aliyun": "sk-mine"}}
+	useKeys(t, toKeys)
+	b, _, tb := newTestApp(t)
+	b.navigate("/settings/storage")
+	scrollInto(t, tb, "Import settings…")
+	click(t, tb, "Import settings…")
+	eventually(t, "the key added", func() bool { v, _ := toKeys.Get("llm.deepseek"); return v == "sk-from" })
+	if v, _ := toKeys.Get("asr.aliyun"); v != "sk-mine" {
+		t.Errorf("the Mac's own key was replaced: %q", v)
+	}
+	if !toasted(b, tb, "Added 1 API keys from the file. Delete the file now: it holds them in plain text.") {
+		t.Errorf("toasts %q", b.toasts)
+	}
+}
+
+// scrollInto scrolls the page until label is in the window: the settings rows
+// sit at the end of Storage, below the fold.
+func scrollInto(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	for range 20 {
+		frames(tt)
+		if r, ok := tt.Find(label); ok && r.H > 0 && r.Y > 0 && r.Y+r.H < windowHeight {
+			return
+		}
+		tt.Scroll(float32(windowWidth)*0.6, float32(windowHeight)*0.5, 0, 300)
+	}
+	t.Fatalf("%q never came into view", label)
 }

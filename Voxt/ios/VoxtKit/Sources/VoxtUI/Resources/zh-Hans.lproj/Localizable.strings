@@ -130,5 +130,8 @@
 "Export settings" = "导出设置";
 "Could not export the settings: %@" = "无法导出设置：%@";
 "Mac and iPhone" = "Mac 与 iPhone";
-"On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys stay on each device." = "在 Mac 上打开「设置 → 存储 → 导出设置」，再用隔空投送把文件发到这台 iPhone。语言模型、提示词、词典和片段都会带过来；API 密钥留在各自的设备上。";
+"On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys only when \"Include API keys\" was on." = "在 Mac 上打开「设置 → 存储 → 导出设置」，再用隔空投送把文件发到这台 iPhone。语言模型、提示词、词典和片段都会带过来；只有勾选了「包含 API 密钥」，密钥才会一起带过来。";
 "OK" = "好";
+"Include API keys" = "包含 API 密钥";
+"The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported." = "文件里的 API 密钥是明文。拿到文件的人都能用你的密钥，费用记在你的账上。只发给你自己的设备，导入后删掉这个文件。";
+"Added %d API keys from the file. Delete the file now: it holds them in plain text." = "已从文件添加 %d 个 API 密钥。文件里的密钥是明文，请现在删掉它。";

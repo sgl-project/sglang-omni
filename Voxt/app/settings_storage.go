@@ -9,8 +9,9 @@ import (
 )
 
 type settingsStorageLocalUI struct {
-	resetAsk  string // "settings" | "everything" | "import": the confirmation shown
-	resetText string // typed confirmation
+	resetAsk   string // "settings" | "everything" | "import": the confirmation shown
+	resetText  string // typed confirmation
+	exportKeys bool   // Export settings also writes the API keys: off each time the page opens
 }
 
 // storageSettings is Settings → Storage.
@@ -105,11 +106,18 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 	})
 
 	sectionTitle(c, i18n.T("Settings only"))
-	settingRow(c, "st-export-settings", i18n.T("Export settings"), i18n.T("Your settings, remote models, dictionary and snippets, without history or meetings, in one file for another Mac or the Voxt iPhone app. API keys stay on this Mac."), func() {
+	settingRow(c, "st-export-settings", i18n.T("Export settings"), i18n.T("Your settings, remote models, dictionary and snippets, without history or meetings, in one file for another Mac or the Voxt iPhone app. API keys stay on this Mac unless you include them below."), func() {
 		if ui.Button(c.Key("st-export-settings"), i18n.T("Export settings…")).Clicked() {
-			actions.exportSettings()
+			actions.exportSettings(local.exportKeys)
 		}
 	})
+	settingRow(c, "st-export-keys", i18n.T("Include API keys"), i18n.T("Off: the file has no API keys, and you enter them again on the other device."), func() {
+		ui.Checkbox(c.Key("st-export-keys"), &local.exportKeys, "").Label(i18n.T("Include API keys"))
+	})
+	if local.exportKeys {
+		ui.Text(c, i18n.T("The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported.")).
+			FontSize(px(t, fsCaption)).TextColor(t.Danger)
+	}
 	settingRow(c, "st-import-settings", i18n.T("Import settings"), i18n.T("Takes the settings, remote models, dictionary and snippets of a library file from another Mac or the iPhone. This Mac's history, meetings, shortcuts and look stay."), func() {
 		if ui.Button(c.Key("st-import-settings"), i18n.T("Import settings…")).Clicked() {
 			actions.importSettings()

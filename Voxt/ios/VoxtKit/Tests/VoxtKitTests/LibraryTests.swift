@@ -59,6 +59,29 @@ import Testing
         #expect(to.libraryMessage?.contains("DeepSeek") == true, "\(to.libraryMessage ?? "")")
     }
 
+    /// With "Include API keys" the keys of the services set up travel too;
+    /// the importing iPhone saves those it lacks and keeps its own.
+    @Test func keysTravelOnlyWhenIncluded() async throws {
+        let from = AppModel(core: VoxtCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        from.settings.languageModel = .init(preset: "deepseek", model: "deepseek-chat")
+        from.settings.speech.engine = .remote
+        from.settings.speech.preset = "openai"
+        _ = from.saveKey("sk-llm", for: "llm.deepseek")
+        _ = from.saveKey("sk-asr", for: KeyAccount.speech)
+        let file = try await from.exportLibrary(includeKeys: true)
+        #expect(try Data(contentsOf: file).contains(Data("sk-llm".utf8)))
+
+        let keys = MemoryKeyStore()
+        try keys.setKey("sk-mine", for: KeyAccount.speech)
+        let to = AppModel(core: VoxtCore(), keys: keys, recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        await to.loadCatalogues()
+        await to.openLibrary(file)
+        #expect(keys.key("llm.deepseek") == "sk-llm")
+        #expect(keys.key(KeyAccount.speech) == "sk-mine", "this iPhone's own key was replaced")
+        #expect(!to.languageModelNeedsKey)
+        #expect(to.libraryMessage?.contains("Added 1 API keys") == true, "\(to.libraryMessage ?? "")")
+    }
+
     @Test func aFileThatIsNotALibrarySaysSo() async throws {
         let bad = scratchDirectory().appendingPathComponent("x.voxtlibrary")
         try Data("not a database".utf8).write(to: bad)

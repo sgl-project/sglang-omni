@@ -130,5 +130,8 @@
 "Export settings" = "Export settings";
 "Could not export the settings: %@" = "Could not export the settings: %@";
 "Mac and iPhone" = "Mac and iPhone";
-"On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys stay on each device." = "On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys stay on each device.";
+"On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys only when \"Include API keys\" was on." = "On the Mac: Settings → Storage → Export settings, then send the file here with AirDrop. Language models, prompts, dictionary and snippets come in; API keys only when \"Include API keys\" was on.";
 "OK" = "OK";
+"Include API keys" = "Include API keys";
+"The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported." = "The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported.";
+"Added %d API keys from the file. Delete the file now: it holds them in plain text." = "Added %d API keys from the file. Delete the file now: it holds them in plain text.";

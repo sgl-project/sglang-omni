@@ -37,6 +37,9 @@ public struct Library: Codable, Equatable, Sendable {
     /// What the iPhone cannot take: "local-llm", "local-asr" (a model that
     /// runs on the Mac).
     public var skipped: [String]? = nil
+    /// API keys by Keychain account ("llm.openai", "asr.remote"), only in
+    /// a file exported with "Include API keys".
+    public var keys: [String: String]? = nil
     public init() {}
 
     public static let localLanguageModel = "local-llm"
@@ -51,6 +54,8 @@ public struct LibraryImport: Equatable, Sendable {
     public var keptSpeech = false
     /// The language model's preset, when the file brought one.
     public var languageModel: String?
+    /// API keys saved from the file (this iPhone had none for them).
+    public var keys = 0
 }
 
 public extension AppSettings {

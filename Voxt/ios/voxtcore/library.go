@@ -44,6 +44,29 @@ type Library struct {
 	Dictionary     LibraryDict     `json:"dictionary"`
 	Snippets       []Snippet       `json:"snippets,omitempty"`
 	Skipped        []string        `json:"skipped,omitempty"`
+	// Keys are API keys by the iPhone's Keychain account ("llm.openai",
+	// "asr.remote"), when the file has them: the other device ticked
+	// "Include API keys".
+	Keys map[string]string `json:"keys,omitempty"`
+}
+
+// speechAccount is the iPhone's Keychain account for a speech service
+// (VoxtKit's KeyAccount.speech); the Mac's is "asr.<id>".
+func speechAccount(id string) string {
+	if id == "" || id == "openai" {
+		return "asr.remote"
+	}
+	return "asr." + id
+}
+
+// moveKey copies from[fromAcct] to to[toAcct] when there is one.
+func moveKey(to *map[string]string, from map[string]string, toAcct, fromAcct string) {
+	if v := from[fromAcct]; v != "" {
+		if *to == nil {
+			*to = map[string]string{}
+		}
+		(*to)[toAcct] = v
+	}
 }
 
 // LibraryDict is the dictionary's switch, notes and enabled terms.
@@ -105,12 +128,14 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 	}
 	if llm, ok := chosen(p.LLM, p.Transcribe.LLM); ok {
 		out.LanguageModel = &Provider{Preset: llm.ID, BaseURL: llm.Endpoint, Model: llm.Model}
+		moveKey(&out.Keys, lib.Keys, "llm."+llm.ID, "llm."+llm.ID)
 	}
 	if p.Transcribe.LLM != "" && !has(p.LLM, p.Transcribe.LLM) {
 		out.Skipped = append(out.Skipped, SkippedLocalLLM)
 	}
 	if asr, ok := find(p.ASR, p.Transcribe.ASR); ok {
 		out.Speech = &SpeechProvider{Preset: asr.ID, Endpoint: asr.Endpoint, Model: asr.Model, AppID: asr.AppID}
+		moveKey(&out.Keys, lib.Keys, speechAccount(asr.ID), "asr."+asr.ID)
 	} else {
 		out.Skipped = append(out.Skipped, SkippedLocalASR)
 	}
@@ -142,6 +167,12 @@ func portableOf(l Library) datadir.PortableLibrary {
 		p.Transcribe.ASR, p.Translate.ASR, p.Rewrite.ASR = s.Preset, s.Preset, s.Preset
 	}
 	out := datadir.PortableLibrary{Settings: p, Terms: dictTerms(l.Dictionary.Terms)}
+	if m := l.LanguageModel; m != nil {
+		moveKey(&out.Keys, l.Keys, "llm."+m.Preset, "llm."+m.Preset)
+	}
+	if s := l.Speech; s != nil {
+		moveKey(&out.Keys, l.Keys, "asr."+s.Preset, speechAccount(s.Preset))
+	}
 	for _, s := range l.Snippets {
 		out.Snippets = append(out.Snippets, snippet.Snippet{Trigger: s.Trigger, Text: s.Text})
 	}

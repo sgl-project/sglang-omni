@@ -92,6 +92,26 @@ func TestWritePortableRoundTrip(t *testing.T) {
 	if err := StageImport(ctx, t.TempDir(), file); err != nil {
 		t.Fatalf("the whole-library import refused the phone's file: %v", err)
 	}
+	if got.Keys != nil {
+		t.Fatalf("keys came along unasked: %v", got.Keys)
+	}
+}
+
+// API keys travel only when the export asked for them.
+func TestWritePortableKeys(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "keys.voxtlibrary")
+	in := PortableLibrary{Keys: map[string]string{"llm.deepseek": "sk-1", "asr.aliyun": "sk-2"}}
+	if err := WritePortable(ctx, in, file); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadPortable(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Keys) != 2 || got.Keys["llm.deepseek"] != "sk-1" || got.Keys["asr.aliyun"] != "sk-2" {
+		t.Fatalf("keys = %v", got.Keys)
+	}
 }
 
 func TestReadPortableRefusesOtherFiles(t *testing.T) {

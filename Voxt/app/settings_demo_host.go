@@ -203,7 +203,7 @@ func (host *meetingDemoHost) resetLook()                { host.record("resetLook
 func (host *meetingDemoHost) resetSettings()            { host.record("resetSettings") }
 func (host *meetingDemoHost) exportLibrary()            { host.record("exportLibrary") }
 func (host *meetingDemoHost) importLibrary()            { host.record("importLibrary") }
-func (host *meetingDemoHost) exportSettings()           { host.record("exportSettings") }
+func (host *meetingDemoHost) exportSettings(bool)       { host.record("exportSettings") }
 func (host *meetingDemoHost) importSettings()           { host.record("importSettings") }
 func (host *meetingDemoHost) askErase() {
 	host.settingsStorageUI.resetAsk = "everything"

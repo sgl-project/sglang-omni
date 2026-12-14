@@ -467,10 +467,15 @@
   "Settings only": "只传设置",
   "Export settings": "导出设置",
   "Import settings": "导入设置",
-  "Your settings, remote models, dictionary and snippets, without history or meetings, in one file for another Mac or the Voxt iPhone app. API keys stay on this Mac.": "把设置、远程模型、词典和片段导出成一个文件，不含历史和会议，可导入另一台 Mac 或 iPhone 上的 Voxt。API 密钥留在这台 Mac 上。",
   "Takes the settings, remote models, dictionary and snippets of a library file from another Mac or the iPhone. This Mac's history, meetings, shortcuts and look stay.": "导入另一台 Mac 或 iPhone 导出的设置、远程模型、词典和片段。这台 Mac 的历史、会议、快捷键和外观不变。",
   "Imported the settings: %d terms and %d snippets new or updated.": "设置已导入，新增或更新了 %d 个词条和 %d 个片段。",
   "Exported the settings to %s": "设置已导出到 %s",
   "Export settings…": "导出设置…",
-  "Import settings…": "导入设置…"
+  "Import settings…": "导入设置…",
+  "Your settings, remote models, dictionary and snippets, without history or meetings, in one file for another Mac or the Voxt iPhone app. API keys stay on this Mac unless you include them below.": "把设置、远程模型、词典和片段导出成一个文件，不含历史和会议，可导入另一台 Mac 或 iPhone 上的 Voxt。除非勾选下面的选项，API 密钥留在这台 Mac 上。",
+  "Include API keys": "包含 API 密钥",
+  "Off: the file has no API keys, and you enter them again on the other device.": "不勾选时，文件里没有 API 密钥，需要在另一台设备上重新填写。",
+  "The file will hold your API keys in plain text. Anyone who gets it can use them, and you pay for what they use. Send it only to your own devices, and delete it once it is imported.": "文件里的 API 密钥是明文。拿到文件的人都能用你的密钥，费用记在你的账上。只发给你自己的设备，导入后删掉这个文件。",
+  "Added %d API keys from the file. Delete the file now: it holds them in plain text.": "已从文件添加 %d 个 API 密钥。文件里的密钥是明文，请现在删掉它。",
+  "Could not save an API key in the Keychain: %v": "无法把 API 密钥存进钥匙串：%v"
 }

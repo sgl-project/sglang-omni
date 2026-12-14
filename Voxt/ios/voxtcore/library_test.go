@@ -99,3 +99,35 @@ func TestLibraryReadMissingFile(t *testing.T) {
 		t.Fatal("read a file that does not exist")
 	}
 }
+
+// Keys travel only when the file has them, and between the iPhone's
+// accounts ("asr.remote" for OpenAI speech) and the Mac's ("asr.openai").
+func TestLibraryKeysMapAccounts(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "keys.voxtlibrary")
+	in := Library{
+		LanguageModel: &Provider{Preset: "deepseek"},
+		Speech:        &SpeechProvider{Preset: "openai"},
+		Keys:          map[string]string{"llm.deepseek": "sk-llm", "asr.remote": "sk-asr", "llm.other": "not set up"},
+	}
+	if r := call[struct{}](t, &Calls{}, "", MethodLibraryWrite, LibraryWrite{Path: file, Library: in}); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	lib, err := datadir.ReadPortable(context.Background(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lib.Keys) != 2 || lib.Keys["llm.deepseek"] != "sk-llm" || lib.Keys["asr.openai"] != "sk-asr" {
+		t.Fatalf("the Mac's keys = %v", lib.Keys)
+	}
+	r := call[Library](t, &Calls{}, "", MethodLibraryRead, LibraryPath{Path: file})
+	if r.Error != nil || r.Result.Keys["llm.deepseek"] != "sk-llm" || r.Result.Keys["asr.remote"] != "sk-asr" {
+		t.Fatalf("the iPhone's keys = %v %v", r.Error, r.Result.Keys)
+	}
+	in.Keys = nil
+	if r := call[struct{}](t, &Calls{}, "", MethodLibraryWrite, LibraryWrite{Path: file, Library: in}); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	if r := call[Library](t, &Calls{}, "", MethodLibraryRead, LibraryPath{Path: file}); r.Result.Keys != nil {
+		t.Fatalf("keys without asking: %v", r.Result.Keys)
+	}
+}
