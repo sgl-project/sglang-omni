@@ -63,8 +63,10 @@ def test_fish_audio_thinker_is_not_routed_to_drama_tts(tmp_path):
         "audio_decoder_config": None,
     }
     checkpoint.write_text(json.dumps(metadata))
-    with pytest.raises(ValueError, match="turn-based session config"):
-        resolve_config_cls_for_model_path(str(tmp_path))
+    assert (
+        resolve_config_cls_for_model_path(str(tmp_path)).__name__
+        == "FishRealtimePipelineConfig"
+    )
     config = ConfigManager.from_model_path(str(tmp_path), variant="thinker").config
     assert type(config).__name__ == "FishThinkerPipelineConfig"
     metadata.update(audio_encoder_config=None, audio_decoder_config={})

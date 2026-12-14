@@ -8,8 +8,8 @@ On Linux, [install SGLang-Omni from source](../get_started/installation.md#from-
 
 ```bash
 uv pip install "descript-audiotools==0.7.2" "descript-audio-codec==1.0.0" aiohttp
-hf download fishaudio/realtime1-mini-atd --revision fee6a6865cf7e67ce69be070df2f5f5c3444e647 --local-dir checkpoints/realtime1-mini-atd
-hf download fishaudio/realtime1-mini-thinker --revision a7149256b4280cd635a27247e3a4d7706090442a --local-dir checkpoints/realtime1-mini-thinker
+hf download fishaudio/realtime1-mini-atd --revision 86d58f08907d3c9f304eff936109f586516fb2d2 --local-dir checkpoints/realtime1-mini-atd
+hf download fishaudio/realtime1-mini-thinker --revision ef956067ef3ec89fc59d9391719b5472854d8a59 --local-dir checkpoints/realtime1-mini-thinker
 hf download fishaudio/s2-pro --revision 1de9996b6be38b745688de084d87a5633f714e4e --local-dir checkpoints/s2-pro
 ```
 

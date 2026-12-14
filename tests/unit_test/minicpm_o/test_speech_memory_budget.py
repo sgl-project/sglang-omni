@@ -20,7 +20,7 @@ from sglang_omni.models.minicpm_o.config import (
 def serve_speech(monkeypatch: pytest.MonkeyPatch, *arguments: str):
     monkeypatch.setattr(
         "sglang_omni.config.manager.resolve_config_cls_for_model_path",
-        lambda model_path, variant=None: MiniCPMOSpeechPipelineConfig,
+        lambda model_path: MiniCPMOSpeechPipelineConfig,
     )
     launch_server = Mock()
     monkeypatch.setattr("sglang_omni.cli.serve.launch_server", launch_server)

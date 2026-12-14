@@ -212,9 +212,7 @@ def test_interleaved_variant_runs_the_adapter_and_refuses_what_it_cannot_serve(
     from sglang_omni.pipeline.umm import create_umm_controller
 
     monkeypatch.setattr(
-        manager,
-        "resolve_config_cls_for_model_path",
-        lambda model_path, variant=None: LLaDA2UniPipelineConfig,
+        manager, "resolve_config_cls_for_model_path", lambda _: LLaDA2UniPipelineConfig
     )
     config = manager.ConfigManager.from_model_path("m", "interleaved").config
     assert type(config) is LLaDA2UniInterleavedPipelineConfig

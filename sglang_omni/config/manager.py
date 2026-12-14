@@ -24,7 +24,7 @@ from sglang_omni.utils import (
 from sglang_omni.utils.hf import load_raw_config
 
 
-def resolve_config_cls_for_model_path(model_path: str, variant: str | None = None):
+def resolve_config_cls_for_model_path(model_path: str):
     """Resolve a PipelineConfig class from HF config metadata."""
     # note (db-ol): a pinned <repo-id>@<revision> spec resolves metadata at
     # the pinned revision without materializing the snapshot. The weights
@@ -102,15 +102,10 @@ def resolve_config_cls_for_model_path(model_path: str, variant: str | None = Non
             and encoder.get("model_type") == "fish_qwen3_audio_encoder"
             and raw_config.get("audio_decoder_config") is None
         ):
-            if variant == "thinker":
-                return PIPELINE_CONFIG_REGISTRY.get_config("FishRealtime1TurnBased")
-            else:
-                pass
-            raise ValueError(
-                "Fish Realtime1 Thinker is not a Drama 3 TTS checkpoint. "
-                "Use the Fish Realtime turn-based session config instead, "
-                "or pass --variant thinker to serve it as the Thinker."
-            )
+            # This Fish checkpoint is the Realtime1 Thinker, not a Drama 3 TTS
+            # model: it serves the turn-based session, and the thinker variant
+            # selects the Thinker deployment.
+            return PIPELINE_CONFIG_REGISTRY.get_config("FishRealtime1TurnBased")
         else:
             pass
     else:
@@ -201,7 +196,7 @@ class ConfigManager:
         """Load config from model path, optionally selecting a variant."""
         import importlib
 
-        config_cls = resolve_config_cls_for_model_path(model_path, variant=variant)
+        config_cls = resolve_config_cls_for_model_path(model_path)
 
         if variant:
             module = importlib.import_module(config_cls.__module__)
