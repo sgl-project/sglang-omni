@@ -144,6 +144,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Appearance.Palette != new.Appearance.Palette {
 		a.invalidatePaletteOverlays()
 	}
+	if old.Appearance.Font != new.Appearance.Font {
+		a.fontChanged()
+	}
 	if old.Features.Transcribe.ASR != new.Features.Transcribe.ASR {
 		a.warmSpeech() // models_omni.go: the new model loads before its first session
 	}
@@ -168,7 +171,7 @@ func (a *app) loadSettingsForm() {
 	f.menuBar, f.closeToTray, f.openAtLogin = general.MenuBar, general.CloseToTray, general.OpenAtLogin
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
-	f.theme, f.scale, f.reduceMotion, f.sidebar = appearance.Theme, appearance.Scale, appearance.ReduceMotion, appearance.Sidebar
+	f.theme, f.scale, f.font, f.reduceMotion, f.sidebar = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion, appearance.Sidebar
 	f.opening, f.openingSpeed = appearance.Opening, float64(appearance.OpeningLength)
 	a.loadAppearancePreview() // settings_appearance_controller.go
 	f.strictShortcuts, f.returnFinishes = s.Features.StrictShortcuts, s.Features.ReturnFinishes
