@@ -30,14 +30,17 @@ func buildKeyRecorderViewState(translator *i18n.Translator, helperRecordsKeys bo
 	return keyRecorderViewState{
 		HelperRecordsKeys: helperRecordsKeys,
 		DisplayedKeys:     uitext.HotkeyTextFor(translator, keys),
-		Typed:             buildCustomKeysViewState(translator, keys),
+		Typed:             buildCustomKeysViewState(translator, keys, false),
 	}
 }
 
-func buildCustomKeysViewState(translator *i18n.Translator, keys string) customKeysViewState {
+func buildCustomKeysViewState(translator *i18n.Translator, keys string, allowBare bool) customKeysViewState {
 	chord, err := hotkey.Parse(keys)
 	if err != nil {
 		return customKeysViewState{ErrorText: uitext.ParseErrorTextFor(translator, err)}
+	}
+	if !allowBare && hotkey.Refused(chord) {
+		return customKeysViewState{ErrorText: translator.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.")}
 	}
 	return customKeysViewState{Valid: true, CanonicalKeys: chord.String(), FormattedKeys: uitext.HotkeyTextFor(translator, keys)}
 }

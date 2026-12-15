@@ -41,11 +41,11 @@ func (host *meetingDemoHost) saveShortcutRecorderKeys(keys string, row *keyRow, 
 func (host *meetingDemoHost) typeShortcutKeys(row *keyRow) customKeysViewState {
 	row.edited = true
 	host.record("typeShortcutKeys")
-	return buildCustomKeysViewState(i18n.CurrentTranslator(), row.text)
+	return buildCustomKeysViewState(i18n.CurrentTranslator(), row.text, row.allowBare)
 }
 
 func (host *meetingDemoHost) saveTypedShortcutKeys(row *keyRow, save func(keys string)) customKeysViewState {
-	state := buildCustomKeysViewState(i18n.CurrentTranslator(), row.text)
+	state := buildCustomKeysViewState(i18n.CurrentTranslator(), row.text, row.allowBare)
 	host.record("saveTypedShortcutKeys")
 	if state.Valid {
 		row.edited = false

@@ -117,6 +117,7 @@ func keyRecorder(c *ui.Context, r *keyRow, label string, save func(keys string),
 		actions.markShortcutRecorderFocused()
 		box.Border(1, k.Accent)
 	} else {
+		r.refused = false
 		box.Border(1, k.Line)
 	}
 	if box.Clicked() {
@@ -145,6 +146,7 @@ func keyRecorder(c *ui.Context, r *keyRow, label string, save func(keys string),
 		}
 		keys, ok := pressedKeys(ev)
 		r.unknown = !ok
+		r.refused = false
 		if ok {
 			shown = actions.saveShortcutRecorderKeys(keys, r, save)
 		}
@@ -168,6 +170,8 @@ func keyRecorder(c *ui.Context, r *keyRow, label string, save func(keys string),
 				actions.openShortcutPermissions()
 			}
 		})
+	case r.refused:
+		warnLine(c, i18n.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn."))
 	case r.unknown:
 		warnLine(c, i18n.T("Voxt cannot use that key. Press another, or type the keys instead."))
 	case focused:

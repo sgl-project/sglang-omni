@@ -49,6 +49,12 @@ func (a *app) beginHotkeyRecord(r *keyRow, save func(keys string)) string {
 			return
 		}
 		keys := ch.String()
+		if refuseKeys(r, keys) {
+			// Not saved: the focused field records again from its next
+			// frame (keyRecorder, featureKeyRecorder), as if just focused.
+			r.recFocused = false
+			return
+		}
 		r.text, r.edited = keys, false
 		save(keys)
 	})
@@ -56,23 +62,32 @@ func (a *app) beginHotkeyRecord(r *keyRow, save func(keys string)) string {
 }
 
 func (a *app) saveShortcutRecorderKeys(keys string, r *keyRow, save func(keys string)) string {
+	if refuseKeys(r, keys) {
+		return uitext.HotkeyText(r.text)
+	}
 	r.text, r.edited = keys, false
 	save(keys)
 	return uitext.HotkeyText(keys)
 }
 
-func (a *app) customShortcutKeysState(keys string) customKeysViewState {
-	return buildCustomKeysViewState(i18n.CurrentTranslator(), keys)
+// refuseKeys reports whether keys pressed in r's field are not saved: a
+// key alone (hotkey.Refused), except on Cancel's row. It notes it in
+// r.refused, which the field shows.
+func refuseKeys(r *keyRow, keys string) bool {
+	c, err := hotkey.Parse(keys)
+	r.refused = err == nil && !r.allowBare && hotkey.Refused(c)
+	return r.refused
 }
 
 func (a *app) typeShortcutKeys(r *keyRow) customKeysViewState {
 	r.edited = true
-	return a.customShortcutKeysState(r.text)
+	return buildCustomKeysViewState(i18n.CurrentTranslator(), r.text, r.allowBare)
 }
 
 func (a *app) saveTypedShortcutKeys(r *keyRow, save func(keys string)) customKeysViewState {
-	state := a.customShortcutKeysState(r.text)
+	state := buildCustomKeysViewState(i18n.CurrentTranslator(), r.text, r.allowBare)
 	if state.Valid {
+		r.refused = false
 		r.edited = false
 		r.text = state.CanonicalKeys
 		save(r.text)

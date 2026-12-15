@@ -93,8 +93,10 @@ func buildFeatureShortcutsViewState(translator *i18n.Translator, input featureSh
 			Problems:     uitext.HotkeyProblemsFor(translator, input.Settings.Features, hotkey.PasteLast)[0],
 			ProblemCodes: featureHotkeyProblemCodes(input.Settings.Features, hotkey.PasteLast)[0], UsedBy: input.UsedBy,
 		})
+		cancelLocal := local.cancel
+		cancelLocal.allowBare = true
 		cancel := buildFeatureKeyRowViewState(translator, featureKeyRowStateInput{
-			Hotkey: input.Settings.Features.Cancel, Local: local.cancel, Off: true, First: []string{settings.DefaultCancel},
+			Hotkey: input.Settings.Features.Cancel, Local: cancelLocal, Off: true, First: []string{settings.DefaultCancel},
 			Problems:     uitext.HotkeyProblemsFor(translator, input.Settings.Features, hotkey.CancelID)[0],
 			ProblemCodes: featureHotkeyProblemCodes(input.Settings.Features, hotkey.CancelID)[0], UsedBy: input.UsedBy,
 		})
@@ -161,7 +163,11 @@ func buildFeatureCustomKeysViewState(translator *i18n.Translator, local keyRow) 
 	chord, err := hotkey.Parse(local.text)
 	state.ErrorText = uitext.ParseErrorTextFor(translator, err)
 	if err == nil {
-		state.Parsed, state.Canonical = true, chord.String()
+		if !local.allowBare && hotkey.Refused(chord) {
+			state.ErrorText = translator.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.")
+		} else {
+			state.Parsed, state.Canonical = true, chord.String()
+		}
 	}
 	return state
 }
