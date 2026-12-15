@@ -1472,6 +1472,30 @@ def test_least_in_flight_counts_explicitly_bound_requests() -> None:
     asyncio.run(run())
 
 
+def test_least_in_flight_counts_requests_that_carry_their_bindings() -> None:
+    """Bindings chosen before submit and carried by the request are counted like a caller's bindings."""
+
+    async def run() -> None:
+        control_plane = RecordingCoordinatorControlPlane()
+        coordinator = least_in_flight_coordinator(control_plane)
+        shared_bindings = Client(coordinator).assign_replica_bindings("req")
+
+        for request_id in ("req-lang", "req"):
+            await coordinator.submit_request(
+                request_id,
+                Client.build_omni_request(
+                    GenerateRequest(prompt="hello", replica_bindings=shared_bindings)
+                ),
+            )
+        await coordinator.submit_request("auto-0", "hello")
+        await coordinator.submit_request("auto-1", "hello")
+
+        assert tail_bindings(control_plane) == [0, 0, 1, 1]
+        assert coordinator.count_in_flight_by_replica("tail", 2) == [2, 2]
+
+    asyncio.run(run())
+
+
 def test_least_in_flight_releases_a_completed_stream_before_its_reader_finishes() -> (
     None
 ):
