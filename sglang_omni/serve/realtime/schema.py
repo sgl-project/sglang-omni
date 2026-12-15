@@ -18,6 +18,7 @@ from pydantic import (
 )
 from typing_extensions import NotRequired, Required, TypedDict
 
+from sglang_omni.audio.segmentation import MinimumSpeechDurationMs
 from sglang_omni.proto.avatar import (
     MAX_AVATAR_PROMPT_CHARACTERS,
     MAX_AVATAR_SEED,
@@ -69,6 +70,7 @@ class TurnDetectionConfig(TypedDict, total=False):
     threshold: float | None
     prefix_padding_ms: int | None
     silence_duration_ms: int | None
+    min_speech_duration_ms: MinimumSpeechDurationMs | None
     eagerness: str | None
     interrupt_response: bool
 

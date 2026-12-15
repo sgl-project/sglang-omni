@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 from importlib import import_module
 from importlib.util import find_spec
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -541,6 +543,98 @@ def test_fuse_vocoder_decoder_keeps_originals_on_prewarm_failure(
     assert snake_beta.fuse_vocoder_decoder(decoder) == 0
     assert decoder[0] is first
     assert decoder[1][0] is second
+
+
+class FakeCudaTensor(torch.Tensor):
+    @property
+    def is_cuda(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("channels_last", [False, True])
+@pytest.mark.parametrize(
+    ("hip_version", "expect_reflect_ftz", "expect_triton_div_rn"),
+    [
+        (None, True, False),
+        ("7.2.53211", False, True),
+    ],
+)
+def test_snake_beta_launch_only_passes_reflect_ftz_on_nvidia_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+    channels_last: bool,
+    hip_version: str | None,
+    expect_reflect_ftz: bool,
+    expect_triton_div_rn: bool,
+) -> None:
+    """ROCm HIP omits enable_reflect_ftz and selects tl.div_rn while NVIDIA CUDA keeps its launch contract."""
+    contiguous_call = Mock()
+    channels_last_call = Mock()
+
+    class GridKernelStub:
+        def __init__(self, target_call: Mock) -> None:
+            self.target_call = target_call
+
+        def __getitem__(self, grid: tuple[int, int]) -> Mock:
+            assert len(grid) == 2
+            return self.target_call
+
+    monkeypatch.setattr(torch.version, "hip", hip_version)
+    monkeypatch.setattr(
+        torch,
+        "get_device_module",
+        lambda device: SimpleNamespace(device=lambda target: nullcontext()),
+    )
+    monkeypatch.setattr(
+        snake_beta,
+        "triton",
+        SimpleNamespace(
+            cdiv=lambda numerator, denominator: (numerator + denominator - 1)
+            // denominator
+        ),
+    )
+    monkeypatch.setattr(
+        snake_beta,
+        "snake_beta_kernel",
+        GridKernelStub(contiguous_call),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        snake_beta,
+        "snake_beta_channels_last_kernel",
+        GridKernelStub(channels_last_call),
+        raising=False,
+    )
+
+    if channels_last:
+        hidden_states = (
+            torch.zeros((1, 33, 96), dtype=torch.bfloat16)
+            .transpose(1, 2)
+            .as_subclass(FakeCudaTensor)
+        )
+        active_call = channels_last_call
+        inactive_call = contiguous_call
+    else:
+        hidden_states = torch.zeros((1, 96, 33), dtype=torch.bfloat16).as_subclass(
+            FakeCudaTensor
+        )
+        active_call = contiguous_call
+        inactive_call = channels_last_call
+    alpha_beta = torch.zeros((96,), dtype=torch.bfloat16)
+
+    output = snake_beta.launch_snake_beta_kernel(
+        hidden_states, alpha_beta, alpha_beta, 1e-9
+    )
+
+    assert output.shape == hidden_states.shape
+    active_call.assert_called_once()
+    inactive_call.assert_not_called()
+    launch_kwargs = active_call.call_args.kwargs
+    assert launch_kwargs["enable_fp_fusion"] is False
+    assert launch_kwargs["USE_TRITON_DIV_RN"] is expect_triton_div_rn
+    if expect_reflect_ftz:
+        assert launch_kwargs["enable_reflect_ftz"] is False
+    else:
+        assert "enable_reflect_ftz" not in launch_kwargs
 
 
 @pytest.mark.accelerator

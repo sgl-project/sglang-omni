@@ -154,6 +154,11 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 		}
 	}
 	ta.Script = meetingScript(a.prefs, i18n.Locale(), readingLanguages())
+	if caps.Stream && a.liveMeetingSpeakers(meetingModeFrom(a.prefs.Features.Meeting)) {
+		// Meeting finalization owns the full pass. Stream shutdown drains
+		// live words instead of re-decoding an entire meeting at each pause.
+		ta.StreamReq.LiveResult = true
+	}
 	if ft, ok := p.(asr.FileTranscriber); ok && caps.File {
 		ta.File = ft
 	}
@@ -181,4 +186,13 @@ func meetingScript(s settings.Settings, locale string, reads []string) string {
 		main = "zh"
 	}
 	return lang.ChineseScript(main, append(slices.Clip(reads), locale))
+}
+
+// Live voice labels have their own audio-only model and do not replace ASR.
+func (a *app) liveMeetingSpeakers(mode meeting.Mode) bool {
+	return mode.Diarize() && a.prefs.Features.Meeting.LiveSpeakers && a.meetingSpeakerReady()
+}
+
+func (a *app) meetingSpeakerReady() bool {
+	return a.models != nil && a.models.Installed(models.SpeakerDiarization)
 }
