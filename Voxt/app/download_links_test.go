@@ -32,7 +32,7 @@ func TestStableBehaviorTestsRunBeforeVersionRewrite(t *testing.T) {
 	}
 }
 
-const publishedStableVersion = "2.1.4"
+const publishedStableVersion = "2.2.0"
 
 // TestDownloadLinks: every Voxt 2 download link in the docs downloads the
 // latest published disk image in one click, not a release page or a release

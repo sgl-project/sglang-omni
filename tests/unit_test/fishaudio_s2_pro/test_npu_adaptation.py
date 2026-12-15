@@ -157,7 +157,10 @@ def test_fish_engine_builder_npu_defaults(monkeypatch) -> None:
     from sglang_omni.models.fishaudio_s2_pro import engine_builder as fish_engine
 
     fake_npu = SimpleNamespace(
-        is_cpu=lambda: False, is_npu=lambda: True, device_type="npu"
+        is_cpu=lambda: False,
+        is_xpu=lambda: False,
+        is_npu=lambda: True,
+        device_type="npu",
     )
     monkeypatch.setattr(fish_engine, "current_platform", fake_npu)
 

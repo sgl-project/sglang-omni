@@ -351,8 +351,9 @@ def make_whisper_scheduler_adapters(
             raise ValueError(
                 "beam_width > 1 needs temperature 0; beam search is deterministic"
             )
-        elif beam_width > 1 and detect_language:
-            raise ValueError("beam_width > 1 does not support detect_language")
+        elif detect_language:
+            # note (zhumengzhiren): detection is one greedy step, whose argmax is the top language at any beam width, so a beam request detects like a greedy one.
+            beam_width = 1
         elif beam_width > 1 and bool(params.get("stream")):
             raise ValueError(
                 "beam_width > 1 returns final transcripts only; set stream to false"
