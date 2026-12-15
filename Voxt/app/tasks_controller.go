@@ -292,24 +292,6 @@ func (a *app) canInsertTask(item *taskItem) bool {
 	return item.field != "" && item.target.PID != 0 && !isSelf(item.target) && taskGives(item.snap) && !item.reports()
 }
 
-// reports tells whether item's answer only says what its last turn did to
-// files ("I made todo.txt"), which nobody wants in what they write, nor a
-// command it mentions ("to stop it: kill 2257"). The steps know of a file
-// outside the folder, and before the folder is looked at.
-func (item *taskItem) reports() bool {
-	// A concurrent save in Finder does not turn a text reply into a file report.
-	wrote := slices.ContainsFunc(item.snap.Steps, func(s harness.Step) bool {
-		switch s.Tool {
-		case "write", "edit", "apply_patch":
-			return !s.Failed
-		case "read", "glob", "grep":
-			return false
-		}
-		return len(item.files) > 0
-	})
-	return wrote && taskGives(item.snap)
-}
-
 // taskPostEvery is the least time between two changes of one task that
 // reach the window: dsh sends up to 16 messages a second (8 at the median
 // peak, dsh 0.2.3a3), and each change draws the whole window. A new
