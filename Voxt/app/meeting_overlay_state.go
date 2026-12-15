@@ -108,6 +108,9 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if snapshot.Problem != nil {
 		state.ProblemKey = snapshot.Problem.Key
 		state.ProblemText = meetingOverlayStateProblemText(translator, snapshot.Problem.Key)
+	} else if snapshot.CaptionMissed {
+		state.ProblemKey = "caption_missed"
+		state.ProblemText = translator.T("A caption was skipped. Check the meeting language model and connection.")
 	}
 	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeRecording} {
 		state.Modes = append(state.Modes, meetingModeOptionState{
@@ -118,7 +121,9 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if snapshot.Translate != "" {
 		translationLabel = translator.T("Translating to %s", compose.LanguageName(snapshot.Translate, translator.Locale()))
 	}
-	state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "translate", Label: translationLabel, Selected: snapshot.Translate != ""})
+	if !snapshot.Presenting {
+		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "translate", Label: translationLabel, Selected: snapshot.Translate != ""})
+	}
 	if paused {
 		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "copy", Label: translator.T("Copy transcript")})
 	}
@@ -178,17 +183,26 @@ type meetingOverlayTranscriptRow struct {
 	Text      string `json:"text"`
 	// Translation is live translation's line under Text ("" while it is
 	// off or the line has none yet).
-	Translation string `json:"translation,omitempty"`
-	Me          bool   `json:"me"`
-	Live        bool   `json:"live"`
-	First       bool   `json:"first"`
-	Source      string `json:"source"`
+	Translation  string `json:"translation,omitempty"`
+	Presentation bool   `json:"presentation,omitempty"`
+	Me           bool   `json:"me"`
+	Live         bool   `json:"live"`
+	First        bool   `json:"first"`
+	Source       string `json:"source"`
 }
 
 const meetingOverlayJoinGap = 2 * time.Second
 
 func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.Snapshot) []meetingOverlayTranscriptRow {
 	var rows []meetingOverlayTranscriptRow
+	if snapshot.Presenting {
+		for _, pair := range snapshot.Captions {
+			rows = append(rows, meetingOverlayTranscriptRow{
+				Key: pair.ID, Text: pair.Text, Translation: pair.Translation, Presentation: true,
+			})
+		}
+		return rows
+	}
 	var lastEnd, systemEnd time.Duration
 	add := func(row meetingOverlayTranscriptRow, start time.Duration, joinable bool) {
 		if count := len(rows); count > 0 {

@@ -5,6 +5,8 @@ package main
 // the language model, and consent text.
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -145,6 +147,18 @@ func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions s
 		i18n.T("The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate."), func() {
 			if ui.Select(c.Key("mt-translate-sel"), &target, settingsLanguageLabels(state.TranslateOptions)).Label(i18n.T("Translate into")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
 				actions.setMeetingTranslateTarget(settingsLanguageCode(target, state.TranslateOptions))
+			}
+		})
+	limits := []int{0, 3, 5, 8}
+	labels := []string{i18n.T("Off")}
+	for _, seconds := range limits[1:] {
+		labels = append(labels, i18n.T("Up to %d seconds", seconds))
+	}
+	selected := labels[max(0, slices.Index(limits, state.PresentationSeconds))]
+	settingRow(c, "mt-present", i18n.T("Presentation captions"),
+		i18n.T("When you start a meeting manually, send each phrase to the meeting language model. Show only the edited text and translation in the overlay. For a talk, choose microphone capture."), func() {
+			if ui.Select(c.Key("mt-present-limit"), &selected, labels).Label(i18n.T("Presentation captions")).Changed() {
+				actions.setMeetingPresentation(limits[slices.Index(labels, selected)])
 			}
 		})
 }

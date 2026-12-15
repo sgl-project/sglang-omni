@@ -1,0 +1,95 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+)
+
+func TestPresentationShortcut(t *testing.T) {
+	const raw = "um welcome everyone"
+	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
+	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
+		m := &p.Features.Meeting
+		m.Mode, m.TranslateTarget = "recording", "zh-Hans"
+		m.NoFinalPass, m.NoAutoSummary, m.Collapsed = true, true, true
+		m.Hotkeys = []settings.Hotkey{{Keys: "Control+Option+M", Trigger: settings.TriggerTap}}
+	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: raw, final: raw}}, chat))
+	s.setMeetingPresentation(5)
+	if s.prefs.Features.Meeting.PresentationSeconds != 5 {
+		t.Fatal("presentation setting was not saved")
+	}
+	key := proto.HotkeyEventParams{Binding: hotkey.ID(hotkey.Meeting, 0), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap}
+	s.hotkeyFired(key)
+	s.pump("a bilingual caption", func() bool {
+		if len(s.meetOvView.Rows) == 0 {
+			return false
+		}
+		r := s.meetOvView.Rows[0]
+		if !r.Presentation || r.Text != "Welcome, everyone!" || r.Translation != "欢迎大家！" {
+			t.Fatalf("unexpected audience text: %+v", r)
+		}
+		return true
+	})
+	if s.meetSnap.Translate != "zh-Hans" || !s.meetOvView.ShowExpanded || !s.meetOvView.ShowMicrophone || s.meetOvView.ShowSystem {
+		t.Fatalf("wrong capture or presentation layout: %+v", s.meetOvView)
+	}
+	if got := s.meetSnap.Segments[0].Text; got != raw {
+		t.Fatalf("presentation changed the transcript to %q", got)
+	}
+	s.hotkeyFired(key)
+	s.pump("presentation to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
+}
+
+func TestPresentationDoesNotExposeDrafts(t *testing.T) {
+	s := meeting.Snapshot{
+		State: meeting.StateRecording, Presenting: true, CaptionMissed: true,
+		Live:     map[meeting.Source]string{meeting.SourceMic: "partial"},
+		Segments: []meeting.Segment{{Text: "raw"}},
+	}
+	if rows := meetingOverlayRows(s); len(rows) != 0 {
+		t.Fatalf("exposed ASR after failed caption: %+v", rows)
+	}
+	s.Captions = []meeting.Caption{{ID: "a", Text: "Hello", Translation: "你好"}, {ID: "b", Text: "again", Translation: "又见面了"}}
+	rows := meetingOverlayRows(s)
+	if len(rows) != 2 || rows[0].Key != "a" || rows[0].Text != "Hello" || rows[1].Translation != "又见面了" {
+		t.Fatalf("published rows merged or changed: %+v", rows)
+	}
+	if msg := meetingStartProblem(meeting.ErrCaptionModel); strings.Contains(msg, "meeting:") || msg == "" {
+		t.Fatalf("missing setup guidance: %q", msg)
+	}
+}
+
+func TestPresentationFollowsNewestPair(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{
+		ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true,
+		Live: map[meeting.Source]string{meeting.SourceMic: "raw draft"},
+	}
+	captions := make([]meeting.Caption, 201)
+	for i := range captions {
+		id := strconv.Itoa(i)
+		captions[i] = meeting.Caption{ID: id, Text: "Welcome to the conference, speaker " + id, Translation: "欢迎第 " + id + " 位演讲者"}
+	}
+	model := a.meetingOverlayModel()
+	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
+	for _, rows := range [][]meeting.Caption{captions[:200], captions[1:]} {
+		a.meetSnap.Captions = rows
+		frames(tt)
+		last := rows[len(rows)-1]
+		top, source := tt.Find(last.Text)
+		bottom, translated := tt.Find(last.Translation)
+		if !source || !translated || top.Y < 0 || top.Y+top.H > bottom.Y || bottom.Y+bottom.H > float32(model.Layout.Height) {
+			t.Fatalf("newest pair outside overlay: %+v / %+v in %+v", top, bottom, model.Layout)
+		}
+		if _, visible := tt.Find("raw draft"); visible {
+			t.Fatal("raw draft visible beside the captions")
+		}
+	}
+}

@@ -34,6 +34,7 @@ type settingsMeetingViewState struct {
 	LLMSelected                  string                      `json:"llm_selected"`
 	TranslateOptions             []settingsLanguageViewState `json:"translate_options"`
 	TranslateSelected            string                      `json:"translate_selected"`
+	PresentationSeconds          int                         `json:"presentation_seconds,omitempty"`
 	NoLLM                        bool                        `json:"no_llm"`
 	CorrectionStyle              string                      `json:"correction_style"`
 	CorrectionStyleResetDisabled bool                        `json:"correction_style_reset_disabled"`
@@ -61,9 +62,10 @@ type settingsMeetingStateInput struct {
 
 func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMeetingStateInput) settingsMeetingViewState {
 	state := settingsMeetingViewState{
-		VoiceMatching: input.VoiceMatching,
-		LiveSpeakers:  input.Meeting.LiveSpeakers,
-		SpeakerReady:  input.SpeakerReady, SpeakerOnDisk: input.SpeakerOnDisk, SpeakerDownloading: input.SpeakerDownloading, SpeakerProgress: input.SpeakerProgress, SpeakerFailed: input.SpeakerFailed,
+		VoiceMatching:       input.VoiceMatching,
+		LiveSpeakers:        input.Meeting.LiveSpeakers,
+		PresentationSeconds: input.Meeting.PresentationSeconds,
+		SpeakerReady:        input.SpeakerReady, SpeakerOnDisk: input.SpeakerOnDisk, SpeakerDownloading: input.SpeakerDownloading, SpeakerProgress: input.SpeakerProgress, SpeakerFailed: input.SpeakerFailed,
 		CaptureModeOptions: []settingsLanguageViewState{
 			{Label: translator.T("Full meeting (microphone and system audio)")},
 			{Code: "subtitles", Label: translator.T("Subtitles (system audio only)")},

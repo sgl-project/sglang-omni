@@ -315,6 +315,15 @@ func meetingOverlayTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow,
 // note (luojiaxuan): meetingOverlayLine is one caption: the speaker's name in a column of its
 // own on a turn's first line, a rule down the turn, and the text beside it.
 func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bool, font string) {
+	if row.Presentation {
+		ui.Column(c).Gap(4).Shrink(0).Children(func() {
+			readingFont(ui.Text(c, row.Text).FontSize(layout.CaptionSourceSize).FontWeight(readingWeight(font, 600)).TextColor(ovText(c)), font)
+			if row.Translation != row.Text {
+				readingFont(ui.Text(c, row.Translation).FontSize(layout.CaptionTranslationSize).TextColor(ovText(c)), font)
+			}
+		})
+		return
+	}
 	ui.Row(c).Gap(meetingOvWhoGap).AlignItems(ui.Stretch).Shrink(0).Children(func() {
 		who := ui.Box(c).Width(meetingOvWhoW).Shrink(0)
 		if row.First {

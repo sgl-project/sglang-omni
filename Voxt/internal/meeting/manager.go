@@ -44,8 +44,10 @@ type Manager struct {
 	segIdx     int
 	segWrites  sync.WaitGroup // segments on their way to the store
 	// compressing are the kept recordings being compressed (compressLater).
-	compressing sync.WaitGroup
-	translator  *LiveTranslator
+	compressing  sync.WaitGroup
+	translator   *LiveTranslator
+	captions     chan captionJob
+	captionLimit time.Duration
 	// translateMain is SetTranslate's main ("" for a target the user picked).
 	translateMain string
 	subs          []func(Snapshot)
@@ -124,7 +126,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.speakers = speakerTracker{}
 	m.voice = nil
 	m.acoustic = acousticSpeakers{}
-	m.initTranslator()
+	m.translateMain = req.CaptionMain
+	m.snap.Presenting = req.CaptionTarget != ""
+	m.snap.Translate = req.CaptionTarget
+	if !m.snap.Presenting {
+		m.initTranslator()
+	}
 	// Made here so Finish can cancel a start that hangs.
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
@@ -150,6 +157,11 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		m.mu.Unlock()
 		m.notify(s)
 		return "", err
+	}
+	if req.CaptionTarget != "" {
+		if err := m.startCaptions(runCtx); err != nil {
+			return fail(err)
+		}
 	}
 	if err := os.MkdirAll(audioDir, 0o755); err != nil {
 		return fail(err)
@@ -260,9 +272,8 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 	m.state = StateRecording
 	m.snap.State = StateRecording
 	sources := m.mode.Sources()
-	runCtx, cancel := context.WithCancel(context.Background())
-	m.cancel = cancel
-	m.runCtx = runCtx
+	// Pause stopped the tracks, not the meeting's caption worker or disk watcher.
+	runCtx := m.runCtx
 	m.mu.Unlock()
 	if err := m.startTracks(runCtx, sources); err != nil {
 		return err
@@ -458,6 +469,10 @@ func (m *Manager) SetTranslate(id, target, main string) error {
 		m.mu.Unlock()
 		return err
 	}
+	if m.snap.Presenting && target == "" {
+		m.mu.Unlock()
+		return fmt.Errorf("meeting: presentation captions require a target language")
+	}
 	m.snap.Translate = target
 	m.translateMain = main
 	m.refreshTranslatorTarget()
@@ -506,6 +521,8 @@ func (m *Manager) resetIdle() {
 	m.trackFails = map[Source]int{}
 	m.segIdx = 0
 	m.translator = nil
+	m.captions = nil
+	m.captionLimit = 0
 	m.runCtx = nil
 }
 

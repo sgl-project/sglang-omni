@@ -32,7 +32,7 @@ var meetingContentProtectionHook func(bool)
 const meetingCardSize = "meeting"
 
 func (a *app) meetingOverlayCollapsed() bool {
-	return a.meetOvUI.collapsed || a.prefs.Features.Meeting.Collapsed
+	return a.meetOvUI.collapsed || !a.meetSnap.Presenting && a.prefs.Features.Meeting.Collapsed
 }
 
 func (a *app) rebuildMeetingOverlay() {
@@ -45,8 +45,13 @@ func (a *app) rebuildMeetingOverlay() {
 		snap.State = p // the press shows before the tracks have stopped or started
 	}
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, a.meetingOverlayCollapsed(), a.prefs.Features.CardSize(meetingCardSize))
-	if frame := a.prefs.Features.CardFrames[meetingCardSize]; frame.W > 0 && frame.H > 0 {
-		minW, minH := meetingCardWindow{a}.minFace()
+	card := meetingCardWindow{a}
+	frame := a.prefs.Features.CardFrames[card.sizeKey()]
+	if snap.Presenting && frame.W == 0 {
+		frame = settings.CardFrame{W: 960, H: meetingOvMaxFaceH}
+	}
+	if frame.W > 0 && frame.H > 0 {
+		minW, minH := card.minFace()
 		frame.W, frame.H = fitFace(frame, minW, minH, a.meetingOverlayArea(), a.prefs.Overlay.Margin)
 		a.meetOvView.Frame = frame
 	} else {
@@ -177,7 +182,9 @@ func (a *app) toggleMeetingMenu(menu meetingMenu) {
 
 func (a *app) setMeetingOverlayCollapsed(collapsed bool) {
 	a.meetOvUI.collapsed, a.meetOvUI.menu = collapsed, meetingMenuNone
-	a.updateSettings(func(state *settings.Settings) { state.Features.Meeting.Collapsed = collapsed })
+	if !a.meetSnap.Presenting {
+		a.updateSettings(func(state *settings.Settings) { state.Features.Meeting.Collapsed = collapsed })
+	}
 	a.syncMeetingOverlay()
 }
 
@@ -207,7 +214,12 @@ func (c meetingCardWindow) face() (mygo.Rectangle, int, int) {
 func (meetingCardWindow) minFace() (int, int) {
 	return meetingOvWidths[0], meetingOvChrome + cardResizeBodyMin
 }
-func (meetingCardWindow) sizeKey() string       { return meetingCardSize }
+func (c meetingCardWindow) sizeKey() string {
+	if c.meetSnap.Presenting {
+		return "presentation"
+	}
+	return meetingCardSize
+}
 func (meetingCardWindow) placed(mygo.Rectangle) {} // the window stays where it is
 func (c meetingCardWindow) sync()               { c.syncMeetingOverlay() }
 

@@ -389,7 +389,7 @@ func (a *app) startMeetingFor(key string) {
 		a.ask.startAfter = key
 		return
 	}
-	a.startMeetingThen(func(msg string, err error) {
+	a.startMeetingThen(meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}, func(msg string, err error) {
 		a.showNotice(sessionNotice{text: msg, action: meetingStartAction(err)})
 	})
 }

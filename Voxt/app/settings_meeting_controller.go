@@ -122,6 +122,10 @@ func (a *app) setMeetingLLM(languageModelID string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.LLM = languageModelID })
 }
 
+func (a *app) setMeetingPresentation(seconds int) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.PresentationSeconds = seconds })
+}
+
 // setMeetingTranslateTarget sets the language live translation writes in
 // ("" = Automatic); a meeting translating now switches to it.
 func (a *app) setMeetingTranslateTarget(languageCode string) {

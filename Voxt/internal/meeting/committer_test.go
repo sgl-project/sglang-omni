@@ -18,11 +18,35 @@ func TestUncommittedSuffix(t *testing.T) {
 		// The model revised the committed tail: emit only what follows the shared prefix (#3431).
 		{"今天下午开会吧", "今天下午开个", "会吧"},
 		{"今天下午很好", "今天下午开会", "很好"},
+		{"We tested with 15 speakers. Thank you.", "We tested with fifteen speakers.", "15 speakers. Thank you."},
+		{"We tested with 15 speakers.", "We tested with new speakers.", "15 speakers."},
+		{"We tested with 15 speakers.", "We tested with five speakers.", "15 speakers."},
+		{"We tested with fifteen speakers. 15 speakers.", "We tested with fifteen speakers.", "15 speakers."},
+		{"We tested with new speakers. Thank you.", "We tested with fifteen speakers.", "new speakers. Thank you."},
 	}
 	for _, tc := range tests {
 		got := uncommittedSuffix(tc.cumulative, tc.committed)
 		if got != tc.want {
 			t.Errorf("uncommittedSuffix(%q, %q) = %q, want %q", tc.cumulative, tc.committed, got, tc.want)
+		}
+	}
+}
+
+func TestCaptionRevisedEnding(t *testing.T) {
+	for _, tc := range []struct{ first, next, want string }{
+		{"We tested with fifteen speakers.", "We tested with 15 speakers. Thank you.", "Thank you."},
+		{"We tested with 15. Main speakers.", "We tested with 15. Speakers. Thank you.", "Thank you."},
+		{"We tested with fifteen speakers.", "We tested with 15 speakers.", ""},
+		{"We tested with fifteen speakers.", "We tested with fifteen speakers. 15 speakers.", "15 speakers."},
+		{"We tested with fifteen speakers.", "Two speakers.", "Two speakers."},
+		{"We tested with fifteen speakers.", "We tested with different people.", "different people."},
+	} {
+		c := Committer{captionLimit: 5 * time.Second}
+		c.Partial(tc.first)
+		c.Tick(time.Second, silenceFinalizeLive)
+		c.Partial(tc.next)
+		if got := c.Live(); got != tc.want {
+			t.Errorf("%q after %q: got %q, want %q", tc.next, tc.first, got, tc.want)
 		}
 	}
 }

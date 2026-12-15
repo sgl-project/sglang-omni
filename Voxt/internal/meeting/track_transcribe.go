@@ -85,6 +85,9 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 		}
 	}
 	tr.silero = vadStream != nil
+	m.mu.Lock()
+	limit := m.captionLimit
+	m.mu.Unlock()
 	path := PickLivePath(ta.Caps)
 	tr.path = path
 	// A file request's, and the filter the stream's pieces go through too.
@@ -96,13 +99,14 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			return nil, fmt.Errorf("meeting: stream ASR missing for %s", src)
 		}
 		live := &Live{
-			Clock:    m.cfg.Now,
-			Streamer: ta.Streamer,
-			Req:      ta.StreamReq,
-			Source:   src,
-			Speech:   NewSpeech(asr.SampleRate, vadStream),
-			OnCommit: tr.emit,
-			OnPiece:  tr.piece,
+			committer: Committer{captionLimit: limit},
+			Clock:     m.cfg.Now,
+			Streamer:  ta.Streamer,
+			Req:       ta.StreamReq,
+			Source:    src,
+			Speech:    NewSpeech(asr.SampleRate, vadStream),
+			OnCommit:  tr.emit,
+			OnPiece:   tr.piece,
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()
@@ -114,6 +118,7 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			tr.closeVADStream()
 			return nil, fmt.Errorf("meeting: file ASR missing for %s", src)
 		}
+		tr.cutter.captionLimit = limit
 		tr.cutter.SetModel(vadStream)
 		tr.file = scriptedFile{ta.File, ta.Script}
 		tr.utterCh = make(chan Utterance, 8)
@@ -351,6 +356,9 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 	seq := m.seq
 	target := m.snap.Translate
 	tr := m.translator
+	if m.captions != nil {
+		m.queueCaption(seg)
+	}
 	s := m.snap
 	mic := seg.Source == SourceMic
 	m.mu.Unlock()

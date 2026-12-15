@@ -229,6 +229,9 @@ func (host *meetingDemoHost) navigate(path string)      { host.record("navigate 
 func (host *meetingDemoHost) setMeetingCaptureMode(captureMode string) {
 	host.record("setMeetingCaptureMode %s", captureMode)
 }
+func (host *meetingDemoHost) setMeetingPresentation(seconds int) {
+	host.record("setMeetingPresentation %d", seconds)
+}
 func (host *meetingDemoHost) setMeetingAutoStart(auto bool) {
 	host.record("setMeetingAutoStart %t", auto)
 }

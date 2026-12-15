@@ -17,9 +17,11 @@ const (
 
 // Committer turns streaming partial ASR text into sentence commits (Voxt 1.x live rules).
 type Committer struct {
-	cumulative  string
-	committed   string
-	phraseStart time.Duration
+	cumulative   string
+	committed    string
+	phraseStart  time.Duration
+	captionLimit time.Duration
+	frozen       bool
 }
 
 // Partial records the latest cumulative hypothesis from EventPartial.
@@ -29,7 +31,24 @@ func (c *Committer) Partial(text string) {
 
 // Live returns the text that is not committed yet (for overlay “speaking” line).
 func (c *Committer) Live() string {
-	return uncommittedSuffix(c.cumulative, c.committed)
+	tail := uncommittedSuffix(c.cumulative, c.committed)
+	if !c.frozen || tail == "" || tail == strings.TrimSpace(c.cumulative) || strings.HasPrefix(strings.TrimSpace(c.cumulative), c.committed) {
+		return tail
+	}
+	// After a pause the model may reword the end of a published sentence
+	// ("fifteen speakers." → "15 speakers."). Anchor on its last word.
+	last := c.committed[strings.LastIndexByte(c.committed, ' ')+1:]
+	if len(last) > 1 && strings.HasSuffix(last, ".") {
+		first, rest, _ := strings.Cut(tail, " ")
+		if strings.EqualFold(first, last) {
+			return trimLeadPunct(rest)
+		}
+		second, rest, _ := strings.Cut(rest, " ")
+		if !strings.ContainsAny(first, ".!?") && strings.EqualFold(second, last) {
+			return trimLeadPunct(rest)
+		}
+	}
+	return tail
 }
 
 // BeginPhrase marks the timeline start of the current uncommitted phrase.
@@ -37,15 +56,19 @@ func (c *Committer) BeginPhrase(at time.Duration) {
 	c.phraseStart = at
 }
 
-// Tick commits at a pause (0.75 s, or 0.3 s once the phrase passes 4 s) or when the phrase hits 8 s.
+// Tick commits at a pause or at the segment limit (8 s outside presentations).
 func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
-	tail := uncommittedSuffix(c.cumulative, c.committed)
+	tail := c.Live()
 	if tail == "" {
 		return Segment{}, false
 	}
 	phrase := now - c.phraseStart
 	paused := silence >= silenceFinalizeLive || (phrase >= longPhraseLive && silence >= shortPauseLive)
-	if !paused && phrase < maximumLiveSegment {
+	limit := c.captionLimit
+	if limit == 0 {
+		limit = maximumLiveSegment
+	}
+	if !paused && phrase < limit {
 		return Segment{}, false
 	}
 	if !paused {
@@ -59,6 +82,7 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 		Final: false,
 	}
 	c.committed = c.cumulative
+	c.frozen = paused && c.captionLimit > 0
 	c.phraseStart = now
 	return seg, true
 }
@@ -70,7 +94,7 @@ func (c *Committer) Final(text string, now time.Duration) (Segment, bool) {
 	if c.committed == "" || strings.HasPrefix(strings.TrimSpace(text), strings.TrimSpace(c.committed)) {
 		c.cumulative = text
 	}
-	tail := uncommittedSuffix(c.cumulative, c.committed)
+	tail := c.Live()
 	if tail == "" {
 		return Segment{}, false
 	}

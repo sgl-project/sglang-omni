@@ -99,7 +99,13 @@ func (a *app) openMeetings() {
 	})
 	a.meetSummarizing = a.meetMgr.Summarizing
 	a.meetMgr.Subscribe(func(s meeting.Snapshot) {
-		a.post(func() { a.meetingChanged(s) })
+		a.post(func() {
+			// Audio and caption callbacks may post in a different order than they committed.
+			if s.Presenting && (s.State == meeting.StateRecording || s.State == meeting.StatePaused) {
+				s = a.meetMgr.Current()
+			}
+			a.meetingChanged(s)
+		})
 	})
 	a.meetSnap = a.meetMgr.Current()
 	a.async(func() {
@@ -141,6 +147,9 @@ func (a *app) meetingActive() bool {
 func (a *app) meetingChanged(s meeting.Snapshot) {
 	prev := a.meetSnap
 	a.meetSnap = s
+	if s.ID != prev.ID && (s.Presenting || prev.Presenting) {
+		a.meetOvUI.collapsed = false
+	}
 	if s.ID != prev.ID || s.State != prev.State {
 		a.meetOvUI.menu = meetingMenuNone // a menu for the state it opened in
 		a.meetOvUI.endAsk = false         // and End's question
@@ -200,24 +209,33 @@ func meetingModeFrom(s settings.Meeting) meeting.Mode {
 	}
 }
 
-func (a *app) startMeeting() { a.startMeetingThen(nil) }
+func (a *app) startMeeting() {
+	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
+	switch a.prefs.Features.Meeting.PresentationSeconds {
+	case 3, 5, 8:
+		req.CaptionTarget, req.CaptionMain = a.meetingTranslateTarget()
+	}
+	a.startMeetingThen(req, nil)
+}
 
 // startMeetingThen starts a meeting; failed, when not nil, also hears why
 // one did not start (the toast is the main window's, which may be closed).
-func (a *app) startMeetingThen(failed func(msg string, err error)) {
+func (a *app) startMeetingThen(req meeting.StartRequest, failed func(msg string, err error)) {
 	if a.meetMgr == nil {
 		return
 	}
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_, err := a.meetMgr.Start(ctx, meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)})
+		_, err := a.meetMgr.Start(ctx, req)
 		if err != nil {
 			a.post(func() {
 				msg := meetingStartProblem(err)
 				a.meetingFailed("start", msg, err)
 				if failed != nil {
 					failed(msg, err)
+				} else if req.CaptionTarget != "" {
+					a.showNotice(sessionNotice{text: msg, action: actionMeeting})
 				}
 			})
 		}
@@ -269,6 +287,18 @@ func (a *app) meetingFinish() {
 			})
 		}
 	})
+}
+
+// meetingShortcut acts on a press of a meeting shortcut as the menu bar's
+// Start meeting / End meeting does: it ends the meeting in progress, or
+// starts one, though not while a dictation runs (#4641).
+func (a *app) meetingShortcut() {
+	switch {
+	case a.meetingActive():
+		a.meetingFinish()
+	case !a.sess.State.Live():
+		a.startMeeting()
+	}
 }
 
 func (a *app) meetingSave() {
