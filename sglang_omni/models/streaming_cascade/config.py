@@ -600,20 +600,6 @@ class ComponentGraphConfig(BaseModel):
             raise ValueError(f"unknown cascade settings {sorted(unknown)}")
         elif not isinstance(explicit, dict):
             raise ValueError("nodes must map node names to options")
-        elif explicit and (
-            any(
-                not COMPONENTS.kind(node.component.kind).runtime_updates
-                for node in self.nodes
-            )
-            or any(
-                isinstance(options, dict)
-                and isinstance(options.get("kind"), str)
-                and options["kind"] in COMPONENTS.kinds
-                and not COMPONENTS.kind(options["kind"]).runtime_updates
-                for options in explicit.values()
-            )
-        ):
-            raise ValueError("Deployed component settings are deployment-only")
         else:
             pass
         components = {node.name: node.component.model_dump() for node in self.nodes}

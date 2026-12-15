@@ -1,89 +1,136 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fish audio understanding stage: checkpoint audio encoder + native SRT text decode."""
+"""Fish Thinker stage: the checkpoint's audio encoder in this process, native SGLang text decode."""
 
 import asyncio
-import hashlib
-import json
+import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import aclosing
 from pathlib import Path
 
+from sglang import Engine
 from sglang.srt.managers.embed_types import PositionalEmbeds
 from sglang.srt.managers.io_struct import GenerateReqInput
 
-from sglang_omni.models.fish_realtime.thinker import (
-    Completion,
-    FishFrontend,
-    speakable_text,
+from sglang_omni.models.fish_realtime.frontend import Completion, FishFrontend
+from sglang_omni.models.fish_realtime.srt_backbone import (
+    ACTIVATION_ENV,
+    register_backbone,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.native_chat_scheduler import (
     REQUEST_ERROR,
-    NativeEngineScheduler,
     native_chat_server_kwargs,
     set_sampling_fields,
 )
+from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
+from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 
+UNSPEAKABLE_MARKERS = (
+    "<think",
+    "</think",
+    "<tool",
+    "</tool",
+    "<function",
+    "</function",
+    "<parameter",
+    "</parameter",
+    "<|",
+)
 
-def completion_for(payload: StagePayload) -> Completion:
-    params = set_sampling_fields(payload.request.params)
-    if "max_new_tokens" in params:
-        params["max_tokens"] = params.pop("max_new_tokens")
-    else:
-        pass
-    return Completion.model_validate({**params, "messages": payload.request.inputs})
 
+class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
+    """Run each request as one coroutine on the native Engine event loop, so SRT owns admission."""
 
-class FishThinkerScheduler(NativeEngineScheduler):
-    def __init__(self, engine, frontend: FishFrontend, gpu_id: int):
+    def __init__(self, engine: Engine, frontend: FishFrontend, gpu_id: int) -> None:
+        if engine.loop.is_running():
+            raise ValueError("The Fish Thinker stage must own its Engine event loop")
+        else:
+            pass
+        self.engine = engine
         self.frontend = frontend
+        self.gpu_id = gpu_id
+        self.closed = False
+        self.close_lock = threading.Lock()
+        self.loop_ready = threading.Event()
+        super().__init__(None, max_concurrency=None, dispatch_fn=self.dispatch)
+        self.requires_tp_work_fanout = False
+        self.loop_thread = threading.Thread(
+            target=self.run_engine_loop, name="fish-thinker-tokenizer"
+        )
+        self.loop_thread.start()
+        if not self.loop_ready.wait(timeout=5):
+            self.engine.loop.call_soon_threadsafe(self.engine.loop.stop)
+            self.loop_thread.join(timeout=5)
+            raise RuntimeError("The native tokenizer event loop did not start")
+        else:
+            pass
         self.encoder_pool = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="fish-encoder"
         )
-        try:
-            super().__init__(engine, "thinker", device=gpu_id)
-        except BaseException:
-            self.encoder_pool.shutdown(cancel_futures=True)
-            raise
+
+    def run_engine_loop(self) -> None:
+        # note (wenyao): the current device is per thread, and this thread runs every native tokenizer coroutine.
+        current_platform.set_device(self.gpu_id)
+        asyncio.set_event_loop(self.engine.loop)
+        self.engine.loop.call_soon(self.loop_ready.set)
+        self.engine.loop.run_forever()
+
+    def dispatch(self, payload: StagePayload) -> Future[StagePayload]:
+        with self.close_lock:
+            if self.closed:
+                cancelled: Future[StagePayload] = Future()
+                cancelled.cancel()
+                return cancelled
+            else:
+                return asyncio.run_coroutine_threadsafe(
+                    self.complete(payload), self.engine.loop
+                )
 
     def prepare(
         self, payload: StagePayload, cancel: threading.Event
     ) -> GenerateReqInput:
-        body = completion_for(payload)
-        ids, rows = self.frontend.prepare(body, cancel)
-        if (
-            len(ids) + body.max_tokens
-            > self.engine.tokenizer_manager.model_config.context_len
-        ):
+        params = set_sampling_fields(payload.request.params)
+        if "max_new_tokens" in params:
+            params["max_tokens"] = params.pop("max_new_tokens")
+        else:
+            pass
+        request = Completion.model_validate(
+            {**params, "messages": payload.request.inputs}
+        )
+        token_ids, audio_embeddings = self.frontend.prepare(request, cancel)
+        context_length = self.engine.tokenizer_manager.model_config.context_len
+        audio_positions = [
+            index
+            for index, token_id in enumerate(token_ids)
+            if token_id == self.frontend.audio_pad_id
+        ]
+        if len(token_ids) + request.max_tokens > context_length:
             raise ValueError(
                 "Fish prompt and requested output exceed the engine context"
             )
-        else:
-            pass
-        positions = [
-            i for i, token in enumerate(ids) if token == self.frontend.audio_pad_id
-        ]
-        if len(positions) != (0 if rows is None else rows.shape[0]):
+        elif len(audio_positions) != (
+            0 if audio_embeddings is None else audio_embeddings.shape[0]
+        ):
             raise ValueError(
                 "Fish audio placeholder count does not match encoder output"
             )
+        elif audio_embeddings is None:
+            overrides = None
         else:
-            pass
-        overrides = (
-            None
-            if rows is None
-            else PositionalEmbeds(rows.cpu().contiguous(), positions)
-        )
+            overrides = PositionalEmbeds(
+                audio_embeddings.cpu().contiguous(), audio_positions
+            )
         return GenerateReqInput(
             rid=payload.request_id,
-            input_ids=ids,
+            input_ids=token_ids,
             positional_embed_overrides=overrides,
             sampling_params={
-                "max_new_tokens": body.max_tokens,
-                "temperature": body.temperature,
-                "stop_token_ids": [self.frontend.eos],
+                "max_new_tokens": request.max_tokens,
+                "temperature": request.temperature,
+                "stop_token_ids": [self.frontend.eos_token_id],
                 "skip_special_tokens": False,
             },
             stream=False,
@@ -92,60 +139,102 @@ class FishThinkerScheduler(NativeEngineScheduler):
     async def complete(self, payload: StagePayload) -> StagePayload:
         cancel = threading.Event()
         try:
-            req = await asyncio.get_running_loop().run_in_executor(
+            generate_input = await asyncio.get_running_loop().run_in_executor(
                 self.encoder_pool, self.prepare, payload, cancel
             )
-        except ValueError as exc:
-            raise ValueError(f"{REQUEST_ERROR}{exc}") from exc
+        except ValueError as error:
+            raise ValueError(f"{REQUEST_ERROR}{error}") from error
         finally:
             cancel.set()
-        manager = self.engine.tokenizer_manager
+        tokenizer_manager = self.engine.tokenizer_manager
         try:
-            async with aclosing(manager.generate_request(req, None)) as outputs:
-                out = await anext(outputs)
+            async with aclosing(
+                tokenizer_manager.generate_request(generate_input, None)
+            ) as outputs:
+                output = await anext(outputs)
         except BaseException:
-            manager.abort_request(payload.request_id)
+            # note (wenyao): a cancelled or failed request must not keep running in native SGLang.
+            tokenizer_manager.abort_request(payload.request_id)
             raise
-        meta = out["meta_info"]
-        reason = meta["finish_reason"]["type"]
-        if reason not in ("length", "stop"):
-            raise RuntimeError(f"Fish generation did not complete: {reason}")
+        generation = output["meta_info"]
+        finish_reason = generation["finish_reason"]["type"]
+        if finish_reason not in ("length", "stop"):
+            raise RuntimeError(f"Fish generation did not complete: {finish_reason}")
         else:
             pass
-        tokens = out["output_ids"]
-        if tokens and tokens[-1] == self.frontend.eos:
-            tokens = tokens[:-1]
+        output_token_ids = output["output_ids"]
+        if output_token_ids and output_token_ids[-1] == self.frontend.eos_token_id:
+            output_token_ids = output_token_ids[:-1]
         else:
             pass
-        generated = self.frontend.tokenizer.decode(tokens, skip_special_tokens=False)
-        prompt, completion = meta["prompt_tokens"], meta["completion_tokens"]
+        generated = self.frontend.tokenizer.decode(
+            output_token_ids, skip_special_tokens=False
+        )
+        prompt_tokens = generation["prompt_tokens"]
+        completion_tokens = generation["completion_tokens"]
+        speech = (
+            generated.partition("</think>")[2]
+            if self.frontend.enable_thinking
+            else generated
+        )
         payload.data = {
-            "text": speakable_text(
-                generated, enable_thinking=self.frontend.enable_thinking
+            "text": (
+                ""
+                if any(marker in speech.lower() for marker in UNSPEAKABLE_MARKERS)
+                else speech.strip()
             ),
             "modality": "text",
-            "finish_reason": reason,
+            "finish_reason": finish_reason,
             "usage": {
-                "prompt_tokens": prompt,
-                "completion_tokens": completion,
-                "total_tokens": prompt + completion,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
             },
         }
         return payload
 
+    async def cancel_engine_tasks(self) -> None:
+        self.engine.tokenizer_manager.abort_request(abort_all=True)
+        tasks = [
+            task for task in asyncio.all_tasks() if task is not asyncio.current_task()
+        ]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     def stop(self) -> None:
+        super().stop()
+        with self.close_lock:
+            if self.closed:
+                return
+            else:
+                self.closed = True
+        with self.lock:
+            futures = list(self.pending.values())
+        for future in futures:
+            future.cancel()
         try:
-            super().stop()
+            asyncio.run_coroutine_threadsafe(
+                self.cancel_engine_tasks(), self.engine.loop
+            ).result(timeout=10)
         finally:
-            self.encoder_pool.shutdown(wait=True, cancel_futures=True)
+            try:
+                self.engine.shutdown()
+            finally:
+                self.engine.loop.call_soon_threadsafe(self.engine.loop.stop)
+                self.loop_thread.join(timeout=5)
+                self.encoder_pool.shutdown(wait=True, cancel_futures=True)
+                if self.loop_thread.is_alive():
+                    raise RuntimeError("The native tokenizer event loop did not stop")
+                else:
+                    self.engine.loop.close()
 
 
 def create_scheduler(
     model_path: str,
     *,
     atd_path: str | None = None,
-    text_path: str | None = None,
-    trust_checkpoint_code: bool = False,
+    trust_checkpoint_code: bool,
     enable_thinking: bool = True,
     device: str | None = None,
     gpu_id: int | None = None,
@@ -153,63 +242,38 @@ def create_scheduler(
     server_args_overrides: dict[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> FishThinkerScheduler:
-    from sglang import Engine
-
     concrete_device = resolve_concrete_device(device, gpu_id)
-    if not (atd_path and trust_checkpoint_code is True):
+    if not atd_path or trust_checkpoint_code is not True:
         raise ValueError(
-            "set thinker.factory.{atd_path,trust_checkpoint_code} for trusted local checkpoints"
+            "set thinker.factory.atd_path and thinker.factory.trust_checkpoint_code for trusted local checkpoints"
         )
-    else:
-        pass
-    if concrete_device.index is None:
+    elif concrete_device.index is None:
         raise ValueError("The Fish Thinker requires an indexed accelerator")
     else:
         pass
-    gpu_id = concrete_device.index
-    path = Path(model_path)
-    if text_path is not None:
-        # Legacy path: a native SRT checkpoint exported ahead of time by
-        # fish_realtime.export_text, matched to this encoder by index digest.
-        config = json.loads((Path(text_path) / "config.json").read_text())
-        source = hashlib.sha256(
-            (path / "model.safetensors.index.json").read_bytes()
-        ).hexdigest()
-        if config.get("fish_source_index_sha256") != source:
-            raise ValueError(
-                "text_path is not a matching Fish export; run fish_realtime.export_text first"
-            )
-        else:
-            pass
-        engine_model_path = text_path
-    else:
-        # Release path: load the text backbone straight from the original Fish
-        # Thinker checkpoint. The config flattening and weight-name remapping
-        # happen in memory inside the native engine; nothing is written to disk.
-        from sglang_omni.models.fish_realtime.srt_backbone import (
-            enable_inmemory_fish_backbone,
-        )
-
-        enable_inmemory_fish_backbone()
-        engine_model_path = model_path
-    kwargs = native_chat_server_kwargs(
-        engine_model_path,
-        gpu_id,
+    model_path = resolve_checkpoint(model_path)
+    atd_path = resolve_checkpoint(atd_path)
+    # note (zhaochenyang20): the variable activates the srt_backbone plugin in the SGLang processes the engine spawns.
+    os.environ[ACTIVATION_ENV] = "1"
+    register_backbone()
+    engine_settings = native_chat_server_kwargs(
+        model_path,
+        concrete_device.index,
         server_args_overrides,
         runtime_gpu_ids,
         total_gpu_memory_fraction,
     )
-    # Note (wenyao): SRT sizes its KV pool from the memory left after the encoder loads.
+    # note (wenyao): SRT sizes its KV pool from the memory left after the encoder loads.
     frontend = FishFrontend(
-        path,
+        Path(model_path),
         atd_path,
         trust_checkpoint_code,
         device=str(concrete_device),
         enable_thinking=enable_thinking,
     )
-    engine = Engine(**kwargs)
+    engine = Engine(**engine_settings)
     try:
-        return FishThinkerScheduler(engine, frontend, gpu_id)
+        return FishThinkerScheduler(engine, frontend, concrete_device.index)
     except BaseException:
         engine.shutdown()
         raise
