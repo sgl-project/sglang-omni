@@ -134,6 +134,8 @@ class MiniCPMODuplexSpeech(BaseModel):
     enable_fused_qkv: bool = False
     enable_chunk_cuda_graph: bool = True
     "Replay the flow's chunk loop from CUDA graphs captured at startup; false decodes every chunk eagerly."
+    enable_chunk_npu_graph: bool = False
+    "Replay single-stream FP32 five-step flow chunks on Ascend from graphs captured at startup."
     # note (Junnan Li): Units that wait for another session's unit wait at most half the forward that unit would otherwise run alone.
     gather_window_ms: float = Field(default=FORWARD_FLOOR_MS / 2, ge=0)
     "How long an idle speech stage waits for other sessions' units to decode them together; 0 decodes what is ready."
@@ -219,6 +221,7 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                 kwargs["n_timesteps"] = self.speech.n_timesteps
                 kwargs["enable_fused_qkv"] = self.speech.enable_fused_qkv
                 kwargs["enable_chunk_cuda_graph"] = self.speech.enable_chunk_cuda_graph
+                kwargs["enable_chunk_npu_graph"] = self.speech.enable_chunk_npu_graph
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
                 kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
             else:

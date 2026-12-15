@@ -212,22 +212,33 @@ def test_units_finish_before_later_rounds_in_request_order() -> None:
     ]
 
 
-@pytest.mark.parametrize("capture_chunk_graphs", [True, False])
 @pytest.mark.parametrize(
-    ("max_open_sessions", "stream_counts", "forward_widths"),
+    ("max_open_sessions", "chunk_graph_max_streams", "stream_counts", "forward_widths"),
     [
-        (1, (1,), (2,)),
-        (2, (1, 2), (2,)),
-        (6, (1, 2, 4, 6), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 8), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS + 1, (1, 2, 4, 8), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
+        (1, CHUNK_GRAPH_MAX_STREAMS, (1,), (2,)),
+        (2, CHUNK_GRAPH_MAX_STREAMS, (1, 2), (2,)),
+        (6, CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 6), (2,)),
+        (CHUNK_GRAPH_MAX_STREAMS, CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 8), (2,)),
+        (
+            CHUNK_GRAPH_MAX_STREAMS + 1,
+            CHUNK_GRAPH_MAX_STREAMS,
+            (1, 2, 4, 8),
+            (2, CHUNK_GRAPH_MAX_STREAMS + 1),
+        ),
+        (CHUNK_GRAPH_MAX_STREAMS, 1, (1,), (2,)),
+        (CHUNK_GRAPH_MAX_STREAMS + 1, 1, (1,), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
+        (1, 0, (), (2,)),
+        (2, 0, (), (2,)),
+        (6, 0, (), (2,)),
+        (CHUNK_GRAPH_MAX_STREAMS, 0, (), (2,)),
+        (CHUNK_GRAPH_MAX_STREAMS + 1, 0, (), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
     ],
 )
 def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
     max_open_sessions: int,
     stream_counts: tuple[int, ...],
     forward_widths: tuple[int, ...],
-    capture_chunk_graphs: bool,
+    chunk_graph_max_streams: int,
 ) -> None:
     runtime = MiniCPMOVocoderRuntime(
         FakeCode2Wav(),
@@ -253,9 +264,9 @@ def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
         return decode(chunks)
 
     runtime.token2wav.stream_batch = recording_stream_batch
-    runtime.warm_up(b"voice", capture_chunk_graphs=capture_chunk_graphs)
+    runtime.warm_up(b"voice", chunk_graph_max_streams=chunk_graph_max_streams)
     window = CODEC_CHUNK_SIZE + PRE_LOOKAHEAD
-    if capture_chunk_graphs:
+    if stream_counts:
         assert runtime.token2wav.captured_graphs == [
             (stream_counts, (CODEC_CHUNK_SIZE * UP_RATE, (window - 1) * UP_RATE))
         ]
