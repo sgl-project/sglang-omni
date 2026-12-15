@@ -34,7 +34,7 @@
     }
   },
   "CohereLabs/cohere-transcribe-2.0-nano": {
-    "revision": "bb5db01cc62986c11ea68c7e141ca95a262cc35b",
+    "revision": "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
     "files": {
       "config.json": "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95",
       "model.safetensors": "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14",
