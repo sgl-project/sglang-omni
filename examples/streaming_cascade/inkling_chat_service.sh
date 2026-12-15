@@ -24,10 +24,18 @@ SGLANG_COMMIT="48177212585eeaabca4db7e434c00a9c8a7ae604"
 SGLANG_REQUIREMENT="sglang @ git+https://github.com/sgl-project/sglang.git@${SGLANG_COMMIT}#subdirectory=python"
 PYTHON_VERSION="3.12"
 MARKER="${INKLING_VENV}/.sglang-commit"
+AOT_MARKER="${INKLING_VENV}/.flashinfer-sampling-aot.json"
+AOT_HELPER="${REPO_ROOT}/examples/streaming_cascade/inkling_sampling_aot.py"
 
 install() {
   if [[ -f "${MARKER}" && "$(cat "${MARKER}")" == "${SGLANG_COMMIT}" ]]; then
     echo "Inkling venv at ${INKLING_VENV} already has SGLang ${SGLANG_COMMIT}"
+
+    if [[ -f "${AOT_MARKER}" ]] &&
+        "${INKLING_PYTHON}" "${AOT_HELPER}" check "${AOT_MARKER}"; then
+      echo "Previously verified FlashInfer sampling AOT is still valid"
+      return 0
+    fi
   else
     rm -rf "${INKLING_VENV}"
     echo "Building the Inkling venv at ${INKLING_VENV} with SGLang ${SGLANG_COMMIT}"
@@ -36,6 +44,8 @@ install() {
     # chat service needs none of them (the radix tree falls back to Python, the others are opt-in).
     SGLANG_BUILD_RUST_EXTS=none uv pip install --python "${INKLING_PYTHON}" "${SGLANG_REQUIREMENT}"
   fi
+  rm -f "${AOT_MARKER}"
+
   PYTHONPATH="${REPO_ROOT}" "${INKLING_PYTHON}" - <<'PY'
 from importlib.metadata import version
 
@@ -72,12 +82,21 @@ PY
     fi
   fi
 
-  # Load DSpark's sampling module here so any JIT fallback runs during installation.
-  PYTHONPATH="${REPO_ROOT}" "${INKLING_PYTHON}" - <<'PY'
+  if PYTHONPATH="${REPO_ROOT}" "${INKLING_PYTHON}" \
+      "${AOT_HELPER}" verify "${AOT_MARKER}"; then
+    echo "FlashInfer sampling AOT verified with JIT disabled"
+  else
+    echo "WARNING: Sampling AOT verification unsuccessful; using normal sampling warmup." >&2
+
+    PYTHONPATH="${REPO_ROOT}" "${INKLING_PYTHON}" - <<'PY'
+import sglang  # noqa: F401
+
 from flashinfer.sampling import get_sampling_module
 
 get_sampling_module()
 PY
+  fi
+
   echo "${SGLANG_COMMIT}" > "${MARKER}"
 }
 
