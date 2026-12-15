@@ -39,6 +39,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_default_prefill_cuda_graph_bs,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 
 if TYPE_CHECKING:
@@ -148,6 +149,15 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if self.uses_torch_mps():
             overrides["enable_torch_compile"] = False
+        elif (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            # The CPU KV pool would otherwise be sized from free host RAM.
+            overrides["max_total_tokens"] = (
+                overrides["max_running_requests"] * self.context_length
+            )
         else:
             pass
 
@@ -467,7 +477,9 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 min_emit_interval_s=self.stream_emit_interval_s,
             ),
             "enable_async_decode": (
-                False if self.uses_torch_mps() else self.enable_async_decode
+                False
+                if self.uses_torch_mps() or current_platform.is_cpu()
+                else self.enable_async_decode
             ),
             "async_decode_min_batch_size": self.async_decode_min_batch_size,
             "prefill_coalesce_requests": (

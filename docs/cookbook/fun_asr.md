@@ -78,6 +78,18 @@ sgl-omni serve \
 
 The stage's `gpu` value selects a logical device among the visible NPUs; for example, add `--asr.gpu 1` to select the second visible NPU.
 
+### Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). Audio preprocessing, the audio encoder and the Qwen3 decoder all run on CPU: SGLang selects `intel_amx` attention and falls back to `torch_native` when AMX is unavailable, the encoder runs eager, decode is synchronous, and no DFlash draft is loaded.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
+  --port 8000
+```
+
+The KV pool holds `max_running_requests` requests at the full context length, 64 × 286 tokens or about 2 GiB, rather than a fraction of host RAM. Set `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` to size it yourself. English and Chinese transcription, hotwords, all three response formats and SSE streaming were validated on an AMX-capable Intel Xeon CPU; Japanese is not yet validated on CPU.
+
 ## Transcribe Audio
 
 ```bash
