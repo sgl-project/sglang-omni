@@ -92,6 +92,7 @@ class PerceptionStepPlan(TypedDict):
     token_ids: list[int]
     input_embeds: torch.Tensor
     embedding_spans: list[EmbeddingSpanPlan]
+    silence_unit_plan: PerceptionStepPlan | None
 
 
 @dataclass(kw_only=True)
@@ -487,4 +488,5 @@ class MiniCPMOPerceptionState:
             token_ids=token_ids,
             input_embeds=torch.cat(embedding_blocks, dim=0),
             embedding_spans=spans,
+            silence_unit_plan=None,
         )

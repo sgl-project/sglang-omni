@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import torch
-from sglang.srt.platforms.device_mixin import PlatformEnum
+from sglang.srt.platforms.mps import MpsDeviceMixin
 
 from sglang_omni.platforms.interface import OmniPlatform
 
@@ -17,17 +17,12 @@ else:
     pass
 
 
-class AppleOmniPlatform(OmniPlatform):
+class AppleOmniPlatform(MpsDeviceMixin, OmniPlatform):
     """Single-device Apple Metal platform.
 
-    SGLang does not register an MPS SRTPlatform. Omni still needs concrete
-    device operations because every accelerator-backed stage binds its
-    scheduler thread through current_platform.get_device and set_device.
+    Keeps its own get_device and set_device because every accelerator-backed
+    stage binds its scheduler thread with an integer device id.
     """
-
-    _enum: PlatformEnum = PlatformEnum.MPS
-    device_name: str = "mps"
-    device_type: str = "mps"
 
     @classmethod
     def is_float64_supported(cls) -> bool:
@@ -60,21 +55,6 @@ class AppleOmniPlatform(OmniPlatform):
         # Note (yexiaodong): PyTorch MPS uses one process-global Metal device,
         # so there is no CUDA-style device selection to perform.
 
-    def get_device_name(self, device_id: int = 0) -> str:
-        self.validate_device_id(device_id)
-        return "Apple Metal"
-
-    def get_device_total_memory(self, device_id: int = 0) -> int:
-        self.validate_device_id(device_id)
-        return int(torch.mps.recommended_max_memory())
-
-    def get_current_memory_usage(self, device: torch.device | None = None) -> float:
-        if device is not None and device.type != "mps":
-            raise ValueError(f"Expected an MPS device, got {device}")
-        else:
-            pass
-        return float(torch.mps.current_allocated_memory())
-
     def get_stage_process_env(
         self,
         spec: StageLaunchConfig,
@@ -98,12 +78,6 @@ class AppleOmniPlatform(OmniPlatform):
         from sglang_omni.comm.data_ref import TransportKind
 
         return TransportKind.SHM
-
-    def empty_cache(self) -> None:
-        torch.mps.empty_cache()
-
-    def synchronize(self) -> None:
-        torch.mps.synchronize()
 
     def enable_code2wav_graph(self) -> bool:
         return False

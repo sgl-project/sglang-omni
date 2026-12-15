@@ -16,7 +16,7 @@ const PRESETS = {
   omni: [],
 };
 const PRESET_AUDIO = { ref_audio: { name: "ref_minicpm_signature.wav", data: Buffer.from(new Float32Array(PRESET_SAMPLES).buffer).toString("base64"), duration: PRESET_SAMPLES.length / 16000 } };
-const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset"];
+const UI_IDS = ["settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset"];
 
 class FakeElement {
   constructor(id) {
@@ -104,6 +104,12 @@ function typeThreshold(ui, threshold) {
   ui.setThreshold.value = threshold;
   ui.setThreshold.listeners.input();
   ui.setThreshold.listeners.change();
+}
+
+function typeMinSpeech(ui, minSpeechMs) {
+  ui.setMinSpeech.value = minSpeechMs;
+  ui.setMinSpeech.listeners.input();
+  ui.setMinSpeech.listeners.change();
 }
 
 // The session.update the page sends for the current settings, through the same DuplexSession app.js uses, as it goes on the wire.
@@ -287,6 +293,25 @@ test("the speech threshold reaches the VAD under any turn type, survives a reloa
   typeThreshold(ui, "-0.3");
   assert.equal(sessionUpdate(settings).audio.input.turn_detection.threshold, 0);
   typeThreshold(ui, "");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
+});
+
+test("the minimum speech reaches the VAD under any turn type, survives a reload, is kept between 0 and 1000 ms in the field and on the wire, and an emptied field sends nothing", async () => {
+  const { settings, ui, storage } = await createSettings(CAPABILITIES.streaming_cascade);
+  assert.equal(ui.setMinSpeech.closest("label").hidden, false);
+  typeMinSpeech(ui, "96");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { min_speech_duration_ms: 96 } } });
+  assert.equal((await createSettings(CAPABILITIES.streaming_cascade, { storage })).ui.setMinSpeech.value, "96");
+  await choose(ui, "setTurnType", "semantic_vad");
+  assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad", min_speech_duration_ms: 96 } } });
+  typeMinSpeech(ui, "5000");
+  assert.equal(ui.setMinSpeech.value, "1000");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 1000);
+  typeMinSpeech(ui, "1e2");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 100);
+  typeMinSpeech(ui, "-32");
+  assert.equal(sessionUpdate(settings).audio.input.turn_detection.min_speech_duration_ms, 0);
+  typeMinSpeech(ui, "");
   assert.deepEqual(sessionUpdate(settings).audio, { input: { turn_detection: { type: "semantic_vad" } } });
 });
 

@@ -302,6 +302,18 @@ def gemm(
             p.tcgen05_fence(p.Tcgen05Fence.AFTER_THREAD_SYNC)
             load_accumulator(accumulator, tmem, thread - 128, batch_tile)
         p.barrier_cta_sync()
+    if cutlass.const_expr(projection != "down"):
+        if thread == 0:
+            p.mbarrier_inval(mma_done)
+            p.mbarrier_inval(bars)
+            if cutlass.const_expr(projection == "output"):
+                p.mbarrier_inval(bars.subview(1))
+            else:
+                pass
+        else:
+            pass
+    else:
+        pass
 
 
 @cute.jit

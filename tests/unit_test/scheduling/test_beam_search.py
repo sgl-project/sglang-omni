@@ -13,7 +13,9 @@ from sglang.srt.beam_search.beam_group import BeamResult
 from sglang.srt.beam_search.fork import collect_orphan_slots
 from sglang.srt.beam_search.logits_capture import capture_pre_sample_logits
 from sglang.srt.managers import schedule_policy
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers import scheduler as upstream_scheduler
+from sglang.srt.managers.schedule_batch import ReqKvInfo
+from sglang.srt.managers.schedule_policy import PrefillAdder
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import (
@@ -28,18 +30,20 @@ from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.scheduling import beam_search
 from sglang_omni.scheduling.beam_host_copy import HostCopyQueue
 from sglang_omni.scheduling.beam_search import (
-    BeamPrefillAdder,
     BeamRepetitionPenalty,
     OmniBeamCoordinator,
     OmniBeamGroup,
     append_encoder_beam_tail,
+    beam_hypotheses,
     capture_beam_logits,
     select_beam_candidates,
     select_final_beam_candidates,
     strip_encoder_beam_tail,
 )
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.types import BeamLogitRules, BeamSearchSettings
 from sglang_omni.serve.openai_errors import generation_error_status_code
+from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
 
 EOS_TOKEN_ID = 3
 PROMPT = [5, 7, 9]
@@ -53,7 +57,7 @@ def make_coordinator(
     *, spec_algorithm: SpeculativeAlgorithm = SpeculativeAlgorithm.NONE
 ) -> OmniBeamCoordinator:
     return OmniBeamCoordinator(
-        model_config=SimpleNamespace(vocab_size=16),
+        model_config=DenseModelConfig(vocab_size=16),
         spec_algorithm=spec_algorithm,
         dllm_enabled=False,
         max_req_len=64,
@@ -141,7 +145,9 @@ def run_beam_search(
         else:
             pass
         tick += 1
-    return group, group.finalize()
+    results = group.finalize()
+    group.final_results = results
+    return group, results
 
 
 def hugging_face_n_best(
@@ -183,8 +189,36 @@ def hugging_face_n_best(
     return hypotheses
 
 
+def sequence_token_logprobs(
+    model: GPT2LMHeadModel,
+    generated_tokens: list[int],
+    *,
+    repetition_penalty: float = 1.0,
+) -> list[float]:
+    sequence = list(PROMPT) + generated_tokens
+    with torch.no_grad():
+        logits = model(torch.tensor([sequence[:-1]])).logits[0]
+        logprobs = torch.log_softmax(logits.float(), dim=-1)
+    first_generated_position = len(PROMPT) - 1
+    seen = set(PROMPT)
+    expected: list[float] = []
+    for step_index, token_id in enumerate(generated_tokens):
+        step_logprob = float(logprobs[first_generated_position + step_index, token_id])
+        if repetition_penalty != 1.0 and token_id in seen:
+            step_logprob = (
+                step_logprob * repetition_penalty
+                if step_logprob < 0.0
+                else step_logprob / repetition_penalty
+            )
+        else:
+            pass
+        expected.append(step_logprob)
+        seen.add(token_id)
+    return expected
+
+
 def test_beam_search_matches_hugging_face_generate() -> None:
-    """The N-best, its order and its length-normalized scores equal Hugging Face generate(num_beams=k, num_return_sequences=k)."""
+    """The N-best, its order, its per-token log-probs and its length-normalized scores equal Hugging Face generate(num_beams=k, num_return_sequences=k)."""
     stopped_early = 0
     hit_length_limit = 0
     for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
@@ -192,6 +226,7 @@ def test_beam_search_matches_hugging_face_generate() -> None:
         group, results = run_beam_search(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )
+        hypotheses = beam_hypotheses(group)
         expected = hugging_face_n_best(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )
@@ -202,6 +237,18 @@ def test_beam_search_matches_hugging_face_generate() -> None:
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), case
+        assert len(hypotheses) == len(results), case
+        for hypothesis in hypotheses:
+            expected_token_logprobs = sequence_token_logprobs(
+                model, hypothesis.token_ids
+            )
+            assert len(hypothesis.token_logprobs) == len(hypothesis.token_ids), case
+            assert hypothesis.token_logprobs == pytest.approx(
+                expected_token_logprobs, abs=1e-5
+            ), case
+            assert sum(hypothesis.token_logprobs) == pytest.approx(
+                hypothesis.cumulative_logprob, abs=1e-5
+            ), case
         if group.num_committed < max_new_tokens:
             stopped_early += 1
         else:
@@ -269,12 +316,13 @@ def test_repetition_penalty_matches_hugging_face_generate(
     changed = 0
     for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
         model = make_model(seed)
-        _, results = run_beam_search(
+        group, results = run_beam_search(
             model,
             beam_width=beam_width,
             max_new_tokens=max_new_tokens,
             repetition_penalty=repetition_penalty,
         )
+        hypotheses = beam_hypotheses(group)
         expected = hugging_face_n_best(
             model,
             beam_width=beam_width,
@@ -288,6 +336,19 @@ def test_repetition_penalty_matches_hugging_face_generate(
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), case
+        assert len(hypotheses) == len(results), case
+        for hypothesis in hypotheses:
+            assert hypothesis.token_logprobs == pytest.approx(
+                sequence_token_logprobs(
+                    model,
+                    hypothesis.token_ids,
+                    repetition_penalty=repetition_penalty,
+                ),
+                abs=1e-5,
+            ), case
+            assert sum(hypothesis.token_logprobs) == pytest.approx(
+                hypothesis.cumulative_logprob, abs=1e-5
+            ), case
         _, unpenalized = run_beam_search(
             model, beam_width=beam_width, max_new_tokens=max_new_tokens
         )
@@ -307,7 +368,7 @@ def test_committing_each_step_after_the_next_one_launched_keeps_the_n_best(
     """Under the async lookahead a step commits after the next one launched, and a group that a commit finishes has run one more selection; the N-best, its order and its scores equal the synchronous order's."""
     for seed, beam_width, max_new_tokens in itertools.product(range(6), (2, 4), (5, 9)):
         model = make_model(seed)
-        _, expected = run_beam_search(
+        expected_group, expected = run_beam_search(
             model,
             beam_width=beam_width,
             max_new_tokens=max_new_tokens,
@@ -315,7 +376,7 @@ def test_committing_each_step_after_the_next_one_launched_keeps_the_n_best(
             early_stopping=early_stopping,
             repetition_penalty=repetition_penalty,
         )
-        _, results = run_beam_search(
+        group, results = run_beam_search(
             model,
             beam_width=beam_width,
             max_new_tokens=max_new_tokens,
@@ -324,9 +385,9 @@ def test_committing_each_step_after_the_next_one_launched_keeps_the_n_best(
             repetition_penalty=repetition_penalty,
             lookahead=True,
         )
-        assert (
-            results == expected
-        ), f"seed={seed} beam_width={beam_width} max_new_tokens={max_new_tokens}"
+        case = f"seed={seed} beam_width={beam_width} max_new_tokens={max_new_tokens}"
+        assert results == expected, case
+        assert beam_hypotheses(group) == beam_hypotheses(expected_group), case
 
 
 @pytest.mark.parametrize(
@@ -385,9 +446,10 @@ def test_masked_candidates_never_become_hypotheses(max_new_tokens: int) -> None:
                 "__req__": SimpleNamespace(output_ids=[]),
             },
         )
-        _, results = run_beam_search(
+        group, results = run_beam_search(
             model, beam_width=5, max_new_tokens=max_new_tokens, logit_rules=rules
         )
+        hypotheses = beam_hypotheses(group)
         expected = [
             (tokens, score)
             for tokens, score in hugging_face_n_best(
@@ -414,6 +476,10 @@ def test_masked_candidates_never_become_hypotheses(max_new_tokens: int) -> None:
         assert [result.beam_score for result in results] == pytest.approx(
             [score for _, score in expected], abs=1e-5
         ), seed
+        for hypothesis in hypotheses:
+            assert hypothesis.token_logprobs == pytest.approx(
+                sequence_token_logprobs(model, hypothesis.token_ids), abs=1e-5
+            ), seed
 
 
 @pytest.mark.parametrize("repetition_penalty", [1.3, 2.0])
@@ -476,7 +542,7 @@ def test_timestamp_rules_see_the_penalized_scores(repetition_penalty: float) -> 
 
 
 def test_diversity_rate_ranks_by_parent_beam_index_and_returns_raw_logprobs() -> None:
-    """Diversity ranks a candidate by its parent beam's index; a bonus by rank within the parent picked other survivors. The cumulative log-probs stay raw."""
+    """Diversity ranks a candidate by its parent beam's index; a bonus by rank within the parent picked other survivors. Step and cumulative log-probs stay raw."""
     candidate_logprobs = torch.tensor(
         [[-0.10, -0.20, -3.0, -4.0], [-0.15, -0.25, -3.0, -4.0]]
     )
@@ -513,10 +579,12 @@ def test_diversity_rate_ranks_by_parent_beam_index_and_returns_raw_logprobs() ->
     assert with_bonus.next_tokens.tolist() == [20, 21]
     assert with_bonus.parent_idx.tolist() == [1, 1]
     assert with_bonus.new_cum_logprobs.tolist() == pytest.approx([-0.15, -0.25])
+    assert with_bonus.next_token_logprobs.tolist() == pytest.approx([-0.15, -0.25])
     # diversity_mode "rank" keeps the rule #4331 gave, rate * (rank within parent % beam_width).
     assert by_rank.next_tokens.tolist() == [11, 21]
     assert by_rank.parent_idx.tolist() == [0, 1]
     assert by_rank.new_cum_logprobs.tolist() == pytest.approx([-0.20, -0.25])
+    assert by_rank.next_token_logprobs.tolist() == pytest.approx([-0.20, -0.25])
 
 
 def test_final_step_ranks_by_the_requested_diversity_mode() -> None:
@@ -538,6 +606,54 @@ def test_final_step_ranks_by_the_requested_diversity_mode() -> None:
 
     assert final("parent") == [20, 21]
     assert final("rank") == [11, 21]
+
+
+def test_step_token_logprobs_preserve_confident_tokens_at_deep_cumulative_logprob() -> (
+    None
+):
+    """Confident tokens at large negative cumulative log-probs keep full float32 precision instead of cancelling to zero."""
+    group = OmniBeamGroup(
+        beam_width=2,
+        stop_token_ids=[EOS_TOKEN_ID],
+        max_new_tokens=2,
+        diversity_rate=0.0,
+        logit_rules=None,
+        device=torch.device("cpu"),
+        host_copies=HostCopyQueue(),
+    )
+    step_one = select_beam_candidates(
+        torch.tensor([0.0], dtype=torch.float32),
+        torch.tensor([[-180.0, -185.0, -190.0, -195.0]], dtype=torch.float32),
+        torch.tensor([[10, 11, 12, 13]]),
+        group.stop_token_ids,
+        beam_width=2,
+        diversity_rate=0.0,
+    )
+    group.advance_frontier(step_one, tick=0)
+    group.commit_pending()
+
+    confident_logprob = -4e-6
+    step_two = beam_search.select_final_beam_candidates(
+        group.frontier_cum_logprobs,
+        torch.tensor(
+            [[confident_logprob, -1.0, -2.0, -3.0], [-0.5, -1.5, -2.5, -3.5]],
+            dtype=torch.float32,
+        ),
+        torch.tensor([[EOS_TOKEN_ID, 12, 13, 14], [EOS_TOKEN_ID, 12, 13, 14]]),
+        beam_width=2,
+        diversity_rate=0.0,
+    )
+    group.advance_final_frontier(step_two, tick=1)
+    group.commit_pending()
+    group.final_results = group.finalize()
+
+    hypotheses = beam_hypotheses(group)
+    assert hypotheses[0].token_ids == [10, EOS_TOKEN_ID]
+    assert hypotheses[0].token_logprobs[1] == pytest.approx(confident_logprob, rel=1e-6)
+
+    # Aborted groups set final_results to an empty list without clearing completed.
+    group.final_results = []
+    assert beam_hypotheses(group) == []
 
 
 def test_only_stops_in_the_top_beam_width_ranks_finish() -> None:
@@ -749,6 +865,7 @@ def test_beam_logits_capture_matches_sglang_and_survives_sampling(
             next_token_logits=torch.randn(num_rows, 16),
             hidden_states=torch.randn(num_rows, 4),
             beam=None,
+            beam_normalizer=None,
         )
         return batch, forward_batch, logits_output
 
@@ -785,7 +902,7 @@ def test_remaps_free_their_orphaned_slots_once_their_tick_commits() -> None:
         req_to_token=torch.arange(8 * 16, dtype=torch.int32).reshape(8, 16),
     )
     coordinator.token_to_kv_pool_allocator = SimpleNamespace(
-        free=lambda slots: freed_slots.append(slots.tolist())
+        storage=None, free=lambda slots: freed_slots.append(slots.tolist())
     )
     coordinator.future_map = SimpleNamespace(stash=lambda rows, payload: None)
     group = OmniBeamGroup(
@@ -994,33 +1111,48 @@ def admission_candidate(beam_width: int | None) -> SimpleNamespace:
 )
 def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
     monkeypatch: pytest.MonkeyPatch,
+    single_gpu_runtime: None,
     free_rows: int,
     running_widths: list[int],
     candidate_widths: list[int | None],
     admitted: int,
 ) -> None:
-    def add_one_req(adder, req, has_chunked_req, truncation_align_size):
-        adder.can_run_list.append(req)
-        return AddReqResult.CONTINUE
-
-    monkeypatch.setattr(PrefillAdder, "add_one_req", add_one_req)
-    adder = object.__new__(BeamPrefillAdder)
-    adder.can_run_list = []
-    adder.running_batch = SimpleNamespace(
+    monkeypatch.setattr(
+        upstream_scheduler,
+        "get_parallel",
+        lambda: SimpleNamespace(pp_max_micro_batch_size=64),
+    )
+    coordinator = make_coordinator()
+    coordinator.attach_group(
+        make_leader(),
+        BeamSearchSettings(beam_width=2, diversity_rate=0.0, logit_rules=None),
+    )
+    running_batch = SimpleNamespace(
         reqs=[admission_candidate(width) for width in running_widths]
     )
-    adder.tree_cache = SimpleNamespace(
-        req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows)
+    scheduler = SimpleNamespace(
+        enable_plain_fallback=False,
+        session_bridge=None,
+        beam_coordinator=coordinator,
+        running_batch=running_batch,
+        req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows),
     )
     candidates = [admission_candidate(width) for width in candidate_widths]
+    can_run_list: list[SimpleNamespace] = []
 
     for req in candidates:
-        if adder.add_one_req(req, False, None) != AddReqResult.CONTINUE:
+        if len(can_run_list) >= OmniScheduler.get_num_allocatable_reqs(
+            scheduler,
+            len(running_batch.reqs),
+            None if req.beam_group is None else req.beam_group.beam_width,
+            running_batch=running_batch,
+            admitted_reqs=can_run_list,
+        ):
             break
         else:
-            pass
+            can_run_list.append(req)
 
-    assert [id(req) for req in adder.can_run_list] == [
+    assert [id(req) for req in can_run_list] == [
         id(req) for req in candidates[:admitted]
     ]
 
@@ -1048,22 +1180,15 @@ def running_request(
     )
 
 
-def test_priority_preemption_skips_beam_leaders_and_admits_the_preempting_request(
+def test_priority_preemption_skips_beam_leaders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Priority preemption released a running beam leader like any request, which left its member rows held and requeued a group that cannot be rebuilt."""
-
-    def add_one_req(adder, req, has_chunked_req, truncation_align_size):
-        adder.can_run_list.append(req)
-        return AddReqResult.CONTINUE
-
-    monkeypatch.setattr(PrefillAdder, "add_one_req", add_one_req)
+    """Priority preemption that releases a running beam leader leaves its member rows held and requeues a group that cannot be rebuilt."""
     monkeypatch.setattr(
         schedule_policy,
         "get_schedule",
         lambda: SimpleNamespace(schedule_low_priority_values_first=False),
     )
-    free_rows = [1]
     released_indices: list[int] = []
     # The newest request is preempted first, so the leader would be the first pick.
     leader = running_request(
@@ -1073,10 +1198,11 @@ def test_priority_preemption_skips_beam_leaders_and_admits_the_preempting_reques
         wait_queue_entry_time=2.0,
     )
     greedy = running_request(beam_group=None, wait_queue_entry_time=1.0)
+    request_retirer = SimpleNamespace()
 
-    def release_req(index: int, remaining: int) -> None:
+    def release_req(index: int, remaining: int, retirer: SimpleNamespace) -> None:
+        assert retirer is request_retirer
         released_indices.append(index)
-        free_rows[0] += 1
 
     def filter_batch(keep_indices: list[int]) -> None:
         running_batch.reqs = [running_batch.reqs[index] for index in keep_indices]
@@ -1084,20 +1210,17 @@ def test_priority_preemption_skips_beam_leaders_and_admits_the_preempting_reques
     running_batch = SimpleNamespace(
         reqs=[leader, greedy], release_req=release_req, filter_batch=filter_batch
     )
-    adder = object.__new__(BeamPrefillAdder)
-    adder.can_run_list = []
+    adder = object.__new__(PrefillAdder)
+    adder.chunked_req_waits = False
     adder.preempt_list = []
     adder.running_batch = running_batch
-    adder.tree_cache = SimpleNamespace(
-        req_to_token_pool=SimpleNamespace(available_size=lambda: free_rows[0])
-    )
+    adder.request_retirer = request_retirer
     adder.token_to_kv_pool_allocator = SimpleNamespace(
         request_slot_reserve=lambda **kwargs: 0
     )
     adder.memory_budget = SimpleNamespace(remaining_total=0, total_offset=0)
     adder.new_token_ratio = 1.0
     adder.priority_scheduling_preemption_threshold = 0
-    queued = admission_candidate(None)
     urgent = SimpleNamespace(
         beam_group=None,
         priority=10,
@@ -1107,14 +1230,11 @@ def test_priority_preemption_skips_beam_leaders_and_admits_the_preempting_reques
         kv=SimpleNamespace(holds_kv=False, req_pool_idx=None),
     )
 
-    assert adder.add_one_req(queued, False, None) == AddReqResult.CONTINUE
     assert adder.preempt_to_schedule(urgent)
-    assert adder.add_one_req(urgent, False, None) == AddReqResult.CONTINUE
 
     assert released_indices == [1]
     assert running_batch.reqs == [leader]
     assert adder.preempt_list == [greedy]
-    assert adder.can_run_list == [queued, urgent]
 
 
 def test_aborting_a_group_frees_its_member_rows_before_the_leader_releases(
@@ -1131,16 +1251,14 @@ def test_aborting_a_group_frees_its_member_rows_before_the_leader_releases(
         free_rows=freed_rows.extend,
     )
     coordinator.token_to_kv_pool_allocator = SimpleNamespace(
-        free=lambda slots: freed_slots.extend(slots.tolist())
+        storage=None, free=lambda slots: freed_slots.extend(slots.tolist())
     )
     leader = make_leader()
     coordinator.attach_group(
         leader, BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
     )
     group = leader.beam_group
-    leader.kv = SimpleNamespace(
-        req_pool_idx=0, kv_committed_len=13, kv_allocated_len=13
-    )
+    leader.kv = ReqKvInfo(req_pool_idx=0, kv_committed_len=13, kv_allocated_len=13)
     group.member_rows = torch.tensor([5, 6])
     group.member_rows_cpu = torch.tensor([5, 6])
     group.all_rows = torch.tensor([0, 5, 6])

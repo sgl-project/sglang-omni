@@ -188,3 +188,51 @@ def test_reference_code_only_quantization_matches_full_forward(
     assert lengths.tolist() == [
         (samples + codec.frame_length - 1) // codec.frame_length
     ]
+
+
+@pytest.mark.parametrize(("max_length", "window_size"), [(8, 3), (16, 32), (16, None)])
+def test_window_limited_mask_is_bool(max_length: int, window_size: int | None) -> None:
+    transformer = object.__new__(modded_dac.WindowLimitedTransformer)
+    transformer.causal, transformer.window_size = True, window_size
+    device = torch.device("cpu")
+    idx = torch.arange(max_length, device=device)
+    tril = torch.tril(torch.ones(max_length, max_length, device=device)).bool()
+    valid = (idx.view(-1, 1) - (window_size or max_length) + 1).clamp(min=0)
+
+    mask = transformer.make_window_limited_mask(max_length, device)
+    assert mask.dtype == torch.bool and torch.equal(
+        mask, ((idx >= valid) & tril)[None, None]
+    )
+    plain = transformer.make_mask(max_length, device)
+    assert plain.dtype == torch.bool and torch.equal(plain, tril[None, None])
+
+    transformer.causal = False
+    x_lens = torch.tensor([2, max_length // 2])
+    non_causal = transformer.make_mask(max_length, device, x_lens=x_lens)
+    assert non_causal.dtype == torch.bool and torch.equal(
+        non_causal, (idx.view(1, -1) < x_lens.view(-1, 1))[:, None, None, :]
+    )
+
+
+def test_non_causal_mask_ignores_padding() -> None:
+    torch.manual_seed(0)
+    args = modded_dac.ModelArgs(
+        n_layer=1,
+        n_head=2,
+        dim=16,
+        head_dim=8,
+        intermediate_size=32,
+        dropout_rate=0.0,
+        attn_dropout_rate=0.0,
+        channels_first=False,
+    )
+    tf = modded_dac.WindowLimitedTransformer(args, input_dim=16, causal=False).eval()
+    x_lens = torch.tensor([2, 4])
+    x = torch.randn(2, 8, 16)
+    x_pad = x.clone()
+    x_pad[0, 2:] = torch.randn(6, 16) * 100.0
+    x_pad[1, 4:] = torch.randn(4, 16) * 100.0
+    with torch.no_grad():
+        y1, y2 = tf(x, x_lens=x_lens), tf(x_pad, x_lens=x_lens)
+    torch.testing.assert_close(y1[0, :2], y2[0, :2], atol=1e-6, rtol=0)
+    torch.testing.assert_close(y1[1, :4], y2[1, :4], atol=1e-6, rtol=0)

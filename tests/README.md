@@ -14,6 +14,7 @@ tests/
 │   ├── test_tts_latency_ci.py
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
+│   ├── test_asr_ci_realtime.py
 │   ├── test_fun_asr_realtime.py
 │   └── test_haru_realtime.py
 └── unit_test/
@@ -25,6 +26,7 @@ tests/
     ├── ci/
     │   ├── test_ci_stage_suggestion.py
     │   ├── test_ensure_hf_models.py
+    │   ├── test_parallel_accelerator_pytest.py
     │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
     │   ├── test_pr_labeler.py
@@ -139,6 +141,7 @@ tests/
     │   ├── test_engine_builder.py
     │   ├── test_flow_head.py
     │   ├── test_hf_config.py
+    │   ├── test_incremental_codec.py
     │   ├── test_model_runner.py
     │   ├── test_pipeline.py
     │   ├── test_preprocessing.py

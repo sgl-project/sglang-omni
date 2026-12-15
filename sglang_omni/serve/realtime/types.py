@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import Protocol, get_args
 
@@ -22,7 +22,7 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_SESSION_OPEN_TIMEOUT,
 )
 from sglang_omni.serve.realtime.control import ControlEvent
-from sglang_omni.serve.realtime.output import OutputEvent
+from sglang_omni.serve.realtime.output import OutputEvent, PlaybackControl
 from sglang_omni.serve.realtime.schema import (
     GrantedCapabilities,
     Interaction,
@@ -140,6 +140,9 @@ class Capabilities:
     native_input_frame_samples: int | None = None
     # Note (Junnan Li): Only the ports the protocol does not interpret; reply audio is the granted output format above.
     plugin_output_ports: tuple[PluginPort, ...] = ()
+    supports_priority_output_control: bool = False
+    input_channels: tuple[int, ...] = (1,)
+    output_channels: tuple[int, ...] = (1,)
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -182,6 +185,13 @@ class Capabilities:
             raise ValueError("unsupported output modalities")
         elif self.max_granted_modalities < 1 or not self.turn_control:
             raise ValueError("a grant needs one modality and one turn control")
+        elif (
+            1 not in self.input_channels
+            or 1 not in self.output_channels
+            or set(self.input_channels + self.output_channels) - {1, 2}
+        ):
+            # Note (Junnan Li): A format without channels is mono, so every model takes mono.
+            raise ValueError("audio channel counts are mono, optionally stereo")
         else:
             pass
 
@@ -214,6 +224,7 @@ class Capabilities:
             supports_truncate=self.supports_truncate,
             supports_cancel=self.supports_cancel,
             supports_resume=False,
+            supports_priority_output_control=self.supports_priority_output_control,
             partial_style=self.partial_style,
             pressure_policy="reject",
             strict_order=True,
@@ -231,6 +242,11 @@ class Capabilities:
 
         if self.voices:
             granted["voices"] = list(self.voices)
+        else:
+            pass
+        if self.input_channels != (1,) or self.output_channels != (1,):
+            granted["input_audio_channels"] = list(self.input_channels)
+            granted["output_audio_channels"] = list(self.output_channels)
         else:
             pass
         if self.plugin_output_ports:
@@ -293,10 +309,16 @@ class OutputSink(Protocol):
     ) -> Awaitable[None]: ...
 
 
+PlaybackControlSink = Callable[[PlaybackControl], None]
+
+
 class InteractionAdapter:
     """Adapters override what they support; the runtime never probes for methods."""
 
     def set_limits(self, limits: RuntimeLimits) -> None:
+        pass
+
+    def set_playback_control_sink(self, sink: PlaybackControlSink | None) -> None:
         pass
 
     async def open(
@@ -330,6 +352,12 @@ class InteractionAdapter:
 
     async def update(self, config: SessionConfiguration) -> None:
         """A hot update of an OPEN session; admission fields never change here."""
+
+    async def update_at_input(
+        self, config: SessionConfiguration, accepted_samples: int
+    ) -> None:
+        """A hot update arriving after accepted_samples of input; an adapter that applies updates at an input position overrides this."""
+        await self.update(config)
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Finish a native reply after the client's final input unit."""

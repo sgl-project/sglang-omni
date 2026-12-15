@@ -9,6 +9,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm/llmtest"
 )
 
 // hasTurnsNote says whether a system prompt closes with the note of a
@@ -111,6 +112,7 @@ func TestEarlyCleanCatchesUpAt45Seconds(t *testing.T) {
 	for i, req := range reqs {
 		checkConversation(t, "stretch "+stretches[i], req.Messages, stretches[:i], answers[:i], stretches[i])
 	}
+	llmtest.Conversation(t, reqs)
 }
 
 // TestEarlyCleanShortRecordingAsMain: a recording stopped before 45 s
@@ -173,6 +175,7 @@ func TestEarlyCleanConversationJoins(t *testing.T) {
 		t.Fatalf("%d requests, want the two stretches and the tail", len(reqs))
 	}
 	checkConversation(t, "Stop's tail", reqs[2].Messages, stretches, turnAnswers, "five six.")
+	llmtest.Conversation(t, reqs)
 
 	r.head.drop()
 	if output := r.cleanUpOutput(full, cleanupRequest{ctx: r.currentLLMContext()}); output.err != nil || output.text != "All of it." {

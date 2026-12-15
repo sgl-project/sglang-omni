@@ -23,7 +23,7 @@ from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
     import torch
-    from sglang.srt.managers.schedule_batch import ScheduleBatch
+    from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 else:
     pass
 
@@ -69,6 +69,15 @@ class SchedulerOutput:
     @property
     def request_ids(self) -> list[str]:
         return [r.request_id for r in self.requests]
+
+    @property
+    def chunked_request(self) -> Req | None:
+        """The request whose prompt chunk this step runs before its last chunk."""
+        # note (ratish): a decode batch that began as a prefill batch keeps that batch's chunked_req.
+        if self.batch_data.forward_mode.is_extend():
+            return self.batch_data.chunked_req
+        else:
+            return None
 
 
 @dataclass
@@ -141,6 +150,7 @@ class BeamSearchSettings:
 @dataclass(frozen=True, kw_only=True)
 class BeamHypothesis:
     token_ids: list[int]
+    token_logprobs: list[float]
     cumulative_logprob: float
     score: float
     finish_reason: Literal["stop", "length"]
@@ -193,6 +203,14 @@ class StreamOutputBuilder(Protocol[RequestDataInput]):
         request_output: RequestOutput,
         /,
     ) -> Iterable[OutgoingMessage]: ...
+
+
+def speculative_presence_penalty_of(request: Req) -> float:
+    """The presence_penalty select_decode_path took over from SGLang for this request, or zero.
+
+    SamplingParams is a slotted msgspec struct, so the value cannot live beside presence_penalty, and a request SGLang builds without passing through admission carries no attribute at all.
+    """
+    return getattr(request, "speculative_presence_penalty", 0.0)
 
 
 def sampled_logprobs_to_list(

@@ -5,6 +5,8 @@ import importlib
 import json
 import subprocess
 import sys
+import uuid
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Literal
 
@@ -131,7 +133,7 @@ def test_collect_gpu_diagnostics_preserves_reordered_visible_mapping(
     fake_torch = FakeTorch()
     fake_torch.cuda.properties.reverse()
     monkeypatch.setattr(gpu_diagnostics, "cuda_runtime_version", lambda: "13.3")
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "cuda")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -165,11 +167,11 @@ def test_collect_gpu_diagnostics_preserves_reordered_visible_mapping(
 
 def test_rocm_build_uses_hip_version_and_label(monkeypatch: pytest.MonkeyPatch) -> None:
     """ROCm's CUDA-compatible device type previously hid its HIP build version."""
-    fake_torch = FakeTorch()
+    fake_torch = FakeRocmTorch(FakeRocmCuda([0]))
     fake_torch.version = SimpleNamespace(cuda=None, hip="7.0")
     pin_platform(monkeypatch, "cuda")
     monkeypatch.setattr(gpu_diagnostics.current_platform, "is_rocm", lambda: True)
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     monkeypatch.setattr(gpu_diagnostics, "cuda_runtime_version", lambda: None)
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -203,7 +205,7 @@ def test_nvml_inventory_failure_is_isolated_per_physical_device(
     fake_nvml = PartiallyFailingNVML()
     fake_torch = FakeTorch()
     monkeypatch.setattr(gpu_diagnostics, "cuda_runtime_version", lambda: "13.3")
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "cuda")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -230,7 +232,7 @@ def test_nvml_inventory_failure_is_isolated_per_device_field(monkeypatch) -> Non
     fake_nvml = PartiallyFailingNVML()
     fake_torch = FakeTorch()
     monkeypatch.setattr(gpu_diagnostics, "cuda_runtime_version", lambda: "13.3")
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "cuda")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -264,7 +266,7 @@ def test_mig_visible_device_emits_unsupported_mapping_warning(monkeypatch) -> No
         )
     ]
     monkeypatch.setattr(gpu_diagnostics, "cuda_runtime_version", lambda: "13.3")
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "cuda")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -298,7 +300,7 @@ def test_backend_inventory_reports_installed_but_unimportable(monkeypatch) -> No
         lambda module: "exited with code 1: OSError: libcudart.so",
     )
 
-    backend = gpu_diagnostics.backend_inventory()[0]
+    backend = gpu_diagnostics.backend_inventory(is_rocm=False)[0]
 
     assert backend["installed"] is True
     assert backend["importable"] is False
@@ -334,7 +336,7 @@ def test_backend_inventory_resolves_cuda_variant_distributions(monkeypatch) -> N
         lambda distribution: versions[distribution],
     )
 
-    backends = gpu_diagnostics.backend_inventory()
+    backends = gpu_diagnostics.backend_inventory(is_rocm=False)
 
     assert [(backend["distribution"], backend["version"]) for backend in backends] == [
         ("nixl", "1.2.0"),
@@ -412,7 +414,7 @@ def test_a_non_cuda_accelerator_is_enumerated_through_its_device_module(
     """check-gpu reported no GPU at all on a healthy Intel host, because both
     the inventory and the strict gate went through NVML and torch.cuda.
     """
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "xpu")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -442,7 +444,7 @@ def test_an_unset_affinity_mask_ignores_an_unrelated_cuda_mask(monkeypatch) -> N
     environment was parsed as the XPU mask, so two unmasked cards were reported
     as physical 2 and 5 while their uuids said 0 and 1.
     """
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5,2")
     monkeypatch.delenv("ZE_AFFINITY_MASK", raising=False)
     pin_platform(monkeypatch, "xpu")
@@ -477,7 +479,7 @@ def test_a_platform_without_a_device_module_keeps_the_nvml_report(
     """
     fake_nvml = FakeNVML()
     monkeypatch.setattr(gpu_diagnostics, "cuda_runtime_version", lambda: None)
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     monkeypatch.setattr(gpu_diagnostics, "current_platform", platform)
 
     def no_device_module(device_type: str) -> None:
@@ -485,7 +487,7 @@ def test_a_platform_without_a_device_module_keeps_the_nvml_report(
 
     torch_without_cuda = SimpleNamespace(
         __version__="2.11.0+cu130",
-        version=SimpleNamespace(cuda="13.0"),
+        version=SimpleNamespace(cuda="13.0", hip=None),
         cuda=SimpleNamespace(is_available=lambda: False),
         get_device_module=no_device_module,
     )
@@ -518,7 +520,7 @@ def test_an_affinity_mask_maps_to_physical_cards_in_ascending_order(
     Reading it like CUDA_VISIBLE_DEVICES, or keeping a repeat, names the wrong
     card.
     """
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "xpu")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -633,7 +635,7 @@ def test_musa_reports_mtml_driver_version(
     monkeypatch: pytest.MonkeyPatch, driver_version: str | bytes, available: bool
 ) -> None:
     """MUSA reports the driver even when the runtime cannot enumerate devices."""
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "musa")
     mtml = FakeMtml(driver_version)
     monkeypatch.setitem(sys.modules, "pymtml", mtml)
@@ -655,7 +657,7 @@ def test_musa_mtml_failure_preserves_devices(
     failure_stage: Literal["init", "query", "shutdown"],
 ) -> None:
     """Optional driver queries must preserve device reports and release MTML."""
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "musa")
     mtml = FakeMtml(failure_stage=failure_stage)
     monkeypatch.setitem(sys.modules, "pymtml", mtml)
@@ -697,7 +699,7 @@ def test_musa_uses_native_visibility_and_device_module(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """MUSA diagnostics used CUDA/NVML and ignored the native device mask."""
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "musa")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -739,7 +741,7 @@ def test_musa_ignores_cuda_mask_when_native_mask_is_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A CUDA compatibility mask must not be mistaken for the MUSA mask."""
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "musa")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -756,7 +758,7 @@ def test_unavailable_musa_does_not_fall_back_to_nvml(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An unavailable MUSA runtime must not report unrelated NVML devices."""
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "musa")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -773,7 +775,7 @@ def test_musa_memory_failure_preserves_the_device(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One failed memory query must not hide an otherwise healthy MUSA card."""
-    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda: [])
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
     pin_platform(monkeypatch, "musa")
 
     report = gpu_diagnostics.collect_gpu_diagnostics(
@@ -788,6 +790,435 @@ def test_musa_memory_failure_preserves_the_device(
         "free memory on musa:1 is unavailable" in warning
         for warning in report["warnings"]
     )
+
+
+class FakeRocmCuda:
+    UUIDS = {
+        0: uuid.UUID(bytes=b"7b1512a51f4c6c7d"),
+        1: uuid.UUID(bytes=b"1111111111111111"),
+        2: uuid.UUID(bytes=b"2222222222222222"),
+        3: uuid.UUID("12345678-1234-5678-1234-567812345678"),
+        8: uuid.UUID(bytes=b"8888888888888888"),
+    }
+
+    def __init__(
+        self,
+        physical_indices: list[int],
+        *,
+        gcn_arch_name: str | None = "gfx1100",
+        reported_device_count: int | None = None,
+        reported_is_available: bool | None = None,
+    ) -> None:
+        self.physical_indices = physical_indices
+        self.gcn_arch_name = gcn_arch_name
+        self.reported_device_count = reported_device_count
+        self.reported_is_available = reported_is_available
+
+    def is_available(self) -> bool:
+        if self.reported_is_available is not None:
+            return self.reported_is_available
+        else:
+            return bool(self.physical_indices)
+
+    def device_count(self) -> int:
+        if self.reported_device_count is not None:
+            return self.reported_device_count
+        else:
+            return len(self.physical_indices)
+
+    def init(self) -> None:
+        self._get_device_properties = (  # noqa: leading-underscore  # PyTorch upstream C++ binding bound by torch.cuda.init()
+            self.raw_device_properties
+        )
+
+    def raw_device_properties(self, logical_index: int) -> SimpleNamespace:
+        physical_index = self.physical_indices[logical_index]
+        return SimpleNamespace(
+            name="AMD Radeon Graphics",
+            gcnArchName=self.gcn_arch_name,
+            total_memory=48 * 1024**3,
+            uuid=self.UUIDS[physical_index],
+            pci_domain_id=0,
+            pci_bus_id=35 + physical_index,
+            pci_device_id=0,
+        )
+
+    def get_device_properties(self, logical_index: int) -> SimpleNamespace:
+        if logical_index < 0 or logical_index >= self.device_count():
+            raise AssertionError("Invalid device id")
+        else:
+            pass
+        return self.raw_device_properties(logical_index)
+
+    def mem_get_info(self, logical_index: int) -> tuple[int, int]:
+        return ((47 - logical_index) * 1024**3, 48 * 1024**3)
+
+
+class FakeRocmTorch:
+    __version__ = "2.10.0+rocm7.2.4"
+    version = SimpleNamespace(cuda=None, hip="7.2.53211")
+
+    def __init__(
+        self,
+        rocm_cuda: FakeRocmCuda,
+        *,
+        runtime_device_count: int | None = None,
+    ) -> None:
+        self.cuda = rocm_cuda
+        effective_count = (
+            len(rocm_cuda.physical_indices)
+            if runtime_device_count is None
+            else runtime_device_count
+        )
+        self._C = SimpleNamespace(  # noqa: leading-underscore  # PyTorch upstream C extension module
+            _cuda_getDeviceCount=lambda: effective_count
+        )
+
+
+def pin_rocm_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    pin_platform(monkeypatch, "cuda")
+    monkeypatch.setattr(gpu_diagnostics.current_platform, "is_rocm", lambda: True)
+    monkeypatch.setattr(gpu_diagnostics.current_platform, "is_cuda", lambda: False)
+
+
+def forbid_cuda_runtime_probe() -> None:
+    pytest.fail("ROCm diagnostics must not probe CUDA runtime")
+
+
+def test_rocm_diagnostics_skips_nvml_and_reports_hip_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """ROCm diagnostics previously initialized NVML, probed CUDA runtime, and dropped HIP visibility, driver, PCI, arch, and free memory."""
+    driver_file = tmp_path / "version"
+    driver_file.write_text("7.1.3.31500001\n", encoding="utf-8")
+    monkeypatch.setattr(gpu_diagnostics, "AMDGPU_DRIVER_VERSION_PATH", driver_file)
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
+    monkeypatch.setattr(
+        gpu_diagnostics, "cuda_runtime_version", forbid_cuda_runtime_probe
+    )
+    pin_rocm_platform(monkeypatch)
+
+    report = gpu_diagnostics.collect_gpu_diagnostics(
+        env={"HIP_VISIBLE_DEVICES": "2,0", "CUDA_VISIBLE_DEVICES": "1"},
+        torch_module=FakeRocmTorch(FakeRocmCuda([2, 0])),
+        pynvml_module=ForbiddenNVML(),
+    )
+
+    environment = report["environment"]
+    assert environment["device_type"] == "cuda"
+    assert environment["visible_devices_variable"] == "HIP_VISIBLE_DEVICES"
+    assert environment["visible_devices"] == "2,0"
+    assert environment["cuda_visible_devices"] == "1"
+    assert environment["driver_version"] == "7.1.3.31500001"
+    assert environment["cuda_driver_api_version"] is None
+    assert environment["cuda_runtime_version"] is None
+    assert environment["pytorch_accelerator_build_type"] == "hip"
+    assert environment["pytorch_accelerator_build"] == "7.2.53211"
+    assert environment["pytorch_cuda_build"] is None
+    assert report["warnings"] == []
+    assert [gpu["visible_device"] for gpu in report["gpus"]] == [0, 1]
+    assert [gpu["physical_index"] for gpu in report["gpus"]] == [None, None]
+    assert [gpu["compute_capability"] for gpu in report["gpus"]] == [
+        "gfx1100",
+        "gfx1100",
+    ]
+    assert [gpu["pci_bus_id"] for gpu in report["gpus"]] == [
+        "0000:25:00.0",
+        "0000:23:00.0",
+    ]
+    assert [gpu["free_memory_bytes"] for gpu in report["gpus"]] == [
+        47 * 1024**3,
+        46 * 1024**3,
+    ]
+    assert [gpu["uuid"] for gpu in report["gpus"]] == [
+        "GPU-2222222222222222",
+        "GPU-7b1512a51f4c6c7d",
+    ]
+    rendered = gpu_diagnostics.render_gpu_diagnostics(report)
+    assert "HIP_VISIBLE_DEVICES: 2,0" in rendered
+    assert "Driver: 7.1.3.31500001" in rendered
+    assert "cc=gfx1100" in rendered
+    assert "pci=0000:25:00.0" in rendered
+    assert "uuid=GPU-7b1512a51f4c6c7d" in rendered
+
+    missing_arch_report = gpu_diagnostics.collect_gpu_diagnostics(
+        env={},
+        torch_module=FakeRocmTorch(FakeRocmCuda([0], gcn_arch_name=None)),
+        pynvml_module=ForbiddenNVML(),
+    )
+    assert missing_arch_report["gpus"][0]["compute_capability"] is None
+
+
+@pytest.mark.parametrize(
+    (
+        "env",
+        "runtime_physical_indices",
+        "expected_variable",
+        "expected_value",
+        "expected_visible_devices",
+        "expected_physical_indices",
+    ),
+    [
+        ({}, [0, 1], "HIP_VISIBLE_DEVICES", None, [0, 1], [0, 1]),
+        (
+            {"HIP_VISIBLE_DEVICES": "0"},
+            [0],
+            "HIP_VISIBLE_DEVICES",
+            "0",
+            [0],
+            [None],
+        ),
+        (
+            {"CUDA_VISIBLE_DEVICES": "1"},
+            [1],
+            "CUDA_VISIBLE_DEVICES",
+            "1",
+            [0],
+            [None],
+        ),
+        (
+            {"ROCR_VISIBLE_DEVICES": "2"},
+            [2],
+            "ROCR_VISIBLE_DEVICES",
+            "2",
+            [0],
+            [None],
+        ),
+        (
+            {"ROCR_VISIBLE_DEVICES": "2,3", "HIP_VISIBLE_DEVICES": "1,0"},
+            [3, 2],
+            "HIP_VISIBLE_DEVICES",
+            "1,0",
+            [0, 1],
+            [None, None],
+        ),
+        (
+            {"ROCR_VISIBLE_DEVICES": "GPU-uuid-2"},
+            [2],
+            "ROCR_VISIBLE_DEVICES",
+            "GPU-uuid-2",
+            [0],
+            [None],
+        ),
+        (
+            {"ROCR_VISIBLE_DEVICES": "010", "HIP_VISIBLE_DEVICES": "0"},
+            [8],
+            "HIP_VISIBLE_DEVICES",
+            "0",
+            [0],
+            [None],
+        ),
+        (
+            {"ROCR_VISIBLE_DEVICES": "4294967296"},
+            [0],
+            "ROCR_VISIBLE_DEVICES",
+            "4294967296",
+            [0],
+            [None],
+        ),
+        (
+            {"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": "1"},
+            [1],
+            "HIP_VISIBLE_DEVICES",
+            "",
+            [0],
+            [None],
+        ),
+        (
+            {"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": "1"},
+            [],
+            "HIP_VISIBLE_DEVICES",
+            "",
+            [],
+            [],
+        ),
+    ],
+)
+def test_rocm_diagnostics_visibility_masks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    env: dict[str, str],
+    runtime_physical_indices: list[int],
+    expected_variable: str,
+    expected_value: str | None,
+    expected_visible_devices: list[int | str],
+    expected_physical_indices: list[int | None],
+) -> None:
+    """ROCm diagnostics report the active visibility variable and never fabricate physical indices when any ROCm mask is set."""
+    monkeypatch.setattr(
+        gpu_diagnostics, "AMDGPU_DRIVER_VERSION_PATH", tmp_path / "missing"
+    )
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
+    monkeypatch.setattr(
+        gpu_diagnostics, "cuda_runtime_version", forbid_cuda_runtime_probe
+    )
+    pin_rocm_platform(monkeypatch)
+
+    report = gpu_diagnostics.collect_gpu_diagnostics(
+        env=env,
+        torch_module=FakeRocmTorch(FakeRocmCuda(runtime_physical_indices)),
+        pynvml_module=ForbiddenNVML(),
+    )
+
+    assert report["environment"]["visible_devices_variable"] == expected_variable
+    assert report["environment"]["visible_devices"] == expected_value
+    assert report["environment"]["cuda_visible_devices"] == env.get(
+        "CUDA_VISIBLE_DEVICES"
+    )
+    assert report["environment"]["driver_version"] is None
+    assert [gpu["visible_device"] for gpu in report["gpus"]] == expected_visible_devices
+    assert [
+        gpu["physical_index"] for gpu in report["gpus"]
+    ] == expected_physical_indices
+
+
+def test_rocm_hip_build_with_cpu_platform_fallback_skips_nvml_and_reports_hip(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When an empty HIP mask makes platform discovery fall back to CPU, diagnostics must still recognize the HIP build and skip NVIDIA probes."""
+    driver_file = tmp_path / "version"
+    driver_file.write_text("7.1.3.31500001\n", encoding="utf-8")
+    monkeypatch.setattr(gpu_diagnostics, "AMDGPU_DRIVER_VERSION_PATH", driver_file)
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
+    monkeypatch.setattr(
+        gpu_diagnostics, "cuda_runtime_version", forbid_cuda_runtime_probe
+    )
+    pin_platform(monkeypatch, "cpu")
+
+    report = gpu_diagnostics.collect_gpu_diagnostics(
+        env={"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": "0"},
+        torch_module=FakeRocmTorch(FakeRocmCuda([]), runtime_device_count=0),
+        pynvml_module=ForbiddenNVML(),
+    )
+
+    environment = report["environment"]
+    assert environment["device_type"] == "cpu"
+    assert environment["visible_devices_variable"] == "HIP_VISIBLE_DEVICES"
+    assert environment["visible_devices"] == ""
+    assert environment["cuda_visible_devices"] == "0"
+    assert environment["driver_version"] == "7.1.3.31500001"
+    assert environment["cuda_runtime_version"] is None
+    assert environment["pytorch_accelerator_build_type"] == "hip"
+    assert environment["pytorch_accelerator_build"] == "7.2.53211"
+    assert environment["cuda_available"] is False
+    assert environment["logical_device_count"] == 0
+    assert report["gpus"] == []
+    assert report["warnings"] == []
+
+
+def test_rocm_diagnostics_uses_runtime_device_count_when_amdsmi_diverges(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PyTorch's AMD SMI device_count can over-report under ROCR+CUDA masks or under-report under empty HIP masks; diagnostics must use the HIP runtime count."""
+    monkeypatch.setattr(
+        gpu_diagnostics, "AMDGPU_DRIVER_VERSION_PATH", tmp_path / "missing"
+    )
+    monkeypatch.setattr(gpu_diagnostics, "backend_inventory", lambda is_rocm=False: [])
+    monkeypatch.setattr(
+        gpu_diagnostics, "cuda_runtime_version", forbid_cuda_runtime_probe
+    )
+    pin_rocm_platform(monkeypatch)
+
+    overcount_cuda = FakeRocmCuda([3], reported_device_count=2)
+    overcount_report = gpu_diagnostics.collect_gpu_diagnostics(
+        env={"ROCR_VISIBLE_DEVICES": "2,3", "CUDA_VISIBLE_DEVICES": "1"},
+        torch_module=FakeRocmTorch(overcount_cuda, runtime_device_count=1),
+        pynvml_module=ForbiddenNVML(),
+    )
+    assert overcount_report["warnings"] == []
+    assert overcount_report["environment"]["logical_device_count"] == 1
+    assert [gpu["physical_index"] for gpu in overcount_report["gpus"]] == [None]
+    assert overcount_report["gpus"][0]["uuid"] == "12345678-1234-5678-1234-567812345678"
+
+    undercount_cuda = FakeRocmCuda(
+        [1], reported_device_count=0, reported_is_available=False
+    )
+    undercount_report = gpu_diagnostics.collect_gpu_diagnostics(
+        env={"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": "1"},
+        torch_module=FakeRocmTorch(undercount_cuda, runtime_device_count=1),
+        pynvml_module=ForbiddenNVML(),
+    )
+    assert undercount_report["warnings"] == []
+    assert undercount_report["environment"]["cuda_available"] is True
+    assert undercount_report["environment"]["logical_device_count"] == 1
+    assert undercount_report["gpus"][0]["name"] == "AMD Radeon Graphics"
+    assert undercount_report["gpus"][0]["compute_capability"] == "gfx1100"
+    assert undercount_report["gpus"][0]["pci_bus_id"] == "0000:24:00.0"
+    assert undercount_report["gpus"][0]["uuid"] == "GPU-1111111111111111"
+    assert [gpu["physical_index"] for gpu in undercount_report["gpus"]] == [None]
+
+
+def test_rocm_backend_inventory_includes_aiter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """check-gpu previously omitted aiter from backend diagnostics on ROCm and CPU-fallback HIP hosts."""
+    probed_modules: list[str] = []
+
+    def fake_module_import_error(module: str) -> None:
+        probed_modules.append(module)
+        return None
+
+    monkeypatch.setattr(
+        gpu_diagnostics, "_BACKENDS", (("attention", "triton", "triton"),)
+    )
+    monkeypatch.setattr(
+        gpu_diagnostics, "module_import_error", fake_module_import_error
+    )
+    monkeypatch.setattr(
+        gpu_diagnostics, "distribution_info", lambda module: (module, "1.0.0")
+    )
+
+    cuda_backends = gpu_diagnostics.backend_inventory(is_rocm=False)
+    assert [backend["name"] for backend in cuda_backends] == ["triton"]
+    assert probed_modules == ["triton"]
+
+    probed_modules.clear()
+    rocm_backends = gpu_diagnostics.backend_inventory(is_rocm=True)
+    assert probed_modules == ["aiter", "triton"]
+    assert rocm_backends[0]["category"] == "attention"
+    assert rocm_backends[0]["name"] == "aiter"
+    assert rocm_backends[0]["module"] == "aiter"
+    assert rocm_backends[0]["importable"] is True
+    assert [backend["name"] for backend in rocm_backends] == ["aiter", "triton"]
+
+    probed_modules.clear()
+    pin_platform(monkeypatch, "cpu")
+    monkeypatch.setattr(
+        gpu_diagnostics, "AMDGPU_DRIVER_VERSION_PATH", tmp_path / "missing"
+    )
+    monkeypatch.setattr(
+        gpu_diagnostics, "cuda_runtime_version", forbid_cuda_runtime_probe
+    )
+    cpu_fallback_report = gpu_diagnostics.collect_gpu_diagnostics(
+        env={"HIP_VISIBLE_DEVICES": ""},
+        torch_module=FakeRocmTorch(FakeRocmCuda([]), runtime_device_count=0),
+        pynvml_module=ForbiddenNVML(),
+    )
+    assert probed_modules == ["aiter", "triton"]
+    assert [backend["name"] for backend in cpu_fallback_report["backends"]] == [
+        "aiter",
+        "triton",
+    ]
+
+
+def test_importing_check_gpu_does_not_pull_quantization_in_subprocess() -> None:
+    """Importing sglang_omni.cli.check_gpu previously dragged in quantization via platforms.cpu and crashed when ROCm kernel packages were absent."""
+    script = """
+import sys
+import sglang_omni.cli.check_gpu
+
+assert "sglang.srt.layers.quantization" not in sys.modules
+assert "sglang.srt.configs.model_config" not in sys.modules
+assert "sglang.srt.server_args" not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr or result.stdout
 
 
 def test_check_gpu_json_output(monkeypatch) -> None:

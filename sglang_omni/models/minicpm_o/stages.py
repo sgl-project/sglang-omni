@@ -7,13 +7,14 @@ import logging
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig, AutoTokenizer
@@ -40,7 +41,11 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
-from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, code2wav_reference_audio
+from sglang_omni.models.minicpm_o.routing import (
+    IMAGE_STAGE,
+    TALKER_STAGE,
+    code2wav_reference_audio,
+)
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as emit_event
@@ -70,6 +75,22 @@ from sglang_omni.utils.misc import avail_gpu_mem
 logger = logging.getLogger(__name__)
 
 
+ENCODER_CACHE_MAX_ENTRIES = 64
+ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
+
+
+@lru_cache(maxsize=None)
+def encoder_output_cache(
+    stage_name: str,
+) -> StageOutputCache[dict[str, torch.Tensor]]:
+    """Return the process-wide encoder cache, so every stage sees the same entries."""
+    return StageOutputCache(
+        max_size=ENCODER_CACHE_MAX_ENTRIES,
+        max_bytes=ENCODER_CACHE_MAX_BYTES,
+        cache_device="cpu",
+    )
+
+
 def create_preprocessing_executor(
     model_path: str,
     *,
@@ -92,6 +113,7 @@ def create_preprocessing_executor(
         speech_enabled=speech_enabled,
         device=resolve_concrete_device(device, gpu_id),
         video_decode_threads=video_decode_threads,
+        image_cache=encoder_output_cache(IMAGE_STAGE),
     )
 
     async def preprocess_with_events(payload: StagePayload) -> StagePayload:
@@ -115,10 +137,6 @@ def create_preprocessing_executor(
         return ThreadedSimpleScheduler(
             preprocess_with_events, max_concurrency=max_concurrency
         )
-
-
-ENCODER_CACHE_MAX_ENTRIES = 64
-ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
 
 
 def create_reference_executor(
@@ -161,11 +179,7 @@ def create_encoder_executor(
         encoder_stream.wait_stream(device_module.current_stream(encoder.device))
     else:
         encoder_stream = None
-    cache = StageOutputCache(
-        max_size=ENCODER_CACHE_MAX_ENTRIES,
-        max_bytes=ENCODER_CACHE_MAX_BYTES,
-        cache_device="cpu",
-    )
+    cache = encoder_output_cache(stage_name)
 
     @contextmanager
     def encoder_context() -> Iterator[None]:
@@ -588,7 +602,7 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
 def speculative_reserve_tokens(server_args: ServerArgs) -> int:
     """KV slots SGLang reserves past a request's tokens at each speculative step, for a chain draft."""
     cfg = resolved_view(server_args)
-    # note (wilsonzheng0327): get_alloc_reserve_per_decode needs the published config,
+    # note (wilsonzheng0327): get_decode_reserve needs the published config,
     # which exists only once the worker starts; this is its page-size-1 or top-1 case,
     # and the thinker checks the two agree once its scheduler is built.
     return 2 * max(
@@ -730,10 +744,10 @@ def create_sglang_thinker_executor_from_config(
     )
     if speculative_algorithm.is_none():
         pass
-    elif get_alloc_reserve_per_decode() != speculative_reserve:
+    elif get_decode_reserve() != speculative_reserve:
         raise RuntimeError(
             f"MiniCPM-o thinker sized its context for a {speculative_reserve}-token "
-            f"speculative reserve, but the scheduler reserves {get_alloc_reserve_per_decode()}"
+            f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
         )
     else:
         pass

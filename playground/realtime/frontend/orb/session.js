@@ -16,8 +16,7 @@ export const IMAGE = {
   TIME_FIELD: "t_ms",
   ACK_EVENT: "sglang.input_image.accepted",
 };
-// The model rescales frames to about 448x448, so a smaller short side would only be upscaled.
-export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1, max_short_side: 448 };
+export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1 };
 
 export function bytesToBase64(bytes) {
   let binary = "";
@@ -82,15 +81,12 @@ export class DuplexSession {
     this.closeReason = null;
     // Camera frames: framesPerUnit per native unit, stamped on the audio media clock.
     this.image = null;
-    this.frameSource = null;
-    this.frameBusy = false;
-    this.frameGeneration = 0;
-    this.lastFrameSlot = -1;
+    this.frameFeed = null;
     this.frames = [];
     this.framesSkipped = 0;
   }
 
-  // Granted image parameters ({format, maxBytes, maxShortSide, framesPerUnit}) or null.
+  // Granted image parameters ({format, maxBytes, framesPerUnit}) or null.
   get imageGranted() {
     return this.image !== null;
   }
@@ -183,44 +179,9 @@ export class DuplexSession {
     return sent;
   }
 
-  // source() resolves to {base64, bytes} or null (no frame ready); null turns frames off.
-  setFrameSource(source) {
-    this.frameSource = source;
-    this.stopFrames();
-  }
-
-  // Drops any capture in flight; called when the microphone stops.
-  stopFrames() {
-    this.frameGeneration += 1;
-    this.frameBusy = false;
-  }
-
-  // framesPerUnit frames per native unit, one per equal slot: capture on the first
-  // input push at or past k x (unit / framesPerUnit) on the media clock. A capture
-  // still running when the next slot starts makes that slot skip its frame; nothing is queued.
   maybeCaptureFrame() {
-    if (!this.image || !this.frameSource || this.frameBusy || this.inputPaused || this.state !== "ready") return;
-    const clockMs = this.inputClockMs;
-    const slot = Math.floor((clockMs * this.image.framesPerUnit) / this.unitMs);
-    if (slot <= this.lastFrameSlot) return;
-    this.lastFrameSlot = slot;
-    const unit = Math.floor(clockMs / this.unitMs);
-    this.frameBusy = true;
-    const generation = this.frameGeneration;
-    const tMs = Math.round(clockMs);
-    Promise.resolve()
-      .then(() => this.frameSource())
-      .then((frame) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        if (frame) this.sendFrame(frame, tMs);
-        else this.skipFrame(unit);
-      })
-      .catch((error) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        this.emit("warning", `camera frame: ${error.message}`);
-      });
+    if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`), this.image.framesPerUnit);
   }
 
   // The server binds a frame to unit floor(t_ms / unit) and rejects it once the
@@ -343,10 +304,10 @@ export class DuplexSession {
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
           // A high-refresh session (sglang.stack_frames N) sends N frames per unit; the server stacks all but the first.
           const framesPerUnit = event.session.sglang.stack_frames || 1;
-          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side, framesPerUnit };
+          this.image = { format: types[0], maxBytes: format.max_bytes, framesPerUnit };
         } else {
           this.image = null;
-          this.stopFrames();
+          if (this.frameFeed) this.frameFeed.stop();
         }
         await this.emit("granted", this.granted);
         this.emit("image", this.image);

@@ -143,27 +143,26 @@ class MingTTSTailGraph:
             )
         else:
             pass
-        with current_platform.graph_capture_attention():
-            warmup_stream = device_module.Stream(device=device)
-            warmup_stream.wait_stream(device_module.current_stream(device))
-            with device_module.stream(warmup_stream):
-                for _ in range(2):
-                    self.model.compute_tail_step(
-                        self.inputs,
-                        noise=self.noise,
-                        timesteps=self.timesteps,
-                        sde_random=self.sde_random,
-                    )
-            device_module.current_stream(device).wait_stream(warmup_stream)
-            device_module.synchronize(device=device)
-
-            with graph_backend.capture() as graph:
-                self.outputs = self.model.compute_tail_step(
+        warmup_stream = device_module.Stream(device=device)
+        warmup_stream.wait_stream(device_module.current_stream(device))
+        with device_module.stream(warmup_stream):
+            for _ in range(2):
+                self.model.compute_tail_step(
                     self.inputs,
                     noise=self.noise,
                     timesteps=self.timesteps,
                     sde_random=self.sde_random,
                 )
+        device_module.current_stream(device).wait_stream(warmup_stream)
+        device_module.synchronize(device=device)
+
+        with graph_backend.capture() as graph:
+            self.outputs = self.model.compute_tail_step(
+                self.inputs,
+                noise=self.noise,
+                timesteps=self.timesteps,
+                sde_random=self.sde_random,
+            )
         graph.replay()
         device_module.synchronize(device)
         self.graph = graph

@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
+from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
+import torch
+from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.platforms.cuda import CudaDeviceMixin
 
@@ -25,14 +29,13 @@ else:
 
 logger = logging.getLogger(__name__)
 
+# note (ratish): the FA3 package is absent on some hosts; its presence cannot change while the process lives.
+HAS_FA3_WHEEL = find_spec("sgl_fa3") is not None
+
 
 def is_h20_device() -> bool:
     """True only on NVIDIA H20 (word-boundary match so "H200" isn't caught)."""
     try:
-        import re
-
-        import torch
-
         if not torch.cuda.is_available():
             return False
         else:
@@ -264,6 +267,10 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
 
     def enable_codec_decode_graph(self) -> bool:
         return True
+
+    def supports_paged_fa3(self, device: torch.device) -> bool:
+        # note (ratish): the architecture is the process's, not this device's; a host that mixes GPU generations is outside this check.
+        return device.type == "cuda" and HAS_FA3_WHEEL and _is_fa3_supported()
 
     def get_stage_process_env(
         self,

@@ -24,6 +24,7 @@ from sglang_omni.serve.realtime.output import (
     FunctionCallFinished,
     InputTranscription,
     OutputEvent,
+    PlaybackControl,
     PluginChunk,
     ResponseFinished,
     ResponseHeard,
@@ -165,6 +166,13 @@ def project_output(
                 output=[],
             ),
         )
+    elif isinstance(event, PlaybackControl):
+        event_type = {
+            "yield_output": "sglang.output.pause",
+            "resume_output": "sglang.output.resume",
+            "interrupt": "sglang.output.stop",
+        }[event.command]
+        return dict(type=event_type, response_id=event.response_id)
     elif isinstance(event, ResponseFinished):
         if output_modalities is not None and "text" not in output_modalities:
             content: list[ResponseContent] = []

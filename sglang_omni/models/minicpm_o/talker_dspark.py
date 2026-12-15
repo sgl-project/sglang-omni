@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from typing import Protocol
 
 import torch
-from huggingface_hub import hf_hub_download, snapshot_download
+from huggingface_hub import hf_hub_download
 from safetensors import safe_open
 from safetensors.torch import save_file
 from sglang.kernels.ops.speculative.dspark.dspark_accept import (
@@ -82,6 +82,10 @@ from sglang_omni.models.minicpm_o.talker_slot_kernels import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
 from sglang_omni.sampling.seed import resolve_row_seed
+from sglang_omni.speculative.draft_checkpoint import (
+    resolve_draft_directory,
+    write_draft_checkpoint,
+)
 from sglang_omni.speculative.target_worker import SpeculativeTargetWorker
 
 DRAFT_ARCHITECTURE = "MiniCPMOTalkerDSparkDraftModel"
@@ -139,11 +143,7 @@ def materialize_draft_checkpoint(
     owns. Returns the copy, which the caller removes once the draft has loaded, and the
     draft's block size.
     """
-    source_dir = (
-        draft_model_path
-        if os.path.isdir(draft_model_path)
-        else snapshot_download(draft_model_path, revision=revision)
-    )
+    source_dir = resolve_draft_directory(draft_model_path, revision)
     with open(os.path.join(source_dir, "config.json")) as config_file:
         config = json.load(config_file)
     nested = config.get("dflash_config") or {}
@@ -173,19 +173,20 @@ def materialize_draft_checkpoint(
     )
     nested["enable_confidence_head"] = False
     config["dflash_config"] = nested
-    draft_checkpoint = TemporaryDirectory(prefix="minicpm-o-talker-dspark-")
-    draft_dir = draft_checkpoint.name
-    with open(os.path.join(draft_dir, "config.json"), "w") as config_file:
-        json.dump(config, config_file, indent=2)
-    for file_name in os.listdir(source_dir):
-        if file_name.startswith("model") and file_name.endswith(".safetensors"):
-            os.symlink(
-                os.path.realpath(os.path.join(source_dir, file_name)),
-                os.path.join(draft_dir, file_name),
-            )
-        else:
-            pass
-    save_file(vocabulary, os.path.join(draft_dir, "talker_vocabulary.safetensors"))
+    draft_checkpoint = write_draft_checkpoint(
+        source_dir,
+        config,
+        [
+            file_name
+            for file_name in os.listdir(source_dir)
+            if file_name.startswith("model") and file_name.endswith(".safetensors")
+        ],
+        prefix="minicpm-o-talker-dspark-",
+    )
+    save_file(
+        vocabulary,
+        os.path.join(draft_checkpoint.name, "talker_vocabulary.safetensors"),
+    )
     return draft_checkpoint, int(config["block_size"])
 
 
@@ -465,7 +466,6 @@ class ExactAcceptGraphs:
         rows: StaticSamplingRows,
         draft_tokens: torch.Tensor,
         shaped_draft_logits: torch.Tensor,
-        target_logits_dtype: torch.dtype,
         fallback: BlockAccept,
         backend: DeviceGraphBackend,
         device: torch.device,
@@ -497,7 +497,7 @@ class ExactAcceptGraphs:
         ).exponential_()
         self.target_logits = torch.zeros(
             (largest * self.rows_per_request, vocab),
-            dtype=target_logits_dtype,
+            dtype=torch.float32,
             device=device,
         )
         self.accepted_count = torch.zeros(largest, dtype=torch.long, device=device)
@@ -881,64 +881,6 @@ class MiniCPMOTalkerDSparkDraftModel(Qwen3DSparkModel):
             self.lm_head.weight.copy_(vocabulary["lm_head.weight"])
 
 
-def build_sampling_state(
-    batch: ScheduleBatch,
-    sampling_info: SamplingBatchInfo,
-    eos_id: int,
-    *,
-    max_top_k: int | None,
-    need_top_filtering: bool,
-) -> TalkerSamplingState:
-    """Each running request's committed history and the talker's sampling parameters."""
-    device = sampling_info.temperatures.device
-    vocab = int(sampling_info.vocab_size)
-    recent: list[list[int]] = []
-    request_values: list[list[float]] = []
-    suppress = torch.zeros((len(batch.reqs), vocab), dtype=torch.bool)
-    for row, request in enumerate(batch.reqs):
-        tail = [int(token_id) for token_id in request.output_ids[-REP_PENALTY_WINDOW:]]
-        recent.append([vocab] * (REP_PENALTY_WINDOW - len(tail)) + tail)
-        inputs = request.omni_data.talker_model_inputs
-        request_values.append(
-            [
-                float(inputs.get("rep_penalty", 1.0)),
-                len(request.output_ids),
-                int(inputs.get("min_new_tokens", 0)),
-            ]
-        )
-        suppress_tokens = request.omni_data.suppress_tokens or getattr(
-            request,
-            "_codec_suppress_tokens",  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-            None,
-        )
-        for token_id in suppress_tokens or ():
-            if 0 <= int(token_id) < vocab:
-                suppress[row, int(token_id)] = True
-            else:
-                pass
-    # One host-to-device copy carries the three per-request values.
-    values = torch.tensor(request_values, dtype=torch.float64).to(device)
-    top_ks = sampling_info.top_ks.view(-1)
-    top_ps = sampling_info.top_ps.view(-1).float()
-    return TalkerSamplingState(
-        recent_tokens=torch.tensor(recent, dtype=torch.long).to(device),
-        generated=values[:, 1].long(),
-        min_new_tokens=values[:, 2].long(),
-        penalties=values[:, 0].float(),
-        suppress=suppress.to(device),
-        temperatures=sampling_info.temperatures.view(-1).float(),
-        top_ks=top_ks,
-        top_ps=top_ps,
-        greedy=top_ks == 1,
-        is_all_greedy=torch.tensor(
-            sampling_info.is_all_greedy, dtype=torch.bool, device=device
-        ),
-        max_top_k=max_top_k,
-        need_top_filtering=need_top_filtering,
-        eos_id=eos_id,
-    )
-
-
 def state_from_slots(
     slots: TalkerSlotState,
     rows: torch.Tensor,
@@ -1002,7 +944,6 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
     accept_function: BlockAccept = staticmethod(accept_block)
     accept_graphs: ExactAcceptGraphs | None = None
     kv_graphs: DraftKvInjectionGraphs | None = None
-    target_logits_dtype: torch.dtype = torch.float32
 
     def accept(
         self,
@@ -1011,8 +952,10 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
         draft_tokens: torch.Tensor,
         state: TalkerSamplingState,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        # note (ratish): the target is computed from fp32 logits, the values the talker's
+        # plain draws sample from; a head-dtype target differs from them in rounding.
         return self.accept_function(
-            target_logits.to(self.target_logits_dtype),
+            target_logits.float(),
             shaped_draft_logits,
             draft_tokens,
             state,
@@ -1095,7 +1038,7 @@ class ExactVerifyExecutor(TargetVerifyExecutor):
             and hidden is not None
             and self.kv_graphs.write(
                 hidden=hidden,
-                cache_loc_2d=self.kv_injector.ids_for(verify_window.kv_loc_plan).view(
+                cache_loc_2d=self.kv_injector.ids_for(verify_window.iteration_ids).view(
                     verify_window.verify_cache_loc_2d.shape
                 ),
                 positions=verify_window.positions_2d.reshape(-1),
@@ -1175,9 +1118,6 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             kv_injector=self._kv_injector,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             tp_sync=self._tp_sync,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         )
-        self.exact_verify_executor.target_logits_dtype = (
-            self.target_worker.model_runner.model.head_code.weight.dtype
-        )
         self._verify_executor = (
             self.exact_verify_executor
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -1225,7 +1165,6 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             rows=self.sampling_rows,
             draft_tokens=self.folded_draw.out,
             shaped_draft_logits=self.folded_draw.corrected_out,
-            target_logits_dtype=self.exact_verify_executor.target_logits_dtype,
             fallback=self.exact_verify_executor.accept,
             backend=backend,
             device=device,
@@ -1275,7 +1214,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             target_logits = torch.zeros(
                 (batch_size * (self.gamma + 1), vocab),
                 device=self.device,
-                dtype=self.exact_verify_executor.target_logits_dtype,
+                dtype=torch.float32,
             )
             indices = torch.arange(batch_size, device=self.device)
             state.seeded_rows = TalkerSeededRows(indices=indices, seeds=indices)
@@ -1426,11 +1365,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             slots = self.runner_slot_state()
             rows = batch.req_pool_indices
             state = None
-            if (
-                slots is not None
-                and self.sampling_rows is not None
-                and has_slot_kernels(rows.device)
-            ):
+            if self.sampling_rows is not None and has_slot_kernels(rows.device):
                 state = self.sampling_rows.gather(
                     slots,
                     rows,
@@ -1444,22 +1379,12 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             if state is not None:
                 pass
             else:
-                state = (
-                    state_from_slots(
-                        slots,
-                        rows,
-                        is_all_greedy=sampling_info.is_all_greedy,
-                        max_top_k=max_top_k,
-                        need_top_filtering=need_top_filtering,
-                    )
-                    if slots is not None
-                    else build_sampling_state(
-                        batch,
-                        sampling_info,
-                        self.eos_id,
-                        max_top_k=max_top_k,
-                        need_top_filtering=need_top_filtering,
-                    )
+                state = state_from_slots(
+                    slots,
+                    rows,
+                    is_all_greedy=sampling_info.is_all_greedy,
+                    max_top_k=max_top_k,
+                    need_top_filtering=need_top_filtering,
                 )
                 state.seeded_rows = seeded_rows
                 if self.sampling_rows is not None:
@@ -1476,7 +1401,7 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             grammar_barrier,
             pp_proxy_tensors=pp_proxy_tensors,
         )
-        if is_decode and slots is not None:
+        if slots is not None:
             commit = (
                 commit_slot_rows
                 if has_slot_kernels(batch.req_pool_indices.device)
@@ -1492,7 +1417,13 @@ class MiniCPMOTalkerDSparkWorker(DSparkWorkerV2):
             pass
         return result
 
-    def runner_slot_state(self) -> TalkerSlotState | None:
+    def runner_slot_state(self) -> TalkerSlotState:
         """The talker runner's per-slot sampling state, which its prefill sample resets."""
-        runner = self.target_worker.omni_runner
-        return getattr(runner, "slot_state", None)
+        slots = self.target_worker.omni_runner.slot_state
+        if slots is None:
+            raise RuntimeError(
+                "The MiniCPM-o talker draft samples from the runner's slot state; "
+                "call enable_device_sampling() before serving"
+            )
+        else:
+            return slots
