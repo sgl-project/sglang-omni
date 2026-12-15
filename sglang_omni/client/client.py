@@ -41,6 +41,7 @@ from sglang_omni.client.types import (
     UsageInfo,
 )
 from sglang_omni.pipeline.coordinator import Coordinator, CoordinatorHealth
+from sglang_omni.pipeline.replicas import assign_replica_bindings
 from sglang_omni.pipeline.sessions import OutputControlSink
 from sglang_omni.proto import OmniRequest, RequestState, StreamMessage
 from sglang_omni.proto.admin import AdminResponse
@@ -136,10 +137,14 @@ class Client:
         *,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         """Open the Session the pipeline declares."""
         return await self.coordinator.open_session(
-            request, limits=limits, session_id=session_id
+            request,
+            limits=limits,
+            session_id=session_id,
+            tentative_barge_in=tentative_barge_in,
         )
 
     async def append_session(
@@ -552,6 +557,7 @@ class Client:
             mime_type=encoded_audio.mime_type,
             format=actual_format,
             sample_rate=encoded_audio.sample_rate,
+            duration_seconds=encoded_audio.duration_seconds,
             usage=last_chunk.usage if last_chunk else None,
             spec_tokens_details=last_chunk.spec_tokens_details if last_chunk else None,
             finish_reason=(
@@ -584,6 +590,14 @@ class Client:
 
     def health(self) -> CoordinatorHealth:
         return self.coordinator.health()
+
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        """Choose replicas once for requests that must share them; None without replicas."""
+        return assign_replica_bindings(
+            self.coordinator.logical_process_plan,
+            self.coordinator.binding_policy,
+            request_id,
+        )
 
     async def admin(
         self,
@@ -783,7 +797,12 @@ class Client:
             metadata["output_modalities"] = request.output_modalities
         else:
             pass
-        return OmniRequest(inputs=inputs, params=params, metadata=metadata)
+        return OmniRequest(
+            inputs=inputs,
+            params=params,
+            metadata=metadata,
+            replica_bindings=request.replica_bindings,
+        )
 
     @staticmethod
     def default_result_builder(request_id: str, result: object) -> GenerateChunk:

@@ -254,6 +254,10 @@ def seeded_audio_tower(device):
     is None,
     reason="requires an accelerator whose platform names a graph backend",
 )
+@pytest.mark.skipif(
+    current_platform.is_xpu(),
+    reason="XPU CI's Arc Pro B70 does not reproduce the eager preamble bit for bit",
+)
 def test_graph_matches_eager_tower(asr_server_args, qwen3_asr_distributed_runtime):
     from sglang_omni.models.qwen3_asr.encoder_cuda_graph import eager_preamble
 

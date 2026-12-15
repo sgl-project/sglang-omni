@@ -17,7 +17,7 @@ dependencies = [
     "msgspec",                # msgspec.Struct support
     "typing-extensions>=4.13",
     "numpy>=1.24.0",          # Array operations
-    "pydantic>=2.0.0",        # Data validation and serialization
+    "pydantic>=2.7.0",        # Data validation and serialization
     "PyYAML>=6.0",            # YAML config parsing
     "pybase64>=1.4.0",        # Fast base64 decoding for inline media payloads
     "torch==2.14.1",
@@ -150,6 +150,10 @@ sgl-omni = "sglang_omni.cli:app"
 
 [project.entry-points."sglang.serve_backends"]
 omni = "sglang_omni.cli.sglang_backend:create_backend"
+
+[project.entry-points."sglang.srt.plugins"]
+# Inert unless FISH_THINKER_SRT_INMEMORY is set; registers the Fish Thinker backbone in the spawned SGLang processes.
+fish_realtime_thinker_srt = "sglang_omni.models.fish_realtime.srt_backbone:register_fish_thinker_backbone"
 
 [project.urls]
 Documentation = "https://sgl-project.github.io/sglang-omni/"
