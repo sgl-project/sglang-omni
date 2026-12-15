@@ -667,6 +667,7 @@
 <span class="k">)</span><span class="s2">"</span>
 </pre></div>
 </div>
+<p>For Intel XPU installation and launch, see the <a class="reference internal" href="../other_platforms/installation_xpu.html#cohere-transcribe-2-nano-speech-to-text-single-xpu"><span class="std std-ref">Cohere Transcribe 2 Nano XPU recipe</span></a>.</p>
 </section>
 <section id="server-configuration">
 <h2>Server Configuration<a class="headerlink" href="#server-configuration" title="Link to this heading">#</a></h2>
@@ -971,7 +972,7 @@ python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w
 <section id="known-limitations">
 <h2>Known Limitations<a class="headerlink" href="#known-limitations" title="Link to this heading">#</a></h2>
 <ul class="simple">
-<li><p>The pipeline runs on CUDA GPUs only.</p></li>
+<li><p>The pipeline runs on CUDA GPUs and Intel XPUs.</p></li>
 <li><p>Only verbatim transcripts are served. The checkpoint’s clean transcript mode, word timestamps and forced alignment are not exposed, so <code class="docutils literal notranslate"><span class="pre">srt</span></code> and <code class="docutils literal notranslate"><span class="pre">vtt</span></code> are HTTP 400.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code> is HTTP 400.</p></li>
 <li><p>Live audio through <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> is not supported.</p></li>
