@@ -6,8 +6,8 @@ on:
 
 concurrency:
   # note (fengxiaohu): subsequent label edits must not interrupt approval revocation.
-  group: cancel-pr-workflow-runs-${{ github.event.pull_request.number }}-${{ github.event.action == 'unlabeled' && github.event.label.name == 'ci-approved' && 'revoked' || 'default' }}
-  cancel-in-progress: ${{ !(github.event.action == 'unlabeled' && github.event.label.name == 'ci-approved') }}
+  group: cancel-pr-workflow-runs-${{ github.event.pull_request.number }}-${{ github.event.action == 'unlabeled' && github.event.label.name == 'approved-to-run-ci' && 'revoked' || 'default' }}
+  cancel-in-progress: ${{ !(github.event.action == 'unlabeled' && github.event.label.name == 'approved-to-run-ci') }}
 
 permissions:
   actions: write
@@ -33,7 +33,7 @@ jobs:
           REMOVED_LABEL: ${{ github.event.label.name }}
           LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
-          if [ "${REMOVED_LABEL}" = "ci-approved" ]; then
+          if [ "${REMOVED_LABEL}" = "approved-to-run-ci" ]; then
             workflows='["Omni CI", "CPU CI", "XPU CI", "NPU CI", "Mac CI", "Mac Metal CI"]'
           else
             workflows="$(python .github/scripts/resolve_ci_labels.py workflows-to-cancel --labels-json "${LABELS_JSON}")"

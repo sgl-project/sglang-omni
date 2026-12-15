@@ -152,6 +152,7 @@ func (c *Client) transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 // language and prompt when there are any.
 func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
 	var b bytes.Buffer
+	b.Grow(len(audio) + 1024)
 	w := multipart.NewWriter(&b)
 	h := textproto.MIMEHeader{}
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, name))

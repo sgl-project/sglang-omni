@@ -12,7 +12,7 @@ import pytest
 import requests
 
 from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID
-from benchmarks.eval.benchmark_tts_seedtts import (
+from benchmarks.tasks.tts_seedtts import (
     TtsSeedttsBenchmarkConfig,
     run_tts_seedtts_benchmark,
 )

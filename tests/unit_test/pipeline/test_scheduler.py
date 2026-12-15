@@ -113,6 +113,7 @@ from sglang_omni.scheduling.types import (
     RequestOutput,
     SchedulerOutput,
     SchedulerRequest,
+    speculative_presence_penalty_of,
 )
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.fixtures.pipeline_fakes import DenseModelConfig
@@ -1459,7 +1460,7 @@ def test_enqueue_built_request_admits_an_empty_session_append_with_history(
     scheduler.request_kv_capacity_error = lambda req, **kwargs: (
         capacity_checks.append((req, kwargs)) or None
     )
-    unit = SimpleNamespace(is_enqueued=False)
+    unit = SimpleNamespace(is_enqueued=False, is_draft=False)
     session_request = admission_req("req-append", [1, 2, 3])
 
     def create_session_request(payload, request_data) -> None:
@@ -1468,7 +1469,7 @@ def test_enqueue_built_request_admits_an_empty_session_append_with_history(
     scheduler.session_bridge = SimpleNamespace(
         units_by_request_id={"req-append": unit},
         create_session_request=create_session_request,
-        check_session_capacity=lambda request_id: None,
+        check_session_capacity=lambda request_id, request_data: None,
     )
 
     OmniScheduler.enqueue_built_request(
@@ -1498,7 +1499,7 @@ def test_batch_selection_ends_the_session_unit_the_prefill_budget_refused(
     scheduler.enable_plain_fallback = False
     scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
     scheduler.last_batch = None
-    scheduler.session_bridge = SimpleNamespace()
+    scheduler.session_bridge = SimpleNamespace(units_by_request_id={})
     scheduler.waiting_queue = [
         SimpleNamespace(
             rid=request_id,
@@ -1549,9 +1550,11 @@ def test_enqueue_built_request_reports_a_full_session_capacity_as_overload(
         request_data.req = session_request
 
     scheduler.session_bridge = SimpleNamespace(
-        units_by_request_id={"req-append": SimpleNamespace(is_enqueued=False)},
+        units_by_request_id={
+            "req-append": SimpleNamespace(is_enqueued=False, is_draft=False)
+        },
         create_session_request=create_session_request,
-        check_session_capacity=lambda request_id: capacity_message,
+        check_session_capacity=lambda request_id, request_data: capacity_message,
         release_append_unit=released.append,
     )
 
@@ -3174,7 +3177,17 @@ def test_speculative_step_lengths_survive_the_next_verify_replay() -> None:
         ({"min_p": 0.05}, False, False, None, "min_p"),
         ({"min_p": 0.05, "top_k": 1}, False, False, None, None),
         ({"frequency_penalty": 0.5}, False, False, None, "frequency_penalty"),
+        (
+            {"frequency_penalty": 0.5},
+            False,
+            False,
+            "verify_logits",
+            "frequency_penalty",
+        ),
         ({"presence_penalty": 0.5}, False, False, None, "presence_penalty"),
+        ({"presence_penalty": 0.5}, False, False, "verify_logits", None),
+        ({"presence_penalty": 0.5}, True, False, "verify_logits", "logprobs"),
+        ({"presence_penalty": 0.5}, False, False, "draft_worker", "presence_penalty"),
         ({"repetition_penalty": 1.2}, False, False, None, "repetition_penalty"),
         ({"repetition_penalty": 1.2}, False, False, "draft_worker", None),
         ({"repetition_penalty": 1.2}, False, False, "verify_logits", None),
@@ -3553,6 +3566,72 @@ def test_plain_fallback_admission_preserves_sampling_contract(
         assert expected_fallback_reason in request_data.fallback_reason
     assert request.sampling_params.repetition_penalty == repetition_penalty
     assert request.sampling_params.temperature == normalized_temperature
+
+
+@pytest.mark.parametrize(
+    (
+        "repetition_penalty_owner",
+        "draft_algorithm",
+        "verify_mode",
+        "expected_path",
+        "expected_presence_penalty",
+        "expected_speculative_presence_penalty",
+    ),
+    [
+        ("verify_logits", SpeculativeAlgorithm.DFLASH, "static", "spec", 0.0, 0.5),
+        (None, SpeculativeAlgorithm.DFLASH, "static", "plain", 0.5, 0.0),
+        ("verify_logits", SpeculativeAlgorithm.DSPARK, "compact", "plain", 0.5, 0.0),
+    ],
+)
+def test_spec_admission_takes_presence_penalty_over_from_sglang(
+    monkeypatch: pytest.MonkeyPatch,
+    repetition_penalty_owner: Literal["draft_worker", "verify_logits"] | None,
+    draft_algorithm: SpeculativeAlgorithm,
+    verify_mode: str,
+    expected_path: Literal["plain", "spec"],
+    expected_presence_penalty: float,
+    expected_speculative_presence_penalty: float,
+) -> None:
+    """A request the verify rows penalize hides presence_penalty from SGLang's penalizers, and one that falls back to plain keeps it, so neither path penalizes the same token twice or not at all."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.enable_plain_fallback = True
+    scheduler.max_req_len = 100
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    scheduler.draft_worker = SimpleNamespace()
+    scheduler.draft_algorithm = draft_algorithm
+    scheduler.model_runner = SimpleNamespace(
+        speculative_repetition_penalty_owner=repetition_penalty_owner,
+        speculative_ignores_request_seed=False,
+        verify_rows_take_logits_hooks=lambda requests: False,
+    )
+    request = Req(
+        rid="presence",
+        origin_input_text="",
+        origin_input_ids=[1, 2],
+        sampling_params=SamplingParams(
+            presence_penalty=0.5, min_new_tokens=4, max_new_tokens=8
+        ),
+    )
+    request_data = SGLangARRequestData(req=request)
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override(verify_mode):
+        assert scheduler.select_decode_path(request, request_data) is None
+
+    assert request_data.decode_path == expected_path
+    assert request.sampling_params.presence_penalty == expected_presence_penalty
+    assert (
+        speculative_presence_penalty_of(request)
+        == expected_speculative_presence_penalty
+    )
+    # SGLang's additive table still carries min_new_tokens for the whole batch.
+    assert request.sampling_params.min_new_tokens == 4
+
+    with envs.SGLANG_RAGGED_VERIFY_MODE.override(verify_mode):
+        assert scheduler.select_decode_path(request, request_data) is None
+    assert (
+        speculative_presence_penalty_of(request)
+        == expected_speculative_presence_penalty
+    ), "a second pass read the zeroed field and dropped the penalty"
 
 
 @pytest.mark.parametrize(
@@ -4908,6 +4987,48 @@ def drain_inbox_payloads(scheduler: OmniScheduler) -> list[StagePayload]:
     while not scheduler.inbox.empty():
         payloads.append(scheduler.inbox.get_nowait().data)
     return payloads
+
+
+def test_backlog_keeps_its_admission_slot_at_the_queue_limit() -> None:
+    """Polling a full queue used to reject a request admitted on the previous pass."""
+    scheduler = staging_scheduler(
+        max_queued_requests=3, pending=("a", "b"), request_build_max_pending=2
+    )
+    _, rejected = scheduler.stage_request_build_payloads([new_stage_payload("c")])
+    assert not rejected
+    _, rejected = scheduler.stage_request_build_payloads([])
+    assert not rejected
+    _, rejected = scheduler.stage_request_build_payloads([new_stage_payload("d")])
+    assert stage_ids(rejected) == ["d"]
+    scheduler.pending_request_builds.pop("a")
+    selected, rejected = scheduler.stage_request_build_payloads([])
+    assert stage_ids(selected) == ["c"]
+    assert not rejected
+
+
+def test_early_build_counts_once_before_and_after_handoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An early build could consume the last slot without closing admission."""
+    scheduler = scheduler_with_early_builds(
+        monkeypatch, lambda payload: built_request(payload.request_id)
+    )
+    scheduler.max_queued_requests = 1
+    try:
+        enqueue_new_request(scheduler, "first")
+        scheduler.early_request_build_futures["first"].result(timeout=5)
+        assert scheduler.waiting_queue_is_full()
+        enqueue_new_request(scheduler, "second")
+        assert list(scheduler.early_request_build_futures) == ["first"]
+        first, second = drain_inbox_payloads(scheduler)
+        selected, rejected = scheduler.stage_request_build_payloads([first, second])
+        assert stage_ids(selected) == ["first"]
+        assert stage_ids(rejected) == ["second"]
+        scheduler.process_input_requests([first])
+        assert [request.rid for request in scheduler.waiting_queue] == ["first"]
+        assert scheduler.queued_admission_count() == 1
+    finally:
+        scheduler.request_build_executor.shutdown()
 
 
 def test_an_early_request_build_starts_on_arrival_and_the_loop_takes_it(
@@ -6822,6 +6943,24 @@ def test_omni_scheduler_result_adapter_failure_emits_error_without_raise(
     assert request_data.decode_input_embeds is None
     assert req.omni_data is None
     assert request_data.req is req
+
+
+def test_a_draft_unit_reports_no_error_to_the_client() -> None:
+    """An error on a draft unit stays inside; the same error on a real unit goes out."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.is_entry_rank = True
+    scheduler.outbox = Queue()
+    scheduler.session_bridge = SimpleNamespace(
+        units_by_request_id={"draft": SimpleNamespace(is_draft=True)}
+    )
+    error = RuntimeError("forward failed")
+
+    OmniScheduler.emit_request_error(scheduler, "draft", error)
+    OmniScheduler.emit_request_error(scheduler, "real", error)
+
+    message = scheduler.outbox.get_nowait()
+    assert (message.request_id, message.type, message.data) == ("real", "error", error)
+    assert scheduler.outbox.empty()
 
 
 def test_omni_scheduler_running_abort_does_not_leak_prefill_dedup_state(
