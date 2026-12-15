@@ -6,7 +6,7 @@ The [Index-Translate](https://huggingface.co/collections/IndexTeam/index-transla
 |---|---|---|---|
 | Index-Echo-S2TT-2B, Index-Echo-S2TT-9B-FP8 | Speech to text with sentence timestamps | `/v1/audio/translations`, `/v1/audio/transcriptions` | Single AR stage using the Qwen3-Omni audio tower, audio connector and Qwen3.5 decoder |
 | Index-Translate-Omni 2B-FP8, 9B-FP8, 35B-A3B FP8 | Text, audio or image to text | `/v1/chat/completions` for text and image; audio endpoints for speech | Five-stage pipeline: preprocessing, image encoder, audio encoder, merge, language-only thinker |
-| Index-Echo-S2ST-2B | Speech to translated speech and text | `/generate` | Serialized stage wrapping the released PyTorch ST LM, Hidden2CV and CosyVoice3 pipeline |
+| Index-Echo-S2ST-2B, Index-Echo-S2ST-9B | Speech to translated speech and text | `/generate` | Serialized stage wrapping the released PyTorch ST LM, Hidden2CV and CosyVoice3 pipeline |
 
 All checkpoints are Apache-2.0. The model cards are linked from the [Index-Translate collection](https://huggingface.co/collections/IndexTeam/index-translate) and the [ModelScope collection](https://www.modelscope.cn/collections/IndexTeam/Index-Translate).
 
@@ -54,6 +54,8 @@ sgl-omni serve \
   --model-path /path/to/Index-Echo-S2ST-2B \
   --port 8004
 ```
+
+The 2B package fits a 16 GB card. The 9B package uses `examples/configs/index_s2st_9b.yaml` and needs at least 24 GB of VRAM per its model card.
 
 ## Speech Translation
 

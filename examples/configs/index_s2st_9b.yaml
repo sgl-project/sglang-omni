@@ -1,0 +1,6 @@
+config_cls: IndexS2STPipelineConfig
+model_path: Index-Echo-S2ST-9B
+
+stages:
+  s2st:
+    gpu: 0

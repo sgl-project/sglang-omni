@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Official-runtime adapter for the Index-Echo S2ST 2B package.
+"""Official-runtime adapter for the Index-Echo S2ST packages.
 
 The released S2ST package is a self-contained PyTorch pipeline:
-ST LM (2B, audio tower and connector) -> Hidden2CV mapper -> CosyVoice3.
+ST LM (audio tower and connector) -> Hidden2CV mapper -> CosyVoice3.
 This adapter loads that package unchanged and turns one request into one
 waveform. It is deliberately a single serialized executor: the pipeline keeps
 its own KV-free PyTorch state and is not written for concurrent calls.
