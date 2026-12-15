@@ -15,12 +15,12 @@ import soundfile as sf
 import torch
 
 from sglang_omni.admission import QueueFullError
-from sglang_omni.models.amphionlive.spec import (
+from sglang_omni.models.amphionlive.frame_payloads import (
     PCM16_BYTES_PER_SAMPLE,
-    DecodePresetSpec,
     ReplyDoneReason,
     ToolCallPayload,
 )
+from sglang_omni.models.amphionlive.spec import DecodePresetSpec
 from sglang_omni.preprocessing.numerals import (
     EnglishNumerals,
     chinese_digits,

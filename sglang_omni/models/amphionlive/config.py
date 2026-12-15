@@ -16,14 +16,13 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
-from sglang_omni.models.amphionlive.spec import (
-    DEFAULT_MAX_PATCHES,
+from sglang_omni.models.amphionlive.frame_payloads import (
     MAX_SPEECH_GRACE_FRAMES,
     OUTPUT_SAMPLE_RATE_HZ,
-    PromptLanguage,
-    SessionMode,
-    YieldReadoutMode,
 )
+from sglang_omni.models.amphionlive.prompt_layout import SessionMode
+from sglang_omni.models.amphionlive.prompt_profiles import PromptLanguage
+from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES, YieldReadoutMode
 
 AMPHIONLIVE_ARCHITECTURE = "AmphionLiveForConditionalGeneration"
 AMPHIONLIVE_PACKAGE = "sglang_omni.models.amphionlive"

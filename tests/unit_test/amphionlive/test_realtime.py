@@ -22,7 +22,14 @@ from sglang_omni.models.amphionlive.config import (
     AmphionLive17BPipelineConfig,
     AmphionLivePipelineConfig,
 )
-from sglang_omni.models.amphionlive.perception import (
+from sglang_omni.models.amphionlive.frame_payloads import (
+    AMPHIONLIVE_OUTPUT_FORMAT,
+    FRAME_DURATION_MS,
+    FRAME_SAMPLES,
+    OUTPUT_SAMPLE_RATE_HZ,
+    PCM16_BYTES_PER_SAMPLE,
+)
+from sglang_omni.models.amphionlive.perception_audio import (
     LISTENING_RMS_THRESHOLD,
     TALKING_OVER_RMS_THRESHOLD,
     SpeechActivityDetector,
@@ -35,13 +42,6 @@ from sglang_omni.models.amphionlive.realtime import (
     decode_reference_wav_to_pcm16,
     discover_packaged_voices,
     native_terminal_for_reason,
-)
-from sglang_omni.models.amphionlive.spec import (
-    AMPHIONLIVE_OUTPUT_FORMAT,
-    FRAME_DURATION_MS,
-    FRAME_SAMPLES,
-    OUTPUT_SAMPLE_RATE_HZ,
-    PCM16_BYTES_PER_SAMPLE,
 )
 from sglang_omni.models.amphionlive.talker_utils import resolve_voice_path
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY

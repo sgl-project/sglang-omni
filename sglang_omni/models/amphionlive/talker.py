@@ -10,16 +10,15 @@ from dataclasses import dataclass, replace
 from importlib import import_module
 
 from sglang_omni.models.amphionlive.config import DEFAULT_MAX_SESSIONS
-from sglang_omni.models.amphionlive.spec import (
+from sglang_omni.models.amphionlive.frame_payloads import (
     AMPHIONLIVE_OUTPUT_FORMAT,
-    DEFAULT_MAX_PATCHES,
     FRAME_DURATION_MS,
     ReplyDoneReason,
     TalkerStepPayload,
     ThinkerFramePayload,
-    require_float,
-    require_int,
 )
+from sglang_omni.models.amphionlive.json_fields import require_float, require_int
+from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES
 from sglang_omni.models.amphionlive.talker_async import (
     DEFAULT_RUN_AHEAD_MS,
     AsyncTalkerBackend,

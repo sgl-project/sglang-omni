@@ -11,11 +11,11 @@ import pytest
 import torch
 
 from sglang_omni.models.amphionlive.config import DEFAULT_VOICE
+from sglang_omni.models.amphionlive.json_fields import JsonObject
 from sglang_omni.models.amphionlive.native_talker import (
     AmphionLiveVoiceCache,
     NativeDotsTalkerBackend,
 )
-from sglang_omni.models.amphionlive.spec import JsonObject
 from sglang_omni.models.amphionlive.talker import TalkerHooks
 from sglang_omni.models.amphionlive.talker_async import AsyncTalkerBackend
 from sglang_omni.models.amphionlive.talker_utils import (

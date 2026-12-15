@@ -9,7 +9,6 @@ import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.hf_transformers import get_tokenizer
-from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
@@ -28,28 +27,23 @@ from sglang_omni.models.amphionlive.config import (
     thinker_server_defaults,
 )
 from sglang_omni.models.amphionlive.fusion import DuplexHeads
+from sglang_omni.models.amphionlive.prefill_fusion import AmphionLiveUnitRequestData
+from sglang_omni.models.amphionlive.prompt_layout import SessionPromptLayout
 from sglang_omni.models.amphionlive.session_adapters import AmphionLiveThinkerAdapter
-from sglang_omni.models.amphionlive.spec import (
-    FRAME_DURATION_MS,
-    AmphionLiveSpec,
-    SessionPromptLayout,
-)
-from sglang_omni.models.amphionlive.thinker import (
+from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
+from sglang_omni.models.amphionlive.thinker import AmphionLiveThinkerRunner
+from sglang_omni.models.amphionlive.thinker_backbone import (
     AMPHIONLIVE_QWEN3_ARCH,
     AMPHIONLIVE_QWEN35_ARCH,
     HYBRID_DECODE_GRAPH_BUFFER_SLOTS,
     AmphionLiveBackboneModel,
-    AmphionLiveThinkerRunner,
     DecodeEmbeddingBufferMixin,
     register_amphionlive_models,
 )
-from sglang_omni.models.amphionlive.thinker_state import (
-    RECENT_USER_HISTORY_FRAMES,
-    AmphionLiveSessionState,
-    AmphionLiveUnitRequestData,
+from sglang_omni.models.amphionlive.thinker_warmup import (
+    DEFAULT_OPENING_SYSTEM_TOKENS,
+    ThinkerWarmupMixin,
 )
-from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -61,7 +55,6 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.utils.device import resolve_concrete_device
 
 DEFAULT_CONTEXT_LENGTH = 16384
-DEFAULT_OPENING_SYSTEM_TOKENS = 24
 EngineOverrideValue = str | int | float | bool | list[int] | list[str] | None
 
 
@@ -87,7 +80,9 @@ def build_hybrid_decode_cuda_graph_bs(max_batch_size: int) -> list[int]:
     return capped_buckets(candidates, target_cap)
 
 
-class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
+class AmphionLiveThinkerEngineBuilder(
+    ThinkerWarmupMixin, SGLangGenerationEngineBuilder
+):
     """Build the SGLang-Omni Stage 1 Thinker scheduler for Qwen3.5 9B and Qwen3 4B/1.7B."""
 
     model_name: str = "AmphionLive Thinker"
@@ -277,137 +272,6 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             else:
                 pass
             self.warm_up_sessions(scheduler)
-
-    def prepare_warmup_replay(
-        self,
-        state: AmphionLiveSessionState,
-        replay_frames: int,
-        max_input_tokens: int,
-    ) -> bool:
-        """Stop before the next replay exceeds the session context or scheduler KV limit."""
-        frame_tokens, burst_tokens = self.adapter.next_frame_token_counts(state)
-        positions = state.position_count + replay_frames + frame_tokens
-        if (
-            positions + burst_tokens > self.adapter.context_length
-            or positions >= max_input_tokens
-        ):
-            return False
-        else:
-            _, embedding, _ = state.recent_users[-1]
-            state.pending_replay_users = [embedding] * replay_frames
-            return True
-
-    @torch.inference_mode()
-    def warm_up_sessions(
-        self, scheduler: OmniScheduler[AmphionLiveUnitRequestData]
-    ) -> None:
-        bridge = scheduler.session_bridge
-        assert bridge is not None
-        frame = torch.zeros(self.spec.encoder_dim)
-        for batch_size in range(1, min(2, self.max_open_sessions) + 1):
-            identities = [
-                SessionIdentity(f"thinker-warmup-{batch_size}-{row}")
-                for row in range(batch_size)
-            ]
-            request = OmniRequest(
-                inputs=None,
-                params={
-                    "system_ids": [self.spec.pad_token_id]
-                    * DEFAULT_OPENING_SYSTEM_TOKENS
-                },
-            )
-            try:
-                for identity in identities:
-                    bridge.apply_operation(
-                        StagePayload(identity.id, request, None),
-                        SessionOperation("open", identity, ("thinker",)),
-                    )
-                warm_replay = self.spec.is_hybrid_backbone and batch_size == 1
-                # note (yutong): Replay can include the entire history plus the yield slot before the current frame.
-                warmup_frames = RECENT_USER_HISTORY_FRAMES + 2 if warm_replay else 2
-                for sequence in range(
-                    -1 if self.spec.is_hybrid_backbone else 0, warmup_frames
-                ):
-                    if sequence >= 2 and not self.prepare_warmup_replay(
-                        self.adapter.states[identities[0]],
-                        sequence,
-                        scheduler.max_req_input_len,
-                    ):
-                        break
-                    else:
-                        pass
-                    chunk = TimedChunk(
-                        "audio",
-                        sequence * FRAME_DURATION_MS,
-                        FRAME_DURATION_MS,
-                        sequence,
-                        b"",
-                        "pcm16",
-                    )
-                    for identity in identities:
-                        payload = StagePayload(
-                            f"{identity.id}-{sequence}",
-                            request,
-                            {"encoder_frame": frame},
-                        )
-                        if sequence < 0:
-                            payload.request_id = identity.id
-                            opening_unit = bridge.units_by_request_id[identity.id]
-                            unit_request = self.adapter.build(
-                                identity, opening_unit.chunk, payload
-                            )
-                            scheduler.enqueue_built_request(
-                                payload, False, unit_request
-                            )
-                            continue
-                        else:
-                            pass
-                        unit = bridge.accept(
-                            payload,
-                            SessionOperation("append", identity, ("thinker",), chunk),
-                        )
-                        bridge.prepare_unit(unit, payload)
-                        unit_request = self.adapter.build(identity, chunk, payload)
-                        unit_request.req.sampling_params.max_new_tokens = 1
-                        scheduler.enqueue_built_request(payload, False, unit_request)
-                    batch = scheduler.get_next_batch_to_run()
-                    if batch is None or len(batch.reqs) != batch_size:
-                        raise RuntimeError(
-                            f"Thinker warmup could not schedule batch of {batch_size}"
-                        )
-                    else:
-                        scheduler.cur_batch = batch
-                    result = scheduler.run_batch(batch)
-                    if not isinstance(result, GenerationBatchResult):
-                        raise RuntimeError("Thinker warmup forward failed")
-                    else:
-                        scheduler.process_batch_result(batch, result)
-                    scheduler.last_batch = batch
-                    completed = set()
-                    while not scheduler.outbox.empty():
-                        message = scheduler.outbox.get_nowait()
-                        if message.type == "error":
-                            raise RuntimeError(f"Thinker warmup failed: {message.data}")
-                        elif message.type == "result":
-                            completed.add(message.request_id)
-                        else:
-                            pass
-                    if completed != {
-                        (identity.id if sequence < 0 else f"{identity.id}-{sequence}")
-                        for identity in identities
-                    }:
-                        raise RuntimeError(
-                            "Thinker warmup did not finish all session units"
-                        )
-                    else:
-                        for request_id in completed:
-                            scheduler.completed_request_ids.pop(request_id, None)
-                if scheduler.get_next_batch_to_run() is not None:
-                    raise RuntimeError("Unexpected pending batch after Thinker warmup")
-                else:
-                    scheduler.last_batch = scheduler.cur_batch = None
-            finally:
-                bridge.close_open_sessions()
 
     def build_runtime(
         self,

@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Audio frame constants and payloads shared by AmphionLive stages."""
+
+from __future__ import annotations
+
+from typing import Literal, NotRequired, TypedDict
+
+INPUT_SAMPLE_RATE_HZ = 16000
+OUTPUT_SAMPLE_RATE_HZ = 48000
+MAX_SPEECH_GRACE_FRAMES = 20
+FRAME_DURATION_MS = 80
+FRAME_SAMPLES = 1280
+PCM16_BYTES_PER_SAMPLE = 2
+PCM16_AMPLITUDE_SCALE = 32768.0
+
+AMPHIONLIVE_INSERT_FORMAT = "amphionlive_insert"
+AMPHIONLIVE_OUTPUT_FORMAT = "amphionlive"
+TALKER_SPEAKING_CONTROL_TYPE = "amphionlive.talker_speaking"
+
+ReplyDoneReason = Literal[
+    "eos",
+    "yield",
+    "next_reply",
+    "session_end",
+    "cut",
+    "max_patches",
+    "eos_drain_timeout",
+]
+
+
+class ToolCallPayload(TypedDict):
+    name: str
+    arguments: dict[str, str]
+    text: str
+    delegate_mode: NotRequired[str]
+
+
+class AmphionLiveFramePayload(TypedDict):
+    frame_index: int
+    reply_id: int | None
+    reply_started: bool
+    reply_forced: bool
+    reply_text_delta: str
+    reply_text: str
+    reply_finished: bool
+    reply_done_reason: ReplyDoneReason | None
+    previous_reply_finished: bool
+    previous_reply_id: int | None
+    previous_reply_text: str
+    previous_reply_done_reason: ReplyDoneReason | None
+    yield_fired: bool
+    yield_prob: float
+    tool_calls: list[ToolCallPayload]
+    micro_timings: dict[str, float]
+
+
+class ThinkerFramePayload(AmphionLiveFramePayload):
+    eos: bool
+    speech_delay_frames: int
+    reply_token_id: int | None
+
+
+class TalkerStepPayload(AmphionLiveFramePayload):
+    talker_speaking: bool
+    pcm_patches: list[bytes]
+    output_sample_rate_hz: int

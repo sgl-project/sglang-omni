@@ -16,20 +16,16 @@ from sglang.srt.model_executor.forward_batch_info import (
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM as SGLangQwen3ForCausalLM
 from sglang.srt.models.qwen3_5_text import Qwen3_5ForCausalLM as SGLangQwen35ForCausalLM
 
-from sglang_omni.models.amphionlive.fusion import (
-    YIELD_CONTROL_SLOT,
-    AudioProjector,
-    DuplexHeads,
-    UserChannelFusion,
-)
+from sglang_omni.models.amphionlive.fusion import YIELD_CONTROL_SLOT, DuplexHeads
+from sglang_omni.models.amphionlive.reply_text import checked_tool_call
 from sglang_omni.models.amphionlive.spec import YieldAudioSpec
-from sglang_omni.models.amphionlive.thinker import (
+from sglang_omni.models.amphionlive.thinker_backbone import (
     DUPLEX_HEAD_WEIGHT_PREFIXES,
     AmphionLiveQwen3ForCausalLM,
     AmphionLiveQwen35ForCausalLM,
     is_duplex_head_weight_name,
 )
-from sglang_omni.models.amphionlive.thinker_state import checked_tool_call
+from sglang_omni.models.amphionlive.user_fusion import AudioProjector, UserChannelFusion
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 

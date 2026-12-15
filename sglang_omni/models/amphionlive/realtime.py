@@ -23,7 +23,7 @@ from sglang_omni.models.amphionlive.config import (
     THINKER_STAGE,
     AmphionLivePipelineConfig,
 )
-from sglang_omni.models.amphionlive.spec import (
+from sglang_omni.models.amphionlive.frame_payloads import (
     AMPHIONLIVE_INSERT_FORMAT,
     FRAME_DURATION_MS,
     INPUT_SAMPLE_RATE_HZ,
@@ -31,8 +31,8 @@ from sglang_omni.models.amphionlive.spec import (
     TALKER_SPEAKING_CONTROL_TYPE,
     ReplyDoneReason,
     TalkerStepPayload,
-    require_int,
 )
+from sglang_omni.models.amphionlive.json_fields import require_int
 from sglang_omni.models.amphionlive.talker_utils import (
     VOICE_FILENAME_SUFFIXES,
     decode_voice_clone_pcm16,
@@ -382,9 +382,6 @@ def build_session_request(
         "mode": pipeline_config.default_mode,
         "prompt_language": pipeline_config.default_prompt_language,
         "instructions": session_config.get("instructions"),
-        "base_prompt": True,
-        "memories": [],
-        "without_tools": [],
         "voice": "clone" if voice_sample_pcm16 is not None else selected_voice,
         "voice_sample_pcm16": voice_sample_pcm16,
         "decode": pipeline_config.decode.to_override_dict(),
