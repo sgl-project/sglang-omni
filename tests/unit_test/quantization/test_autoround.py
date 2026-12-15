@@ -275,9 +275,7 @@ class TestStageModuleExclusions:
         assert quant_config["modules_to_not_convert"] == ["tts", "lm_head"]
 
     def test_dotted_prefix_entry_is_rewritten_too(self) -> None:
-        from sglang_omni.quantization import (
-            normalize_stage_module_exclusions,
-        )
+        from sglang_omni.quantization import normalize_stage_module_exclusions
 
         quant_config = {
             "quant_method": "awq",
@@ -288,9 +286,7 @@ class TestStageModuleExclusions:
         assert quant_config["modules_to_not_convert"] == ["model", "lm_head"]
 
     def test_rewrite_deduplicates_repeated_entries(self) -> None:
-        from sglang_omni.quantization import (
-            normalize_stage_module_exclusions,
-        )
+        from sglang_omni.quantization import normalize_stage_module_exclusions
 
         quant_config = {
             "quant_method": "awq",
@@ -344,9 +340,7 @@ class TestStageModuleExclusions:
         )
 
     def test_list_without_stage_entry_is_unchanged(self) -> None:
-        from sglang_omni.quantization import (
-            normalize_stage_module_exclusions,
-        )
+        from sglang_omni.quantization import normalize_stage_module_exclusions
 
         quant_config = {
             "quant_method": "awq",
