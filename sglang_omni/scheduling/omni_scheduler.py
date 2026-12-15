@@ -147,7 +147,6 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.scheduling.beam_search import (
     OmniBeamCoordinator,
-    admission_rows,
     beam_hypotheses,
     install_encoder_beam_tail,
     strip_encoder_beam_tail,
@@ -244,15 +243,7 @@ class SessionCapacityPrefillAdder(SessionPrefillAdder):
         raise NotImplementedError
 
     def is_capacity_refusal(self, req: Req, result: AddReqResult) -> bool:
-        if result == AddReqResult.NO_TOKEN:
-            return True
-        elif result == AddReqResult.OTHER and isinstance(self, BeamPrefillAdder):
-            return (
-                self.free_request_rows is not None
-                and admission_rows(req) > self.free_request_rows
-            )
-        else:
-            return False
+        return result == AddReqResult.NO_TOKEN
 
     def add_one_req(
         self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
@@ -307,13 +298,6 @@ class SessionRetryPrefillAdder(SessionCapacityPrefillAdder):
             pass
         return AddReqResult.CONTINUE
 
-
-class SessionBeamCapacityPrefillAdder(SessionCapacityPrefillAdder, BeamPrefillAdder):
-    """Combine session capacity deadlines with beam row reservations."""
-
-
-class SessionBeamRetryPrefillAdder(SessionRetryPrefillAdder, BeamPrefillAdder):
-    """Retry eligible session work without spending beam member rows."""
 
 
 @dataclass(kw_only=True)
@@ -3380,7 +3364,9 @@ class OmniScheduler(Generic[RequestDataT]):
         """Terminate affected sessions when the next decode cannot fit."""
         bridge = self.session_bridge
         if bridge is None or not any(
-            request.rid in bridge.units_by_request_id for request in batch.reqs
+            (active_unit := bridge.units_by_request_id.get(request.rid)) is not None
+            and not active_unit.is_draft
+            for request in batch.reqs
         ):
             return True
         else:
@@ -3411,13 +3397,15 @@ class OmniScheduler(Generic[RequestDataT]):
             if batch.is_empty() or batch.check_decode_mem():
                 break
             elif not any(
-                active.rid in bridge.units_by_request_id for active in batch.reqs
+                (active_unit := bridge.units_by_request_id.get(active.rid)) is not None
+                and not active_unit.is_draft
+                for active in batch.reqs
             ):
                 return True
             else:
                 pass
             unit = self.active_session_unit(request.rid)
-            if unit is None:
+            if unit is None or unit.is_draft:
                 request_index = batch.reqs.index(request)
                 if request.beam_group is not None:
                     request.to_finish = FINISH_ABORT(
@@ -3765,25 +3753,12 @@ class OmniScheduler(Generic[RequestDataT]):
                     move(list(path_queue), waiting_queue)
 
     def get_prefill_adder_class(self) -> type[PrefillAdder]:
-        has_live_beams = (
-            self.beam_coordinator is not None and self.beam_coordinator.has_live_groups
-        )
         if self.is_retrying_session_prefill:
             # note (yujiacheng): native has finished sorting before it asks for the adder.
             self.session_prefill_row_cache = (-1, -1, 0)
-            adder_class = (
-                SessionBeamRetryPrefillAdder
-                if has_live_beams
-                else SessionRetryPrefillAdder
-            )
+            adder_class = SessionRetryPrefillAdder
         elif self.session_bridge is not None:
-            adder_class = (
-                SessionBeamCapacityPrefillAdder
-                if has_live_beams
-                else SessionCapacityPrefillAdder
-            )
-        elif has_live_beams:
-            return BeamPrefillAdder
+            adder_class = SessionCapacityPrefillAdder
         else:
             return _Upstream.get_prefill_adder_class(self)
 

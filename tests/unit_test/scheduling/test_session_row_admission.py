@@ -2323,3 +2323,26 @@ def test_session_prefill_adder_marks_a_unit_refused_for_kv_with_nothing_running(
         session_unit.omni_data.kv_admission_refused is refused
     ), "every admission attempt rewrites the mark"
     assert not plain_request.omni_data.kv_admission_refused
+
+
+def test_relieve_session_capacity_retracts_draft_without_killing_session(
+    pressured_scheduler: OmniScheduler,
+) -> None:
+    """A decode shortfall caused by a draft session row retracts the draft instead of killing the live session."""
+    scheduler = pressured_scheduler
+    batch = scheduler.running_batch
+    victim_unit = scheduler.session_bridge.units_by_request_id["victim"]
+    victim_unit.is_draft = True
+    requeued: list[tuple[str, bool]] = []
+    scheduler._add_request_to_queue = (  # noqa: leading-underscore
+        lambda req, is_retracted=False: requeued.append((req.rid, is_retracted))
+    )
+
+    assert not batch.check_decode_mem()
+    assert scheduler.relieve_session_capacity(batch)
+
+    assert [request.rid for request in batch.reqs] == ["survivor"]
+    assert requeued == [("victim", True)]
+    assert scheduler.outbox.empty()
+    assert "victim" in scheduler.session_bridge.sessions
+    assert scheduler.session_controller.get("victim") is not None

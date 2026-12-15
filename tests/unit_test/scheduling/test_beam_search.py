@@ -1160,86 +1160,57 @@ def test_prefill_admission_keeps_rows_for_the_member_rows_of_admitted_leaders(
 
 @pytest.mark.parametrize("has_session_bridge", [False, True])
 def test_scheduler_prefill_keeps_beam_member_rows(
-    monkeypatch: pytest.MonkeyPatch, has_session_bridge: bool
+    monkeypatch: pytest.MonkeyPatch,
+    single_gpu_runtime: None,
+    has_session_bridge: bool,
 ) -> None:
     """The scheduler must preserve beam member rows even when session admission is enabled."""
-
-    def add_one_req(adder, req, has_chunked_req, truncation_align_size):
-        adder.can_run_list.append(req)
-        return AddReqResult.CONTINUE
-
-    monkeypatch.setattr(PrefillAdder, "add_one_req", add_one_req)
-    scheduler = object.__new__(OmniScheduler)
-    scheduler.is_retrying_session_prefill = False
-    scheduler.session_bridge = object() if has_session_bridge else None
-    scheduler.beam_coordinator = SimpleNamespace(has_live_groups=True)
-    refused = []
-    scheduler.start_session_capacity_wait = refused.append
-    scheduler.session_prefill_refusals = set()
-    adder = object.__new__(scheduler.get_prefill_adder_class())
-    adder.can_run_list = []
-    adder.running_batch = SimpleNamespace(reqs=[])
-    adder.tree_cache = SimpleNamespace(
-        req_to_token_pool=SimpleNamespace(available_size=lambda: 5)
+    monkeypatch.setattr(
+        upstream_scheduler,
+        "get_parallel",
+        lambda: SimpleNamespace(pp_max_micro_batch_size=64),
+    )
+    coordinator = make_coordinator()
+    coordinator.attach_group(
+        make_leader(),
+        BeamSearchSettings(beam_width=2, diversity_rate=0.0, logit_rules=None),
+    )
+    running_batch = SimpleNamespace(reqs=[])
+    scheduler = SimpleNamespace(
+        enable_plain_fallback=False,
+        continuation_aware_admission=True,
+        session_prefill_row_cache=None,
+        waiting_queue=[],
+        session_bridge=(
+            SimpleNamespace(count_row_reusing_requests=lambda waiting, free: 0)
+            if has_session_bridge
+            else None
+        ),
+        beam_coordinator=coordinator,
+        running_batch=running_batch,
+        req_to_token_pool=SimpleNamespace(available_size=lambda: 5),
     )
     leader = admission_candidate(5)
     fresh = admission_candidate(None)
-    fresh.rid = "session"
+    can_run_list: list[SimpleNamespace] = []
 
-    assert adder.add_one_req(leader, False, None) == AddReqResult.CONTINUE
-    assert adder.add_one_req(fresh, False, None) == AddReqResult.OTHER
-    assert adder.can_run_list == [leader]
-    assert refused == (["session"] if has_session_bridge else [])
+    for req in (leader, fresh):
+        if len(can_run_list) >= OmniScheduler.get_num_allocatable_reqs(
+            scheduler,
+            len(running_batch.reqs),
+            None if req.beam_group is None else req.beam_group.beam_width,
+            running_batch=running_batch,
+            admitted_reqs=can_run_list,
+        ):
+            break
+        else:
+            can_run_list.append(req)
 
-
-def test_session_retry_bypasses_beam_row_refusal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A beam-row-blocked first turn must not hold up a continuation with a retained row."""
-
-    def add_one_req(adder, req, has_chunked_req, truncation_align_size):
-        adder.can_run_list.append(req)
-        return AddReqResult.CONTINUE
-
-    monkeypatch.setattr(PrefillAdder, "add_one_req", add_one_req)
-    scheduler = object.__new__(OmniScheduler)
-    scheduler.is_retrying_session_prefill = True
-    scheduler.session_bridge = object()
-    scheduler.beam_coordinator = SimpleNamespace(has_live_groups=True)
-    refused = []
-    scheduler.start_session_capacity_wait = refused.append
-    scheduler.session_prefill_refusals = set()
-    adder = object.__new__(scheduler.get_prefill_adder_class())
-    adder.can_run_list = []
-    adder.running_batch = SimpleNamespace(reqs=[], batch_is_full=False)
-    adder.tree_cache = SimpleNamespace(
-        disable=True, req_to_token_pool=SimpleNamespace(available_size=lambda: 5)
-    )
-    adder.req_states = None
-    adder.waiting_queue_len = 3
-    leader, fresh, continuation = (
-        admission_candidate(5),
-        admission_candidate(None),
-        admission_candidate(None),
-    )
-    for name, request in (("beam", leader), ("fresh", fresh), ("held", continuation)):
-        request.rid = name
-        request.session = None
-        request.sampling_params = SimpleNamespace(ignore_eos=False)
-        request.kv.mamba_cow_src_index = None
-        request.kv.mamba_needs_clear = False
-        request.kv.holds_mamba = False
-    continuation.kv.holds_kv = True
-
-    assert adder.add_one_req(leader, False, None) == AddReqResult.CONTINUE
-    assert adder.add_one_req(fresh, False, None) == AddReqResult.CONTINUE
-    assert adder.add_one_req(continuation, False, None) == AddReqResult.CONTINUE
-    assert adder.can_run_list == [leader, continuation]
-    assert refused == ["fresh"]
+    assert can_run_list == [leader]
 
 
 @pytest.mark.parametrize("retry", [False, True])
-def test_session_beam_prefill_keeps_non_capacity_native_stop(
+def test_session_prefill_keeps_non_capacity_native_stop(
     monkeypatch: pytest.MonkeyPatch, retry: bool
 ) -> None:
     """An upstream non-capacity stop must not start a session deadline or be bypassed."""
