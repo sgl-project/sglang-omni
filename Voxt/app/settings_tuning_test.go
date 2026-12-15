@@ -177,3 +177,25 @@ func TestTuningTextInTips(t *testing.T) {
 		}
 	}
 }
+
+// TestUnitsLineUp: units of different widths start at the same x, so the
+// number fields before them line up.
+func TestUnitsLineUp(t *testing.T) {
+	for path, units := range map[string][]string{
+		"/settings/experimental": {"s", "ms", "words"},
+		"/settings/audio":        {"MB", "min"},
+	} {
+		a, _, tt := newTestApp(t)
+		a.navigate(path)
+		frames(tt)
+		first, ok := tt.Find(units[0])
+		if !ok {
+			t.Fatalf("%s: no unit %s: %q", path, units[0], firstTexts(tt))
+		}
+		for _, unit := range units[1:] {
+			if got, ok := tt.Find(unit); !ok || got.X != first.X {
+				t.Errorf("%s: unit %s at %v (found %v), %s at %v", path, unit, got.X, ok, units[0], first.X)
+			}
+		}
+	}
+}

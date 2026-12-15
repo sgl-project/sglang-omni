@@ -36,7 +36,7 @@ func modelFolderRows(c *ui.Context, state settingsStorageViewState, actions sett
 	if len(state.ModelUsage) == 0 {
 		return
 	}
-	ui.Grid(c.Key("st-models-use")).ColumnTracks(ui.Fr(1), ui.Fixed(px(t, 90)), ui.Fixed(px(t, 80))).GapX(px(t, sp3)).GapY(px(t, 6)).AlignItems(ui.Center).Children(func() {
+	ui.Grid(c.Key("st-models-use")).ColumnTracks(ui.Fr(1), ui.Fixed(px(t, 90)), ui.Fixed(storageButtonWidth(c))).GapX(px(t, sp3)).GapY(px(t, 6)).AlignItems(ui.Center).Children(func() {
 		for _, row := range state.ModelUsage {
 			ui.Text(c, row.Title)
 			ui.Text(c, row.Size).TextColor(t.TextMuted).TextAlign(ui.End)

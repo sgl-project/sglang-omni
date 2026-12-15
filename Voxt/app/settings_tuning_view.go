@@ -17,11 +17,14 @@ type tuningActions interface {
 func tuningSettings(c *ui.Context, groups []tuningGroupViewState, actions tuningActions) {
 	t := c.Theme()
 	changed := false
+	var units []string
 	for _, g := range groups {
 		for _, row := range g.Rows {
 			changed = changed || row.Changed
+			units = append(units, row.Unit)
 		}
 	}
+	unitWidth := widestText(c, px(t, fsCaption), units...)
 	for gi, g := range groups {
 		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Children(func() { sectionTitleTip(c, g.Title, g.Note) })
@@ -38,9 +41,7 @@ func tuningSettings(c *ui.Context, groups []tuningGroupViewState, actions tuning
 					if numberInput(c.Key("tuning-"+row.Key+"-n"), &v, row.Lo, row.Hi, row.Step, numOpts{Label: row.Title}) {
 						actions.setTuning(row.Key, v, false, "")
 					}
-					if row.Unit != "" {
-						caption(c, row.Unit)
-					}
+					unitCaption(c, row.Unit, unitWidth)
 				case "switch":
 					on := row.On
 					if ui.Switch(c.Key("tuning-"+row.Key+"-s"), &on).Label(row.Title).Changed() {
@@ -48,7 +49,7 @@ func tuningSettings(c *ui.Context, groups []tuningGroupViewState, actions tuning
 					}
 				default:
 					choice := row.Choice
-					if ui.Select(c.Key("tuning-"+row.Key+"-c"), &choice, row.Options).Label(row.Title).Width(px(t, 160)).Changed() {
+					if ui.Select(c.Key("tuning-"+row.Key+"-c"), &choice, row.Options).Label(row.Title).Width(px(t, numberInputWidth+sp2) + unitWidth).Changed() {
 						actions.setTuning(row.Key, 0, false, choice)
 					}
 				}
