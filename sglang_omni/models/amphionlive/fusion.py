@@ -68,9 +68,9 @@ class AudioProjector(nn.Module):
 
     def __init__(self, input_dim: int, hidden_size: int) -> None:
         super().__init__()
-        self.norm = nn.LayerNorm(input_dim)
-        self.fc1 = nn.Linear(input_dim, hidden_size)
-        self.fc2 = nn.Linear(hidden_size, hidden_size)
+        self.norm: nn.LayerNorm = nn.LayerNorm(input_dim)
+        self.fc1: nn.Linear = nn.Linear(input_dim, hidden_size)
+        self.fc2: nn.Linear = nn.Linear(hidden_size, hidden_size)
 
     def forward(self, encoder_frames: torch.Tensor) -> torch.Tensor:
         hidden_features = self.fc1(self.norm(encoder_frames))
@@ -92,15 +92,17 @@ class BandedWindowLayer(nn.Module):
             raise ValueError("model_dim must be divisible by num_heads")
         else:
             pass
-        self.num_heads = num_heads
-        self.lookback = lookback_frames
-        self.norm1 = nn.LayerNorm(model_dim)
-        self.qkv = nn.Linear(model_dim, 3 * model_dim)
-        self.out_proj = nn.Linear(model_dim, model_dim)
-        self.norm2 = nn.LayerNorm(model_dim)
-        self.linear1 = nn.Linear(model_dim, ffn_dim)
-        self.linear2 = nn.Linear(ffn_dim, model_dim)
-        self.relative_bias = nn.Parameter(torch.zeros(num_heads, lookback_frames + 1))
+        self.num_heads: int = num_heads
+        self.lookback: int = lookback_frames
+        self.norm1: nn.LayerNorm = nn.LayerNorm(model_dim)
+        self.qkv: nn.Linear = nn.Linear(model_dim, 3 * model_dim)
+        self.out_proj: nn.Linear = nn.Linear(model_dim, model_dim)
+        self.norm2: nn.LayerNorm = nn.LayerNorm(model_dim)
+        self.linear1: nn.Linear = nn.Linear(model_dim, ffn_dim)
+        self.linear2: nn.Linear = nn.Linear(ffn_dim, model_dim)
+        self.relative_bias: nn.Parameter = nn.Parameter(
+            torch.zeros(num_heads, lookback_frames + 1)
+        )
 
     def forward(
         self,
@@ -109,29 +111,31 @@ class BandedWindowLayer(nn.Module):
         output_tokens: int | None = None,
         valid_start: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        batch_size, sequence_length, model_dim = sequence_features.shape
-        head_dim = model_dim // self.num_heads
+        batch_size, sequence_length, model_dimension = sequence_features.shape
+        head_dimension = model_dimension // self.num_heads
         if output_tokens is None or output_tokens >= sequence_length:
             query_length = sequence_length
             key_start = 0
-            kv_features = sequence_features
+            key_value_features = sequence_features
         else:
             query_length = output_tokens
             query_start = sequence_length - query_length
             key_start = max(0, query_start - self.lookback)
-            kv_features = sequence_features[:, key_start:]
-        key_length = int(kv_features.shape[1])
-        qkv_projected = (
-            self.qkv(self.norm1(kv_features))
-            .view(batch_size, key_length, 3, self.num_heads, head_dim)
+            key_value_features = sequence_features[:, key_start:]
+        key_length = int(key_value_features.shape[1])
+        projected_queries_keys_values = (
+            self.qkv(self.norm1(key_value_features))
+            .view(batch_size, key_length, 3, self.num_heads, head_dimension)
             .permute(2, 0, 3, 1, 4)
         )
         if query_length < key_length:
-            query = qkv_projected[0][:, :, -query_length:, :]
+            attention_queries = projected_queries_keys_values[0][
+                :, :, -query_length:, :
+            ]
         else:
-            query = qkv_projected[0]
-        key = qkv_projected[1]
-        value = qkv_projected[2]
+            attention_queries = projected_queries_keys_values[0]
+        attention_keys = projected_queries_keys_values[1]
+        attention_values = projected_queries_keys_values[2]
         query_positions = torch.arange(
             sequence_length - query_length,
             sequence_length,
@@ -148,7 +152,7 @@ class BandedWindowLayer(nn.Module):
             (frame_distance < 0) | (frame_distance > self.lookback),
             float("-inf"),
         )
-        attention_mask = attention_bias.to(query.dtype).unsqueeze(0)
+        attention_mask = attention_bias.to(attention_queries.dtype).unsqueeze(0)
         if valid_start is not None:
             invalid_keys = key_positions[None, :] < valid_start[:, None]
             valid_queries = query_positions[None, :] >= valid_start[:, None]
@@ -159,9 +163,9 @@ class BandedWindowLayer(nn.Module):
         else:
             pass
         attention_output = F.scaled_dot_product_attention(
-            query,
-            key,
-            value,
+            attention_queries,
+            attention_keys,
+            attention_values,
             attn_mask=attention_mask,
         )
         if query_length < sequence_length:
@@ -170,7 +174,7 @@ class BandedWindowLayer(nn.Module):
             residual_features = sequence_features
         attended = residual_features + self.out_proj(
             attention_output.transpose(1, 2).reshape(
-                batch_size, query_length, model_dim
+                batch_size, query_length, model_dimension
             )
         )
         return attended + self.linear2(F.gelu(self.linear1(self.norm2(attended))))
@@ -183,22 +187,24 @@ class UserChannelFusion(nn.Module):
         self,
         hidden_size: int,
         *,
-        dim: int = 1024,
+        dim: int = AmphionLiveSpec.fusion_dim,
         window_frames: int = 38,
         num_layers: int = DEFAULT_FUSION_LAYERS,
         num_heads: int = DEFAULT_FUSION_HEADS,
         ffn_mult: int = DEFAULT_FUSION_FFN_MULT,
-        open_user_norm: bool = False,
+        open_user_norm: bool = AmphionLiveSpec.open_user_norm,
     ) -> None:
         super().__init__()
-        self.hidden_size = int(hidden_size)
-        self.dim = int(dim)
-        self.window_frames = int(window_frames)
-        self.carrier_proj = nn.Linear(self.hidden_size, self.dim, bias=False)
-        self.user_proj = nn.Linear(self.hidden_size, self.dim, bias=False)
-        self.window_pad = nn.Parameter(torch.zeros(self.dim))
-        self.lookbacks = distribute_lookback_frames(self.window_frames - 1, num_layers)
-        self.window_transformer = nn.ModuleList(
+        self.hidden_size: int = int(hidden_size)
+        self.dim: int = int(dim)
+        self.window_frames: int = int(window_frames)
+        self.carrier_proj: nn.Linear = nn.Linear(self.hidden_size, self.dim, bias=False)
+        self.user_proj: nn.Linear = nn.Linear(self.hidden_size, self.dim, bias=False)
+        self.window_pad: nn.Parameter = nn.Parameter(torch.zeros(self.dim))
+        self.lookbacks: list[int] = distribute_lookback_frames(
+            self.window_frames - 1, num_layers
+        )
+        self.window_transformer: nn.ModuleList = nn.ModuleList(
             [
                 BandedWindowLayer(
                     self.dim,
@@ -209,11 +215,11 @@ class UserChannelFusion(nn.Module):
                 for layer_lookback in self.lookbacks
             ]
         )
-        self.norm = nn.LayerNorm(self.dim)
-        self.up_proj = nn.Linear(self.dim, self.hidden_size, bias=False)
-        self.residual_scale = nn.Parameter(torch.zeros(()))
-        self.open_user_scale = nn.Parameter(torch.zeros(()))
-        self.open_user_norm = bool(open_user_norm)
+        self.norm: nn.LayerNorm = nn.LayerNorm(self.dim)
+        self.up_proj: nn.Linear = nn.Linear(self.dim, self.hidden_size, bias=False)
+        self.residual_scale: nn.Parameter = nn.Parameter(torch.zeros(()))
+        self.open_user_scale: nn.Parameter = nn.Parameter(torch.zeros(()))
+        self.open_user_norm: bool = bool(open_user_norm)
         if self.open_user_norm:
             self.register_buffer("text_rms", torch.zeros(()))
         else:
@@ -253,8 +259,8 @@ class UserChannelFusion(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return fused Thinker embeddings and projected frames for the causal history."""
         closed_mask = is_closed_slot.unsqueeze(-1)
-        carrier_embeds = torch.where(closed_mask, user_embeds, text_embeds)
-        projected_frames = self.carrier_proj(carrier_embeds) + self.user_proj(
+        carrier_embeddings = torch.where(closed_mask, user_embeds, text_embeds)
+        projected_frames = self.carrier_proj(carrier_embeddings) + self.user_proj(
             user_embeds
         )
         step_count = int(projected_frames.shape[1])
@@ -276,28 +282,28 @@ class UserChannelFusion(nn.Module):
                 output_tokens=step_count,
                 left_pad_frames=max(0, max_lookback - history_length),
             )
-        open_user_embeds = torch.where(
+        open_user_embeddings = torch.where(
             closed_mask, torch.zeros_like(user_embeds), user_embeds
         )
         if self.open_user_norm:
             rms_scale = (
-                open_user_embeds.float()
+                open_user_embeddings.float()
                 .pow(2)
                 .mean(dim=-1, keepdim=True)
                 .add(OPEN_USER_NORM_EPS)
                 .sqrt()
             )
-            open_user_embeds = (
-                open_user_embeds.float() * (self.text_rms / rms_scale)
+            open_user_embeddings = (
+                open_user_embeddings.float() * (self.text_rms / rms_scale)
             ).to(user_embeds.dtype)
         else:
             pass
-        fused_embeds = (
-            carrier_embeds
-            + self.open_user_scale * open_user_embeds
+        fused_embeddings = (
+            carrier_embeddings
+            + self.open_user_scale * open_user_embeddings
             + self.residual_scale * self.up_proj(self.norm(window_output))
         )
-        return fused_embeds, projected_frames
+        return fused_embeddings, projected_frames
 
     def fuse_open_text(
         self, text_embeds: torch.Tensor, history: torch.Tensor
@@ -351,7 +357,7 @@ class UserChannelFusion(nn.Module):
                 text_embeds, user_embeds, is_closed_slot, history=stacked_history
             )
         else:
-            # Left-filling shorter session histories with window_pad matches per-session run_window exactly.
+            # note (yutong): Short histories need the same left padding as a single-session window.
             stacked_history = (
                 self.window_pad.to(device=text_embeds.device, dtype=text_embeds.dtype)
                 .view(1, 1, self.dim)
@@ -379,13 +385,13 @@ class CausalAudioYieldHead(nn.Module):
         hidden_size: int,
         audio_dim: int,
         *,
-        dim: int = 1024,
-        window_frames: int = 37,
-        num_layers: int = 4,
-        num_heads: int = 8,
-        ffn_mult: int = 4,
-        banded: bool = True,
-        null_hidden: bool = True,
+        dim: int = YieldAudioSpec.dim,
+        window_frames: int = YieldAudioSpec.window_frames,
+        num_layers: int = YieldAudioSpec.num_layers,
+        num_heads: int = YieldAudioSpec.num_heads,
+        ffn_mult: int = YieldAudioSpec.ffn_mult,
+        banded: bool = YieldAudioSpec.banded,
+        null_hidden: bool = YieldAudioSpec.null_hidden,
     ) -> None:
         super().__init__()
         dimension_values = (
@@ -411,24 +417,27 @@ class CausalAudioYieldHead(nn.Module):
         else:
             pass
 
-        self.window_frames = window_frames
-        self.num_heads = num_heads
-        self.banded = bool(banded)
+        self.window_frames: int = window_frames
+        self.num_heads: int = num_heads
+        self.banded: bool = bool(banded)
         self.null_hidden: nn.Parameter | None
         if null_hidden:
             self.null_hidden = nn.Parameter(torch.zeros(hidden_size))
         else:
             self.null_hidden = None
 
-        self.audio_proj = nn.Sequential(
+        self.audio_proj: nn.Sequential = nn.Sequential(
             nn.LayerNorm(audio_dim),
             nn.Linear(audio_dim, dim),
         )
-        self.thinker_proj = nn.Sequential(
+        self.thinker_proj: nn.Sequential = nn.Sequential(
             nn.LayerNorm(hidden_size),
             nn.Linear(hidden_size, dim),
         )
-        self.lookbacks = distribute_lookback_frames(window_frames - 1, num_layers)
+        self.lookbacks: list[int] = distribute_lookback_frames(
+            window_frames - 1, num_layers
+        )
+        self.layers: nn.ModuleList
         if self.banded:
             self.layers = nn.ModuleList(
                 [
@@ -451,7 +460,7 @@ class CausalAudioYieldHead(nn.Module):
                     for _ in self.lookbacks
                 ]
             )
-        self.readout = nn.Sequential(
+        self.readout: nn.Sequential = nn.Sequential(
             nn.LayerNorm(2 * dim),
             nn.Linear(2 * dim, dim),
             nn.GELU(),
@@ -694,15 +703,15 @@ class DuplexHeads(nn.Module):
         yield_audio: YieldAudioSpec | None,
     ) -> None:
         super().__init__()
-        self.audio_proj = AudioProjector(encoder_dim, hidden_size)
-        self.fusion = UserChannelFusion(
+        self.audio_proj: AudioProjector = AudioProjector(encoder_dim, hidden_size)
+        self.fusion: UserChannelFusion = UserChannelFusion(
             hidden_size,
             dim=fusion_dim,
             window_frames=fusion_window_frames,
             open_user_norm=open_user_norm,
         )
-        self.control_embedding = nn.Embedding(CONTROL_SLOTS, hidden_size)
-        self.control_head = nn.Linear(hidden_size, CONTROL_SLOTS)
+        self.control_embedding: nn.Embedding = nn.Embedding(CONTROL_SLOTS, hidden_size)
+        self.control_head: nn.Linear = nn.Linear(hidden_size, CONTROL_SLOTS)
         self.audio_yield_head: CausalAudioYieldHead | None
         if yield_audio is not None:
             if yield_audio.audio_dim != encoder_dim:

@@ -15,6 +15,7 @@ from sglang_omni.utils.json import JsonValue
 INPUT_SAMPLE_RATE_HZ = 16000
 OUTPUT_SAMPLE_RATE_HZ = 48000
 DEFAULT_MAX_PATCHES = 500
+DEFAULT_YIELD_AUDIO_BANDED = True
 MAX_SPEECH_GRACE_FRAMES = 20
 FRAME_DURATION_MS = 80
 FRAME_SAMPLES = 1280
@@ -51,7 +52,9 @@ PromptProfile = Literal["training", "9b_reproduction"]
 V5_1_CONTRACT_SHA256 = (
     "2d66759e17302a24a1e2e49dd340a1fed9862adac5d4de259932c68c8ecd57ab"
 )
-CHECKPOINT_PROMPT_PROFILES: dict[tuple[str, int, int, int, int], PromptProfile] = {
+CHECKPOINT_PROMPT_PROFILES: dict[
+    tuple[ModelArchitectureType, int, int, int, int], PromptProfile
+] = {
     ("qwen3", 151936, 1024, 28, 3072): "training",
     ("qwen3", 151936, 2048, 28, 6144): "training",
     ("qwen3", 151936, 2560, 36, 9728): "training",
@@ -236,11 +239,13 @@ def normalize_json_value(raw_value: object, *, field_name: str) -> JsonValue:
         ]
     elif isinstance(raw_value, Mapping):
         normalized: JsonObject = {}
-        for key, value in raw_value.items():
-            if not isinstance(key, str):
+        for field_key, field_value in raw_value.items():
+            if not isinstance(field_key, str):
                 raise ValueError(f"{field_name} mapping keys must be strings")
             else:
-                normalized[key] = normalize_json_value(value, field_name=field_name)
+                normalized[field_key] = normalize_json_value(
+                    field_value, field_name=field_name
+                )
         return normalized
     else:
         raise ValueError(
@@ -257,35 +262,35 @@ def normalize_json_object(raw_value: object, *, field_name: str) -> JsonObject:
 
 
 def require_int(mapping: Mapping[str, object], field_name: str) -> int:
-    value = mapping.get(field_name)
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"Expected integer for {field_name!r}, got {value!r}")
+    field_value = mapping.get(field_name)
+    if isinstance(field_value, bool) or not isinstance(field_value, int):
+        raise ValueError(f"Expected integer for {field_name!r}, got {field_value!r}")
     else:
-        return value
+        return field_value
 
 
 def require_float(mapping: Mapping[str, object], field_name: str) -> float:
-    value = mapping.get(field_name)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"Expected float for {field_name!r}, got {value!r}")
+    field_value = mapping.get(field_name)
+    if isinstance(field_value, bool) or not isinstance(field_value, (int, float)):
+        raise ValueError(f"Expected float for {field_name!r}, got {field_value!r}")
     else:
-        return float(value)
+        return float(field_value)
 
 
 def require_bool(mapping: Mapping[str, object], field_name: str) -> bool:
-    value = mapping.get(field_name)
-    if not isinstance(value, bool):
-        raise ValueError(f"Expected boolean for {field_name!r}, got {value!r}")
+    field_value = mapping.get(field_name)
+    if not isinstance(field_value, bool):
+        raise ValueError(f"Expected boolean for {field_name!r}, got {field_value!r}")
     else:
-        return value
+        return field_value
 
 
 def require_str(mapping: Mapping[str, object], field_name: str) -> str:
-    value = mapping.get(field_name)
-    if not isinstance(value, str):
-        raise ValueError(f"Expected string for {field_name!r}, got {value!r}")
+    field_value = mapping.get(field_name)
+    if not isinstance(field_value, str):
+        raise ValueError(f"Expected string for {field_name!r}, got {field_value!r}")
     else:
-        return value
+        return field_value
 
 
 def optional_int(mapping: Mapping[str, object], field_name: str, default: int) -> int:
@@ -331,23 +336,23 @@ class YieldAudioSpec:
     num_heads: int = 8
     ffn_mult: int = 4
     null_hidden: bool = True
-    banded: bool = True
+    banded: bool = DEFAULT_YIELD_AUDIO_BANDED
 
     @classmethod
     def from_mapping(
         cls,
         raw_mapping: Mapping[str, object],
         *,
-        banded: bool = True,
+        banded: bool = DEFAULT_YIELD_AUDIO_BANDED,
     ) -> YieldAudioSpec:
         return cls(
-            audio_dim=optional_int(raw_mapping, "audio_dim", 1024),
-            dim=optional_int(raw_mapping, "dim", 1024),
-            window_frames=optional_int(raw_mapping, "window_frames", 37),
-            num_layers=optional_int(raw_mapping, "num_layers", 4),
-            num_heads=optional_int(raw_mapping, "num_heads", 8),
-            ffn_mult=optional_int(raw_mapping, "ffn_mult", 4),
-            null_hidden=optional_bool(raw_mapping, "null_hidden", True),
+            audio_dim=optional_int(raw_mapping, "audio_dim", cls.audio_dim),
+            dim=optional_int(raw_mapping, "dim", cls.dim),
+            window_frames=optional_int(raw_mapping, "window_frames", cls.window_frames),
+            num_layers=optional_int(raw_mapping, "num_layers", cls.num_layers),
+            num_heads=optional_int(raw_mapping, "num_heads", cls.num_heads),
+            ffn_mult=optional_int(raw_mapping, "ffn_mult", cls.ffn_mult),
+            null_hidden=optional_bool(raw_mapping, "null_hidden", cls.null_hidden),
             banded=banded,
         )
 
@@ -436,26 +441,13 @@ class DecodePresetSpec:
 
 
 DECODE_PRESET_V3 = DecodePresetSpec(
-    yield_readout="real",
     yield_threshold=0.25,
-    yield_window=3,
     min_user_speech_frames=0,
     yield_speech_grace_frames=0,
-    start_pad_bias=-1.5,
     bias_window_start_frames=6,
-    bias_window_end_frames=38,
 )
 
-DECODE_PRESET_V4_1 = DecodePresetSpec(
-    yield_readout="real",
-    yield_threshold=0.03,
-    yield_window=3,
-    min_user_speech_frames=3,
-    yield_speech_grace_frames=3,
-    start_pad_bias=-1.5,
-    bias_window_start_frames=10,
-    bias_window_end_frames=38,
-)
+DECODE_PRESET_V4_1 = DecodePresetSpec()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -537,7 +529,9 @@ class AmphionLiveSpec:
                 f"expected one of {SUPPORTED_BACKBONE_MODEL_TYPES}"
             )
 
-        raw_att_context = raw_manifest.get("att_context_size", [56, 1])
+        raw_att_context = raw_manifest.get(
+            "att_context_size", list(cls.att_context_size)
+        )
         if not isinstance(raw_att_context, list) or len(raw_att_context) != 2:
             raise ValueError("att_context_size must be a 2-element list of integers")
         else:
@@ -553,7 +547,9 @@ class AmphionLiveSpec:
                 att_context_size = (left_context, right_context)
 
         raw_yield_config = raw_manifest.get("yield_audio_config")
-        yield_audio_banded = optional_bool(raw_manifest, "yield_audio_banded", True)
+        yield_audio_banded = optional_bool(
+            raw_manifest, "yield_audio_banded", YieldAudioSpec.banded
+        )
         if raw_yield_config is None:
             yield_audio: YieldAudioSpec | None = None
         elif isinstance(raw_yield_config, Mapping):
@@ -594,19 +590,31 @@ class AmphionLiveSpec:
             im_end_token_id=require_int(raw_manifest, "im_end_id"),
             tool_open_token_id=require_int(raw_manifest, "tool_open_id"),
             tool_close_token_id=require_int(raw_manifest, "tool_close_id"),
-            speech_delay_frames=optional_int(raw_manifest, "speech_delay_frames", 1),
-            user_frame_lag=optional_int(raw_manifest, "user_frame_lag", 1),
-            encoder_prime_frames=optional_int(raw_manifest, "encoder_prime_frames", 76),
+            speech_delay_frames=optional_int(
+                raw_manifest, "speech_delay_frames", cls.speech_delay_frames
+            ),
+            user_frame_lag=optional_int(
+                raw_manifest, "user_frame_lag", cls.user_frame_lag
+            ),
+            encoder_prime_frames=optional_int(
+                raw_manifest, "encoder_prime_frames", cls.encoder_prime_frames
+            ),
             att_context_size=att_context_size,
-            encoder_dim=optional_int(raw_manifest, "encoder_dim", 1024),
-            fusion_dim=optional_int(raw_manifest, "fusion_dim", 1024),
-            fusion_window_frames=optional_int(raw_manifest, "fusion_window_frames", 37),
-            open_user_norm=optional_bool(raw_manifest, "open_user_norm", False),
+            encoder_dim=optional_int(raw_manifest, "encoder_dim", cls.encoder_dim),
+            fusion_dim=optional_int(raw_manifest, "fusion_dim", cls.fusion_dim),
+            fusion_window_frames=optional_int(
+                raw_manifest, "fusion_window_frames", cls.fusion_window_frames
+            ),
+            open_user_norm=optional_bool(
+                raw_manifest, "open_user_norm", cls.open_user_norm
+            ),
             yield_audio=yield_audio,
             fused_call_after_reply=optional_bool(
-                raw_manifest, "fused_call_after_reply", True
+                raw_manifest, "fused_call_after_reply", cls.fused_call_after_reply
             ),
-            header_frames=optional_int(raw_manifest, "header_frames", 0),
+            header_frames=optional_int(
+                raw_manifest, "header_frames", cls.header_frames
+            ),
             decode_preset=decode_preset,
             frontend_contract_sha256=frontend_contract_sha256,
         )
@@ -898,8 +906,8 @@ def load_optional_string_mapping(path: Path) -> dict[str, str]:
     else:
         raw_mapping = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw_mapping, dict) or not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in raw_mapping.items()
+            isinstance(field_key, str) and isinstance(field_value, str)
+            for field_key, field_value in raw_mapping.items()
         ):
             raise ValueError(f"{path}: expected JSON object mapping strings to strings")
         else:
@@ -992,15 +1000,17 @@ class SessionPromptLayout:
             spec.frontend_contract_path,
             expected_sha256=spec.frontend_contract_sha256,
         )
-        config_path = spec.model_dir / "config.json"
-        if contract.sha256 == V5_1_CONTRACT_SHA256 and config_path.is_file():
-            config = json.loads(config_path.read_text(encoding="utf-8"))
+        backbone_config_path = spec.model_dir / "config.json"
+        if contract.sha256 == V5_1_CONTRACT_SHA256 and backbone_config_path.is_file():
+            backbone_config = json.loads(
+                backbone_config_path.read_text(encoding="utf-8")
+            )
             checkpoint = (
-                config.get("model_type"),
-                config.get("vocab_size"),
-                config.get("hidden_size"),
-                config.get("num_hidden_layers"),
-                config.get("intermediate_size"),
+                backbone_config.get("model_type"),
+                backbone_config.get("vocab_size"),
+                backbone_config.get("hidden_size"),
+                backbone_config.get("num_hidden_layers"),
+                backbone_config.get("intermediate_size"),
             )
             prompt_profile = CHECKPOINT_PROMPT_PROFILES.get(
                 checkpoint, "9b_reproduction"

@@ -18,7 +18,12 @@ from safetensors.torch import load_file as load_safetensors
 from safetensors.torch import save_file as save_safetensors
 from transformers import AutoTokenizer
 
-from sglang_omni.models.amphionlive.spec import AmphionLiveSpec, FrontendContract
+from sglang_omni.models.amphionlive.spec import (
+    SUPPORTED_BACKBONE_MODEL_TYPES,
+    AmphionLiveSpec,
+    FrontendContract,
+    YieldAudioSpec,
+)
 from sglang_omni.models.amphionlive.talker_utils import TEXT_COND_END_TOKEN
 
 logger = logging.getLogger(__name__)
@@ -34,9 +39,9 @@ DEFAULT_CONTRACT_PATH = (
     / "frontend_contract_v5_1.json"
 )
 
-DEFAULT_ATT_CONTEXT_SIZE: list[int] = [56, 1]
-DEFAULT_ENCODER_PRIME_FRAMES = 76
-DEFAULT_USER_FRAME_LAG = 1
+DEFAULT_ATT_CONTEXT_SIZE: list[int] = list(AmphionLiveSpec.att_context_size)
+DEFAULT_ENCODER_PRIME_FRAMES = AmphionLiveSpec.encoder_prime_frames
+DEFAULT_USER_FRAME_LAG = AmphionLiveSpec.user_frame_lag
 DEFAULT_DOTS_YIELD_TOKEN = "<|audio_gen_yield|>"
 
 THINKER_METADATA_FILES: tuple[str, ...] = (
@@ -80,7 +85,7 @@ def resolve_source_dir(
     *,
     ignore_patterns: list[str] | None = None,
 ) -> Path:
-    """Resolve a local directory path or download a published Hugging Face repo snapshot."""
+    """Resolve a local checkpoint directory or download a Hugging Face snapshot."""
     candidate = Path(source).expanduser()
     if candidate.is_dir():
         return candidate.resolve()
@@ -108,7 +113,7 @@ def link_or_copy(source: Path, destination: Path, *, copy_assets: bool) -> None:
 
 
 def resolve_backbone_shards(thinker_dir: Path) -> tuple[list[Path], Path | None]:
-    """Return backbone safetensors shards and optional shard index from a published HF repo."""
+    """Return the backbone weight shards and their optional index."""
     index_path = thinker_dir / "model.safetensors.index.json"
     if index_path.is_file():
         index_data = read_json_object(index_path)
@@ -140,10 +145,10 @@ def resolve_backbone_shards(thinker_dir: Path) -> tuple[list[Path], Path | None]
 def merge_duplex_heads(
     thinker_dir: Path,
 ) -> tuple[dict[str, torch.Tensor], dict[str, JsonValue]]:
-    """Merge published heads.safetensors + audio_proj.safetensors and infer head architecture."""
+    """Merge the head and audio projection weights and infer the head architecture."""
     heads_path = thinker_dir / "heads.safetensors"
-    audio_proj_path = thinker_dir / "audio_proj.safetensors"
-    for required_path in (heads_path, audio_proj_path):
+    audio_projection_path = thinker_dir / "audio_proj.safetensors"
+    for required_path in (heads_path, audio_projection_path):
         if not required_path.is_file():
             raise FileNotFoundError(
                 f"Published AmphionLive checkpoint missing {required_path.name} in {thinker_dir}"
@@ -152,72 +157,81 @@ def merge_duplex_heads(
             pass
 
     heads = load_safetensors(str(heads_path))
-    audio_proj = load_safetensors(str(audio_proj_path))
+    audio_projection_weights = load_safetensors(str(audio_projection_path))
     merged: dict[str, torch.Tensor] = dict(heads)
-    for key, tensor in audio_proj.items():
-        prefixed_key = key if key.startswith("audio_proj.") else f"audio_proj.{key}"
-        merged[prefixed_key] = tensor
+    for weight_name, tensor in audio_projection_weights.items():
+        prefixed_weight_name = (
+            weight_name
+            if weight_name.startswith("audio_proj.")
+            else f"audio_proj.{weight_name}"
+        )
+        merged[prefixed_weight_name] = tensor
 
-    encoder_dim = int(merged["audio_proj.norm.weight"].shape[0])
-    fusion_dim = int(merged["fusion.norm.weight"].shape[0])
+    encoder_dimension = int(merged["audio_proj.norm.weight"].shape[0])
+    fusion_dimension = int(merged["fusion.norm.weight"].shape[0])
     open_user_norm = "fusion.text_rms" in merged
 
-    fusion_rel_bias_keys = sorted(
-        key
-        for key in merged
-        if key.startswith("fusion.window_transformer.")
-        and key.endswith(".relative_bias")
+    fusion_bias_weights = sorted(
+        weight_name
+        for weight_name in merged
+        if weight_name.startswith("fusion.window_transformer.")
+        and weight_name.endswith(".relative_bias")
     )
-    if fusion_rel_bias_keys:
+    if fusion_bias_weights:
         fusion_window_frames = 1 + sum(
-            int(merged[key].shape[1]) - 1 for key in fusion_rel_bias_keys
+            int(merged[weight_name].shape[1]) - 1 for weight_name in fusion_bias_weights
         )
     else:
-        fusion_window_frames = 37
+        fusion_window_frames = AmphionLiveSpec.fusion_window_frames
 
     yield_layer_indices = sorted(
         {
-            int(key.split(".")[2])
-            for key in merged
-            if key.startswith("audio_yield_head.layers.")
+            int(weight_name.split(".")[2])
+            for weight_name in merged
+            if weight_name.startswith("audio_yield_head.layers.")
         }
     )
     yield_audio_config: dict[str, JsonValue] | None = None
     yield_audio_banded = False
     if yield_layer_indices:
-        yield_audio_dim = int(merged["audio_yield_head.audio_proj.0.weight"].shape[0])
-        yield_dim = int(merged["audio_yield_head.audio_proj.1.weight"].shape[0])
-        ffn_hidden = int(merged["audio_yield_head.layers.0.linear1.weight"].shape[0])
-        yield_rel_bias_keys = sorted(
-            key
-            for key in merged
-            if key.startswith("audio_yield_head.layers.")
-            and key.endswith(".relative_bias")
+        yield_audio_dimension = int(
+            merged["audio_yield_head.audio_proj.0.weight"].shape[0]
         )
-        yield_audio_banded = bool(yield_rel_bias_keys)
-        if yield_rel_bias_keys:
-            num_heads = int(merged[yield_rel_bias_keys[0]].shape[0])
+        yield_dimension = int(merged["audio_yield_head.audio_proj.1.weight"].shape[0])
+        feed_forward_width = int(
+            merged["audio_yield_head.layers.0.linear1.weight"].shape[0]
+        )
+        yield_bias_weights = sorted(
+            weight_name
+            for weight_name in merged
+            if weight_name.startswith("audio_yield_head.layers.")
+            and weight_name.endswith(".relative_bias")
+        )
+        yield_audio_banded = bool(yield_bias_weights)
+        if yield_bias_weights:
+            head_count = int(merged[yield_bias_weights[0]].shape[0])
             yield_window_frames = 1 + sum(
-                int(merged[key].shape[1]) - 1 for key in yield_rel_bias_keys
+                int(merged[weight_name].shape[1]) - 1
+                for weight_name in yield_bias_weights
             )
         else:
-            num_heads = 8
+            head_count = YieldAudioSpec.num_heads
             yield_window_frames = fusion_window_frames
         yield_audio_config = {
-            "audio_dim": yield_audio_dim,
-            "dim": yield_dim,
+            "audio_dim": yield_audio_dimension,
+            "dim": yield_dimension,
             "window_frames": yield_window_frames,
             "num_layers": len(yield_layer_indices),
-            "num_heads": num_heads,
-            "ffn_mult": max(1, ffn_hidden // yield_dim),
+            "num_heads": head_count,
+            "ffn_mult": max(1, feed_forward_width // yield_dimension),
             "null_hidden": "audio_yield_head.null_hidden" in merged,
         }
     else:
         pass
 
     inferred: dict[str, JsonValue] = {
-        "encoder_dim": encoder_dim,
-        "fusion_dim": fusion_dim,
+        "encoder_dim": encoder_dimension,
+        "fusion_dim": fusion_dimension,
         "fusion_window_frames": fusion_window_frames,
         "open_user_norm": open_user_norm,
         "yield_audio_config": yield_audio_config,
@@ -318,7 +332,7 @@ def export_hf_bundle(
     voices_dir: Path | None = None,
     copy_assets: bool = False,
 ) -> Path:
-    """Assemble an AmphionLive-1.0 serving bundle from published HF repos."""
+    """Assemble a serving bundle from published AmphionLive checkpoints."""
     thinker_dir = resolve_source_dir(thinker_source)
     talker_dir = resolve_source_dir(talker_source)
     encoder_dir = resolve_source_dir(
@@ -350,18 +364,18 @@ def export_hf_bundle(
     validate_talker_dir(talker_dir)
     validate_encoder_dir(encoder_dir)
 
-    hf_config = read_json_object(thinker_dir / "config.json")
+    backbone_config = read_json_object(thinker_dir / "config.json")
     duplex_config = read_json_object(thinker_dir / "duplex_config.json")
 
-    model_type = hf_config.get("model_type")
-    if model_type not in ("qwen3_5_text", "qwen3"):
+    model_type = backbone_config.get("model_type")
+    if model_type not in SUPPORTED_BACKBONE_MODEL_TYPES:
         raise ValueError(
             f"Unsupported Thinker model_type {model_type!r} in {thinker_dir / 'config.json'}"
         )
     else:
         pass
-    hidden_size = int(hf_config["hidden_size"])
-    vocab_size = int(hf_config["vocab_size"])
+    hidden_size = int(backbone_config["hidden_size"])
+    vocab_size = int(backbone_config["vocab_size"])
 
     shard_paths, index_path = resolve_backbone_shards(thinker_dir)
     merged_heads, inferred_heads = merge_duplex_heads(thinker_dir)
@@ -407,10 +421,18 @@ def export_hf_bundle(
     else:
         voices_target.mkdir(parents=True, exist_ok=True)
 
-    speech_delay_frames = int(duplex_config.get("speech_delay_frames", 1))
-    header_frames = int(duplex_config.get("header_frames", 0))
+    speech_delay_frames = int(
+        duplex_config.get("speech_delay_frames", AmphionLiveSpec.speech_delay_frames)
+    )
+    header_frames = int(
+        duplex_config.get("header_frames", AmphionLiveSpec.header_frames)
+    )
     talker_number_words = bool(duplex_config.get("talker_number_words", True))
-    fused_call_after_reply = bool(duplex_config.get("fused_call_after_reply", True))
+    fused_call_after_reply = bool(
+        duplex_config.get(
+            "fused_call_after_reply", AmphionLiveSpec.fused_call_after_reply
+        )
+    )
 
     manifest: dict[str, JsonValue] = {
         "format": "amphionlive_export_v1",
@@ -630,3 +652,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+else:
+    pass
