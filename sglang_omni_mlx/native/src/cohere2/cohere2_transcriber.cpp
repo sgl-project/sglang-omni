@@ -64,6 +64,11 @@ Cohere2Transcriber::Cohere2Transcriber(
     byte_values_.push_back(byte ? std::stoi(piece.substr(3, 2), nullptr, 16)
                                 : -1);
   }
+  if (static_cast<int>(pieces_.size()) != model_.config().vocabulary_size) {
+    throw std::runtime_error(
+        "tokenizer.json and config.json differ in vocabulary size");
+  } else {
+  }
 }
 
 int Cohere2Transcriber::TokenId(const std::string &content) const {

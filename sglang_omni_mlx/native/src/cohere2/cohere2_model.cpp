@@ -66,11 +66,18 @@ Cohere2Config ReadConfig(const std::filesystem::path &model_directory) {
   result.decoder_rope_theta =
       decoder.at("rope_parameters").at("rope_theta").get<float>();
   result.max_positions = decoder.at("max_position_embeddings").get<int>();
+  result.vocabulary_size = decoder.at("vocab_size").get<int>();
   result.rms_norm_epsilon = encoder.at("rms_norm_eps").get<float>();
   result.decoder_start_token_id =
       config.at("decoder_start_token_id").get<int>();
   result.end_of_text_token_id = config.at("eos_token_id").get<int>();
-  if (encoder.at("subsampling_factor").get<int>() != 8 ||
+  if (result.encoder_head_count <= 0 ||
+      result.encoder_width % result.encoder_head_count != 0 ||
+      result.decoder_head_count <= 0 || result.decoder_kv_head_count <= 0 ||
+      result.decoder_head_count % result.decoder_kv_head_count != 0 ||
+      result.decoder_head_width <= 0 || result.max_positions <= 0 ||
+      result.vocabulary_size <= 0 ||
+      encoder.at("subsampling_factor").get<int>() != 8 ||
       encoder.at("subsampling_act").get<std::string>() != "silu" ||
       !encoder.at("qk_norm").get<bool>() ||
       decoder.at("rms_norm_eps").get<float>() != result.rms_norm_epsilon ||
