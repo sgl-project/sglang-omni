@@ -9,6 +9,7 @@ fused, while any multimodal batch falls back whole. Installs by default on XPU.
 from __future__ import annotations
 
 import logging
+import weakref
 from collections.abc import Callable
 from types import MethodType
 from typing import TYPE_CHECKING, TypeAlias
@@ -46,16 +47,21 @@ QKNormRopeWithCacheKernel: TypeAlias = Callable[
 class ThinkerFusedRopeGate:
     """Per-forward decision plus the 1-D positions the kernel needs."""
 
-    __slots__ = ("enabled", "positions")
+    __slots__ = ("enabled", "positions", "forward_batch")
 
     def __init__(self) -> None:
         self.enabled = False
         self.positions: torch.Tensor | None = None
+        self.forward_batch: weakref.ref[ForwardBatch] | None = None
+
+    def is_evaluated_for(self, forward_batch: ForwardBatch) -> bool:
+        return self.forward_batch is not None and self.forward_batch() is forward_batch
 
     def evaluate(self, positions: torch.Tensor, forward_batch: ForwardBatch) -> None:
-        """Decide once per forward, before any layer runs."""
+        """Decide once per forward batch, in the first layer that sees it."""
         self.enabled = False
         self.positions = None
+        self.forward_batch = weakref.ref(forward_batch)
 
         mm_inputs = forward_batch.mm_inputs
         text_only = not mm_inputs or all(item is None for item in mm_inputs)
@@ -82,6 +88,10 @@ def fused_apply_qk_norm_rope(
     kernel: QKNormRopeWithCacheKernel,
     cos_sin_cache: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    if not gate.is_evaluated_for(forward_batch):
+        gate.evaluate(positions, forward_batch)
+    else:
+        pass
     if not gate.enabled or qkv.dtype != torch.bfloat16 or not qkv.is_contiguous():
         return attn._omni_unfused_apply_qk_norm_rope(
             qkv, positions, forward_batch
@@ -127,8 +137,8 @@ def install_thinker_fused_rope(
 ) -> ThinkerFusedRopeGate | None:
     """Route eligible thinker attention layers through the fused kernel.
 
-    Returns the gate the caller evaluates once per forward, or None when nothing
-    was patched. Gates are ordered cheapest first, and the kernel is acquired
+    Returns the gate the patched layers evaluate once per forward batch, or None
+    when nothing was patched. Gates are ordered cheapest first, and the kernel is acquired
     only once they pass.
     """
     if not current_platform.is_xpu():

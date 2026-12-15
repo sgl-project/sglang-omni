@@ -98,10 +98,17 @@ Scroll sideways for more updates.
 
    <ul class="omni-news" role="list" tabindex="0" aria-label="News and latest blogs">
      <li>
-       <a href="https://github.com/sgl-project/sglang-omni/blob/main/Voxt/README.md">
+       <a href="https://www.sglang.io/blog/voxt-dictation">
          <img class="omni-news-logo" src="https://raw.githubusercontent.com/sgl-project/sglang-omni/main/Voxt/resources/icon.png" alt="" loading="lazy">
-         <strong>Voxt 2.0.3: Open-source voice input for Mac</strong>
-         <time datetime="2026-11-10">November 10, 2026</time>
+         <strong>Voxt 2.2.0: Recognizing speech and editing text as you dictate</strong>
+         <time datetime="2026-12-09">December 9, 2026</time>
+       </a>
+     </li>
+     <li>
+       <a href="https://www.sglang.io/blog/tts-as-a-tool">
+         <img class="omni-news-logo" src="_static/image/sgl-omni-logo.svg" alt="" loading="lazy">
+         <strong>Speaking Is an Action: Turning TTS into a Tool for Interactive Models</strong>
+         <time datetime="2026-11-24">November 24, 2026</time>
        </a>
      </li>
      <li>
