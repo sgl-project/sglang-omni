@@ -1618,6 +1618,29 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span c
 </pre></div>
 </div>
 <p><strong>Expected result:</strong> Check <code class="docutils literal notranslate"><span class="pre">choices[0].message.content</span></code> for a text reply.</p>
+<p><strong>DFlash draft (opt-in)</strong></p>
+<p>The thinker serves the Apache-2.0 DFlash draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash</span></code></a> on four cards; see <a class="reference internal" href="../cookbook/qwen3_omni.html#speculative-decoding"><span class="std std-ref">speculative decoding</span></a> for what it is. As on CUDA, it is served only on request.</p>
+<p>Decode graphs stay on, as on CUDA. The oneCCL 2022.1.1 which <code class="docutils literal notranslate"><span class="pre">torch==2.14.0+xpu</span></code> pins drops the tensor-parallel all-reduce from that capture, so first install oneCCL 2022.1.2 and its environment exports as in the <a class="reference internal" href="#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">Nemotron Transcribe section</span></a>, or pass <code class="docutils literal notranslate"><span class="pre">--thinker.engine.disable_cuda_graph</span> <span class="pre">true</span></code> to stay on 2022.1.1:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">SGLANG_OMNI_STARTUP_TIMEOUT</span><span class="o">=</span><span class="m">1800</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Qwen/Qwen3-Omni-30B-A3B-Instruct<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--text-only<span class="w"> </span>--thinker.process<span class="w"> </span>thinker<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.tp_size<span class="w"> </span><span class="m">4</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s2">"[0, 1, 2, 3]"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.68<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--image_encoder.process<span class="w"> </span>image_encoder<span class="w"> </span>--image_encoder.gpu<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--audio_encoder.process<span class="w"> </span>audio_encoder<span class="w"> </span>--audio_encoder.gpu<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_draft_model_revision<span class="w"> </span>50fb6430c038def7429123838971978ce05aa544<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_num_draft_tokens<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Two of those settings are what four 24 GB cards need beside the thinker’s weights:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">--thinker.engine.mem_fraction_static</span> <span class="pre">0.68</span></code> makes room for the KV cache. Each rank holds 14.30 GB of weights, which leaves the automatic fraction no KV cache, so without the flag the stage stops with “Loaded weights leave no GPU memory for the KV cache”. At 0.68 the KV pool is 57,578 tokens beside the draft’s 0.28 GB of weights and 0.22 GB of KV cache, and 79,818 tokens without the draft.</p></li>
+<li><p>The two encoder settings move the image encoder to card 1 and the audio encoder to card 2, each in its own process because a process holds stages on one card only. Without them the text-only launch puts both encoders on card 0 beside the first rank. At 4 concurrent MMMU requests card 0 then needed 24.75 GiB of its 23.91 GiB and one request ran past the benchmark’s 300 s limit; at fraction 0.80, 37 of 64 requests failed. With the encoders moved, no card used more than 22.9 GiB and the slowest of 48 requests at 4 concurrent took 76 s.</p></li>
+</ul>
+<p>Against the same launch without the draft, the draft served MMMU (answers of a few hundred tokens) 1.67-1.76x the requests per second at 4 concurrent requests and 1.05-1.23x at 16, and MMSU (one-token answers) 1.11-1.30x at 1 and 0.77-0.92x at 4 to 16; see <a class="reference internal" href="#speculative-decoding-dflash-and-dspark-drafts"><span class="std std-ref">speculative decoding on XPU</span></a>. At 1 concurrent MMMU request it served 2.6-2.8x in an earlier run that kept both encoders on card 0, with plain decoding at fraction 0.80 and the draft at 0.80 and 0.68. The draft verifies greedily on XPU. The thinker’s requests are greedy by default (<code class="docutils literal notranslate"><span class="pre">temperature</span></code> 0), so they are served; a request with <code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0 and <code class="docutils literal notranslate"><span class="pre">top_k</span></code> other than 1 that asks for more than one token returns HTTP 400.</p>
 </section>
 <section id="minicpm-o-4-5-omni-chat-and-speech-single-xpu">
 <span id="minicpm-o-45-omni-chat-and-speech-single-xpu"></span><h3>MiniCPM-o 4.5 (omni chat and speech, single XPU)<a class="headerlink" href="#minicpm-o-4-5-omni-chat-and-speech-single-xpu" title="Link to this heading">#</a></h3>
@@ -1863,7 +1886,12 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <td><p>opt-in</p></td>
 <td><p>1.60-1.67x tokens/s at 1 concurrent, 1.08x at 4, 0.45-0.47x at 16</p></td>
 </tr>
-<tr class="row-odd"><td><p>Nemotron Transcribe, four cards</p></td>
+<tr class="row-odd"><td><p>Qwen3-Omni thinker, four cards</p></td>
+<td><p>DFlash</p></td>
+<td><p>opt-in, <a class="reference internal" href="#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel"><span class="std std-ref">four-card launch</span></a></p></td>
+<td><p>MMMU: 2.6-2.8x requests/s at 1 concurrent with the encoders on card 0, 1.67-1.76x at 4, 1.48-1.67x at 8, 1.05-1.23x at 16; MMSU: 1.11-1.30x at 1, 0.77-0.92x at 4 to 16; MMMU accuracy at 4–16 concurrent: 58.0% against 58.7%; at 1 concurrent: 62.5% against 70.8% (48 requests per arm across two launches); MMSU accuracy: 74.0% against 74.3%</p></td>
+</tr>
+<tr class="row-even"><td><p>Nemotron Transcribe, four cards</p></td>
 <td><p>NEXTN (bundled MTP layer)</p></td>
 <td><p>opt-in, <a class="reference internal" href="#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">16-slot launch</span></a></p></td>
 <td><p>1.29-1.40x requests/s at 1 concurrent, 1.57-1.62x at 8, 1.83-1.89x at 16, 1.51x at 32, 1.16-1.20x at 64, against plain decoding at its stock 64 slots, both on oneCCL 2022.1.2; WER unchanged</p></td>
@@ -1871,7 +1899,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 </tbody>
 </table>
 </div>
-<p>Except for Nemotron Transcribe’s, the opt-in drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding’s one token. Opt in when a stage serves few concurrent requests, for example:</p>
+<p>Except for Nemotron Transcribe’s and the Qwen3-Omni thinker’s on long answers, the opt-in drafts lose under load because the B60 becomes compute-bound: every request verifies a whole block, and the rejected tokens cost more than plain decoding’s one token. Opt in when a stage serves few concurrent requests, for example:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--asr.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--asr.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/Fun-ASR-Nano-dflash<span class="w"> </span><span class="se">\</span>
@@ -1882,9 +1910,9 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <ul class="simple">
 <li><p>Every draft stage decodes synchronously. The server logs a line only when it overrides a stage that asked for async decode. Speculative overlap, the default on CUDA, served Qwen3-ASR-1.7B 12% slower at 32 concurrent requests on B60.</p></li>
 <li><p>DFlash drafts without a candidate selector, and EAGLE-family (Nemotron Transcribe’s NEXTN draft among them), STANDALONE and NGRAM drafts, verify greedily on XPU. A request that samples (<code class="docutils literal notranslate"><span class="pre">temperature</span></code> above 0 with <code class="docutils literal notranslate"><span class="pre">top_k</span></code> other than 1) and asks for more than one token, so its tokens go through a draft verify, returns HTTP 400 naming <code class="docutils literal notranslate"><span class="pre">temperature</span></code> and Intel XPU rather than decoding greedily. A one-token request samples its token in the target prefill and is served. Serve without the draft to sample longer outputs. DSpark drafts, and DFlash drafts with a candidate selector such as MOSS-Transcribe-Diarize’s <code class="docutils literal notranslate"><span class="pre">-dflash2</span></code>, sample as on CUDA.</p></li>
-<li><p>For Qwen3-ASR, Fun-ASR-Nano and MOSS-Transcribe-Diarize, <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> is applied in the DFlash verify, as on CUDA. The MiniCPM-o thinker’s DSpark draft refuses it on XPU with HTTP 400.</p></li>
+<li><p>For Qwen3-ASR, Fun-ASR-Nano, MOSS-Transcribe-Diarize and the Qwen3-Omni thinker, <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> is applied in the DFlash verify, as on CUDA, and the Qwen3-Omni thinker applies <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> there too. The MiniCPM-o thinker’s DSpark draft refuses it on XPU with HTTP 400.</p></li>
 </ul>
-<p>The table lists every draft run on XPU. One draft is refused there: Whisper’s STANDALONE draft. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker’s DFlash and EAGLE3 drafts, the MiniCPM-o talker’s DSpark draft, Ming-3.0-audio-flash’s DFlash draft, the older <code class="docutils literal notranslate"><span class="pre">yuekai/cosyvoice3_llm_dspark</span></code> Fun-CosyVoice3 draft, and the NEXTN drafts of Ming-3.0-asr-tiny and Ming-3.0-audio-flash.</p>
+<p>The table lists every draft run on XPU. One draft is refused there: Whisper’s STANDALONE draft. The other registered drafts have not been run on XPU: the Qwen3-Omni thinker’s SpeechSpec DFlash and EAGLE3 drafts, the MiniCPM-o talker’s DSpark draft, Ming-3.0-audio-flash’s DFlash draft, the older <code class="docutils literal notranslate"><span class="pre">yuekai/cosyvoice3_llm_dspark</span></code> Fun-CosyVoice3 draft, and the NEXTN drafts of Ming-3.0-asr-tiny and Ming-3.0-audio-flash.</p>
 </section>
 </section>
 </section>
