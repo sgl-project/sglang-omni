@@ -26,7 +26,7 @@
   "Apple M5": {
    "metrics": {
     "wer_en": 0.01972,
-    "cer_zh": 0.05615,
+    "cer_zh": 0.05592,
     "mer_mixed": 0.10111
    },
    "clips": {
