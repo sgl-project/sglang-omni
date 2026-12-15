@@ -8,12 +8,15 @@ import Foundation
 ///   S  audio for a merged meeting stream: PCM16LE stereo at 16 kHz, already aligned;
 ///      left is the microphone, right is the system audio. The two are mixed before
 ///      recognition. Partials and pieces carry the speaker and whether it is the local user.
+///   C  which channels of a merged stream carry audio; payload: 1 byte, bit 0 the microphone, bit 1 the
+///      system audio (both until the first C). A channel without audio is not analysed.
 ///   F  finish the stream; its final event follows
 ///   X  abandon the stream; no more events are sent for it
 public enum ANECommand: Equatable, Sendable {
     case open(stream: Int, lang: String, speakers: String = "")
     case audio(stream: Int, pcm: Data)
     case stereo(stream: Int, pcm: Data)
+    case channels(stream: Int, mic: Bool, system: Bool)
     case finish(stream: Int)
     case abandon(stream: Int)
 }
@@ -40,6 +43,9 @@ public struct ANEFrameReader: Sendable {
                 out.append(.open(stream: stream, lang: String(p[0]), speakers: p.count > 1 ? String(p[1]) : ""))
             case UInt8(ascii: "A"): out.append(.audio(stream: stream, pcm: payload))
             case UInt8(ascii: "S"): out.append(.stereo(stream: stream, pcm: payload))
+            case UInt8(ascii: "C"):
+                let m = payload.first ?? 3
+                out.append(.channels(stream: stream, mic: m & 1 != 0, system: m & 2 != 0))
             case UInt8(ascii: "F"): out.append(.finish(stream: stream))
             case UInt8(ascii: "X"): out.append(.abandon(stream: stream))
             default: break

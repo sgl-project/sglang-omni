@@ -226,7 +226,12 @@ Power-saving meeting mode on the Neural Engine	L	TestPowerSavingRow	none
 Power-saving meeting mode on the Neural Engine	L	TestMeetingDetailOffersSpeechModel	none
 Power-saving meeting mode on the Neural Engine	M	TestEvalANE	The download, Core ML's first compile and a real meeting's captions are checked by hand on a Mac
 Power-saving meeting mode on the Neural Engine	L	TestLiveCaptionsFollowSentencePieces	none
-Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingRunsOneSpeakerLabeller	Turning full after subtitles leaves the rest of that meeting without numbers
+Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingRunsOneSpeakerLabeller	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestSetModeKeepsTheMergedStream	A switch into or out of Recording restarts the microphone
+Power-saving meeting mode keeps the merged stream across modes	L	TestMixerOnlyWaitsForTheModesTracks	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestMixerDropsATrackTheModeStops	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestLiveTellsAReopenedStreamItsChannels	none
+Power-saving meeting mode skips a channel without audio	L	TestChannels	none
 Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingSwitchWaitsForModel	none
 Power-saving meeting live text ends with its stream	L	TestMergedStreamEndClearsLiveText	none
 Power-saving meeting Keep the live transcript retries a refused save	L	TestKeepLiveRetriesAfterAConcurrentEdit	none

@@ -68,6 +68,8 @@ func fakeServe(mode string) {
 			lang, key, _ := strings.Cut(string(p), "\n")
 			streams[id] = &st{lang: lang}
 			fmt.Fprintf(os.Stderr, "stream %d meeting %q\n", id, key)
+		case 'C':
+			fmt.Fprintf(os.Stderr, "stream %d channels %d\n", id, p[0])
 		case 'S':
 			say(map[string]any{"ev": "piece", "stream": id, "text": "", "start": 0, "end": 1, "speaker": s.bytes, "me": false})
 			s.bytes++
@@ -411,5 +413,32 @@ func TestHoldKeepsTheProcessUp(t *testing.T) {
 	e.mu.Unlock()
 	if kept {
 		t.Fatal("the meetings' speakers outlived the hold")
+	}
+}
+
+// TestChannels: a stereo stream is told which channels carry audio ('C');
+// a mono stream has no channels to tell.
+func TestChannels(t *testing.T) {
+	e, logs := fake(t, "ok")
+	ctx := context.Background()
+	st, err := e.Stereo().Open(ctx, asr.StreamRequest{Speakers: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mono, err := e.Open(ctx, asr.StreamRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mono.Close()
+	if err := st.(asr.ChannelSetter).SetChannels(false, true); err != nil {
+		t.Fatal(err)
+	}
+	waitLog(t, logs, "channels 2")
+	_ = mono.(asr.ChannelSetter).SetChannels(true, true)
+	_ = st.(asr.ChannelSetter).SetChannels(true, true)
+	waitLog(t, logs, "channels 3")
+	if n := strings.Count(strings.Join(logs(), "\n"), "channels"); n != 2 {
+		t.Errorf("%d channel frames, want the stereo stream's 2: %q", n, logs())
 	}
 }

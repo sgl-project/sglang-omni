@@ -39,6 +39,8 @@ public final class LiveStream {
     var diar: Diarization?
     var mic: ChannelSpeech?, system: ChannelSpeech?
     var votes: [Int: (mic: Double, system: Double)] = [:]
+    /// Which channels of a merged stream carry audio (ANECommand.channels); the others are not analysed.
+    var channels = (mic: true, system: true)
     /// The meeting's key (ANECommand.open) and the speakers its last stream ended with, to go on from.
     var speakersKey = ""
     var earlier: MeetingSpeakers?
@@ -181,6 +183,8 @@ public final class ANEServer {
             streams[id]?.append(pcm16: pcm)
         case .stereo(let id, let pcm):
             if let s = streams[id] { guarded(s) { try s.append(stereo16: pcm) } }
+        case .channels(let id, let mic, let system):
+            streams[id]?.channels = (mic, system)
         case .finish(let id):
             guard let s = streams.removeValue(forKey: id) else { return }
             guarded(s) { try s.finish() }

@@ -71,12 +71,12 @@ func (m *Manager) startLivePieces(id string, mode Mode) *livePieces {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &livePieces{meeting: id, log: m.cfg.Log, ctx: ctx, cancel: cancel, tracks: map[Source]*pieceTrack{}}
-	if mode == ModeMeeting {
-		if ta, err := m.cfg.ASR(ctx, SourceSystem); err == nil && ta.Stereo != nil && ta.Pieces.Max > 0 {
-			l.merged = true
-			l.tracks[SourceSystem] = &pieceTrack{}
-			return l
-		}
+	// Power-saving's route: system audio, and a full meeting's microphone, go
+	// through the merged stream in every mode, after a mode change too.
+	if ta, err := m.cfg.ASR(ctx, SourceSystem); err == nil && ta.Stereo != nil && ta.Pieces.Max > 0 {
+		l.merged = true
+		l.tracks[SourceSystem] = &pieceTrack{}
+		return l
 	}
 	for _, src := range mode.Sources() {
 		if src == SourceSystem && mode.Diarize() && m.cfg.Diarizer != nil && (m.cfg.DiarizerReady == nil || m.cfg.DiarizerReady()) {

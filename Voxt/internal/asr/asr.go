@@ -198,6 +198,12 @@ type Stream interface {
 	Events() <-chan Event
 }
 
+// ChannelSetter is a stereo Stream told which channels carry audio (left:
+// microphone, right: system audio), so it does not analyse the other.
+type ChannelSetter interface {
+	SetChannels(mic, system bool) error
+}
+
 // Salvager is a Stream that can give the text it has when its final
 // result failed or took too long (its live preview's, or the parts of
 // the recording it recognised already): what the session inserts

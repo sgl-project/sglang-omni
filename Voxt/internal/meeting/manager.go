@@ -40,13 +40,15 @@ type Manager struct {
 	// ownSpeakers: the meeting is on Power-saving's route (TrackASR.Stereo),
 	// whose merged stream names the speakers; the live speaker model stays off.
 	ownSpeakers bool
-	cancel      context.CancelFunc
-	runCtx      context.Context
-	tracks      map[Source]*track
-	trackFails  map[Source]int
-	jobGen      int
-	segIdx      int
-	segWrites   sync.WaitGroup // segments on their way to the store
+	// nextMode is the mode SetMode starts tracks for, until it switches to it.
+	nextMode   Mode
+	cancel     context.CancelFunc
+	runCtx     context.Context
+	tracks     map[Source]*track
+	trackFails map[Source]int
+	jobGen     int
+	segIdx     int
+	segWrites  sync.WaitGroup // segments on their way to the store
 	// compressing are the kept recordings being compressed (compressLater).
 	compressing sync.WaitGroup
 	translator  *LiveTranslator

@@ -43,7 +43,7 @@ func collect(out *[]pushed) func(stereo, mono []byte, at int64) {
 func TestMixerLinesUpTracks(t *testing.T) {
 	var out []pushed
 	x := newMixer()
-	x.attach(collect(&out))
+	x.attach(collect(&out), nil)
 	x.add(SourceMic, constPCM(1600, 1), 1600)
 	if len(out) != 0 {
 		t.Fatalf("pushed %d before the system track came", len(out))
@@ -71,7 +71,7 @@ func TestMixerLinesUpTracks(t *testing.T) {
 func TestMixerGoesOnWithoutALaggingTrack(t *testing.T) {
 	var out []pushed
 	x := newMixer()
-	x.attach(collect(&out))
+	x.attach(collect(&out), nil)
 	x.add(SourceMic, constPCM(2*asr.SampleRate, 1), 2*asr.SampleRate)
 	if len(out) != 1 || len(out[0].stereo) != 2*(2*asr.SampleRate-mixLag) {
 		t.Fatalf("pushed %d chunks, want 2 s less mixLag", len(out))
@@ -92,6 +92,11 @@ func TestMergedMeetingSplitsBySpeaker(t *testing.T) {
 	}
 	m.mode, m.id = ModeMeeting, "m1"
 	m.timeline = newTimeline(time.Now, time.Now())
+	for _, mode := range []Mode{ModeSubtitles, ModeRecording} { // a mode change can bring the merged stream
+		if !m.startLivePieces("m0", mode).isMerged() {
+			t.Fatalf("%s with a stereo stream has separate pieces", mode)
+		}
+	}
 	l := m.startLivePieces("m1", ModeMeeting)
 	if !l.isMerged() {
 		t.Fatal("a full meeting with a stereo stream has separate pieces")
@@ -138,7 +143,7 @@ func TestMixerKeepsAudioUntilAttached(t *testing.T) {
 	x := newMixer()
 	x.add(SourceMic, constPCM(2*asr.SampleRate, 1), 2*asr.SampleRate)
 	x.add(SourceSystem, constPCM(asr.SampleRate, 2), 2*asr.SampleRate) // the system track's first second
-	x.attach(collect(&out))
+	x.attach(collect(&out), nil)
 	if len(out) != 1 || out[0].at != 0 || len(out[0].stereo) != 2*2*asr.SampleRate || out[0].stereo[1] != 0 || out[0].stereo[2*asr.SampleRate+1] != 2 {
 		t.Fatalf("attach pushed %d chunks, want 2 s from 0, the system track's from 1 s", len(out))
 	}
@@ -288,9 +293,9 @@ func TestMergedLiveLines(t *testing.T) {
 }
 
 // TestPowerSavingRunsOneSpeakerLabeller: a Power-saving meeting
-// (TrackASR.Stereo) names its speakers in the merged stream, so the live
-// speaker model never starts in it, even when it turns full after subtitles
-// without a mixer, and a settings change does not clear the stream's labels.
+// (TrackASR.Stereo) names its speakers in the merged stream, subtitles
+// included, so the live speaker model never starts in it, even between
+// merged streams, and a settings change does not clear the stream's labels.
 // A meeting on the speech model starts it.
 func TestPowerSavingRunsOneSpeakerLabeller(t *testing.T) {
 	for _, ane := range []bool{false, true} {
@@ -312,14 +317,18 @@ func TestPowerSavingRunsOneSpeakerLabeller(t *testing.T) {
 		if _, err := m.newTrackTranscriber(context.Background(), SourceSystem, "j1", nil); err != nil {
 			t.Fatal(err)
 		}
-		m.mode = ModeMeeting // turned full: the system track keeps its own stream, no mixer
+		if (m.mix != nil) != ane {
+			t.Fatalf("Power-saving %t: subtitles in the merged stream %t", ane, m.mix != nil)
+		}
+		m.mix = nil // between merged streams: the route still says who labels
+		m.mode = ModeMeeting
 		m.mu.Lock()
 		run := m.speakerRunLocked()
 		m.mu.Unlock()
 		if run != nil {
 			run.close()
 		}
-		if (run == nil) != ane || m.mix != nil {
+		if (run == nil) != ane {
 			t.Fatalf("Power-saving %t: speaker model started %t", ane, run != nil)
 		}
 		m.RefreshLiveSpeakers()
@@ -460,5 +469,98 @@ func TestMergedStreamEndClearsLiveText(t *testing.T) {
 	_ = tx.finish(ctx)
 	if s := m.Current(); len(s.Live) != 0 || len(s.LiveSpeakers) != 0 || s.StreamSpeakers {
 		t.Errorf("after the stream: live %v, speakers %v, stream's %t", s.Live, s.LiveSpeakers, s.StreamSpeakers)
+	}
+}
+
+// TestMixerOnlyWaitsForTheModesTracks: a track the mode does not record is
+// silence the mix never waits for; the stream is told which channels carry
+// audio, at once and on a mode change, and a track the mode records again
+// is waited for from there.
+func TestMixerOnlyWaitsForTheModesTracks(t *testing.T) {
+	var out []pushed
+	var told [][2]bool
+	x := newMixerFor(ModeSubtitles)
+	x.attach(collect(&out), func(mic, system bool) { told = append(told, [2]bool{mic, system}) })
+	x.add(SourceSystem, constPCM(800, 1), 800)
+	if len(out) != 1 || len(out[0].stereo) != 2*800 {
+		t.Fatalf("pushed %d chunks, want the system track's 800 samples at once", len(out))
+	}
+	x.setTracks(true, true)
+	x.add(SourceSystem, constPCM(800, 1), 1600)
+	if len(out) != 1 {
+		t.Fatal("pushed system audio the microphone has not reached")
+	}
+	x.add(SourceMic, constPCM(800, 2), 1600)
+	if len(out) != 2 || out[1].at != 800 || out[1].stereo[0] != 2 {
+		t.Fatalf("pushed %+v, want both tracks from 800", out[1:])
+	}
+	if len(told) != 2 || told[0] != [2]bool{false, true} || told[1] != [2]bool{true, true} {
+		t.Errorf("told %v, want the system channel, then both", told)
+	}
+}
+
+// toldStream is a fake stream that records the channels it is told.
+type toldStream struct {
+	*liveFakeStream
+	told *[][2]bool
+}
+
+func (s toldStream) SetChannels(mic, system bool) error {
+	*s.told = append(*s.told, [2]bool{mic, system})
+	return nil
+}
+
+type toldStreamer struct {
+	liveFakeStreamer
+	told [][2]bool
+}
+
+func (f *toldStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	st, err := f.liveFakeStreamer.Open(ctx, req)
+	return toldStream{st.(*liveFakeStream), &f.told}, err
+}
+
+// TestLiveTellsAReopenedStreamItsChannels: a stream Live reopens (after an
+// error) is told the channels the last one was.
+func TestLiveTellsAReopenedStreamItsChannels(t *testing.T) {
+	ctx := context.Background()
+	f := &toldStreamer{}
+	l := &Live{Streamer: f, KeepStream: true}
+	if err := l.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l.SetChannels(false, true)
+	l.stream, l.reopen = nil, true // the stream failed
+	if err := l.Push(ctx, speechPCM(100*time.Millisecond, asr.SampleRate)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.streams) != 2 || len(f.told) != 2 || f.told[1] != [2]bool{false, true} {
+		t.Errorf("%d streams told %v, want the reopened one told the system channel", len(f.streams), f.told)
+	}
+}
+
+// TestMixerDropsATrackTheModeStops: audio of a track the mode does not record
+// never reaches the stream, which was told that channel is silence: what it
+// had buffered ahead of the other track goes when it stops, and what it adds
+// after is ignored.
+func TestMixerDropsATrackTheModeStops(t *testing.T) {
+	var out []pushed
+	x := newMixer()
+	x.attach(collect(&out), nil)
+	x.add(SourceMic, constPCM(1600, 5), 1600) // the microphone runs ahead
+	x.add(SourceSystem, constPCM(800, 1), 800)
+	x.setTracks(false, true)
+	x.add(SourceMic, constPCM(800, 5), 2400)
+	x.add(SourceSystem, constPCM(1600, 1), 2400)
+	x.close()
+	if len(out) < 2 || out[1].at != 800 {
+		t.Fatalf("pushed %d chunks, want the system track's from 800", len(out))
+	}
+	for _, p := range out[1:] {
+		for i := 0; i < len(p.stereo); i += 2 {
+			if p.stereo[i] != 0 {
+				t.Fatalf("microphone audio at %d after it stopped", p.at+int64(i/2))
+			}
+		}
 	}
 }

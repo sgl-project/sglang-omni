@@ -57,6 +57,21 @@ type Live struct {
 	// liveSpeaker is the speaker of the open sentence, from the latest
 	// stereo partial ("": unknown).
 	liveSpeaker string
+	// channels: which channels of a stereo stream carry audio (SetChannels); nil: both.
+	channels *[2]bool
+}
+
+// SetChannels tells the stereo stream which channels carry audio
+// (asr.ChannelSetter); a reopened stream is told again.
+func (l *Live) SetChannels(mic, system bool) {
+	l.channels = &[2]bool{mic, system}
+	l.tellChannels()
+}
+
+func (l *Live) tellChannels() {
+	if cs, ok := l.stream.(asr.ChannelSetter); ok && l.channels != nil {
+		_ = cs.SetChannels(l.channels[0], l.channels[1])
+	}
 }
 
 // Open starts the first recognition stream.
@@ -89,6 +104,7 @@ func (l *Live) open(ctx context.Context) error {
 	l.stream, l.streamOpen = st, l.Clock()
 	l.streamAt, l.pieceText, l.pieceEnd = l.timeline, "", l.timeline
 	l.gotPartial, l.lastPartial, l.rotateDue = false, time.Time{}, false
+	l.tellChannels()
 	return nil
 }
 

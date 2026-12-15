@@ -1,8 +1,10 @@
 package meeting
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -43,8 +45,9 @@ type TrackASR struct {
 	OwnVAD bool
 	// Stereo opens both tracks as one stream: microphone left, system audio
 	// right, aligned by the archive (mixer). Each piece carries a speaker.
-	// When set, a full meeting recognises both tracks together, with no echo
-	// to drop.
+	// When set, every mode with system audio recognises it there, the
+	// microphone too in a full meeting, with no echo to drop; a track the
+	// mode does not record is silence the stream does not analyse.
 	Stereo asr.Streamer
 }
 
@@ -86,7 +89,8 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 		return nil, err
 	}
 	m.mu.Lock()
-	merged := ta.Stereo != nil && m.mode == ModeMeeting
+	mode := cmp.Or(m.nextMode, m.mode) // SetMode starts the new mode's tracks before it switches
+	merged := ta.Stereo != nil && slices.Contains(mode.Sources(), SourceSystem)
 	m.ownSpeakers = m.ownSpeakers || ta.Stereo != nil
 	if merged {
 		// Its streams after a pause or a restart keep the speakers' numbers.
@@ -98,7 +102,7 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 		// audio from the start until that stream opens.
 		m.mu.Lock()
 		if m.mix == nil {
-			m.mix = newMixer()
+			m.mix = newMixerFor(mode)
 		}
 		m.mu.Unlock()
 		return nil, nil
@@ -151,11 +155,11 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 		if merged {
 			m.mu.Lock()
 			if m.mix == nil {
-				m.mix = newMixer()
+				m.mix = newMixerFor(mode)
 			}
 			tr.mix = m.mix
 			m.mu.Unlock()
-			tr.mix.attach(tr.mergedPush(ctx))
+			tr.mix.attach(tr.mergedPush(ctx), tr.live.SetChannels)
 		}
 	default:
 		if ta.File == nil {

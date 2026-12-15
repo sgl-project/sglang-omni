@@ -3,6 +3,7 @@ package meeting_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -341,22 +342,61 @@ func (c *countingStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr
 	return c.meetTestStreamer.Open(ctx, req)
 }
 
-// TestSetModeLeavesMergedTracks: when a merged meeting switches to a
-// one-track mode, the remaining track restarts on its own stream instead of
-// going silent (the mic track had no stream in the merged meeting).
-func TestSetModeLeavesMergedTracks(t *testing.T) {
+// channelStreamer is a stereo streamer whose streams record the channels they are told.
+type channelStreamer struct {
+	countingStreamer
+	mu   sync.Mutex
+	told []string
+}
+
+func (c *channelStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	st, err := c.countingStreamer.Open(ctx, req)
+	return channelStream{st, c}, err
+}
+
+func (c *channelStreamer) last() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.told) == 0 {
+		return ""
+	}
+	return c.told[len(c.told)-1]
+}
+
+type channelStream struct {
+	asr.Stream
+	c *channelStreamer
+}
+
+func (s channelStream) SetChannels(mic, system bool) error {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	s.c.told = append(s.c.told, fmt.Sprintf("mic %t, system %t", mic, system))
+	return nil
+}
+
+// TestSetModeKeepsTheMergedStream: on Power-saving's route (a stereo
+// stream), every mode with system audio recognises it in the merged stream,
+// which a mode change keeps and tells which channels carry audio; the
+// microphone restarts only to move into or out of it.
+func TestSetModeKeepsTheMergedStream(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		to               meeting.Mode
+		from, to         meeting.Mode
+		mono             int32
 		micJobs, sysJobs int
+		channels         string
 	}{
-		{"to recording", meeting.ModeRecording, 2, 1},
-		{"to subtitles", meeting.ModeSubtitles, 1, 2},
+		{meeting.ModeMeeting, meeting.ModeRecording, 1, 2, 1, "mic true, system true"},
+		{meeting.ModeMeeting, meeting.ModeSubtitles, 0, 1, 1, "mic false, system true"},
+		{meeting.ModeSubtitles, meeting.ModeMeeting, 0, 1, 1, "mic true, system true"},
+		{meeting.ModeRecording, meeting.ModeMeeting, 1, 2, 1, "mic true, system true"},
+		{meeting.ModeRecording, meeting.ModeSubtitles, 1, 1, 1, "mic false, system true"},
+		{meeting.ModeSubtitles, meeting.ModeRecording, 1, 1, 1, "mic false, system true"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(string(tc.from)+" to "+string(tc.to), func(t *testing.T) {
 			ctx := context.Background()
 			r := newCaptureRig(t)
-			mono, stereo := &countingStreamer{}, &countingStreamer{}
+			mono, stereo := &countingStreamer{}, &channelStreamer{}
 			r.m = meeting.NewManager(meeting.Config{
 				Mic: r.mic, System: r.sys, Store: r.meetings, Dir: r.dir,
 				Now:       newFakeClock(time.Unix(1_700_000_000, 0)).Now,
@@ -367,19 +407,16 @@ func TestSetModeLeavesMergedTracks(t *testing.T) {
 					return meeting.TrackASR{Caps: asr.Caps{Stream: true}, Streamer: mono, Stereo: stereo}, nil
 				},
 			})
-			id, err := r.m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeMeeting})
+			id, err := r.m.Start(ctx, meeting.StartRequest{Mode: tc.from})
 			if err != nil {
 				t.Fatal(err)
-			}
-			if mono.opens.Load() != 0 || stereo.opens.Load() != 1 {
-				t.Fatalf("a full meeting opened %d mono and %d stereo streams, want one stereo", mono.opens.Load(), stereo.opens.Load())
 			}
 			if err := r.m.SetMode(ctx, id, tc.to); err != nil {
 				t.Fatal(err)
 			}
-			if mono.opens.Load() != 1 || len(r.mic.jobIDs()) != tc.micJobs || len(r.sys.jobIDs()) != tc.sysJobs {
-				t.Errorf("after the change: %d mono streams, %d microphone and %d system captures; want 1, %d and %d",
-					mono.opens.Load(), len(r.mic.jobIDs()), len(r.sys.jobIDs()), tc.micJobs, tc.sysJobs)
+			if mono.opens.Load() != tc.mono || stereo.opens.Load() != 1 || len(r.mic.jobIDs()) != tc.micJobs || len(r.sys.jobIDs()) != tc.sysJobs || stereo.last() != tc.channels {
+				t.Errorf("%d mono and %d stereo streams, %d microphone and %d system captures, told %q; want %d, 1, %d, %d, %q",
+					mono.opens.Load(), stereo.opens.Load(), len(r.mic.jobIDs()), len(r.sys.jobIDs()), stereo.last(), tc.mono, tc.micJobs, tc.sysJobs, tc.channels)
 			}
 			if err := r.m.Finish(ctx, id); err != nil {
 				t.Fatal(err)

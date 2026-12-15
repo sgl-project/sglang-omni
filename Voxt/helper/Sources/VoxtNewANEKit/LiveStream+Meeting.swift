@@ -26,9 +26,10 @@ extension LiveStream {
                 l.append(a); r.append(b); mixed.append(max(-1, min(1, a + b)))
             }
         }
-        mic?.append(l)
-        system?.append(r)
         track.append(mixed)
+        // A channel the meeting does not record is not analysed; without the microphone, the system audio is the mix.
+        mic?.append(l, marks: channels.mic ? .detect : .silence)
+        system?.append(r, marks: !channels.system ? .silence : channels.mic ? .detect : .copy(track))
         try diar?.append(mixed)
     }
 
@@ -88,7 +89,7 @@ struct MeetingSpeakers {
 struct ChannelSpeech {
     var track: SpeechTrack
     init(silero: Silero?) { track = SpeechTrack(silero: silero) }
-    mutating func append(_ samples: [Float]) { track.append(samples) }
+    mutating func append(_ samples: [Float], marks: SpeechTrack.Marks) { track.append(samples, marks: marks) }
     /// The share of [from, to) that is speech.
     func fraction(_ from: Double, _ to: Double) -> Double { track.speechFraction(from, to) }
 }

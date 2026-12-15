@@ -12,8 +12,14 @@ public struct SpeechTrack: @unchecked Sendable {
 
     let frame: Int
     let silero: Silero?
-    private var vad = Silero.State()
-    private var inSpeech = false
+    var vad = Silero.State()
+    var inSpeech = false
+    /// Frames marked rather than detected since the detector last ran: it starts afresh after them.
+    private var resting = false
+
+    /// How append marks the new frames: run the detector, mark them silence (a channel the meeting does not
+    /// record), or copy another track's marks (a channel equal to it, with the same frames).
+    public enum Marks { case detect, silence, copy(SpeechTrack) }
 
     /// The audio and its frames from frame `dropped` of the stream on.
     private var pcm: [Float] = []
@@ -46,14 +52,38 @@ public struct SpeechTrack: @unchecked Sendable {
         flag()
     }
 
-    public mutating func append(_ samples: [Float]) {
+    public mutating func append(_ samples: [Float], marks: Marks = .detect) {
         pcm += samples
-        flag()
+        flag(marks)
     }
 
-    private mutating func flag() {
+    /// Whether frame n of the stream is speech; false once dropped or before it arrives.
+    func isSpeech(frame n: Int) -> Bool {
+        let i = n - dropped
+        return i >= 0 && i < speech.count && speech[i]
+    }
+
+    private mutating func flag(_ marks: Marks = .detect) {
         while (speech.count + 1) * frame <= pcm.count {
             let o = speech.count * frame
+            if case .detect = marks {
+                resting = false
+            } else if !resting {
+                vad = Silero.State()
+                inSpeech = false
+                resting = true
+            }
+            switch marks {
+            case .detect: break
+            case .silence:
+                rms.append(0)
+                speech.append(false)
+                continue
+            case .copy(let other):
+                rms.append(0)
+                speech.append(other.isSpeech(frame: dropped + speech.count))
+                continue
+            }
             var s: Float = 0
             for j in 0..<frame { s += pcm[o + j] * pcm[o + j] }
             let r = (s / Float(frame)).squareRoot()

@@ -162,6 +162,17 @@ final class ANEWireTests: XCTestCase {
 }
 
 final class SpeechTrackTests: XCTestCase {
+    /// A channel the meeting stops recording drops Silero's memory of its last speech, so it starts afresh
+    /// when the channel comes back.
+    func testASkippedChannelStartsTheDetectorAfresh() {
+        var t = SpeechTrack()
+        t.inSpeech = true
+        t.vad.h[0] = 1
+        t.append(silence(0.04), marks: .silence)
+        XCTAssertFalse(t.inSpeech)
+        XCTAssertEqual(t.vad.h[0], 0)
+    }
+
     func testDroppingKeepsTheStreamsTimes() {
         var t = SpeechTrack()
         t.append(silence(1) + speech(1) + silence(1))
@@ -222,5 +233,33 @@ final class MeetingSpeakersTests: XCTestCase {
         var r = ANEFrameReader()
         XCTAssertEqual(r.feed(ANEFrameReader.frame("O", stream: 1, Data("zh\nmeeting-1".utf8))), [.open(stream: 1, lang: "zh", speakers: "meeting-1")])
         XCTAssertEqual(r.feed(ANEFrameReader.frame("O", stream: 2, Data("en".utf8))), [.open(stream: 2, lang: "en")])
+    }
+
+    func testChannelsFrame() {
+        var r = ANEFrameReader()
+        XCTAssertEqual(r.feed(ANEFrameReader.frame("C", stream: 1, Data([2]))), [.channels(stream: 1, mic: false, system: true)])
+        XCTAssertEqual(r.feed(ANEFrameReader.frame("C", stream: 1)), [.channels(stream: 1, mic: true, system: true)])
+    }
+
+    /// A meeting recording only the system audio (C without the microphone): the microphone's channel is not
+    /// analysed and the system channel copies the mix, so speech in the stream is never the local user's.
+    func testAChannelWithoutAudioIsNotAnalysed() throws {
+        for mic in [true, false] {
+            let step = FakeDiarStep()
+            var events: [ANEEvent] = []
+            let server = ANEServer(engine: FakeEngine(), makeDiar: {
+                Diarization(step: step, embedder: [Float](repeating: 0, count: 512 * 1024), silence: [Float](repeating: 0, count: 512))
+            }) { events.append($0) }
+            server.apply(.open(stream: 1, lang: "en", speakers: "m1"))
+            server.apply(.channels(stream: 1, mic: mic, system: true))
+            server.apply(.stereo(stream: 1, pcm: stereo(silence(1) + speech(3) + silence(1))))
+            let s = try XCTUnwrap(server.streams[1])
+            // The speech is on the microphone's channel only; the system channel is silent.
+            XCTAssertEqual(try XCTUnwrap(s.mic).fraction(0, 5) > 0, mic, "the microphone channel analysed: \(mic)")
+            XCTAssertEqual(try XCTUnwrap(s.system).fraction(0, 5) > 0, !mic, "the system channel copies the mix without the microphone")
+            while server.step() {}
+            let mine = events.compactMap { if case .piece(_, _, _, _, _, let me) = $0 { return me } else { return nil } }
+            XCTAssertEqual(mine, [mic], "microphone channel on: \(mic)")
+        }
     }
 }

@@ -48,6 +48,21 @@ func (st *stream) Close() { st.end(asr.Event{}, true) }
 
 func (st *stream) Events() <-chan asr.Event { return st.events }
 
+// SetChannels tells a stereo stream which channels carry audio ('C').
+func (st *stream) SetChannels(mic, system bool) error {
+	if !st.stereo || st.ended() {
+		return nil
+	}
+	var mask byte
+	if mic {
+		mask |= 1
+	}
+	if system {
+		mask |= 2
+	}
+	return st.p.write('C', st.id, []byte{mask})
+}
+
 // Salvage returns the latest text: committed sentences plus the latest partial.
 func (st *stream) Salvage() string {
 	st.mu.Lock()

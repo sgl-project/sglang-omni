@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"encoding/binary"
+	"slices"
 	"sync"
 	"time"
 
@@ -19,7 +20,8 @@ const mixHold = 2 * 60 * asr.SampleRate
 
 // mixer aligns the two meeting tracks by archive sample position and pushes
 // stereo frames (microphone left, system right) to a stereo stream. A frame
-// is pushed once both tracks reach it, or once one track lags by mixLag.
+// is pushed once both tracks reach it, or once one track lags by mixLag. A
+// track the meeting's mode does not record is silence, never waited for.
 // Both track pumps call add; pushes happen one at a time, in order.
 // The mixer is created when the mic track starts and buffers audio until
 // the stream is attached, so the stream starts at the meeting start.
@@ -28,27 +30,68 @@ const mixHold = 2 * 60 * asr.SampleRate
 type mixer struct {
 	mu     sync.Mutex
 	push   func(stereo, mono []byte, at int64) // nil until attach
+	tracks func(mic, system bool)              // tells the stream which channels carry audio
+	want   [2]bool                             // the tracks the mode records
 	base   int64                               // the archive sample the next frame starts at; -1 before the first
 	buf    [2][]int16                          // from base on
 	filled [2]int64                            // where each track's audio ends, in archive samples
 	closed bool
 }
 
-func newMixer() *mixer { return &mixer{base: -1} }
+func newMixer() *mixer { return &mixer{base: -1, want: [2]bool{true, true}} }
 
-// attach sets push and immediately pushes the buffered audio.
-func (x *mixer) attach(push func(stereo, mono []byte, at int64)) {
+// newMixerFor is the mixer of a meeting in mode.
+func newMixerFor(mode Mode) *mixer {
+	x := newMixer()
+	x.want = [2]bool{slices.Contains(mode.Sources(), SourceMic), slices.Contains(mode.Sources(), SourceSystem)}
+	return x
+}
+
+// attach sets push and tracks, tells the stream the channels, and
+// immediately pushes the buffered audio.
+func (x *mixer) attach(push func(stereo, mono []byte, at int64), tracks func(mic, system bool)) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.push = push
+	x.push, x.tracks = push, tracks
+	if tracks != nil {
+		tracks(x.want[0], x.want[1])
+	}
 	if x.base >= 0 && !x.closed {
 		x.emit(x.ready())
 	}
 }
 
+// setTracks follows a mode change: the frames so far go out as before, then
+// only the tracks the mode records are waited for and sent.
+func (x *mixer) setTracks(mic, system bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.closed || x.want == [2]bool{mic, system} {
+		return
+	}
+	x.emit(x.ready())
+	for c, on := range [2]bool{mic, system} {
+		if !on && x.base >= 0 { // what a stopped track had ahead of the other is not sent
+			x.buf[c], x.filled[c] = nil, x.base
+		}
+	}
+	x.want = [2]bool{mic, system}
+	if x.tracks != nil {
+		x.tracks(mic, system)
+	}
+	x.emit(x.ready())
+}
+
 // ready returns the archive sample up to which frames can be pushed: the
-// lower of the two track ends, or the higher one minus mixLag if that is later.
+// lower of the two track ends, or the higher one minus mixLag if that is
+// later; the end of the only track the mode records.
 func (x *mixer) ready() int64 {
+	switch {
+	case x.want[0] && !x.want[1]:
+		return x.filled[0]
+	case x.want[1] && !x.want[0]:
+		return x.filled[1]
+	}
 	ready := min(x.filled[0], x.filled[1])
 	if lead := max(x.filled[0], x.filled[1]); lead-ready > mixLag {
 		ready = lead - mixLag
@@ -68,7 +111,7 @@ func channel(src Source) int {
 func (x *mixer) add(src Source, pcm []byte, end int64) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if x.closed {
+	if x.closed || !x.want[channel(src)] { // the stream was told it is silence
 		return
 	}
 	n := int64(len(pcm) / 2)
