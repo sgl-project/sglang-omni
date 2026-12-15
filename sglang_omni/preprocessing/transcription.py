@@ -75,7 +75,11 @@ def resolve_audio_source(payload: StagePayload) -> object:
     return inputs
 
 
-def police_request_audio(source: object) -> object:
+def police_request_audio(
+    source: object,
+    *,
+    max_bytes: int | None = None,
+) -> object:
     """Apply the server's media policy to an audio path or URL from a request.
 
     Without a policy the source is read as before. With one, a bare path or
@@ -94,7 +98,7 @@ def police_request_audio(source: object) -> object:
         return source
     elif source.startswith(("http://", "https://")):
         data, _ = connector.load_http_bytes(
-            source, timeout=audio_request_timeout(), max_bytes=None
+            source, timeout=audio_request_timeout(), max_bytes=max_bytes
         )
         return data
     elif source.startswith("file://"):

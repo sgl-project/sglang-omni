@@ -68,7 +68,7 @@ curl -X POST http://localhost:8000/v1/audio/translations \
   -F response_format=json
 ```
 
-The returned `text` keeps the model's line breaks and timestamps. The `language` form field is a source-language hint used by the shared endpoint. The transcription route also accepts the model: on `/v1/audio/transcriptions`, the `language` field selects the model's target translation language (`en`, `zh`, `ja`, `es`, `ar`, `ko`, or `pt`).
+The returned `text` keeps the model's line breaks and timestamps. The `language` form field is a source-language hint used by the shared endpoint. The transcription route also accepts the model: on `/v1/audio/transcriptions`, the `language` field selects the model's target translation language. The released Index-Echo interface documents English, Japanese, and Spanish targets; other target codes are rejected with HTTP 400.
 
 ## Omni Requests
 
@@ -136,4 +136,23 @@ Index-Translate-Omni runs the preprocessing and aggregation stages on CPU and th
 
 Index-Echo S2ST wraps the released PyTorch pipeline rather than reimplementing Hidden2CV and CosyVoice3 on SGLang. It needs its optional dependencies and a writable temporary directory for audio inputs sent as data URIs or URLs.
 
-All three pipelines are non-streaming and decode greedily by default. Index-Echo S2TT and Index-Translate-Omni do not implement realtime sessions.
+Omni image references and S2ST audio inputs follow the server's `--allowed-local-media-path` and `--allowed-media-domain` policy; redirect targets are checked. Remote image downloads, S2ST remote audio and submitted audio data are capped at 64 MiB by default. Override the caps with `stages.preprocessing.factory.max_image_bytes` and `stages.s2st.factory.max_audio_bytes`.
+
+All three pipelines are non-streaming and decode greedily by default. Index-Echo S2TT and Index-Translate-Omni build SGLang sampling parameters from temperature, top_p, top_k, min_p, repetition_penalty, presence_penalty, frequency_penalty, and seed when a request supplies them; unsupported sampling options such as stop, stop_token_ids, and stage_sampling are rejected with HTTP 400. Index-Echo S2TT and Index-Translate-Omni do not implement realtime sessions.
+
+## Validation
+
+Smoke validation ran on 2026-12-15 on one NVIDIA RTX 6000D (85,651 MiB, compute capability 12.0 / SM120), driver 615.78.08, Python 3.12.11, PyTorch 2.14.1+cu130, SGLang 1.0.0, and Transformers 5.19.0. The checkpoints were the published IndexTeam packages downloaded from ModelScope. The Index-Echo-S2ST-9B package reports version `1.0.0-ml-s2full12-v4rft-9b59`. These are smoke checks, not dataset accuracy or throughput benchmarks.
+
+Each check required HTTP 200 and textual output consistent with the request. S2ST checks additionally required a nonempty WAV and the requested target language. The Omni 2B audio request hit the 256-token limit with repeated text; the table records that behavior rather than counting it as a quality pass.
+
+| Model | Launch | Input and observed output |
+|---|---|---|
+| Index-Echo-S2TT-2B | `sgl-omni serve --model-path <checkpoint>` | 6 s Chinese speech through `/v1/audio/translations` returned timestamped `嗯，如果说想去看美丽的风景啊，当然有啦。` and `Well, if you want to see beautiful scenery, of course there is.` |
+| Index-Echo-S2TT-9B-FP8 | `examples/configs/index_echo_9b_fp8.yaml` | The same 6 s input returned timestamped `If you want to see beautiful scenery, of course there is!` without request errors |
+| Index-Translate-Omni 2B-FP8 | `examples/configs/index_omni_2b_fp8.yaml` | Text returned `Artificial intelligence is changing the way content is created.`; the 512x512 text image returned `人工智能正在改变世界。`; the 6 s audio request returned HTTP 200 but hit the 256-token repetition budget, so it is not a quality pass |
+| Index-Translate-Omni 9B-FP8 | `examples/configs/index_omni_9b_fp8.yaml` | Text and image returned the same expected translations; the 6 s audio request returned `嗯，如果说想去看美丽的风景啊，当然有啦。嗯，像之前电影当中的，` and `Well, if you want to see beautiful scenery, of course there is. Like in the movie,` |
+| Index-Translate-Omni 35B-A3B FP8 | `examples/configs/index_omni_35b_fp8.yaml` | Text returned `Artificial intelligence is changing the way content is created.`; the image returned `人工智能正在改变世界。`; the audio returned `嗯，如果说想去看美丽的风景啊，当然有啦。嗯，像之前电影当中的，` and `Well, if you want to see beautiful scenery, of course there is. Like in the previous movie,` |
+| Index-Echo-S2ST-9B | `sgl-omni serve --model-path <checkpoint>` | Loaded in 37.4 s with 23.7 GiB GPU memory; `/generate` on the package sample `samples/input_en.wav` with target `en` returned `I saw many brands in China that still haven't appeared in Russia.` plus a 247,724-byte WAV in 4.00 s; `samples/input_zh.wav` with target `zh` returned `而且注意看，它俩会因为磁力而啪的一声吸在一起。` plus a 182,444-byte WAV in 2.37 s |
+
+Index-Echo-S2ST-2B was smoke-tested in the earlier integration on one 16 GB RTX 5080 with the released PyTorch package; this branch's shared S2ST runtime path was revalidated with 9B on the RTX 6000D. The same-language pair rejection was also exercised for S2ST and returned the expected explicit request error.

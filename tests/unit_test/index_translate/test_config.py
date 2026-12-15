@@ -7,10 +7,12 @@ import importlib
 import math
 from pathlib import Path
 
+import pytest
 import yaml
 
 from sglang_omni.config import EngineStageConfig
 from sglang_omni.models.index_translate.config import IndexOmniPipelineConfig
+from sglang_omni.models.index_translate.constants import DEFAULT_OMNI_CONTEXT_LENGTH
 
 EXPECTED_STAGES = [
     "preprocessing",
@@ -87,6 +89,32 @@ def test_split_topology_declares_five_stages_and_edges():
     assert thinker.engine.max_running_requests == 2
     assert thinker.factory.max_new_tokens == 256
     assert [stage.name for stage in config.stages if stage.terminal] == ["thinker"]
+    assert preprocessing.factory.max_seq_len == thinker.engine.context_length
+
+
+def test_omni_default_context_length_matches_shared_default():
+    config = IndexOmniPipelineConfig(model_path="dummy-model")
+    preprocessing = config.stage_named("preprocessing")
+    thinker = config.stage_named("thinker")
+    assert preprocessing.factory.max_seq_len == DEFAULT_OMNI_CONTEXT_LENGTH
+    assert thinker.engine.context_length == DEFAULT_OMNI_CONTEXT_LENGTH
+
+
+def test_omni_rejects_mismatched_preprocessing_and_thinker_context_lengths():
+    config = IndexOmniPipelineConfig(model_path="dummy-model")
+    stages = []
+    for stage in config.stages:
+        if stage.name == "thinker":
+            stage = stage.model_copy(
+                update={
+                    "engine": stage.engine.model_copy(update={"context_length": 2048})
+                }
+            )
+        else:
+            pass
+        stages.append(stage)
+    with pytest.raises(ValueError, match="must equal thinker.engine.context_length"):
+        IndexOmniPipelineConfig(model_path="dummy-model", stages=stages)
 
 
 def test_stage_paths_resolve_to_callables():
@@ -125,6 +153,10 @@ def test_example_yamls_target_only_defined_stages():
         assert data["stages"]["image_encoder"]["factory"]["dtype"] == "float32"
         preprocessing = data["stages"]["preprocessing"]
         assert preprocessing["factory"]["max_seq_len"] >= 1024
+        assert (
+            preprocessing["factory"]["max_seq_len"]
+            == thinker["engine"]["context_length"]
+        )
         stage_fractions = [
             float(stage.get("gpu_memory_fraction", 0.0))
             for stage in data["stages"].values()

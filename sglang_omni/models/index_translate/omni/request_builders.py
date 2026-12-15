@@ -14,11 +14,14 @@ from sglang.srt.managers.schedule_batch import (
     MultimodalInputs,
     Req,
 )
-from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.index_translate.omni.components.decoder import (
     IndexOmniDetokenizer,
+)
+from sglang_omni.models.index_translate.sampling import (
+    resolve_sampling_params,
+    sampling_number,
 )
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -327,13 +330,13 @@ class IndexOmniThinkerRequestBuilder:
             self.max_new_tokens,
         )
         mm_inputs = build_multimodal_inputs(state)
-        sampling = SamplingParams(
+        sampling = resolve_sampling_params(
+            params,
             max_new_tokens=max_new_tokens,
-            temperature=0.0,
-            top_p=1.0,
             stop_token_ids=self.stop_token_ids,
+            vocab_size=self.vocab_size,
+            model_name="Index-Omni",
         )
-        sampling.normalize(tokenizer=None)
         extra_key: str | None = None
         media = state.thinker_inputs.get("media")
         if isinstance(media, dict):
@@ -366,7 +369,10 @@ class IndexOmniThinkerRequestBuilder:
             req=request,
             stage_payload=payload,
             max_new_tokens=max_new_tokens,
-            temperature=0.0,
+            temperature=sampling_number(params, "temperature", 0.0),
+            top_p=sampling.top_p,
+            top_k=sampling.top_k,
+            repetition_penalty=sampling.repetition_penalty,
             engine_start_s=time.perf_counter(),
         )
 
@@ -422,4 +428,6 @@ __all__ = [
     "resolve_max_new_tokens",
     "resolve_mm_aggregate_wait_sources",
     "resolve_preprocessing_next_stages",
+    "resolve_sampling_params",
+    "sampling_number",
 ]

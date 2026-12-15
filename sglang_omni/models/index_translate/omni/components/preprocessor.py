@@ -3,11 +3,8 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 from collections.abc import Mapping, Sequence
-from io import BytesIO
-from urllib.request import urlopen
 
 import torch
 from PIL import Image
@@ -21,6 +18,7 @@ from sglang_omni.models.index_translate.checkpoint_omni import (
     prepare_split_views,
     read_json_object,
 )
+from sglang_omni.models.index_translate.constants import DEFAULT_OMNI_CONTEXT_LENGTH
 from sglang_omni.models.index_translate.omni.payload_types import (
     AUDIO_STAGE,
     IMAGE_STAGE,
@@ -38,40 +36,36 @@ from sglang_omni.models.index_translate.omni.prompts import (
     render_audio_prompt_text,
     resolve_audio_prompt,
 )
+from sglang_omni.preprocessing.base import is_url
+from sglang_omni.preprocessing.image import ImageMediaIO
+from sglang_omni.preprocessing.resource_connector import get_global_resource_connector
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.profiler.event_recorder import emit
 from sglang_omni.proto import StagePayload
 from sglang_omni.utils.audio import audio_fingerprint, audio_item_identity
 
-DEFAULT_CONTEXT_LENGTH = 4096
+DEFAULT_MAX_IMAGE_BYTES = 64 * 1024 * 1024
 IMAGE_CONTENT_TYPES = ("image", "image_url", "input_image")
 TEXT_CONTENT_TYPES = ("text", "input_text")
 
 
-def load_image_source(source: str) -> Image.Image:
-    """Decode an image source at its original resolution for the processor."""
-    if source.startswith("http://") or source.startswith("https://"):
-        with urlopen(source) as response:
-            data = response.read()
-        with BytesIO(data) as buffer:
-            with Image.open(buffer) as image:
-                return image.convert("RGB")
-    elif source.startswith("file://"):
-        with Image.open(source[7:]) as image:
-            return image.convert("RGB")
-    elif source.startswith("data:image"):
-        if "base64," not in source:
-            raise ValueError("data image URL must contain base64 data")
-        else:
-            pass
-        _, encoded = source.split("base64,", 1)
-        data = base64.b64decode(encoded)
-        with BytesIO(data) as buffer:
-            with Image.open(buffer) as image:
-                return image.convert("RGB")
+def load_image_source(
+    source: str,
+    *,
+    max_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
+) -> Image.Image:
+    """Decode an image source through the shared media policy connector."""
+    connector = get_global_resource_connector()
+    image_io = ImageMediaIO()
+    if is_url(source):
+        return connector.load_resource(
+            source,
+            image_io,
+            timeout=connector.connection.timeout,
+            max_bytes=max_bytes,
+        )
     else:
-        with Image.open(source) as image:
-            return image.convert("RGB")
+        return connector.load_local_path(source, image_io)
 
 
 def media_pad_value(modality: Modality, identity: bytes) -> int:
@@ -120,6 +114,8 @@ def extract_request_messages(
 class IndexOmniPreprocessor:
     """Tokenize chat prompts and build CPU media tensors for encoder stages."""
 
+    max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
+
     def __init__(
         self,
         model_path: str,
@@ -129,6 +125,7 @@ class IndexOmniPreprocessor:
         min_pixels: int = 65536,
         max_pixels: int = 1048576,
         max_audio_seconds: float = MAX_AUDIO_SECONDS,
+        max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
     ) -> None:
         views = prepare_split_views(model_path)
         self.preprocessing_path = views.preprocessing
@@ -144,18 +141,10 @@ class IndexOmniPreprocessor:
         if max_seq_len is not None:
             self.max_seq_len = int(max_seq_len)
         else:
-            text_config = mapping_field(config, "text_config")
-            max_positions = (
-                text_config.get("max_position_embeddings")
-                if text_config is not None
-                else None
-            )
-            if isinstance(max_positions, int) and max_positions > 0:
-                self.max_seq_len = max_positions
-            else:
-                self.max_seq_len = DEFAULT_CONTEXT_LENGTH
+            self.max_seq_len = DEFAULT_OMNI_CONTEXT_LENGTH
         self.max_new_tokens = int(max_new_tokens)
         self.max_audio_seconds = float(max_audio_seconds)
+        self.max_image_bytes = int(max_image_bytes)
         audio_pad_id = self.tokenizer.convert_tokens_to_ids(AUDIO_PAD)
         if not isinstance(audio_pad_id, int) or audio_pad_id < 0:
             raise ValueError(f"tokenizer has no {AUDIO_PAD} token")
@@ -270,7 +259,13 @@ class IndexOmniPreprocessor:
                     elif kind in IMAGE_CONTENT_TYPES:
                         source = self.resolve_image_source(part)
                         parts.append(
-                            {"type": "image", "image": load_image_source(source)}
+                            {
+                                "type": "image",
+                                "image": load_image_source(
+                                    source,
+                                    max_bytes=self.max_image_bytes,
+                                ),
+                            }
                         )
                     else:
                         raise ValueError(f"unsupported message content part {kind!r}")

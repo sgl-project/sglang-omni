@@ -81,6 +81,11 @@ _BAD_REQUEST_MARKERS = (
     "Native generation request ",
     "Native chat request rejected: ",
     "Invalid UMM request: ",
+    "Index-Echo request rejected:",
+    "Index-Omni request rejected:",
+    "target_language is required for Index-Echo S2ST",
+    "target_language must be one of",
+    "Index-Echo S2ST does not support same-language pairs",
 )
 _BAD_REQUEST_PATTERNS = (
     re.compile(

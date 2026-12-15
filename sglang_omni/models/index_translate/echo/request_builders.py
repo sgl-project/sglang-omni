@@ -13,9 +13,9 @@ from sglang.srt.managers.schedule_batch import (
     MultimodalInputs,
     Req,
 )
-from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase, WhisperFeatureExtractor
 
+from sglang_omni.models.index_translate.sampling import resolve_sampling_params
 from sglang_omni.models.qwen3_asr import mrope_fast_path
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto.request import StagePayload
@@ -38,12 +38,8 @@ GLOSS_MARK = "[Glossary]"
 
 TARGET_NAMES = {
     "en": "English",
-    "zh": "Chinese",
     "ja": "Japanese",
     "es": "Spanish",
-    "ar": "Arabic",
-    "ko": "Korean",
-    "pt": "Portuguese",
 }
 TARGET_INSTRUCTION = {
     lang: (
@@ -148,8 +144,8 @@ class IndexEchoRequestBuilder:
             pass
         if target_language not in TARGET_INSTRUCTION:
             raise ValueError(
-                f"Index-Echo supports target languages {sorted(TARGET_INSTRUCTION)}, "
-                f"got {target_language!r}"
+                "Index-Echo request rejected: supported target languages are "
+                f"{sorted(TARGET_INSTRUCTION)}, got {target_language!r}"
             )
         else:
             pass
@@ -214,14 +210,14 @@ class IndexEchoRequestBuilder:
         mm_inputs.mrope_position_delta = torch.zeros((1, 1), dtype=torch.long)
         setattr(mm_inputs, mrope_fast_path.DEGENERATE_MROPE_FLAG, True)
 
-        temperature = float(parameters.get("temperature") or 0.0)
-        sampling = SamplingParams(
+        sampling = resolve_sampling_params(
+            parameters,
             max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_p=1.0,
             stop_token_ids=self.stop_token_ids,
+            vocab_size=len(self.tokenizer),
+            model_name="Index-Echo",
         )
-        sampling.normalize(tokenizer=None)
+        temperature = float(parameters.get("temperature") or 0.0)
         request = Req(
             rid=payload.request_id,
             origin_input_text="",
@@ -237,6 +233,9 @@ class IndexEchoRequestBuilder:
             stage_payload=payload,
             max_new_tokens=max_new_tokens,
             temperature=temperature,
+            top_p=sampling.top_p,
+            top_k=sampling.top_k,
+            repetition_penalty=sampling.repetition_penalty,
             return_logprob=bool(parameters.get("return_logprob", False)),
             audio_duration_s=prepared.duration_s,
             target_language=target_language,

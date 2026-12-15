@@ -22,6 +22,7 @@ from typing import Protocol
 
 import torch
 
+from sglang_omni.models.index_translate.constants import DEFAULT_MAX_S2ST_AUDIO_BYTES
 from sglang_omni.preprocessing.resource_connector import get_global_resource_connector
 from sglang_omni.preprocessing.transcription import (
     police_request_audio,
@@ -115,8 +116,22 @@ def request_audio_source(payload: StagePayload) -> object:
         return resolve_audio_source(payload)
 
 
-def audio_path_for_pipeline(payload: StagePayload) -> tuple[str, Path | None]:
-    source = police_request_audio(request_audio_source(payload))
+def checked_audio_bytes(audio_bytes: bytes, max_bytes: int) -> bytes:
+    if len(audio_bytes) > max_bytes:
+        raise ValueError(
+            "Index-Echo S2ST audio input exceeds "
+            f"{max_bytes} bytes, got {len(audio_bytes)}"
+        )
+    else:
+        return audio_bytes
+
+
+def audio_path_for_pipeline(
+    payload: StagePayload,
+    *,
+    max_bytes: int = DEFAULT_MAX_S2ST_AUDIO_BYTES,
+) -> tuple[str, Path | None]:
+    source = police_request_audio(request_audio_source(payload), max_bytes=max_bytes)
     if isinstance(source, memoryview):
         source = source.tobytes()
     else:
@@ -136,13 +151,14 @@ def audio_path_for_pipeline(payload: StagePayload) -> tuple[str, Path | None]:
                 raise ValueError("Index-Echo S2ST could not decode the audio data URI")
             else:
                 pass
+            data = checked_audio_bytes(data, max_bytes)
             path = write_temp_audio(data, mime_suffix(source, data))
             return str(path), path
         elif source.startswith(("http://", "https://")):
             data, media_type = get_global_resource_connector().load_http_bytes(
                 source,
                 timeout=float(audio_request_timeout()),
-                max_bytes=None,
+                max_bytes=max_bytes,
             )
             suffix = MIME_SUFFIX.get(
                 (media_type or "").split(";", 1)[0].strip().lower()
@@ -152,6 +168,7 @@ def audio_path_for_pipeline(payload: StagePayload) -> tuple[str, Path | None]:
         else:
             return source, None
     elif isinstance(source, bytes):
+        source = checked_audio_bytes(source, max_bytes)
         path = write_temp_audio(source, sniff_audio_suffix(source))
         return str(path), path
     else:
@@ -197,8 +214,13 @@ class IndexS2STRuntime:
 
     model_dir: Path
     device: torch.device
+    max_audio_bytes: int = DEFAULT_MAX_S2ST_AUDIO_BYTES
 
     def __post_init__(self) -> None:
+        if self.max_audio_bytes <= 0:
+            raise ValueError("max_audio_bytes must be positive")
+        else:
+            pass
         self.model_dir = self.model_dir.resolve()
         config_path = self.model_dir / "config.json"
         if not config_path.is_file():
@@ -259,7 +281,10 @@ class IndexS2STRuntime:
         max_tokens = optional_int(params, "max_tokens")
         seed = optional_int(params, "seed")
         started = time.perf_counter()
-        audio_path, temporary_path = audio_path_for_pipeline(payload)
+        audio_path, temporary_path = audio_path_for_pipeline(
+            payload,
+            max_bytes=self.max_audio_bytes,
+        )
         try:
             try:
                 if max_new_tokens is None:

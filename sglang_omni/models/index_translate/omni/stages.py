@@ -11,6 +11,7 @@ from sglang.srt.server_args import ServerArgs
 from transformers import AutoTokenizer
 
 from sglang_omni.models.index_translate.checkpoint_omni import prepare_split_views
+from sglang_omni.models.index_translate.constants import DEFAULT_OMNI_CONTEXT_LENGTH
 from sglang_omni.models.index_translate.omni.components.audio_encoder import (
     IndexOmniAudioEncoder,
 )
@@ -18,6 +19,7 @@ from sglang_omni.models.index_translate.omni.components.image_encoder import (
     IndexOmniImageEncoder,
 )
 from sglang_omni.models.index_translate.omni.components.preprocessor import (
+    DEFAULT_MAX_IMAGE_BYTES,
     IndexOmniPreprocessor,
 )
 from sglang_omni.models.index_translate.registration import (
@@ -43,7 +45,6 @@ from .request_builders import (
 )
 
 DEFAULT_MAX_NEW_TOKENS = 256
-DEFAULT_CONTEXT_LENGTH = 4096
 DEFAULT_ENCODER_MEM_RESERVE = 0.05
 MIN_COLOCATED_MEM_FRACTION = 0.1
 
@@ -132,6 +133,7 @@ def create_preprocessing_executor(
     min_pixels: int = 65536,
     max_pixels: int = 1048576,
     max_audio_seconds: float = 120.0,
+    max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     preprocessor = IndexOmniPreprocessor(
         model_path=model_path,
@@ -140,6 +142,7 @@ def create_preprocessing_executor(
         min_pixels=min_pixels,
         max_pixels=max_pixels,
         max_audio_seconds=max_audio_seconds,
+        max_image_bytes=max_image_bytes,
     )
     return SimpleScheduler[StagePayload, StagePayload](
         preprocessor,
@@ -322,7 +325,7 @@ def create_thinker_executor(
     max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
     mem_fraction_static: float | None = None,
     encoder_mem_reserve: float = DEFAULT_ENCODER_MEM_RESERVE,
-    context_length: int = DEFAULT_CONTEXT_LENGTH,
+    context_length: int = DEFAULT_OMNI_CONTEXT_LENGTH,
     mm_embedding_cache_size_bytes: int = 0,
     tp_rank: int = 0,
     tp_size: int = 1,

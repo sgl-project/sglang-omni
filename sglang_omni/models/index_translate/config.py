@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from sglang_omni.config import (
     EngineArgs,
@@ -21,6 +21,7 @@ from sglang_omni.config import (
     StageConfig,
 )
 from sglang_omni.models.index_translate.constants import (
+    DEFAULT_OMNI_CONTEXT_LENGTH,
     ECHO_ARCH,
     ECHO_ARCH_ALIASES,
     OMNI_PIPELINE_ARCH,
@@ -31,7 +32,6 @@ from sglang_omni.models.index_translate.constants import (
 
 PACKAGE = "sglang_omni.models.index_translate"
 DEFAULT_OMNI_MAX_NEW_TOKENS = 256
-DEFAULT_OMNI_CONTEXT_LENGTH = 4096
 DEFAULT_OMNI_RUNNING_REQUESTS = 2
 PREPROCESSING_PROCESS = "preprocessing"
 OMNI_GPU_PROCESS = "pipeline"
@@ -60,7 +60,10 @@ def omni_preprocessing_stage() -> StageConfig:
         name="preprocessing",
         process=PREPROCESSING_PROCESS,
         factory_path=f"{PACKAGE}.omni.stages.create_preprocessing_executor",
-        factory=FactoryArgs(max_new_tokens=DEFAULT_OMNI_MAX_NEW_TOKENS),
+        factory=FactoryArgs(
+            max_new_tokens=DEFAULT_OMNI_MAX_NEW_TOKENS,
+            max_seq_len=DEFAULT_OMNI_CONTEXT_LENGTH,
+        ),
         next=["image_encoder", "audio_encoder", "mm_aggregate"],
         route_fn=f"{PACKAGE}.omni.request_builders.resolve_preprocessing_next_stages",
         project_payload={
@@ -194,6 +197,36 @@ class IndexOmniPipelineConfig(PipelineConfig):
     model_path: str
     entry_stage: str = "preprocessing"
     stages: list[StageConfig] = Field(default_factory=omni_stages)
+
+    @model_validator(mode="after")
+    def validate_context_length(self) -> "IndexOmniPipelineConfig":
+        stages = {stage.name: stage for stage in self.stages}
+        preprocessing = stages.get("preprocessing")
+        thinker = stages.get("thinker")
+        if preprocessing is None or thinker is None:
+            return self
+        else:
+            pass
+        max_seq_len = preprocessing.factory.max_seq_len
+        context_length = (
+            thinker.engine.context_length if thinker.engine is not None else None
+        )
+        if max_seq_len is None or context_length is None:
+            raise ValueError(
+                "Index-Omni needs both preprocessing.factory.max_seq_len and "
+                "thinker.engine.context_length; set both to the same value."
+            )
+        else:
+            pass
+        if max_seq_len != context_length:
+            raise ValueError(
+                "Index-Omni preprocessing.factory.max_seq_len "
+                f"({max_seq_len}) must equal thinker.engine.context_length "
+                f"({context_length}); set both to the same value."
+            )
+        else:
+            pass
+        return self
 
     def supports_audio_translation(self) -> bool:
         return True
