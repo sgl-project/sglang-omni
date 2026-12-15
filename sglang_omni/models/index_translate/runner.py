@@ -3,7 +3,8 @@
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
-from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
 
@@ -13,46 +14,20 @@ from sglang_omni.model_runner.prefill_inputs import (
     attach_omni_prefill_inputs,
 )
 from sglang_omni.models.index_translate.frontend import IndexFrontend
+from sglang_omni.models.index_translate.loop_guard import (
+    VerifyLoopGuard,
+    loop_continuation,
+)
 from sglang_omni.models.index_translate.requests import TranslationRequest
 from sglang_omni.scheduling.types import SchedulerRequest
 
 
-def loop_continuation(
-    generated: list[int],
-    *,
-    pending: bool = False,
-    digit_ids: frozenset[int] = frozenset(),
-) -> int | None:
-    """Detect a periodic suffix, optionally allowing one unresolved final token."""
-    missing = int(pending)
-    size = len(generated)
-    stall = 4 - missing
-    # Qwen emits one token per digit. Allow 100000 and use the longer
-    # periodic suffix check below to catch sustained numeric loops.
-    if (
-        size >= stall
-        and generated[-stall:] == generated[-1:] * stall
-        and generated[-1] not in digit_ids
-    ):
-        return generated[-1]
-    elif size + missing < 12 or generated[-1] not in generated[-17:-2]:
-        return None
-    else:
-        pass
-    for width in range(2, min((size + missing) // 3, 16) + 1):
-        if generated[-1] != generated[-1 - width]:
-            continue
-        else:
-            length = width * max(3, (12 + width - 1) // width) - missing
-        if size >= length and generated[-length:-width] == generated[width - length :]:
-            return generated[-width]
-        else:
-            continue
-    return None
-
-
 class TranslationRunner(ModelRunner[TranslationRequest]):
     frontend: IndexFrontend
+    # Media enters only at prefill, and the loop guard reads the tokens a verify leaves on the device.
+    supports_speculative_async_decode = True
+    speculative_repetition_penalty_owner = "verify_logits"
+    verify_loop_guard: VerifyLoopGuard | None = None
 
     def before_prefill(
         self,
@@ -185,3 +160,63 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
                     pass
             else:
                 pass
+
+    def speculative_penalized_rows(self, requests: list[Req]) -> list[int]:
+        # The scheduler hands a verify its requests only when one of them is penalized.
+        penalized = super().speculative_penalized_rows(requests)
+        guarded = [
+            index
+            for index, request in enumerate(requests)
+            if request.omni_data.guard_repetition
+        ]
+        return sorted({*penalized, *guarded})
+
+    def apply_speculative_output_penalties(
+        self,
+        verify_logits: torch.Tensor,
+        verify_batch: ForwardBatch,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        super().apply_speculative_output_penalties(
+            verify_logits, verify_batch, requests
+        )
+        guarded = [request.data.guard_repetition for request in requests]
+        if any(guarded):
+            assert self.verify_loop_guard is not None
+            self.verify_loop_guard.block_loops(
+                verify_logits,
+                verify_batch.req_pool_indices,
+                verify_batch.input_ids.view(len(requests), -1),
+                torch.tensor(guarded, pin_memory=True).to(
+                    self.device, non_blocking=True
+                ),
+            )
+        else:
+            pass
+
+    def record_speculative_output(
+        self, batch: ScheduleBatch, result: GenerationBatchResult, *, is_prefill: bool
+    ) -> None:
+        super().record_speculative_output(batch, result, is_prefill=is_prefill)
+        guarded = [r.omni_data for r in batch.reqs if r.omni_data.guard_repetition]
+        if not guarded:
+            return
+        elif self.verify_loop_guard is None:
+            pool = self.tp_worker.model_runner.req_to_token_pool
+            self.verify_loop_guard = VerifyLoopGuard(
+                len(pool.req_to_token), guarded[0].digit_ids, self.device
+            )
+        else:
+            pass
+        if is_prefill:
+            self.verify_loop_guard.restart(
+                batch.req_pool_indices,
+                [request.output_ids for request in batch.reqs],
+                result.next_token_ids,
+            )
+        else:
+            self.verify_loop_guard.commit(
+                batch.req_pool_indices,
+                result.next_token_ids.view(len(batch.reqs), -1),
+                result.accept_lens,
+            )

@@ -225,6 +225,16 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         license="mit",
     ),
     PinnedDraft(
+        model_path="IndexTeam/Index-Translate-omni-9B",
+        stage="translate",
+        algorithm="NEXTN",
+        draft_model_path="IndexTeam/Index-Translate-omni-9B",
+        draft_model_revision="9815a970b71f961064a4605fe4a6f6dd927f7769",
+        # The MTP layer speeds up text translation and slows down speech.
+        engine_settings={"speculative_num_steps": 1},
+        license=None,
+    ),
+    PinnedDraft(
         model_path="nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
         stage="asr",
         algorithm="NEXTN",

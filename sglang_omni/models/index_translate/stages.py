@@ -10,6 +10,7 @@ from typing import Protocol
 import torch
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.index_translate.frontend import IndexFrontend
@@ -28,7 +29,9 @@ from sglang_omni.models.index_translate.subtitles import (
     SubtitleWindows,
     TextOutputScheduler,
 )
+from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
     GenerationDefaults,
@@ -62,6 +65,7 @@ class ResultBuilder(Protocol):
 class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
     model_name = "Index-Translate"
     supports_context_length_override = True
+    uses_draft = False
 
     def resolve_checkpoint(self, model_path: str) -> str:
         self.root = Path(resolve_checkpoint(model_path))
@@ -91,6 +95,42 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
             "max_prefill_tokens": self.context_length,
             "trust_remote_code": False,
             "dtype": dtype,
+        }
+
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        algorithm = SpeculativeAlgorithm.from_string(
+            overrides.get("speculative_algorithm")
+        )
+        if algorithm.is_none():
+            return
+        elif algorithm != SpeculativeAlgorithm.EAGLE:
+            raise ValueError(
+                "Index-Translate drafts with the checkpoint's own MTP layer. Set speculative_algorithm to NEXTN"
+            )
+        else:
+            index = Path(self.checkpoint_dir) / "model.safetensors.index.json"
+        if not index.is_file() or not any(
+            name.startswith("mtp.")
+            for name in json.loads(index.read_text())["weight_map"]
+        ):
+            raise ValueError(
+                f"{self.checkpoint_dir} has no MTP layer. Turn off speculative decoding"
+            )
+        else:
+            steps = overrides.get("speculative_num_steps") or 3
+        overrides.update(
+            speculative_draft_model_path=self.checkpoint_dir,
+            speculative_draft_model_revision=None,
+            speculative_num_steps=steps,
+            speculative_eagle_topk=1,
+            speculative_num_draft_tokens=steps + 1,
+        )
+        self.uses_draft = True
+
+    def infra_kwargs(self) -> InfrastructureOptions:
+        return {
+            "supports_speculative_decoding": self.uses_draft,
+            "enable_async_decode": self.uses_draft,
         }
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
@@ -126,6 +166,7 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
         processor = TranslationProcessor(
             Path(self.checkpoint_dir), self.context_length, self.package
         )
+        processor.uses_draft = self.uses_draft
         self.result = TranslationResult(processor)
         return processor, self.result.complete
 
@@ -297,6 +338,11 @@ def create_executor(
     gpu_id: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[TranslationRequest]:
+    revision = (server_args_overrides or {}).get("revision")
+    if revision is not None:
+        model_path = str(resolve_model_path(model_path, revision=str(revision)))
+    else:
+        pass
     return TranslationEngine().build(
         model_path,
         device=device,

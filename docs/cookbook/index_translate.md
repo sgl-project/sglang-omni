@@ -20,6 +20,20 @@ sgl-omni serve \
 
 The default configuration uses BF16 and one GPU. Each multimodal prompt runs in a single prefill. The same audio placeholder IDs can correspond to different recordings, so the translation engine disables prefix caching.
 
+### Text translation with the MTP layer
+
+`Index-Translate-omni-9B` carries an MTP layer that can draft tokens. It speeds up text translation and slows down speech, so it is off by default. Turn it on for a server that mostly translates text:
+
+```bash
+sgl-omni serve \
+  --model-path IndexTeam/Index-Translate-omni-9B \
+  --translate.engine.revision 9815a970b71f961064a4605fe4a6f6dd927f7769 \
+  --translate.engine.speculative_algorithm NEXTN \
+  --translate.engine.speculative_num_steps 1
+```
+
+`Index-Echo-S2TT-2B` carries the layer as well, but its drafts are rejected too often to help subtitles. The other packages have no MTP layer, and the server refuses to start with this option.
+
 ## Text, image and audio
 
 Use `/v1/chat/completions` with a translation instruction and a text message or an `image_url` part. Send images and audio in separate requests. The example reads the model name from the server and works with a local checkpoint path as well.

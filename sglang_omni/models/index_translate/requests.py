@@ -179,6 +179,7 @@ def audio_instruction(messages: list[TemplateMessage]) -> str:
 
 class TranslationProcessor:
     audio_limit_seconds = AUDIO_LIMIT_SECONDS
+    uses_draft = False
 
     def __init__(
         self, language_dir: Path, context_length: int, package: OmniPackage | None
@@ -479,12 +480,18 @@ class TranslationProcessor:
             params = {}
         else:
             pass
+        penalty = float(params.get("repetition_penalty", 1.0))
+        if self.uses_draft and request.asr_penalty is not None:
+            # The shared verify penalty covers the drafts before each row.
+            penalty, request.asr_penalty = request.asr_penalty, None
+        else:
+            pass
         sampling = SamplingParams(
             max_new_tokens=budget,
             temperature=float(params.get("temperature", 0.0)),
             top_p=float(params.get("top_p", 1.0)),
             top_k=int(params.get("top_k", -1)),
-            repetition_penalty=float(params.get("repetition_penalty", 1.0)),
+            repetition_penalty=penalty,
             # A newline can start a translation. The 35B decoder also
             # uses it between sentences and can stop early when it is blocked.
             logit_bias=(

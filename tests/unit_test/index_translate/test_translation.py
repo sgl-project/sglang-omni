@@ -33,6 +33,10 @@ from sglang_omni.models.index_translate.frontend import (
     IndexFrontend,
     load_dubbing_audio,
 )
+from sglang_omni.models.index_translate.loop_guard import (
+    VerifyLoopGuard,
+    loop_continuation,
+)
 from sglang_omni.models.index_translate.media import (
     audio_source,
     decode_clip,
@@ -48,10 +52,7 @@ from sglang_omni.models.index_translate.requests import (
     TranslationProcessor,
     TranslationRequest,
 )
-from sglang_omni.models.index_translate.runner import (
-    TranslationRunner,
-    loop_continuation,
-)
+from sglang_omni.models.index_translate.runner import TranslationRunner
 from sglang_omni.models.index_translate.sglang_model import (
     dequantize_shared_expert_gates,
     language_weights,
@@ -60,6 +61,7 @@ from sglang_omni.models.index_translate.speech_detection import SpeechDetector
 from sglang_omni.models.index_translate.stages import (
     TranslationEngine,
     TranslationResult,
+    create_executor,
     next_stage,
 )
 from sglang_omni.models.index_translate.stages import (
@@ -228,6 +230,111 @@ def test_asr_guard_requires_a_persistent_suffix() -> None:
     assert loop_continuation([7] + [1, 2] * 6) == 1
     assert loop_continuation([1, 2] * 6 + [9]) is None
     assert loop_continuation(list(range(17)) * 3) is None
+
+
+@pytest.mark.parametrize("width", range(1, 17))
+def test_verify_guard_matches_the_host_guard_on_every_row(width: int) -> None:
+    """Every verify row sees the committed output and the drafts before it."""
+    generator = torch.Generator().manual_seed(width)
+    vocabulary, block, digits = 40, 4, frozenset({3, 5})
+    guard = VerifyLoopGuard(4, digits, "cpu")
+    slots = torch.tensor([3, 1])
+    phrases = torch.randint(0, 20, (2, width), generator=generator)
+    streams = phrases.repeat(1, 80 // width + 1)[:, :80]
+    # A single changed token ends the loop, and the second request repeats a digit.
+    streams[0, 55] = 30
+    if width == 1:
+        streams[1] = 3
+    else:
+        pass
+    outputs = [stream[:1].tolist() for stream in streams]
+    guard.restart(slots, [[], []], streams[:, 0])
+    looping = 0
+    while max(map(len, outputs)) + block <= streams.shape[1]:
+        inputs = torch.stack(
+            [
+                stream[len(output) - 1 : len(output) - 1 + block]
+                for stream, output in zip(streams, outputs, strict=True)
+            ]
+        )
+        logits = torch.zeros(2, block, vocabulary)
+        guard.block_loops(logits, slots, inputs, torch.tensor([True, True]))
+        for row, output in enumerate(outputs):
+            for column in range(block):
+                prefix = output + inputs[row, 1 : column + 1].tolist()
+                token = loop_continuation(prefix, digit_ids=digits)
+                expected = torch.zeros(vocabulary)
+                if token is not None:
+                    expected[token] = -torch.inf
+                    looping += 1
+                else:
+                    pass
+                torch.testing.assert_close(logits[row, column], expected)
+        lengths = torch.randint(1, block + 1, (2,), generator=generator)
+        guard.commit(slots, inputs.roll(-1, 1), lengths.clamp(max=block - 1))
+        for row, output in enumerate(outputs):
+            output.extend(inputs[row, 1 : 1 + min(int(lengths[row]), block - 1)])
+            outputs[row] = [int(token) for token in output]
+    assert looping > 0
+
+
+def test_verify_guard_resumes_a_retracted_request_and_skips_other_rows() -> None:
+    guard = VerifyLoopGuard(2, frozenset(), "cpu")
+    guard.restart(torch.tensor([1, 0]), [[4] * 3, [4] * 3], torch.tensor([4, 4]))
+    logits = torch.zeros(2, 1, 8)
+    guard.block_loops(
+        logits,
+        torch.tensor([1, 0]),
+        torch.tensor([[4], [4]]),
+        torch.tensor([True, False]),
+    )
+    assert logits[0, 0, 4] == -torch.inf
+    assert torch.isfinite(logits[1]).all()
+
+
+def test_bundled_mtp_layer_becomes_the_draft(tmp_path: Path) -> None:
+    engine = TranslationEngine()
+    engine.checkpoint_dir = str(tmp_path)
+    plain: dict[str, object] = {}
+    engine.adjust_overrides(plain)
+    assert plain == {} and not engine.uses_draft
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"model.norm.weight": "a"}}))
+    with pytest.raises(ValueError, match="no MTP layer"):
+        engine.adjust_overrides({"speculative_algorithm": "NEXTN"})
+    index.write_text(json.dumps({"weight_map": {"mtp.fc.weight": "a"}}))
+    with pytest.raises(ValueError, match="NEXTN"):
+        engine.adjust_overrides({"speculative_algorithm": "DFLASH"})
+    overrides: dict[str, object] = {
+        "speculative_algorithm": "NEXTN",
+        "speculative_num_steps": 2,
+    }
+    engine.adjust_overrides(overrides)
+    assert overrides["speculative_draft_model_path"] == str(tmp_path)
+    assert overrides["speculative_num_draft_tokens"] == 3
+    assert engine.infra_kwargs() == {
+        "supports_speculative_decoding": True,
+        "enable_async_decode": True,
+    }
+
+
+@pytest.mark.parametrize("revision", [None, "pinned"])
+def test_engine_revision_selects_the_snapshot(
+    monkeypatch: pytest.MonkeyPatch, revision: str | None
+) -> None:
+    """The bundled MTP recipe pins the target, so the stage must load that revision."""
+    resolved: list[str] = []
+    monkeypatch.setattr(
+        "sglang_omni.models.index_translate.stages.resolve_model_path",
+        lambda repo, revision: Path(f"/cache/{repo}/{revision}"),
+    )
+    monkeypatch.setattr(
+        TranslationEngine, "build", lambda self, path, **kwargs: resolved.append(path)
+    )
+    create_executor(
+        "repo", dtype="bfloat16", server_args_overrides={"revision": revision}
+    )
+    assert resolved == ["repo" if revision is None else "/cache/repo/pinned"]
 
 
 def test_whole_recording_vad_matches_the_streaming_model() -> None:
@@ -785,6 +892,13 @@ def test_asr_respects_explicit_repetition_penalty(
     assert built.req.tokenizer is processor.tokenizer
     assert built.req.sampling_params.repetition_penalty == (penalty or 1.0)
     assert built.asr_penalty == (factor if automatic else None)
+    # A draft applies the same penalty through the shared verify rows.
+    processor.uses_draft = True
+    drafted = processor(StagePayload("utterance", request, {}))
+    assert drafted.asr_penalty is None
+    assert drafted.req.sampling_params.repetition_penalty == (
+        factor if automatic else penalty or 1.0
+    )
 
 
 @pytest.mark.parametrize("factor", [1.02, 1.01])
