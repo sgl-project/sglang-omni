@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Five-stage split pipeline for Index-Translate-Omni 35B-A3B FP8.
 # The FP8 checkpoint is about 35.3 GiB with the FP8 language, BF16 audio and
-# FP32 vision runtime; vision is about 2.1% and audio 1.5% of an 85 GB card.
-# The thinker effective mem_fraction_static is 0.80 - 0.036 = 0.764.
+# FP32 vision runtime; the RTX 6000D probes measured 1.69 GiB vision and
+# 1.23 GiB audio, rounded to 2.1% and 1.5% of the 83.64 GiB card. The thinker
+# effective mem_fraction_static is 0.80 - 0.036 = 0.764. See
+# docs/cookbook/index_translate.md#validation.
 config_cls: IndexOmniPipelineConfig
 model_path: Index-Translate-omni-35B-FP8
 

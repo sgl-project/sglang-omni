@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Five-stage split pipeline for Index-Translate-Omni 2B FP8.
-# Measured component weights are about 1.6% (FP32 vision master with BF16
-# autocast compute) and 1.5% (BF16 audio tower and connector) of an 85 GB card.
-# The thinker effective mem_fraction_static is 0.50 - 0.031 = 0.469.
+# The RTX 6000D probes measured 1.24 GiB vision (FP32 master with BF16 autocast
+# compute) and 1.23 GiB audio; the budgets below round those to 1.6% and 1.5%
+# of the 83.64 GiB card. The thinker effective mem_fraction_static is
+# 0.50 - 0.031 = 0.469. See docs/cookbook/index_translate.md#validation.
 config_cls: IndexOmniPipelineConfig
 model_path: Index-Translate-omni-2B-FP8
 

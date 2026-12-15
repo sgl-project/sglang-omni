@@ -146,8 +146,6 @@ Smoke validation ran on 2026-12-15 on one NVIDIA RTX 6000D (85,651 MiB, compute 
 
 Each check required HTTP 200 and textual output consistent with the request. S2ST checks additionally required a nonempty WAV and the requested target language. The Omni 2B audio request hit the 256-token limit with repeated text; the table records that behavior rather than counting it as a quality pass.
 
-The focused Omni comparison against the official Hugging Face reference matched prompt token IDs in 14/14 2B and 9/9 9B cases, encoder outputs in all 11 2B and 6 9B audio cases and both image cases per size, and generated text exactly in 10/14 2B and 4/9 9B cases; the remaining text outputs differed from the reference.
-
 | Model | Launch | Input and observed output |
 |---|---|---|
 | Index-Echo-S2TT-2B | `sgl-omni serve --model-path <checkpoint>` | 6 s Chinese speech through `/v1/audio/translations` returned timestamped `嗯，如果说想去看美丽的风景啊，当然有啦。` and `Well, if you want to see beautiful scenery, of course there is.` |
@@ -158,3 +156,57 @@ The focused Omni comparison against the official Hugging Face reference matched 
 | Index-Echo-S2ST-9B | `sgl-omni serve --model-path <checkpoint>` | Loaded in 37.4 s with 23.7 GiB GPU memory; `/generate` on the package sample `samples/input_en.wav` with target `en` returned `I saw many brands in China that still haven't appeared in Russia.` plus a 247,724-byte WAV in 4.00 s; `samples/input_zh.wav` with target `zh` returned `而且注意看，它俩会因为磁力而啪的一声吸在一起。` plus a 182,444-byte WAV in 2.37 s |
 
 Index-Echo-S2ST-2B was smoke-tested in the earlier integration on one 16 GB RTX 5080 with the released PyTorch package; this branch's shared S2ST runtime path was revalidated with 9B on the RTX 6000D. The same-language pair rejection was also exercised for S2ST and returned the expected explicit request error.
+
+The focused Omni comparison against the official Hugging Face reference matched prompt token IDs in 14/14 2B and 9/9 9B cases, encoder outputs in all 11 2B and 6 9B audio cases and both image cases per size, and generated text exactly in 10/14 2B and 4/9 9B cases; the remaining text outputs differed from the reference.
+
+### Memory measurements
+
+The RTX 6000D validation started each Omni example config with the matching checkpoint, waited for `/health`, sampled `nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader`, and recorded the thinker KV-cache line from the server log. The card reported 85,651 MiB (83.64 GiB). The focused runs observed:
+
+```bash
+sgl-omni serve \
+  --config examples/configs/index_omni_9b_fp8.yaml \
+  --model-path /path/to/Index-Translate-omni-9B-FP8 \
+  --port 8002
+curl -s http://127.0.0.1:8002/health
+nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader
+```
+
+| Model | Image / audio / thinker / encoder-reserve budgets | Thinker weights | KV cache tokens | Ready GPU memory | GPU memory after focused run |
+|---|---|---|---|---|---|
+| Index-Translate-Omni 2B-FP8 | 0.016 / 0.015 / 0.50 / 0.031 | 3.23 GiB | 2,984,712 | not captured | 43,117 MiB |
+| Index-Translate-Omni 9B-FP8 | 0.021 / 0.015 / 0.95 / 0.036 | 10.3 GiB | 2,035,914 | 78,301 MiB | 79,461 MiB |
+| Index-Translate-Omni 35B-A3B FP8 | 0.021 / 0.015 / 0.80 / 0.036 | 33.42 GiB | 1,419,788 | 66,071 MiB | 67,361 MiB |
+
+Independent component probes loaded the image and audio encoders from each checkpoint and ran one forward with one 512x512 image or the 4.6 s `tests/data/query_to_cars.wav` fixture, measuring `torch.cuda.memory_allocated()` and `torch.cuda.max_memory_allocated()`. Reproduce them with:
+
+```bash
+python benchmarks/index_translate_memory.py \
+  --model-path /path/to/Index-Translate-omni-9B-FP8 \
+  --component image --max-seq-len 2048
+python benchmarks/index_translate_memory.py \
+  --model-path /path/to/Index-Translate-omni-9B-FP8 \
+  --component audio --max-seq-len 2048
+```
+
+| Model | Vision loaded / peak GiB | Audio loaded / peak GiB |
+|---|---|---|
+| 2B-FP8 | 1.24 / 2.00 | 1.23 / 1.27 |
+| 9B-FP8 | 1.72 / 2.73 | 1.23 / 1.27 |
+| 35B-A3B FP8 | 1.69 / 2.69 | 1.23 / 1.27 |
+
+The Echo S2TT baseline on the same card observed peak GPU memory of 44,175 MiB for 2B with `mem_fraction_static: 0.5` and 75,807 MiB for 9B-FP8 with `mem_fraction_static: 0.875`; their load times were 26.1 s and 32.1 s.
+
+### Real-checkpoint accelerator tests
+
+`tests/unit_test/index_translate/test_accelerator.py` starts the real serving path for each family and checks an HTTP response. Set `INDEX_ECHO_TEST_MODEL` and `INDEX_ECHO_TEST_AUDIO` for Echo S2TT, `INDEX_OMNI_TEST_MODEL` for Omni, and `INDEX_S2ST_TEST_MODEL` for S2ST; `INDEX_ECHO_TEST_CONFIG`, `INDEX_OMNI_TEST_CONFIG`, and `INDEX_S2ST_TEST_CONFIG` select non-default example configs. For example:
+
+```bash
+INDEX_ECHO_TEST_MODEL=/path/to/Index-Echo-S2TT-2B \
+INDEX_ECHO_TEST_AUDIO=/path/to/chinese_speech.wav \
+INDEX_OMNI_TEST_MODEL=/path/to/Index-Translate-omni-2B-FP8 \
+INDEX_S2ST_TEST_MODEL=/path/to/Index-Echo-S2ST-2B \
+pytest tests/unit_test/index_translate/test_accelerator.py -m accelerator -q
+```
+
+On the RTX 6000D those three tests passed with the Index-Echo-S2TT-2B, Index-Translate-Omni-2B-FP8, and Index-Echo-S2ST-9B checkpoints.
