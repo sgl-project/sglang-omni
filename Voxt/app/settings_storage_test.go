@@ -52,10 +52,10 @@ func TestStorageModels(t *testing.T) {
 	appRelaunch = func() { relaunched = true }
 	defer func() { appRelaunch = old }()
 	tt.SetSize(windowWidth, 1400)
-	// Erase… is below the settings dialog's fold since the Time Machine
+	// Erase is below the settings dialog's fold since the Time Machine
 	// row (spec §7.12): its button's action.
-	if !has(tt, "Erase…") {
-		t.Fatal("no Erase…")
+	if !hasExact(tt, "Erase") {
+		t.Fatal("no Erase")
 	}
 	a.askErase()
 	frames(tt)
