@@ -40,3 +40,27 @@ problem you found in a hunk.
 6. **Platform installation guides moved.** NPU and XPU guides live in `docs/other_platforms/`;
    links to `docs/get_started/installation_npu.md` (or similar old paths) are broken. Check
    relative links against the current tree. Source: #2278, #3439.
+
+## Developer Reference H2 governance conventions
+
+Explicit repository conventions for keeping `Developer Reference` curated and high-signal:
+
+7. **Developer Reference H2 structure is strictly bounded; additions must justify necessity.**
+   `Developer Reference` in `docs/index.rst` is a curated index for contributors, not a catch-all
+   for one-off notes. Do not add a new top-level H2 entry to `:caption: Developer Reference` in
+   `docs/index.rst` when an existing section (`docs/developer_reference/sections/*.md`, when
+   grouped sections are active) or existing page can host the topic. When a PR adds a new page
+   under `docs/developer_reference/` or a new `## ` H2 section inside an existing Developer
+   Reference page, inspect neighboring pages under `docs/developer_reference/` first; if the PR
+   does not justify the purpose and necessity of a new page/H2 section or overlaps an existing
+   document, report `DEVELOPER_REFERENCE_H2_SCOPE` with concrete questions asking why the
+   addition is necessary and why an existing page cannot cover it.
+
+8. **Developer Reference additions must be concise and free of AI-generated filler.**
+   New Developer Reference pages and newly added `## ` H2 sections must deliver concrete,
+   non-obvious technical substance (contracts, invariants, code paths, commands, failure modes)
+   concisely. Flag `DEVELOPER_REFERENCE_CONCISENESS` when added sections are padded with generic
+   AI-style prose (boilerplate `Overview` / `Key Benefits` / `Best Practices` / `Summary`
+   sections, vague marketing adjectives, repetitive restatements of obvious code or directory
+   trees), quote the bloated lines, and ask what concrete developer value they add or how they
+   can be condensed.

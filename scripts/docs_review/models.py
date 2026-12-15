@@ -114,6 +114,85 @@ class Report(BaseModel):
 
 
 @dataclass(frozen=True, kw_only=True)
+class DeveloperReferenceToctreeEntry:
+    file_path: str
+    line_number: int
+    raw_entry: str
+    target_path: str
+    section_title: str = ""
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeveloperReferenceHeading:
+    file_path: str
+    line_number: int
+    heading: str
+    section_line_count: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeveloperReferenceDocument:
+    file_path: str
+    title: str
+    line_count: int
+    is_section_index: bool
+    h2_headings: tuple[DeveloperReferenceHeading, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeveloperReferenceChanges:
+    """Additions under Developer Reference sidebar H2 sections, pages, and H2 headings."""
+
+    base_index_entry_count: int = 0
+    head_index_entry_count: int = 0
+    base_uses_sections: bool = False
+    head_uses_sections: bool = False
+    added_index_entries: tuple[DeveloperReferenceToctreeEntry, ...] = ()
+    added_section_entries: tuple[DeveloperReferenceToctreeEntry, ...] = ()
+    added_documents: tuple[DeveloperReferenceDocument, ...] = ()
+    added_h2_headings: tuple[DeveloperReferenceHeading, ...] = ()
+    is_sidebar_consolidation: bool = False
+
+    def expanding_index_entries(self) -> tuple[DeveloperReferenceToctreeEntry, ...]:
+        if self.is_sidebar_consolidation:
+            return ()
+        else:
+            return self.added_index_entries
+
+    def direct_leaf_index_entries_when_grouped(
+        self,
+    ) -> tuple[DeveloperReferenceToctreeEntry, ...]:
+        if not (self.base_uses_sections and self.head_uses_sections):
+            return ()
+        else:
+            return tuple(
+                entry
+                for entry in self.added_index_entries
+                if not entry.target_path.startswith(
+                    "docs/developer_reference/sections/"
+                )
+            )
+
+    def reviewable_added_documents(self) -> tuple[DeveloperReferenceDocument, ...]:
+        if self.is_sidebar_consolidation:
+            return tuple(
+                document
+                for document in self.added_documents
+                if not document.is_section_index
+            )
+        else:
+            return self.added_documents
+
+    def has_additions(self) -> bool:
+        return bool(
+            self.expanding_index_entries()
+            or self.added_section_entries
+            or self.reviewable_added_documents()
+            or self.added_h2_headings
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
 class ReviewChanges:
     """What the pull request changed, read from git at the pinned commits."""
 
@@ -125,6 +204,9 @@ class ReviewChanges:
     added_documentation_text: str
     anchor_file_path: str
     anchor_quote: str
+    developer_reference: DeveloperReferenceChanges = field(
+        default_factory=DeveloperReferenceChanges
+    )
 
 
 @dataclass(kw_only=True)

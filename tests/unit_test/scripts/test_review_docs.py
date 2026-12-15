@@ -21,7 +21,12 @@ from scripts.docs_review.agent import (
     ToolUsingReviewer,
     read_tool_prompt,
 )
-from scripts.docs_review.audit import CONTRIBUTOR_CHECKLIST, PERFORMANCE_EVIDENCE
+from scripts.docs_review.audit import (
+    CONTRIBUTOR_CHECKLIST,
+    DEVELOPER_REFERENCE_CONCISENESS,
+    DEVELOPER_REFERENCE_H2_SCOPE,
+    PERFORMANCE_EVIDENCE,
+)
 from scripts.docs_review.evaluate import (
     EvaluationDefect,
     EvaluationMaterial,
@@ -1008,3 +1013,478 @@ def test_evaluation_counts_distinct_defects_in_the_same_file() -> None:
     assert report.labeled_defect_count == 2
     assert report.recall == 0.5
     assert not report.meets_recall_threshold
+
+
+def flat_developer_reference_index(*entries: str) -> str:
+    body = "\n".join(f"   {entry}" for entry in entries)
+    return (
+        "Welcome\n"
+        "=======\n\n"
+        ".. toctree::\n"
+        "   :hidden:\n"
+        "   :maxdepth: 1\n"
+        "   :caption: Developer Reference\n\n"
+        f"{body}\n"
+    )
+
+
+def grouped_developer_reference_index(*entries: str) -> str:
+    body = "\n".join(f"   {entry}" for entry in entries)
+    return (
+        "Welcome\n"
+        "=======\n\n"
+        ".. toctree::\n"
+        "   :hidden:\n"
+        "   :maxdepth: 2\n"
+        "   :caption: Developer Reference\n\n"
+        f"{body}\n"
+    )
+
+
+def section_page(title: str, *entries: str) -> str:
+    body = "\n".join(entries)
+    return (
+        f"# {title}\n\n"
+        "Section summary.\n\n"
+        "```{toctree}\n"
+        "---\n"
+        "maxdepth: 1\n"
+        "titlesonly: true\n"
+        "---\n\n"
+        f"{body}\n"
+        "```\n"
+    )
+
+
+def test_flat_developer_reference_addition_requires_necessity_and_surfaces_h2_summary(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(
+        repository,
+        "docs/index.rst",
+        flat_developer_reference_index("developer_reference/main.md"),
+    )
+    write_file(repository, "docs/developer_reference/main.md", "# Architecture\n")
+    base_commit_sha = commit_all(repository, "base developer reference")
+
+    write_file(
+        repository,
+        "docs/index.rst",
+        flat_developer_reference_index(
+            "developer_reference/main.md",
+            "developer_reference/new_topic.md",
+        ),
+    )
+    write_file(
+        repository,
+        "docs/developer_reference/new_topic.md",
+        "# New Topic\n\n"
+        "## Overview\n\n"
+        "This comprehensive guide seamlessly explains everything.\n\n"
+        "## Summary\n\n"
+        "In conclusion, this is robust and scalable.\n",
+    )
+    head_commit_sha = commit_all(repository, "add developer reference doc")
+
+    missing_rationale = review_change(
+        repository,
+        base_commit_sha,
+        head_commit_sha,
+        tmp_path / "missing.sqlite",
+        checklist("Add new developer reference doc."),
+        ScriptedReviewer(["[]"]),
+    )
+    scope_findings = [
+        finding
+        for finding in missing_rationale.report.findings
+        if finding.rule_id == DEVELOPER_REFERENCE_H2_SCOPE
+    ]
+    assert len(scope_findings) == 1
+    assert scope_findings[0].file_path == "docs/index.rst"
+    assert scope_findings[0].quote == "developer_reference/new_topic.md"
+    assert "purpose and necessity" in scope_findings[0].claim
+    assert "not a rejection" in scope_findings[0].suggested_fix
+    assert "## Developer Reference additions detected" in missing_rationale.review_input
+    assert "1 -> 2 (flat toctree)" in missing_rationale.review_input
+    assert "`docs/developer_reference/new_topic.md`" in missing_rationale.review_input
+    assert "`## Overview`" in missing_rationale.review_input
+    assert "`## Summary`" in missing_rationale.review_input
+
+    with_rationale = review_change(
+        repository,
+        base_commit_sha,
+        head_commit_sha,
+        tmp_path / "with-rationale.sqlite",
+        checklist(
+            "Add new developer reference doc.",
+            "- Performance: not applicable\n"
+            "- Developer Reference necessity: Documents relay recovery contracts not covered in main.md.",
+        ),
+        ScriptedReviewer(["[]"]),
+    )
+    assert with_rationale.report.findings == []
+    assert "## Developer Reference additions detected" in with_rationale.review_input
+
+
+def test_grouped_developer_reference_section_and_direct_leaf_restrictions(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(
+        repository,
+        "docs/index.rst",
+        grouped_developer_reference_index(
+            "developer_reference/sections/architecture_and_runtime.md"
+        ),
+    )
+    write_file(
+        repository,
+        "docs/developer_reference/sections/architecture_and_runtime.md",
+        section_page("Architecture & Runtime", "../main.md"),
+    )
+    write_file(repository, "docs/developer_reference/main.md", "# Architecture\n")
+    base_commit_sha = commit_all(repository, "grouped developer reference")
+
+    write_file(
+        repository,
+        "docs/developer_reference/sections/architecture_and_runtime.md",
+        section_page("Architecture & Runtime", "../main.md", "../relay_retry.md"),
+    )
+    write_file(
+        repository,
+        "docs/developer_reference/relay_retry.md",
+        "# Relay Retry\n\n## Retry Contract\n\nRetry once on disconnect.\n",
+    )
+    section_head_sha = commit_all(repository, "add page under existing section")
+    section_result = review_change(
+        repository,
+        base_commit_sha,
+        section_head_sha,
+        tmp_path / "section.sqlite",
+        checklist("Document relay retry."),
+        ScriptedReviewer(["[]"]),
+    )
+    assert len(section_result.report.findings) == 1
+    assert section_result.report.findings[0].rule_id == DEVELOPER_REFERENCE_H2_SCOPE
+    assert (
+        section_result.report.findings[0].file_path
+        == "docs/developer_reference/sections/architecture_and_runtime.md"
+    )
+    assert "Architecture & Runtime" in section_result.report.findings[0].claim
+    assert "Architecture & Runtime" in section_result.review_input
+
+    write_file(
+        repository,
+        "docs/index.rst",
+        grouped_developer_reference_index(
+            "developer_reference/sections/architecture_and_runtime.md",
+            "developer_reference/ungrouped_note.md",
+        ),
+    )
+    write_file(
+        repository,
+        "docs/developer_reference/ungrouped_note.md",
+        "# Ungrouped Note\n\n## Details\n\nSome detail.\n",
+    )
+    direct_leaf_sha = commit_all(repository, "add direct leaf to grouped index")
+    direct_leaf_result = review_change(
+        repository,
+        section_head_sha,
+        direct_leaf_sha,
+        tmp_path / "direct-leaf.sqlite",
+        checklist(
+            "Add ungrouped developer note.",
+            "- Performance: not applicable\n"
+            "- Developer Reference necessity: Wanted a quick link.",
+        ),
+        ScriptedReviewer(["[]"]),
+    )
+    assert len(direct_leaf_result.report.findings) == 1
+    assert direct_leaf_result.report.findings[0].file_path == "docs/index.rst"
+    assert "grouped H2 sections" in direct_leaf_result.report.findings[0].claim
+
+
+def test_grouped_developer_reference_new_h2_section_requires_necessity(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(
+        repository,
+        "docs/index.rst",
+        grouped_developer_reference_index(
+            "developer_reference/sections/architecture_and_runtime.md"
+        ),
+    )
+    write_file(
+        repository,
+        "docs/developer_reference/sections/architecture_and_runtime.md",
+        section_page("Architecture & Runtime", "../main.md"),
+    )
+    write_file(repository, "docs/developer_reference/main.md", "# Architecture\n")
+    base_commit_sha = commit_all(repository, "grouped developer reference")
+
+    write_file(
+        repository,
+        "docs/index.rst",
+        grouped_developer_reference_index(
+            "developer_reference/sections/architecture_and_runtime.md",
+            "developer_reference/sections/misc_notes.md",
+        ),
+    )
+    write_file(
+        repository,
+        "docs/developer_reference/sections/misc_notes.md",
+        section_page("Misc Notes", "../main.md"),
+    )
+    new_section_sha = commit_all(repository, "add second H2 section to grouped index")
+    new_section_result = review_change(
+        repository,
+        base_commit_sha,
+        new_section_sha,
+        tmp_path / "new-section.sqlite",
+        checklist("Add another H2 section."),
+        ScriptedReviewer(["[]"]),
+    )
+    assert len(new_section_result.report.findings) == 1
+    assert new_section_result.report.findings[0].file_path == "docs/index.rst"
+    assert (
+        new_section_result.report.findings[0].quote
+        == "developer_reference/sections/misc_notes.md"
+    )
+    assert "1 -> 2 (grouped H2 sections active)" in new_section_result.review_input
+
+
+def test_unindexed_new_developer_reference_file_and_title_edit_behavior(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(
+        repository,
+        "docs/index.rst",
+        flat_developer_reference_index("Native MLX <developer_reference/mlx/index>"),
+    )
+    write_file(repository, "docs/developer_reference/mlx/index.md", "# Native MLX\n")
+    base_commit_sha = commit_all(repository, "base explicit title")
+
+    write_file(
+        repository,
+        "docs/index.rst",
+        flat_developer_reference_index("MLX Runtime <developer_reference/mlx/index>"),
+    )
+    title_edit_sha = commit_all(repository, "relabel existing entry only")
+    title_edit_result = review_change(
+        repository,
+        base_commit_sha,
+        title_edit_sha,
+        tmp_path / "relabel.sqlite",
+        checklist("Relabel MLX sidebar link."),
+        ScriptedReviewer(["[]"]),
+    )
+    assert title_edit_result.report.findings == []
+    assert (
+        "## Developer Reference additions detected"
+        not in title_edit_result.review_input
+    )
+
+    write_file(
+        repository,
+        "docs/developer_reference/standalone_note.md",
+        "# Standalone Note\n\n## Background\n\nDetails.\n",
+    )
+    standalone_sha = commit_all(repository, "add standalone developer reference doc")
+    standalone_result = review_change(
+        repository,
+        title_edit_sha,
+        standalone_sha,
+        tmp_path / "standalone.sqlite",
+        checklist("Add standalone developer note."),
+        ScriptedReviewer(["[]"]),
+    )
+    assert len(standalone_result.report.findings) == 1
+    assert standalone_result.report.findings[0].rule_id == DEVELOPER_REFERENCE_H2_SCOPE
+    assert (
+        standalone_result.report.findings[0].file_path
+        == "docs/developer_reference/standalone_note.md"
+    )
+    assert standalone_result.report.findings[0].line_start == 1
+    assert standalone_result.report.findings[0].quote == "Standalone Note"
+
+
+def test_sidebar_consolidation_into_h2_sections_is_not_flagged(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(
+        repository,
+        "docs/index.rst",
+        flat_developer_reference_index(
+            "developer_reference/main.md",
+            "developer_reference/pipeline.md",
+        ),
+    )
+    write_file(repository, "docs/developer_reference/main.md", "# Architecture\n")
+    write_file(repository, "docs/developer_reference/pipeline.md", "# Pipeline\n")
+    base_commit_sha = commit_all(repository, "flat developer reference")
+
+    write_file(
+        repository,
+        "docs/index.rst",
+        grouped_developer_reference_index(
+            "developer_reference/sections/architecture_and_runtime.md"
+        ),
+    )
+    write_file(
+        repository,
+        "docs/developer_reference/sections/architecture_and_runtime.md",
+        section_page("Architecture & Runtime", "../main.md", "../pipeline.md"),
+    )
+    head_commit_sha = commit_all(repository, "consolidate sidebar into H2 section")
+
+    result = review_change(
+        repository,
+        base_commit_sha,
+        head_commit_sha,
+        tmp_path / "consolidation.sqlite",
+        checklist("Group Developer Reference sidebar into collapsible H2 sections."),
+        ScriptedReviewer(["[]"]),
+    )
+    assert result.report.findings == []
+    assert "## Developer Reference additions detected" not in result.review_input
+
+
+def test_added_h2_headings_in_existing_developer_reference_doc_ignore_code_fences(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(
+        repository,
+        "docs/developer_reference/pipeline.md",
+        "# Pipeline\n\n## Lifecycle\n\nStages run sequentially.\n",
+    )
+    base_commit_sha = commit_all(repository, "existing pipeline doc")
+
+    write_file(
+        repository,
+        "docs/developer_reference/pipeline.md",
+        "# Pipeline\n\n"
+        "## Lifecycle\n\n"
+        "Stages run sequentially.\n\n"
+        "```bash\n"
+        "## not a markdown heading\n"
+        "echo ok\n"
+        "```\n\n"
+        "## Key Benefits and Summary\n\n"
+        "This robust architecture seamlessly empowers developers.\n",
+    )
+    head_commit_sha = commit_all(repository, "add new H2 section to existing doc")
+
+    result = review_change(
+        repository,
+        base_commit_sha,
+        head_commit_sha,
+        tmp_path / "existing-h2.sqlite",
+        checklist("Add summary section to pipeline doc."),
+        ScriptedReviewer(["[]"]),
+    )
+    assert result.report.findings == []
+    assert "## Developer Reference additions detected" in result.review_input
+    assert "`## Key Benefits and Summary`" in result.review_input
+    assert (
+        "not a markdown heading"
+        not in result.review_input.split("## Documentation diff")[0]
+    )
+
+
+def test_non_developer_reference_change_omits_developer_reference_summary(
+    tmp_path: Path,
+) -> None:
+    repository, base_commit_sha, head_commit_sha = guide_change(
+        tmp_path, "# Guide\n\n## Overview\n\nInstall the package.\n"
+    )
+    result = review_change(
+        repository,
+        base_commit_sha,
+        head_commit_sha,
+        tmp_path / "guide.sqlite",
+        checklist("Update guide."),
+        ScriptedReviewer(["[]"]),
+    )
+    assert result.report.findings == []
+    assert "## Developer Reference additions detected" not in result.review_input
+
+
+def test_tool_reviewer_preserves_suggested_fix_for_developer_reference_conciseness(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    write_file(
+        repository,
+        "docs/developer_reference/pipeline.md",
+        "# Pipeline\n\n## Lifecycle\n\nStages run sequentially.\n",
+    )
+    base_commit_sha = commit_all(repository, "base pipeline")
+    write_file(
+        repository,
+        "docs/developer_reference/pipeline.md",
+        "# Pipeline\n\n"
+        "## Lifecycle\n\n"
+        "Stages run sequentially.\n\n"
+        "## Key Benefits\n\n"
+        "This comprehensive design seamlessly ensures scalable excellence.\n",
+    )
+    head_commit_sha = commit_all(repository, "add filler H2 section")
+
+    submitted: dict[str, JsonValue] = {
+        "file_path": "docs/developer_reference/pipeline.md",
+        "line_start": 7,
+        "line_end": 9,
+        "rule_id": DEVELOPER_REFERENCE_CONCISENESS,
+        "quote": "## Key Benefits\n\nThis comprehensive design seamlessly ensures scalable excellence.",
+        "claim": "This new H2 section contains generic AI-style filler without concrete invariants. What non-obvious technical detail does it add for developers?",
+        "evidence_file_path": "docs/developer_reference/pipeline.md",
+        "evidence_line_start": 7,
+        "evidence_line_end": 9,
+        "evidence_quote": "This comprehensive design seamlessly ensures scalable excellence.",
+        "impact": "Low-signal prose pads Developer Reference and hides actionable details.",
+        "certainty": "medium",
+        "needs_reviewer_check": False,
+        "suggested_fix": "Remove this boilerplate section or replace it with concrete failure modes and constraints.",
+    }
+    sender = ScriptedChatSender(
+        [tool_turn(SUBMIT_TOOL_NAME, {"findings": [submitted]})]
+    )
+    prompt = read_tool_prompt()
+    assert DEVELOPER_REFERENCE_H2_SCOPE in prompt
+    assert DEVELOPER_REFERENCE_CONCISENESS in prompt
+    reviewer = ToolUsingReviewer(
+        prompt,
+        RepositoryTools(repository=repository, commit_sha=head_commit_sha),
+        sender,
+        max_tool_rounds=2,
+    )
+    result = review_change(
+        repository,
+        base_commit_sha,
+        head_commit_sha,
+        tmp_path / "conciseness.sqlite",
+        checklist("Add benefits section."),
+        reviewer,
+    )
+    assert len(result.report.findings) == 1
+    finding = result.report.findings[0]
+    assert finding.rule_id == DEVELOPER_REFERENCE_CONCISENESS
+    assert (
+        finding.suggested_fix
+        == "Remove this boilerplate section or replace it with concrete failure modes and constraints."
+    )
+    markdown = render_markdown(result.report)
+    assert DEVELOPER_REFERENCE_CONCISENESS in markdown
+    assert finding.suggested_fix in markdown

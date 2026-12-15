@@ -13,7 +13,8 @@ from scripts.docs_review.collect import (
     DOCUMENTATION_SUFFIXES as DOCUMENTATION_SUFFIX_SET,
 )
 from scripts.docs_review.collect import run_git
-from scripts.docs_review.models import Finding
+from scripts.docs_review.developer_reference import render_developer_reference_summary
+from scripts.docs_review.models import DeveloperReferenceChanges, Finding
 from scripts.docs_review.transport import (
     ChatMessage,
     ChatSender,
@@ -110,6 +111,7 @@ TOOL_DEFINITIONS = [
                                 },
                                 "needs_reviewer_check": {"type": "boolean"},
                                 "check_command": {"type": "string"},
+                                "suggested_fix": {"type": "string"},
                                 "parameter_absence_from_search": {"type": "boolean"},
                                 "parameter_name": {"type": "string"},
                             },
@@ -168,6 +170,7 @@ class SubmittedFinding(BaseModel):
     certainty: str = ""
     needs_reviewer_check: bool = False
     check_command: str = ""
+    suggested_fix: str = ""
     parameter_absence_from_search: bool = False
     parameter_name: str = ""
 
@@ -320,6 +323,7 @@ def render_review_input(
     pull_request_number: int,
     pull_request_title: str,
     pull_request_text: str,
+    developer_reference: DeveloperReferenceChanges | None = None,
 ) -> str:
     """First user message in tool mode: the PR's own changes from the merge base."""
     commit_range = f"{base_commit_sha}...{head_commit_sha}"
@@ -348,14 +352,26 @@ def render_review_input(
         )
     else:
         code_diff = ""
-    return "\n\n".join(
+    sections = [
+        f"# PR #{pull_request_number}: {pull_request_title}",
+        "## PR description\n"
+        + clip(pull_request_text, MAX_PULL_REQUEST_TEXT_CHARACTERS),
+        "## Changed documentation files\n"
+        + ("\n".join(documentation_paths) or "(none)"),
+        "## Changed code files\n" + ("\n".join(code_paths) or "(none)"),
+    ]
+    if developer_reference is not None:
+        developer_reference_summary = render_developer_reference_summary(
+            developer_reference
+        )
+        if developer_reference_summary:
+            sections.append(developer_reference_summary)
+        else:
+            pass
+    else:
+        pass
+    sections.extend(
         [
-            f"# PR #{pull_request_number}: {pull_request_title}",
-            "## PR description\n"
-            + clip(pull_request_text, MAX_PULL_REQUEST_TEXT_CHARACTERS),
-            "## Changed documentation files\n"
-            + ("\n".join(documentation_paths) or "(none)"),
-            "## Changed code files\n" + ("\n".join(code_paths) or "(none)"),
             "## Documentation diff\n```diff\n"
             + clip(documentation_diff, MAX_DOCUMENTATION_DIFF_CHARACTERS)
             + "\n```",
@@ -365,10 +381,17 @@ def render_review_input(
             "Review the documentation changes following the skill. Use the tools to verify, then call submit_findings.",
         ]
     )
+    return "\n\n".join(sections)
 
 
 def report_finding(submitted: SubmittedFinding) -> Finding:
     """Map a submitted finding onto the report schema without dropping it."""
+    if submitted.suggested_fix and submitted.check_command:
+        suggested_fix = (
+            f"{submitted.suggested_fix} (verify with: {submitted.check_command})"
+        )
+    else:
+        suggested_fix = submitted.suggested_fix or submitted.check_command
     return Finding(
         rule_id=submitted.rule_id,
         file_path=submitted.file_path,
@@ -388,7 +411,7 @@ def report_finding(submitted: SubmittedFinding) -> Finding:
         ),
         evidence_quote=submitted.evidence_quote or "",
         impact=submitted.impact,
-        suggested_fix=submitted.check_command,
+        suggested_fix=suggested_fix,
         change_relation="undetermined",
         certainty=(
             "uncertain"

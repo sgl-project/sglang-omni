@@ -8,7 +8,17 @@ import json
 import subprocess
 from pathlib import Path
 
-from scripts.docs_review.models import CheckRecord, ReviewChanges, ReviewRequest
+from scripts.docs_review.developer_reference import (
+    DEVELOPER_REFERENCE_SECTIONS_PREFIX,
+    MARKDOWN_SUFFIXES,
+    build_developer_reference_changes,
+)
+from scripts.docs_review.models import (
+    CheckRecord,
+    DeveloperReferenceChanges,
+    ReviewChanges,
+    ReviewRequest,
+)
 
 DOCUMENTATION_SUFFIXES = {".md", ".rst", ".mdx"}
 GIT_COMMAND_PREFIX = ["git", "-c", "core.hooksPath=/dev/null"]
@@ -57,6 +67,9 @@ def collect_changes(request: ReviewRequest) -> ReviewChanges:
             break
         else:
             pass
+    developer_reference = collect_developer_reference_changes(
+        repository, merge_base, request.head_commit_sha
+    )
     return ReviewChanges(
         repository_identity=repository_identity(repository),
         base_commit_sha=request.base_commit_sha,
@@ -66,6 +79,61 @@ def collect_changes(request: ReviewRequest) -> ReviewChanges:
         added_documentation_text="\n".join(added_lines),
         anchor_file_path=anchor_file_path,
         anchor_quote=anchor_quote,
+        developer_reference=developer_reference,
+    )
+
+
+def collect_developer_reference_changes(
+    repository: Path, merge_base: str, head_commit_sha: str
+) -> DeveloperReferenceChanges:
+    def read_file(commit_sha: str, file_path: str) -> str | None:
+        return git_show(repository, commit_sha, file_path)
+
+    def list_section_files(commit_sha: str) -> list[str]:
+        directory = DEVELOPER_REFERENCE_SECTIONS_PREFIX.rstrip("/")
+        completed = run_git(
+            repository, ["ls-tree", "--name-only", f"{commit_sha}:{directory}"]
+        )
+        if completed.returncode != 0:
+            return []
+        else:
+            return sorted(
+                f"{DEVELOPER_REFERENCE_SECTIONS_PREFIX}{name}"
+                for name in completed.stdout.splitlines()
+                if name and Path(name).suffix in MARKDOWN_SUFFIXES
+            )
+
+    diff_output = require_git(
+        repository,
+        [
+            "diff",
+            "--name-status",
+            merge_base,
+            head_commit_sha,
+            "--",
+            "docs/developer_reference",
+        ],
+    )
+    changed_entries: list[tuple[str, str, str]] = []
+    for line in diff_output.splitlines():
+        if not line:
+            continue
+        else:
+            pass
+        fields = line.split("\t")
+        status = fields[0]
+        if status.startswith(("R", "C")) and len(fields) >= 3:
+            changed_entries.append((status, fields[1], fields[2]))
+        elif len(fields) >= 2:
+            changed_entries.append((status, fields[1], fields[1]))
+        else:
+            pass
+    return build_developer_reference_changes(
+        base_commit_sha=merge_base,
+        head_commit_sha=head_commit_sha,
+        read_file=read_file,
+        list_section_files=list_section_files,
+        changed_dev_ref_entries=changed_entries,
     )
 
 

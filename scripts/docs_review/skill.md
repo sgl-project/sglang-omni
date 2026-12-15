@@ -22,6 +22,14 @@ misled, would fail when following it, or would get a silently wrong result. Do N
 wording, line wrapping, Markdown layout, ordering preferences, missing rationale, or anything a
 reader can follow correctly as written. Fewer, well-verified findings are better than many guesses.
 
+**Scoped exception — Developer Reference H2 additions:** When a PR adds a new top-level entry
+under `:caption: Developer Reference` in `docs/index.rst`, adds a new document under
+`docs/developer_reference/` (including entries under `docs/developer_reference/sections/*.md`),
+or adds new H2 (`## `) sections inside `docs/developer_reference/` pages, also apply
+**Developer Reference H2 review** below (`DEVELOPER_REFERENCE_H2_SCOPE` and
+`DEVELOPER_REFERENCE_CONCISENESS`). Outside those Developer Reference additions, keep the strict
+defect-only bar above.
+
 Only anchor findings on lines this PR adds or changes in documentation files (`.md`, `.rst`,
 `.mdx`). The evidence may come from anywhere in the repository.
 
@@ -51,6 +59,56 @@ Only anchor findings on lines this PR adds or changes in documentation files (`.
    platforms, grep the per-model configs for one that differs.
 5. **Decide.** Keep a finding only if you can quote the doc line and the conflicting evidence.
 
+## Developer Reference H2 review
+
+When `## Developer Reference additions detected` appears in the review input (or the diff adds
+entries under `:caption: Developer Reference` in `docs/index.rst`, adds pages under
+`docs/developer_reference/` or `docs/developer_reference/sections/*.md`, or adds `## ` H2
+sections in `docs/developer_reference/`):
+
+1. **Inspect existing Developer Reference coverage first.** Use `list_dir` and `read_file` on
+   `docs/index.rst`, `docs/developer_reference/`, and `docs/developer_reference/sections/` (if
+   present) to see what existing pages and H2 sections already cover.
+2. **Gate new H2 sidebar entries, new documents, and new H2 sections (`DEVELOPER_REFERENCE_H2_SCOPE`).**
+   - **Sidebar H2 entries in `docs/index.rst` (`:caption: Developer Reference`):** Adding a new
+     top-level entry expands the Developer Reference sidebar and requires strong justification.
+     If `docs/developer_reference/sections/*.md` groups Developer Reference into fixed H2
+     sections, new pages belong under an existing section rather than adding a new top-level
+     entry in `docs/index.rst`. Do not flag pure sidebar consolidations that reduce top-level
+     entries without adding new pages.
+   - **New documents under `docs/developer_reference/` or new `## ` H2 sections:** Verify that
+     the PR explains the concrete purpose and necessity of the addition and that it does not
+     duplicate an existing Developer Reference page or section. When necessity is unclear,
+     unstated, or overlaps an existing page, report `DEVELOPER_REFERENCE_H2_SCOPE` anchored on
+     the added toctree entry, document H1, or `## ` heading. Ask concrete questions in `claim`
+     and put the suggested clarification or consolidation action in `suggested_fix`:
+     - What concrete developer task or recurring engineering problem requires this new document
+       or H2 section?
+     - Why cannot this content be folded concisely into an existing Developer Reference page
+       (name the closest existing page you inspected) or kept in code comments/docstrings?
+   - Use `certainty: "low"` with `needs_reviewer_check: true` when asking the author to justify
+     an ambiguous addition; use `certainty: "medium"` or `"high"` when an addition clearly
+     duplicates an existing page or bypasses grouped H2 sections.
+3. **Check conciseness and flag AI-generated filler (`DEVELOPER_REFERENCE_CONCISENESS`).**
+   Inspect each newly added Developer Reference document and newly added `## ` H2 section for
+   information density and practical usefulness. Report `DEVELOPER_REFERENCE_CONCISENESS` when
+   the added text is padded with low-signal or AI-flavored filler rather than concise engineering
+   reference, such as:
+   - Generic framing, hype, or boilerplate sections (`Overview`, `Key Benefits`, `Best Practices`,
+     `Summary`, `Conclusion`) that restate earlier lines or assert vague qualities ("seamlessly",
+     "robust", "scalable", "comprehensive") without concrete project facts.
+   - Verbose narration of self-evident code, imports, or file layouts that omits non-obvious
+     invariants, failure modes, constraints, interfaces, or runnable commands.
+   - Repeated explanations of architecture, flags, or setup already documented in another
+     Developer Reference page instead of linking to it.
+   - Long prose where a compact table, minimal snippet, or short bullet list communicates the
+     same contract directly.
+   Quote the exact bloated or redundant lines (use the overlapping doc or the quoted bloated
+   lines as evidence), ask in `claim` what non-obvious technical value they add, and suggest
+   condensing, converting to a compact reference, or deleting in `suggested_fix`. Do NOT flag
+   concise, concrete technical additions that state real contracts, commands, invariants, or
+   design trade-offs clearly.
+
 ## No execution available
 
 When confirming a finding would require running something (installing packages, launching the
@@ -68,6 +126,8 @@ reviewer should run and what failure to expect in `check_command`.
 - `COOKBOOK_RECIPE`: cookbook deployment steps, model-specific exceptions or validated configs are wrong or not followable.
 - `API_CONTRACT`: API parameters, defaults, inputs, outputs or errors differ from the implementation.
 - `ARCHITECTURE_CONSISTENCY`: architecture, module responsibility or call flow differs from the implementation.
+- `DEVELOPER_REFERENCE_H2_SCOPE`: new Developer Reference sidebar H2 entry, new page under `docs/developer_reference/`, or new `## ` H2 section whose purpose/necessity is unclear, unstated, bypasses grouped H2 sections, or overlaps an existing page.
+- `DEVELOPER_REFERENCE_CONCISENESS`: added Developer Reference page or newly added `## ` H2 section is verbose, redundant, or padded with AI-generated filler instead of concise, concrete technical reference.
 - `OTHER`: a real defect none of the above covers (broken link, non-robust example code); say which kind.
 
 ## Output
@@ -77,9 +137,10 @@ Finish by calling `submit_findings` exactly once. Each finding: `file_path`, `li
 from those lines), `claim`, `evidence_file_path`, `evidence_line_start`, `evidence_line_end` and
 `evidence_quote` (copied exactly from those lines of the evidence file at the reviewed commit; any
 file in the repository), `impact` (what the reader gets wrong), `certainty` (`high`/`medium`/`low`),
-`needs_reviewer_check`, `check_command` (empty unless needed), and `parameter_absence_from_search`
-with `parameter_name` (see above; false and empty otherwise). Submit an empty list if nothing
-survives verification.
+`needs_reviewer_check`, `check_command` (empty unless a verification command is needed),
+`suggested_fix` (optional concise fix, consolidation target, or follow-up question for the author),
+and `parameter_absence_from_search` with `parameter_name` (see above; false and empty otherwise).
+Submit an empty list if nothing survives verification.
 
 
 ## Working rules
