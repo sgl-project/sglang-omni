@@ -36,6 +36,7 @@ type Manager struct {
 	timeline   *Timeline
 	heard      time.Duration // the timeline's time at the last sound (Snapshot.Quiet)
 	archive    *Archive
+	mix        *mixer // a merged meeting's (TrackASR.Stereo), nil otherwise
 	cancel     context.CancelFunc
 	runCtx     context.Context
 	tracks     map[Source]*track
@@ -108,6 +109,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	// A timed-out track can outlive an interrupted meeting; it must not own the new archive or transcript.
 	m.tracks = map[Source]*track{}
+	m.mix = nil
 	started := m.cfg.Now()
 	id := core.NewID(started)
 	m.id = id

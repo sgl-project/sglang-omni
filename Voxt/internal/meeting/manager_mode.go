@@ -34,6 +34,7 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		return nil
 	}
 	runCtx := m.runCtx
+	merged := m.mix != nil // one stream has both tracks (mixer)
 	m.mu.Unlock()
 	added, dropped := sourcesToAdd(old, next), sourcesToAdd(next, old)
 	for _, src := range added {
@@ -75,6 +76,27 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.switchSpeakerModeLocked()
 	}
 	m.dropTracksLocked(dropped)
+	if merged && mode != ModeMeeting {
+		// The remaining track was recognised in the merged stream; restart it
+		// with its own stream.
+		kept := sourcesToAdd(dropped, next)
+		m.dropTracksLocked(kept)
+		m.mix = nil
+		if m.id != id || m.state != StateRecording {
+			// Paused or ended while the tracks stopped; Resume starts the tracks
+			// for the new mode.
+			m.mu.Unlock()
+			return nil
+		}
+		m.mu.Unlock()
+		for _, src := range kept {
+			if se := m.runTrack(runCtx, src, m.audioFor(src)); se != nil {
+				return se
+			}
+		}
+		m.notify(m.Current())
+		return nil
+	}
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s)

@@ -33,6 +33,9 @@ type livePieces struct {
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	tracks  map[Source]*pieceTrack
+	// merged: one stereo stream recognised both tracks (TrackASR.Stereo).
+	// All its lines, mic lines included, are kept in the system pieceTrack.
+	merged bool
 }
 
 // pieceTrack is one track's lines recognised so far, the sample they end
@@ -42,6 +45,19 @@ type pieceTrack struct {
 	done   int
 	broken bool
 	empty  []vad.Segment // the pieces with no words, in samples
+	// started: the first piece has arrived. If it starts late because the
+	// stream opened after the archive started, the gap is recorded as an
+	// empty piece and recognised again only if it contains speech.
+	started bool
+}
+
+// trackLocked returns the pieceTrack for src; in a merged meeting both
+// sources share the system pieceTrack. Caller holds l.mu.
+func (l *livePieces) trackLocked(src Source) *pieceTrack {
+	if l.merged {
+		return l.tracks[SourceSystem]
+	}
+	return l.tracks[src]
 }
 
 // startLivePieces collects the lines of the tracks of the meeting id
@@ -55,6 +71,13 @@ func (m *Manager) startLivePieces(id string, mode Mode) *livePieces {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &livePieces{meeting: id, log: m.cfg.Log, ctx: ctx, cancel: cancel, tracks: map[Source]*pieceTrack{}}
+	if mode == ModeMeeting {
+		if ta, err := m.cfg.ASR(ctx, SourceSystem); err == nil && ta.Stereo != nil && ta.Pieces.Max > 0 {
+			l.merged = true
+			l.tracks[SourceSystem] = &pieceTrack{}
+			return l
+		}
+	}
 	for _, src := range mode.Sources() {
 		if src == SourceSystem && mode.Diarize() && m.cfg.Diarizer != nil && (m.cfg.DiarizerReady == nil || m.cfg.DiarizerReady()) {
 			l.say("meeting %s: the system track waits for MTD: it is recognised after the meeting stops", id)
@@ -153,7 +176,7 @@ func (m *Manager) overlapFor(id string) *correctionOverlap {
 func (m *Manager) addPiece(seg Segment, expected *track) {
 	m.mu.Lock()
 	l := m.cfg.livePieces
-	stale := expected != nil && m.tracks[seg.Source] != expected
+	stale := expected != nil && m.tracks[expected.src] != expected
 	m.mu.Unlock()
 	if l == nil || stale || !l.add(seg) {
 		return
@@ -166,9 +189,19 @@ func (m *Manager) addPiece(seg Segment, expected *track) {
 func (l *livePieces) add(seg Segment) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	tr := l.tracks[seg.Source]
+	tr := l.trackLocked(seg.Source)
 	if tr == nil || tr.broken {
 		return false
+	}
+	if !tr.started {
+		tr.started = true
+		// A merged stream gets audio from the meeting start (mixer), so a late
+		// first piece means lost audio; the gap check below then marks the
+		// track broken and the final pass recognises both tracks.
+		if start := samplesAt(seg.Start); !l.merged && start > tr.done+samplesAt(pieceGap) {
+			tr.empty = append(tr.empty, vad.Segment{Start: tr.done, End: start})
+			tr.done = start
+		}
 	}
 	if start := samplesAt(seg.Start); start > tr.done+samplesAt(pieceGap) {
 		tr.broken = true
@@ -231,21 +264,26 @@ func (m *Manager) setEnded(id string, e endedWork) {
 }
 
 // take returns src's lines so far and the sample the final pass starts
-// at; nil for a track recognised only at the end. A piece that came back
-// with no words where the track has speech is recognised again, with
-// all after it: the final pass starts there.
+// at; nil for a track recognised only at the end. If an empty piece
+// overlaps speech, the final pass starts at that piece. In a merged
+// meeting, take returns only the lines whose Source is src, up to tr.done,
+// and ignores empty pieces: they come from the mix, so the speech of one
+// track does not tell whether they missed anything.
 func (l *livePieces) take(src Source, speech []vad.Segment) ([]Segment, int) {
 	if l == nil {
 		return nil, 0
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	tr := l.tracks[src]
+	tr := l.trackLocked(src)
 	if tr == nil {
 		return nil, 0
 	}
 	from := tr.done
 	for _, e := range tr.empty {
+		if l.merged {
+			break
+		}
 		if slices.ContainsFunc(speech, func(s vad.Segment) bool { return s.Start < e.End && s.End > e.Start }) {
 			from = e.Start
 			break
@@ -253,7 +291,7 @@ func (l *livePieces) take(src Source, speech []vad.Segment) ([]Segment, int) {
 	}
 	var head []Segment
 	for _, s := range tr.segs {
-		if samplesAt(s.End) <= from {
+		if samplesAt(s.End) <= from && (!l.merged || s.Source == src) {
 			head = append(head, s)
 		}
 	}
@@ -269,12 +307,15 @@ func (l *livePieces) scanFrom(src Source, speech func(from, to int) bool) int {
 		return 0
 	}
 	l.mu.Lock()
-	tr := l.tracks[src]
+	tr := l.trackLocked(src)
 	if tr == nil {
 		l.mu.Unlock()
 		return 0
 	}
 	done, empty := tr.done, slices.Clone(tr.empty)
+	if l.merged {
+		empty = nil // empty pieces come from the mix; see take
+	}
 	l.mu.Unlock()
 	for _, e := range empty {
 		if speech(e.Start, e.End) {
@@ -284,6 +325,9 @@ func (l *livePieces) scanFrom(src Source, speech func(from, to int) bool) int {
 	return done
 }
 
+// isMerged reports whether one stereo stream recognised both tracks.
+func (l *livePieces) isMerged() bool { return l != nil && l.merged }
+
 // has says whether the track's lines came in while it recorded; the
 // final pass then only finishes them, without MTD.
 func (l *livePieces) has(src Source) bool {
@@ -292,7 +336,7 @@ func (l *livePieces) has(src Source) bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.tracks[src] != nil
+	return l.trackLocked(src) != nil
 }
 
 // discard stops the pieces' work in flight: the meeting is over.

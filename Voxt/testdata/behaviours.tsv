@@ -221,3 +221,8 @@ Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSR
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
+Power-saving meeting mode on the Neural Engine	L	TestMeetingANESetup	none
+Power-saving meeting mode on the Neural Engine	L	TestPowerSavingRow	none
+Power-saving meeting mode on the Neural Engine	L	TestMeetingDetailOffersSpeechModel	none
+Power-saving meeting mode on the Neural Engine	M	TestEvalANE	The download, Core ML's first compile and a real meeting's captions are checked by hand on a Mac
+Power-saving meeting mode on the Neural Engine	L	TestLiveCaptionsFollowSentencePieces	none

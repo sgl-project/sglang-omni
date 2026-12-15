@@ -28,6 +28,13 @@ type Live struct {
 	// the audio it covers, then the rest when the stream ends. A stream
 	// that ends without its rest (it looped) leaves a gap.
 	OnPiece func(Segment)
+	// PieceCommits: captions commit at stream pieces, not at pauses
+	// (TrackASR.SentencePieces). Partials re-recognise the whole open
+	// sentence and may reword it, so committing at pauses could repeat text.
+	PieceCommits bool
+	// KeepStream: never reopen the stream for age or stale partials (a
+	// merged stream, which voxtnew-ane cuts into sentences itself).
+	KeepStream bool
 
 	committer   Committer
 	stream      asr.Stream
@@ -47,6 +54,9 @@ type Live struct {
 	streamAt  time.Duration
 	pieceText string
 	pieceEnd  time.Duration
+	// liveSpeaker is the speaker of the open sentence, from the latest
+	// stereo partial ("": unknown).
+	liveSpeaker string
 }
 
 // Open starts the first recognition stream.
@@ -83,7 +93,15 @@ func (l *Live) open(ctx context.Context) error {
 }
 
 // Push sends PCM, drains ASR events, and may commit segments or rotate the stream.
-func (l *Live) Push(ctx context.Context, pcm []byte) error {
+func (l *Live) Push(ctx context.Context, pcm []byte) error { return l.push(ctx, pcm, pcm) }
+
+// PushStereo sends stereo audio to a stereo stream (asr Stereo). mono is
+// the mix; the speech detector and the timeline use it.
+func (l *Live) PushStereo(ctx context.Context, stereo, mono []byte) error {
+	return l.push(ctx, stereo, mono)
+}
+
+func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 	if l.stream == nil {
 		if !l.reopen {
 			return nil
@@ -92,7 +110,7 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 			return err
 		}
 	}
-	if err := l.stream.Send(pcm); err != nil {
+	if err := l.stream.Send(send); err != nil {
 		return err
 	}
 	prevTimeline := l.timeline
@@ -123,15 +141,16 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 		}
 		return l.rotate(ctx, true, false)
 	}
-	if l.stalePartial(speaking) {
+	if !l.KeepStream && l.stalePartial(speaking) {
 		return l.rotate(ctx, true, true)
 	}
-	if l.Clock().Sub(l.streamOpen) >= maxStreamLiveAge {
+	if !l.KeepStream && l.Clock().Sub(l.streamOpen) >= maxStreamLiveAge {
 		l.rotateDue = true
 	}
-	seg, ok := l.committer.Tick(l.timeline, silence)
-	if ok {
-		l.emit(seg)
+	if !l.PieceCommits {
+		if seg, ok := l.committer.Tick(l.timeline, silence); ok {
+			l.emit(seg)
+		}
 	}
 	if l.rotateDue {
 		return l.rotate(ctx, false, true)
@@ -158,7 +177,7 @@ func (l *Live) finishStream(st asr.Stream, commit bool) error {
 		case asr.EventPartial:
 			l.committer.Partial(ev.Text)
 		case asr.EventPiece:
-			l.piece(ev.Text, l.streamAt+ev.Result.Duration)
+			l.piece(ev.Text, l.streamAt+ev.Result.Duration, ev.Result.Segments)
 		case asr.EventFinal:
 			if ev.Result.Lang != "" {
 				l.lang = ev.Result.Lang
@@ -166,7 +185,7 @@ func (l *Live) finishStream(st asr.Stream, commit bool) error {
 			if !commit {
 				continue
 			}
-			l.piece(ev.Text, l.timeline)
+			l.piece(ev.Text, l.timeline, nil)
 			if seg, ok := l.committer.Final(ev.Text, l.timeline); ok {
 				l.emit(seg)
 			}
@@ -208,10 +227,13 @@ func (l *Live) drainEvents() {
 			switch ev.Kind {
 			case asr.EventPartial:
 				l.committer.Partial(ev.Text)
+				if len(ev.Result.Segments) > 0 {
+					l.liveSpeaker = ev.Result.Segments[0].Speaker
+				}
 				l.lastPartial = l.Clock()
 				l.gotPartial = true
 			case asr.EventPiece:
-				l.piece(ev.Text, l.streamAt+ev.Result.Duration)
+				l.piece(ev.Text, l.streamAt+ev.Result.Duration, ev.Result.Segments)
 			case asr.EventFinal, asr.EventError:
 				return
 			}
@@ -250,7 +272,9 @@ func (l *Live) emit(seg Segment) {
 	if l.unsaid(seg) {
 		return
 	}
-	seg.Source = l.Source
+	if seg.Source == "" {
+		seg.Source = l.Source
+	}
 	if l.OnCommit != nil {
 		l.OnCommit(seg)
 	}
@@ -259,16 +283,29 @@ func (l *Live) emit(seg Segment) {
 // piece hands OnPiece the text after the pieces so far, from where they
 // end to end; nothing when the text no longer starts with theirs. Words
 // over silence (unsaid) go as an empty piece: the audio is done, no line.
-func (l *Live) piece(text string, end time.Duration) {
+// A stereo piece carries its speaker; a "me" piece gets Source SourceMic.
+func (l *Live) piece(text string, end time.Duration, speakers []asr.SpeakerSegment) {
 	rest, ok := strings.CutPrefix(text, l.pieceText)
 	if !ok || end < l.pieceEnd {
 		return
 	}
 	seg := Segment{Source: l.Source, Start: l.pieceEnd, End: end, Text: strings.TrimSpace(rest), Final: true}
+	if len(speakers) > 0 {
+		seg.Speaker = speakers[0].Speaker
+		if seg.Speaker == "me" {
+			seg.Source = SourceMic
+		}
+	}
 	if l.unsaid(seg) {
 		seg.Text = ""
 	}
 	l.pieceText, l.pieceEnd = text, end
+	if l.PieceCommits {
+		if line, ok := l.committer.Piece(text, seg.Start, end); ok {
+			line.Source, line.Speaker = seg.Source, seg.Speaker
+			l.emit(line)
+		}
+	}
 	if l.OnPiece != nil {
 		l.OnPiece(seg)
 	}
@@ -280,6 +317,9 @@ func (l *Live) LiveText() string {
 	}
 	return l.committer.Live()
 }
+
+// LiveSpeaker is the speaker of the live text ("me", "s1"…; "": unknown).
+func (l *Live) LiveSpeaker() string { return l.liveSpeaker }
 
 func (l *Live) sampleRate() int {
 	if l.Req.SampleRate > 0 {

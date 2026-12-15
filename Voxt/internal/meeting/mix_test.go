@@ -1,0 +1,287 @@
+package meeting
+
+import (
+	"context"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
+)
+
+func constPCM(n int, v int16) []byte {
+	b := make([]byte, 2*n)
+	for i := range n {
+		binary.LittleEndian.PutUint16(b[2*i:], uint16(v))
+	}
+	return b
+}
+
+type pushed struct {
+	stereo []int16
+	at     int64
+}
+
+func collect(out *[]pushed) func(stereo, mono []byte, at int64) {
+	return func(stereo, mono []byte, at int64) {
+		s := make([]int16, len(stereo)/2)
+		for i := range s {
+			s[i] = int16(binary.LittleEndian.Uint16(stereo[2*i:]))
+		}
+		*out = append(*out, pushed{s, at})
+	}
+}
+
+// TestMixerLinesUpTracks: frames of both tracks are pushed side by side at
+// their archive positions once both tracks reach them; close pushes the rest.
+func TestMixerLinesUpTracks(t *testing.T) {
+	var out []pushed
+	x := newMixer()
+	x.attach(collect(&out))
+	x.add(SourceMic, constPCM(1600, 1), 1600)
+	if len(out) != 0 {
+		t.Fatalf("pushed %d before the system track came", len(out))
+	}
+	x.add(SourceSystem, constPCM(1600, 2), 2400) // from sample 800
+	if len(out) != 1 || out[0].at != 0 || len(out[0].stereo) != 2*1600 {
+		t.Fatalf("pushed %+v, want samples 0 to 1600", out)
+	}
+	s := out[0].stereo
+	if s[0] != 1 || s[1] != 0 || s[2*800] != 1 || s[2*800+1] != 2 {
+		t.Errorf("frames 0 and 800 are %v and %v, want [1 0] and [1 2]", s[0:2], s[1600:1602])
+	}
+	x.close()
+	if len(out) != 2 || out[1].at != 1600 || len(out[1].stereo) != 2*800 || out[1].stereo[0] != 0 || out[1].stereo[1] != 2 {
+		t.Fatalf("close pushed %+v, want the system track's last 800 samples", out[1:])
+	}
+	x.add(SourceMic, constPCM(10, 1), 2410)
+	if len(out) != 2 {
+		t.Error("pushed after close")
+	}
+}
+
+// TestMixerGoesOnWithoutALaggingTrack: a silent track delays the mix by
+// at most mixLag.
+func TestMixerGoesOnWithoutALaggingTrack(t *testing.T) {
+	var out []pushed
+	x := newMixer()
+	x.attach(collect(&out))
+	x.add(SourceMic, constPCM(2*asr.SampleRate, 1), 2*asr.SampleRate)
+	if len(out) != 1 || len(out[0].stereo) != 2*(2*asr.SampleRate-mixLag) {
+		t.Fatalf("pushed %d chunks, want 2 s less mixLag", len(out))
+	}
+}
+
+// TestMergedMeetingSplitsBySpeaker: in a full meeting with a stereo stream,
+// the system track stream recognises both tracks. Each line goes to the
+// track of its speaker, live and after the final pass.
+func TestMergedMeetingSplitsBySpeaker(t *testing.T) {
+	m, _, mono := liveFixture(t, settings.MeetingTuning{})
+	stereo := &liveFakeStreamer{}
+	asrFor := m.cfg.ASR
+	m.cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+		ta, err := asrFor(ctx, src)
+		ta.Stereo = stereo
+		return ta, err
+	}
+	m.mode, m.id = ModeMeeting, "m1"
+	m.timeline = newTimeline(time.Now, time.Now())
+	l := m.startLivePieces("m1", ModeMeeting)
+	if !l.isMerged() {
+		t.Fatal("a full meeting with a stereo stream has separate pieces")
+	}
+	m.cfg.livePieces = l
+	ctx := context.Background()
+	if tx, err := m.newTrackTranscriber(ctx, SourceMic, "j1", nil); err != nil || tx != nil {
+		t.Fatalf("the microphone has a transcriber of its own (%v)", err)
+	}
+	tx, err := m.newTrackTranscriber(ctx, SourceSystem, "j2", nil)
+	if err != nil || tx == nil || m.mix != tx.mix {
+		t.Fatalf("no merged transcriber (%v)", err)
+	}
+	if got := stereo.reqs[0].Speakers; got != "m1" {
+		t.Fatalf("the stereo stream's speakers key = %q, want the meeting's id", got)
+	}
+	feed := func(to time.Duration) {
+		end := int64(samplesAt(to))
+		m.mix.add(SourceMic, speechPCM(5*time.Second, asr.SampleRate), end)
+		m.mix.add(SourceSystem, speechPCM(5*time.Second, asr.SampleRate), end)
+	}
+	feed(5 * time.Second)
+	st := stereo.streams[0]
+	if len(mono.streams) != 0 || len(st.data) != 4*samplesAt(5*time.Second) {
+		t.Fatalf("the stereo stream got %d bytes, want 5 s of two channels", len(st.data))
+	}
+	me := func(label string) []asr.SpeakerSegment { return []asr.SpeakerSegment{{Speaker: label}} }
+	st.events <- asr.Event{Kind: asr.EventPiece, Text: "mine", Result: asr.Result{Duration: 4 * time.Second, Segments: me("me")}}
+	feed(10 * time.Second)
+	st.events <- asr.Event{Kind: asr.EventPiece, Text: "mine theirs", Result: asr.Result{Duration: 9 * time.Second, Segments: me("s1")}}
+	feed(15 * time.Second)
+	mic, _ := l.take(SourceMic, nil)
+	sys, _ := l.take(SourceSystem, nil)
+	if len(mic) != 1 || mic[0].Text != "mine" || mic[0].Speaker != "me" || len(sys) != 1 || sys[0].Text != "theirs" || sys[0].Speaker != "s1" {
+		t.Fatalf("pieces %+v / %+v, want mine on the microphone, s1's on the system track", mic, sys)
+	}
+}
+
+// TestMixerKeepsAudioUntilAttached: mic audio from before the system stream
+// opens reaches the stream from the meeting start. After a long wait, only
+// the last mixHold is kept.
+func TestMixerKeepsAudioUntilAttached(t *testing.T) {
+	var out []pushed
+	x := newMixer()
+	x.add(SourceMic, constPCM(2*asr.SampleRate, 1), 2*asr.SampleRate)
+	x.add(SourceSystem, constPCM(asr.SampleRate, 2), 2*asr.SampleRate) // the system track's first second
+	x.attach(collect(&out))
+	if len(out) != 1 || out[0].at != 0 || len(out[0].stereo) != 2*2*asr.SampleRate || out[0].stereo[1] != 0 || out[0].stereo[2*asr.SampleRate+1] != 2 {
+		t.Fatalf("attach pushed %d chunks, want 2 s from 0, the system track's from 1 s", len(out))
+	}
+	y := newMixer()
+	y.add(SourceMic, constPCM(3*60*asr.SampleRate, 1), 3*60*asr.SampleRate)
+	if y.base != 3*60*asr.SampleRate-mixHold {
+		t.Errorf("waiting, it keeps from %d, want the last mixHold", y.base)
+	}
+}
+
+// TestMergedPiecesAfterAGap: when merged pieces stop at a gap, take still
+// returns each track its own lines up to the gap. The final pass recognises
+// both tracks from there and keeps the mic lines.
+func TestMergedPiecesAfterAGap(t *testing.T) {
+	l := &livePieces{merged: true, tracks: map[Source]*pieceTrack{SourceSystem: {}}}
+	s := time.Second
+	l.add(Segment{Source: SourceMic, Speaker: "me", Start: 0, End: 5 * s, Text: "mine"})
+	l.add(Segment{Source: SourceSystem, Speaker: "s1", Start: 5 * s, End: 10 * s, Text: "theirs"})
+	l.add(Segment{Source: SourceSystem, Speaker: "s1", Start: 20 * s, End: 25 * s, Text: "after the gap"})
+	mic, micFrom := l.take(SourceMic, nil)
+	sys, sysFrom := l.take(SourceSystem, nil)
+	if len(mic) != 1 || mic[0].Text != "mine" || len(sys) != 1 || micFrom != samplesAt(10*s) || sysFrom != micFrom {
+		t.Errorf("mic %+v from %d, system %+v from %d; want each its line, both from 10 s", mic, micFrom, sys, sysFrom)
+	}
+	if !l.has(SourceMic) || l.scanFrom(SourceMic, func(int, int) bool { return true }) != samplesAt(10*s) {
+		t.Error("the microphone's pass does not start where the merged pieces stop")
+	}
+}
+
+// TestFirstPieceStartsTheTrack: the first piece may start late because the
+// stream opened after the archive started; later pieces continue from it.
+func TestFirstPieceStartsTheTrack(t *testing.T) {
+	l := &livePieces{tracks: map[Source]*pieceTrack{SourceSystem: {}}}
+	s := time.Second
+	l.add(Segment{Source: SourceSystem, Start: 3300 * time.Millisecond, End: 8 * s, Text: "one"})
+	l.add(Segment{Source: SourceSystem, Start: 8 * s, End: 12 * s, Text: "two"})
+	if head, from := l.take(SourceSystem, nil); len(head) != 2 || from != samplesAt(12*s) {
+		t.Errorf("pieces %+v up to %d, want both, up to 12 s", head, from)
+	}
+	// Speech before the first piece (the stream looped and restarted): recognise from 0.
+	if head, from := l.take(SourceSystem, []vad.Segment{{Start: 0, End: samplesAt(s)}}); len(head) != 0 || from != 0 {
+		t.Errorf("speech before the first piece: pieces %+v from %d, want all again from 0", head, from)
+	}
+	// Late first piece in a merged stream (the mixer dropped audio): the
+	// pieces stop and the final pass recognises both tracks from 0.
+	m := &livePieces{merged: true, tracks: map[Source]*pieceTrack{SourceSystem: {}}}
+	m.add(Segment{Source: SourceMic, Speaker: "me", Start: 5 * s, End: 8 * s, Text: "mine"})
+	if head, from := m.take(SourceMic, nil); len(head) != 0 || from != 0 {
+		t.Errorf("merged, late: pieces %+v from %d, want none, from 0", head, from)
+	}
+}
+
+// TestKeepLiveRecognisesNothing: with keepLive (LiveOnly) the final pass
+// recognises nothing, marks the meeting done and drops the recording per
+// the privacy settings. Reprocess transcript (no keepLive) recognises it.
+func TestKeepLiveRecognisesNothing(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		m, file, _ := liveFixture(t, settings.MeetingTuning{})
+		cfg := m.cfg
+		cfg.Dir = t.TempDir()
+		cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true} }
+		cfg.keepLive = keep
+		ctx := context.Background()
+		mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: toStoreMode(ModeSubtitles), Audio: "m1"}) // Recording mode always keeps its audio
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := newArchive(filepath.Join(cfg.Dir, "m1"))
+		if err := a.Write(SourceSystem, tonePCMSamples(rateSamples(30*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := cfg.Store.Meeting(ctx, "m1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := calls(file); (n == 0) != keep || got.Status != store.MeetingDone || got.Audio != "" {
+			t.Errorf("keepLive %t: recognised %d times, %s, audio %q; want none only when kept, done, no recording", keep, n, got.Status, got.Audio)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.Dir, "m1")); !os.IsNotExist(err) {
+			t.Errorf("keepLive %t: the recording is still there (%v)", keep, err)
+		}
+	}
+}
+
+// TestMergedLiveLines: merged live text shows on the track of its speaker.
+// A committed "me" line is kept even though the system live text held it a
+// moment before; it is not dropped as an echo.
+func TestMergedLiveLines(t *testing.T) {
+	m, _, _ := liveFixture(t, settings.MeetingTuning{})
+	said := "we meet on wednesday at three to talk about the budget"
+	stereo := &liveFakeStreamer{partial: said}
+	asrFor := m.cfg.ASR
+	m.cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+		ta, err := asrFor(ctx, src)
+		ta.Stereo, ta.SentencePieces = stereo, true
+		return ta, err
+	}
+	m.mode = ModeMeeting
+	m.timeline = newTimeline(time.Now, time.Now())
+	m.tracks = map[Source]*track{SourceSystem: {src: SourceSystem}}
+	ctx := context.Background()
+	if _, err := m.newTrackTranscriber(ctx, SourceSystem, "j1", m.tracks[SourceSystem]); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Duration(0)
+	feed := func(time.Duration) {
+		at += time.Second
+		end := int64(samplesAt(at))
+		m.mix.add(SourceMic, speechPCM(time.Second, asr.SampleRate), end)
+		m.mix.add(SourceSystem, silencePCM(time.Second, asr.SampleRate), end)
+	}
+	st := stereo.streams[0]
+	partial := func(by string) (string, string) {
+		st.events <- asr.Event{Kind: asr.EventPartial, Text: said, Result: asr.Result{Segments: []asr.SpeakerSegment{{Speaker: by}}}}
+		feed(time.Second)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		src := SourceSystem
+		if by == "me" {
+			src = SourceMic
+		}
+		return m.snap.Live[src], m.snap.LiveSpeakers[src]
+	}
+	if live, who := partial("me"); live != said || who != "me" {
+		t.Fatalf("live %q by %q, want mine on the microphone", live, who)
+	}
+	// Speaker not yet known as "me": the live text is on the system track when the line commits.
+	if live, who := partial("s1"); live != said || who != "s1" {
+		t.Fatalf("live %q by %q, want s1's on the system track", live, who)
+	}
+	if !m.Current().StreamSpeakers {
+		t.Fatal("the stream's live speakers are not marked current")
+	}
+	st.events <- asr.Event{Kind: asr.EventPiece, Text: said, Result: asr.Result{Duration: time.Second, Segments: []asr.SpeakerSegment{{Speaker: "me"}}}}
+	feed(3 * time.Second)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n := len(m.snap.Segments); n != 1 || m.snap.Segments[0].Source != SourceMic || m.snap.Segments[0].Speaker != "me" {
+		t.Fatalf("lines %+v, want my line", m.snap.Segments)
+	}
+}

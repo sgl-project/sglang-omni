@@ -44,7 +44,7 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	m.tracks[src] = tr
 	m.mu.Unlock()
 
-	tx, err := m.newTrackTranscriber(ctx, src, job)
+	tx, err := m.newTrackTranscriber(ctx, src, job, tr)
 	if err != nil { // the speech model, not the capture
 		m.mu.Lock()
 		delete(m.tracks, src)
@@ -57,7 +57,6 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 			tr.voice.Store(m.speakerRunLocked())
 		}
 		tr.silero = tx.silero
-		tx.owner = tr
 		m.mu.Unlock()
 	}
 
@@ -75,14 +74,20 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				return
 			}
 			m.mu.Lock()
+			var mix *mixer
+			var end int64
 			if m.tracks[src] == tr && m.archive != nil {
 				_ = m.archive.WriteAt(src, chunk.data, chunk.hostMS)
-				if tx != nil {
-					tx.noteArchive(len(chunk.data), m.archive.End(src))
+				end = m.archive.End(src)
+				if mix = m.mix; mix == nil && tx != nil {
+					tx.noteArchive(len(chunk.data), end)
 				}
 			}
 			m.mu.Unlock()
-			if tx != nil {
+			switch {
+			case mix != nil:
+				mix.add(src, chunk.data, end)
+			case tx != nil && tx.mix == nil:
 				_ = tx.onPCM(ctx, chunk.data)
 			}
 		}

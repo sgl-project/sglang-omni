@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -326,5 +327,63 @@ func TestSetModePausedMeanwhile(t *testing.T) {
 	}
 	if r.mic.running() != 1 || r.sys.running() != 1 {
 		t.Fatalf("resumed in Meeting mode: %d microphone and %d system captures open", r.mic.running(), r.sys.running())
+	}
+}
+
+// countingStreamer counts the streams it opens.
+type countingStreamer struct {
+	meetTestStreamer
+	opens atomic.Int32
+}
+
+func (c *countingStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	c.opens.Add(1)
+	return c.meetTestStreamer.Open(ctx, req)
+}
+
+// TestSetModeLeavesMergedTracks: when a merged meeting switches to a
+// one-track mode, the remaining track restarts on its own stream instead of
+// going silent (the mic track had no stream in the merged meeting).
+func TestSetModeLeavesMergedTracks(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		to               meeting.Mode
+		micJobs, sysJobs int
+	}{
+		{"to recording", meeting.ModeRecording, 2, 1},
+		{"to subtitles", meeting.ModeSubtitles, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			r := newCaptureRig(t)
+			mono, stereo := &countingStreamer{}, &countingStreamer{}
+			r.m = meeting.NewManager(meeting.Config{
+				Mic: r.mic, System: r.sys, Store: r.meetings, Dir: r.dir,
+				Now:       newFakeClock(time.Unix(1_700_000_000, 0)).Now,
+				Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+				Settings:  func() settings.Meeting { return settings.Meeting{NoFinalPass: true, NoAutoSummary: true} },
+				FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
+				ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+					return meeting.TrackASR{Caps: asr.Caps{Stream: true}, Streamer: mono, Stereo: stereo}, nil
+				},
+			})
+			id, err := r.m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeMeeting})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mono.opens.Load() != 0 || stereo.opens.Load() != 1 {
+				t.Fatalf("a full meeting opened %d mono and %d stereo streams, want one stereo", mono.opens.Load(), stereo.opens.Load())
+			}
+			if err := r.m.SetMode(ctx, id, tc.to); err != nil {
+				t.Fatal(err)
+			}
+			if mono.opens.Load() != 1 || len(r.mic.jobIDs()) != tc.micJobs || len(r.sys.jobIDs()) != tc.sysJobs {
+				t.Errorf("after the change: %d mono streams, %d microphone and %d system captures; want 1, %d and %d",
+					mono.opens.Load(), len(r.mic.jobIDs()), len(r.sys.jobIDs()), tc.micJobs, tc.sysJobs)
+			}
+			if err := r.m.Finish(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

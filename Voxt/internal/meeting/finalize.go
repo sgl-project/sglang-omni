@@ -39,9 +39,21 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if err != nil {
 		return err
 	}
+	if cfg.keepLive {
+		// The live transcript is the final one: the meeting is only filed.
+		if err := (voicePass{}).save(ctx, cfg, current, previous, nil); err != nil {
+			return err
+		}
+		return applyAudioRetention(ctx, cfg, current, mode)
+	}
+	live := cfg.livePieces
+	if live != nil && live.meeting != mt.ID {
+		live = nil
+	}
 	var kept []Segment
 	// A meeting can end in subtitles after earlier rows have acquired names.
-	if cfg.preserveLiveSpeakers && slices.Contains(sources, SourceSystem) {
+	// A merged meeting keeps its live lines through its pieces (live.take).
+	if cfg.preserveLiveSpeakers && slices.Contains(sources, SourceSystem) && !live.isMerged() {
 		kept = labeledSystemTrack(previous)
 	}
 	audioDir := filepath.Join(cfg.Dir, mt.Audio)
@@ -59,10 +71,6 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	// Every track's speech first: the progress is the share of all of it
 	// recognised, so a long track does not stand still at half and a
 	// short one jump.
-	live := cfg.livePieces
-	if live != nil && live.meeting != mt.ID {
-		live = nil
-	}
 	mtdReady := mode.Diarize() && prefs.Speakers && cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
 	names := speakerNames(current.Speakers)
 	var voices voicePass
@@ -96,6 +104,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	}
 	tookSpeech := time.Since(start)
 	done := map[Source][]Segment{}
+	heads := map[Source]int{} // lines per track taken from live pieces
 	base := 0.0
 	for i, src := range sources {
 		ts, ok := found[src]
@@ -129,6 +138,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		if src != SourceSystem || kept == nil {
 			head, after = live.take(src, speech)
 		}
+		heads[src] = len(head)
 		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, diarize, head, after, &voices, func(p float64) {
 			if onProgress != nil {
 				onProgress(from + p*share)
@@ -151,7 +161,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}
 	}
 	tookRecognise := time.Since(start) - tookSpeech
-	// Speech from the speakers reaches the microphone too (#3982).
+	// Speaker output leaks into the microphone (#3982); a merged meeting's live mic lines are not echoes.
 	mic, micOK := done[SourceMic]
 	sys := done[SourceSystem]
 	if kept != nil {
@@ -163,7 +173,11 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		slices.SortStableFunc(sys, bySegmentStart)
 	}
 	if micOK && len(sys) > 0 {
-		done[SourceMic] = dropEchoes(mic, sys)
+		n := 0
+		if live.isMerged() {
+			n = min(heads[SourceMic], len(mic))
+		}
+		done[SourceMic] = append(mic[:n:n], dropEchoes(mic[n:], sys)...)
 	}
 	if first == nil {
 		first = voices.save(ctx, cfg, current, previous, done)

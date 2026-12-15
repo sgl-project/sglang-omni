@@ -15,17 +15,19 @@ type liveFakeStreamer struct {
 	mu      sync.Mutex
 	streams []*liveFakeStream
 	partial string // partial text each Send reports; "" means "line"
+	reqs    []asr.StreamRequest
 }
 
 func (f *liveFakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true} }
 
-func (f *liveFakeStreamer) Open(context.Context, asr.StreamRequest) (asr.Stream, error) {
+func (f *liveFakeStreamer) Open(_ context.Context, req asr.StreamRequest) (asr.Stream, error) {
 	s := &liveFakeStream{events: make(chan asr.Event, 8), partial: f.partial}
 	if s.partial == "" {
 		s.partial = "line"
 	}
 	f.mu.Lock()
 	f.streams = append(f.streams, s)
+	f.reqs = append(f.reqs, req)
 	f.mu.Unlock()
 	return s, nil
 }
@@ -662,5 +664,34 @@ func TestLivePieceOverSilenceHasNoWords(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Text != "" || got[0].End != 3*time.Second {
 		t.Fatalf("pieces %+v, want one empty piece to 3 s", got)
+	}
+}
+
+// TestLiveKeepStream: a stream that numbers its speakers (KeepStream) is
+// not reopened after ten minutes, nor while speech gets no partials.
+func TestLiveKeepStream(t *testing.T) {
+	fs := &liveFakeStreamer{}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), KeepStream: true}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 660 {
+		clk.advance(time.Second)
+		if err := live.Push(ctx, speechPCM(time.Second, 16000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk.advance(stalePartialLive + time.Second)
+	live.gotPartial = false
+	if err := live.Push(ctx, speechPCM(time.Second, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Push(ctx, silencePCM(time.Second, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fs.streams); n != 1 {
+		t.Fatalf("streams %d, want the first kept", n)
 	}
 }

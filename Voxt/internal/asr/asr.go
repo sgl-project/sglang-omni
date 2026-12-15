@@ -119,6 +119,10 @@ type StreamRequest struct {
 	// pass over the whole recording at Finish, where the model makes one
 	// (settings.Audio.LiveResult); the others ignore it.
 	LiveResult bool
+	// Speakers is a meeting's key: its streams go on numbering the same
+	// speakers, so one opened after a pause does not start again at s1
+	// (ane's stereo streams); the others ignore it.
+	Speakers string
 	// EarlyPieces asks for the first stretch (EventPiece) sooner than the
 	// model's policy gives it: the session works on the stretches while the
 	// recording goes on. A model that finalises none ignores it.
