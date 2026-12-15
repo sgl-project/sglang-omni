@@ -41,7 +41,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
 
 RUN_AHEAD_FRAMES = round(1000 / FRAME_DURATION_MS)
 DRAIN_TIMEOUT_SECONDS = 15.0
-# note (yutong): Match the speaker and guidance scales of the dots.tts request preset.
+# note (bianyutong): Match the speaker and guidance scales of the dots.tts request preset.
 DEFAULT_SPEAKER_SCALE = 1.5
 DEFAULT_GUIDANCE_SCALE = 1.2
 
@@ -236,7 +236,7 @@ class SpeechAdapter(ARSessionAdapter):
         assert reply is not None
         tokens = session.tokens
         prompt = ([] if reply.patches else self.prefix_token_ids) + tokens[:1]
-        # note (yutong): Each text token after the first needs one forced transition from feedback.
+        # note (bianyutong): Each text token after the first needs one forced transition from feedback.
         steps = session.patch_budget + max(0, len(tokens) - 1)
         native_request = build_native_request(
             payload.request_id,

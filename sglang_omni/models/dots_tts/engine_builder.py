@@ -151,7 +151,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
 
     def customize_server_args(self, server_args: ServerArgs | None) -> None:
         cfg = resolved_view(server_args)
-        # note (yutong): Only single-request non-streaming DiT needs compile policy before model construction.
+        # note (bianyutong): Only single-request non-streaming DiT needs compile policy before model construction.
         if (
             self.optimize
             and int(cfg.max_running_requests) == 1
@@ -264,7 +264,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         server_args: ServerArgs,
     ) -> None:
         model = model_worker.model_runner.model
-        # note (yutong): Only session tails count as resident memory during KV sizing; standalone TTS defers to setup_model.
+        # note (bianyutong): Only session tails count as resident memory during KV sizing; standalone TTS defers to setup_model.
         if self.enable_streaming_session:
             self.prepare_acoustic_tail(
                 model,

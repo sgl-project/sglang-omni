@@ -142,7 +142,7 @@ class Capabilities:
     supports_priority_output_control: bool = False
     input_channels: tuple[int, ...] = (1,)
     output_channels: tuple[int, ...] = (1,)
-    # note (yutong): Draining needs a separate empty EOS because only audio receives a unit receipt.
+    # note (bianyutong): Draining needs a separate empty EOS because only audio receives a unit receipt.
     separate_audio_eos: bool = False
     ordered_tool_inputs: bool = False
 

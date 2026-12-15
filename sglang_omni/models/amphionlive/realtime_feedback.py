@@ -154,7 +154,7 @@ class AmphionLiveControlProxyClient:
             ):
                 assert feedback_state is not None
                 feedback_state.observe(output_chunk.payload)
-                # note (yutong): Feedback follows synthesis; wire events keep the graph delivery sequence.
+                # note (bianyutong): Feedback follows synthesis; wire events keep the graph delivery sequence.
                 await self.publish(output_chunk)
             else:
                 yield output_chunk

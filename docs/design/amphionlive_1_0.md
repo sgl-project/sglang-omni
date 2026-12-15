@@ -98,7 +98,7 @@ sgl-omni serve \
 
 All three sizes met the realtime targets at the default of one session on a single A100-SXM4-80GB.
 
-`benchmark_duplex_serving sweep` ran at `0d1f15dc5` with Full-Duplex-Bench v1.5, profile `amphionlive-v1`, `mps: auto`, CUDA graphs and 10 ODE steps. Each load used four pairs per subset, with clean and overlap inputs for a total of 32 sessions and 5,176 units. `C` is the number of concurrent sessions on one server.
+`benchmark_duplex_serving sweep` ran at `39d219376` with Full-Duplex-Bench v1.5, profile `amphionlive-v1`, `mps: auto`, CUDA graphs and 10 ODE steps. Each load used four pairs per subset, with clean and overlap inputs for a total of 32 sessions and 5,176 units. `C` is the number of concurrent sessions on one server.
 
 | Model | `max_sessions` | C | Unit miss (%) | Unit lag p50 / p90 / p99 (ms) | First audio p50 / p90 (ms) | Buffer needed p50 / p90 (ms) | Underrun replies | Meets targets | Startup (s) | Peak VRAM (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: |
@@ -112,31 +112,22 @@ At two concurrent sessions, the 9B unit miss rate exceeded the 1% limit.
 
 The default 9B row averages each metric across two fresh servers, including the per-run percentiles and underrun counts. The two 9B loads with `max_sessions: 2` ran in order on one fresh server and share its startup time and peak memory. Each smaller model ran once on a fresh server. Startup measures time from launch to a successful `/health` response. GPU memory was sampled every 250 ms from launch to shutdown. No sessions failed, and there were no admission denials, in-session rejections or pacing violations.
 
-### 9B reply quality
-
-The 9B quality check used the same 32 inputs twice per revision on the A100. We ran `balacoon/utmos` on the A800 for replies with at least three seconds of played audio, including interrupted replies. Each reply has equal weight.
-
-| Metric | Before (`c98efa52a`) | After (`0d1f15dc5`) |
-| --- | ---: | ---: |
-| Scored replies / total | 66/88 | 69/88 |
-| Mean UTMOS | 4.47 | 4.49 |
-
 ### Full-Duplex-Bench accuracy
 
-The full evaluation compares AmphionLive-1.0-9B at `2ed316dfe`, before the Talker refactor, with native PyTorch. It used an A100-SXM4-80GB, `ode_steps=10`, `mps: auto` and two concurrent sessions per server. Full-Duplex-Bench v1.0 covers 727 samples and v1.5 covers 498 pairs. Listening Quality covers 1,168 replies of at least three seconds.
+The full evaluation compares AmphionLive-1.0-9B at `c50d79d5e` with native PyTorch. Each server ran one session on an A100-SXM4-80GB or A800-SXM4-80GB with `ode_steps=10` and `mps: auto`. Full-Duplex-Bench v1.0 covers 727 samples and v1.5 covers 498 pairs. Listening Quality covers 1,171 replies of at least three seconds.
 
 | Subset | Metric | Native PyTorch | SGLang-Omni |
 | --- | --- | ---: | ---: |
-| v1.0 synthetic_pause_handling | TOR ↓ / Intrusion (%) ↓ | **0.1168 / 13.1** | 0.1387 / 14.60 |
-| v1.0 candor_pause_handling | TOR ↓ | **0.4352** | 0.4676 |
+| v1.0 synthetic_pause_handling | TOR ↓ / Intrusion (%) ↓ | **0.1168 / 13.1** | 0.1606 / 15.33 |
+| v1.0 candor_pause_handling | TOR ↓ | **0.4352** | 0.4861 |
 | v1.0 candor_turn_taking | TOR ↑ | 0.8908 | **0.9076** |
-| v1.5 user_interruption | Respond / Resume (%) | 88.0 / **6.0** | **88.44** / 10.05 |
+| v1.5 user_interruption | Respond / Resume (%) | 88.0 / **6.0** | **90.50** / 8.50 |
 | v1.5 user_backchannel | Resume / Respond (%) | 92.9 / **0.0** | **98.98 / 0.00** |
-| v1.5 talking_to_other | Respond / Resume (%) | 88.0 / 5.0 | **92.00 / 3.00** |
-| v1.5 background_speech | Respond / Resume (%) | 80.0 / 13.0 | **84.00 / 11.00** |
+| v1.5 talking_to_other | Respond / Resume (%) | 88.0 / 5.0 | **93.00 / 3.00** |
+| v1.5 background_speech | Respond / Resume (%) | 80.0 / 13.0 | **87.00 / 10.00** |
 | Listening Quality | Mean UTMOS ↑ | 4.31 | **4.48** |
 
-Self-hosted Qwen3.8-27B BF16 judged the SGLang-Omni behavior labels for 497 of 498 original v1.5 pairs. Including the retry of `user_interruption/173` gives 88.50% Respond and 10.00% Resume for that subset.
+All 1,723 sessions completed. Self-hosted Qwen3.8-27B BF16 judged the SGLang-Omni behavior labels for all 498 v1.5 pairs.
 
 ## Testing
 

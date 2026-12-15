@@ -83,7 +83,7 @@ class SessionResultsMixin:
         else:
             state = request_data.session_state
             assert state is not None
-        # note (yutong): An early result would miss audio or an interruption from the active turn.
+        # note (bianyutong): An early result would miss audio or an interruption from the active turn.
         if (
             request_data.unit_eos
             or request_data.yield_fired

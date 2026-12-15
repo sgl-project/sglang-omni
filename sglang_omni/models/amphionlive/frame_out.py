@@ -65,7 +65,7 @@ class FrameOutput(SessionHooks):
             self.turns[identity] = None
         else:
             pass
-        # note (yutong): The interrupt fences the old turn, including any later data tagged with it. The yield marker must still reach the client.
+        # note (bianyutong): The interrupt fences the old turn, including any later data tagged with it. The yield marker must still reach the client.
         if frame["reply_started"] and not frame["yield_fired"]:
             self.turns[identity] = frame["reply_id"]
         else:

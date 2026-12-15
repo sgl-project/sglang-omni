@@ -733,7 +733,7 @@ class DotsTTSFlowHead(nn.Module):
         hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
         logits = self.eos_proj(hidden)
         if check_eos is not None:
-            # note (yutong): Incremental replies compare the full-precision EOS probability.
+            # note (bianyutong): Incremental replies compare the full-precision EOS probability.
             logits = logits.float()
             eos_thresholds = [
                 threshold if enabled else 1.0
