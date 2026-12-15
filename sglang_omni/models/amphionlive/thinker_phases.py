@@ -60,19 +60,17 @@ class ThinkerPhasesMixin:
                 )
                 state.active_reply = None
                 state.talker_speaking = False
-                state.talker_speaking_reply_id = None
             else:
                 pass
         else:
             pass
 
         if unit_data.yield_fired:
-            state.prev_token_id = spec.pad_token_id
+            state.previous_token_id = spec.pad_token_id
         else:
-            state.prev_token_id = final_token_id
+            state.previous_token_id = final_token_id
         state.yield_consumed = unit_data.yield_fired
         state.frame_index += 1
-        unit_data.final_frame_token_id = final_token_id
         unit_data.is_unit_done = True
 
     def open_new_reply(
@@ -109,7 +107,7 @@ class ThinkerPhasesMixin:
         unit_data: AmphionLiveUnitRequestData,
         state: AmphionLiveSessionState,
         sampled_token_id: int,
-        yield_prob: float,
+        yield_probability: float,
     ) -> int:
         spec = self.spec
         frame_index = unit_data.frame_index
@@ -122,7 +120,7 @@ class ThinkerPhasesMixin:
         else:
             pass
         unit_data.force_start = force_start
-        unit_data.yield_prob = yield_prob
+        unit_data.yield_probability = yield_probability
 
         if unit_data.yield_consumed:
             token_id = spec.pad_token_id
@@ -147,7 +145,7 @@ class ThinkerPhasesMixin:
         else:
             user_run = 0
         yield_fired, yield_score = state.advance_yield_decision(
-            yield_prob,
+            yield_probability,
             speaking=speaking,
             consumed=unit_data.yield_consumed,
             user_run=user_run,
@@ -166,7 +164,7 @@ class ThinkerPhasesMixin:
             pass
         unit_data.yield_fired = yield_fired
         if yield_fired:
-            unit_data.yield_prob = yield_score
+            unit_data.yield_probability = yield_score
         else:
             pass
 

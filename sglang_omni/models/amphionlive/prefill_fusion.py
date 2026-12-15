@@ -10,7 +10,7 @@ from typing import Literal
 import torch
 
 from sglang_omni.models.amphionlive.frame_payloads import ReplyDoneReason
-from sglang_omni.models.amphionlive.fusion import DuplexHeads
+from sglang_omni.models.amphionlive.fusion import YIELD_CONTROL_SLOT, DuplexHeads
 from sglang_omni.models.amphionlive.reply_text import ParsedToolCall
 from sglang_omni.models.amphionlive.thinker_state import AmphionLiveSessionState
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -34,7 +34,7 @@ class PendingPrefillFusionPlan:
     system_ids: list[int]
     replay_users: list[torch.Tensor] | None
     insert_ids: list[int]
-    token_in: int
+    input_token_id: int
     yield_consumed: bool
     is_closed_slot: bool
     pending_barge_frames: list[torch.Tensor] | None
@@ -55,11 +55,10 @@ class AmphionLiveUnitRequestData(SGLangARRequestData):
     unit_eos: bool = False
     phase: UnitPhase = "frame_step"
     header_step_index: int = 0
-    header_embeds: torch.Tensor | None = None
+    header_embeddings: torch.Tensor | None = None
     next_decode_input_token_id: int = 0
     force_start: bool = False
     is_unit_done: bool = False
-    final_frame_token_id: int = 0
     tool_call_tokens: list[int] = field(default_factory=list)
     tool_call_error: str | None = None
     reply_id: int | None = None
@@ -75,16 +74,16 @@ class AmphionLiveUnitRequestData(SGLangARRequestData):
     previous_reply_text: str = ""
     previous_reply_done_reason: ReplyDoneReason | None = None
     yield_fired: bool = False
-    yield_prob: float = 0.0
+    yield_probability: float = 0.0
     tool_calls: list[ParsedToolCall] = field(default_factory=list)
     upstream_micro_timings: dict[str, float] = field(default_factory=dict)
-    audio_proj_ms: float = 0.0
+    audio_projection_ms: float = 0.0
     fusion_window_ms: float = 0.0
     sglang_backbone_ms: float = 0.0
     yield_head_ms: float = 0.0
     build_to_prefill_ms: float = 0.0
-    last_sample_time: float | None = None
-    unit_start_time: float = field(default_factory=time.perf_counter)
+    last_sample_seconds: float | None = None
+    unit_start_seconds: float = field(default_factory=time.perf_counter)
 
     def start_tool_burst(self, opening_token_id: int) -> None:
         self.phase = "tool_burst"
@@ -106,14 +105,11 @@ def slice_fusion_suffix(
     uncached_positions: int,
 ) -> list[torch.Tensor]:
     """Slice the exact trailing uncached fusion rows aligned with session KV."""
-    if cached_positions + uncached_positions != state.position_count:
-        raise RuntimeError(
-            "AmphionLive fusion history is not aligned with session KV: "
-            f"cached={cached_positions} uncached={uncached_positions} "
-            f"position_count={state.position_count}"
-        )
-    else:
-        pass
+    assert cached_positions + uncached_positions == state.position_count, (
+        "AmphionLive fusion history is not aligned with session KV: "
+        f"cached={cached_positions} uncached={uncached_positions} "
+        f"position_count={state.position_count}"
+    )
     remaining_positions = uncached_positions
     suffix_blocks: list[torch.Tensor] = []
     for block in reversed(state.fusion_rows):
@@ -124,11 +120,9 @@ def slice_fusion_suffix(
             break
         else:
             pass
-    if remaining_positions != 0:
-        raise RuntimeError("AmphionLive fusion history is incomplete")
-    else:
-        suffix_blocks.reverse()
-        return suffix_blocks
+    assert remaining_positions == 0, "AmphionLive fusion history is incomplete"
+    suffix_blocks.reverse()
+    return suffix_blocks
 
 
 def fuse_system_prefix(
@@ -189,19 +183,19 @@ def materialize_prefill_fusion_batch(
             assert plan is not None and state is not None
             unit_blocks = prefix_blocks_per_unit[unit_index]
             if plan.needs_system_prefill:
-                fusion_start = time.perf_counter()
+                fusion_start_seconds = time.perf_counter()
                 fused_system = fuse_system_prefix(
                     embed_layer, heads, plan.system_ids, state, fusion_history_frames
                 )
                 unit_data.fusion_window_ms += (
-                    time.perf_counter() - fusion_start
+                    time.perf_counter() - fusion_start_seconds
                 ) * 1000.0
                 unit_blocks.append(fused_system)
             else:
                 pass
 
             if plan.replay_users is not None:
-                fusion_start = time.perf_counter()
+                fusion_start_seconds = time.perf_counter()
                 replay_users = torch.cat(plan.replay_users, dim=1)
                 replay_length = int(replay_users.shape[1])
                 replay_pads = embed_layer(
@@ -220,14 +214,14 @@ def materialize_prefill_fusion_batch(
                 )
                 append_fusion_history(state, projected_replay, fusion_history_frames)
                 unit_data.fusion_window_ms += (
-                    time.perf_counter() - fusion_start
+                    time.perf_counter() - fusion_start_seconds
                 ) * 1000.0
                 unit_blocks.append(fused_replay[0].to(dtype=embedding_dtype))
             else:
                 pass
 
             if plan.insert_ids:
-                fusion_start = time.perf_counter()
+                fusion_start_seconds = time.perf_counter()
                 insert_embeddings = embed_layer(
                     torch.tensor([plan.insert_ids], dtype=torch.long, device=device)
                 )
@@ -241,7 +235,7 @@ def materialize_prefill_fusion_batch(
                 )
                 append_fusion_history(state, projected_inserts, fusion_history_frames)
                 unit_data.fusion_window_ms += (
-                    time.perf_counter() - fusion_start
+                    time.perf_counter() - fusion_start_seconds
                 ) * 1000.0
                 unit_blocks.append(fused_inserts[0].to(dtype=embedding_dtype))
             else:
@@ -264,8 +258,8 @@ def materialize_prefill_fusion_batch(
             time.perf_counter() - projection_start_seconds
         ) * 1000.0
 
-        fusion_start = time.perf_counter()
-        token_in_values: list[list[int]] = []
+        fusion_start_seconds = time.perf_counter()
+        batched_input_token_ids: list[list[int]] = []
         consumed_flags: list[bool] = []
         closed_flags: list[list[bool]] = []
         fusion_histories: list[torch.Tensor | None] = []
@@ -273,19 +267,21 @@ def materialize_prefill_fusion_batch(
             plan = unit_data.prefill_plan
             state = unit_data.session_state
             assert plan is not None and state is not None
-            token_in_values.append([plan.token_in])
+            batched_input_token_ids.append([plan.input_token_id])
             consumed_flags.append(plan.yield_consumed)
             closed_flags.append([plan.is_closed_slot])
             fusion_histories.append(state.fusion_history)
         slot_text_embeddings = embed_layer(
-            torch.tensor(token_in_values, dtype=torch.long, device=device)
+            torch.tensor(batched_input_token_ids, dtype=torch.long, device=device)
         )
         if any(consumed_flags):
             consumed_mask = torch.tensor(
                 consumed_flags, dtype=torch.bool, device=device
             )[:, None, None]
-            yield_control = heads.yield_control_embedding(embedding_dtype).view(
-                1, 1, -1
+            yield_control = (
+                heads.control_embedding.weight[YIELD_CONTROL_SLOT]
+                .to(dtype=embedding_dtype)
+                .view(1, 1, -1)
             )
             slot_text_embeddings = torch.where(
                 consumed_mask, yield_control, slot_text_embeddings
@@ -302,14 +298,14 @@ def materialize_prefill_fusion_batch(
         fused_slot_embeddings = fused_slots.to(dtype=embedding_dtype).detach()
         projected_slots_detached = projected_slots.detach()
         projected_users_detached = projected_user_embeddings.detach()
-        batch_fusion_ms = (time.perf_counter() - fusion_start) * 1000.0
+        batch_fusion_ms = (time.perf_counter() - fusion_start_seconds) * 1000.0
 
     for unit_index, unit_data in enumerate(pending_units):
         plan = unit_data.prefill_plan
         state = unit_data.session_state
         assert plan is not None and state is not None
         unit_data.encoder_frame = stacked_encoder_frames[unit_index].detach().clone()
-        unit_data.audio_proj_ms += batch_audio_projection_ms
+        unit_data.audio_projection_ms += batch_audio_projection_ms
         unit_data.fusion_window_ms += batch_fusion_ms
         append_fusion_history(
             state,

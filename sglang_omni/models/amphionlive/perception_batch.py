@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 import torch
+from pydantic import BaseModel, StrictStr, ValidationError
 
 from sglang_omni.audio.encoder_state_pool import encode_pooled_encoder_windows
 from sglang_omni.models.amphionlive.frame_payloads import (
@@ -15,9 +16,11 @@ from sglang_omni.models.amphionlive.frame_payloads import (
     FRAME_SAMPLES,
     PCM16_AMPLITUDE_SCALE,
     PCM16_BYTES_PER_SAMPLE,
+    InsertPayload,
+    InsertRole,
+    PerceptionFramePayload,
 )
 from sglang_omni.models.amphionlive.perception_audio import (
-    MEL_OVERLAP_FRAMES,
     BlockSpeechActivity,
     PerceptionSessionState,
     StreamingMelExtractor,
@@ -48,62 +51,6 @@ class PerceptionBatchMixin:
     states: dict[SessionIdentity, PerceptionSessionState]
     subsequent_mel_frames: int
 
-    def required_chunk_samples(self, state: PerceptionSessionState) -> int:
-        chunk_mel_frames = (
-            self.first_mel_frames
-            if state.mel_used_frames == 0
-            else self.subsequent_mel_frames
-        )
-        mel_end = state.mel_used_frames + chunk_mel_frames
-        return (
-            (mel_end - 1) * self.mel_extractor.hop_length_samples
-            + self.mel_extractor.half_window_samples
-        )
-
-    def has_ready_chunk(self, state: PerceptionSessionState) -> bool:
-        return state.total_samples >= self.required_chunk_samples(state)
-
-    def pop_chunk_segment(
-        self, state: PerceptionSessionState
-    ) -> tuple[torch.Tensor, bool, int, int]:
-        is_first_chunk = state.mel_used_frames == 0
-        chunk_mel_frames = (
-            self.first_mel_frames if is_first_chunk else self.subsequent_mel_frames
-        )
-        mel_end = state.mel_used_frames + chunk_mel_frames
-        required_samples = (
-            (mel_end - 1) * self.mel_extractor.hop_length_samples
-            + self.mel_extractor.half_window_samples
-        )
-        segment_start_samples = max(
-            0,
-            (state.mel_used_frames - MEL_OVERLAP_FRAMES)
-            * self.mel_extractor.hop_length_samples,
-        )
-        segment_first_mel = (
-            segment_start_samples // self.mel_extractor.hop_length_samples
-        )
-        slice_start_mel = state.mel_used_frames - segment_first_mel
-        slice_end_mel = mel_end - segment_first_mel
-        segment = state.audio_buffer[
-            segment_start_samples
-            - state.audio_base_samples : required_samples
-            - state.audio_base_samples
-        ]
-        state.mel_used_frames = mel_end
-        keep_from_samples = max(
-            0,
-            (state.mel_used_frames - MEL_OVERLAP_FRAMES)
-            * self.mel_extractor.hop_length_samples,
-        )
-        drop_samples = keep_from_samples - state.audio_base_samples
-        if drop_samples > 0:
-            state.audio_buffer = state.audio_buffer[drop_samples:]
-            state.audio_base_samples += drop_samples
-        else:
-            pass
-        return segment, is_first_chunk, slice_start_mel, slice_end_mel
-
     @torch.inference_mode()
     def encode_ready_sessions(
         self,
@@ -122,12 +69,15 @@ class PerceptionBatchMixin:
                     tuple[PerceptionSessionState, torch.Tensor, int, int]
                 ] = []
                 for state in ready_states:
-                    if not self.has_ready_chunk(state):
+                    chunk_segment = state.pop_chunk_segment(
+                        self.mel_extractor,
+                        self.first_mel_frames,
+                        self.subsequent_mel_frames,
+                    )
+                    if chunk_segment is None:
                         continue
                     else:
-                        segment, is_first, start_mel, end_mel = self.pop_chunk_segment(
-                            state
-                        )
+                        segment, is_first, start_mel, end_mel = chunk_segment
                         encoded_slot_ids.add(state.encoder_slot.slot_id)
                         if is_first:
                             first_group.append((state, segment, start_mel, end_mel))
@@ -152,8 +102,10 @@ class PerceptionBatchMixin:
                         [segment for _, segment, _, _ in group], dim=0
                     )
                     mel = self.mel_extractor.extract_batch(waveforms, center=True)
-                    _, _, slice_start, slice_end = group[0]
-                    features = mel[:, slice_start:slice_end, :].to(dtype=self.dtype)
+                    _, _, slice_start_mel_frame, slice_end_mel_frame = group[0]
+                    encoder_input_mel = mel[
+                        :, slice_start_mel_frame:slice_end_mel_frame, :
+                    ].to(dtype=self.dtype)
                     total_mel_ms += (time.perf_counter() - mel_start_s) * 1000.0
 
                     conformer_start_s = time.perf_counter()
@@ -167,7 +119,7 @@ class PerceptionBatchMixin:
                     )
                     encoded_cpu = (
                         self.graph_runner.replay(
-                            features,
+                            encoder_input_mel,
                             slot_ids,
                             self.state_pool.scratch_slot_id,
                         )
@@ -178,7 +130,7 @@ class PerceptionBatchMixin:
                         encoded_cpu = (
                             encode_pooled_encoder_windows(
                                 self.encoder,
-                                features,
+                                encoder_input_mel,
                                 slot_ids,
                                 self.state_pool,
                                 is_first_chunk=is_first_chunk,
@@ -209,30 +161,17 @@ class PerceptionBatchMixin:
         vad_elapsed_ms: dict[int, float] = {}
         results: list[StagePayload | None] = [None] * len(appends)
 
-        for append_index, append in enumerate(appends):
-            state = self.states[append.context.session_identity]
-            chunk = append.chunk
-            payload = append.payload
+        for append_index, session_append in enumerate(appends):
+            state = self.states[session_append.context.session_identity]
+            chunk = session_append.chunk
+            payload = session_append.payload
 
             if chunk.modality == "text" and chunk.format == AMPHIONLIVE_INSERT_FORMAT:
-                insert_payload = parse_insert_payload(chunk.payload)
-                payload.data = {
-                    "encoder_frame": None,
-                    "block_rms": 0.0,
-                    "speech_prob": None,
-                    "is_listening_speech": False,
-                    "is_talking_over_speech": False,
-                    "frame_index": -1,
-                    "insert": insert_payload,
-                    "eos": chunk.eos,
-                    "micro_timings": {
-                        "mel_ms": 0.0,
-                        "conformer_graph_ms": 0.0,
-                        "vad_ms": 0.0,
-                        "perception_step_ms": (time.perf_counter() - step_start_s)
-                        * 1000.0,
-                    },
-                }
+                payload.data = non_audio_frame(
+                    step_start_s,
+                    eos=chunk.eos,
+                    insert=parse_insert_payload(chunk.payload),
+                )
                 results[append_index] = payload
             elif state.is_ended:
                 raise ValueError("AmphionLive perception input already ended")
@@ -261,25 +200,12 @@ class PerceptionBatchMixin:
                         else:
                             drained_frame = None
                             drained_frame_index = -1
-                        payload.data = {
-                            "encoder_frame": drained_frame,
-                            "block_rms": 0.0,
-                            "speech_prob": None,
-                            "is_listening_speech": False,
-                            "is_talking_over_speech": False,
-                            "frame_index": drained_frame_index,
-                            "insert": None,
-                            "eos": True,
-                            "micro_timings": {
-                                "mel_ms": 0.0,
-                                "conformer_graph_ms": 0.0,
-                                "vad_ms": 0.0,
-                                "perception_step_ms": (
-                                    time.perf_counter() - step_start_s
-                                )
-                                * 1000.0,
-                            },
-                        }
+                        payload.data = non_audio_frame(
+                            step_start_s,
+                            eos=True,
+                            encoder_frame=drained_frame,
+                            frame_index=drained_frame_index,
+                        )
                         results[append_index] = payload
                 elif len(raw_bytes) != FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE:
                     raise ValueError(
@@ -300,14 +226,16 @@ class PerceptionBatchMixin:
                         (state.audio_buffer, torch.from_numpy(pcm_samples))
                     )
                     state.is_ended = chunk.eos
-                    audio_entries.append((append_index, append, state, speech_activity))
+                    audio_entries.append(
+                        (append_index, session_append, state, speech_activity)
+                    )
 
         if audio_entries:
             mel_ms, conformer_ms, encoded_slot_ids = self.encode_ready_sessions(
-                [entry[2] for entry in audio_entries]
+                [audio_entry[2] for audio_entry in audio_entries]
             )
             step_elapsed_ms = (time.perf_counter() - step_start_s) * 1000.0
-            for append_index, append, state, speech_activity in audio_entries:
+            for append_index, session_append, state, speech_activity in audio_entries:
                 if state.ready_frames:
                     encoder_frame: torch.Tensor | None = state.ready_frames.popleft()
                     frame_index = state.emitted_frame_count
@@ -316,15 +244,15 @@ class PerceptionBatchMixin:
                     encoder_frame = None
                     frame_index = -1
                 did_encode = state.encoder_slot.slot_id in encoded_slot_ids
-                append.payload.data = {
+                session_append.payload.data = {
                     "encoder_frame": encoder_frame,
                     "block_rms": speech_activity.block_rms,
-                    "speech_prob": speech_activity.speech_prob,
+                    "speech_prob": speech_activity.speech_probability,
                     "is_listening_speech": speech_activity.is_listening_speech,
                     "is_talking_over_speech": speech_activity.is_talking_over_speech,
                     "frame_index": frame_index,
                     "insert": None,
-                    "eos": append.chunk.eos,
+                    "eos": session_append.chunk.eos,
                     "micro_timings": {
                         "mel_ms": mel_ms if did_encode else 0.0,
                         "conformer_graph_ms": conformer_ms if did_encode else 0.0,
@@ -332,7 +260,7 @@ class PerceptionBatchMixin:
                         "perception_step_ms": step_elapsed_ms,
                     },
                 }
-                results[append_index] = append.payload
+                results[append_index] = session_append.payload
         else:
             pass
 
@@ -343,21 +271,55 @@ class PerceptionBatchMixin:
         return finalized_payloads
 
 
-def parse_insert_payload(raw_payload: object) -> dict[str, str | None]:
+class InsertRequest(BaseModel):
+    role: InsertRole
+    text: StrictStr
+    spoken: StrictStr | None = None
+
+
+def parse_insert_payload(raw_payload: object) -> InsertPayload:
     if not isinstance(raw_payload, Mapping):
         raise ValueError("amphionlive_insert payload must be a mapping")
     else:
         pass
-    role = raw_payload.get("role")
-    text = raw_payload.get("text")
-    spoken = raw_payload.get("spoken")
-    if not isinstance(role, str) or role not in ("user", "tool"):
-        raise ValueError(
-            f"amphionlive_insert role must be 'user' or 'tool', got {role!r}"
-        )
-    elif not isinstance(text, str):
-        raise ValueError("amphionlive_insert text must be a string")
-    elif spoken is not None and not isinstance(spoken, str):
-        raise ValueError("amphionlive_insert spoken must be a string or None")
-    else:
-        return {"role": role, "text": text, "spoken": spoken}
+    try:
+        request = InsertRequest.model_validate(raw_payload)
+    except ValidationError as error:
+        field_name = error.errors()[0]["loc"][0]
+        if field_name == "role":
+            raise ValueError(
+                f"amphionlive_insert role must be 'user' or 'tool', got {raw_payload.get('role')!r}"
+            ) from error
+        elif field_name == "text":
+            raise ValueError("amphionlive_insert text must be a string") from error
+        else:
+            raise ValueError(
+                "amphionlive_insert spoken must be a string or None"
+            ) from error
+    return {"role": request.role, "text": request.text, "spoken": request.spoken}
+
+
+def non_audio_frame(
+    step_start_s: float,
+    *,
+    eos: bool,
+    insert: InsertPayload | None = None,
+    encoder_frame: torch.Tensor | None = None,
+    frame_index: int = -1,
+) -> PerceptionFramePayload:
+    return {
+        "encoder_frame": encoder_frame,
+        "block_rms": 0.0,
+        "speech_prob": None,
+        "is_listening_speech": False,
+        "is_talking_over_speech": False,
+        "frame_index": frame_index,
+        "insert": insert,
+        "eos": eos,
+        "micro_timings": {
+            "mel_ms": 0.0,
+            "conformer_graph_ms": 0.0,
+            "vad_ms": 0.0,
+            "perception_step_ms": (time.perf_counter() - step_start_s) * 1000.0,
+        },
+    }

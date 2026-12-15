@@ -7,34 +7,27 @@ import math
 from collections.abc import Mapping
 from copy import copy
 
-import torch
+from pydantic import BaseModel
 from transformers import PreTrainedTokenizerBase
 
-from sglang_omni.models.amphionlive.config import DEFAULT_COALESCE_MS
+from sglang_omni.models.amphionlive.config import DEFAULT_MODE, DEFAULT_PROMPT_LANGUAGE
 from sglang_omni.models.amphionlive.frame_payloads import (
     FRAME_DURATION_MS,
     MAX_SPEECH_GRACE_FRAMES,
     TALKER_SPEAKING_CONTROL_TYPE,
+    PerceptionFramePayload,
 )
 from sglang_omni.models.amphionlive.fusion import (
     DuplexHeads,
     validate_null_logit_penalty,
 )
-from sglang_omni.models.amphionlive.json_fields import (
-    optional_bool,
-    optional_float,
-    optional_int,
-)
+from sglang_omni.models.amphionlive.json_fields import read_bool, read_float, read_int
 from sglang_omni.models.amphionlive.prefill_fusion import AmphionLiveUnitRequestData
 from sglang_omni.models.amphionlive.prompt_layout import (
-    SUPPORTED_SESSION_MODES,
     SessionMode,
     SessionPromptLayout,
 )
-from sglang_omni.models.amphionlive.prompt_profiles import (
-    SUPPORTED_PROMPT_LANGUAGES,
-    PromptLanguage,
-)
+from sglang_omni.models.amphionlive.prompt_profiles import PromptLanguage
 from sglang_omni.models.amphionlive.session_requests import (
     FrameCheckpoint,
     SessionRequestsMixin,
@@ -69,30 +62,9 @@ def seconds_to_frame_count(duration_seconds: float) -> int:
         )
 
 
-def parse_session_mode(raw_mode: JsonValue) -> SessionMode:
-    if raw_mode is None:
-        return "qa"
-    elif raw_mode == "qa":
-        return "qa"
-    elif raw_mode == "delegation":
-        return "delegation"
-    else:
-        raise ValueError(
-            f"mode must be one of {SUPPORTED_SESSION_MODES}, got {raw_mode!r}"
-        )
-
-
-def parse_prompt_language(raw_language: JsonValue) -> PromptLanguage:
-    if raw_language is None:
-        return "en"
-    elif raw_language == "en":
-        return "en"
-    elif raw_language == "zh":
-        return "zh"
-    else:
-        raise ValueError(
-            f"prompt_language must be one of {SUPPORTED_PROMPT_LANGUAGES}, got {raw_language!r}"
-        )
+class SessionPromptOptions(BaseModel):
+    mode: SessionMode | None = None
+    prompt_language: PromptLanguage | None = None
 
 
 class AmphionLiveThinkerAdapter(
@@ -110,7 +82,7 @@ class AmphionLiveThinkerAdapter(
         tokenizer: PreTrainedTokenizerBase,
         context_length: int,
         default_idle_pause: bool,
-        prefill_coalesce_wait_ms: float = DEFAULT_COALESCE_MS,
+        prefill_coalesce_wait_ms: float,
     ) -> None:
         self.model: AmphionLiveBackboneModel = model
         self.heads: DuplexHeads = heads
@@ -153,8 +125,9 @@ class AmphionLiveThinkerAdapter(
         session_parameters: Mapping[str, JsonValue] = (
             request.params if isinstance(request.params, Mapping) else {}
         )
-        mode = parse_session_mode(session_parameters.get("mode"))
-        language = parse_prompt_language(session_parameters.get("prompt_language"))
+        prompt_options = SessionPromptOptions.model_validate(session_parameters)
+        mode = prompt_options.mode or DEFAULT_MODE
+        language = prompt_options.prompt_language or DEFAULT_PROMPT_LANGUAGE
         raw_system_ids = session_parameters.get("system_ids")
         if raw_system_ids is not None:
             if not isinstance(raw_system_ids, list) or not all(
@@ -193,47 +166,45 @@ class AmphionLiveThinkerAdapter(
             "bias_window" not in decode_overrides
             or decode_overrides["bias_window"] is not None
         )
-        idle_pause = optional_bool(
+        idle_pause = read_bool(
             session_parameters, "idle_pause", self.default_idle_pause
         )
-        replay_barge_in = optional_bool(decode_overrides, "replay_barge_in", True)
+        replay_barge_in = read_bool(decode_overrides, "replay_barge_in", True)
         replay_max_frames = max(
             1,
-            optional_int(
-                decode_overrides, "replay_max_frames", DEFAULT_REPLAY_MAX_FRAMES
-            ),
+            read_int(decode_overrides, "replay_max_frames", DEFAULT_REPLAY_MAX_FRAMES),
         )
         max_tool_tokens = max(
             1,
-            optional_int(decode_overrides, "max_tool_tokens", DEFAULT_MAX_TOOL_TOKENS),
+            read_int(decode_overrides, "max_tool_tokens", DEFAULT_MAX_TOOL_TOKENS),
         )
-        voice_rms_threshold = optional_float(
+        voice_rms_threshold = read_float(
             decode_overrides, "voice_rms", DEFAULT_VOICE_RMS_THRESHOLD
         )
         null_logit_penalty = validate_null_logit_penalty(
-            optional_float(decode_overrides, "yield_null_logit_penalty", 0.0)
+            read_float(decode_overrides, "yield_null_logit_penalty", 0.0)
         )
         force_reply_frames = seconds_to_frame_count(
-            optional_float(decode_overrides, "force_reply_after", 0.0)
+            read_float(decode_overrides, "force_reply_after", 0.0)
         )
         force_min_speech_blocks = max(
             1,
             seconds_to_frame_count(
-                optional_float(decode_overrides, "force_min_speech", 0.4)
+                read_float(decode_overrides, "force_min_speech", 0.4)
             ),
         )
         force_result_frames = seconds_to_frame_count(
-            optional_float(decode_overrides, "force_result_after", 0.0)
+            read_float(decode_overrides, "force_result_after", 0.0)
         )
         force_yield_blocks = seconds_to_frame_count(
-            optional_float(decode_overrides, "force_yield_after", 0.0)
+            read_float(decode_overrides, "force_yield_after", 0.0)
         )
 
         self.states[session_identity] = AmphionLiveSessionState(
             mode=mode,
             decode_preset=decode_preset,
             system_ids=system_ids,
-            prev_token_id=self.spec.pad_token_id,
+            previous_token_id=self.spec.pad_token_id,
             idle_pause=idle_pause,
             replay_barge_in=replay_barge_in,
             replay_max_frames=replay_max_frames,
@@ -286,16 +257,14 @@ class AmphionLiveThinkerAdapter(
         else:
             pass
 
-    def extract_payload_mapping(
-        self, payload: StagePayload
-    ) -> Mapping[str, JsonValue | torch.Tensor]:
+    def extract_payload_mapping(self, payload: StagePayload) -> PerceptionFramePayload:
         if not isinstance(payload.data, Mapping):
             raise ValueError("Thinker stage payload.data must be a mapping")
         else:
             return payload.data
 
     def extract_micro_timings(
-        self, payload_mapping: Mapping[str, JsonValue | torch.Tensor]
+        self, payload_mapping: PerceptionFramePayload
     ) -> dict[str, float]:
         raw_timings = payload_mapping.get("micro_timings")
         if not isinstance(raw_timings, Mapping):
@@ -316,14 +285,12 @@ class AmphionLiveThinkerAdapter(
     def extract_vad_flags(
         self,
         state: AmphionLiveSessionState,
-        payload_mapping: Mapping[str, JsonValue | torch.Tensor],
+        payload_mapping: PerceptionFramePayload,
     ) -> tuple[bool, bool]:
-        block_rms = optional_float(payload_mapping, "block_rms", 0.0)
+        block_rms = read_float(payload_mapping, "block_rms", 0.0)
         energy_speech = block_rms >= state.voice_rms_threshold
-        is_listening = optional_bool(
-            payload_mapping, "is_listening_speech", energy_speech
-        )
-        is_talking_over = optional_bool(
+        is_listening = read_bool(payload_mapping, "is_listening_speech", energy_speech)
+        is_talking_over = read_bool(
             payload_mapping, "is_talking_over_speech", energy_speech
         )
         return is_listening, is_talking_over

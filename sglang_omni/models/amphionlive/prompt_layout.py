@@ -7,15 +7,16 @@ import json
 from collections.abc import Mapping
 from typing import Literal, Protocol
 
-from sglang_omni.models.amphionlive.frontend_contract import FrontendContract
-from sglang_omni.models.amphionlive.json_fields import JsonObject
+from sglang_omni.models.amphionlive.frontend_contract import (
+    FrontendContract,
+    ToolDefinition,
+)
 from sglang_omni.models.amphionlive.prompt_profiles import (
     CHECKPOINT_PROMPT_PROFILES,
     CHINESE_PROMPTS_FILENAME,
     DEFAULT_CHINESE_SYSTEM_PROMPTS,
     DEFAULT_V5_1_DELEGATION_PROMPTS,
     DELEGATION_PROMPTS_V5_1_FILENAME,
-    SUPPORTED_PROMPT_LANGUAGES,
     V5_1_CONTRACT_SHA256,
     PromptLanguage,
     PromptProfile,
@@ -23,10 +24,9 @@ from sglang_omni.models.amphionlive.prompt_profiles import (
 )
 from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
 
-MAX_SESSION_INSTRUCTIONS_CHARS = 12000
+MAX_SESSION_INSTRUCTION_CHARACTERS = 12000
 
 SessionMode = Literal["qa", "delegation"]
-SUPPORTED_SESSION_MODES: tuple[SessionMode, ...] = ("qa", "delegation")
 
 
 class TokenEncoding(Protocol):
@@ -38,7 +38,7 @@ class ChatTemplateTokenizer(Protocol):
         self,
         conversation: list[dict[str, str]],
         *,
-        tools: list[JsonObject] | None = None,
+        tools: list[ToolDefinition] | None = None,
         tokenize: bool = False,
         enable_thinking: bool = False,
     ) -> str: ...
@@ -46,8 +46,6 @@ class ChatTemplateTokenizer(Protocol):
     def __call__(
         self, text: str, *, add_special_tokens: bool = False
     ) -> TokenEncoding: ...
-
-    def convert_tokens_to_ids(self, token: str) -> int: ...
 
 
 class SessionPromptLayout:
@@ -67,16 +65,13 @@ class SessionPromptLayout:
         self.prompt_profile: PromptProfile = prompt_profile
         training = prompt_profile == "training"
         self.suppress_memory_calls: bool = training
-        self.frontend_tools: list[JsonObject] = contract.frontend_tools(
+        self.frontend_tools: list[ToolDefinition] = contract.frontend_tools(
             for_context=not training
         )
-        self.tools_without_memory: list[JsonObject] = [
-            tool
-            for tool in self.frontend_tools
-            if isinstance(tool["function"], dict)
-            and tool["function"].get("name") != "memory"
+        self.tools_without_memory: list[ToolDefinition] = [
+            tool for tool in self.frontend_tools if tool["function"]["name"] != "memory"
         ]
-        self.delegate_mode: str | None = (
+        self.delegate_mode: Literal["steer"] | None = (
             "steer"
             if not training and contract.delegate_tool_override is not None
             else None
@@ -98,16 +93,17 @@ class SessionPromptLayout:
             tokenize=False,
             enable_thinking=False,
         )
-        assistant_section = rendered_probe.split("<|im_end|>", 1)[1]
-        reply_header, reply_tail = assistant_section.split("A", 1)
-        if not reply_header.startswith(
-            "<|im_start|>assistant"
-        ) or not reply_tail.startswith("<|im_end|>"):
+        _, user_end, assistant_section = rendered_probe.partition("<|im_end|>")
+        reply_header, _, reply_tail = assistant_section.partition("A")
+        if (
+            not user_end
+            or not reply_header.startswith("<|im_start|>assistant")
+            or not reply_tail.startswith("<|im_end|>")
+        ):
             raise ValueError(f"Unexpected chat template layout: {rendered_probe!r}")
         else:
             pass
         self.header_ids: list[int] = self.encode_text(reply_header)
-        self.im_end_token_id: int = int(tokenizer.convert_tokens_to_ids("<|im_end|>"))
 
     @classmethod
     def from_spec(
@@ -169,13 +165,6 @@ class SessionPromptLayout:
         language: PromptLanguage = "en",
         instructions: str = "",
     ) -> str:
-        if language not in SUPPORTED_PROMPT_LANGUAGES:
-            raise ValueError(
-                f"prompt_language must be one of {SUPPORTED_PROMPT_LANGUAGES}"
-            )
-        else:
-            pass
-
         if mode == "qa":
             base_text = self.contract.qa_system_prompt
         elif instructions:
@@ -199,7 +188,7 @@ class SessionPromptLayout:
 
     def tool_block(
         self, mode: SessionMode, instructions: str
-    ) -> list[JsonObject] | None:
+    ) -> list[ToolDefinition] | None:
         if mode == "qa":
             return None
         elif self.prompt_profile == "training" and not instructions:
@@ -214,12 +203,12 @@ class SessionPromptLayout:
             instructions = ""
         elif (
             isinstance(raw_instructions, str)
-            and len(raw_instructions) <= MAX_SESSION_INSTRUCTIONS_CHARS
+            and len(raw_instructions) <= MAX_SESSION_INSTRUCTION_CHARACTERS
         ):
             instructions = raw_instructions.strip()
         else:
             raise ValueError(
-                f"instructions must be text of at most {MAX_SESSION_INSTRUCTIONS_CHARS} characters"
+                f"instructions must be text of at most {MAX_SESSION_INSTRUCTION_CHARACTERS} characters"
             )
 
         text = self.system_text(mode, language=language, instructions=instructions)

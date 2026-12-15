@@ -109,7 +109,7 @@ class ActiveReplyState:
     start_frame: int
     token_ids: list[int] = field(default_factory=list)
     text_finished: bool = False
-    sent_chars: int = 0
+    sent_character_count: int = 0
     speech_pending: bool = True
 
 
@@ -118,9 +118,9 @@ def advance_reply_text(
 ) -> tuple[str, str]:
     """Incrementally decode reply tokens without splitting multi-byte UTF-8 characters."""
     full_text = decode_tokens_text(tokenizer, reply.token_ids, keep_special=False)
-    if len(full_text) > reply.sent_chars and not full_text.endswith("\ufffd"):
-        delta = full_text[reply.sent_chars :]
-        reply.sent_chars = len(full_text)
+    if len(full_text) > reply.sent_character_count and not full_text.endswith("\ufffd"):
+        delta = full_text[reply.sent_character_count :]
+        reply.sent_character_count = len(full_text)
         return delta, full_text
     else:
         return "", full_text

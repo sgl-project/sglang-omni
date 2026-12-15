@@ -9,10 +9,6 @@ import numpy as np
 import torch
 
 from sglang_omni.audio.encoder_state_pool import EncoderPoolLayout
-from sglang_omni.models.amphionlive.config import (
-    DEFAULT_ENABLE_CUDA_GRAPH,
-    DEFAULT_MAX_SESSIONS,
-)
 from sglang_omni.models.amphionlive.frame_payloads import FRAME_SAMPLES
 from sglang_omni.models.amphionlive.perception_audio import (
     PerceptionSessionState,
@@ -65,7 +61,7 @@ class PerceptionHooks(PerceptionBatchMixin, BatchedSessionHooks):
         self.device: torch.device = next(encoder.parameters()).device
         self.dtype: torch.dtype = next(encoder.parameters()).dtype
         self.subsampling_factor: int = int(encoder.config.subsampling_factor)
-        self.num_lookahead_tokens: int = int(num_lookahead_tokens)
+        self.num_lookahead_tokens: int = num_lookahead_tokens
         self.chunk_encoder_frames: int = self.num_lookahead_tokens + 1
         self.first_mel_frames: int = (
             1 + self.subsampling_factor * self.num_lookahead_tokens
@@ -73,8 +69,8 @@ class PerceptionHooks(PerceptionBatchMixin, BatchedSessionHooks):
         self.subsequent_mel_frames: int = (
             self.subsampling_factor * self.chunk_encoder_frames
         )
-        self.user_frame_lag: int = int(user_frame_lag)
-        self.max_open_sessions: int = int(max_open_sessions)
+        self.user_frame_lag: int = user_frame_lag
+        self.max_open_sessions: int = max_open_sessions
 
         self.pool_layout: EncoderPoolLayout = EncoderPoolLayout.from_encoder(encoder)
         self.state_pool: AmphionLiveEncoderStatePool = AmphionLiveEncoderStatePool(
@@ -112,10 +108,18 @@ class PerceptionHooks(PerceptionBatchMixin, BatchedSessionHooks):
             state.speech_detector.evaluate_block(
                 np.zeros(FRAME_SAMPLES, dtype=np.float32)
             )
+            next_chunk_frames = (
+                self.first_mel_frames
+                if state.mel_used_frames == 0
+                else self.subsequent_mel_frames
+            )
             silence = torch.zeros(
                 max(
                     FRAME_SAMPLES,
-                    self.required_chunk_samples(state) - state.total_samples,
+                    self.mel_extractor.required_chunk_samples(
+                        state.mel_used_frames + next_chunk_frames
+                    )
+                    - state.total_samples,
                 ),
                 dtype=torch.float32,
             )
@@ -197,11 +201,11 @@ class PerceptionHooks(PerceptionBatchMixin, BatchedSessionHooks):
 def create_perception_scheduler(
     model_path: str,
     *,
-    dtype: str = "float32",
+    dtype: str,
     device: str | None = None,
     gpu_id: int | None = None,
-    max_open_sessions: int = DEFAULT_MAX_SESSIONS,
-    enable_cuda_graph: bool = DEFAULT_ENABLE_CUDA_GRAPH,
+    max_open_sessions: int,
+    enable_cuda_graph: bool,
     use_silero_vad: bool = True,
 ) -> SessionScheduler:
     """Create the native Stage 0 Perception SessionScheduler for AmphionLive-1.0."""

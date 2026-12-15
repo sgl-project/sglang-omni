@@ -46,22 +46,22 @@ class DotsTTSSGLangRequestData(SGLangARRequestData):
 
 
 def build_native_request(
-    request_id: str, input_ids: list[int], vocab_size: int, max_new_tokens: int
+    request_id: str, input_ids: list[int], vocabulary_size: int, max_new_tokens: int
 ) -> Req:
-    sampling_params = SamplingParams(
+    sampling_parameters = SamplingParams(
         max_new_tokens=max_new_tokens,
         temperature=0.0,
         stop_token_ids=[],
     )
-    sampling_params.normalize(None)
-    sampling_params.verify(vocab_size)
+    sampling_parameters.normalize(None)
+    sampling_parameters.verify(vocabulary_size)
     request = Req(
         rid=request_id,
         origin_input_text="",
         origin_input_ids=list(input_ids),
-        sampling_params=sampling_params,
+        sampling_params=sampling_parameters,
         eos_token_ids=set(),
-        vocab_size=vocab_size,
+        vocab_size=vocabulary_size,
     )
     request.tokenizer = None
     request._input_embeds_are_projected = True  # noqa: leading-underscore  # upstream spelling, or the public name is already taken

@@ -970,9 +970,9 @@ class DotsTtsAcousticTail:
         """Advance each slot with its sampled patch or the supplied silence patch."""
         spec = self.spec
         self.validate_slots(slots)
-        lengths = [self.fm_sequence_lengths[slot] for slot in slots]
-        longest = max(lengths)
-        if longest + spec.unit_len > spec.patch_capacity * spec.unit_len:
+        history_token_counts = [self.fm_sequence_lengths[slot] for slot in slots]
+        longest_history_tokens = max(history_token_counts)
+        if longest_history_tokens + spec.unit_len > spec.patch_capacity * spec.unit_len:
             raise RuntimeError("dots.tts flow history exceeded patch capacity")
         else:
             pass
@@ -983,7 +983,10 @@ class DotsTtsAcousticTail:
             guidance_scales = guidance_scales.to(noise)
         else:
             pass
-        if min(lengths) > 0 and longest <= spec.dit_cache_tokens:
+        if (
+            min(history_token_counts) > 0
+            and longest_history_tokens <= spec.dit_cache_tokens
+        ):
             latent = self.sample_cached_patches(
                 slots,
                 branch_rows,
@@ -995,7 +998,7 @@ class DotsTtsAcousticTail:
         else:
             latent = self.sample_session_groups(
                 slots,
-                lengths,
+                history_token_counts,
                 branch_rows,
                 fm_hidden_rows,
                 noise,
@@ -1003,9 +1006,9 @@ class DotsTtsAcousticTail:
                 preroll_patches or {},
             )
         if spec.history_tokens:
-            starts = torch.tensor(lengths, device=self.device).repeat_interleave(
-                spec.branch_count
-            )
+            starts = torch.tensor(
+                history_token_counts, device=self.device
+            ).repeat_interleave(spec.branch_count)
             positions = starts[:, None] + torch.arange(
                 spec.unit_len, device=self.device
             )
@@ -1021,7 +1024,7 @@ class DotsTtsAcousticTail:
     def sample_session_groups(
         self,
         slots: list[int],
-        lengths: list[int],
+        history_token_counts: list[int],
         branch_rows: torch.Tensor,
         fm_hidden_rows: torch.Tensor,
         noise: torch.Tensor,
@@ -1030,46 +1033,68 @@ class DotsTtsAcousticTail:
     ) -> torch.Tensor:
         """Group empty and over-cache histories by length, keeping cached rows batched."""
         spec = self.spec
-        groups: dict[int | None, list[int]] = {}
-        for index, length in enumerate(lengths):
-            groups.setdefault(
-                None if 0 < length <= spec.dit_cache_tokens else length, []
+        row_indices_by_history_length: dict[int | None, list[int]] = {}
+        for index, history_token_count in enumerate(history_token_counts):
+            row_indices_by_history_length.setdefault(
+                (
+                    None
+                    if 0 < history_token_count <= spec.dit_cache_tokens
+                    else history_token_count
+                ),
+                [],
             ).append(index)
-        result = torch.empty_like(noise)
-        for length, indices in groups.items():
-            rows = branch_rows.view(-1, spec.branch_count)[indices].flatten()
-            hidden = fm_hidden_rows[indices]
-            scales = guidance_scales[indices] if guidance_scales is not None else None
-            silence = {
+        sampled_patches = torch.empty_like(noise)
+        for (
+            history_token_count,
+            group_row_indices,
+        ) in row_indices_by_history_length.items():
+            group_branch_rows = branch_rows.view(-1, spec.branch_count)[
+                group_row_indices
+            ].flatten()
+            flow_hidden_states = fm_hidden_rows[group_row_indices]
+            group_guidance_scales = (
+                guidance_scales[group_row_indices]
+                if guidance_scales is not None
+                else None
+            )
+            group_preroll_patches = {
                 row: preroll_patches[index]
-                for row, index in enumerate(indices)
+                for row, index in enumerate(group_row_indices)
                 if index in preroll_patches
             }
-            latent = noise[indices]
-            if length is None:
-                result[indices] = self.sample_cached_patches(
-                    [slots[index] for index in indices],
-                    rows,
-                    hidden,
+            latent = noise[group_row_indices]
+            if history_token_count is None:
+                sampled_patches[group_row_indices] = self.sample_cached_patches(
+                    [slots[index] for index in group_row_indices],
+                    group_branch_rows,
+                    flow_hidden_states,
                     latent,
-                    scales,
-                    silence,
+                    group_guidance_scales,
+                    group_preroll_patches,
                 )
                 continue
             else:
                 pass
-            hidden = self.branch_hidden(hidden)
-            if scales is not None:
-                scales = scales.reshape(-1, 1, 1)
+            flow_hidden_states = self.branch_hidden(flow_hidden_states)
+            if group_guidance_scales is not None:
+                group_guidance_scales = group_guidance_scales.reshape(-1, 1, 1)
             else:
                 pass
-            if len(silence) != len(indices):
-                prefix = torch.cat((self.full_history[rows, :length], hidden), dim=1)
+            if len(group_preroll_patches) != len(group_row_indices):
+                prefix = torch.cat(
+                    (
+                        self.full_history[group_branch_rows, :history_token_count],
+                        flow_hidden_states,
+                    ),
+                    dim=1,
+                )
                 positions = torch.arange(
-                    length + spec.unit_len, dtype=torch.float32, device=self.device
+                    history_token_count + spec.unit_len,
+                    dtype=torch.float32,
+                    device=self.device,
                 ).unsqueeze(0)
                 mask = (positions[:, :, None] >= positions[:, None, :]) | (
-                    positions[:, :, None] >= length
+                    positions[:, :, None] >= history_token_count
                 )
                 with attention_context(self.device):
                     for ode_index in range(spec.nfe):
@@ -1078,17 +1103,19 @@ class DotsTtsAcousticTail:
                         )
                         velocity = self.dit.run_blocks(
                             x=torch.cat((prefix, projected), dim=1),
-                            all_mods=self.all_mods[ode_index, rows],
+                            all_mods=self.all_mods[ode_index, group_branch_rows],
                             attn_mask=mask,
                             pos_ids=positions,
                         )[:, -spec.latent_patch_size :]
                         latent = self.advance_latent(
-                            latent, velocity, ode_index, scales
+                            latent, velocity, ode_index, group_guidance_scales
                         )
             else:
                 pass
-            result[indices] = self.carry_window(rows, hidden, latent, silence)
-        return result
+            sampled_patches[group_row_indices] = self.carry_window(
+                group_branch_rows, flow_hidden_states, latent, group_preroll_patches
+            )
+        return sampled_patches
 
     def sample_cached_patches(
         self,
@@ -1568,7 +1595,11 @@ class DotsTtsAcousticTail:
             capture_shapes = [(1, True)]
         encoder_context_buckets = context_buckets
         max_cached_patches = self.spec.dit_cache_tokens // self.spec.unit_len - 1
-        dit_context_buckets = {p for p in context_buckets if p <= max_cached_patches}
+        dit_context_buckets = {
+            patch_count
+            for patch_count in context_buckets
+            if patch_count <= max_cached_patches
+        }
         if (
             not self.use_cached_attention
             and self.spec.dit_patch_capacity is not None

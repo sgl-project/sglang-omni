@@ -28,11 +28,6 @@ DUPLEX_HEAD_WEIGHT_PREFIXES: tuple[str, ...] = (
 HYBRID_DECODE_GRAPH_BUFFER_SLOTS = 64
 
 
-def is_duplex_head_weight_name(weight_name: str) -> bool:
-    """Return whether a safetensors weight key belongs to duplex_heads.safetensors."""
-    return weight_name.startswith(DUPLEX_HEAD_WEIGHT_PREFIXES)
-
-
 class DecodeEmbeddingBufferMixin:
     """Share the static decode embedding buffer used during CUDA graph capture and replay."""
 
@@ -45,8 +40,8 @@ class DecodeEmbeddingBufferMixin:
         prefix: str = "",
     ) -> None:
         super().__init__(config=config, quant_config=quant_config, prefix=prefix)
-        self.pending_decode_embeds: torch.Tensor | None = None
-        self.decode_embeds_buffer: torch.Tensor | None = None
+        self.pending_decode_embeddings: torch.Tensor | None = None
+        self.decode_embeddings_buffer: torch.Tensor | None = None
 
     def validate_prefill(
         self,
@@ -64,13 +59,17 @@ class DecodeEmbeddingBufferMixin:
         self, weights: Iterable[tuple[str, torch.Tensor]]
     ) -> set[str] | None:
         def backbone_weights() -> Iterable[tuple[str, torch.Tensor]]:
-            for name, weight in weights:
-                if is_duplex_head_weight_name(name):
+            for weight_name, weight in weights:
+                if weight_name.startswith(DUPLEX_HEAD_WEIGHT_PREFIXES):
                     continue
-                elif self.hybrid_backbone and name.startswith("model.language_model."):
-                    yield name.replace("model.language_model.", "model.", 1), weight
+                elif self.hybrid_backbone and weight_name.startswith(
+                    "model.language_model."
+                ):
+                    yield weight_name.replace(
+                        "model.language_model.", "model.", 1
+                    ), weight
                 else:
-                    yield name, weight
+                    yield weight_name, weight
 
         loaded_parameter_names = super().load_weights(backbone_weights())
         if self.hybrid_backbone and (
@@ -81,42 +80,44 @@ class DecodeEmbeddingBufferMixin:
                 f"{type(self).__name__} failed to load model.embed_tokens.weight"
             )
         else:
-            self.ensure_decode_embeds_buffer(HYBRID_DECODE_GRAPH_BUFFER_SLOTS)
+            self.ensure_decode_embeddings_buffer(HYBRID_DECODE_GRAPH_BUFFER_SLOTS)
             return loaded_parameter_names if self.hybrid_backbone else None
 
-    def ensure_decode_embeds_buffer(self, max_batch_size: int) -> torch.Tensor:
+    def ensure_decode_embeddings_buffer(self, max_batch_size: int) -> torch.Tensor:
         """Allocate or reuse the static GPU decode embedding buffer for CUDA graphs."""
         embedding_weight = self.get_input_embeddings().weight
         target_slots = max(1, int(max_batch_size))
         if (
-            self.decode_embeds_buffer is None
-            or self.decode_embeds_buffer.shape[0] < target_slots
-            or self.decode_embeds_buffer.device != embedding_weight.device
-            or self.decode_embeds_buffer.dtype != embedding_weight.dtype
+            self.decode_embeddings_buffer is None
+            or self.decode_embeddings_buffer.shape[0] < target_slots
+            or self.decode_embeddings_buffer.device != embedding_weight.device
+            or self.decode_embeddings_buffer.dtype != embedding_weight.dtype
         ):
-            self.decode_embeds_buffer = torch.zeros(
+            self.decode_embeddings_buffer = torch.zeros(
                 (target_slots, int(embedding_weight.shape[1])),
                 dtype=embedding_weight.dtype,
                 device=embedding_weight.device,
             )
         else:
             pass
-        return self.decode_embeds_buffer
+        return self.decode_embeddings_buffer
 
-    def set_decode_input_embeds(self, decode_embeds: torch.Tensor | None) -> None:
-        if decode_embeds is None:
-            self.pending_decode_embeds = None
+    def set_decode_input_embeddings(
+        self, decode_embeddings: torch.Tensor | None
+    ) -> None:
+        if decode_embeddings is None:
+            self.pending_decode_embeddings = None
         elif (
-            self.decode_embeds_buffer is not None
-            and decode_embeds.shape[0] <= self.decode_embeds_buffer.shape[0]
-            and decode_embeds.device == self.decode_embeds_buffer.device
+            self.decode_embeddings_buffer is not None
+            and decode_embeddings.shape[0] <= self.decode_embeddings_buffer.shape[0]
+            and decode_embeddings.device == self.decode_embeddings_buffer.device
         ):
-            self.decode_embeds_buffer[: decode_embeds.shape[0]].copy_(
-                decode_embeds.to(dtype=self.decode_embeds_buffer.dtype)
+            self.decode_embeddings_buffer[: decode_embeddings.shape[0]].copy_(
+                decode_embeddings.to(dtype=self.decode_embeddings_buffer.dtype)
             )
-            self.pending_decode_embeds = self.decode_embeds_buffer
+            self.pending_decode_embeddings = self.decode_embeddings_buffer
         else:
-            self.pending_decode_embeds = decode_embeds
+            self.pending_decode_embeddings = decode_embeddings
 
     def select_input_embeddings(
         self,
@@ -127,16 +128,16 @@ class DecodeEmbeddingBufferMixin:
         if not forward_batch.forward_mode.is_decode():
             return input_embeds
         elif (
-            self.decode_embeds_buffer is not None
-            and input_ids.shape[0] <= self.decode_embeds_buffer.shape[0]
+            self.decode_embeddings_buffer is not None
+            and input_ids.shape[0] <= self.decode_embeddings_buffer.shape[0]
             and (
-                self.pending_decode_embeds is self.decode_embeds_buffer
-                or self.pending_decode_embeds is None
+                self.pending_decode_embeddings is self.decode_embeddings_buffer
+                or self.pending_decode_embeddings is None
             )
         ):
-            return self.decode_embeds_buffer[: input_ids.shape[0]]
-        elif self.pending_decode_embeds is not None:
-            return self.pending_decode_embeds[: input_ids.shape[0]]
+            return self.decode_embeddings_buffer[: input_ids.shape[0]]
+        elif self.pending_decode_embeddings is not None:
+            return self.pending_decode_embeddings[: input_ids.shape[0]]
         else:
             return input_embeds
 

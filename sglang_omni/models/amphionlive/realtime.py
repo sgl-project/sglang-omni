@@ -22,6 +22,7 @@ from sglang_omni.models.amphionlive.frame_payloads import (
     AMPHIONLIVE_INSERT_FORMAT,
     FRAME_DURATION_MS,
     INPUT_SAMPLE_RATE_HZ,
+    PCM16_AMPLITUDE_SCALE,
     PCM16_BYTES_PER_SAMPLE,
 )
 from sglang_omni.models.amphionlive.realtime_events import AmphionLiveOutputConverter
@@ -49,23 +50,18 @@ from sglang_omni.serve.realtime.types import (
     samples_to_ms,
 )
 
-MAX_CALL_OUTPUT_CHARS = 3000
-REFERENCE_AUDIO_WORKERS = ThreadPoolExecutor(
-    max_workers=2, thread_name_prefix="reference-audio"
-)
-
-
+MAX_CALL_OUTPUT_CHARACTERS = 3000
+REFERENCE_AUDIO_WORKER_COUNT = 2
 AMPHIONLIVE_MAX_OUTPUT_CHUNKS = 1024
 AMPHIONLIVE_MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 
 
 def strip_voice_suffix(stem: str) -> str:
-    for suffix in VOICE_FILENAME_SUFFIXES:
-        if stem.endswith(suffix):
-            return stem.removesuffix(suffix)
-        else:
-            pass
-    return stem
+    return next(
+        stem.removesuffix(suffix)
+        for suffix in VOICE_FILENAME_SUFFIXES
+        if stem.endswith(suffix)
+    )
 
 
 def discover_packaged_voices(model_path: str) -> tuple[str, ...]:
@@ -90,7 +86,7 @@ def decode_reference_wav_to_pcm16(
     *,
     target_sample_rate_hz: int = INPUT_SAMPLE_RATE_HZ,
 ) -> bytes:
-    """Decode validated PCM16 WAV bytes into 16 kHz mono little-endian PCM16 bytes."""
+    """Decode a PCM16 WAV to mono little-endian PCM16 at the target sample rate."""
     with wave.open(io.BytesIO(wav_bytes), "rb") as reader:
         sample_rate_hz = reader.getframerate()
         channel_count = reader.getnchannels()
@@ -103,7 +99,9 @@ def decode_reference_wav_to_pcm16(
         )
     else:
         pass
-    samples = np.frombuffer(raw_pcm, dtype="<i2").astype(np.float32) / 32768.0
+    samples = (
+        np.frombuffer(raw_pcm, dtype="<i2").astype(np.float32) / PCM16_AMPLITUDE_SCALE
+    )
     if channel_count > 1:
         samples = samples.reshape(-1, channel_count).mean(axis=1)
     else:
@@ -144,7 +142,7 @@ def build_session_request(
         "instructions": session_config.get("instructions"),
         "voice": "clone" if voice_sample_pcm16 is not None else selected_voice,
         "voice_sample_pcm16": voice_sample_pcm16,
-        "decode": pipeline_config.decode.to_override_dict(),
+        "decode": pipeline_config.decode.model_dump(mode="json", exclude_none=True),
         "idle_pause": pipeline_config.idle_pause,
     }
     return OmniRequest(inputs=None, params=session_parameters)
@@ -160,6 +158,8 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
         client: AmphionLiveControlProxyClient,
         pipeline_config: AmphionLivePipelineConfig,
         limits: SessionLimits,
+        *,
+        reference_audio_workers: ThreadPoolExecutor | None = None,
     ) -> None:
         super().__init__(
             client,
@@ -171,6 +171,9 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
             atomic_consumption=True,
             stream_eos_outputs=True,
             limits=limits,
+        )
+        self.reference_audio_workers: ThreadPoolExecutor | None = (
+            reference_audio_workers
         )
         client.publish = self.publish_speech
         self.input_lock: asyncio.Lock = asyncio.Lock()
@@ -199,7 +202,7 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
         extension = config.get("sglang", {})
         if extension.get("tts_reference_audio") or extension.get("reference_audio"):
             return await asyncio.get_running_loop().run_in_executor(
-                REFERENCE_AUDIO_WORKERS, self.request_builder, config
+                self.reference_audio_workers, self.request_builder, config
             )
         else:
             return self.request_builder(config)
@@ -231,10 +234,10 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
                 raise ProtocolError(
                     "invalid_request", "function call output is blank", "item.output"
                 )
-            elif len(output) > MAX_CALL_OUTPUT_CHARS:
+            elif len(output) > MAX_CALL_OUTPUT_CHARACTERS:
                 raise ProtocolError(
                     "invalid_request",
-                    f"function call output exceeds {MAX_CALL_OUTPUT_CHARS} characters",
+                    f"function call output exceeds {MAX_CALL_OUTPUT_CHARACTERS} characters",
                     "item.output",
                 )
             else:
@@ -282,9 +285,16 @@ def create_realtime_deployment(
         )
     )
 
+    reference_audio_workers = ThreadPoolExecutor(
+        max_workers=REFERENCE_AUDIO_WORKER_COUNT, thread_name_prefix="reference-audio"
+    )
+
     def create_adapter() -> AmphionLiveRealtimeAdapter:
         return AmphionLiveRealtimeAdapter(
-            AmphionLiveControlProxyClient(client), pipeline_config, resolved_limits
+            AmphionLiveControlProxyClient(client),
+            pipeline_config,
+            resolved_limits,
+            reference_audio_workers=reference_audio_workers,
         )
 
     return RealtimeDeployment(

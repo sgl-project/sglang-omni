@@ -11,8 +11,6 @@ from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES
 from sglang_omni.models.amphionlive.talker_runner import SpeechInbox, SpeechRunner
 from sglang_omni.models.amphionlive.talker_session import SpeechAdapter
 from sglang_omni.models.amphionlive.talker_utils import (
-    DEFAULT_EOS_THRESHOLD,
-    DEFAULT_INITIAL_SILENCE_PATCHES,
     load_talker_manifest_flags,
     resolve_amphionlive_talker_assets,
 )
@@ -25,8 +23,8 @@ from sglang_omni.models.dots_tts.engine_builder import (
     DotsSchedulerExtras,
     DotsTTSEngineBuilder,
 )
+from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 from sglang_omni.models.dots_tts.request_builders import build_stream_output
-from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.step_scheduler import ShutdownCallback
@@ -34,6 +32,7 @@ from sglang_omni.utils.device import resolve_concrete_device
 
 MIN_ENGINE_TOTAL_TOKENS = 4096
 ENGINE_TOKEN_HEADROOM = 128
+DEFAULT_INITIAL_SILENCE_PATCHES = 2
 
 
 class SpeechEngineBuilder(DotsTTSEngineBuilder):
@@ -74,8 +73,8 @@ def create_speech_engine(
     dit_patch_capacity: int,
     default_voice: str,
     enable_cuda_graph: bool,
-    eos_threshold: float = DEFAULT_EOS_THRESHOLD,
-    dtype: str = "bfloat16",
+    eos_threshold: float,
+    dtype: str,
     device: str | None = None,
     gpu_id: int | None = None,
     total_gpu_memory_fraction: float | None = None,
@@ -83,7 +82,7 @@ def create_speech_engine(
     """Reserve one text and one feedback position per acoustic patch."""
     target = resolve_concrete_device(device, gpu_id)
     talker, voices_dir, manifest = resolve_amphionlive_talker_assets(model_path)
-    numbers, _, _ = load_talker_manifest_flags(manifest)
+    should_spell_numbers, _, _ = load_talker_manifest_flags(manifest)
     checkpoint = str(talker)
     codec = load_dots_audio_codec(checkpoint, device=str(target))
     silence = codec.compute_initial_silence_patches(
@@ -91,17 +90,16 @@ def create_speech_engine(
     )
     tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
 
-    def create_adapter(
-        model: DotsTTSSGLangModel, runner: SpeechRunner
-    ) -> SpeechAdapter:
+    def create_adapter(model_runner: DotsTTSModelRunner) -> SpeechAdapter:
+        assert isinstance(model_runner, SpeechRunner)
         encoder = DotsReferenceEncoder(codec, model_id=checkpoint)
         voices = AmphionLiveVoiceCache(encoder, voices_dir=voices_dir)
         return SpeechAdapter(
-            runner,
+            model_runner,
             tokenizer,
             voices,
             silence,
-            use_number_words=numbers,
+            should_spell_numbers=should_spell_numbers,
             default_voice=default_voice,
             eos_threshold=eos_threshold,
             ode_steps=ode_steps,

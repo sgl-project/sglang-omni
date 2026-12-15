@@ -49,8 +49,8 @@ In AmphionLive-1.0 9B (`Qwen3.5` hybrid: 24 Gated DeltaNet + 8 full-attention la
 
 `AmphionLiveQwen35ForCausalLM` and `AmphionLiveThinkerRunner` eliminate this overhead with zero SGLang core modifications:
 
-- Pre-allocates a static GPU `decode_embeds_buffer` (`HYBRID_DECODE_GRAPH_BUFFER_SLOTS = 64`, ~0.5 MiB) after weight load and prior to CUDA Graph capture.
-- Enables SGLang's native `DecodeCudaGraphRunner` with hybrid batch-size buckets (`build_hybrid_decode_cuda_graph_bs`).
+- Pre-allocates a static GPU `decode_embeddings_buffer` (`HYBRID_DECODE_GRAPH_BUFFER_SLOTS = 64`, ~0.5 MiB) after weight load and prior to CUDA Graph capture.
+- Enables SGLang's native `DecodeCudaGraphRunner` with hybrid batch-size buckets (`build_hybrid_decode_cuda_graph_batch_sizes`).
 - Routes all eligible 1-token hybrid `EXTEND` continuations through `ForwardMode.DECODE` full CUDA Graph replay (`custom_prefill_forward`), falling back cleanly to eager `EXTEND` for multi-token prompts, replay or inserts, pending Mamba cache mutations, or batches the graph runner rejects.
 
 On A100-80GB, this delivers `2.28x–2.42x` Thinker speedup (`47.62 -> 19.70 ms` at `N=4`, `49.30 -> 21.67 ms` at `N=8`, `100%` graph hit rate, `+0.04 GiB` VRAM) and cuts live single-session `frame_ms` from ~89–92 ms to `43.5 ms`.

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Session state, unit requests and their retained fusion rows."""
+"""Thinker session state and retained frame history."""
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -40,17 +41,17 @@ class AmphionLiveSessionState:
     mode: SessionMode
     decode_preset: DecodePresetSpec
     system_ids: list[int]
-    prev_token_id: int
-    idle_pause: bool = False
-    replay_barge_in: bool = True
-    replay_max_frames: int = DEFAULT_REPLAY_MAX_FRAMES
-    max_tool_tokens: int = DEFAULT_MAX_TOOL_TOKENS
-    voice_rms_threshold: float = DEFAULT_VOICE_RMS_THRESHOLD
-    yield_null_logit_penalty: float = 0.0
-    force_reply_frames: int = 0
-    force_min_speech_blocks: int = 5
-    force_result_frames: int = 0
-    force_yield_blocks: int = 0
+    previous_token_id: int
+    idle_pause: bool
+    replay_barge_in: bool
+    replay_max_frames: int
+    max_tool_tokens: int
+    voice_rms_threshold: float
+    yield_null_logit_penalty: float
+    force_reply_frames: int
+    force_min_speech_blocks: int
+    force_result_frames: int
+    force_yield_blocks: int
     apply_bias_window: bool = True
     fusion_rows: list[torch.Tensor] = field(default_factory=list)
     opening_chunk: TimedChunk | None = None
@@ -69,9 +70,8 @@ class AmphionLiveSessionState:
     block_talking_over: list[bool] = field(default_factory=list)
     last_voice_frame: int | None = None
     answered: bool = True
-    recent_yield_probs: list[float] = field(default_factory=list)
+    recent_yield_probabilities: list[float] = field(default_factory=list)
     yield_pending: bool = False
-    yields_held: int = 0
     last_confirmed_speech: tuple[int, int] | None = None
     force_voice_blocks: int = 0
     force_speech_run: int = 0
@@ -87,7 +87,6 @@ class AmphionLiveSessionState:
     is_idle_paused: bool = False
     quiet_frames_since_reply: int = 0
     talker_speaking: bool = False
-    talker_speaking_reply_id: int | None = None
     yielded_reply_ids: set[int] = field(default_factory=set)
 
     def update_talker_speaking(
@@ -106,8 +105,7 @@ class AmphionLiveSessionState:
             return
         else:
             pass
-        self.talker_speaking = bool(speaking)
-        self.talker_speaking_reply_id = reply_id
+        self.talker_speaking = speaking
         if (
             not self.talker_speaking
             and self.active_reply is not None
@@ -300,33 +298,33 @@ class AmphionLiveSessionState:
 
     def advance_yield_decision(
         self,
-        yield_prob: float,
+        yield_probability: float,
         *,
         speaking: bool,
         consumed: bool,
         user_run: int,
     ) -> tuple[bool, float]:
         """Return the speech-gated yield decision and its window score."""
-        window_size = max(1, int(self.decode_preset.yield_window))
+        window_size = max(1, self.decode_preset.yield_window)
         if not consumed and speaking:
-            self.recent_yield_probs = (self.recent_yield_probs + [float(yield_prob)])[
-                -window_size:
-            ]
+            self.recent_yield_probabilities = (
+                self.recent_yield_probabilities + [yield_probability]
+            )[-window_size:]
         else:
-            self.recent_yield_probs = []
-        keep_probability = 1.0
-        for probability in self.recent_yield_probs:
-            keep_probability *= 1.0 - probability
+            self.recent_yield_probabilities = []
+        keep_probability = math.prod(
+            1.0 - probability for probability in self.recent_yield_probabilities
+        )
         window_score = 1.0 - keep_probability
         fires = (
-            bool(self.recent_yield_probs)
+            bool(self.recent_yield_probabilities)
             and window_score >= self.decode_preset.yield_threshold
         )
 
-        min_speech_frames = int(self.decode_preset.min_user_speech_frames)
+        min_speech_frames = self.decode_preset.min_user_speech_frames
         if min_speech_frames > 0:
             confirmed = user_run >= min_speech_frames
-            grace_frames = int(self.decode_preset.yield_speech_grace_frames)
+            grace_frames = self.decode_preset.yield_speech_grace_frames
             if grace_frames > 0:
                 if not speaking or consumed:
                     self.last_confirmed_speech = None
@@ -357,7 +355,6 @@ class AmphionLiveSessionState:
                     fires = True
                     self.yield_pending = False
                 else:
-                    self.yields_held += int(fires)
                     fires = False
                     self.yield_pending = user_run > 0
             else:

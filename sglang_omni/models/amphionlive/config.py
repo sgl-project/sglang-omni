@@ -26,7 +26,11 @@ from sglang_omni.models.amphionlive.frame_payloads import (
 )
 from sglang_omni.models.amphionlive.prompt_layout import SessionMode
 from sglang_omni.models.amphionlive.prompt_profiles import PromptLanguage
-from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES, YieldReadoutMode
+from sglang_omni.models.amphionlive.spec import (
+    DEFAULT_MAX_PATCHES,
+    DecodePresetSpec,
+    YieldReadoutMode,
+)
 from sglang_omni.proto.streams import INTERRUPT
 
 AMPHIONLIVE_ARCHITECTURE = "AmphionLiveForConditionalGeneration"
@@ -48,10 +52,12 @@ DEFAULT_LEAD_TRIM_MS = 160
 DEFAULT_COALESCE_MS = 10.0
 EXTRA_THINKER_REQUEST_SLOTS = max(REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV, 4)
 MIN_THINKER_MAX_QUEUED_REQUESTS = 64
+QUEUED_REQUESTS_PER_SESSION = 8
 DEFAULT_VOICE = "serena"
 DEFAULT_MODE: SessionMode = "qa"
 DEFAULT_PROMPT_LANGUAGE: PromptLanguage = "en"
 
+# note (yutong): The three processes share one GPU and reserve at least 10% outside their combined memory budgets.
 PERCEPTION_GPU_MEMORY_FRACTION = 0.10
 THINKER_GPU_MEMORY_FRACTION_9B = 0.55
 THINKER_GPU_MEMORY_FRACTION_4B = 0.35
@@ -65,7 +71,7 @@ OutputSampleRateHz = Literal[48000]
 
 
 def thinker_server_defaults(
-    max_open_sessions: int, quantization: str | None
+    max_open_sessions: int, quantization: QuantizationKind | None
 ) -> dict[str, str | int | bool]:
     defaults: dict[str, str | int | bool] = {
         "max_running_requests": max_open_sessions + EXTRA_THINKER_REQUEST_SLOTS,
@@ -115,15 +121,11 @@ class AmphionLiveDecodeConfig(BaseModel):
             pass
         return self
 
-    def to_override_dict(self) -> dict[str, JsonValue]:
-        """Return non-None decode fields formatted for session request params."""
-        return self.model_dump(mode="json", exclude_none=True)
-
 
 def build_amphionlive_stages(
     *,
     thinker_gpu_memory_fraction: float,
-    talker_gpu_memory_fraction: float = TALKER_GPU_MEMORY_FRACTION_9B,
+    talker_gpu_memory_fraction: float,
 ) -> list[StageConfig]:
     """Separate input acknowledgement from reply synthesis across three processes."""
     return [
@@ -267,7 +269,8 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 self.max_sessions, self.quantization
             )
             server_args_overrides["max_queued_requests"] = max(
-                MIN_THINKER_MAX_QUEUED_REQUESTS, self.max_sessions * 8
+                MIN_THINKER_MAX_QUEUED_REQUESTS,
+                self.max_sessions * QUEUED_REQUESTS_PER_SESSION,
             )
             return {
                 "max_open_sessions": self.max_sessions,
@@ -288,18 +291,18 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "lead_trim_ms": self.lead_trim_ms,
             }
         elif stage_name == TALKER_STAGE:
-            talker_kwargs: dict[str, JsonValue] = {
+            return {
                 "max_open_sessions": self.max_sessions,
                 "ode_steps": self.ode_steps,
                 "dit_patch_capacity": self.dit_patch_capacity,
                 "default_voice": self.default_voice,
                 "enable_cuda_graph": self.enable_cuda_graph,
+                "eos_threshold": (
+                    self.decode.eos_threshold
+                    if self.decode.eos_threshold is not None
+                    else DecodePresetSpec.eos_threshold
+                ),
             }
-            if self.decode.eos_threshold is not None:
-                talker_kwargs["eos_threshold"] = self.decode.eos_threshold
-            else:
-                pass
-            return talker_kwargs
         else:
             return dict(super().stage_factory_kwargs(stage_name))
 

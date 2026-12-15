@@ -26,7 +26,7 @@ from sglang_omni.models.amphionlive.talker_utils import (
 
 
 def write_synthetic_tokenizer(target_dir: Path) -> None:
-    vocab = {
+    token_vocabulary = {
         "<|endoftext|>": 0,
         "<|im_start|>": 1,
         "<|im_end|>": 2,
@@ -36,7 +36,7 @@ def write_synthetic_tokenizer(target_dir: Path) -> None:
         "<|text_cond_end|>": 6,
         "<|audio_gen_start|>": 7,
     }
-    backend = Tokenizer(WordLevel(vocab=vocab, unk_token="<|endoftext|>"))
+    backend = Tokenizer(WordLevel(vocab=token_vocabulary, unk_token="<|endoftext|>"))
     backend.pre_tokenizer = Whitespace()
     PreTrainedTokenizerFast(
         tokenizer_object=backend,
@@ -83,8 +83,8 @@ def build_synthetic_hf_repos(tmp_path: Path) -> tuple[Path, Path, Path]:
     )
     heads = DuplexHeads(
         hidden_size=32,
-        encoder_dim=16,
-        fusion_dim=16,
+        encoder_dimension=16,
+        fusion_dimension=16,
         fusion_window_frames=13,
         open_user_norm=False,
         yield_audio=YieldAudioSpec(
@@ -101,17 +101,17 @@ def build_synthetic_hf_repos(tmp_path: Path) -> tuple[Path, Path, Path]:
     state_dict = heads.state_dict()
     save_safetensors(
         {
-            key.removeprefix("audio_proj."): tensor
-            for key, tensor in state_dict.items()
-            if key.startswith("audio_proj.")
+            weight_name.removeprefix("audio_proj."): tensor
+            for weight_name, tensor in state_dict.items()
+            if weight_name.startswith("audio_proj.")
         },
         str(thinker_dir / "audio_proj.safetensors"),
     )
     save_safetensors(
         {
-            key: tensor
-            for key, tensor in state_dict.items()
-            if not key.startswith("audio_proj.")
+            weight_name: tensor
+            for weight_name, tensor in state_dict.items()
+            if not weight_name.startswith("audio_proj.")
         },
         str(thinker_dir / "heads.safetensors"),
     )
@@ -153,12 +153,9 @@ def test_export_hf_bundle_roundtrip_and_loading(tmp_path: Path) -> None:
     spec = AmphionLiveSpec.from_model_dir(output_dir)
     assert spec.model_type == "qwen3_5_text" and spec.is_hybrid_backbone is True
     assert spec.decode_preset.yield_threshold == 0.03
-    assert (
-        DuplexHeads.from_spec(
-            spec, device=torch.device("cpu")
-        ).audio_proj.fc2.out_features
-        == 32
-    )
+    heads = DuplexHeads.from_spec(spec, device=torch.device("cpu"))
+    projected = heads.project_user(torch.zeros(1, 1, spec.encoder_dim))
+    assert projected.shape[-1] == spec.hidden_size == 32
     resolved_talker_dir, voices_dir, manifest_path = resolve_amphionlive_talker_assets(
         output_dir
     )

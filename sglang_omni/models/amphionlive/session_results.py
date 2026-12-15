@@ -12,8 +12,9 @@ from transformers import PreTrainedTokenizerBase
 from sglang_omni.models.amphionlive.frame_payloads import (
     ReplyDoneReason,
     ThinkerFramePayload,
+    ToolRejectionPayload,
 )
-from sglang_omni.models.amphionlive.json_fields import optional_bool, optional_int
+from sglang_omni.models.amphionlive.json_fields import read_bool, read_int
 from sglang_omni.models.amphionlive.prefill_fusion import AmphionLiveUnitRequestData
 from sglang_omni.models.amphionlive.reply_text import decode_tokens_text
 from sglang_omni.models.amphionlive.session_requests import FrameCheckpoint
@@ -160,7 +161,8 @@ class SessionResultsMixin:
         else:
             encoder_frame = payload_mapping["encoder_frame"]
         if not self.queue_insert_if_present(state, payload_mapping):
-            payload.data = {"tool_output_rejected": True}
+            rejection: ToolRejectionPayload = {"tool_output_rejected": True}
+            payload.data = rejection
             return ARSessionPreparation(bypass_generation=True)
         elif encoder_frame is None:
             return ARSessionPreparation(bypass_generation=True)
@@ -217,11 +219,11 @@ class SessionResultsMixin:
         else:
             pass
         micro_timings = self.extract_micro_timings(payload_mapping)
-        eos = optional_bool(payload_mapping, "eos", bool(chunk.eos))
+        eos = read_bool(payload_mapping, "eos", bool(chunk.eos))
         frame_index = (
             state.frame_index
             if eos and payload_mapping.get("encoder_frame") is None
-            else optional_int(payload_mapping, "frame_index", state.frame_index)
+            else read_int(payload_mapping, "frame_index", state.frame_index)
         )
         if eos and state.active_reply is not None:
             closed_reply = state.active_reply
@@ -290,19 +292,19 @@ class SessionResultsMixin:
         else:
             pass
 
-        result_time = time.perf_counter()
-        thinker_step_ms = (result_time - request_data.unit_start_time) * 1000.0
+        result_seconds = time.perf_counter()
+        thinker_step_ms = (result_seconds - request_data.unit_start_seconds) * 1000.0
         merged_timings: dict[str, float] = {
             **request_data.upstream_micro_timings,
-            "audio_proj_ms": request_data.audio_proj_ms,
+            "audio_proj_ms": request_data.audio_projection_ms,
             "fusion_window_ms": request_data.fusion_window_ms,
             "sglang_backbone_ms": request_data.sglang_backbone_ms,
             "yield_head_ms": request_data.yield_head_ms,
             "thinker_step_ms": thinker_step_ms,
             "build_to_prefill_ms": request_data.build_to_prefill_ms,
             "sample_to_result_ms": (
-                (result_time - request_data.last_sample_time) * 1000.0
-                if request_data.last_sample_time is not None
+                (result_seconds - request_data.last_sample_seconds) * 1000.0
+                if request_data.last_sample_seconds is not None
                 else 0.0
             ),
             "thinker_forward_steps": float(request_data.generation_steps),
@@ -324,7 +326,7 @@ class SessionResultsMixin:
             "previous_reply_text": request_data.previous_reply_text,
             "previous_reply_done_reason": request_data.previous_reply_done_reason,
             "yield_fired": request_data.yield_fired,
-            "yield_prob": request_data.yield_prob,
+            "yield_prob": request_data.yield_probability,
             "tool_calls": [
                 parsed_call.to_payload_dict() for parsed_call in request_data.tool_calls
             ],

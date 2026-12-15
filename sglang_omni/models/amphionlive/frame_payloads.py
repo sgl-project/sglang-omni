@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Literal, NotRequired, TypedDict
 
+import torch
+
 INPUT_SAMPLE_RATE_HZ = 16000
 OUTPUT_SAMPLE_RATE_HZ = 48000
 MAX_SPEECH_GRACE_FRAMES = 20
@@ -26,6 +28,29 @@ ReplyDoneReason = Literal[
     "max_patches",
     "eos_drain_timeout",
 ]
+
+
+InsertRole = Literal["user", "tool"]
+
+
+class InsertPayload(TypedDict):
+    role: InsertRole
+    text: str
+    spoken: str | None
+
+
+class PerceptionFramePayload(TypedDict):
+    encoder_frame: torch.Tensor | None
+    block_rms: float
+    speech_prob: float | None
+    is_listening_speech: bool
+    is_talking_over_speech: bool
+    frame_index: int
+    insert: InsertPayload | None
+    eos: bool
+    micro_timings: dict[str, float]
+    talker_speaking: NotRequired[bool]
+    talker_speaking_reply_id: NotRequired[int | None]
 
 
 class ToolCallPayload(TypedDict):
@@ -52,6 +77,10 @@ class AmphionLiveFramePayload(TypedDict):
     yield_prob: float
     tool_calls: list[ToolCallPayload]
     micro_timings: dict[str, float]
+
+
+class ToolRejectionPayload(TypedDict):
+    tool_output_rejected: Literal[True]
 
 
 class ThinkerFramePayload(AmphionLiveFramePayload):

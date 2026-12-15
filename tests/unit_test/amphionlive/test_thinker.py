@@ -20,10 +20,8 @@ from sglang_omni.models.amphionlive.fusion import YIELD_CONTROL_SLOT, DuplexHead
 from sglang_omni.models.amphionlive.reply_text import checked_tool_call
 from sglang_omni.models.amphionlive.spec import YieldAudioSpec
 from sglang_omni.models.amphionlive.thinker_backbone import (
-    DUPLEX_HEAD_WEIGHT_PREFIXES,
     AmphionLiveQwen3ForCausalLM,
     AmphionLiveQwen35ForCausalLM,
-    is_duplex_head_weight_name,
 )
 from sglang_omni.models.amphionlive.user_fusion import AudioProjector, UserChannelFusion
 from tests.unit_test.fixtures.accelerator import require_cuda
@@ -32,20 +30,20 @@ from tests.unit_test.fixtures.accelerator import require_cuda
 def test_causal_fusion_and_yield_incremental_matches_full() -> None:
     """Step-by-step causal fusion and yield head with history must match full forward."""
     torch.manual_seed(7)
-    projector = AudioProjector(input_dim=16, hidden_size=32).eval()
+    projector = AudioProjector(input_feature_size=16, hidden_size=32).eval()
     fusion = UserChannelFusion(
         hidden_size=32,
-        dim=16,
+        fusion_hidden_size=16,
         window_frames=7,
         num_layers=2,
         num_heads=4,
-        ffn_mult=2,
+        feed_forward_multiplier=2,
         open_user_norm=False,
     ).eval()
     heads = DuplexHeads(
         hidden_size=32,
-        encoder_dim=16,
-        fusion_dim=16,
+        encoder_dimension=16,
+        fusion_dimension=16,
         fusion_window_frames=7,
         open_user_norm=False,
         yield_audio=YieldAudioSpec(
@@ -65,25 +63,26 @@ def test_causal_fusion_and_yield_incremental_matches_full() -> None:
         fusion.open_user_scale.fill_(0.15)
         heads.audio_yield_head.readout[-1].weight.uniform_(-0.2, 0.2)
         encoder_frames = torch.randn(1, 10, 16)
-        text_embeds = torch.randn(1, 10, 32)
-        user_embeds = projector(encoder_frames)
+        text_embeddings = torch.randn(1, 10, 32)
+        user_embeddings = projector(encoder_frames)
         is_closed = torch.tensor(
             [[True, True, False, False, True, True, False, True, False, True]]
         )
-        fused_full, _ = fusion(text_embeds, user_embeds, is_closed)
-        real_res, _ = heads.audio_yield_head(text_embeds, encoder_frames)
+        fused_full, _ = fusion(text_embeddings, user_embeddings, is_closed)
+        residual_logits, _ = heads.audio_yield_head(text_embeddings, encoder_frames)
         real_logits = (
-            heads.control_head(text_embeds)[..., YIELD_CONTROL_SLOT] + real_res
+            heads.control_head(text_embeddings)[..., YIELD_CONTROL_SLOT]
+            + residual_logits
         )
 
         fusion_history: torch.Tensor | None = None
         yield_histories: list[torch.Tensor | None] = [None]
         fused_steps: list[torch.Tensor] = []
-        for idx in range(10):
+        for frame_index in range(10):
             fused_step, projected_step = fusion(
-                text_embeds[:, idx : idx + 1],
-                user_embeds[:, idx : idx + 1],
-                is_closed[:, idx : idx + 1],
+                text_embeddings[:, frame_index : frame_index + 1],
+                user_embeddings[:, frame_index : frame_index + 1],
+                is_closed[:, frame_index : frame_index + 1],
                 history=fusion_history,
             )
             fused_steps.append(fused_step)
@@ -93,16 +92,19 @@ def test_causal_fusion_and_yield_incremental_matches_full() -> None:
                 else torch.cat([fusion_history, projected_step], dim=1)[:, -6:]
             )
             readout = heads.readout_yield_logits_batched(
-                text_embeds[:, idx],
-                encoder_frames[:, idx],
+                text_embeddings[:, frame_index],
+                encoder_frames[:, frame_index],
                 audio_histories=yield_histories,
-                text_frames=[bool(is_closed[0, idx])],
+                text_frames=[bool(is_closed[0, frame_index])],
                 readouts=["real"],
                 null_logit_penalties=[0.0],
             )
             yield_histories = readout.audio_histories
             torch.testing.assert_close(
-                readout.selected_logits[0], real_logits[0, idx], atol=1e-5, rtol=1e-5
+                readout.selected_logits[0],
+                real_logits[0, frame_index],
+                atol=1e-5,
+                rtol=1e-5,
             )
     torch.testing.assert_close(
         fused_full, torch.cat(fused_steps, dim=1), atol=1e-5, rtol=1e-5
@@ -146,27 +148,29 @@ def test_duplex_head_weight_filter_and_static_decode_buffer(
     norm_name: str,
 ) -> None:
     """Backbone load filters duplex head prefixes and decode binds the static embeds buffer."""
-    for prefix in DUPLEX_HEAD_WEIGHT_PREFIXES:
-        assert is_duplex_head_weight_name(f"{prefix}weight")
-    assert not is_duplex_head_weight_name("model.embed_tokens.weight")
-
     sample_weights = [
         ("fusion.up_proj.weight", torch.zeros(4, 4)),
+        ("control_embedding.weight", torch.zeros(2, 4)),
+        ("control_head.weight", torch.zeros(2, 4)),
         ("audio_proj.fc1.weight", torch.zeros(4, 4)),
         ("audio_yield_head.readout.0.weight", torch.zeros(4)),
         ("model.embed_tokens.weight", torch.zeros(8, 4)),
         ("model.language_model.norm.weight", torch.zeros(4)),
     ]
     embedding_layer = torch.nn.Embedding(8, 4)
-    seen: list[str] = []
+    loaded_weight_names: list[str] = []
 
     def capture_weights(
         model_instance: SGLangQwen3ForCausalLM | SGLangQwen35ForCausalLM,
         weights: Iterable[tuple[str, torch.Tensor]],
     ) -> set[str] | None:
         assert isinstance(model_instance, model_class)
-        seen.extend(name for name, _ in weights)
-        return set(seen) if backbone_class is SGLangQwen35ForCausalLM else None
+        loaded_weight_names.extend(weight_name for weight_name, _ in weights)
+        return (
+            set(loaded_weight_names)
+            if backbone_class is SGLangQwen35ForCausalLM
+            else None
+        )
 
     monkeypatch.setattr(backbone_class, "load_weights", capture_weights)
     monkeypatch.setattr(backbone_class, "__init__", Mock(return_value=None))
@@ -174,7 +178,7 @@ def test_duplex_head_weight_filter_and_static_decode_buffer(
     torch.nn.Module.__init__(model)
     monkeypatch.setattr(model, "get_input_embeddings", lambda: embedding_layer)
     model.load_weights(sample_weights)
-    assert seen == ["model.embed_tokens.weight", norm_name]
+    assert loaded_weight_names == ["model.embed_tokens.weight", norm_name]
 
     input_ids = torch.tensor([1, 2])
     batch = Mock(spec=ForwardBatch, forward_mode=ForwardMode.DECODE)
@@ -183,7 +187,7 @@ def test_duplex_head_weight_filter_and_static_decode_buffer(
     model.forward(input_ids, input_ids, batch)
     captured = forward.call_args.kwargs["input_embeds"]
     burst = torch.randn(2, 4)
-    model.set_decode_input_embeds(burst)
+    model.set_decode_input_embeddings(burst)
     model.forward(input_ids, input_ids, batch)
     assert forward.call_args.kwargs["input_embeds"].data_ptr() == captured.data_ptr()
     assert torch.equal(captured, burst)
@@ -193,7 +197,7 @@ def test_duplex_head_weight_filter_and_static_decode_buffer(
 def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Synthetic-weights CUDA graph test: replay preserves in-place fusion residuals."""
+    """CUDA graph replay reads updated decode embeddings."""
     require_cuda()
     device = torch.device("cuda")
 
@@ -206,8 +210,8 @@ def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
             self.head: torch.nn.Linear = torch.nn.Linear(
                 16, 32, bias=False, device=device, dtype=torch.bfloat16
             )
-            self.pending_decode_embeds = None
-            self.decode_embeds_buffer = None
+            self.pending_decode_embeddings = None
+            self.decode_embeddings_buffer = None
 
         def get_input_embeddings(self) -> torch.nn.Embedding:
             return self.embed
@@ -226,21 +230,21 @@ def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
 
     monkeypatch.setattr(SGLangQwen3ForCausalLM, "forward", fake_super_forward)
     model = StubDenseGraphModel().eval()
-    model.ensure_decode_embeds_buffer(4)
+    model.ensure_decode_embeddings_buffer(4)
     decode_batch = Mock(spec=ForwardBatch, forward_mode=ForwardMode.DECODE)
     input_ids = torch.tensor([3, 7], dtype=torch.long, device=device)
     positions = torch.tensor([10, 11], dtype=torch.long, device=device)
-    output_buf = torch.empty((2, 32), dtype=torch.bfloat16, device=device)
+    replay_output_buffer = torch.empty((2, 32), dtype=torch.bfloat16, device=device)
 
-    model.set_decode_input_embeds(None)
+    model.set_decode_input_embeddings(None)
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
         for _ in range(3):
-            out = model.forward(
+            warmup_logits = model.forward(
                 input_ids=input_ids, positions=positions, forward_batch=decode_batch
             )
-            output_buf.copy_(out)
+            replay_output_buffer.copy_(warmup_logits)
     torch.cuda.current_stream().wait_stream(stream)
 
     graph = torch.cuda.CUDAGraph()
@@ -248,13 +252,15 @@ def test_dense_static_decode_embeds_buffer_cuda_graph_replay_matches_eager(
         captured = model.forward(
             input_ids=input_ids, positions=positions, forward_batch=decode_batch
         )
-        output_buf.copy_(captured)
+        replay_output_buffer.copy_(captured)
 
     fused_burst = torch.randn((2, 16), device=device, dtype=torch.bfloat16)
-    model.set_decode_input_embeds(fused_burst)
+    model.set_decode_input_embeddings(fused_burst)
     graph.replay()
     torch.cuda.synchronize()
     assert (
-        float((output_buf.float() - model.head(fused_burst).float()).abs().max())
+        float(
+            (replay_output_buffer.float() - model.head(fused_burst).float()).abs().max()
+        )
         <= 1e-4
     )

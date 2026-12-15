@@ -14,8 +14,9 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.admission import ContextExhaustedError
+from sglang_omni.models.amphionlive.frame_payloads import PerceptionFramePayload
 from sglang_omni.models.amphionlive.fusion import DuplexHeads
-from sglang_omni.models.amphionlive.json_fields import optional_bool
+from sglang_omni.models.amphionlive.json_fields import read_bool
 from sglang_omni.models.amphionlive.prefill_fusion import (
     AmphionLiveUnitRequestData,
     PendingPrefillFusionPlan,
@@ -28,7 +29,6 @@ from sglang_omni.models.amphionlive.thinker_state import AmphionLiveSessionState
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import SessionUnit
-from sglang_omni.utils.json import JsonValue
 
 
 @dataclass(kw_only=True)
@@ -43,7 +43,7 @@ class FrameCheckpoint:
     last_user: tuple[int, torch.Tensor, bool] | None = None
     evicted_user: tuple[int, torch.Tensor, bool] | None = None
     reply_token_count: int = 0
-    sent_chars: int = 0
+    sent_character_count: int = 0
     text_finished: bool = False
     speech_pending: bool = False
     was_yielded: bool = False
@@ -67,7 +67,7 @@ class FrameCheckpoint:
         reply = state.active_reply
         if reply is not None:
             self.reply_token_count = len(reply.token_ids)
-            self.sent_chars = reply.sent_chars
+            self.sent_character_count = reply.sent_character_count
             self.text_finished = reply.text_finished
             self.speech_pending = reply.speech_pending
             self.was_yielded = reply.reply_id in state.yielded_reply_ids
@@ -95,7 +95,7 @@ class FrameCheckpoint:
         reply = state.active_reply
         if reply is not None:
             del reply.token_ids[self.reply_token_count :]
-            reply.sent_chars = self.sent_chars
+            reply.sent_character_count = self.sent_character_count
             reply.text_finished = self.text_finished
             reply.speech_pending = self.speech_pending
             if not self.was_yielded:
@@ -135,7 +135,7 @@ class SessionRequestsMixin:
     def queue_insert_if_present(
         self,
         state: AmphionLiveSessionState,
-        payload_mapping: Mapping[str, JsonValue | torch.Tensor],
+        payload_mapping: PerceptionFramePayload,
     ) -> bool:
         raw_insert = payload_mapping.get("insert")
         if raw_insert is None:
@@ -176,7 +176,7 @@ class SessionRequestsMixin:
     def record_vad_flags(
         self,
         state: AmphionLiveSessionState,
-        payload_mapping: Mapping[str, JsonValue | torch.Tensor],
+        payload_mapping: PerceptionFramePayload,
     ) -> None:
         is_listening, is_talking_over = self.extract_vad_flags(state, payload_mapping)
         state.block_listening.append(is_listening)
@@ -212,7 +212,7 @@ class SessionRequestsMixin:
         chunk: TimedChunk,
         payload: StagePayload,
     ) -> AmphionLiveUnitRequestData:
-        unit_start_time = time.perf_counter()
+        unit_start_seconds = time.perf_counter()
         state = self.states[session_identity]
         if chunk is state.opening_chunk:
             self.checkpoints[session_identity].begin(state, chunk)
@@ -284,16 +284,16 @@ class SessionRequestsMixin:
 
         state.pending_replay_users = None
 
-        token_in = state.prev_token_id
+        input_token_id = state.previous_token_id
         consumed = state.yield_consumed
-        if token_in == spec.im_start_token_id:
+        if input_token_id == spec.im_start_token_id:
             state.is_open = True
         else:
             pass
         is_closed_slot = (not (state.is_open or consumed)) or (
-            token_in == spec.pad_token_id and not consumed
+            input_token_id == spec.pad_token_id and not consumed
         )
-        if token_in == spec.im_end_token_id or consumed:
+        if input_token_id == spec.im_end_token_id or consumed:
             state.is_open = False
         else:
             pass
@@ -310,7 +310,7 @@ class SessionRequestsMixin:
             system_ids=system_ids,
             replay_users=replay_users,
             insert_ids=insert_ids,
-            token_in=token_in,
+            input_token_id=input_token_id,
             yield_consumed=consumed,
             is_closed_slot=is_closed_slot,
             pending_barge_frames=pending_barge_frames,
@@ -318,7 +318,7 @@ class SessionRequestsMixin:
         )
 
         sglang_request = self.make_request(payload, opening_token_ids, max_burst_tokens)
-        unit_eos = optional_bool(payload_mapping, "eos", bool(chunk.eos))
+        unit_eos = read_bool(payload_mapping, "eos", bool(chunk.eos))
         return AmphionLiveUnitRequestData(
             req=sglang_request,
             input_ids=torch.tensor(opening_token_ids, dtype=torch.long),
@@ -333,7 +333,7 @@ class SessionRequestsMixin:
             yield_consumed=consumed,
             unit_eos=unit_eos,
             upstream_micro_timings=self.extract_micro_timings(payload_mapping),
-            unit_start_time=unit_start_time,
+            unit_start_seconds=unit_start_seconds,
         )
 
     def on_abort(self, session_identity: SessionIdentity, unit: SessionUnit) -> None:

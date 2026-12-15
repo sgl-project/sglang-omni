@@ -20,25 +20,25 @@ class CausalAudioYieldHead(nn.Module):
     def __init__(
         self,
         hidden_size: int,
-        audio_dim: int,
+        audio_feature_size: int,
         *,
-        dim: int = YieldAudioSpec.dim,
+        yield_hidden_size: int = YieldAudioSpec.dim,
         window_frames: int = YieldAudioSpec.window_frames,
-        num_layers: int = YieldAudioSpec.num_layers,
-        num_heads: int = YieldAudioSpec.num_heads,
-        ffn_mult: int = YieldAudioSpec.ffn_mult,
+        layer_count: int = YieldAudioSpec.num_layers,
+        attention_head_count: int = YieldAudioSpec.num_heads,
+        feed_forward_multiplier: int = YieldAudioSpec.ffn_mult,
         banded: bool = YieldAudioSpec.banded,
         null_hidden: bool = YieldAudioSpec.null_hidden,
     ) -> None:
         super().__init__()
         dimension_values = (
             hidden_size,
-            audio_dim,
-            dim,
+            audio_feature_size,
+            yield_hidden_size,
             window_frames,
-            num_layers,
-            num_heads,
-            ffn_mult,
+            layer_count,
+            attention_head_count,
+            feed_forward_multiplier,
         )
         if any(
             isinstance(value, bool) or not isinstance(value, int) or value < 1
@@ -49,14 +49,16 @@ class CausalAudioYieldHead(nn.Module):
             )
         else:
             pass
-        if dim % num_heads != 0:
-            raise ValueError("yield audio dim must be divisible by num_heads")
+        if yield_hidden_size % attention_head_count != 0:
+            raise ValueError(
+                "yield_hidden_size must be divisible by attention_head_count"
+            )
         else:
             pass
 
         self.window_frames: int = window_frames
-        self.num_heads: int = num_heads
-        self.banded: bool = bool(banded)
+        self.attention_head_count: int = attention_head_count
+        self.banded: bool = banded
         self.null_hidden: nn.Parameter | None
         if null_hidden:
             self.null_hidden = nn.Parameter(torch.zeros(hidden_size))
@@ -64,21 +66,26 @@ class CausalAudioYieldHead(nn.Module):
             self.null_hidden = None
 
         self.audio_proj: nn.Sequential = nn.Sequential(
-            nn.LayerNorm(audio_dim),
-            nn.Linear(audio_dim, dim),
+            nn.LayerNorm(audio_feature_size),
+            nn.Linear(audio_feature_size, yield_hidden_size),
         )
         self.thinker_proj: nn.Sequential = nn.Sequential(
             nn.LayerNorm(hidden_size),
-            nn.Linear(hidden_size, dim),
+            nn.Linear(hidden_size, yield_hidden_size),
         )
         self.lookbacks: list[int] = distribute_lookback_frames(
-            window_frames - 1, num_layers
+            window_frames - 1, layer_count
         )
         self.layers: nn.ModuleList
         if self.banded:
             self.layers = nn.ModuleList(
                 [
-                    BandedWindowLayer(dim, num_heads, ffn_mult * dim, lookback_frames)
+                    BandedWindowLayer(
+                        yield_hidden_size,
+                        attention_head_count,
+                        feed_forward_multiplier * yield_hidden_size,
+                        lookback_frames,
+                    )
                     for lookback_frames in self.lookbacks
                 ]
             )
@@ -86,9 +93,9 @@ class CausalAudioYieldHead(nn.Module):
             self.layers = nn.ModuleList(
                 [
                     nn.TransformerEncoderLayer(
-                        dim,
-                        num_heads,
-                        ffn_mult * dim,
+                        yield_hidden_size,
+                        attention_head_count,
+                        feed_forward_multiplier * yield_hidden_size,
                         dropout=0.0,
                         activation="gelu",
                         batch_first=True,
@@ -98,10 +105,10 @@ class CausalAudioYieldHead(nn.Module):
                 ]
             )
         self.readout: nn.Sequential = nn.Sequential(
-            nn.LayerNorm(2 * dim),
-            nn.Linear(2 * dim, dim),
+            nn.LayerNorm(2 * yield_hidden_size),
+            nn.Linear(2 * yield_hidden_size, yield_hidden_size),
             nn.GELU(),
-            nn.Linear(dim, 1),
+            nn.Linear(yield_hidden_size, 1),
         )
         nn.init.zeros_(self.readout[-1].weight)
         nn.init.zeros_(self.readout[-1].bias)
@@ -149,7 +156,9 @@ class CausalAudioYieldHead(nn.Module):
                 base_mask = (frame_distance < 0) | (frame_distance > lookback_frames)
                 if ragged_mask is not None:
                     batch_mask = base_mask.unsqueeze(0) | ragged_mask
-                    expanded_mask = batch_mask.repeat_interleave(self.num_heads, dim=0)
+                    expanded_mask = batch_mask.repeat_interleave(
+                        self.attention_head_count, dim=0
+                    )
                     window_states = layer(window_states, src_mask=expanded_mask)
                 else:
                     window_states = layer(window_states, src_mask=base_mask)
@@ -161,26 +170,21 @@ class CausalAudioYieldHead(nn.Module):
         audio_history: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the causal audio window over physical encoder frames."""
-        if encoder_frames.ndim != 3 or encoder_frames.shape[1] == 0:
-            raise ValueError(
-                "yield head expects non-empty encoder frames with shape [B, T, D]"
-            )
-        else:
-            pass
+        assert (
+            encoder_frames.ndim == 3 and encoder_frames.shape[1] != 0
+        ), "yield head expects non-empty encoder frames with shape [B, T, D]"
         projected_audio = self.audio_proj(
             encoder_frames.to(self.audio_proj[1].weight.dtype)
         )
         if audio_history is not None:
-            if (
-                audio_history.ndim != 3
-                or audio_history.shape[0] != projected_audio.shape[0]
-                or audio_history.shape[2] != projected_audio.shape[2]
-            ):
-                raise ValueError("invalid yield audio history shape")
-            else:
-                projected_sequence = torch.cat(
-                    [audio_history.to(projected_audio), projected_audio], dim=1
-                )
+            assert (
+                audio_history.ndim == 3
+                and audio_history.shape[0] == projected_audio.shape[0]
+                and audio_history.shape[2] == projected_audio.shape[2]
+            ), "invalid yield audio history shape"
+            projected_sequence = torch.cat(
+                [audio_history.to(projected_audio), projected_audio], dim=1
+            )
         else:
             projected_sequence = projected_audio
 
@@ -201,19 +205,13 @@ class CausalAudioYieldHead(nn.Module):
         audio_histories: list[torch.Tensor | None],
     ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Run the causal audio window for a batch of sessions with independent history lengths."""
-        if encoder_frames.ndim != 3 or encoder_frames.shape[1] == 0:
-            raise ValueError(
-                "yield head expects non-empty encoder frames with shape [B, T, D]"
-            )
-        else:
-            pass
+        assert (
+            encoder_frames.ndim == 3 and encoder_frames.shape[1] != 0
+        ), "yield head expects non-empty encoder frames with shape [B, T, D]"
         batch_size = int(encoder_frames.shape[0])
-        if len(audio_histories) != batch_size:
-            raise ValueError(
-                f"yield audio_histories count {len(audio_histories)} does not match batch_size {batch_size}"
-            )
-        else:
-            pass
+        assert (
+            len(audio_histories) == batch_size
+        ), f"yield audio_histories count {len(audio_histories)} does not match batch_size {batch_size}"
         projected_audio = self.audio_proj(
             encoder_frames.to(self.audio_proj[1].weight.dtype)
         )
@@ -299,16 +297,11 @@ class CausalAudioYieldHead(nn.Module):
         encoder_frames: torch.Tensor,
         audio_history: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if (
-            hidden_states.ndim != 3
-            or encoder_frames.ndim != 3
-            or hidden_states.shape[:2] != encoder_frames.shape[:2]
-        ):
-            raise ValueError(
-                "yield head expects aligned hidden and audio tensors [B, T, D]"
-            )
-        else:
-            pass
+        assert (
+            hidden_states.ndim == 3
+            and encoder_frames.ndim == 3
+            and hidden_states.shape[:2] == encoder_frames.shape[:2]
+        ), "yield head expects aligned hidden and audio tensors [B, T, D]"
         audio_context, updated_history = self.encode_audio(
             encoder_frames, audio_history
         )

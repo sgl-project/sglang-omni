@@ -26,7 +26,6 @@ CHECKPOINT_PROMPT_PROFILES: dict[
     ("qwen3", 151936, 2560, 36, 9728): "training",
     ("qwen3_5_text", 248320, 4096, 32, 12288): "9b_reproduction",
 }
-SUPPORTED_PROMPT_LANGUAGES: tuple[PromptLanguage, ...] = ("en", "zh")
 
 DEFAULT_V5_1_DELEGATION_PROMPTS: dict[PromptLanguage, str] = {
     "en": (

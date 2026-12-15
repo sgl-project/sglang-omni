@@ -43,7 +43,7 @@ class StreamingMelExtractor:
         self.hop_length_samples: int = int(feature_extractor.hop_length)
         self.n_fft: int = int(feature_extractor.n_fft)
         self.half_window_samples: int = self.n_fft // 2
-        self.win_length_samples: int = int(feature_extractor.win_length)
+        self.window_length_samples: int = int(feature_extractor.win_length)
         self.preemphasis: float = (
             float(feature_extractor.preemphasis)
             if feature_extractor.preemphasis is not None
@@ -54,11 +54,14 @@ class StreamingMelExtractor:
             device=device, dtype=torch.float32
         )
         self.hann_window: torch.Tensor = torch.hann_window(
-            self.win_length_samples,
+            self.window_length_samples,
             periodic=False,
             device=device,
             dtype=torch.float32,
         )
+
+    def required_chunk_samples(self, end_mel_frame: int) -> int:
+        return (end_mel_frame - 1) * self.hop_length_samples + self.half_window_samples
 
     @torch.inference_mode()
     def extract_batch(
@@ -83,7 +86,7 @@ class StreamingMelExtractor:
             batch_waveforms,
             self.n_fft,
             hop_length=self.hop_length_samples,
-            win_length=self.win_length_samples,
+            win_length=self.window_length_samples,
             window=self.hann_window,
             return_complex=True,
             pad_mode="constant",
@@ -101,7 +104,7 @@ class BlockSpeechActivity:
     """Speech activity decision for one 80 ms microphone block."""
 
     block_rms: float
-    speech_prob: float | None
+    speech_probability: float | None
     is_listening_speech: bool
     is_talking_over_speech: bool
 
@@ -115,20 +118,13 @@ class SpeechActivityDetector:
         )
         self.window_buffer: NDArray[np.float32] = np.zeros(0, dtype=np.float32)
 
-    def reset(self) -> None:
-        if self.silero_model is not None:
-            self.silero_model.reset()
-        else:
-            pass
-        self.window_buffer = np.zeros(0, dtype=np.float32)
-
     @torch.inference_mode()
     def evaluate_block(self, block_samples: NDArray[np.float32]) -> BlockSpeechActivity:
         block_rms = float(np.sqrt(np.mean(block_samples * block_samples)))
         if self.silero_model is None:
             return BlockSpeechActivity(
                 block_rms=block_rms,
-                speech_prob=None,
+                speech_probability=None,
                 is_listening_speech=block_rms >= LISTENING_RMS_THRESHOLD,
                 is_talking_over_speech=block_rms >= TALKING_OVER_RMS_THRESHOLD,
             )
@@ -146,7 +142,7 @@ class SpeechActivityDetector:
                 self.window_buffer = self.window_buffer[VAD_FRAME_SAMPLES:]
             return BlockSpeechActivity(
                 block_rms=block_rms,
-                speech_prob=max_probability,
+                speech_probability=max_probability,
                 is_listening_speech=(
                     max_probability >= SPEECH_PROBABILITY_THRESHOLD
                     and block_rms >= LISTENING_RMS_THRESHOLD
@@ -159,18 +155,66 @@ class SpeechActivityDetector:
 
 
 @dataclass(kw_only=True)
-class PerceptionSessionState:
-    """Mutable streaming audio buffer, encoder slot, and VAD state for one session."""
+class MelWindowState:
+    """Unconsumed samples and mel cursor shared by priming and streaming."""
 
-    encoder_slot: EncoderStateSlot
-    speech_detector: SpeechActivityDetector
     audio_buffer: torch.Tensor
     audio_base_samples: int
     mel_used_frames: int
-    ready_frames: deque[torch.Tensor] = field(default_factory=deque)
-    emitted_frame_count: int = 0
-    is_ended: bool = False
 
     @property
     def total_samples(self) -> int:
         return self.audio_base_samples + int(self.audio_buffer.numel())
+
+    def pop_chunk_segment(
+        self,
+        mel_extractor: StreamingMelExtractor,
+        first_mel_frames: int,
+        subsequent_mel_frames: int,
+    ) -> tuple[torch.Tensor, bool, int, int] | None:
+        is_first_chunk = self.mel_used_frames == 0
+        end_mel_frame = self.mel_used_frames + (
+            first_mel_frames if is_first_chunk else subsequent_mel_frames
+        )
+        required_samples = mel_extractor.required_chunk_samples(end_mel_frame)
+        if self.total_samples < required_samples:
+            return None
+        else:
+            pass
+        segment_start_samples = max(
+            0,
+            (self.mel_used_frames - MEL_OVERLAP_FRAMES)
+            * mel_extractor.hop_length_samples,
+        )
+        segment_first_mel = segment_start_samples // mel_extractor.hop_length_samples
+        slice_start_mel = self.mel_used_frames - segment_first_mel
+        slice_end_mel = end_mel_frame - segment_first_mel
+        segment = self.audio_buffer[
+            segment_start_samples
+            - self.audio_base_samples : required_samples
+            - self.audio_base_samples
+        ]
+        self.mel_used_frames = end_mel_frame
+        keep_from_samples = max(
+            0,
+            (self.mel_used_frames - MEL_OVERLAP_FRAMES)
+            * mel_extractor.hop_length_samples,
+        )
+        drop_samples = keep_from_samples - self.audio_base_samples
+        if drop_samples > 0:
+            self.audio_buffer = self.audio_buffer[drop_samples:]
+            self.audio_base_samples += drop_samples
+        else:
+            pass
+        return segment, is_first_chunk, slice_start_mel, slice_end_mel
+
+
+@dataclass(kw_only=True)
+class PerceptionSessionState(MelWindowState):
+    """Mutable streaming audio buffer, encoder slot, and VAD state for one session."""
+
+    encoder_slot: EncoderStateSlot
+    speech_detector: SpeechActivityDetector
+    ready_frames: deque[torch.Tensor] = field(default_factory=deque)
+    emitted_frame_count: int = 0
+    is_ended: bool = False

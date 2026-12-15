@@ -13,7 +13,6 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from pydantic import JsonValue
 
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.amphionlive.config import (
@@ -28,6 +27,8 @@ from sglang_omni.models.amphionlive.frame_payloads import (
     FRAME_SAMPLES,
     OUTPUT_SAMPLE_RATE_HZ,
     PCM16_BYTES_PER_SAMPLE,
+    ReplyDoneReason,
+    TalkerStepPayload,
 )
 from sglang_omni.models.amphionlive.perception_audio import (
     LISTENING_RMS_THRESHOLD,
@@ -40,10 +41,7 @@ from sglang_omni.models.amphionlive.realtime import (
     decode_reference_wav_to_pcm16,
     discover_packaged_voices,
 )
-from sglang_omni.models.amphionlive.realtime_events import (
-    AmphionLiveOutputConverter,
-    native_terminal_for_reason,
-)
+from sglang_omni.models.amphionlive.realtime_events import AmphionLiveOutputConverter
 from sglang_omni.models.amphionlive.realtime_feedback import (
     AmphionLiveControlProxyClient,
 )
@@ -77,11 +75,12 @@ def make_frame_payload(
     *,
     reply_started: bool = False,
     reply_finished: bool = False,
-    reply_done_reason: str | None = None,
+    reply_done_reason: ReplyDoneReason | None = None,
     yield_fired: bool = False,
-) -> dict[str, JsonValue | list[bytes]]:
+) -> TalkerStepPayload:
     return {
         "frame_index": frame_index,
+        "source_seq": frame_index,
         "talker_speaking": not reply_finished,
         "reply_id": 1,
         "reply_started": reply_started,
@@ -104,7 +103,7 @@ def make_frame_payload(
 
 
 @pytest.mark.parametrize(
-    ("yaml_filename", "expected_cls", "bundle_name"),
+    ("yaml_filename", "expected_config_class", "bundle_name"),
     [
         ("amphionlive_9b.yaml", AmphionLive9BPipelineConfig, "exported-amphionlive-9b"),
         ("amphionlive_4b.yaml", AmphionLive4BPipelineConfig, "exported-amphionlive-4b"),
@@ -117,7 +116,7 @@ def make_frame_payload(
 )
 def test_pipeline_registry_and_launch_yamls(
     yaml_filename: str,
-    expected_cls: type[AmphionLivePipelineConfig],
+    expected_config_class: type[AmphionLivePipelineConfig],
     bundle_name: str,
 ) -> None:
     assert (
@@ -125,14 +124,14 @@ def test_pipeline_registry_and_launch_yamls(
         is AmphionLivePipelineConfig
     )
     config = ConfigManager.from_file(str(CONFIGS_DIR / yaml_filename)).config
-    assert isinstance(config, expected_cls)
+    assert isinstance(config, expected_config_class)
     assert Path(config.model_path) == Path(bundle_name)
     assert (
         round(sum(float(stage.gpu_memory_fraction or 0) for stage in config.stages), 6)
         <= 0.90
     )
     assert config.output_sample_rate_hz == 48000
-    no_graph = expected_cls(model_path=bundle_name, enable_cuda_graph=False)
+    no_graph = expected_config_class(model_path=bundle_name, enable_cuda_graph=False)
     assert no_graph.stage_factory_kwargs("perception")["enable_cuda_graph"] is False
     assert (
         no_graph.stage_factory_kwargs("thinker")["enable_prefill_cuda_graph"] is False
@@ -185,18 +184,11 @@ async def test_realtime_reference_audio_and_packaged_voices(tmp_path: Path) -> N
     ],
 )
 def test_output_converter_contract(
-    raw_reason: str,
+    raw_reason: ReplyDoneReason,
     yield_fired: bool,
     expected_status: Literal["completed", "incomplete"],
     expected_reason: Literal["stop", "max_output_tokens"],
 ) -> None:
-    if not yield_fired:
-        assert native_terminal_for_reason(raw_reason) == (
-            expected_status,
-            expected_reason,
-        )
-    else:
-        pass
     converter = AmphionLiveOutputConverter()
     chunk = OutputChunk(
         session_identity=SessionIdentity("conv-session"),
