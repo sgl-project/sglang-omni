@@ -47,21 +47,24 @@ QKNormRopeWithCacheKernel: TypeAlias = Callable[
 class ThinkerFusedRopeGate:
     """Per-forward decision plus the 1-D positions the kernel needs."""
 
-    __slots__ = ("enabled", "positions", "forward_batch")
+    __slots__ = ("enabled", "positions", "evaluated_batch_reference")
 
     def __init__(self) -> None:
         self.enabled = False
         self.positions: torch.Tensor | None = None
-        self.forward_batch: weakref.ref[ForwardBatch] | None = None
+        self.evaluated_batch_reference: weakref.ref[ForwardBatch] | None = None
 
     def is_evaluated_for(self, forward_batch: ForwardBatch) -> bool:
-        return self.forward_batch is not None and self.forward_batch() is forward_batch
+        return (
+            self.evaluated_batch_reference is not None
+            and self.evaluated_batch_reference() is forward_batch
+        )
 
     def evaluate(self, positions: torch.Tensor, forward_batch: ForwardBatch) -> None:
         """Decide once per forward batch, in the first layer that sees it."""
         self.enabled = False
         self.positions = None
-        self.forward_batch = weakref.ref(forward_batch)
+        self.evaluated_batch_reference = weakref.ref(forward_batch)
 
         mm_inputs = forward_batch.mm_inputs
         text_only = not mm_inputs or all(item is None for item in mm_inputs)

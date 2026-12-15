@@ -3390,21 +3390,23 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
     (
         "algorithm",
         "eagle_topk",
-        "is_cuda",
+        "platform",
         "sampling_head",
         "penalty_owner",
         "applies_min_p",
         "masks_min_p",
     ),
     [
-        ("DFLASH", 1, True, None, "verify_logits", True, False),
-        ("DFLASH", 1, True, "selector", "verify_logits", False, False),
-        ("DFLASH", 1, True, "lilicorr", "verify_logits", False, False),
-        ("EAGLE3", 1, True, None, "verify_logits", False, True),
-        ("EAGLE3", 4, True, None, None, False, True),
-        ("EAGLE3", 1, False, None, None, False, False),
-        ("DFLASH", 1, False, None, None, False, False),
-        (None, None, True, None, None, False, False),
+        ("DFLASH", 1, "cuda", None, "verify_logits", True, False),
+        ("DFLASH", 1, "cuda", "selector", "verify_logits", False, False),
+        ("DFLASH", 1, "cuda", "lilicorr", "verify_logits", False, False),
+        ("EAGLE3", 1, "cuda", None, "verify_logits", False, True),
+        ("EAGLE3", 4, "cuda", None, None, False, True),
+        ("DFLASH", 1, "xpu", None, "verify_logits", False, False),
+        ("EAGLE3", 1, "xpu", None, None, False, False),
+        ("EAGLE3", 1, "npu", None, None, False, False),
+        ("DFLASH", 1, "npu", None, None, False, False),
+        (None, None, "cuda", None, None, False, False),
     ],
     ids=[
         "dflash",
@@ -3412,16 +3414,18 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
         "dflash-lilicorr",
         "eagle3-chain",
         "eagle3-tree",
-        "eagle3-off-cuda",
-        "dflash-off-cuda",
+        "dflash-xpu",
+        "eagle3-xpu",
+        "eagle3-npu",
+        "dflash-npu",
         "no-draft",
     ],
 )
-def test_a_linear_block_thinker_applies_repetition_penalty_and_dflash_min_p_in_verify_on_cuda(
+def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_min_p_on_cuda(
     monkeypatch: pytest.MonkeyPatch,
     algorithm: str | None,
     eagle_topk: int | None,
-    is_cuda: bool,
+    platform: str,
     sampling_head: str | None,
     penalty_owner: str | None,
     applies_min_p: bool,
@@ -3483,7 +3487,9 @@ def test_a_linear_block_thinker_applies_repetition_penalty_and_dflash_min_p_in_v
     )
     monkeypatch.setattr(
         "sglang_omni.platforms.current_platform",
-        SimpleNamespace(is_cuda=lambda: is_cuda),
+        SimpleNamespace(
+            is_cuda=lambda: platform == "cuda", is_xpu=lambda: platform == "xpu"
+        ),
     )
 
     scheduler = qwen_bootstrap.create_thinker_scheduler(
@@ -3495,4 +3501,4 @@ def test_a_linear_block_thinker_applies_repetition_penalty_and_dflash_min_p_in_v
     assert (
         create_infrastructure.call_args.kwargs["speculative_worker_class"]
         is MinPDFlashWorker
-    ) is (algorithm == "DFLASH" and is_cuda)
+    ) is (algorithm == "DFLASH" and platform == "cuda")
