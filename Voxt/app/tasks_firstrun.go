@@ -117,6 +117,7 @@ func (a *app) setUpHarness(action string) {
 		bin, lookupErr := a.harnessBinary()
 		var err error
 		if lookupErr == expected {
+			harness.CleanInstallStaging(ctx, dir, bin)
 			if taskInstallFits(dir, bin) {
 				err = installHarness(ctx, dir, bin, progress)
 			} else {
