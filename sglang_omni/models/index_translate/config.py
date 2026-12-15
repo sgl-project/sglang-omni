@@ -44,7 +44,9 @@ class IndexTranslatePipelineConfig(PipelineConfig):
             engine=EngineArgs(
                 max_running_requests=16,
                 context_length=8192,
-                max_total_tokens=32768,
+                # Admission reserves each request's output limit, so the pool
+                # holds a full context for every running request.
+                max_total_tokens=131072,
             ),
             gpu=0,
             next=["translate", "text"],

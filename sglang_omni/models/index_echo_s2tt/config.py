@@ -38,7 +38,7 @@ class IndexEchoS2TTPipelineConfig(PipelineConfig):
             factory_path=f"{PACKAGE}.stages.create_executor",
             factory=FactoryArgs(dtype="bfloat16"),
             engine=EngineArgs(
-                max_running_requests=16, context_length=8192, max_total_tokens=32768
+                max_running_requests=16, context_length=8192, max_total_tokens=131072
             ),
             gpu=0,
             stream_to=["subtitles"],

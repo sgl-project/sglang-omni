@@ -17,6 +17,7 @@ import torch
 from safetensors.torch import save_file
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.sampling.sampling_params import SamplingParams
+from silero_vad import get_speech_timestamps, load_silero_vad
 from tokenizers.pre_tokenizers import ByteLevel
 from transformers import Qwen2Tokenizer
 from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
@@ -55,6 +56,7 @@ from sglang_omni.models.index_translate.sglang_model import (
     dequantize_shared_expert_gates,
     language_weights,
 )
+from sglang_omni.models.index_translate.speech_detection import SpeechDetector
 from sglang_omni.models.index_translate.stages import (
     TranslationEngine,
     TranslationResult,
@@ -226,6 +228,30 @@ def test_asr_guard_requires_a_persistent_suffix() -> None:
     assert loop_continuation([7] + [1, 2] * 6) == 1
     assert loop_continuation([1, 2] * 6 + [9]) is None
     assert loop_continuation(list(range(17)) * 3) is None
+
+
+def test_whole_recording_vad_matches_the_streaming_model() -> None:
+    """All windows run at once, with the context and recurrent state of the released loop."""
+    samples, rate = sf.read(
+        Path(__file__).parents[3] / "Voxt/testdata/eval/zh-plain-1.wav", dtype="float32"
+    )
+    assert rate == 16000
+    speech = torch.from_numpy(samples)
+    detector, streaming = SpeechDetector(), load_silero_vad()
+    for clip in (speech, speech[:700], torch.cat([speech, torch.zeros(48000), speech])):
+        expected = get_speech_timestamps(
+            clip, streaming, sampling_rate=16000, return_seconds=True
+        )
+        assert detector.spans(clip) == [(s["start"], s["end"]) for s in expected]
+        streaming.reset_states()
+        padded = torch.nn.functional.pad(clip, (0, -len(clip) % 512))
+        torch.testing.assert_close(
+            detector.probabilities(clip),
+            torch.cat([streaming(window, 16000)[0] for window in padded.split(512)]),
+            atol=1e-4,
+            rtol=0,
+        )
+    assert detector.spans(speech[:0]) == []
 
 
 def test_echo_windows_and_global_offsets() -> None:

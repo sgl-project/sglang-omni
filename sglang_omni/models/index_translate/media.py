@@ -5,7 +5,6 @@ import base64
 import io
 from itertools import chain
 from pathlib import Path
-from threading import local
 
 import av
 import librosa
@@ -14,10 +13,13 @@ import soxr
 import torch
 from numpy.typing import NDArray
 from scipy.io import wavfile
-from silero_vad import get_speech_timestamps, load_silero_vad
 
 from sglang_omni.models.index_translate import ASR_WINDOW_SECONDS, IndexRequestError
 from sglang_omni.models.index_translate.config import IndexTranslatePipelineConfig
+from sglang_omni.models.index_translate.speech_detection import (
+    SAMPLE_RATE,
+    speech_detector,
+)
 from sglang_omni.preprocessing.audio import AudioTooLongError, decode_audio_bytes
 from sglang_omni.preprocessing.base import MediaIO, is_url
 from sglang_omni.preprocessing.resource_connector import get_global_resource_connector
@@ -27,9 +29,7 @@ from sglang_omni.proto.request import StagePayload
 from sglang_omni.serve.transcription_chunking import RMSSplitter
 from sglang_omni.utils.audio import AudioDecodeError, audio_request_timeout
 
-SAMPLE_RATE = 16000
 ASR_SILENCE_PEAK = 4 / 32768  # Four PCM16 levels, about -78 dBFS.
-margin_detector = local()
 
 
 class ClipBytes(MediaIO[bytes]):
@@ -150,17 +150,8 @@ def margin_contains_speech(
     samples: NDArray[np.float32], rate: int, start: int, end: int
 ) -> bool:
     # A loud speaker can mask a quieter one in a relative-energy test.
-    # Silero keeps recurrent state, so each request builder needs its own model.
-    if not hasattr(margin_detector, "vad"):
-        margin_detector.vad = load_silero_vad()
-    else:
-        pass
     return any(
-        get_speech_timestamps(
-            torch.from_numpy(resample_clip(edge, rate)),
-            margin_detector.vad,
-            sampling_rate=SAMPLE_RATE,
-        )
+        speech_detector().spans(torch.from_numpy(resample_clip(edge, rate)))
         for edge in (samples[:start], samples[end:])
         if edge.size
     )

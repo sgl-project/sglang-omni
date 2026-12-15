@@ -5,14 +5,13 @@ import math
 from dataclasses import dataclass, field
 
 import torch
-from silero_vad import get_speech_timestamps, load_silero_vad
 
 from sglang_omni.models.index_translate import IndexRequestError
 from sglang_omni.models.index_translate.cues import parse_cues
-from sglang_omni.models.index_translate.media import (
+from sglang_omni.models.index_translate.media import audio_source, subtitle_clip
+from sglang_omni.models.index_translate.speech_detection import (
     SAMPLE_RATE,
-    audio_source,
-    subtitle_clip,
+    speech_detector,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto.request import StagePayload
@@ -129,27 +128,21 @@ def timestamp(seconds: float) -> str:
 
 
 def create_windows() -> SimpleScheduler[StagePayload, StagePayload]:
-    vad = load_silero_vad()
+    detector = speech_detector()
 
     def segment(payload: StagePayload) -> StagePayload:
         samples = torch.from_numpy(
             subtitle_clip(audio_source(payload, allow_video=True))
         )
-        intervals = get_speech_timestamps(
-            samples,
-            vad,
-            sampling_rate=SAMPLE_RATE,
-            return_seconds=True,
-            min_silence_duration_ms=300,
-        )
         spans = speech_windows(
-            [(span["start"], span["end"]) for span in intervals],
+            detector.spans(samples, min_silence_duration_ms=300),
             samples.numel() / SAMPLE_RATE,
         )
         payload.data = SubtitleWindows(samples, spans)
         return payload
 
-    return SimpleScheduler(segment)
+    # A long recording must not hold up the short ones behind it.
+    return SimpleScheduler(segment, max_concurrency=4)
 
 
 def next_window(request_id: str, output: StagePayload) -> str:
