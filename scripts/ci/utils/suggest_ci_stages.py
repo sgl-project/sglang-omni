@@ -15,7 +15,6 @@ from pr_ci_approval import (
     has_authorized_approval_label,
 )
 from resolve_ci_labels import (
-    MODEL_DIRECTORY_ROOT,
     OMNI_CI_WORKFLOW,
     RUN_LINT_ONLY_LABEL,
     build_labels_by_target,
@@ -93,9 +92,7 @@ def recommend_labels(
             choice = f"Separate run (one model per stage) — {choice}"
         else:
             pass
-        recommendations.append(
-            f"- {choice} — covers `{MODEL_DIRECTORY_ROOT}{suggestion.model_directory}/`."
-        )
+        recommendations.append(f"- {choice} — covers `{suggestion.covered_path}`.")
     shared_paths = [path for path in changed_paths if path not in INTEL_PLATFORM_PATHS]
     shared_targets = (
         [] if suggestions else suggest_shared_code_targets(shared_paths, labels)

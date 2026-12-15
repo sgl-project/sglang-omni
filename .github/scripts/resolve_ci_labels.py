@@ -42,6 +42,8 @@ class CiStage:
     is_selected_by_model_label: bool = False
     # note (0xtoward): directories under sglang_omni/models that a stage with one fixed model loads.
     model_directories: tuple[str, ...] = ()
+    # note (0xtoward): repo-relative directory prefixes (trailing /) owned directly by this stage.
+    stage_paths: tuple[str, ...] = ()
 
 
 CI_STAGES: tuple[CiStage, ...] = (
@@ -115,6 +117,7 @@ CI_STAGES: tuple[CiStage, ...] = (
             MOSS_TTS_MODEL_LABEL: "moss",
         },
         random_presets=("higgs", "moss"),
+        stage_paths=("sglang_omni/mps/", "examples/mps_dp/"),
     ),
     CiStage(
         name="omni",
@@ -154,6 +157,7 @@ CI_STAGES: tuple[CiStage, ...] = (
         preset_by_model_label={},
         random_presets=(),
         model_directories=("streaming_cascade", "vad"),
+        stage_paths=("examples/streaming_cascade/",),
     ),
     CiStage(
         name="intel_cpu",
@@ -233,7 +237,8 @@ class CiPlan:
 
 @dataclass(frozen=True, kw_only=True)
 class StageSuggestion:
-    model_directory: str
+    model_directory: str | None
+    covered_path: str
     targets: tuple[str, ...]
     is_in_command: bool
     stage_model_directories: tuple[str, ...]
@@ -346,9 +351,9 @@ def is_model_directory_tested(
 def suggest_stage_targets(
     changed_paths: list[str], labels: frozenset[str]
 ) -> list[StageSuggestion]:
-    """The /tag-and-rerun-ci targets that make a stage test each model directory a pull request changes.
+    """The /tag-and-rerun-ci targets that make a stage test each model directory or stage path a pull request changes.
 
-    A stage runs one model, so of several changed models the first enters the command and each other one comes with its own targets, whatever the labels select. The stages are the ones a model label selects and the ones with a fixed model. The targets are searched with the label rules of this module, so a rule change needs no edit here.
+    A stage runs one model, so of several changed models the first enters the command and each other one comes with its own targets, whatever the labels select. The stages are the ones a model label selects, the ones with a fixed model, and the ones with stage-owned paths. The targets are searched with the label rules of this module, so a rule change needs no edit here.
     """
     changed_model_directories = {
         path.removeprefix(MODEL_DIRECTORY_ROOT).split("/")[0]
@@ -356,6 +361,11 @@ def suggest_stage_targets(
         if path.startswith(MODEL_DIRECTORY_ROOT)
     }
     labels_by_target = build_labels_by_target()
+    stage_target_by_label = {
+        next(iter(target_labels)): target
+        for target, target_labels in labels_by_target.items()
+        if len(target_labels) == 1
+    }
     target_sets = [
         targets
         for target_count in range(1, MAX_TARGETS_PER_SUGGESTION + 1)
@@ -363,6 +373,44 @@ def suggest_stage_targets(
     ]
     suggestions: list[StageSuggestion] = []
     command_targets: tuple[str, ...] = ()
+    # note (0xtoward): resolve stage paths before models so shared labels like run-mps-ci and TTS stay paired.
+    for stage in CI_STAGES:
+        matched_stage_path = next(
+            (
+                stage_path
+                for stage_path in stage.stage_paths
+                if any(
+                    changed_path.startswith(stage_path)
+                    for changed_path in changed_paths
+                )
+            ),
+            None,
+        )
+        if matched_stage_path is None:
+            continue
+        else:
+            pass
+        labels_with_command = labels_after_tagging(
+            labels,
+            frozenset().union(
+                *(labels_by_target[target] for target in command_targets)
+            ),
+        )
+        if stage.name in select_stage_names(labels_with_command):
+            continue
+        else:
+            pass
+        stage_targets = (stage_target_by_label[stage.label],)
+        suggestions.append(
+            StageSuggestion(
+                model_directory=None,
+                covered_path=matched_stage_path,
+                targets=stage_targets,
+                is_in_command=True,
+                stage_model_directories=(),
+            )
+        )
+        command_targets = (*command_targets, *stage_targets)
     for stage in CI_STAGES:
         served_model_directories = set(stage.model_directories)
         if stage.is_selected_by_model_label:
@@ -422,6 +470,7 @@ def suggest_stage_targets(
                 suggestions.append(
                     StageSuggestion(
                         model_directory=model_directory,
+                        covered_path=f"{MODEL_DIRECTORY_ROOT}{model_directory}/",
                         targets=targets,
                         is_in_command=is_in_command,
                         stage_model_directories=tuple(changed_served_directories),
@@ -439,15 +488,23 @@ def suggest_shared_code_targets(
 ) -> list[str]:
     """The stage targets for a change to shared code alone, when the labels select no model stage."""
     source_paths = [path for path in changed_paths if path.startswith(SOURCE_ROOT)]
+    all_stage_paths = tuple(
+        stage_path for stage in CI_STAGES for stage_path in stage.stage_paths
+    )
     changes_shared_code = bool(source_paths) and not any(
-        "/" in path.removeprefix(MODEL_DIRECTORY_ROOT)
+        (
+            path.startswith(MODEL_DIRECTORY_ROOT)
+            and "/" in path.removeprefix(MODEL_DIRECTORY_ROOT)
+        )
+        or path.startswith(all_stage_paths)
         for path in source_paths
-        if path.startswith(MODEL_DIRECTORY_ROOT)
     )
     selected_stage_names = select_stage_names(labels)
     is_model_stage_selected = any(
         stage.name in selected_stage_names
-        and bool(stage.preset_by_model_label or stage.model_directories)
+        and bool(
+            stage.preset_by_model_label or stage.model_directories or stage.stage_paths
+        )
         for stage in CI_STAGES
     )
     if changes_shared_code and not is_model_stage_selected:
