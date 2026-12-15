@@ -253,4 +253,71 @@ import Testing
         s.model.insertRecovery()
         #expect(s.input.text == "Host ignored me" && s.model.recoveryText == nil)
     }
+
+    @Test func safeDocumentIdentifierHandlesRuntimeNilWithoutCrashing() {
+        final class NilDocProxy: NSObject {
+            @objc var documentIdentifier: NSUUID? { nil }
+        }
+        final class ValidDocProxy: NSObject {
+            let value: NSUUID
+            init(_ value: NSUUID) { self.value = value }
+            @objc var documentIdentifier: NSUUID? { value }
+        }
+        final class NoSelectorProxy: NSObject {}
+
+        #expect(SafeDocumentIdentifier.read(from: nil) == nil)
+        #expect(SafeDocumentIdentifier.read(from: NilDocProxy()) == nil)
+        #expect(SafeDocumentIdentifier.read(from: NoSelectorProxy()) == nil)
+
+        let expected = UUID()
+        let valid = ValidDocProxy(expected as NSUUID)
+        #expect(SafeDocumentIdentifier.read(from: valid) == expected)
+    }
+
+    @Test func keyboardExtensionSourcesUseSafeDocumentIdentifierAndAvoidHeavySpellChecker() throws {
+        let iosRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // VoxtKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VoxtKit
+            .deletingLastPathComponent() // ios
+
+        let dirs = [
+            iosRoot.appendingPathComponent("VoxtKit/Sources/VoxtKeyboard", isDirectory: true),
+            iosRoot.appendingPathComponent("App/Keyboard", isDirectory: true),
+        ]
+
+        var scannedFiles = 0
+        for dir in dirs {
+            guard let enumerator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil) else {
+                continue
+            }
+            for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+                scannedFiles += 1
+                let source = try String(contentsOf: fileURL, encoding: .utf8)
+                #expect(
+                    !source.contains("proxy?.documentIdentifier") && !source.contains("textDocumentProxy.documentIdentifier"),
+                    "\(fileURL.lastPathComponent) must read documentIdentifier via SafeDocumentIdentifier.read(from:)"
+                )
+                #expect(
+                    !source.contains("UITextChecker"),
+                    "\(fileURL.lastPathComponent) must not instantiate UITextChecker inside the keyboard extension"
+                )
+            }
+        }
+        #expect(scannedFiles >= 2, "Expected to audit keyboard extension Swift sources")
+    }
+
+    @Test func keyboardLifecycleOperationsStayWithinMainThreadBudget() {
+        let s = ready()
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            s.model.appear()
+            for _ in 0..<25 {
+                s.model.fieldChanged()
+                s.model.refresh(checkLanguage: false)
+            }
+            s.model.disappear()
+        }
+        #expect(elapsed < .milliseconds(150), "Keyboard lifecycle loop took \(elapsed)")
+    }
 }

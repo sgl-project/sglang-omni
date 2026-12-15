@@ -21,6 +21,22 @@ public extension TextInput {
     var isReadyForInput: Bool { true }
 }
 
+/// Safely reads Objective-C `UITextDocumentProxy.documentIdentifier` without crashing when
+/// `_UITextDocumentInterface` returns `nil` at runtime despite UIKit's `nonnull NSUUID *` header
+/// (which otherwise traps in `UUID._unconditionallyBridgeFromObjectiveC(nil)` during `viewWillAppear`).
+public enum SafeDocumentIdentifier {
+    private static let selector = Selector(("documentIdentifier"))
+
+    public static func read(from proxy: AnyObject?) -> UUID? {
+        guard let proxy,
+              proxy.responds(to: selector),
+              let unmanaged = proxy.perform(selector) else {
+            return nil
+        }
+        return (unmanaged.takeUnretainedValue() as? NSUUID) as UUID?
+    }
+}
+
 /// The keyboard's side of the dictation: it asks the app (VoxtKit's
 /// DictationHost) through the channel, shows the app's state and types
 /// each answer once.
