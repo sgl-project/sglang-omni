@@ -178,8 +178,12 @@ class DubbingProcessor(TranslationProcessor):
             else:
                 pass
             instruction = "<audio>\n" + self.instructions[language]
+            # The 2B translator can drop an opening clause with long margins.
+            # The 9B model tolerates more context for soft final syllables.
             payload.data, waveform = dubbing_clip(
-                audio_source(payload), self.audio_limit_seconds
+                audio_source(payload),
+                self.audio_limit_seconds,
+                tail_seconds=0.25 if self.scale == "2B" else 0.5,
             )
             input_ids = self.encode_audio(
                 request, instruction, [torch.from_numpy(waveform)]

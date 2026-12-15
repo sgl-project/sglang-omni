@@ -131,17 +131,48 @@ def recognition_windows(waveform: NDArray[np.float32]) -> list[NDArray[np.float3
         ] or [waveform]
 
 
-def trim_asr_tail(waveform: NDArray[np.float32]) -> NDArray[np.float32]:
-    """Keep a quarter second of context after the last sound in a long quiet ending."""
+def speech_bounds(samples: NDArray[np.float32], rate: int) -> tuple[int, int]:
+    """Find the outer speech interval with 40 ms frames and a 20 ms hop."""
+    _, (start, end) = librosa.effects.trim(
+        samples,
+        top_db=25,
+        frame_length=max(2, rate // 25),
+        hop_length=max(1, rate // 50),
+    )
+    return int(start), int(end)
+
+
+def prepare_asr_audio(waveform: NDArray[np.float32], scale: str) -> NDArray[np.float32]:
+    """Keep the input duration separate from the signal used for recognition."""
     if (
-        len(waveform) <= SAMPLE_RATE
-        or np.max(np.abs(waveform[-SAMPLE_RATE:])) > ASR_SILENCE_PEAK
+        len(waveform) > SAMPLE_RATE
+        and np.max(np.abs(waveform[-SAMPLE_RATE:])) <= ASR_SILENCE_PEAK
     ):
-        return waveform
-    else:
         # For an entirely quiet recording argmax returns zero, preserving the clip.
         tail = int(np.argmax(np.abs(waveform[::-1]) > ASR_SILENCE_PEAK))
-        return waveform[: len(waveform) - tail + SAMPLE_RATE // 4]
+        waveform = waveform[: len(waveform) - tail + SAMPLE_RATE // 4]
+    else:
+        pass
+    if scale == "2B" and len(waveform) > 2 * SAMPLE_RATE:
+        # The 2B recognizer can repeat a phrase when most of the recording
+        # is room tone on either side of it. Preserve all internal pauses.
+        start, end = speech_bounds(waveform, SAMPLE_RATE)
+        margin = min(start, len(waveform) - end)
+        if margin >= SAMPLE_RATE and 2 * (end - start) < len(waveform):
+            pad = SAMPLE_RATE // 2
+            return waveform[start - pad : end + pad]
+        else:
+            pass
+    elif scale in ("9B", "35B"):
+        # Quiet recordings can lose words or whole sentences.
+        peak = float(np.max(np.abs(waveform)))
+        if ASR_SILENCE_PEAK < peak < 0.01:
+            return waveform * (0.1 / peak)
+        else:
+            pass
+    else:
+        pass
+    return waveform
 
 
 def subtitle_clip(data: bytes) -> NDArray[np.float32]:
@@ -168,29 +199,32 @@ def subtitle_clip(data: bytes) -> NDArray[np.float32]:
         return np.concatenate(pcm).astype(np.float32) / 32768.0
 
 
-def dubbing_clip(data: bytes, max_seconds: int) -> tuple[bytes, NDArray[np.float32]]:
+def dubbing_clip(
+    data: bytes, max_seconds: int, *, tail_seconds: float
+) -> tuple[bytes, NDArray[np.float32]]:
     samples, rate = decode_samples(data, max_seconds)
     peak = float(np.max(np.abs(samples), initial=0))
     if not np.isfinite(peak) or peak == 0:
         raise IndexRequestError("Dubbing needs a non-silent speech recording")
     else:
-        # The speech decoder can continue the reference's noise floor instead of speaking.
-        _, (start, end) = librosa.effects.trim(
-            samples,
-            top_db=25,
-            frame_length=max(2, rate // 25),
-            hop_length=max(1, rate // 50),
+        start, end = speech_bounds(samples, rate)
+        # A long lead-in can make the speech decoder continue the noise.
+        start = start - rate // 4 if start >= rate else 0
+        end = (
+            end + int(rate * tail_seconds)
+            if len(samples) - end >= rate
+            else len(samples)
         )
-        start = start - rate // 2 if start >= rate else 0
-        end = end + rate // 2 if len(samples) - end >= rate else len(samples)
     if peak < 0.01:
         samples = samples * (0.05 / peak)
     else:
         pass
     if peak < 0.01 or start > 0 or end < len(samples):
+        # Use the same utterance for the transcript and speaker reference.
+        samples = samples[start:end]
         buffer = io.BytesIO()
         # Reference caching uses the WAV bytes, so the header must not contain a timestamp.
-        wavfile.write(buffer, rate, samples[start:end])
+        wavfile.write(buffer, rate, samples)
         data = buffer.getvalue()
     else:
         pass

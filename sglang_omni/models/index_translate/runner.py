@@ -5,6 +5,7 @@ import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import (
@@ -16,12 +17,23 @@ from sglang_omni.models.index_translate.requests import TranslationRequest
 from sglang_omni.scheduling.types import SchedulerRequest
 
 
-def loop_continuation(generated: list[int], *, pending: bool = False) -> int | None:
+def loop_continuation(
+    generated: list[int],
+    *,
+    pending: bool = False,
+    digit_ids: frozenset[int] = frozenset(),
+) -> int | None:
     """Detect a periodic suffix, optionally allowing one unresolved final token."""
     missing = int(pending)
     size = len(generated)
     stall = 4 - missing
-    if size >= stall and generated[-stall:] == generated[-1:] * stall:
+    # Qwen emits one token per digit. Allow 100000 and use the longer
+    # periodic suffix check below to catch sustained numeric loops.
+    if (
+        size >= stall
+        and generated[-stall:] == generated[-1:] * stall
+        and generated[-1] not in digit_ids
+    ):
         return generated[-1]
     elif size + missing < 12 or generated[-1] not in generated[-17:-2]:
         return None
@@ -101,9 +113,47 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
         return super().lookahead_eligible(batch) and not any(
             isinstance(req.omni_data, TranslationRequest)
             and req.omni_data.guard_repetition
-            and loop_continuation(req.output_ids, pending=True) is not None
+            and loop_continuation(
+                req.output_ids, pending=True, digit_ids=req.omni_data.digit_ids
+            )
+            is not None
             for req in batch.reqs
         )
+
+    def sample_next_token_ids(
+        self,
+        logits_output: LogitsProcessorOutput,
+        forward_batch: ForwardBatch,
+        schedule_batch: ScheduleBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> torch.Tensor:
+        # Keep output history on the sampling stream. The last token may
+        # still be in flight when the CPU launches the next decode step.
+        if not any(r.data.scale_asr_repeats for r in requests):
+            return super().sample_next_token_ids(
+                logits_output, forward_batch, schedule_batch, requests
+            )
+        else:
+            rows = [r.data for r in requests]
+            logits = logits_output.next_token_logits
+        if any(r.asr_factors is not None for r in rows):
+            neutral = torch.ones_like(logits[0], dtype=torch.float32)
+            factors = torch.stack(
+                [r.asr_factors if r.asr_factors is not None else neutral for r in rows]
+            )
+            apply_scaling_penalties(logits, factors)
+        else:
+            factors = torch.ones_like(logits, dtype=torch.float32)
+        ids = super().sample_next_token_ids(
+            logits_output, forward_batch, schedule_batch, requests
+        )
+        factors.scatter_(1, ids.long().view(-1, 1), 1.02)
+        for r, history in zip(rows, factors.unbind(), strict=True):
+            if r.scale_asr_repeats:
+                r.asr_factors = history
+            else:
+                pass
+        return ids
 
     def process_sampling_logits(
         self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
@@ -117,7 +167,9 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
                 assert translation.req is not None
                 generated = translation.req.output_ids
                 if generated:
-                    token = loop_continuation(generated)
+                    token = loop_continuation(
+                        generated, digit_ids=translation.digit_ids
+                    )
                 else:
                     token = translation.timestamp_start_id
                     translation.timestamp_start_id = None

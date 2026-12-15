@@ -21,9 +21,9 @@ from sglang_omni.models.index_translate.media import (
     SAMPLE_RATE,
     audio_source,
     decode_clip,
+    prepare_asr_audio,
     read_clip,
     recognition_windows,
-    trim_asr_tail,
 )
 from sglang_omni.models.index_translate.subtitles import (
     SubtitleWindows,
@@ -115,6 +115,9 @@ class TranslationRequest(SGLangARRequestData):
     stream_state: ExactTextStreamState | None = None
     is_default_asr: bool = False
     timestamp_start_id: int | None = None
+    scale_asr_repeats: bool = False
+    asr_factors: torch.Tensor | None = None
+    digit_ids: frozenset[int] = frozenset()
     start_time: float = field(default_factory=time.perf_counter)
 
     @property
@@ -195,6 +198,9 @@ class TranslationProcessor:
         )
         (self.newline_id,) = self.tokenizer.encode("\n", add_special_tokens=False)
         (self.bracket_id,) = self.tokenizer.encode("[", add_special_tokens=False)
+        self.digit_ids = frozenset(
+            self.tokenizer.encode("0123456789", add_special_tokens=False)
+        )
         if language_dir.name == "language":
             root = language_dir.parent
             self.scale = json.loads((root / "release.json").read_text())["scale"]
@@ -234,7 +240,7 @@ class TranslationProcessor:
                     request.remaining_audio = [torch.from_numpy(clip) for clip in rest]
                 else:
                     pass
-                waveform = trim_asr_tail(waveform)
+                waveform = prepare_asr_audio(waveform, self.scale)
             else:
                 pass
             # Leave zeros after the final STFT window so the global log-mel maximum is unchanged.
@@ -324,6 +330,7 @@ class TranslationProcessor:
             vocab_size=len(self.tokenizer),
         )
         request.req.tokenizer = self.tokenizer
+        request.digit_ids = self.digit_ids
         request.req.multimodal_inputs = multimodal
         request.input_ids = torch.tensor(input_ids, dtype=torch.long)
         request.max_new_tokens = sampling.max_new_tokens
@@ -373,9 +380,15 @@ class TranslationProcessor:
             prompt = prompt if custom else prompts[language]
             # A global repetition penalty drops repeated words in English ASR.
             request.is_default_asr = not custom
-        if request.is_default_asr and self.scale == "9B" and language == "en":
+        if request.is_default_asr:
             # A leading bracket cues a timestamp even with the transcription instruction.
             request.timestamp_start_id = self.bracket_id
+            # In a translation the user's sampling controls apply to the second pass.
+            request.scale_asr_repeats = (
+                self.scale == "35B"
+                and language == "zh"
+                and (request.only_translation or "repetition_penalty" not in params)
+            )
         else:
             pass
         return prompt if "<audio>" in prompt else prompt + "<audio>"

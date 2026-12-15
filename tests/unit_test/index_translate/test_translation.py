@@ -8,6 +8,7 @@ import re
 import wave
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -24,6 +25,7 @@ from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
 )
 
 from sglang_omni.config.manager import resolve_config_cls_for_model_path
+from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.index_translate import IndexRequestError
 from sglang_omni.models.index_translate.config import IndexTranslatePipelineConfig
 from sglang_omni.models.index_translate.frontend import (
@@ -458,7 +460,7 @@ def test_dubbing_conditions_only_quiet_inputs_and_preserves_rate(level: float) -
     samples = level * np.sin(2 * np.pi * np.arange(24000) / 24)
     sf.write(stream, samples, 24000, format="WAV", subtype="FLOAT")
     raw = stream.getvalue()
-    reference, speech = dubbing_clip(raw, 30)
+    reference, speech = dubbing_clip(raw, 30, tail_seconds=0.25)
     restored, rate = sf.read(io.BytesIO(reference))
     assert rate == 24000 and len(speech) == 16000
     assert np.abs(restored).max() == pytest.approx(0.05 if level < 0.01 else level)
@@ -467,18 +469,23 @@ def test_dubbing_conditions_only_quiet_inputs_and_preserves_rate(level: float) -
 
 
 @pytest.mark.parametrize("level", [0.005, 0.25])
-def test_only_speaker_reference_loses_long_quiet_margins(level: float) -> None:
+@pytest.mark.parametrize("tail_seconds", [0.25, 0.5])
+def test_dubbing_keeps_the_same_speech_for_both_stages(
+    level: float, tail_seconds: float
+) -> None:
     stream = io.BytesIO()
     # A quiet room can have a persistent noise floor around 28 dB below speech.
     quiet = np.full(48000, 0.04 * level)
     speech_block = np.full(24000, level)
     samples = np.concatenate([quiet, speech_block, quiet, speech_block, quiet])
     sf.write(stream, samples, 24000, format="WAV", subtype="FLOAT")
-    reference, speech = dubbing_clip(stream.getvalue(), 30)
+    reference, speech = dubbing_clip(stream.getvalue(), 30, tail_seconds=tail_seconds)
     restored, rate = sf.read(io.BytesIO(reference))
     assert rate == 24000
-    assert len(restored) / rate == pytest.approx(5.0, abs=0.05)
-    assert len(speech) == 8 * 16000
+    active = np.flatnonzero(restored > 0.5 * np.max(restored))
+    assert active[0] / rate == pytest.approx(0.25, abs=0.05)
+    assert (len(restored) - active[-1]) / rate == pytest.approx(tail_seconds, abs=0.05)
+    np.testing.assert_allclose(speech, decode_clip(reference), atol=1e-6)
     assert np.max(restored[rate * 2 : rate * 3]) == pytest.approx(
         0.04 * np.max(restored)
     )
@@ -490,7 +497,7 @@ def test_silence_cannot_condition_dubbing() -> None:
     stream = io.BytesIO()
     sf.write(stream, np.zeros(16000), 16000, format="WAV")
     with pytest.raises(IndexRequestError, match="non-silent"):
-        dubbing_clip(stream.getvalue(), 30)
+        dubbing_clip(stream.getvalue(), 30, tail_seconds=0.25)
 
 
 def test_pending_decode_cannot_skip_a_speech_loop(
@@ -551,11 +558,54 @@ def test_speech_guard_changes_only_the_looping_default_request(
     torch.testing.assert_close(scores, expected)
 
 
+@pytest.mark.parametrize(
+    "digits,allowed",
+    [
+        ("10000", True),
+        ("99999999999", True),
+        ("111111111111", False),
+        ("202020202020", False),
+    ],
+)
+@pytest.mark.parametrize("transcribe", [True, False])
+def test_speech_loop_guard_preserves_numbers(
+    processor: TranslationProcessor, digits: str, allowed: bool, transcribe: bool
+) -> None:
+    row = TranslationRequest(
+        stage_payload=StagePayload("number", OmniRequest(inputs={}), {}),
+        is_default_asr=transcribe,
+        only_translation=not transcribe,
+    )
+    processor.finish(row, [1], SamplingParams(max_new_tokens=64))
+    row.req.output_ids = processor.tokenizer.encode(digits, add_special_tokens=False)
+    blocked = loop_continuation(row.req.output_ids)
+    assert blocked is not None
+    scores = torch.zeros((1, len(processor.tokenizer)))
+    runner = object.__new__(TranslationRunner)
+    runner.process_sampling_logits(
+        LogitsProcessorOutput(next_token_logits=scores),
+        [SchedulerRequest("number", data=row)],
+    )
+    expected = torch.zeros_like(scores)
+    if not allowed:
+        expected[0, blocked] = -torch.inf
+    else:
+        pass
+    torch.testing.assert_close(scores, expected)
+    row.req.omni_data = row
+    row.req.output_ids = row.req.output_ids[:-1]
+    assert runner.lookahead_eligible(SimpleNamespace(reqs=[row.req])) is allowed
+
+
 @pytest.mark.parametrize("task", ["transcribe", "translate"])
-def test_9b_english_timestamps_only_blocked_at_the_start(
+@pytest.mark.parametrize("scale,language", [("2B", "zh"), ("9B", "en"), ("35B", "zh")])
+def test_asr_timestamps_only_blocked_at_the_start(
     processor: TranslationProcessor,
     task: str,
+    scale: str,
+    language: str,
 ) -> None:
+    processor.scale = scale
     rows = []
     for started, prompt in (
         (False, ""),
@@ -565,7 +615,7 @@ def test_9b_english_timestamps_only_blocked_at_the_start(
         payload = StagePayload(
             str(len(rows)),
             OmniRequest(
-                inputs={}, params={"language": "en", "task": task, "prompt": prompt}
+                inputs={}, params={"language": language, "task": task, "prompt": prompt}
             ),
             {},
         )
@@ -605,16 +655,29 @@ def test_asr_guard_is_task_local(processor: TranslationProcessor) -> None:
     assert not custom.is_default_asr
 
 
-@pytest.mark.parametrize("penalty", [None, 1.1])
-def test_english_asr_penalizes_repeated_words_only_on_request(
-    processor: TranslationProcessor, penalty: float | None
+@pytest.mark.parametrize(
+    "language,penalty,automatic",
+    [
+        ("en", None, False),
+        ("en", 1.1, False),
+        ("zh", None, True),
+        ("zh", 1.0, False),
+        ("zh", 1.1, False),
+    ],
+)
+def test_moe_asr_respects_explicit_repetition_penalty(
+    processor: TranslationProcessor,
+    language: str,
+    penalty: float | None,
+    automatic: bool,
 ) -> None:
+    processor.scale = "35B"
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as output:
         output.setparams((1, 2, 16000, 0, "NONE", ""))
         output.writeframes(bytes(2 * 16000))
     request = OmniRequest(
-        inputs={"audio_bytes": buffer.getvalue()}, params={"language": "en"}
+        inputs={"audio_bytes": buffer.getvalue()}, params={"language": language}
     )
     if penalty is not None:
         request.params["repetition_penalty"] = penalty
@@ -623,6 +686,36 @@ def test_english_asr_penalizes_repeated_words_only_on_request(
     built = processor(StagePayload("utterance", request, {}))
     assert built.req.tokenizer is processor.tokenizer
     assert built.req.sampling_params.repetition_penalty == (penalty or 1.0)
+    assert built.scale_asr_repeats is automatic
+
+
+def test_asr_penalty_follows_the_request_before_host_commit() -> None:
+    runner = object.__new__(TranslationRunner)
+    chinese = SchedulerRequest("zh", data=TranslationRequest(scale_asr_repeats=True))
+    english = SchedulerRequest("en", data=TranslationRequest())
+    fresh = SchedulerRequest("new", data=TranslationRequest(scale_asr_repeats=True))
+
+    def sample(rows: list[SchedulerRequest], ids: list[int]) -> torch.Tensor:
+        logits = torch.tensor([[1.0, -2.0, 3.0]] * len(rows))
+        tokens = torch.tensor(ids, dtype=torch.int32)
+        with patch.object(ModelRunner, "sample_next_token_ids", return_value=tokens):
+            runner.sample_next_token_ids(
+                LogitsProcessorOutput(next_token_logits=logits),
+                SimpleNamespace(),
+                None,
+                rows,
+            )
+        return logits
+
+    raw = torch.tensor([1.0, -2.0, 3.0])
+    torch.testing.assert_close(sample([chinese, english], [1, 1]), raw.repeat(2, 1))
+    batch = sample([english, fresh, chinese], [1, 0, 2])
+    torch.testing.assert_close(batch[:2], raw.repeat(2, 1))
+    torch.testing.assert_close(batch[2], torch.tensor([1.0, -2.04, 3.0]))
+    batch = sample([chinese, fresh], [1, 2])
+    torch.testing.assert_close(
+        batch, torch.tensor([[1.0, -2.04, 3 / 1.02], [1 / 1.02, -2.0, 3.0]])
+    )
 
 
 def test_long_transcriptions_use_the_shared_chunk_planner() -> None:
@@ -650,6 +743,8 @@ def test_long_transcriptions_use_the_shared_chunk_planner() -> None:
         ("transcribe", "", "en", "2B", True),
         ("transcribe", "", "en", "9B", True),
         ("transcribe", "", "zh", "35B", False),
+        ("translate", "", "zh", "35B", False),
+        ("transcribe", "Please include timestamps.", "zh", "35B", False),
         ("transcribe", "", "en", "35B", False),
         ("transcribe", "Please use multiple lines.", "zh", "2B", False),
         ("translate", "", "zh", "2B", True),
@@ -673,6 +768,9 @@ def test_only_default_asr_restricts_line_breaks(
     )
     translation = processor(StagePayload("sample", req, {}))
     bias = translation.req.sampling_params.logit_bias
+    assert translation.scale_asr_repeats == (
+        scale == "35B" and language == "zh" and not prompt
+    )
     if constrained:
         assert list(bias) == [str(processor.newline_id)]
         assert bias[str(processor.newline_id)] < -100
@@ -728,6 +826,39 @@ def test_audio_placeholder_mismatch(
         processor.encode_audio(TranslationRequest(), prompt, [torch.ones(200)])
 
 
+@pytest.mark.parametrize(
+    "scale,default,peak,expected",
+    [
+        ("9B", True, 0.004, 0.1),
+        ("35B", True, 0.004, 0.1),
+        ("35B", False, 0.004, 0.004),
+        ("9B", False, 0.004, 0.004),
+        ("2B", True, 0.004, 0.004),
+        ("9B", True, 0.1, 0.1),
+        ("9B", True, 1e-4, 1e-4),
+        ("9B", True, 0.0, 0.0),
+    ],
+)
+def test_quiet_recognition_preserves_silence_and_explicit_prompts(
+    processor: TranslationProcessor,
+    scale: str,
+    default: bool,
+    peak: float,
+    expected: float,
+) -> None:
+    processor.scale = scale
+    samples = torch.tensor([0.0, 1.0, 0.0, -1.0]).repeat(2000)
+    request = TranslationRequest(is_default_asr=default)
+    reference = TranslationRequest()
+    processor.encode_audio(request, "<audio>", [samples * peak])
+    processor.encode_audio(reference, "<audio>", [samples * expected])
+    assert request.duration_s == 0.5
+    # The scaled float32 samples can differ by one ULP before log-mel extraction.
+    torch.testing.assert_close(
+        request.audio_features[0], reference.audio_features[0], rtol=1e-5, atol=5e-5
+    )
+
+
 @pytest.mark.parametrize("floor", [0.0, 1e-4])
 def test_default_asr_limits_silent_tail_but_keeps_duration(
     processor: TranslationProcessor, floor: float
@@ -739,6 +870,32 @@ def test_default_asr_limits_silent_tail_but_keeps_duration(
         processor.encode_audio(request, "<audio>", [clip])
         assert request.duration_s == 3
         assert request.audio_features[0].shape[1] == expected
+
+
+@pytest.mark.parametrize(
+    "scale,default,spoken_s,frames",
+    [
+        ("2B", True, 1, 200),
+        ("2B", True, 5, 900),
+        ("2B", False, 1, 500),
+        ("9B", True, 1, 500),
+        ("35B", True, 1, 500),
+    ],
+)
+def test_short_phrase_with_long_background_margins(
+    processor: TranslationProcessor,
+    scale: str,
+    default: bool,
+    spoken_s: int,
+    frames: int,
+) -> None:
+    processor.scale = scale
+    room = torch.full((32000,), 0.003)
+    phrase = torch.full((spoken_s * 16000,), 0.2)
+    request = TranslationRequest(is_default_asr=default)
+    processor.encode_audio(request, "<audio>", [torch.cat([room, phrase, room])])
+    assert request.duration_s == spoken_s + 4
+    assert request.audio_features[0].shape[1] == pytest.approx(frames, abs=3)
 
 
 def test_default_asr_preserves_quiet_speech_after_a_pause(
