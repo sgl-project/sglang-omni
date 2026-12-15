@@ -25,6 +25,7 @@ from sglang_omni.profiler.duplex_events import (
     emit_session_unit_ready_event,
 )
 from sglang_omni.proto import OmniRequest, StreamMessage
+from sglang_omni.proto.avatar import params_without_avatar_image
 from sglang_omni.proto.session import (
     DEFAULT_MAX_OUTPUT_LEAD_MS,
     SESSION_METADATA_KEY,
@@ -442,7 +443,12 @@ class CoordinatorSessions:
                     raise RuntimeError("session owners are shutting down")
                 else:
                     pass
-                session.request = replace(request, inputs=None)
+                # note (ratish): Every later operation is built from this request, and a node reads the avatar's picture only at its open.
+                session.request = replace(
+                    request,
+                    inputs=None,
+                    params=params_without_avatar_image(request.params),
+                )
                 # Note (Junnan Li): The read is sent before any append, so the owner attaches it before an output can be emitted.
                 request_id = await self.submit_session_operation(
                     session, "read", owner=session.stages[-1]

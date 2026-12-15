@@ -1,27 +1,31 @@
 # CI Workflows and Labels
 
-SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Maintainers select additional checks with CI labels. These include H100, Intel CPU, Intel GPU, Mac and Mac Metal jobs.
+SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Maintainers select additional checks with CI labels. These include H100, Intel CPU, Intel GPU, Ascend A2, Mac and Mac Metal jobs.
 
-**A fork pull request needs both stage selection and maintainer CI approval before self-hosted tests run.** A maintainer uses `/approve-ci` once for the PR, or `/tag-and-rerun-ci unit-test` to approve it and select tests together. These commands add `ci-approved`, which authorizes the PR and its future commits until removed. `/approve-ci <sha>` also checks that the current head matches the supplied SHA prefix; the resulting approval still covers future commits. Draft pull requests remain blocked.
+**A fork pull request needs both stage selection and maintainer CI approval before self-hosted tests run.** A maintainer uses `/approve-ci` once for the PR, or `/tag-and-rerun-ci unit-test` to approve it and select tests together. These commands add `approved-to-run-ci`, which authorizes the PR and its future commits until removed. `/approve-ci <sha>` also checks that the current head matches the supplied SHA prefix; the resulting approval still covers future commits. Draft pull requests remain blocked.
 
 Two kinds of labels combine: a stage label runs a part of the self-hosted CI, and a model label picks the model it runs on. An ASR, TTS or Omni model label alone also runs the jobs that test its model. `.github/scripts/resolve_ci_labels.py` implements the [label rules](#label-rules), and every self-hosted workflow resolves its labels through that script.
 
 ## PR approval
 
-`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver granted `can_approve_ci` in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator—including one delegated only `can_tag_run_ci_label` for test selection—is rejected unless that account also has `can_approve_ci`.
+`approved-to-run-ci` controls authorization for Omni CI, CPU CI, XPU CI, NPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver granted `can_approve_ci` in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator—including one delegated only `can_tag_run_ci_label` for test selection—is rejected unless that account also has `can_approve_ci`.
 
 Repository variable `CI_APPROVAL_MODE` selects how commits on a fork pull request are gated:
 
-- `pr` (default when `CI_APPROVAL_MODE` is unset): an authorized `ci-approved` label on the open PR's current head authorizes the PR and future pushes until the label is removed. Setting `SECBOT_SHADOW=true` runs `.github/workflows/_secbot-gate.yml` in non-blocking shadow mode for observation.
-- `commit` (also used as fail-closed fallback if `CI_APPROVAL_MODE` has an unknown non-empty value): requires both the authorized `ci-approved` label on the open PR (human per-PR grant) and a passing per-commit check from `.github/workflows/_secbot-gate.yml` bound to the live `(repo, PR, base_sha, head_sha)`. Ordinary `/approve-ci` only grants the `ci-approved` label and never bypasses the commit gate; only explicit `/approve-ci <sha> --force` posts a human override (`ci/run-ci-approved/pr-<num>/<base_sha>`) bound strictly to `(repo, PR, base_sha, head_sha)`. When the commit gate blocks a commit, `_secbot-gate.yml` posts one deduplicated override hint comment on the PR.
+- `pr` (default when `CI_APPROVAL_MODE` is unset): an authorized `approved-to-run-ci` label on the open PR's current head authorizes the PR and future pushes until the label is removed. Setting `SECBOT_SHADOW=true` runs `.github/workflows/_secbot-gate.yml` in non-blocking shadow mode for observation.
+- `commit` (also used as fail-closed fallback if `CI_APPROVAL_MODE` has an unknown non-empty value): requires both the authorized `approved-to-run-ci` label on the open PR (human per-PR grant) and a passing per-commit check from `.github/workflows/_secbot-gate.yml` bound to the live `(repo, PR, base_sha, head_sha)`. Ordinary `/approve-ci` only grants the `approved-to-run-ci` label and never bypasses the commit gate; only explicit `/approve-ci <sha> --force` posts a human override (`ci/run-ci-approved/pr-<num>/<base_sha>`) bound strictly to `(repo, PR, base_sha, head_sha)`. When the commit gate blocks a commit, `_secbot-gate.yml` posts one deduplicated override hint comment on the PR.
 
-Removing `ci-approved` revokes authorization and cancels the five protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks approval again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
+Removing `approved-to-run-ci` revokes authorization and cancels the protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks approval again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
+
+### Authorization label rename
+
+`ci-approved` is retired in favor of `approved-to-run-ci`. The old label alone grants nothing, and the gates resolve only the new label; there is no fallback and no live migration. Do not rename the old repository label in place. Let in-flight runs drain first, because runs started before the rollout may still use the old workflow definition, then retire the old label from the repository. Reauthorize each affected fork pull request once on a fresh run with `/approve-ci` or `/tag-and-rerun-ci <targets>`; the resulting new label covers that PR and its future commits as usual.
 
 ## Automatic CI labels
 
 The PR labeler automatically applies classification labels such as `bug`, `enhancement`, `model support` and `documentation` for all authors. Maintainers choose every `run-*` label manually, including `run-lint-only`. The labeler clears `run-lint-only` only on a push to a PR already labeled `documentation` when the complete file list includes a path outside `docs/`, the root `README.md` and `CONTRIBUTING.md`. Both paths of a rename count.
 
-On an open, non-draft PR, the suggestion bot maintains one comment with exact label names and reasons. Review the changed files and select the relevant labels from the PR sidebar. A recommendation never grants `ci-approved`. When CI approval is already in place, adding a label can start the corresponding jobs.
+On an open, non-draft PR, the suggestion bot maintains one comment with exact label names and reasons. Review the changed files and select the relevant labels from the PR sidebar. A recommendation never grants `approved-to-run-ci`. When CI approval is already in place, adding a label can start the corresponding jobs.
 
 ## Choosing labels
 
@@ -35,6 +39,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Full duplex or realtime sessions | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` | PR Test and that Full-Duplex-Bench job |
 | Code that only the unit tests cover | `run-unit-test-ci-only` | CPU unit tests on GitHub-hosted VMs and H100 accelerator unit tests. Not `intel-cpu-ci (unit_test/cpu)`. |
 | The Intel CPU or Intel GPU path | `run-intel-cpu-ci` or `run-intel-xpu-ci` | PR Test and that workflow's tests, when its paths match |
+| The Ascend NPU path | `run-npu-ci` | PR Test and the Qwen3-TTS and Qwen3-ASR jobs when the NPU paths match |
 | The MLX path or the Voxt app | `run-mac-ci` | Mac CI without PR Test |
 | Real-model validation of native MLX changes | `run-mac-metal-ci` | Mac Metal CI on a self-hosted Apple GPU without PR Test |
 | Nothing that needs self-hosted CI | `run-lint-only` | No self-hosted job. The gates succeed. |
@@ -46,7 +51,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Lint | GitHub-hosted | pre-commit | Every pull request |
 | Test Layout | GitHub-hosted | Test file location check | Every pull request except MLX-only ones |
 | Docs Check | GitHub-hosted | Sphinx documentation build and the documentation style checker's tests | Every pull request except MLX-only ones |
-| Docs Preview | GitHub-hosted | Deploys the Docs Check build to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and comments on the pull request with the link and, for each changed page, the base and the pull request rendered side by side with the changed blocks highlighted; the run summary repeats the links; removes the preview when the pull request closes or stops qualifying | A successful Docs Check run that changed `docs/` on a pull request that carries `documentation` and comes from a repository owner, member or collaborator, or that carries an authorized `ci-approved` label; or `/preview-docs` from a maintainer |
+| Docs Preview | GitHub-hosted | Deploys the Docs Check build to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and comments on the pull request with the link and, for each changed page, the base and the pull request rendered side by side with the changed blocks highlighted; the run summary repeats the links; removes the preview when the pull request closes or stops qualifying | A successful Docs Check run that changed `docs/` on a pull request that carries `documentation` and comes from a repository owner, member or collaborator, or that carries an authorized `approved-to-run-ci` label; or `/preview-docs` from a maintainer |
 | Playground Test | GitHub-hosted | The playground frontend tests | Every pull request except MLX-only ones |
 | Rust Router | GitHub-hosted | Rust router format, lint, tests and release build | Every pull request except MLX-only ones |
 | Release Docker Images Nightly (NPU) | GitHub-hosted | NPU configuration checks and an ARM64 image build | Pull requests that change its Dockerfile, installer, pyproject files or workflows |
@@ -58,6 +63,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Omni CI: Duplex | H100 | Full-Duplex-Bench v1.0 and v1.5 on three interaction strategies: native full duplex (MiniCPM-o 4.5), turn based (Qwen3-Omni with server VAD) and cascaded (Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS Base cloning one Vivian recording). Each gates turn taking, overlap behavior, latency and listening quality against its own baseline | `run-native-duplex`, `run-turn-based-duplex` or `run-cascaded-duplex` |
 | CPU CI | Intel Xeon (`intel-omni-spr`) | Job `intel-cpu-ci (unit_test/cpu)`: `pytest tests/unit_test/cpu/` | `run-intel-cpu-ci` |
 | XPU CI | Intel GPU (`intel-omni-bmg`) | Intel GPU device layer tests | `run-intel-xpu-ci` |
+| NPU CI | Ascend A2 (`linux-aarch64-a2-sglang-omni-fed-2`) | Qwen3-TTS CustomVoice and Qwen3-ASR serving tests | `run-npu-ci` |
 | Mac CI | MLX VM and GitHub macOS | MLX native runtime build and protocol, the Voxt helper's Swift tests and headless end-to-end tests | `run-mac-ci` |
 | Mac Metal CI | Self-hosted Apple Silicon | Native MLX real-model API and accuracy tests | `run-mac-metal-ci` |
 
@@ -206,6 +212,12 @@ The stage label is `run-intel-xpu-ci`.
 
 With `run-intel-xpu-ci`, a model label also runs that model's tests on the Intel GPU when `XPU_TEST_PATH_BY_MODEL_LABEL` in `.github/scripts/resolve_ci_labels.py` lists it. `run-qwen3-asr-1.7b` runs `tests/unit_test/qwen3_asr/`, so `/tag-and-rerun-ci intel-xpu qwen3-asr` tests Qwen3-ASR on H100 with SeedTTS ASR and on the Intel GPU with its unit tests. A model label without `run-intel-xpu-ci` runs only its H100 jobs. A new entry also belongs in the workflow's `xpu` filter, or a pull request that changes only that model's tests skips XPU CI.
 
+### NPU CI
+
+On Ascend A2, Qwen3-TTS CustomVoice generates the full English SeedTTS split in both streaming and non-streaming modes. Qwen3-ASR transcribes the full English and Chinese splits and checks the error rates.
+
+The stage label is `run-npu-ci`. It selects both jobs for PRs that touch NPU CI paths. Both jobs also run nightly.
+
 ### Mac CI
 
 Mac CI runs the native runtime job on the MLX VM and the Voxt helper job on GitHub macOS. The native runtime job builds the MLX runtime and a stub server, then tests the protocol every native server shares on the stub server, each server's startup checks, and that the installed runtime links only the system and itself. The Voxt helper tests job builds the helper once, runs its Swift tests, and runs six headless end-to-end tests: the helper's read-only, icon and file-input checks, both text-fit checks, and a session over fake local models. For real-model API and accuracy checks, maintainers can select `run-mac-metal-ci` separately. The workflow starts when the pull request touches `sglang_omni_mlx/`, `Voxt/`, `.github/workflows/mac-ci.yaml` or `.github/workflows/voxt*.yaml`; otherwise it does not appear on the pull request at all. Unlike the other hardware gates, its gate fails without a CI label, because Omni CI does not start on an MLX-only pull request. On a pull request, the native runtime job runs only when `sglang_omni_mlx/` changes, while the Voxt helper tests job runs for any non-Markdown change under `Voxt/`; a change to the workflow itself runs both, and Voxt Nightly always runs both. A pull request that changes only Voxt documentation runs neither job and passes the gate without a label.
@@ -215,8 +227,8 @@ The stage label is `run-mac-ci`. Use it for any change on the MLX path: the SGLa
 ## Label rules
 
 1. A stage runs only when its stage label is on the pull request. The ASR, TTS and Omni jobs also run with a label for the model they test.
-2. No label selects every stage. For a change that really needs all of CI, add `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex`, `run-cascaded-duplex`, `run-intel-cpu-ci`, `run-intel-xpu-ci`, `run-mac-ci` and `run-mac-metal-ci`, subject to the path filters for each workflow.
-3. Self-hosted CI needs a stage label, a model label or `run-lint-only`. Without one, the Omni CI gate fails with `No CI label found`, and so does the Mac CI gate when Mac CI starts; CPU CI and XPU CI skip their tests without failing. An MLX-only pull request does not start Omni CI, so only the Mac CI gate fails.
+2. No label selects every stage. For a change that really needs all of CI, add `run-asr-ci`, `run-tts-ci`, `run-mps-ci`, `run-omni-ci`, `run-native-duplex`, `run-turn-based-duplex`, `run-cascaded-duplex`, `run-intel-cpu-ci`, `run-intel-xpu-ci`, `run-npu-ci`, `run-mac-ci` and `run-mac-metal-ci`, subject to the path filters for each workflow.
+3. Self-hosted CI needs a stage label, a model label or `run-lint-only`. Without one, the Omni CI gate fails with `No CI label found`, and so does the Mac CI gate when Mac CI starts; CPU CI, XPU CI and NPU CI skip their tests without failing. An MLX-only pull request does not start Omni CI, so only the Mac CI gate fails.
 4. `run-lint-only` satisfies the gates and runs no self-hosted job. It does not turn off a stage label that is also present.
 5. Any stage label except `run-mac-ci` and `run-mac-metal-ci`, and any model label, also runs PR Test.
 6. A model label picks its model for every selected stage that accepts it. When no such stage is selected, it selects the jobs that test its model (see [ASR](#asr), [TTS](#tts) and [Omni](#omni)).
@@ -245,6 +257,7 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 | `run-tts-ci`, `run-mps-ci` | PR Test, TTS and MPS, each drawing its own model. |
 | `run-tts-ci`, `run-mps-ci`, `run-higgs-tts-3-4b` | PR Test, then TTS and MPS, both on Higgs-TTS. |
 | `run-tts-ci`, `run-mac-ci` | PR Test and TTS on H100, and Mac CI. |
+| `run-npu-ci` | PR Test and both NPU model suites when the NPU paths match. |
 | `run-mac-ci` | Mac CI only, once lint passes. Omni CI passes its gate and skips setup and PR Test. |
 | `run-omni-ci` | PR Test, then Omni on a random model from its pool. |
 | `run-minicpm-o-4.5` | PR Test, then Omni on MiniCPM-o 4.5. Duplex does not run. |
@@ -253,9 +266,9 @@ The table is for a pull request that is not MLX-only and lists only the self-hos
 
 ## Label changes, re-runs and manual runs
 
-Adding a label manually, CI or not, starts a new run of Omni CI (unless the pull request is MLX-only), CPU CI, XPU CI and Mac CI (when its paths match) and cancels the run of the same workflow in progress, so the new label set takes effect at once. Models that no label pins are drawn again in the new run.
+Adding a label manually, CI or not, starts a new run of Omni CI (unless the pull request is MLX-only), CPU CI, XPU CI, NPU CI and Mac CI (when its paths match) and cancels the run of the same workflow in progress, so the new label set takes effect at once. Models that no label pins are drawn again in the new run.
 
-Removing a label cancels only the workflows that the remaining labels no longer select. Removing `run-mac-ci` while `run-tts-ci` stays cancels Mac CI and leaves Omni CI running. Removing `run-tts-ci` while `run-mac-ci` stays cancels Omni CI and leaves Mac CI running. Removing the last stage label cancels Omni CI, CPU CI, XPU CI and Mac CI, unless a model label remains: it still selects the jobs that test its model, so Omni CI keeps running. `run-lint-only` does not keep any of them. A run that is still selected keeps the stages and models it resolved when it started; push again or re-run all jobs to pick up the change.
+Removing a label cancels only the workflows that the remaining labels no longer select. Removing `run-mac-ci` while `run-tts-ci` stays cancels Mac CI and leaves Omni CI running. Removing `run-tts-ci` while `run-mac-ci` stays cancels Omni CI and leaves Mac CI running. Removing the last stage label cancels Omni CI, CPU CI, XPU CI, NPU CI and Mac CI, unless a model label remains: it still selects the jobs that test its model, so Omni CI keeps running. `run-lint-only` does not keep any of them. A run that is still selected keeps the stages and models it resolved when it started; push again or re-run all jobs to pick up the change.
 
 Re-running jobs reuses the run ID, so every stage keeps the model it drew. The gate reads the live labels from the pull request, so re-running all jobs picks up labels added or removed since the run started.
 
@@ -266,9 +279,9 @@ gh workflow run omni-ci.yaml --ref <branch> \
   -f ci_labels="run-tts-ci run-moss-tts-local-transformer-v1.5"
 ```
 
-Manual runs of CPU CI, XPU CI and Mac CI ignore labels and always run their tests, and so does the run of Mac CI that Voxt Nightly starts each night.
+Manual runs of CPU CI, XPU CI, NPU CI and Mac CI ignore labels and always run their tests, and so does the run of Mac CI that Voxt Nightly starts each night.
 
-Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more short targets. The command grants approval for the PR and future commits, adds the requested labels and re-runs the selected workflows. To select labels alone, use the PR sidebar or `/tag-run-ci-label`. Examples of combined approval and selection follow.
+Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more short targets. Except for the `lint` target, the command grants approval for the PR and future commits, adds the requested labels and re-runs the selected workflows. To select labels alone, use the PR sidebar or `/tag-run-ci-label`. Examples of combined approval and selection follow.
 
 ```text
 /tag-and-rerun-ci unit-test
@@ -280,7 +293,7 @@ Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more
 | Target | Labels it adds |
 | --- | --- |
 | `lint` | `run-lint-only` |
-| `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `mac`, `mac-metal` | That stage's label |
+| `unit-test`, `asr`, `tts`, `mps`, `omni`, `full-duplex`, `turn-based`, `cascaded`, `intel-cpu`, `intel-xpu`, `npu`, `mac`, `mac-metal` | That stage's label |
 | `moss-td-asr`, `ark-asr`, `fun-asr`, `qwen3-asr`, `whisper-asr` | That ASR model's label |
 | `higgs`, `moss`, `qwen3-tts`, `qwen3-tts-custom-voice`, `cosyvoice3` | That TTS model's label |
 | `qwen3-omni`, `minicpmo` | That Omni model's label |
@@ -296,9 +309,13 @@ The command treats the labels already on the pull request as follows:
 
 It then re-runs all jobs of the newest completed run of each selected workflow on the current PR commit, unless GitHub requires workflow approval. If the newest run is still active, the command leaves it running and re-runs nothing older; run the command again once it finishes to apply the changed labels. Path filters and PR gates still apply.
 
+`/tag-and-rerun-ci unit-test` grants `approved-to-run-ci` and adds `run-unit-test-ci-only` in one step, then re-runs Omni CI through the existing Sec-Bot commit gate. Sidebar `run-*` labels alone only select tests; they never authorize a protected run.
+
+`/tag-and-rerun-ci lint` is the exception to combined approval and selection. It adds only `run-lint-only` and re-runs the existing Omni CI gate, which resolves no protected stage, so lint-only works on a fresh PR even though labels the bot applies raise no `labeled` event. It does not add `approved-to-run-ci`, re-run a hardware workflow, or authorize hardware targets already on the PR. A request that explicitly names hardware and lint together uses the normal approval path. If a lint-only request finds other `run-*` labels already present, it applies lint and stops without authorizing or rerunning those targets.
+
 `/tag-run-ci-label` accepts the same short targets but only updates labels; it also requires at least one target. Labels added by the bot do not start workflows; push a commit or use a tag-and-rerun command to start them. `/rerun-failed-ci` retries failed jobs without changing labels or stopping active runs. PR authors can use it on their own PRs.
 
-`/preview-docs` deploys the Docs Preview of the pull request's current head, for a pull request from an external contributor or one that mixes code and documentation. It needs the same permission as `/approve-ci` and a successful Docs Check run that changed `docs/`. It adds no label, so it cancels no running CI. A documentation-only pull request from a repository member, or a pull request with an authorized `ci-approved` label, gets its preview at each Docs Check run without the command.
+`/preview-docs` deploys the Docs Preview of the pull request's current head, for a pull request from an external contributor or one that mixes code and documentation. It needs the same permission as `/approve-ci` and a successful Docs Check run that changed `docs/`. It adds no label, so it cancels no running CI. A documentation-only pull request from a repository member, or a pull request with an authorized `approved-to-run-ci` label, gets its preview at each Docs Check run without the command.
 
 The suggestion bot uses the model mappings above and flags alternatives that need separate runs. Shared runtime changes prompt a choice of ASR, TTS or Omni. Platform-specific paths can also suggest Intel CPU, Intel XPU, Mac CI or optional real-model Mac Metal tests. When no model matches, the baseline unit suite includes H100 tests and does not establish model coverage. When the pull request changes `docs/` and has no preview comment yet, the bot also points to `/preview-docs`. The comment updates as commits and labels change.
 

@@ -13,12 +13,18 @@ type settingsStorageLocalUI struct {
 	resetText string // typed confirmation
 }
 
+// storageButtonWidth is the one width of the Open, Reset and Erase buttons.
+func storageButtonWidth(c *ui.Context) float32 {
+	return widestButton(c, i18n.T("Open"), i18n.T("Reset"), i18n.T("Erase"))
+}
+
 // storageSettings is Settings → Storage.
 func storageSettings(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, local *settingsStorageLocalUI) {
 	t := c.Theme()
+	buttonWidth := storageButtonWidth(c)
 	muted := func(s string) { ui.Text(c, s).FontSize(px(t, fsCaption)).TextColor(t.TextMuted) }
 	open := func(key, dir string) {
-		if dir != "" && state.CanOpen && ui.Button(c.Key(key), i18n.T("Open")).Clicked() {
+		if dir != "" && state.CanOpen && ui.Button(c.Key(key), i18n.T("Open")).MinWidth(buttonWidth).Clicked() {
 			actions.openStorageFolder(dir)
 		}
 	}
@@ -78,28 +84,28 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		})
 	} else {
 		muted(i18n.T("Data folder: %s · free on its disk: %s", state.Report.DataSize, state.Report.FreeSize))
-		ui.Grid(c.Key("st-cats")).ColumnTracks(ui.Fr(1), ui.Fixed(px(t, 90)), ui.Fixed(px(t, 80))).GapX(px(t, sp3)).GapY(px(t, 6)).AlignItems(ui.Center).Children(func() {
+		ui.Grid(c.Key("st-cats")).ColumnTracks(ui.Fr(1), ui.Fixed(px(t, 90)), ui.Fixed(buttonWidth)).GapX(px(t, sp3)).GapY(px(t, 6)).AlignItems(ui.Center).Children(func() {
 			for _, category := range state.Report.Categories {
 				ui.Text(c, category.Title)
 				ui.Text(c, category.Size).TextColor(t.TextMuted).TextAlign(ui.End)
-				ui.Row(c.Key("cat-" + category.ID)).Children(func() { open("open", category.Directory) })
+				ui.Row(c.Key("cat-" + category.ID)).AlignItems(ui.Center).MinHeight(px(t, 32)).Children(func() { open("open", category.Directory) })
 			}
 		})
 	}
 
 	sectionTitle(c, i18n.T("Reset"))
 	settingRow(c, "st-reset-look", i18n.T("Reset the look"), i18n.T("Theme, size, sidebar and language."), func() {
-		if ui.Button(c.Key("st-reset-look"), i18n.T("Reset")).Clicked() {
+		if ui.Button(c.Key("st-reset-look"), i18n.T("Reset")).Label(i18n.T("Reset the look")).MinWidth(buttonWidth).Clicked() {
 			actions.resetLook()
 		}
 	})
 	settingRow(c, "st-reset-settings", i18n.T("Reset all settings"), i18n.T("Every setting goes back to its default. Your history and dictionary stay."), func() {
-		if ui.Button(c.Key("st-reset-settings"), i18n.T("Reset…")).Clicked() {
+		if ui.Button(c.Key("st-reset-settings"), i18n.T("Reset")).Label(i18n.T("Reset all settings")).MinWidth(buttonWidth).Clicked() {
 			local.resetAsk = "settings"
 		}
 	})
 	settingRow(c, "st-erase", i18n.T("Erase everything"), i18n.T("Deletes all your data and settings, then restarts Voxt from scratch."), func() {
-		if ui.Button(c.Key("st-erase"), i18n.T("Erase…")).Disabled(state.Erasing).Clicked() {
+		if ui.Button(c.Key("st-erase"), i18n.T("Erase")).MinWidth(buttonWidth).Disabled(state.Erasing).Clicked() {
 			actions.askErase()
 		}
 	})
