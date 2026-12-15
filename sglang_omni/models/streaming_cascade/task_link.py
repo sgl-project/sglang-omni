@@ -200,6 +200,7 @@ class Link:
         elif kind == "end":
             task.expire_supplements()
             task.ask = None
+            task.review = None
             task.end = message
         elif task.stop_requested or (kind == "progress" and task.ask is not None):
             # Replayed progress must not close a question on reconnect.

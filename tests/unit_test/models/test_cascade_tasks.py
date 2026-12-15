@@ -43,6 +43,7 @@ from sglang_omni.proto.streams import (
     TENTATIVE_BARGE_IN_SPEECH_IDS,
     TEXT,
     TOOL_CALL,
+    TRUNCATE,
     TURN_DONE,
     control_type,
 )
@@ -323,6 +324,109 @@ def test_a_result_cut_before_a_word_was_heard_is_told_with_the_next_reply():
     talk.take(control_chunk(SPEECH_STARTED))
     cut = control_chunk(REPLY_DELIVERED, turn=talk.dialog.reply_turn, audio_ms=0)
     assert "has not heard how" in talk.take(cut).user("what day is it").prompt
+
+
+@pytest.mark.parametrize("kind", [TRUNCATE, REPLY_DELIVERED])
+def test_a_late_zero_length_cut_restores_only_the_unheard_announcement(kind):
+    def cut(t):
+        turn = t.dialog.reply_turn
+        t.take(control_chunk(SPEECH_STARTED))
+        t.take(control_chunk(kind, turn=turn, t_ms=0, audio_ms=0))
+        return t.take(control_chunk(SPEECH_STOPPED))
+
+    t = asking()
+    missed = control_chunk(kind, turn=t.dialog.reply_turn, t_ms=0, audio_ms=0)
+    assert "Which city?" in t.take(missed).prompt
+    # A second report for the first attempt must not undo the retry.
+    t.take(missed)
+    t.model(say("Which city?", "again"))
+    assert t.prompt is None
+    t.user("hold on").model(say("ok"))
+    assert cut(t).user("wait").model(say("ok")).prompt is None
+
+    t = cut(working().take(news(DONE)).model(say("five notes")))
+    assert "has not heard how" in t.user("what day is it").prompt
+
+
+def test_reused_speech_ids_keep_only_each_turns_heard_words() -> None:
+    talk = Talk().user("first").model(say("audible", "shared"))
+    talk.user("second").model(say("unheard", "shared"))
+    talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    talk.user("third").model(say("also audible", "shared"))
+    talk.user("write notes").model(START)
+    assert [line["text"] for line in talk.sent[0]["chat"]] == [
+        "first",
+        "audible",
+        "second",
+        "third",
+        "also audible",
+        "write notes",
+    ]
+
+
+def test_review_readback_cannot_acknowledge_an_earlier_result() -> None:
+    talk = working().take(news({"type": "review_mode", "enabled": True}))
+    talk.take(news(DONE)).model(say("five notes"))
+    talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    talk.user("write a summary").model(START.model_copy(update={"id": "t2"}))
+    assert talk.sent[0]["id"] == "t2"
+    talk.take(news({"type": "review", "id": "t2", "text": "write a summary"}))
+    talk.take(control_chunk(TURN_DONE, turn=talk.dialog.reply_turn))
+    assert talk.sent == [{"type": "readback", "id": "t2"}]
+    assert "has not heard how" in talk.user("what happened").prompt
+
+
+def test_question_cannot_acknowledge_an_unheard_background_result() -> None:
+    talk = working()
+    talk.take(news({**DONE, "type": "background_end", "id": "old", "task": "A"}))
+    talk.model(say("five notes"))
+    talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    talk.take(news({"type": "ask", "id": "t1", "text": "Which city?"}))
+    talk.model(say("Which city?"))
+    assert "has not heard how" in talk.user("A").prompt
+    assert talk.model(ANSWER).sent == [{"type": "answer", "id": "t1", "text": "A"}]
+
+
+def test_cut_after_an_intro_keeps_the_result_pending() -> None:
+    talk = working().take(news(DONE))
+    turn = talk.dialog.reply_turn
+    talk.take(tool_call_chunk([say("Update. Five notes are ready.")], turn))
+    point = control_chunk(REPLY_PROGRESS, turn=turn, text_end=7, audio_ms=500)
+    asyncio.run(talk.dialog.control(point))
+    talk.take(control_chunk(TURN_DONE, turn=turn))
+    talk.take(control_chunk(TRUNCATE, turn=turn, t_ms=500))
+    assert "has not heard how" in talk.user("go on").prompt
+    talk.model(say("Five notes are ready."))
+    assert "has not heard how" not in talk.user("thanks").prompt
+
+
+def test_a_later_result_does_not_clear_an_earlier_missed_result() -> None:
+    talk = working()
+    talk.take(news({**DONE, "type": "background_end", "id": "old", "task": "A"}))
+    talk.model(say("five notes"))
+    talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    talk.take(news({**DONE, "text": "Table ready"})).model(say("Table ready"))
+    assert "has not heard how" in talk.user("what else").prompt
+    talk.model(say("five notes"))
+    assert "has not heard how" not in talk.user("thanks").prompt
+
+
+def test_a_truncated_result_is_still_pending() -> None:
+    talk = working().take(news(DONE))
+    turn = talk.dialog.reply_turn
+    talk.take(tool_call_chunk([say("I have news")], turn))
+    talk.take(control_chunk(TURN_DONE, turn=turn, **{dialog.REPLY_TRUNCATED: True}))
+    assert "has not heard how" in talk.user("go on").prompt
+
+
+def test_a_cut_that_arrives_during_the_next_answer_cannot_silence_the_result():
+    t = working().take(news(DONE)).model(say("five notes"))
+    turn = t.dialog.reply_turn
+    t.user("hello")
+    t.take(control_chunk(TRUNCATE, turn=turn, t_ms=0)).model(say("hi"))
+    assert "has not heard how" in t.user("what did I miss").prompt
+    t.model(say("five notes"))
+    assert "has not heard how" not in t.user("and now").prompt
 
 
 def test_an_old_result_waits_until_the_open_question_is_answered():
@@ -1496,3 +1600,21 @@ def test_early_transcript_does_not_change_a_running_task():
     assert talk.sent == [
         {"type": "say", "id": "t1", "text": "use English for the title"}
     ]
+
+
+@linked
+async def test_reconnecting_voice_does_not_replay_review_after_end(port):
+    first = Node(port)
+    async with Computer(port) as computer:
+        first.sends(**START_MESSAGE)
+        await computer.hears()
+        await computer.says(type="review", id="t1", text="write a note")
+        assert (await first.news())["type"] == "review"
+        await first.close()
+        ended = {**DONE, "state": "incomplete", "text": "check the files"}
+        await computer.says(**ended)
+        assert await computer.hears() == {"type": "ack", "id": "t1"}
+        second = Node(port)
+        assert (await second.news())["type"] == "running"
+        assert await second.news() == ended
+        await second.close()

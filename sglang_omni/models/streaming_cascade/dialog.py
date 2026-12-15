@@ -295,19 +295,20 @@ def tool_message(
 
 def chat_record(messages: list[ChatMessage], speech_tool: str) -> list[dict]:
     """Keep user speech and the audible part of each reply in conversation order."""
-    answers = {
-        message.tool_call_id: json.loads(message.content)
-        for message in messages
-        if message.role == "tool"
-    }
     record: list[dict] = []
     for index, message in enumerate(messages):
         texts = list(message.said)
-        for call in message.tool_calls or ():
-            answer = answers.get(call.id, {})
-            if call.function.name != speech_tool:
-                pass
-            elif answer.get("status") == "completed":
+        # Call IDs may repeat in later turns. Each call has one result in order.
+        for offset, call in enumerate(message.tool_calls or (), start=1):
+            if call.function.name != speech_tool or index + offset >= len(messages):
+                continue
+            else:
+                result = messages[index + offset]
+            if result.role != "tool" or result.tool_call_id != call.id:
+                continue
+            else:
+                answer = json.loads(result.content)
+            if answer.get("status") == "completed":
                 texts.append(json.loads(call.function.arguments)["text"])
             elif answer.get("heard_prefix"):
                 texts.append(f"{answer['heard_prefix']}…")
@@ -326,6 +327,7 @@ def joined(earlier: str, text: str) -> str:
 class TaskQuestion:
     text: str
     delivery: Literal["pending", "asking", "heard"] = "pending"
+    heard_turn: int | None = None
     # Only the user's own words can be submitted, and only for this question.
     user_reply: str = ""
     question_id: str = ""
@@ -360,6 +362,7 @@ class TaskTalk:
     # Results move into history before the listener necessarily hears them.
     results: list[str] = field(default_factory=list)
     has_unsaid_result: bool = False
+    result_turn: int | None = None
     # A task can finish while a user message is still in transit.
     untaken: list[str] = field(default_factory=list)
     # Only a user turn can authorize task actions.
@@ -1144,7 +1147,7 @@ class Dialog(StreamComponent):
             else:
                 pass
             self.messages[speech.entry_index] = tool_message(entry.tool_call_id, result)
-            self.end_telling()
+            self.end_telling(complete=not result.get("truncated"))
             self.end_reply(speech.entry_index, speech.text, [])
         else:
             result = {"status": "failed", "error": str(error)}
@@ -1152,7 +1155,7 @@ class Dialog(StreamComponent):
             heard = speech.text[: int(chunk.payload.get(SPOKEN_TEXT_END, 0))].rstrip()
             if heard:
                 result["heard_prefix"] = heard
-                self.end_telling()
+                self.end_telling(complete=False)
             else:
                 pass
             self.messages[speech.entry_index] = tool_message(
@@ -1209,12 +1212,16 @@ class Dialog(StreamComponent):
             )
         else:
             self.inference_count += 1
-            self.prompt_again()
+            self.prompt_again(tells_result=self.tasks.result_turn == self.reply_turn)
 
-    def prompt_again(self, readback: str = "") -> None:
+    def prompt_again(self, readback: str = "", *, tells_result: bool = False) -> None:
         """Open a turn for a readback, a confirmed stop or a generated reply."""
         assert self.emit is not None
         self.turns += 1
+        if tells_result and self.tasks.has_unsaid_result:
+            self.tasks.result_turn = self.turns
+        else:
+            pass
         self.text_reader = None
         self.reply = []
         self.reply_turn = self.turns
@@ -1564,13 +1571,17 @@ class Dialog(StreamComponent):
         else:
             pass
 
-    def end_telling(self) -> None:
-        """Mark a result or question as heard once some audio reaches the listener."""
+    def end_telling(self, *, complete: bool) -> None:
+        """A question may be answered early, but a result can be in the last sentence."""
         talk = self.tasks
-        talk.has_unsaid_result = False
+        if complete and talk.result_turn == self.reply_turn:
+            talk.has_unsaid_result = False
+        else:
+            pass
         question = talk.running.question if talk.running is not None else None
         if question is not None and question.delivery == "asking":
             question.delivery = "heard"
+            question.heard_turn = self.reply_turn
         else:
             pass
 
@@ -1591,6 +1602,7 @@ class Dialog(StreamComponent):
         talk = self.tasks
         task = talk.running
         talk.may_act = False
+        tells_result = False
         if task and task.readback and self.config.speech_tool:
             request, task.readback = task.readback, ""
             quoted = f"“{request}”"
@@ -1613,6 +1625,7 @@ class Dialog(StreamComponent):
             self.prompt_again(spoken)
             return
         elif talk.untaken and task is None:
+            tells_result = bool(talk.results) and not talk.has_unsaid_result
             self.insert_task_results(len(self.messages))
             talk.has_stopped, talk.may_act = False, True
             note = f"[{self.take_untaken()}]"
@@ -1624,6 +1637,8 @@ class Dialog(StreamComponent):
                 note = QUESTION_NOTE.format(task=task.text, text=task.question.text)
         elif talk.results:
             note = talk.results.pop(0)
+            # This announcement covers only the new result, never an older missed one.
+            tells_result = not talk.has_unsaid_result
             talk.has_unsaid_result = True
         elif task is not None and (task.reply or task.is_due):
             template = REPLY_NOTE if task.reply else PROGRESS_NOTE
@@ -1634,7 +1649,7 @@ class Dialog(StreamComponent):
             return
         self.messages.append(ChatMessage(role="user", content=note))
         self.inference_count = 1
-        self.prompt_again()
+        self.prompt_again(tells_result=tells_result)
 
     def take_untaken(self) -> str:
         """Return late user messages to the dialog exactly once."""
@@ -1807,11 +1822,24 @@ class Dialog(StreamComponent):
                 len(self.truncatable_progress),
             )
             kept = content[:text_end].rstrip()
-            if kept and turn == self.reply_turn:
-                self.end_telling()
+            complete = kept == content.rstrip()
+            talk = self.tasks
+            if not complete and talk.result_turn == turn:
+                talk.has_unsaid_result = True
             else:
                 pass
-            is_cut = self.is_truncatable_interrupted or kept != content.rstrip()
+            if kept and turn == self.reply_turn:
+                self.end_telling(complete=complete)
+            elif not kept and self.config.start_task_tool:
+                question = talk.running.question if talk.running is not None else None
+                if question is not None and question.heard_turn == turn:
+                    question.delivery = "pending"
+                    question.heard_turn = None
+                else:
+                    pass
+            else:
+                pass
+            is_cut = self.is_truncatable_interrupted or not complete
             entry = self.messages[index]
             if entry.role != "tool":
                 self.messages[index] = ChatMessage(
@@ -1907,6 +1935,7 @@ class Dialog(StreamComponent):
                 pass
             self.insert_task_results(-1)
             if talk.has_unsaid_result:
+                talk.result_turn = turn
                 notes.append(UNSAID_RESULT_NOTE)
             else:
                 pass

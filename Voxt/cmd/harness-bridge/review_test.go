@@ -41,6 +41,13 @@ func TestReviewRequiresReadbackAndLocalApproval(t *testing.T) {
 				t.Fatal("voice granted permission")
 			}
 			post("t1/decide/start", "", 409)
+			if action == "allow" {
+				_ = s.conn.CloseNow()
+				s.conn = <-s.conns
+				s.next("review_mode")
+				post("t1/decide/start", first.Key, 409)
+				first = s.listed().Review
+			}
 			post("t1/decide/start", first.Key, 204)
 			post("t1/decide/start", first.Key, 409)
 			s.next("accepted")
@@ -61,6 +68,11 @@ func TestReviewRequiresReadbackAndLocalApproval(t *testing.T) {
 			}
 			post("t1/decide/allow", first.Key, 409)
 			post("t2/decide/allow", decision.Key, 409)
+			_ = s.conn.CloseNow()
+			s.conn = <-s.conns
+			s.next("review_mode")
+			post("t1/decide/"+action, decision.Key, 409)
+			decision = s.listed().Review
 			post("t1/decide/"+action, decision.Key, 204)
 			post("t1/decide/"+action, decision.Key, 409)
 			if n := s.next("end"); n.Text != map[string]string{"allow": "allowed-once", "deny": "rejected"}[action] {

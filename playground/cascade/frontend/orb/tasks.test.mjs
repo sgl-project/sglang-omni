@@ -213,3 +213,19 @@ test("review waits for readback and binds approvals to the displayed task and re
   assert.equal(controls.children[0].textContent, "Talk to this task");
   assert.equal(row.querySelector(".task-request").textContent, "");
 });
+
+test("a lost task stream suspends stale controls and clears orphaned stops", async (context) => {
+  const page = createTasks({ ok: true });
+  context.after(page.restore);
+  const review = { prompt: "Check the file", ready: true, key: "first" };
+  page.push({ state: "review", review }, { state: "working" });
+  const controls = page.list.children[0].querySelector(".task-controls");
+  const old = controls.children[0];
+  await page.button(1).click();
+  page.streams[0].onerror();
+  assert.equal(old.disabled, true);
+  page.push({ state: "review", review: { ...review, key: "second" } });
+  assert.equal(page.tasks.stopping.size, 0);
+  assert.notEqual(controls.children[0], old);
+  assert.equal(!!controls.children[0].disabled, false);
+});

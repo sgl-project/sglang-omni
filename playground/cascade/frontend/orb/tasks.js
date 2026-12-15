@@ -32,6 +32,11 @@ export class Tasks {
     events.onmessage = ({ data }) => this.receive(JSON.parse(data));
     events.onerror = () => {
       this.live = false;
+      for (const { row } of this.rows.values()) {
+        const controls = row.querySelector(".task-controls");
+        for (const button of controls.children) button.disabled = true;
+        controls.requestKey = null;
+      }
       // The browser reconnects a stream that broke, but gives up on one that was refused.
       if (events.readyState === EventSource.CLOSED) setTimeout(() => this.open(), RETRY_MS);
     };
@@ -68,6 +73,7 @@ export class Tasks {
     }
     for (const [id, entry] of this.rows) {
       if (this.snapshot.has(id)) continue;
+      this.stopping.delete(id);
       if (entry.task.state in ENDED) entry.over = true;
       else this.leave(id);
     }
@@ -107,6 +113,7 @@ export class Tasks {
 
   // Only a click can use the one-time key. Never include it in a URL or voice event.
   async act(task, action, button) {
+    if (!this.live || this.snapshot.get(task.id)?.review?.key !== task.review?.key) return;
     const voice = action === "focus" || action === "detach";
     const path = voice ? "voice" : "decide";
     const headers = { "X-Task-Action": voice ? "1" : task.review.key };

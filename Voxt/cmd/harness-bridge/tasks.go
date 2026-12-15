@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"fmt"
 	"log"
 	"maps"
@@ -493,6 +494,11 @@ func (t *tasks) setLink(out chan<- news) bool {
 	}
 	for _, id := range t.order {
 		one := t.all[id]
+		if one.Review != nil {
+			r := *one.Review
+			r.Key = rand.Text()
+			one.Review = &r
+		}
 		if t.cfg.Approve && one.talk.now == one && one.pending == nil {
 			t.send(news{Type: "accepted", ID: one.ID})
 		}
