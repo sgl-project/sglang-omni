@@ -10,7 +10,6 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import MethodType
-from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -36,11 +35,6 @@ from sglang_omni.scheduling.reference_encoder import (
 from sglang_omni.utils.audio import load_audio
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 
-if TYPE_CHECKING:
-    from dots_tts.modules.vocoder.alias_free_resample import UpSample1d
-else:
-    pass
-
 logger = logging.getLogger(__name__)
 
 
@@ -50,7 +44,7 @@ def decoder_forward(module: nn.Module, latents: torch.Tensor) -> torch.Tensor:
     return type(module).forward(module, latents.to(dtype=decoder_dtype)).float()
 
 
-def upsample_forward(module: UpSample1d, waveform: torch.Tensor) -> torch.Tensor:
+def upsample_forward(module: nn.Module, waveform: torch.Tensor) -> torch.Tensor:
     channels = waveform.shape[1]
     weight = (
         module.filter.expand(channels, -1, -1) if module.fixed_filter else module.filter

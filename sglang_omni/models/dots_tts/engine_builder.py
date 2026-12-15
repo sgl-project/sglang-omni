@@ -14,6 +14,10 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
     TtsEngineBuilder,
 )
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    build_default_prefill_cuda_graph_bs,
+)
 
 if TYPE_CHECKING:
     from sglang.srt.server_args import ServerArgs
@@ -48,6 +52,7 @@ class DotsAbortCallback(Protocol):
 class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
     model_name = "dots.tts"
     context_length = 2048
+    supports_breakable_prefill_cuda_graph = True
 
     def __init__(
         self,
@@ -97,6 +102,14 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
             "disable_cuda_graph": True,
+            "cuda_graph_backend_prefill": (
+                CudaGraphBackend.BREAKABLE
+                if current_platform.is_cuda()
+                else CudaGraphBackend.DISABLED
+            ),
+            "cuda_graph_bs_prefill": build_default_prefill_cuda_graph_bs(
+                self.context_length
+            ),
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
             "enable_torch_compile": False,

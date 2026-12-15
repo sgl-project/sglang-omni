@@ -17,10 +17,10 @@ stages:
       optimize: true
     engine:
       mem_fraction_static: 0.20
-      # When raising max_running_requests, set cuda_graph_max_bs at least as high or set disable_cuda_graph to true.
-      max_running_requests: 1
+      # Raise both limits together when the acoustic KV pools fit in device memory.
+      max_running_requests: 8
       disable_cuda_graph: false
-      cuda_graph_max_bs: 1
+      cuda_graph_max_bs: 8
   vocoder:
     factory:
       optimize: true

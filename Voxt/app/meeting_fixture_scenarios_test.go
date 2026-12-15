@@ -94,6 +94,7 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 	}{
 		{"system-silent", meeting.ProblemKeySystemSilent, meeting.ModeMeeting},
 		{"live-backlog", meeting.ProblemKeyLiveBacklog, meeting.ModeMeeting},
+		{"speaker-stopped", meeting.ProblemKeySpeakerStopped, meeting.ModeMeeting},
 		{"disk-low", meeting.ProblemKeyDiskLow, meeting.ModeMeeting},
 		{"helper-old", meeting.ProblemKeyHelperOld, meeting.ModeMeeting},
 		{"track-degraded-mic", meeting.ProblemKeyTrackDegraded + string(meeting.SourceMic), meeting.ModeSubtitles},
