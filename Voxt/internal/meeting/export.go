@@ -108,7 +108,7 @@ func SegmentsForExport(segs []Segment) []ExportSegment {
 	for _, s := range segs {
 		out = append(out, ExportSegment{
 			Start:       s.Start,
-			Speaker:     s.Speaker,
+			Speaker:     s.confirmedSpeaker(),
 			Text:        s.Text,
 			Translation: s.Translation,
 		})

@@ -45,6 +45,20 @@ python -m sglang_omni.cli serve \
 
 The [MiniCPM-o installation notes](../other_platforms/installation_npu.md#minicpm-o) list the tested software versions and explain how the encoders use NPU streams.
 
+For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured `speech.n_timesteps`. The example uses the default of five steps to match the performance measurements.
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 \
+    --variant session --enable-realtime --port 8000 \
+    --speech.dtype float32 --speech.n_timesteps 5 \
+    --speech.enable_chunk_npu_graph true \
+    --speech.env.PER_STREAM_QUEUE 1 --speech.env.TASK_QUEUE_ENABLE 1 \
+    --speech.env.ASCEND_LAUNCH_BLOCKING 0
+```
+
+Speech records graphs at startup for a single stream with a history no longer than the default voice's prompt plus the bounded streaming tail. Longer histories and wider batches run eagerly. The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, omit the flag or set it to false and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.
+
 ### Send a chat request
 
 ```bash
@@ -91,6 +105,10 @@ python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 ```
 
 Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**; the camera can be turned on during the call. Open the page through `localhost`, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-minicpm-o).
+
+### Partial audio delivery
+
+Set `--speech.stream_decode_chunks true --speech.deliver_partial_audio true` with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.
 
 ### Realtime-Venus checkpoints
 

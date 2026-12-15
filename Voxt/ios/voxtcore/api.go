@@ -104,18 +104,41 @@ type ProcessResult struct {
 	LatencyMillis    int64 `json:"latencyMillis"`
 }
 
-// SpeechRequest is one recording for a remote, OpenAI-compatible speech
-// service (/v1/audio/transcriptions).
+// SpeechRequest is one recording for a remote speech service (any preset
+// in providers.SpeechPresets; defaults to openai when Preset is empty).
 type SpeechRequest struct {
 	// Path is a WAV file the app wrote.
 	Path     string `json:"path"`
+	Preset   string `json:"preset,omitempty"`
 	Endpoint string `json:"endpoint,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Key      string `json:"key,omitempty"`
+	AppID    string `json:"appID,omitempty"`
 	Language string `json:"language,omitempty"`
 	Prompt   string `json:"prompt,omitempty"`
 	// Terms become the request's hints.
 	Terms []Term `json:"terms,omitempty"`
+}
+
+// SpeechProvider is a remote speech service setup for connection testing.
+type SpeechProvider struct {
+	Preset   string `json:"preset"`
+	Endpoint string `json:"endpoint,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Key      string `json:"key,omitempty"`
+	AppID    string `json:"appID,omitempty"`
+}
+
+// SpeechPreset is a remote speech service the settings offer.
+type SpeechPreset struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Endpoint     string   `json:"endpoint,omitempty"`
+	Models       []string `json:"models,omitempty"`
+	DefaultModel string   `json:"defaultModel,omitempty"`
+	KeyOptional  bool     `json:"keyOptional,omitempty"`
+	AppID        bool     `json:"appID,omitempty"`
+	KeyURL       string   `json:"keyURL,omitempty"`
 }
 
 // SpeechResult is the recognised text.
