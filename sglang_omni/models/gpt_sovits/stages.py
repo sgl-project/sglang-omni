@@ -752,6 +752,9 @@ def create_vocoder_executor(
                         generators=generators,
                     )
                 if state.stream is not None and state.stream.emit_chunks:
+                    # note (XXXXRT666): wake the CPU frontend only after the first audio chunk leaves this process over ZMQ, avoiding GIL contention on TTFB.
+                    on_sent = state.resume_frontend
+                    state.resume_frontend = None
                     scheduler.outbox.put(
                         OutgoingMessage(
                             request_id=payloads[0].request_id,
@@ -760,6 +763,7 @@ def create_vocoder_executor(
                                 decoded, synthesizer.sample_rate
                             ),
                             metadata={"modality": "audio"},
+                            on_sent=on_sent,
                         )
                     )
                 elif state.stream is not None and prefix:

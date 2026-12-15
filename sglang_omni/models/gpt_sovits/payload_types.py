@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import torch
@@ -14,6 +13,7 @@ from sglang_omni.models.gpt_sovits.sovits.config import (
     V5_FEATURE_FRAME_STRIDE,
     V5_REFERENCE_FRAMES,
 )
+from sglang_omni.scheduling.message import StreamSentCallback
 
 
 @dataclass
@@ -49,7 +49,7 @@ class GPTSoVITSState:
     flow_steps: int | None
     guidance_rate: float | None
     vocoder_reference_key: str | None = None
-    resume_frontend: Callable[[], None] | None = None
+    resume_frontend: StreamSentCallback | None = None
     ready_sentences: int = 0
     stream: SentenceStream | None = None
     stream_event: torch.cuda.Event | None = None

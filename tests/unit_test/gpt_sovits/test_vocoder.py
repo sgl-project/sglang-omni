@@ -929,3 +929,39 @@ def test_vocoder_pipelines_non_streaming_batches_into_single_wav_result(
     )
     assert synthesizers[0].batch_sizes == [2, 2, 1]
     assert not state.stream.waveforms
+
+
+@pytest.mark.parametrize("first_sentence_codes", [[1, 2], []])
+def test_vocoder_defers_frontend_resume_until_first_stream_chunk_is_sent(
+    synthesizers: tuple[RecordingSynthesizer, RecordingV5Synthesizer],
+    tmp_path: Path,
+    first_sentence_codes: list[int],
+) -> None:
+    """When sentence one emits audio, frontend resume moves onto the chunk's on_sent callback; an empty first sentence resumes immediately."""
+    scheduler = stages.create_vocoder_executor(
+        checkpoint_directory(tmp_path, "v2ProPlus"),
+        device="cpu",
+        **vocoder_factory_arguments("float32"),
+    )
+    payload = vocoder_payload(first_sentence_codes, "v2ProPlus")
+    state = payload.data
+    assert isinstance(state, GPTSoVITSState)
+    state.stream = SentenceStream(emit_chunks=True)
+    state.ready_sentences = 1
+    resumed: list[str] = []
+    state.resume_frontend = lambda: resumed.append("resumed")
+
+    item = StreamItem(chunk_id=0, data=payload, from_stage="tts_engine")
+    scheduler.inbox.put(IncomingMessage("r", "stream_chunk", item))
+    scheduler.next_message()
+
+    assert state.resume_frontend is None
+    if first_sentence_codes:
+        assert resumed == []
+        chunk = scheduler.outbox.get_nowait()
+        assert chunk.type == "stream" and chunk.on_sent is not None
+        chunk.on_sent()
+        assert resumed == ["resumed"]
+    else:
+        assert scheduler.outbox.empty()
+        assert resumed == ["resumed"]

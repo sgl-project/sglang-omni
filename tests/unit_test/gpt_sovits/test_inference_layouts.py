@@ -11,16 +11,31 @@ from sglang_omni.models.gpt_sovits.encoders.speaker_verification import (
     ERes2NetV2,
     ERes2NetV2Config,
 )
-from sglang_omni.models.gpt_sovits.sovits.config import SoVITSConfig, SoVITSVersion
-from sglang_omni.models.gpt_sovits.sovits.decoder import Generator, ResidualBlock
+from sglang_omni.models.gpt_sovits.sovits.config import (
+    V5_FEATURE_FRAME_STRIDE,
+    SoVITSConfig,
+    SoVITSVersion,
+)
+from sglang_omni.models.gpt_sovits.sovits.decoder import (
+    Generator,
+    ResidualBlock,
+    padded_lengths,
+)
 from sglang_omni.models.gpt_sovits.sovits.synthesizer import (
     SPEAKER_EMBEDDING_CHANNELS,
     STYLE_FREQUENCY_BINS,
     PriorGraph,
     SoVITSSynthesizer,
     VoiceReference,
+    batch_content,
 )
 from sglang_omni.models.gpt_sovits.sovits.text_encoder import MultiHeadAttention
+from sglang_omni.models.gpt_sovits.sovits_v5.synthesizer import (
+    ContentFeatureGraph,
+    SoVITSV5Config,
+    SoVITSV5Synthesizer,
+)
+from sglang_omni.models.gpt_sovits.sovits_v5.vocoder import VocoderConfig
 from sglang_omni.utils.channels_last_conv import channels_last_weight
 
 LATENT_CHANNELS = 16
@@ -346,6 +361,92 @@ def test_prior_graph_masks_stale_rows_and_reuses_the_seeded_noise() -> None:
     for direct, before, after in zip(expected, saved, actual, strict=True):
         assert torch.equal(before, after)
         torch.testing.assert_close(direct, after, rtol=0.002, atol=0.001)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="NVIDIA CUDA required",
+)
+@pytest.mark.parametrize("shared_voice", [True, False])
+@torch.inference_mode()
+def test_v5_content_feature_graph_matches_eager_and_masks_stale_rows(
+    shared_voice: bool,
+) -> None:
+    torch.manual_seed(173)
+    config = SoVITSV5Config(
+        version="v5turbo",
+        sampling_rate=32000,
+        filter_length=2048,
+        hop_length=640,
+        win_length=2048,
+        inter_channels=16,
+        hidden_channels=16,
+        filter_channels=32,
+        n_heads=2,
+        n_layers=2,
+        kernel_size=3,
+        gin_channels=512,
+    )
+    vocoder = VocoderConfig(
+        resblock_kernel_sizes=[3],
+        resblock_dilation_sizes=[[1, 3, 5]],
+        upsample_rates=[2],
+        upsample_initial_channel=16,
+        upsample_kernel_sizes=[4],
+    )
+    model = SoVITSV5Synthesizer(config, vocoder).cuda().eval()
+    model.quantizer.codebook.normal_()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    graph = ContentFeatureGraph(
+        model, 4, 64, 32, stream, torch.cuda.graph_pool_handle()
+    )
+    torch.cuda.current_stream().wait_stream(stream)
+
+    def run_content(
+        semantic_lengths: list[int],
+        phone_lengths: list[int],
+        *,
+        speed: float = 1.0,
+    ) -> torch.Tensor:
+        batch = batch_content(
+            [torch.arange(length, device="cuda") for length in semantic_lengths],
+            [torch.arange(length, device="cuda") for length in phone_lengths],
+        )
+        voice_rows = 1 if shared_voice else len(semantic_lengths)
+        timbre_embedding = torch.linspace(
+            -0.5,
+            0.5,
+            voice_rows * config.gin_channels,
+            device="cuda",
+        ).view(voice_rows, config.gin_channels, 1)
+        conditioning = model.wns1.enc.cond_layer(timbre_embedding)
+        mel_lengths = padded_lengths(
+            [frames * V5_FEATURE_FRAME_STRIDE for frames in batch.content_lengths],
+            batch.semantic_ids.device,
+        )
+        return model.content_features(
+            batch, timbre_embedding, conditioning, speed, mel_lengths
+        )
+
+    expected = run_content([9, 3], [7, 4])
+    model.content_graphs = [graph]
+    saved = run_content([9, 3], [7, 4])
+    run_content([32, 25, 28, 31], [30, 18, 22, 29])
+    actual = run_content([9, 3], [7, 4])
+
+    assert torch.equal(saved, actual)
+    for row, frames in enumerate((36, 12)):
+        torch.testing.assert_close(
+            actual[row, :, :frames],
+            expected[row, :, :frames],
+            rtol=0.002,
+            atol=0.001,
+        )
+    # Speed != 1.0 and widths beyond capacity must fall back cleanly to eager.
+    assert run_content([9, 3], [7, 4], speed=1.25).shape[-1] == 30
+    assert run_content([36], [10]).shape[-1] == 144
 
 
 @pytest.mark.parametrize(
