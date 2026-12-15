@@ -76,10 +76,10 @@ func historyDeleteDialog(c *ui.Context, local *historyLocalUI, actions historyAc
 		ui.Text(c, i18n.T("Its text and recording will be deleted. This cannot be undone."))
 	}, func() {
 		ui.Spacer(c)
-		if ui.Button(c.Key("hist-del-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
+		if ui.Button(c.Key("hist-del-cancel"), i18n.T("Cancel")).Clicked() {
 			local.delAsk = false
 		}
-		if recordButton(c.Key("hist-del-ok"), i18n.T("Delete")).Clicked() {
+		if recordButton(c.Key("hist-del-ok"), i18n.T("Delete")).AutoFocus().Clicked() {
 			local.delAsk = false
 			actions.deleteHistoryEntry(local.delID)
 		}

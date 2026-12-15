@@ -209,9 +209,29 @@ func TestHistoryRowKeys(t *testing.T) {
 	tt.Key(0, ui.KeyBackspace)
 	frames(tt)
 	if !a.histUI.delAsk || a.histUI.delID != histInserted {
-		t.Errorf("⌫ asked %v for %q", a.histUI.delAsk, a.histUI.delID)
+		t.Fatalf("⌫ asked %v for %q", a.histUI.delAsk, a.histUI.delID)
 	}
-	click(t, tt, "Cancel")
+	tt.Key(0, ui.KeyEscape)
+	frames(tt)
+	if a.histUI.delAsk {
+		t.Fatal("Escape left the confirmation open")
+	}
+	_, err := a.lib.store.History().Get(context.Background(), histInserted)
+	if err != nil {
+		t.Fatalf("Escape did not keep the entry: %v", err)
+	}
+	click(t, tt, "Let's move the design review to Thursday afternoon.")
+	tt.Key(0, ui.KeyDelete)
+	frames(tt)
+	if !a.histUI.delAsk || a.histUI.delID != histInserted {
+		t.Fatalf("Delete asked %v for %q", a.histUI.delAsk, a.histUI.delID)
+	}
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	_, err = a.lib.store.History().Get(context.Background(), histInserted)
+	if a.histUI.delAsk || !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("Enter did not confirm Delete: open %v, entry %v", a.histUI.delAsk, err)
+	}
 	// No text at all: ⌘C copies nothing.
 	tt.SetClipboard("before")
 	click(t, tt, "asr.accurate: the speech server stopped answering (15s)")

@@ -504,28 +504,60 @@ func TestHistoryDetailLongTextLaysOutOnce(t *testing.T) {
 }
 
 func TestHistoryDelete(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	seedHistory(t, a)
-	a.navigate("/history")
-	click(t, tt, "明天上午十点的站会改到线上，链接我稍后发到群里。")
-	click(t, tt, "Delete entry…")
-	if !a.histUI.delAsk || !has(tt, "Delete this entry?") {
-		t.Fatalf("no confirmation: %q", firstTexts(tt))
-	}
-	click(t, tt, "Cancel")
-	if _, err := a.lib.store.History().Get(context.Background(), histCard); err != nil {
-		t.Fatalf("Cancel deleted it: %v", err)
-	}
-	click(t, tt, "Delete entry…")
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatal(err)
-	}
-	frames(tt)
-	if _, err := a.lib.store.History().Get(context.Background(), histCard); !errors.Is(err, core.ErrNotFound) {
-		t.Fatalf("still there: %v", err)
-	}
-	if a.histUI.sel != "" || len(a.hist.list) != 3 || has(tt, "明天上午十点的站会改到线上，链接我稍后发到群里。") {
-		t.Errorf("after Delete: selected %q, %v", a.histUI.sel, historyIDs(a))
+	for _, test := range []struct {
+		name, button           string
+		key                    ui.Key
+		cancelFocused, deleted bool
+	}{
+		{name: "click delete", button: "Delete", deleted: true},
+		{name: "enter", key: ui.KeyEnter, deleted: true},
+		{name: "escape", key: ui.KeyEscape},
+		{name: "enter on cancel", key: ui.KeyEnter, cancelFocused: true},
+		{name: "click cancel", button: "Cancel"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, _, tt := newTestApp(t)
+			seedHistory(t, a)
+			a.navigate("/history")
+			row := "明天上午十点的站会改到线上，链接我稍后发到群里。"
+			click(t, tt, row)
+			click(t, tt, "Delete entry…")
+			if !a.histUI.delAsk || !has(tt, "Delete this entry?") {
+				t.Fatalf("no confirmation: %q", firstTexts(tt))
+			}
+			if test.cancelFocused {
+				tt.Key(ui.Shift, ui.KeyTab)
+				frames(tt)
+				if !tt.Focused("Cancel") {
+					t.Fatal("Shift+Tab did not focus Cancel")
+				}
+			}
+			if test.button != "" {
+				click(t, tt, test.button)
+			} else {
+				tt.Key(0, test.key)
+				frames(tt)
+			}
+			if a.histUI.delAsk || has(tt, "Delete this entry?") {
+				t.Fatal("confirmation stayed open")
+			}
+			_, err := a.lib.store.History().Get(context.Background(), histCard)
+			if test.deleted {
+				if !errors.Is(err, core.ErrNotFound) {
+					t.Fatalf("entry was not deleted: %v", err)
+				}
+				if a.histUI.sel != "" || len(a.hist.list) != 3 || has(tt, row) {
+					t.Errorf("after Delete: selected %q, %v", a.histUI.sel, historyIDs(a))
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("cancel did not keep the entry: %v", err)
+				}
+				if a.histUI.sel != histCard || len(a.hist.list) != 4 || !has(tt, row) {
+					t.Errorf("after cancel: selected %q, %v", a.histUI.sel, historyIDs(a))
+				}
+			}
+		})
 	}
 }
 
