@@ -187,6 +187,14 @@ CI_STAGES: tuple[CiStage, ...] = (
         preset_by_model_label={},
         random_presets=(),
     ),
+    CiStage(
+        name="npu",
+        label="run-npu-ci",
+        workflow="NPU CI",
+        runs_pr_test=True,
+        preset_by_model_label={},
+        random_presets=(),
+    ),
 )
 MPS_CONFIG_BY_PRESET = {
     "higgs": "examples/mps_dp/configs/higgs_h100_dp3.yaml",
@@ -268,6 +276,11 @@ def select_workflows(labels: frozenset[str]) -> frozenset[str]:
         return stage_workflows | {OMNI_CI_WORKFLOW}
     else:
         return stage_workflows
+
+
+def is_lint_only_selection(labels: frozenset[str]) -> bool:
+    """Whether lint is the only selected CI work, so no protected stage runs."""
+    return RUN_LINT_ONLY_LABEL in labels and not select_workflows(labels)
 
 
 def build_labels_by_target() -> dict[str, frozenset[str]]:

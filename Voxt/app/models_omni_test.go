@@ -213,11 +213,22 @@ func TestOmniDraft(t *testing.T) {
 func TestOmniSharedDraftOldProviderDoesNotUseDeletedDraft(t *testing.T) {
 	log := fakeOmni(t, omnitest.Opts{})
 	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRAccurate, models.ASRAccurateDraft, models.VADSilero}})
-	provider, err := a.openOmniASR(context.Background(), models.ASRAccurate, a.models.Dir(models.ASRAccurate))
+	dir := a.models.Dir(models.ASRAccurate)
+	provider, err := a.openOmniASR(context.Background(), models.ASRAccurate, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	draft := a.models.Dir(models.ASRAccurateDraft)
+	// Opening the provider warms it with the still-installed draft. Only its relaunch must omit it.
+	launches := func() []omnitest.Record {
+		return slices.DeleteFunc(omnitest.Of(omnitest.Records(log), "launch"), func(r omnitest.Record) bool {
+			return !slices.Contains(r.Args, dir)
+		})
+	}
+	a.pump("the speech server warm-up", func() bool { return len(launches()) == 1 })
+	if !slices.Contains(launches()[0].Args, draft) {
+		t.Fatal("the initial launch did not use the installed draft")
+	}
 	if _, err := a.localLib.Delete(context.Background(), models.ASRAccurateDraft, fammodels.ThisApp); err != nil {
 		t.Fatal(err)
 	}
@@ -233,10 +244,8 @@ func TestOmniSharedDraftOldProviderDoesNotUseDeletedDraft(t *testing.T) {
 	if result.Text == "" {
 		t.Fatal("no transcript after the draft was deleted")
 	}
-	for _, record := range omnitest.Of(omnitest.Records(log), "launch") {
-		if slices.Contains(record.Args, draft) {
-			t.Errorf("a later launch used the deleted draft: %v", record.Args)
-		}
+	if got := launches(); len(got) != 2 || slices.Contains(got[1].Args, "--draft-model-path") {
+		t.Errorf("expected one relaunch without the deleted draft, got %v", got)
 	}
 }
 

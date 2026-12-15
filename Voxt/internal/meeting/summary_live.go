@@ -47,13 +47,15 @@ type liveSummary struct {
 	mode     string
 	every    time.Duration
 	template string
-	language string
-	chars    int // settings.MeetingTuning.SummaryChars, which the warm-up's prompt carries as the summary's
+	name     func([]Segment) string // names the summary's language from the lines so far (Manager.mainLanguage)
+	language string                 // keep the first concrete language for later turns
+	chars    int                    // settings.MeetingTuning.SummaryChars, which the warm-up's prompt carries as the summary's
 	ctx      context.Context
 	cancel   context.CancelFunc
 
 	mu     sync.Mutex
 	lines  []Segment     // the lines recognised while it records
+	sent   []summaryLine // the corrected lines actually included in earlier turns
 	from   time.Duration // where the part not asked yet starts
 	asked  int           // parts asked
 	parts  []Summary     // append: each part's summary, in order
@@ -62,15 +64,26 @@ type liveSummary struct {
 	conv   conversation
 }
 
+type summaryLine struct {
+	source  Source
+	startMS int64
+	speaker string
+	text    string
+}
+
+func summaryInput(l Segment) summaryLine {
+	return summaryLine{l.Source, l.Start.Milliseconds(), l.Speaker, strings.TrimSpace(l.Text)}
+}
+
 // newLiveSummary is the summary asked while it records, nil when t asks
 // for none.
-func newLiveSummary(t settings.MeetingTuning, template, language string) *liveSummary {
+func newLiveSummary(t settings.MeetingTuning, template string, name func([]Segment) string) *liveSummary {
 	if t.SummaryLive != summaryLiveWarm && t.SummaryLive != summaryLiveNotes && t.SummaryLive != summaryLiveAppend {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &liveSummary{mode: t.SummaryLive, every: time.Duration(settings.Or(t.SummaryLiveMinutes, summaryLiveMinutes)) * time.Minute,
-		template: template, language: language, chars: t.SummaryChars, ctx: ctx, cancel: cancel}
+		template: template, name: name, chars: t.SummaryChars, ctx: ctx, cancel: cancel}
 }
 
 func (s *liveSummary) feed(segs []Segment) {
@@ -114,6 +127,18 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 		byStart := func(a, b Segment) int { return int(a.Start - b.Start) }
 		slices.SortStableFunc(sofar, byStart)
 		slices.SortStableFunc(part, byStart)
+		if s.mode != summaryLiveWarm {
+			for _, l := range part {
+				s.sent = append(s.sent, summaryInput(l))
+			}
+		}
+		language := s.language
+		if language == "" {
+			language = s.name(sofar)
+			if language != transcriptLanguage {
+				s.language = language
+			}
+		}
 		before, done := s.tail, make(chan struct{})
 		s.tail = done
 		go func() {
@@ -127,10 +152,10 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 			}
 			if s.mode == summaryLiveWarm {
 				_, _ = chat.Chat(s.ctx, llm.Request{MaxTokens: 1, Messages: []llm.Message{{Role: llm.User,
-					Content: RenderSummaryPrompt(s.template, s.language, TranscriptRecord(sofar, nil), settings.Or(s.chars, SummaryChars(to)))}}})
+					Content: RenderSummaryPrompt(s.template, language, TranscriptRecord(sofar, nil), settings.Or(s.chars, SummaryChars(to)))}}})
 				return
 			}
-			answer, err := s.turn(s.ctx, chat, fmt.Sprintf(liveSummaryPart, n, partClock(from))+RenderSummaryPrompt(s.template, s.language, TranscriptRecord(part, nil), 0), nil)
+			answer, err := s.turn(s.ctx, chat, fmt.Sprintf(liveSummaryPart, n, partClock(from))+RenderSummaryPrompt(s.template, language, TranscriptRecord(part, nil), 0), nil)
 			sum, perr := ParseSummary(answer)
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -181,44 +206,40 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 		}
 	}
 	s.mu.Lock()
-	from, asked, failed, parts := s.from, s.asked, s.failed, slices.Clone(s.parts)
+	from, asked, failed, parts, language := s.from, s.asked, s.failed, slices.Clone(s.parts), s.language
+	sent := s.sent
 	s.mu.Unlock()
 	if s.mode == summaryLiveWarm || asked == 0 || failed { // warm: the cache is the service's, once the last warm-up is in
 		return Summary{}, false
 	}
-	// A line before the last part that was not recognised while it recorded
-	// (a track left to the final pass, as the system track with MTD, or the
-	// audio after a gap) is in no part: the whole meeting goes in one request.
-	s.mu.Lock()
-	fed := map[Source]map[int64]bool{}
-	for _, l := range s.lines {
-		if fed[l.Source] == nil {
-			fed[l.Source] = map[int64]bool{}
-		}
-		fed[l.Source][l.Start.Milliseconds()] = true
-	}
-	s.mu.Unlock()
-	for _, l := range segs {
-		if l.Start < from && !fed[l.Source][l.Start.Milliseconds()] {
-			return Summary{}, false
-		}
-	}
-	var rest []Segment
+	// Live turns use anonymous labels. A new name or a changed attribution
+	// needs a fresh summary, even when the audio timestamps are identical.
+	n := 0
 	for _, l := range segs {
 		if l.Start >= from {
-			rest = append(rest, l)
+			break
 		}
+		if n >= len(sent) || sent[n] != summaryInput(l) || strings.TrimSpace(names[l.Speaker]) != "" {
+			return Summary{}, false
+		}
+		n++
 	}
-	record := TranscriptRecord(rest, names)
+	if n != len(sent) {
+		return Summary{}, false
+	}
+	if language == "" {
+		language = s.name(segs)
+	}
+	record := TranscriptRecord(segs[n:], names)
 	if s.mode == summaryLiveNotes {
-		answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryWhole, partClock(from))+RenderSummaryPrompt(s.template, s.language, record, chars), draft)
+		answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryWhole, partClock(from))+RenderSummaryPrompt(s.template, language, record, chars), draft)
 		if err != nil {
 			return Summary{}, false
 		}
 		sum, err := ParseSummary(answer)
 		return sum, err == nil
 	}
-	answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryLast, partClock(from))+RenderSummaryPrompt(s.template, s.language, record, 0), nil)
+	answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryLast, partClock(from))+RenderSummaryPrompt(s.template, language, record, 0), nil)
 	if err != nil {
 		return Summary{}, false
 	}
