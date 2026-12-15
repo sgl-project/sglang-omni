@@ -615,7 +615,11 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
                 )
             )
         )
-        model_worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
+        model_worker = SimpleNamespace(
+            model_runner=SimpleNamespace(
+                model=model, attn_backend=None, decode_cuda_graph_runner=None
+            )
+        )
         return True, (
             model_worker,
             object(),
