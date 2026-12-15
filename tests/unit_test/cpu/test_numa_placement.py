@@ -708,8 +708,8 @@ def test_cpu_thread_plan_is_bounded_by_the_node_budget_and_quota(
 
 @pytest.mark.parametrize(
     ("cpu_quota", "expected"),
-    [(None, 32), (28, 4)],
-    ids=["node_cores_not_host_share", "cpu_quota_share"],
+    [(None, 32), (64, 32), (28, 14)],
+    ids=["node_cores_not_host_share", "quota_covers_the_engines", "quota_share"],
 )
 def test_cpu_thread_plan_gives_an_engine_its_reserved_cores(
     monkeypatch, cpu_quota, expected
@@ -721,18 +721,24 @@ def test_cpu_thread_plan_gives_an_engine_its_reserved_cores(
         "current_platform",
         SimpleNamespace(
             get_process_thread_budget=lambda: 32,
-            get_process_reserved_threads=lambda name: 32 if name == "p0" else None,
+            get_process_reserved_threads=lambda name: (
+                32 if name in ("p0", "p1") else None
+            ),
             plan_process_placement=lambda _specs: None,
         ),
     )
+    # Two engines beside five light workers, as in Qwen3-Omni; the quota is split between the engines only.
     specs = [
-        StageWorkerProcessSpec(f"p{i}", [StageLaunchConfig(f"s{i}")]) for i in range(7)
+        StageWorkerProcessSpec(
+            f"p{i}", [StageLaunchConfig(f"s{i}", holds_kv_cache=i < 2)]
+        )
+        for i in range(7)
     ]
 
     mp_runner.apply_cpu_thread_plan([SimpleNamespace(process_specs=specs)])
 
     # The host-wide share of 128 CPUs over 7 processes is 18.
-    assert [spec.cpu_threads for spec in specs] == [expected] + [18] * 6
+    assert [spec.cpu_threads for spec in specs] == [expected] * 2 + [18] * 5
 
 
 def test_planning_a_pipeline_forgets_earlier_placements(nodes) -> None:
@@ -748,7 +754,7 @@ def test_planning_a_pipeline_forgets_earlier_placements(nodes) -> None:
     ("pinned_env", "other_workers", "auto_node"),
     [
         ({_BIND: "0-9"}, 1, 2),
-        ({_MAP: "pinned=0"}, 1, 3),
+        ({_MAP: "pinned=0"}, 1, 2),
         ({_MAP: "pinned=0", _BIND: "20-29"}, 0, 0),
     ],
     ids=["explicit_bind", "numa_map", "numa_map_beside_explicit_bind"],
@@ -761,6 +767,7 @@ def test_planning_reserves_the_nodes_a_later_worker_pins(
     platform = CPUOmniPlatform()
     pinned = _spawn_spec(pinned_env)
     pinned.process_name = "pinned"
+    pinned.stage_specs[0].stage_name = "pinned"
 
     platform.plan_process_placement(
         [_spawn_spec({}) for _ in range(other_workers)] + [pinned]
@@ -893,6 +900,63 @@ def test_node_share_counts_only_the_kv_workers_on_the_node(nodes, monkeypatch) -
             platform.get_process_reserved_threads(spec.process_name)
             == expected_threads[spec.process_name]
         )
+
+
+def test_a_stage_gpu_its_own_env_map_overrides_is_left_free(monkeypatch) -> None:
+    """--talker_ar.gpu 1 beneath a stage env map talker_ar=0 must not keep node 1 from the thinker."""
+    topology = {0: "0-15", 1: "16-31"}
+    monkeypatch.setattr(cpu_numa, "numa_nodes", lambda: dict(topology))
+    monkeypatch.setattr(
+        cpu_numa,
+        "read_lscpu",
+        lambda: [
+            (cpu, cpu, 0, node)
+            for node, ids in topology.items()
+            for cpu in cpu_numa.parse_cpu_list(ids)
+        ],
+    )
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.delenv(_MAP, raising=False)
+    thinker = _spawn_spec({})
+    thinker.process_name = "thinker"
+    thinker.stage_specs[0].stage_name = "thinker"
+    thinker.stage_specs[0].holds_kv_cache = True
+    talker = _spawn_spec({cpu_numa.STAGE_NODES_ENV: "1", _MAP: "talker_ar=0"})
+    talker.process_name = "talker_ar"
+    talker.stage_specs[0].stage_name = "talker_ar"
+    talker.stage_specs[0].holds_kv_cache = True
+    platform = CPUOmniPlatform()
+
+    platform.plan_process_placement([thinker, talker])
+
+    assert platform.numa_plan.nodes_by_process_name == {
+        "talker_ar": [0],
+        "thinker": [1],
+    }
+
+
+def test_only_kv_workers_sharing_a_node_are_warned_about(
+    nodes, monkeypatch, caplog
+) -> None:
+    """Light workers are not pinned per core, so only a second engine on a node is worth a warning."""
+    monkeypatch.delenv(_BIND, raising=False)
+    monkeypatch.delenv(_MAP, raising=False)
+    numa_map = {_MAP: "a=0,b=0,c=0,d=0"}
+    specs = [_spawn_spec(numa_map) for _ in range(4)]
+    for spec, name in zip(specs, "abcd"):
+        spec.process_name = name
+        spec.stage_specs[0].stage_name = name
+    specs[0].stage_specs[0].holds_kv_cache = True
+    specs[2].stage_specs[0].holds_kv_cache = True
+
+    with caplog.at_level("WARNING"):
+        CPUOmniPlatform().plan_process_placement(specs)
+
+    warnings = [
+        r.getMessage() for r in caplog.records if "shares NUMA" in r.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("KV worker c shares NUMA node 0 with KV worker(s) a;")
 
 
 def test_only_stages_the_user_gave_a_static_fraction_keep_sglang_sizing() -> None:

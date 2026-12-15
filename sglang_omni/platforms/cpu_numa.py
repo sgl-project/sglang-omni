@@ -180,8 +180,9 @@ class NumaPlacementPlan:
         node_ids = sorted(topology)
         user_map = {**self.stage_nodes, **env_map}
         group = ",".join(stage_names)
+        # Planning reserves the nodes each stage resolves to; a command-line node another stage's env overrides is not one.
         reserved = self.mapped_nodes | {
-            node for nodes in user_map.values() for node in nodes
+            node for nodes in env_map.values() for node in nodes
         }
         free_nodes = [n for n in node_ids if n not in reserved] or node_ids
         by_load = sorted(free_nodes, key=lambda n: (self.node_usage[n], n))
@@ -247,24 +248,55 @@ class NumaPlacementPlan:
             else:
                 pass
             node = next(iter(requested.values())) if requested else by_load[0]
-            if self.node_usage[node]:
-                logger.warning(
-                    f"Process {process_name} shares NUMA node {node} with another worker process; "
-                    f"their OMP threads are pinned to the same cores. Spread them with {NUMA_MAP_ENV}."
-                )
-            else:
-                pass
+            self.warn_kv_workers_sharing(process_name, node)
             self.node_usage[node] += 1
         self.nodes_by_process_name[process_name] = [node]
         return node
 
-    def reserve_mapped_nodes(self, env: Mapping[str, str]) -> None:
-        """Keep the nodes one worker's NUMA map names away from the automatic placement of the others; a worker with its own bind list ignores the map."""
+    def warn_kv_workers_sharing(self, process_name: str, node: int) -> None:
+        """Warn when a KV worker joins another on *node*; light workers are not pinned per core, so they are no concern. The caller holds the lock."""
+        if process_name not in self.kv_process_names:
+            return
+        else:
+            pass
+        peers = sorted(
+            name
+            for name, nodes in self.nodes_by_process_name.items()
+            if name in self.kv_process_names and node in nodes
+        )
+        splitting = [name for name in peers if name not in self.explicit_process_names]
+        overlapping = [name for name in peers if name in self.explicit_process_names]
+        if splitting:
+            logger.warning(
+                f"KV worker {process_name} shares NUMA node {node} with KV worker(s) {', '.join(splitting)}; "
+                f"their engines split its cores. Spread them with {NUMA_MAP_ENV}."
+            )
+        else:
+            pass
+        if overlapping:
+            logger.warning(
+                f"KV worker {process_name} shares NUMA node {node} with {', '.join(overlapping)}, whose own "
+                f"{THREADS_BIND_ENV} may pin the same cores. Spread them with {NUMA_MAP_ENV}."
+            )
+        else:
+            pass
+
+    def reserve_mapped_nodes(
+        self, env: Mapping[str, str], stage_names: Sequence[str]
+    ) -> None:
+        """Keep the nodes one worker's own stages are mapped to away from the automatic placement of the others; a worker with its own bind list ignores the map."""
         if env.get(THREADS_BIND_ENV):
             return
         else:
             pass
-        nodes = {node for ids in self.effective_numa_map(env).values() for node in ids}
+        numa_map = self.effective_numa_map(env)
+        nodes = {
+            node
+            for name in stage_names
+            for node in (
+                numa_map.get(name) or numa_map.get(logical_stage_name(name)) or ()
+            )
+        }
         with self.lock:
             self.mapped_nodes.update(nodes)
 

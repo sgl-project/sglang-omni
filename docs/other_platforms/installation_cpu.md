@@ -151,8 +151,8 @@ Each stage worker process is bound to one NUMA node. By default the launcher
 picks the least-used node for each process, and every tensor-parallel rank gets
 its own node. Tensor-parallel groups choose their nodes first, then the KV
 workers (the processes with an SGLang engine), before the other stages, so start
-order does not decide who shares. A warning is logged when
-there are more processes than nodes and two workers end up on the same node.
+order does not decide who shares. A warning is logged when two KV workers end
+up on the same node, since they then split its cores.
 
 `SGLANG_OMNI_CPU_NUMA_MAP` pins stages to nodes, using the node ids `lscpu`
 reports:
@@ -167,7 +167,9 @@ SGLANG_OMNI_CPU_NUMA_MAP="thinker=0+1,talker=2"
 ```
 
 Nodes named in the map are reserved, so other workers avoid them while free
-nodes remain, including nodes named in the `env` of any stage. A replica such as
+nodes remain, including nodes named in the `env` of any stage. Only the node a
+stage actually resolves to is reserved, so a `--<stage>.gpu` node that the
+stage's own map entry overrides stays free. A replica such as
 `talker@r0` uses its own map entry if it has one, otherwise the entry of its
 stage `talker`. A stage must list either one node or `tp_size` nodes, and an
 unknown node id is rejected at startup.
@@ -182,7 +184,9 @@ automatic placement still applies to them.
 Worker processes that hold a KV cache and land on the same node split its cores
 between them, so their engines never pin the same cores. Each such engine runs
 one OMP thread per core of its share rather than the host-wide equal share of
-all workers. Other workers on the node keep the whole node.
+all workers. Under a container CPU quota, such an engine is also capped to the
+quota divided by the number of KV workers, so light workers do not shrink it.
+Other workers on the node keep the whole node.
 
 Setting `SGLANG_CPU_OMP_THREADS_BIND` yourself overrides the placement for that
 worker, which still shares its nodes' memory with the other workers bound there.

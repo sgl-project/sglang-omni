@@ -305,6 +305,11 @@ def apply_cpu_thread_plan(groups: list[StageGroup]) -> dict[str, int]:
         host_share if platform_budget is None else min(platform_budget, host_share)
     )
     cpu_quota = cgroup_cpu_quota_count()
+    # Only engines run thread pools sized to their cores, so a CPU quota is split among them, as the container memory cap is.
+    kv_process_count = sum(
+        any(stage_spec.holds_kv_cache for stage_spec in spec.stage_specs)
+        for spec in process_specs
+    )
     plan = {}
     # note (Richard Wang): CPU-only processes stay near the GPUs the pipeline
     # uses, not every visible one, and are left alone when it uses none.
@@ -326,7 +331,9 @@ def apply_cpu_thread_plan(groups: list[StageGroup]) -> dict[str, int]:
         elif cpu_quota is None:
             process_threads = reserved_threads
         else:
-            process_threads = min(reserved_threads, max(1, cpu_quota // process_count))
+            process_threads = min(
+                reserved_threads, max(1, cpu_quota // max(1, kv_process_count))
+            )
         spec.cpu_threads = (
             process_threads
             if spec.cpu_affinity is None

@@ -89,7 +89,9 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
                 env.update(stage_spec.env_defaults)
             env = {**env, **os.environ}
             spec_envs.append((spec, env))
-            self.numa_plan.reserve_mapped_nodes(env)
+            self.numa_plan.reserve_mapped_nodes(
+                env, [stage_spec.stage_name for stage_spec in spec.stage_specs]
+            )
             self.numa_plan.claim_explicit_nodes(spec.process_name, env)
 
         # Tensor-parallel groups need several nodes at once, then KV workers take the free nodes so their engines do not share cores, whatever the start order.
