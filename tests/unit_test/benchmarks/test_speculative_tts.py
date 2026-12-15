@@ -13,6 +13,7 @@ from typing import Literal
 import pytest
 
 from benchmarks.benchmarker.data import RequestResult
+from benchmarks.benchmarker.results import InputCounts, Results, write_results
 from benchmarks.eval import speculative_sweep, speculative_tts
 from benchmarks.eval.speculative_sweep import parse_args
 from benchmarks.eval.speculative_workloads import WORKLOADS, LoadSettings, TtsWorkload
@@ -113,18 +114,23 @@ def test_tts_loads_read_every_repeat_and_keep_generation_timings(
 
     def transcribe(command: list[str], log_path: Path, *, check: bool) -> None:
         commands.append(command)
-        assert command[0] == "benchmarks.eval.benchmark_tts_seedtts"
-        assert "--transcribe-only" in command
-        assert "--generate-only" not in command
-        assert "--repeats" not in command
-        assert command[command.index("--asr-model-path") + 1] == "test-asr"
-        assert command[command.index("--lang") + 1] == language
+        assert command[:3] == ["benchmarks", "score", str(tmp_path)]
+        assert command[command.index("--metrics") + 1] == "wer"
+        assert command[command.index("--asr-base-url") + 1] == "http://127.0.0.1:8700"
+        assert command[command.index("--asr-model") + 1] == "test-asr"
+        assert command[command.index("--asr-concurrency") + 1] == "2"
+        assert not check
         # note (swsqy): ASR latency must never replace the synthesis timings.
-        (log_path.parent / "asr_speed_results.json").write_text(
-            json.dumps({"throughput_qps": 999.0, "latency_p95_s": 999.0})
-        )
+        for point_dir in tmp_path.glob("c*"):
+            (point_dir / "asr_speed_results.json").write_text(
+                json.dumps({"throughput_qps": 999.0, "latency_p95_s": 999.0})
+            )
 
-    monkeypatch.setattr(speculative_tts, "run_client", transcribe)
+    monkeypatch.setattr(
+        speculative_tts,
+        "run_client",
+        lambda *arguments, **keywords: transcribe(*arguments, **keywords) or 0,
+    )
     for concurrency in (1, 4):
         for repeat in range(1, repeats + 1):
             point_name = (
@@ -153,7 +159,7 @@ def test_tts_loads_read_every_repeat_and_keep_generation_timings(
         asr_concurrency=2,
         leg_dir=tmp_path,
     )
-    assert len(commands) == 2 * repeats
+    assert len(commands) == 1
     for measurement in loads:
         assert measurement.total_requests == 2 * repeats
         assert measurement.failed_requests == 0
@@ -187,9 +193,7 @@ def test_incomplete_repeat_cannot_hide_behind_valid_repeat(
 ) -> None:
     write_point(tmp_path / "c1_r1", concurrency=1, stream=True, outcome=outcome)
     write_point(tmp_path / "c1_r2", concurrency=1, stream=True)
-    monkeypatch.setattr(
-        speculative_tts, "run_client", lambda *arguments, **keywords: None
-    )
+    monkeypatch.setattr(speculative_tts, "run_client", lambda *arguments, **keywords: 0)
     workload = WORKLOADS["tts-seedtts-en"]
     assert isinstance(workload, TtsWorkload)
     loads = speculative_tts.measure_tts(
@@ -231,9 +235,7 @@ def test_mismatched_quality_samples_fail_instead_of_scoring_another_run(
     quality = json.loads(quality_path.read_text())
     quality["per_sample"][1]["id"] = "another-run"
     quality_path.write_text(json.dumps(quality))
-    monkeypatch.setattr(
-        speculative_tts, "run_client", lambda *arguments, **keywords: None
-    )
+    monkeypatch.setattr(speculative_tts, "run_client", lambda *arguments, **keywords: 0)
     workload = WORKLOADS["tts-seedtts-en"]
     assert isinstance(workload, TtsWorkload)
     with pytest.raises(ValueError, match="inconsistent TTS result coverage"):
@@ -252,6 +254,41 @@ def test_mismatched_quality_samples_fail_instead_of_scoring_another_run(
             asr_concurrency=2,
             leg_dir=tmp_path,
         )
+
+
+@pytest.mark.parametrize("returncode", [1, 2])
+def test_a_score_that_rated_nothing_is_read_but_a_crashed_one_stops_the_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, returncode: int
+) -> None:
+    write_point(tmp_path / "c1", concurrency=1, stream=False)
+    monkeypatch.setattr(
+        speculative_tts, "run_client", lambda *arguments, **keywords: returncode
+    )
+    workload = WORKLOADS["tts-seedtts-en"]
+    assert isinstance(workload, TtsWorkload)
+
+    def measure() -> list[object]:
+        return speculative_tts.measure_tts(
+            workload,
+            LoadSettings(
+                concurrencies=[1],
+                repeats=1,
+                warmup=False,
+                max_samples=2,
+                client_arguments=[],
+            ),
+            port=8700,
+            model_path="test-tts",
+            asr_model_path="test-asr",
+            asr_concurrency=2,
+            leg_dir=tmp_path,
+        )
+
+    if returncode == 1:
+        assert len(measure()) == 1
+    else:
+        with pytest.raises(RuntimeError, match="score exited 2"):
+            measure()
 
 
 @pytest.mark.parametrize(
@@ -311,27 +348,38 @@ def test_sweep_scores_all_legs_on_one_separate_asr_server_and_cleans_up(
             events.append(f"stop {model_path}")
 
     def client(command: list[str], log_path: Path, *, check: bool) -> None:
-        assert command[0] == "benchmarks.eval.benchmark_tts_seedtts"
-        assert command[command.index("--lang") + 1] == "en"
-        assert command[command.index("--model") + 1] == "test-tts"
-        assert command[command.index("--port") + 1] == str(server_ports[-1])
-        assert command[command.index("--output-dir") + 1] == str(log_path.parent)
-        assert "--use-existing-server" in command
-        assert "--stream" in command
-        assert check
-        if "--generate-only" in command:
+        server_url = f"http://127.0.0.1:{server_ports[-1]}"
+        if command[:2] == ["benchmarks", "run"]:
+            assert command[2] == "tts/seedtts-en"
+            assert command[command.index("--base-url") + 1] == server_url
+            assert command[command.index("--model") + 1] == "test-tts"
+            assert command[command.index("--output-dir") + 1] == str(log_path.parent)
+            assert command[command.index("--concurrency") + 1] == "1,2"
+            assert command[command.index("--repeats") + 1] == "2"
+            assert "--stream" in command
+            # note (wilsonzheng0327): a run exits 1 when a request failed, after saving every pass.
+            assert not check
             assert active_models == ["test-tts"]
-            assert "--measure-gpu-memory" in command
-            assert "--max-new-tokens" not in command
+            assert "--monitor" in command
+            assert "--max-tokens" not in command
             assert ("--warmup" in command) is not warmup
             if not warmup:
                 assert command[command.index("--warmup") + 1] == "0"
             else:
                 pass
             events.append(f"generate {log_path.parent.name}")
-            if failing_phase == "generation":
-                raise RuntimeError("generation failed")
-            else:
+            write_results(
+                Results(
+                    benchmark="tts/seedtts-en",
+                    provenance={},
+                    options={},
+                    inputs=InputCounts(sent=2, unique=2),
+                    partial=failing_phase == "generation",
+                    loads=[],
+                ),
+                log_path.parent,
+            )
+            if failing_phase != "generation":
                 for concurrency in (1, 2):
                     for repeat in (1, 2):
                         point_dir = log_path.parent / f"c{concurrency}_r{repeat}"
@@ -339,21 +387,33 @@ def test_sweep_scores_all_legs_on_one_separate_asr_server_and_cleans_up(
                         quality_path = point_dir / "wer_results.json"
                         quality_results[quality_path] = quality_path.read_text()
                         quality_path.unlink()
+            else:
+                pass
         else:
-            assert "--transcribe-only" in command
-            assert "--measure-gpu-memory" not in command
+            assert command[:3] == ["benchmarks", "score", str(log_path.parent)]
+            assert not check
             assert active_models == ["test-asr"]
-            assert command[command.index("--asr-model-path") + 1] == "test-asr"
+            assert command[command.index("--metrics") + 1] == "wer"
+            assert command[command.index("--asr-base-url") + 1] == server_url
+            assert command[command.index("--asr-model") + 1] == "test-asr"
             assert command[command.index("--asr-concurrency") + 1] == "3"
             events.append(f"transcribe {log_path.parent.relative_to(output_dir)}")
             if failing_phase == "transcription":
                 raise RuntimeError("transcription failed")
             else:
-                quality_path = log_path.parent / "wer_results.json"
-                quality_path.write_text(quality_results.pop(quality_path))
+                for quality_path in [
+                    path
+                    for path in quality_results
+                    if path.parent.parent == log_path.parent
+                ]:
+                    quality_path.write_text(quality_results.pop(quality_path))
 
     monkeypatch.setattr(speculative_sweep, "managed_omni_server", server)
-    monkeypatch.setattr(speculative_tts, "run_client", client)
+    monkeypatch.setattr(
+        speculative_tts,
+        "run_client",
+        lambda *arguments, **keywords: client(*arguments, **keywords) or 0,
+    )
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setattr(
         sys,
@@ -386,8 +446,12 @@ def test_sweep_scores_all_legs_on_one_separate_asr_server_and_cleans_up(
             "--stream",
         ],
     )
+    failure_messages = {
+        "generation": "stopped before every load finished",
+        "transcription": "transcription failed",
+    }
     if failing_phase is not None:
-        with pytest.raises(RuntimeError, match=f"{failing_phase} failed"):
+        with pytest.raises(RuntimeError, match=failure_messages[failing_phase]):
             speculative_sweep.main()
         assert not (output_dir / "summary.md").exists()
         assert not (output_dir / "sweep.json").exists()
@@ -412,12 +476,7 @@ def test_sweep_scores_all_legs_on_one_separate_asr_server_and_cleans_up(
             for name in leg_names
             for event in ("start test-tts", f"generate {name}", "stop test-tts")
         ]
-        transcriptions = [
-            f"transcribe {name}/c{concurrency}_r{repeat}"
-            for name in leg_names
-            for concurrency in (1, 2)
-            for repeat in (1, 2)
-        ]
+        transcriptions = [f"transcribe {name}" for name in leg_names]
         expected_events += (
             ["start test-asr"]
             + (
@@ -438,13 +497,14 @@ def test_sweep_scores_all_legs_on_one_separate_asr_server_and_cleans_up(
         ["--base-url", "http://another-server"],
         ["--base-u=http://another-server"],
         ["--model", "another-model"],
-        ["--max-concurrency", "99"],
+        ["--concurrency", "99"],
         ["--warmup", "0"],
-        ["--transcribe-only"],
-        ["--similarity-only"],
         ["--request-rate", "5"],
-        ["--asr-model-path", "another-asr"],
-        ["--testset", "another-dataset"],
+        ["--mixture", "4+2"],
+        ["--duration", "5"],
+        ["--no-monitor"],
+        ["--serve-config", "another.yaml"],
+        ["--dataset-source", "another-dataset"],
     ],
 )
 def test_tts_passthrough_cannot_override_driver_owned_settings(
@@ -469,15 +529,11 @@ def test_tts_passthrough_cannot_override_driver_owned_settings(
 @pytest.mark.parametrize(
     "client_arguments",
     [
-        ["--quantization", "fp8"],
-        ["--quantization=fp8"],
-        ["--quant=fp8"],
         ["--max-running-requests", "8"],
+        ["--max-running-requests=8"],
+        ["--max-run=8"],
         ["--max-queued-requests", "8"],
-        ["--cuda-graph-max-bs", "8"],
-        ["--server-config", "another.yaml"],
         ["--server-timeout", "30"],
-        ["--skip-gpu-cleanup"],
     ],
 )
 def test_tts_ignored_server_options_are_rejected_with_yaml_guidance(

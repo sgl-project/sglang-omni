@@ -58,7 +58,7 @@ See each model's cookbook for its transcription workflow.
 |---|---|
 | `json` | JSON object containing `text` |
 | `verbose_json` | JSON with `task="translate"`, text, duration, and segments |
-| `text` | Raw translated text with `text/plain` content type |
+| `text` | Translated text after model-specific cleanup, with `text/plain` content type |
 | `srt`, `vtt` | Whisper subtitles with model-derived segment timestamps |
 
 For a Whisper clip with translated text, `verbose_json` returns a segment spanning the clip and reports the source language by name when available. See [No-Speech and Language Probabilities](../cookbook/whisper_asr.md#no-speech-and-language-probabilities) for the optional confidence fields. Subtitle formats require a model adapter with real segment timestamps. An unsupported model returns HTTP 400 before inference.

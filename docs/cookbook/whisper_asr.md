@@ -100,6 +100,8 @@ the request minimal and use `response_format=json`.
 
 A multilingual transcription with no `language` detects it in one greedy decoder step before decoding the transcript. This works with greedy and beam search and with streamed transcription. A split upload with speech detects the language on the first chunk with speech and uses it for every chunk. English-only (`*.en`) checkpoints transcribe in English. In `verbose_json`, Whisper reports the source language by name, such as `french` for `fr`.
 
+Whisper removes timestamp markers from buffered `text` responses on both endpoints. For split transcriptions, it applies the same cleanup to the joined text.
+
 Both endpoints return HTTP 400 for streaming subtitles. Transcription also returns HTTP 400 for `srt` or `vtt` when the server splits a long upload. Use `verbose_json` for segment times based on those chunk boundaries.
 
 Prompt, task prefix, and output share Whisper's 448-token decoder context, so
