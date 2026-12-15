@@ -17,6 +17,8 @@ MODEL_PATH="$(
 )"
 ```
 
+For Intel XPU installation and launch, see the [Cohere Transcribe 2 Nano XPU recipe](../other_platforms/installation_xpu.md#cohere-transcribe-2-nano-speech-to-text-single-xpu).
+
 ## Server Configuration
 
 Start the server with the downloaded checkpoint:
@@ -204,7 +206,7 @@ The warm pass sends the same audio as the timed repeats, but the numbers do not 
 
 ## Known Limitations
 
-- The pipeline runs on CUDA GPUs only.
+- The pipeline runs on CUDA GPUs and Intel XPUs.
 - Only verbatim transcripts are served. The checkpoint's clean transcript mode, word timestamps and forced alignment are not exposed, so `srt` and `vtt` are HTTP 400.
 - `/v1/audio/translations` is HTTP 400.
 - Live audio through `/v1/realtime` is not supported.
