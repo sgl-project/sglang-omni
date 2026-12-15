@@ -149,6 +149,7 @@ func (a *app) toast(msg string) {
 // library closes.
 func (a *app) quit() {
 	a.closeHistoryAccess() // history_access.go: the socket goes first
+	a.setVoiceMatching(false)
 	a.closeTranscribeSocket()
 	a.closeDictionarySocket()
 	if a.stopLearning != nil {

@@ -17,6 +17,7 @@ type settingsGeneralActions interface {
 type settingsAppearanceActions interface {
 	setTheme(theme string)
 	setInterfaceScale(scale float64)
+	setFont(font string)
 	setSidebarChoice(choice string)
 	setReduceMotion(on bool)
 	setOpening(on bool)
@@ -41,6 +42,8 @@ type settingsMeetingActions interface {
 	setMeetingHideFromSharing(hideFromSharing bool)
 	setMeetingDetect(detect bool)
 	setMeetingAutoStart(auto bool)
+	setMeetingLiveSpeakers(enabled bool)
+	setVoiceMatching(enabled bool)
 	setMeetingASR(speechModelID string)
 	setMeetingLanguage(languageCode string)
 	setMeetingSpeakers(on bool)

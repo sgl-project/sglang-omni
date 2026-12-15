@@ -200,4 +200,57 @@ import Testing
         s.model.undo()
         #expect(s.input.text == "" && s.model.caption == .warning("No speech was heard.", undo: false))
     }
+
+    @Test func resultArrivingBeforeProxyIsReadyWaitsForViewDidAppearInsteadOfDropping() {
+        let s = ready()
+        s.input.isReadyForInput = false
+        // Simulates viewWillAppear firing before view.window attaches.
+        s.model.appear()
+        answer("Never dropped", in: s)
+        #expect(s.input.typed.isEmpty)
+        #expect(s.channel!.acknowledgedResultID() == 0)
+
+        // Simulates viewDidAppear once view.window != nil.
+        s.input.isReadyForInput = true
+        s.model.appear()
+        #expect(s.input.text == "Never dropped" && s.input.typed == ["Never dropped"])
+        #expect(s.channel!.acknowledgedResultID() == 7 && s.model.canUndo)
+    }
+
+    @Test func offScreenResultReturningThroughViewWillAppearThenViewDidAppearAutoInsertsInSameField() {
+        let s = ready()
+        s.model.appear()
+        s.record()
+        s.model.release()
+        s.model.disappear()
+        try! s.channel!.publish(KeyboardModelTests.alive(.done, resultID: 7, result: "After brief dismiss"))
+
+        // 1) viewWillAppear: view.window is still nil so proxy/documentIdentifier are nil.
+        s.input.isReadyForInput = false
+        s.model.appear()
+        #expect(s.input.typed.isEmpty && s.model.recoveryText == nil && s.channel!.acknowledgedResultID() == 0)
+
+        // 2) viewDidAppear: view.window attaches and original documentIdentifier is visible.
+        s.input.isReadyForInput = true
+        s.model.appear()
+        #expect(s.input.text == "After brief dismiss" && s.model.recoveryText == nil && s.channel!.acknowledgedResultID() == 7)
+    }
+
+    @Test func silentlyDroppedInsertionRetriesOnceAndSurfacesRecoveryIfHostStillRejects() async {
+        let s = ready()
+        s.model.insertionVerifyDelay = .milliseconds(15)
+        s.model.appear()
+        s.input.dropInserts = true
+        answer("Host ignored me", in: s)
+        #expect(s.input.typed == ["Host ignored me"] && s.input.text == "")
+
+        await waitUntil(seconds: 2) { s.model.recoveryText == "Host ignored me" }
+        #expect(s.input.typed == ["Host ignored me", "Host ignored me"])
+        #expect(s.model.recoveryText == "Host ignored me")
+
+        // User taps 1-tap Insert once field accepts input again.
+        s.input.dropInserts = false
+        s.model.insertRecovery()
+        #expect(s.input.text == "Host ignored me" && s.model.recoveryText == nil)
+    }
 }
