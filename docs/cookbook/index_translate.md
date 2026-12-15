@@ -139,6 +139,8 @@ Path("dub.wav").write_bytes(base64.b64decode(message["audio"]["data"]))
 
 With `stream=True`, each `delta.audio.data` contains a base64-encoded WAV chunk. Decode the chunks independently and play the samples in order. The last text delta carries the translation.
 
+On an NVIDIA GPU the speech model serves with the [Fun-CosyVoice3 draft](fun_cosyvoice3.md#speculative-decoding) by default, because the package contains the same speech language model. This holds when `--model-path` is the Hugging Face name or a cache snapshot of it. Add `--tts_engine.engine.disable_speculative_decoding true` to serve without it. For a local copy of the package, add `--tts_engine.engine.speculative_algorithm DSPARK --tts_engine.engine.speculative_draft_model_path wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`.
+
 For streaming speech, the vocoder reuses previous Flow frames within each request. It caps the prefix cache at 12 GiB and reduces the allocation when there is less free memory. Capturing the CUDA graphs adds startup time. For a smaller working set, launch with `--vocoder.factory.flow_prefix_cache_gb 0 --vocoder.factory.enable_flow_prefix_cuda_graph false`.
 
 Very quiet inputs receive the same gain for recognition and synthesis. The translator and synthesizer use the same utterance. When a quiet margin lasts at least a second, the server keeps about 250 ms at the beginning. At the end it keeps 250 ms on 2B and 500 ms on 9B. It compares the RMS level of each 40 ms frame with the loudest frame, using a threshold 25 dB below that level. If Silero detects speech in either part that would be discarded, both stages keep the full utterance. Internal pauses are preserved.

@@ -145,6 +145,19 @@ DRAFT_REGISTRY: tuple[PinnedDraft, ...] = (
         is_default_on=True,
         is_default_on_xpu=True,
     ),
+    # These dubbing packages carry the llm.pt of Fun-CosyVoice3-0.5B-2512 unchanged.
+    *(
+        PinnedDraft(
+            model_path=f"IndexTeam/Index-Echo-S2ST-{package}",
+            stage="tts_engine",
+            algorithm="DSPARK",
+            draft_model_path="wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark",
+            draft_model_revision="695fbc9d88a99389cbe70a26b81c5fc404dcc83a",
+            license="apache-2.0",
+            is_default_on=True,
+        )
+        for package in ("2B", "2B-FP8", "9B", "9B-FP8")
+    ),
     # note (wilsonzheng0327): configs written before the Apache-2.0 draft name only this path, so it keeps the revision they were measured on.
     PinnedDraft(
         model_path="FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
