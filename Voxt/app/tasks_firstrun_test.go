@@ -418,7 +418,9 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 	if !win.visible || !a.provDlg.open {
 		t.Error("the floating panel did not bring the key dialog forward")
 	}
-	if !has(tt, "API key") || !has(tt, "Get a key") || has(tt, "Address") || has(tt, "Model") || has(tt, "Test connection") {
+	frames(tt)
+	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "Tasks · "+harness.TaskModel) ||
+		slices.Contains(tt.Texts(), "Address") || slices.Contains(tt.Texts(), "Model") || slices.Contains(tt.Texts(), "Test connection") {
 		t.Error("Tasks should offer just the key, without the language model editor")
 	}
 	a.provDlg.key = "  "
@@ -458,7 +460,7 @@ func TestTaskKeyKeepsLanguageModelSettings(t *testing.T) {
 	custom := settings.Provider{ID: taskKeyProvider, Model: "my-model", Endpoint: "https://example.org/v1"}
 	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{custom} })
 	a.fixTask("", taskFixKey)
-	if !has(tt, "Language models also uses this key at a custom address. Check that address before replacing the key.") || has(tt, "Remove saved key") {
+	if !has(tt, "DeepSeek in Language models shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
 		t.Fatal("missing shared key warning or offered key deletion")
 	}
 	a.provDlg.key = "replacement"

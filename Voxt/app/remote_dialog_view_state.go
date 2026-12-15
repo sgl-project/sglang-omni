@@ -200,9 +200,9 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		if d.onKeySaved != nil {
 			state.TaskKey = true
 			state.Subtitle = translator.T("Tasks · %s", harness.TaskModel)
-			state.What = translator.T("Paste your DeepSeek API key to return to your draft. Saving the key won’t send the task.")
+			state.What = translator.T("Paste your DeepSeek API key and save to return to your draft. You can review it before sending.")
 			if d.endpoint != "" {
-				state.What = translator.T("Language models also uses this key at a custom address. Check that address before replacing the key.")
+				state.What = translator.T("DeepSeek in Language models shares this key. Check its custom address before replacing the key.")
 			} else if d.exists {
 				state.What = translator.T("Replacing this key also updates DeepSeek in Language models. Your draft stays unsent.")
 			}

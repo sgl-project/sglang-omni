@@ -13,7 +13,7 @@ func remoteProviderDialogView(c *ui.Context, state *remoteDialogViewState, actio
 		return
 	}
 	t := c.Theme()
-	if dialogFrame(c, "remote-dialog", &local.open, state.Name, state.Subtitle, 560, func() {
+	dialog := dialogFrame(c, "remote-dialog", &local.open, state.Name, state.Subtitle, 560, func() {
 		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Wrap().Children(func() {
 			caption(c, state.What).Grow(1).Basis(px(t, 240))
 			if state.HasKeyURL && remoteLink(c, "remote-keyurl", i18n.T("Get a key")) {
@@ -90,13 +90,14 @@ func remoteProviderDialogView(c *ui.Context, state *remoteDialogViewState, actio
 		if state.ShowRemove && ghostButton(c.Key("remote-dlg-remove"), i18n.T("Remove")).Label(i18n.T("Remove %s", state.Name)).Disabled(state.Saving).Shrink(0).Clicked() {
 			actions.removeProvider()
 		}
-		if ghostButton(c.Key("remote-dlg-cancel"), i18n.T("Cancel")).Shrink(0).Clicked() {
+		if ghostButton(c.Key("remote-dlg-cancel"), i18n.T("Cancel")).Disabled(state.Saving).Shrink(0).Clicked() {
 			local.open = false
 		}
 		if primaryButton(c.Key("remote-dlg-save"), i18n.T("Save")).Disabled(state.Saving).Shrink(0).Clicked() {
 			actions.saveProviderDialog()
 		}
-	}).Dismissed() && state.Unsaved || state.Saving {
+	})
+	if (dialog.Dismissed() && state.Unsaved) || state.Saving {
 		local.open = true
 	}
 }
