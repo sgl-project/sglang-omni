@@ -20,6 +20,8 @@ sgl-omni serve \
 
 The default configuration uses BF16 and one GPU. Each multimodal prompt runs in a single prefill. The same audio placeholder IDs can correspond to different recordings, so the translation engine disables prefix caching.
 
+On startup the translation engine captures CUDA graphs for prefills of up to 2048 tokens. Longer prefills still work, without a graph. Add `--translate.engine.cuda_graph_backend_prefill disabled` to start faster and save up to about 1 GB of GPU memory.
+
 ### Text translation with the MTP layer
 
 `Index-Translate-omni-9B` carries an MTP layer that can draft tokens. It speeds up text translation and slows down speech, so it is off by default. Turn it on for a server that mostly translates text:

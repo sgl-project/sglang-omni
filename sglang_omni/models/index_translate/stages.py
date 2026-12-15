@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Protocol
 
 import torch
+from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -65,6 +66,7 @@ class ResultBuilder(Protocol):
 class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
     model_name = "Index-Translate"
     supports_context_length_override = True
+    supports_breakable_prefill_cuda_graph = True
     uses_draft = False
 
     def resolve_checkpoint(self, model_path: str) -> str:
@@ -93,6 +95,9 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
             "enable_mixed_chunk": False,
             "chunked_prefill_size": -1,
             "max_prefill_tokens": self.context_length,
+            # Prefills above the cap run eagerly.
+            "cuda_graph_backend_prefill": CudaGraphBackend.BREAKABLE,
+            "cuda_graph_max_bs_prefill": 2048,
             "trust_remote_code": False,
             "dtype": dtype,
         }
