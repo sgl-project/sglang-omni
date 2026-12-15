@@ -209,3 +209,60 @@ func TestTasksDelayedFolderScan(t *testing.T) {
 		t.Fatalf("old %q new %q", filesOf(first), filesOf(second))
 	}
 }
+
+func TestTaskFolderIdentityChanged(t *testing.T) {
+	for _, kind := range []string{"directory replaced", "alias retargeted", "empty replacement"} {
+		t.Run(kind, func(t *testing.T) {
+			a, tt, _ := newTasksApp(t)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			root := t.TempDir()
+			selected := filepath.Join(root, "selected")
+			if kind == "alias retargeted" {
+				must(os.Symlink(t.TempDir(), selected))
+			} else {
+				must(os.Mkdir(selected, 0700))
+			}
+			a.prefs.Features.TaskDir = selected
+			if kind != "empty replacement" {
+				folderOf(t, a, map[string]string{"a.txt": "V2"})
+			}
+			item := send(t, a, tt, "Read this folder")
+			change(a, item, func(s *harness.Snapshot) { s.Steps = []harness.Step{{Tool: "read", Done: true}} })
+			must(os.Rename(selected, filepath.Join(root, "old")))
+			if kind == "alias retargeted" {
+				must(os.Symlink(t.TempDir(), selected))
+			} else {
+				must(os.Mkdir(selected, 0700))
+			}
+			if kind != "empty replacement" {
+				folderOf(t, a, map[string]string{"different.txt": "V4"})
+			}
+			answer(a, item, "Read.")
+			frames(tt)
+			if len(item.files) != 0 || item.noDiff || hasExact(tt, noDiffNote) || item.reports() {
+				t.Fatalf("wrong observation after folder replacement: files=%q noDiff=%t", filesOf(item), item.noDiff)
+			}
+		})
+	}
+}
+
+func TestTaskFolderAliasChanges(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	dir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "work")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	a.prefs.Features.TaskDir = link
+	task := send(t, a, tt, "save my notes")
+	folderOf(t, a, map[string]string{"notes.txt": "written"})
+	answer(a, task, "Saved.")
+	if got := filesOf(task); got != "new notes.txt" {
+		t.Fatalf("alias changes: %q", got)
+	}
+}

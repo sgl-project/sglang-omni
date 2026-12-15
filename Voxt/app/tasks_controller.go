@@ -78,16 +78,16 @@ type taskItem struct {
 	// run is nil for a task of an earlier run of Voxt, until it is said
 	// something; asks tells whether it runs with Ask me first, and gone
 	// ends its watchTask.
-	run  taskRun
-	asks bool
-	gone chan struct{}
+	run        taskRun
+	asks       bool
+	gone       chan struct{}
+	pathChecks map[string]*taskPathCheck
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
-	pathChecks map[string]*taskPathCheck
-	noDiff     bool // a completed comparison found no changes for this turn
-	before     *taskFolderScan
-	files      []foldersnap.Change
-	services   *taskServices
+	noDiff   bool // a completed comparison found no changes for this turn
+	before   *taskFolderScan
+	files    []foldersnap.Change
+	services *taskServices
 }
 
 // taskTurn is an earlier turn: what the user said, and the answer.
@@ -297,7 +297,16 @@ func (a *app) canInsertTask(item *taskItem) bool {
 // command it mentions ("to stop it: kill 2257"). The steps know of a file
 // outside the folder, and before the folder is looked at.
 func (item *taskItem) reports() bool {
-	wrote := len(item.files) > 0 || slices.ContainsFunc(item.snap.Steps, func(s harness.Step) bool { return (s.Tool == "write" || s.Tool == "edit") && !s.Failed })
+	// A concurrent save in Finder does not turn a text reply into a file report.
+	wrote := slices.ContainsFunc(item.snap.Steps, func(s harness.Step) bool {
+		switch s.Tool {
+		case "write", "edit", "apply_patch":
+			return !s.Failed
+		case "read", "glob", "grep":
+			return false
+		}
+		return len(item.files) > 0
+	})
 	return wrote && taskGives(item.snap)
 }
 

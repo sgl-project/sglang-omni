@@ -36,7 +36,7 @@ func TestTasksFileObservation(t *testing.T) {
 	if err != nil || string(b) != "V2" || len(item.files) != 0 || item.reports() || !hasExact(tt, claim) || has(tt, "Undo file changes…") {
 		t.Fatal("reply changed the file, the diff or the answer")
 	}
-	if !hasExact(tt, noDiffNote) {
+	if !hasExact(tt, noDiffNote) || hasExact(tt, "Result ready") {
 		t.Fatal("missing independent folder observation")
 	}
 	readCard := func() taskViewState {
@@ -95,6 +95,7 @@ func TestTasksFileObservationLimits(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "unrelated file":
+				item.target, item.field = panelNotes, "field"
 				folderOf(t, a, map[string]string{"other.txt": "other"})
 			case "late scan":
 				a.postQueue = func(fn func()) { late = append(late, fn) }
@@ -118,7 +119,7 @@ func TestTasksFileObservationLimits(t *testing.T) {
 			if (v.Note == noDiffNote) != want || v.Problem != nil || v.Tone != toneWait || v.Give != item.snap.Result {
 				t.Fatalf("note=%q tone=%q", v.Note, v.Tone)
 			}
-			if kind == "unrelated file" && filesOf(item) != "new other.txt" {
+			if kind == "unrelated file" && (filesOf(item) != "new other.txt" || !a.canInsertTask(item)) {
 				t.Fatal("lost real change")
 			}
 		})

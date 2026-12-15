@@ -127,6 +127,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	case taskGives(s):
 		task.taskAnswerViewState = taskAnswer(s.Result)
 		if in.NoDiff && len(in.Files) == 0 {
+			task.Status = translator.T("Model reply")
 			task.Note = translator.T("Model reply · No changes detected in the task folder")
 		} else if len(s.Steps) > 0 || len(in.Files) > 0 {
 			task.Note = translator.T("Model reply")
