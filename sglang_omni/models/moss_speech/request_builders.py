@@ -31,6 +31,9 @@ from sglang_omni.scheduling.pipeline_state import DeclarativeStateBase, wire
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 SPOKEN_RESPONSE_PROMPT = "You are a helpful voice assistant. Answer the user's questions with spoken responses."
+# note (BraveBeter): Flow shares 15,000 mel frames between the reference
+# and reply, with four frames per audio token.
+MAX_FLOW_AUDIO_TOKENS = 15_000 // 4
 
 
 class RequestValidationError(ValueError):
@@ -258,6 +261,9 @@ def preprocess_request(
             raise
         except ValueError as error:
             raise RequestValidationError(str(error)) from error
+        state.max_new_tokens = min(
+            state.max_new_tokens, MAX_FLOW_AUDIO_TOKENS - state.reference_tokens.numel()
+        )
     else:
         pass
     return StagePayload(payload.request_id, request, state.to_dict())

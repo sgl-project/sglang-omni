@@ -87,6 +87,38 @@ def test_native_prompt_preserves_user_question_and_budget() -> None:
     assert native.req.sampling_params.max_new_tokens == 32
 
 
+@pytest.mark.parametrize(
+    "reference_seconds,requested_tokens,expected_tokens",
+    [(30, None, 3375), (10, 4096, 3625), (30, 3375, 3375), (30, 512, 512)],
+)
+def test_speech_budget_reserves_flow_space_for_reference(
+    reference_seconds: int, requested_tokens: int | None, expected_tokens: int
+) -> None:
+    """Long replies could overflow the decoder's fixed noise buffer after generation."""
+    reference = audio_reference(sample_count=reference_seconds * 24000)
+    payload = StagePayload(
+        "speech-budget",
+        OmniRequest(
+            inputs=[{"role": "user", "content": "Hello"}],
+            params={"max_new_tokens": requested_tokens},
+            metadata={
+                "output_modalities": ["audio"],
+                "audio_config": {"ref_audio": reference},
+            },
+        ),
+        {},
+    )
+    prepared = preprocess_request(
+        payload, TextTokenizer(), make_codec(), config=SPEECH_CONFIG
+    )
+    native = build_sglang_moss_request(prepared, config=SPEECH_CONFIG)
+    assert native.max_new_tokens == expected_tokens
+    assert native.req.sampling_params.max_new_tokens == expected_tokens
+    native.req.output_ids.extend([7] * expected_tokens)
+    native.req.update_finish_state()
+    assert native.req.finished_reason.to_json()["type"] == "length"
+
+
 def test_remaining_context_and_explicit_budget_boundary() -> None:
     payload = StagePayload(
         "boundary",
@@ -97,12 +129,10 @@ def test_remaining_context_and_explicit_budget_boundary() -> None:
         ),
         {},
     )
-    overhead = (
-        MossSpeechState.from_dict(
-            preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG).data
-        ).prompt_token_count
-        - 1
-    )
+    prepared = preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG)
+    state = MossSpeechState.from_dict(prepared.data)
+    assert state.max_new_tokens == MAX_CONTEXT_TOKENS - state.prompt_token_count
+    overhead = state.prompt_token_count - 1
     payload.request.inputs = "x" * (MAX_CONTEXT_TOKENS - overhead - 1)
     prepared = preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG)
     assert build_sglang_moss_request(prepared, config=SPEECH_CONFIG).max_new_tokens == 1

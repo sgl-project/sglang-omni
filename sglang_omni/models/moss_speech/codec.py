@@ -32,6 +32,7 @@ from sglang_omni.models.moss_speech.request_builders import (
 from sglang_omni.preprocessing.base import MediaIO
 from sglang_omni.preprocessing.resource_connector import get_global_resource_connector
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.serve.speech_limits import MAX_REFERENCE_AUDIO_BYTES
 from sglang_omni.utils.audio import (
     audio_request_timeout,
     decode_audio_data_uri,
@@ -235,7 +236,12 @@ class MossSpeechCodec:
             pass
         media_io = MossSpeechAudioBytes()
         encoded = (
-            connector.load_resource(source, media_io, timeout=audio_request_timeout())
+            connector.load_resource(
+                source,
+                media_io,
+                timeout=audio_request_timeout(),
+                max_bytes=MAX_REFERENCE_AUDIO_BYTES if reference else None,
+            )
             if scheme
             else connector.load_local_path(source, media_io)
         )

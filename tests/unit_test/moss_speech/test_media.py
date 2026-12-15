@@ -2,6 +2,7 @@
 """Speech input media policies and public input-error classification."""
 
 import ipaddress
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -16,6 +17,7 @@ from sglang_omni.preprocessing.resource_connector import (
     resource_connector_scope,
 )
 from sglang_omni.serve.openai_api import create_app
+from sglang_omni.serve.speech_limits import MAX_REFERENCE_AUDIO_BYTES
 from sglang_omni.utils.audio import decode_audio_data_uri
 from tests.unit_test.fixtures.moss_speech import (
     SpeechClient,
@@ -102,6 +104,45 @@ def test_speech_audio_enforces_local_directory_policy(
             with pytest.raises(ValueError, match="not within allowed directory"):
                 encode(sources[case])
             codec.encode_tokens.assert_not_called()
+
+
+@pytest.mark.parametrize("declared_length", [True, False])
+def test_chat_stops_oversized_reference_download(
+    monkeypatch: pytest.MonkeyPatch, declared_length: bool
+) -> None:
+    """The reference download used to read the entire response before validation."""
+
+    def body() -> Iterator[bytes]:
+        if declared_length:
+            raise AssertionError("The response headers already exceeded the limit")
+        else:
+            yield bytes(MAX_REFERENCE_AUDIO_BYTES)
+            yield b"x"
+            raise AssertionError("The download continued past the byte limit")
+
+    headers = (
+        {"Content-Length": str(MAX_REFERENCE_AUDIO_BYTES + 1)}
+        if declared_length
+        else {}
+    )
+    response = httpx.Response(200, headers=headers, content=body())
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: response), trust_env=False
+    ) as client:
+        monkeypatch.setattr(global_http_connection, "get_sync_client", lambda: client)
+        app = create_app(SpeechClient(make_codec()), model_name="moss-speech")
+        with TestClient(app) as http:
+            result = http.post(
+                "/v1/chat/completions",
+                json={
+                    "messages": [{"role": "user", "content": "Hello"}],
+                    "modalities": ["audio"],
+                    "audio": {"ref_audio": "https://8.8.8.8/voice.wav"},
+                    "stream": False,
+                },
+            )
+    assert result.status_code == 400, result.text
+    assert "exceeds" in result.text
 
 
 def test_chat_blocks_private_reference_before_generation(
