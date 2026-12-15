@@ -68,7 +68,8 @@ func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, ac
 // powerSavingSettings draws Power-saving meeting mode between two lines: the
 // switch with the chosen model's state under it, the model picker with each
 // model's download and Delete buttons, and Keep the live transcript while the
-// switch is on. The switch turns on only once the chosen model is ready.
+// switch is on. The switch turns on only once the chosen model is ready, and
+// is locked during a meeting.
 func powerSavingSettings(c *ui.Context, state powerSavingViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
 	t := c.Theme()
 	ui.Divider(c).Margin(px(t, sp1), 0)

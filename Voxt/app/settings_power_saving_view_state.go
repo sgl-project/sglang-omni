@@ -15,8 +15,8 @@ import (
 // chosen model's load status.
 type powerSavingViewState struct {
 	On bool `json:"on,omitempty"`
-	// CanTurnOn: the chosen model is installed and loaded, so the switch
-	// can be turned on. The switch can always be turned off.
+	// CanTurnOn: the chosen model and Nemotron 3 are installed and loaded,
+	// so the switch can be turned on.
 	CanTurnOn bool `json:"can_turn_on,omitempty"`
 	// Locked: a meeting is on; its speakers keep one labeller, so the switch waits for it to end.
 	Locked bool `json:"locked,omitempty"`
@@ -116,7 +116,7 @@ func buildPowerSavingViewState(translator *i18n.Translator, input settingsExperi
 		state.Status = translator.T("Meetings are recognised on the Neural Engine.")
 	default:
 		state.CanTurnOn = true
-		state.Status = translator.T("The model is ready. Turn on power-saving meeting mode to use it.")
+		state.Status = translator.T("The model is ready. Turn on Power-saving meeting mode to use it.")
 	}
 	if input.MeetingActive {
 		state.Locked = true
@@ -148,7 +148,7 @@ func aneModelAbout(translator *i18n.Translator, m models.Model) string {
 	if m.ID == models.ANECohere2B {
 		return translator.T("More accurate than Nano on real meetings. It uses about a third of the Neural Engine during a meeting.")
 	}
-	return translator.T("Uses less than half of 2B's Neural Engine time and a quarter of its download, but makes more errors on real meetings.")
+	return translator.T("Uses less than half of 2B's Neural Engine time and a quarter of its download size, but makes more errors on real meetings.")
 }
 
 // aneModelIndex is the chosen model's place in the picker.

@@ -18,9 +18,9 @@ import (
 )
 
 // Power-saving meeting mode (Settings → Experimental): voxtnew-ane recognises
-// both tracks of a meeting on the Neural Engine with Cohere Transcribe 2
-// (Nano or 2B, catalogue speech models with runtime coreml), live and in
-// the final pass. No speech model loads on the GPU.
+// meetings on the Neural Engine with Cohere Transcribe 2 (Nano or 2B,
+// catalogue speech models with runtime coreml), live and in the final pass,
+// and Nemotron 3 tells the speakers apart. No speech model loads on the GPU.
 // VOXTNEW_ANE_MODEL names a folder of compiled models; setting it turns the
 // mode on without the switch or a download.
 const aneModelEnv = "VOXTNEW_ANE_MODEL"
@@ -145,8 +145,8 @@ func (a *app) aneEngine() *ane.Engine {
 	if a.models != nil {
 		vadDir = a.models.Dir(models.VADSilero)
 	}
-	// With Nemotron 3 (downloaded with the model) and Silero, a full
-	// meeting's two tracks are one stereo stream with speaker labels
+	// With Nemotron 3 (downloaded with the model) and Silero, every mode
+	// with system audio is one stereo stream with speaker labels
 	// (TrackASR.Stereo).
 	diarDir := ""
 	if vadDir != "" && a.models != nil {
@@ -244,8 +244,8 @@ func (a *app) warmMeetingANE() {
 	})
 }
 
-// setMeetingPowerSaving turns power-saving meeting mode on or off. It turns on
-// only once the chosen model is installed and loaded (aneReady).
+// setMeetingPowerSaving turns Power-saving meeting mode on or off, never during
+// a meeting, and on only once the chosen model is ready (aneReady).
 func (a *app) setMeetingPowerSaving(on bool) {
 	// A meeting keeps its route, so its speakers keep one labeller.
 	if a.meetSnap.State.Active() || on && !a.aneReady() {
@@ -275,7 +275,7 @@ func (a *app) retryMeetingANENeeds() {
 }
 
 // checkPowerSaving turns the switch off when the chosen model is not
-// installed (deleted, or never downloaded by an older version).
+// installed.
 func (a *app) checkPowerSaving() {
 	if a.models != nil && a.prefs.Features.Meeting.PowerSaving && a.aneDir() == "" {
 		a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.PowerSaving = false })
@@ -344,9 +344,9 @@ func (a *app) meetingANEInstalled() {
 	a.checkPowerSaving()
 }
 
-// downloadMeetingANENeeds fetches Nemotron 3 for an installed Neural
-// Engine model that came without it (installed before it was one of its
-// needs): another ActNow app's copy is claimed, else it is downloaded. It
+// downloadMeetingANENeeds fetches Nemotron 3 when the chosen Neural Engine
+// model is installed without it: another ActNow app's copy is claimed, else
+// it is downloaded. It
 // tries once per launch, so its modelsChanged cannot call it again and again.
 func (a *app) downloadMeetingANENeeds() {
 	if a.aneNeedsTried || a.models == nil || !a.models.Installed(aneModelID(a.prefs.Features.Meeting)) || a.models.Installed(models.AuxNemotronDiar) {
@@ -387,8 +387,8 @@ func (a *app) meetingANEASR(e *ane.Engine) meeting.TrackASR {
 	return ta
 }
 
-// holdMeetingANE keeps voxtnew-ane up while a meeting is active, so a
-// paused meeting keeps its speakers' numbers (ane.Engine.Hold).
+// holdMeetingANE keeps voxtnew-ane up while a meeting is active, so pauses
+// and mode changes keep its speakers' numbers (ane.Engine.Hold).
 func (a *app) holdMeetingANE(active bool) {
 	var want *ane.Engine
 	if active {

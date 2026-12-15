@@ -74,7 +74,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | Variable | What it does | Default |
 |---|---|---|
 | `VOXTNEW_ACCEPT_PROXY` | Upstream proxy for the network that `TestAccept` in `internal/models` uses. | Unset: direct connection |
-| `VOXTNEW_ANE_MODEL` | Directory of Cohere Transcribe 2's Core ML models (github.com/ultragtx/cohere-transcribe-coreml-ane). When it is set and `voxtnew-ane` is beside the helper, meetings are recognised on the Neural Engine, as with Settings → Experimental → Power-saving meeting mode, without the switch or a download. Both tracks are recognised live and in the final pass. No speech model loads on the GPU. For testing exported models. | Unset: the switch decides |
+| `VOXTNEW_ANE_MODEL` | Directory of Cohere Transcribe 2's Core ML models (github.com/ultragtx/cohere-transcribe-coreml-ane). When it is set and `voxtnew-ane` is beside the helper, meetings are recognised on the Neural Engine, as with Settings → Experimental → Power-saving meeting mode, without the switch or a download. Meetings are recognised live and in the final pass. No speech model loads on the GPU. For testing exported models. | Unset: the switch decides |
 | `VOXTNEW_SILERO_DIR` | Folder of the Silero weights (the `vad.silero` model) for `SileroTests` in the Swift helper package. | Unset: the test is skipped |
 | `VOXTNEW_SILERO_REF` | Reference speech probabilities that `SileroTests` compares the Swift Silero with, frame by frame. | Unset: the test is skipped |
 | `VOXTNEW_APP` | The app whose Omni runtime `scripts/mac-latency.sh` uses. | `/Applications/Voxt.app` |
