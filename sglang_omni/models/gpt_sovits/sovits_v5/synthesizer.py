@@ -201,7 +201,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
         use_graphs = supports_v5_block_graphs(device, dtype)
         if use_graphs:
             major, minor = torch.cuda.get_device_capability(device)
-            use_fp8 = major == 9 or (major, minor) == (8, 9)
+            use_fp8 = major >= 9 or (major, minor) == (8, 9)
         else:
             use_fp8 = False
         model.cfm.estimator.fuse_projections(fp8=use_fp8)
