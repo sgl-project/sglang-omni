@@ -115,18 +115,23 @@ func (a *app) systemCaptureOK() bool {
 	return a.host != nil && a.host.sup != nil && a.host.sup.Status().Has(proto.MethodCaptureSystem)
 }
 
-// languageModelIsLocal says whether the language model id is served on
-// this Mac (a loopback address): its meeting correction does not overlap
-// the final pass, which needs the GPU and memory for recognition.
+// languageModelIsLocal says whether the language model a meeting opens for
+// the setting id ("" for Automatic) is served on this Mac (a loopback
+// address): its correction does not overlap the recording or the final
+// pass, which need the GPU and memory for recognition.
 func (a *app) languageModelIsLocal(id string) bool {
+	m, ok := local.Choose(a.installed(local.LLM), id) // as a.local.LLM opens it
+	if !ok {
+		return false
+	}
 	endpoint := ""
 	for _, p := range a.prefs.Providers.LLM {
-		if p.ID == id {
+		if p.ID == m.ID {
 			endpoint = p.Endpoint
 			break
 		}
 	}
-	preset, err := llm.ProviderConfig{ID: id, BaseURL: endpoint}.Resolve()
+	preset, err := llm.ProviderConfig{ID: m.ID, BaseURL: endpoint}.Resolve()
 	if err != nil {
 		return false
 	}
