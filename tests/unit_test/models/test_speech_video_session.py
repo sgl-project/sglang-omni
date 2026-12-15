@@ -24,7 +24,14 @@ from sglang_omni.models.speech_video_common.timeline import ReplyTrack
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.avatar import MAX_AVATAR_IMAGE_BYTES
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
-from sglang_omni.proto.streams import AUDIO, INTERRUPT, PCM16, PCM_F32, TURN_DONE
+from sglang_omni.proto.streams import (
+    AUDIO,
+    INTERRUPT,
+    PCM16,
+    PCM_F32,
+    REPLY_SYNTHESIZED,
+    TURN_DONE,
+)
 from sglang_omni.scheduling.session import SessionContext
 from tests.unit_test.fixtures.session_outputs import WAIT_S, control_chunk
 
@@ -136,6 +143,9 @@ class Session:
 
     def turn_done(self, turn: int) -> None:
         self.append(control_chunk(TURN_DONE, turn=turn))
+
+    def synthesized(self, turn: int) -> None:
+        self.append(control_chunk(REPLY_SYNTHESIZED, turn=turn))
 
     def timeline(self) -> list[tuple[float, int | None]]:
         return [(chunk.t_start_ms, chunk.turn) for chunk in self.outputs]
@@ -260,6 +270,42 @@ def test_a_reply_shorter_than_a_chunk_starts_once_its_audio_went_quiet_and_rende
         (400 + 40 * k, None if k < 2 else 1) for k in range(5)
     ]
     assert len(renderer.windows) == 1
+
+
+def test_a_reply_shorter_than_a_chunk_starts_when_its_audio_is_reported_whole(video):
+    """A reply.synthesized places a reply shorter than a chunk at once; its turn.done comes only after the client has played it."""
+    renderer, session, _ = video
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(100, turn=1)
+    session.synthesized(1)
+    session.wait_outputs(10)
+    assert session.timeline()[5:] == [
+        (200 + 40 * k, None if k < 2 else 1) for k in range(5)
+    ]
+    assert len(renderer.windows) == 1
+
+
+def test_a_replys_last_chunk_renders_when_its_audio_is_reported_whole_and_the_turn_done_after_it_changes_nothing(
+    video,
+):
+    """The chunk that reads past a reply's end waits for audio that may still come until reply.synthesized says none does; the turn.done that follows once the client has played the reply renders nothing more."""
+    renderer, session, _ = video
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(500, turn=1)
+    session.wait_outputs(15)
+    assert len(renderer.windows) == 2
+    session.synthesized(1)
+    session.wait_outputs(20)
+    assert [turn for _, turn in session.timeline()[15:]] == [1] * 5
+    session.turn_done(1)
+    session.user(400)
+    session.user(600)
+    session.user(800)
+    session.wait_outputs(25)
+    assert session.timeline()[20:] == [(800 + 40 * k, None) for k in range(5)]
+    assert renderer.first_frames == [0, 5, 10]
 
 
 def test_an_interrupt_before_a_replys_first_frame_renders_its_chunk_again_without_the_reply(

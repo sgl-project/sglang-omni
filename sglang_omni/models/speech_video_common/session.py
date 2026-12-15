@@ -29,6 +29,7 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM16,
     PCM_F32,
+    REPLY_SYNTHESIZED,
     SESSION_CONTROL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     TURN_DONE,
@@ -323,7 +324,8 @@ class SpeechVideoHooks(SessionHooks):
                     np.frombuffer(chunk.payload, dtype="<f4"),
                     now=self.clock(),
                 )
-            elif control_type(chunk) == TURN_DONE:
+            # note (ratish): A speech node's turn.done comes only once the client has played the reply, so a reply shorter than a chunk is placed by the report that its audio is whole.
+            elif control_type(chunk) in (REPLY_SYNTHESIZED, TURN_DONE):
                 session.replies.finish(chunk.turn)
             elif chunk.format == SESSION_CONTROL:
                 pass
