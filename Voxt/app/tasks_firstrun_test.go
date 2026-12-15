@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -416,14 +418,25 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 	if !win.visible || !a.provDlg.open {
 		t.Error("the floating panel did not bring the key dialog forward")
 	}
+	if !has(tt, "API key") || !has(tt, "Get a key") || has(tt, "Address") || has(tt, "Model") || has(tt, "Test connection") {
+		t.Error("Tasks should offer just the key, without the language model editor")
+	}
+	a.provDlg.key = "  "
+	click(t, tt, "Save")
+	if !a.provDlg.open || a.provDlg.err == "" || !a.tasks.noKey {
+		t.Fatal("a blank key left setup or marked the task ready")
+	}
 	// A check started before Save can finish after the draft reopens.
 	var lateCheck func()
 	a.postQueue = func(fn func()) { lateCheck = fn }
 	a.tasksShown()
 	a.postQueue = nil
 	a.provDlg.key = "sk-test"
-	a.saveProviderDialog()
+	click(t, tt, "Save")
 	lateCheck()
+	if _, exists := a.setupOf(local.LLM, taskKeyProvider); exists || a.taskKey() != "sk-test" {
+		t.Fatal("saving a task key must not enable a new general language model")
+	}
 	if a.tasks.noKey {
 		t.Fatal("an earlier check hid the saved key")
 	}
@@ -437,6 +450,26 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 	}
 	if a.tasksUI.draft != "Shorten this" || a.tasks.selection.Text != "meeting notes" || a.tasks.field != "field" || len(*runs) != 0 {
 		t.Fatal("saving the key must preserve the draft and selection without sending")
+	}
+}
+
+func TestTaskKeyKeepsLanguageModelSettings(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	custom := settings.Provider{ID: taskKeyProvider, Model: "my-model", Endpoint: "https://example.org/v1"}
+	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{custom} })
+	a.fixTask("", taskFixKey)
+	if !has(tt, "Language models also uses this key at a custom address. Check that address before replacing the key.") || has(tt, "Remove saved key") {
+		t.Fatal("missing shared key warning or offered key deletion")
+	}
+	a.provDlg.key = "replacement"
+	click(t, tt, "Save")
+	if got, _ := a.setupOf(local.LLM, taskKeyProvider); !reflect.DeepEqual(got, custom) || a.taskKey() != "replacement" {
+		t.Fatal("updating the task key changed the language model setup or lost the key")
+	}
+	a.navigate(remotePath)
+	a.openProviderDialog(local.LLM, taskKeyProvider)
+	if !has(tt, "Address") || !has(tt, "Model") || !has(tt, "Test connection") {
+		t.Fatal("the regular provider editor lost its controls")
 	}
 }
 

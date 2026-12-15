@@ -231,11 +231,20 @@ func (a *app) testDialog() {
 // or removed) and then the setup.
 func (a *app) saveProviderDialog() {
 	d := &a.provDlg
-	p := d.setup()
-	if d.err, d.errMore = d.check(p); d.err != "" {
+	if d.saving {
 		return
 	}
+	p := d.setup()
 	key, _ := secrets.Clean(d.key)
+	onKeySaved := d.onKeySaved
+	if onKeySaved != nil {
+		if key == "" {
+			d.err, d.errMore = i18n.T("Enter a DeepSeek API key."), ""
+			return
+		}
+	} else if d.err, d.errMore = d.check(p); d.err != "" {
+		return
+	}
 	remove, kind := d.removeKey, d.kind
 	sv, acct := lookupService(kind, p.ID), providers.Account(kind, p.ID)
 	label := "Voxt " + sv.name + " API key"
@@ -264,6 +273,17 @@ func (a *app) saveProviderDialog() {
 				delete(a.keySpaced, acct)
 			}
 			delete(a.provTests, acct)
+			// A task shares the key, not the provider setup. Do not register
+			// a new language model for Automatic or rewrite a saved one.
+			if onKeySaved != nil {
+				a.syncRemote()
+				a.provDlg = providerDialog{}
+				if a.shownPath() == remotePath {
+					onKeySaved()
+				}
+				a.toast(i18n.T("DeepSeek API key saved"))
+				return
+			}
 			a.updateSettings(func(s *settings.Settings) {
 				if kind == local.ASR {
 					providers.PutSpeech(s, p)
@@ -272,11 +292,7 @@ func (a *app) saveProviderDialog() {
 				}
 			})
 			a.syncRemote() // a new key: the settings may not have changed
-			onKeySaved := a.provDlg.onKeySaved
 			a.provDlg = providerDialog{}
-			if key != "" && onKeySaved != nil && a.shownPath() == remotePath {
-				onKeySaved()
-			}
 			a.toast(i18n.T("%s saved", setupName(kind, p)))
 		})
 	})

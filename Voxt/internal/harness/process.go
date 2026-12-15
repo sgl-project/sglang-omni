@@ -30,7 +30,8 @@ var plugin []byte
 const (
 	startWait = 2 * time.Minute // each step of the start, which a busy computer makes slow: over 30 seconds at a load of 50
 	closeWait = 3 * time.Second // each step of the end
-	model     = "deepseek-v4-flash"
+	// TaskModel is the model requested from the official DeepSeek provider.
+	TaskModel = "deepseek-v4-flash"
 )
 
 // process is a running dsh.
@@ -81,7 +82,7 @@ func (s *Session) open() error {
 	s.started = p
 	s.mu.Unlock()
 	err = p.call(ctx, "initialize", map[string]any{
-		"cwd": s.cfg.Dir, "provider": "deepseek-official", "model": model,
+		"cwd": s.cfg.Dir, "provider": "deepseek-official", "model": TaskModel,
 		"approvalRequests": true, "capabilities": map[string]any{"userQuestions": true},
 	})
 	id := s.Snapshot().ID
