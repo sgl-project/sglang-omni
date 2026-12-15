@@ -146,6 +146,8 @@ Smoke validation ran on 2026-12-15 on one NVIDIA RTX 6000D (85,651 MiB, compute 
 
 Each check required HTTP 200 and textual output consistent with the request. S2ST checks additionally required a nonempty WAV and the requested target language. The Omni 2B audio request hit the 256-token limit with repeated text; the table records that behavior rather than counting it as a quality pass.
 
+The focused Omni comparison against the official Hugging Face reference matched prompt token IDs in 14/14 2B and 9/9 9B cases, encoder outputs in all 11 2B and 6 9B audio cases and both image cases per size, and generated text exactly in 10/14 2B and 4/9 9B cases; the remaining text outputs differed from the reference.
+
 | Model | Launch | Input and observed output |
 |---|---|---|
 | Index-Echo-S2TT-2B | `sgl-omni serve --model-path <checkpoint>` | 6 s Chinese speech through `/v1/audio/translations` returned timestamped `嗯，如果说想去看美丽的风景啊，当然有啦。` and `Well, if you want to see beautiful scenery, of course there is.` |
