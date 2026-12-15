@@ -84,30 +84,35 @@ class RenderStep:
     speech: np.ndarray
 
 
+@dataclass(frozen=True, kw_only=True)
+class LoadOptions:
+    """What every GPU's process loads the model with."""
+
+    image: str
+    width: int
+    height: int
+    prompt: str
+    fp8: bool
+    prime: bool
+    t5_device: T5Device
+    clip_offload: bool
+
+
 def load_model(
-    device: torch.device,
-    group: dist.ProcessGroup | None,
-    image: str,
-    width: int,
-    height: int,
-    prompt: str,
-    fp8: bool,
-    prime: bool,
-    t5_device: T5Device,
-    clip_offload: bool,
+    device: torch.device, group: dist.ProcessGroup | None, options: LoadOptions
 ) -> LiveActModel:
-    with device_guard(device):
+    with device_guard(device), Image.open(options.image) as picture:
         model = LiveActModel(
             device,
-            Image.open(image),
-            width=width,
-            height=height,
-            prompt=prompt,
+            picture,
+            width=options.width,
+            height=options.height,
+            prompt=options.prompt,
             group=group,
-            fp8=fp8,
-            prime=prime,
-            t5_device=t5_device,
-            clip_offload=clip_offload,
+            fp8=options.fp8,
+            prime=options.prime,
+            t5_device=options.t5_device,
+            clip_offload=options.clip_offload,
         )
         model.compile()
     return model
@@ -129,32 +134,14 @@ def follow(
     world: int,
     port: int,
     gpu: int,
-    image: str,
-    width: int,
-    height: int,
-    prompt: str,
-    fp8: bool,
-    prime: bool,
-    t5_device: T5Device,
-    clip_offload: bool,
+    options: LoadOptions,
     conn: Connection,
 ) -> None:
     # note (ratish): A stage process that is killed sends its followers nothing, so each ends with it.
     kill_itself_when_parent_died()
     device = torch.device("cuda", gpu)
     init_group(rank, world, dist.TCPStore("127.0.0.1", port, is_master=False), device)
-    model = load_model(
-        device,
-        dist.group.WORLD,
-        image,
-        width,
-        height,
-        prompt,
-        fp8,
-        prime,
-        t5_device,
-        clip_offload,
-    )
+    model = load_model(device, dist.group.WORLD, options)
     # Note (Junnan Li): This GPU drops the encoders it loaded for the stage's prompt and portrait, so their memory goes back.
     torch.cuda.empty_cache()
     while (step := conn.recv()) is not None:
@@ -314,6 +301,16 @@ def create_scheduler(
         )
     else:
         pass
+    options = LoadOptions(
+        image=image,
+        width=width,
+        height=height,
+        prompt=prompt,
+        fp8=fp8,
+        prime=prime,
+        t5_device=t5_device,
+        clip_offload=clip_offload,
+    )
     followers = []
     is_closing = threading.Event()
     if len(gpus) > 1:
@@ -325,21 +322,7 @@ def create_scheduler(
             parent, child = context.Pipe()
             process = context.Process(
                 target=follow,
-                args=(
-                    rank,
-                    len(gpus),
-                    port,
-                    gpu,
-                    image,
-                    width,
-                    height,
-                    prompt,
-                    fp8,
-                    prime,
-                    t5_device,
-                    clip_offload,
-                    child,
-                ),
+                args=(rank, len(gpus), port, gpu, options, child),
                 daemon=True,
             )
             process.start()
@@ -348,31 +331,9 @@ def create_scheduler(
             ).start()
             followers.append((process, parent))
         init_group(0, len(gpus), store, device)
-        model = load_model(
-            device,
-            dist.group.WORLD,
-            image,
-            width,
-            height,
-            prompt,
-            fp8,
-            prime,
-            t5_device,
-            clip_offload,
-        )
+        model = load_model(device, dist.group.WORLD, options)
     else:
-        model = load_model(
-            device,
-            None,
-            image,
-            width,
-            height,
-            prompt,
-            fp8,
-            prime,
-            t5_device,
-            clip_offload,
-        )
+        model = load_model(device, None, options)
     renderer = LiveActRenderer(model, followers, is_closing)
     silence = np.zeros(GEOMETRY.window_samples, dtype=np.float32)
     state = renderer.prepare_state(SessionSettings()).result()

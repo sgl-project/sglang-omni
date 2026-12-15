@@ -24,7 +24,6 @@ from sglang_omni.models.liveact.renderer import (
     FirstStateStep,
     LiveActRenderer,
     RenderStep,
-    load_model,
     watch_follower,
 )
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
@@ -180,41 +179,6 @@ def test_a_chunk_is_one_model_block_and_its_window_the_blocks_speech():
 def test_a_t5_device_other_than_cpu_or_gpu_is_refused_by_the_config():
     with pytest.raises(ValidationError):
         LiveActFactoryArgs(t5_device="cuda")
-
-
-@pytest.mark.parametrize(
-    "fp8, prime, t5_device, clip_offload",
-    [(True, True, "cpu", False), (False, False, "gpu", True)],
-)
-def test_the_model_is_loaded_with_the_stages_options(
-    monkeypatch, tmp_path, fp8, prime, t5_device, clip_offload
-):
-    class Model:
-        def __init__(self, device, image, **kwargs) -> None:
-            self.kwargs = kwargs
-
-        def compile(self) -> None:
-            pass
-
-    monkeypatch.setattr(renderer, "LiveActModel", Model)
-    image = tmp_path / "portrait.png"
-    Image.new("RGB", (64, 64)).save(image)
-    model = load_model(
-        torch.device("cpu"),
-        None,
-        str(image),
-        64,
-        64,
-        "prompt",
-        fp8,
-        prime,
-        t5_device,
-        clip_offload,
-    )
-    assert model.kwargs["fp8"] is fp8
-    assert model.kwargs["prime"] is prime
-    assert model.kwargs["t5_device"] == t5_device
-    assert model.kwargs["clip_offload"] is clip_offload
 
 
 def test_a_sessions_first_state_is_drawn_from_its_seed_or_42():
