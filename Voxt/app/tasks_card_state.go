@@ -95,8 +95,9 @@ type taskStateInput struct {
 	Files                []foldersnap.Change
 	Services             *taskServices
 	// Choices are the answers chosen so far, by request and question.
-	Choices map[string]map[string]string
-	Now     time.Time
+	PathChecks map[string]*taskPathCheck
+	Choices    map[string]map[string]string
+	Now        time.Time
 }
 
 func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskViewState {

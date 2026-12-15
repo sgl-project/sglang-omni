@@ -435,12 +435,12 @@ func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, ac
 		if ask.Warning != "" {
 			strong = recordButton // with no limits: the colour of what cannot be undone
 		}
-		allow := strong(c.Key("allow"), "").Label(i18n.T("Allow once"))
+		allow := strong(c.Key("allow"), "").Label(i18n.T("Allow once")).Disabled(ask.Checking)
 		allow.Children(func() { keyedLabel(c, i18n.T("Allow once"), "⌘⏎", keys) })
 		switch {
 		case deny.Clicked() || keys && c.Shortcut(0, ui.KeyEscape):
 			actions.replyTask(task, ask.ID, false)
-		case allow.Clicked() || keys && c.Shortcut(ui.Cmd, ui.KeyEnter):
+		case !ask.Checking && (allow.Clicked() || keys && c.Shortcut(ui.Cmd, ui.KeyEnter)):
 			actions.replyTask(task, ask.ID, true)
 		}
 	})

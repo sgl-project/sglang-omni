@@ -125,6 +125,7 @@
   "It needs to change something outside the task folder.": "它要改动任务文件夹以外的东西。",
   "Show what it writes": "显示写入的内容",
   "Outside the task folder, in your home folder": "在任务文件夹以外，在你的个人文件夹里",
+  "Checking the file location…": "正在检查文件位置…",
   "This file runs by itself later, and can then do anything your account can.": "这个文件之后会自己运行，那时它能做你的账户能做的任何事。",
   "%d command still runs.": "还有 %d 条命令在跑。",
   "%d commands still run.": "还有 %d 条命令在跑。",

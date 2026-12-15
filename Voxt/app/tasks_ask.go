@@ -30,6 +30,7 @@ type taskAskViewState struct {
 	Command  string `json:"command"`
 	Reason   string `json:"reason"`
 	Warning  string `json:"warning"`
+	Checking bool   `json:"checking,omitempty"`
 }
 
 type taskQuestionViewState struct {
@@ -116,7 +117,10 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		// Allowing a request allows that one call of that one tool: a
 		// command or a patch then has no limits; a write is one file.
 		view.Warning = translator.T("Runs once with no limits. It can change or delete anything your account can.")
-	case taskRunsPath(args.FilePath, in.Dir, in.Home):
+	case in.PathChecks[ask.ID] == nil || !in.PathChecks[ask.ID].ready:
+		view.Checking = true
+		view.Warning = translator.T("Checking the file location…")
+	case in.PathChecks[ask.ID].runs:
 		view.Warning = translator.T("This file runs by itself later, and can then do anything your account can.")
 	}
 	return view
@@ -218,4 +222,50 @@ func taskRealPath(path string) string {
 		}
 		rest = filepath.Join(filepath.Base(cur), rest)
 	}
+}
+
+// Only a new file approval needs filesystem access. Keep rendering both
+// cards from memory while a slow volume is being checked.
+type taskPathCheck struct {
+	step        harness.Step
+	ready, runs bool
+}
+
+func (a *app) checkTaskPaths(item *taskItem) {
+	var checks map[string]*taskPathCheck
+	old := item.pathChecks
+	item.pathChecks = nil
+	for _, ask := range item.snap.Asks {
+		if len(ask.Questions) > 0 || (ask.Step.Tool != "write" && ask.Step.Tool != "edit") {
+			continue
+		}
+		args := stepArgs(ask.Step)
+		if args.Permissions != "danger-full-access" || args.FilePath == "" {
+			continue
+		}
+		if checks == nil {
+			checks = make(map[string]*taskPathCheck)
+			item.pathChecks = checks
+		}
+		if prev := old[ask.ID]; prev != nil && prev.step == ask.Step {
+			checks[ask.ID] = prev
+			continue
+		}
+		check := &taskPathCheck{step: ask.Step}
+		checks[ask.ID] = check
+		dir, home := item.dir, a.homeDir
+		a.async(func() {
+			runs := taskRunsPath(args.FilePath, dir, home)
+			a.post(func() {
+				if item.pathChecks[ask.ID] == check {
+					check.runs, check.ready = runs, true
+				}
+			})
+		})
+	}
+}
+
+func (item *taskItem) pathReady(id string) bool {
+	check := item.pathChecks[id]
+	return check == nil || check.ready
 }

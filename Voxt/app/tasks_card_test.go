@@ -171,7 +171,12 @@ func TestTaskAskWarns(t *testing.T) {
 	}
 	in := taskStateInput{Dir: "/w", Home: "/Users/u"}
 	build := func(tool, input string) taskAskViewState {
-		return buildTaskAsk(i18n.CurrentTranslator(), harness.Ask{ID: "1", Step: harness.Step{Tool: tool, Input: input}}, in)
+		ask := harness.Ask{ID: "1", Step: harness.Step{Tool: tool, Input: input}}
+		item := &taskItem{dir: in.Dir, snap: harness.Snapshot{Asks: []harness.Ask{ask}}}
+		a := &app{homeDir: in.Home}
+		a.checkTaskPaths(item)
+		in.PathChecks = item.pathChecks
+		return buildTaskAsk(i18n.CurrentTranslator(), ask, in)
 	}
 	for _, c := range []struct {
 		tool, args string
@@ -228,5 +233,49 @@ func TestTaskRunsPathSpellings(t *testing.T) {
 	}
 	if !taskRunsPath("notes.txt", "", home) {
 		t.Error("a relative path with no folder to count from is taken for harmless")
+	}
+}
+
+func TestTaskApprovalWhileCheckingPath(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	item := send(t, a, tt, "write notes")
+	run := (*runs)[0]
+	run.did = nil
+	var posted []func()
+	a.postQueue = func(fn func()) { posted = append(posted, fn) }
+	request := func(path string) {
+		change(a, item, func(s *harness.Snapshot) {
+			s.State = harness.Asking
+			s.Asks = []harness.Ask{{ID: "file", Step: harness.Step{Tool: "write", Input: `{"sandbox_permissions":"danger-full-access","file_path":"` + path + `"}`}}}
+		})
+	}
+	request("notes.txt")
+	first := item.pathChecks["file"]
+	request("notes.txt")
+	if first == nil || first != item.pathChecks["file"] {
+		t.Fatal("a repeated snapshot restarted the check")
+	}
+	old := posted
+	posted = nil
+	request("../.zshrc")
+	for _, f := range old {
+		f()
+	}
+	frames(tt)
+	a.replyTask(item.id, "file", true)
+	if len(run.did) != 0 || !has(tt, "Checking the file location") {
+		t.Fatalf("pending approval: %v, %q", run.did, tt.Texts())
+	}
+	a.postQueue = nil
+	for _, f := range posted {
+		f()
+	}
+	frames(tt)
+	if !has(tt, "This file runs by itself") {
+		t.Fatalf("no warning: %q", tt.Texts())
+	}
+	click(t, tt, "Allow once")
+	if len(run.did) != 1 || run.did[0] != "allow file" {
+		t.Fatalf("approval: %v", run.did)
 	}
 }

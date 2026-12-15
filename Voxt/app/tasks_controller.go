@@ -83,10 +83,11 @@ type taskItem struct {
 	gone chan struct{}
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
-	noDiff   bool // a completed comparison found no changes for this turn
-	before   *taskFolderScan
-	files    []foldersnap.Change
-	services *taskServices
+	pathChecks map[string]*taskPathCheck
+	noDiff     bool // a completed comparison found no changes for this turn
+	before     *taskFolderScan
+	files      []foldersnap.Change
+	services   *taskServices
 }
 
 // taskTurn is an earlier turn: what the user said, and the answer.
@@ -346,6 +347,7 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 	if a.quitting {
 		return
 	}
+	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
 	if snap.State.Busy() || !old.State.Busy() {
 		if !item.private && taskProgressChanged(old, snap) {
@@ -380,7 +382,7 @@ func (a *app) stopTask(id string) {
 // replyTask answers the request ask of task id, once. An error is a
 // request gone, which its snapshot tells.
 func (a *app) replyTask(id, ask string, allow bool) {
-	if item := a.task(id); item != nil && item.run != nil && item.run.Allow(ask, allow) == nil {
+	if item := a.task(id); item != nil && item.run != nil && (!allow || item.pathReady(ask)) && item.run.Allow(ask, allow) == nil {
 		a.panelAnswered()
 	}
 }
@@ -528,7 +530,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{ID: item.id, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, NoDiff: item.noDiff, Files: item.files, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{ID: item.id, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
