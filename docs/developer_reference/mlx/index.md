@@ -46,6 +46,14 @@ The legacy MLX code in `sglang_omni` (`mlx_model_worker.py`,
 back. If a change really needs a cross-path abstraction, open an issue and
 agree on it with a maintainer first.
 
+## Cohere Transcribe 2
+
+`cohere2_transcribe_server` and `cohere2_transcribe` run the pinned `CohereLabs/cohere-transcribe-2.0` checkpoint with the encoder in float16 and the decoder quantized to 8 bits at load. Audio longer than 35 seconds is split near a quiet point. `--transcript-mode clean` drops fillers.
+
+The same binaries run the pinned `CohereLabs/cohere-transcribe-2.0-nano` (450M) unchanged. On the 392-clip corpus in clean mode it measures 2.13% English WER, 6.76% Chinese CER and 13.03% mixed MER, against 2.11%, 4.39% and 9.51% for the 2B checkpoint, in about a quarter of the time on an Apple M5 Max.
+
+Run `cohere2_realtime_test` without weights. With the pinned model, run `ci/test_cohere2_api.py` and check `ci/model_golden/cohere-transcribe-2.json` (and `cohere-transcribe-2-nano.json` for the Nano) with `ci/check_model_golden.py`.
+
 ## Speculative decoding
 
 `qwen3_asr_server` and `qwen3_asr_transcribe` take `--draft-model-path DIR` (and `--draft-bits 4|6|8` to quantize the draft at load). The Qwen3-ASR target then verifies a DFlash draft's block of proposals each step and keeps its own greedy transcript; the parity tool reports `verify_rounds` per clip. The draft is a Speculators-layout DFlash checkpoint (`aux_hidden_state_layer_ids`, `block_size`, `mask_token_id`, `transformer_layer_config`; weights `fc`, `hidden_norm`, `layers.*`, `norm`, `lm_head`, `d2t`) checked against the target at load: hidden size, the layers it reads (in order), the `fc`, `lm_head` and `d2t` shapes, `d2t` landing inside the target's vocabulary, and a causal block; one that does not fit is refused at load. A request that sets `repetition_penalty` decodes without the draft.
