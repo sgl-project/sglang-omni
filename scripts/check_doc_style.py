@@ -20,6 +20,7 @@ RST_DIRECTIVE_PATTERN = re.compile(r"\.\.\s+([\w-]+)::(?:\s+(.*))?$")
 GLOB_TOKEN_PATTERN = re.compile(r"\[[!]?\]?[^]]*\]|\*\*|\*|\?|.")
 LITERAL_DIRECTIVE_NAMES = {"code", "code-block", "sourcecode", "parsed-literal", "raw"}
 TOCTREE_EXEMPTIONS = {
+    "cookbook/qwen3_omni/tuning.md": "Linked from the Qwen3-Omni cookbook; intentionally omitted from sidebar navigation.",
     "README.md": "Repository overview, separate from the published manual.",
     "cookbook/fishaudio_drama3/benchmarks.md": "Linked from the Fish Audio Drama 3 cookbook; intentionally omitted from sidebar navigation.",
     "cookbook/fishaudio_drama3/platforms.md": "Linked from the Fish Audio Drama 3 cookbook; intentionally omitted from sidebar navigation.",
@@ -31,6 +32,7 @@ TOCTREE_EXEMPTIONS = {
     "cookbook/qwen3_tts/tuning.md": "Linked from the Qwen3-TTS cookbook; intentionally omitted from sidebar navigation.",
     "design/gpu_radix_hash.md": "Internal design note, outside the user manual.",
     "design/refactor_rfc.md": "Internal refactoring proposal, outside the user manual.",
+    "design/whisper_beam_search.md": "Internal design note, outside the user manual.",
     "developer_reference/mlx.md": "Excluded redirect; the published page is developer_reference/mlx/index.md.",
     "basic_usage/python_router.md": "Retained until the Python router is removed separately.",
 }

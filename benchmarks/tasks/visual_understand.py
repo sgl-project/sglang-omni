@@ -9,14 +9,37 @@ import logging
 import os
 import re
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TypedDict
 
 import aiohttp
 
-from benchmarks.benchmarker.conditions import sampling_seed_field
-from benchmarks.benchmarker.data import RequestResult, finish_reason_from_server
-from benchmarks.benchmarker.runner import SendFn
-from benchmarks.dataset.mmmu import MMMUSample
+from benchmarks.benchmarker.conditions import (
+    fingerprint_fields,
+    sampling_seed_field,
+    warn_if_tail_percentile_is_thin,
+)
+from benchmarks.benchmarker.data import (
+    RequestResult,
+    finish_reason_from_server,
+    raise_for_status,
+)
+from benchmarks.benchmarker.runner import (
+    BenchmarkRunner,
+    RunConfig,
+    SendFn,
+    resolve_warmup,
+)
+from benchmarks.benchmarker.utils import save_json_results
+from benchmarks.dataset.mmmu import MMMUSample, load_mmmu_samples
+from benchmarks.metrics.mmmu import compute_mmmu_metrics
+from benchmarks.metrics.performance import compute_speed_metrics
+from benchmarks.tasks.asr import (
+    DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
+    compute_text_audio_consistency,
+)
+from benchmarks.tasks.chat_stream import consume_text_chat_stream
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +256,7 @@ def make_mmmu_send_fn(
     seed: int | None = None,
     enable_audio: bool = False,
     audio_dir: str | None = None,
+    stream: bool = False,
 ) -> SendFn:
     """Return a *send_fn* that sends an MMMUSample to /v1/chat/completions.
 
@@ -242,6 +266,10 @@ def make_mmmu_send_fn(
     audio response, saves it as a WAV file under *audio_dir*, and stores
     the path in ``RequestResult.wav_path``.
     """
+    if stream and enable_audio:
+        raise ValueError("Streaming MMMU supports text output only")
+    else:
+        pass
     modalities = ["text", "audio"] if enable_audio else ["text"]
     if enable_audio:
         import soundfile as sf
@@ -261,7 +289,8 @@ def make_mmmu_send_fn(
             "modalities": modalities,
             "max_tokens": max_tokens,
             "temperature": temperature,
-            "stream": False,
+            "stream": stream,
+            **({"stream_options": {"include_usage": True}} if stream else {}),
             **sampling_seed_field(seed),
         }
         if enable_audio:
@@ -270,8 +299,12 @@ def make_mmmu_send_fn(
         start_time = time.perf_counter()
         try:
             async with session.post(api_url, json=payload) as response:
-                response.raise_for_status()
-                body = await response.json()
+                await raise_for_status(response, result)
+                if stream:
+                    await consume_text_chat_stream(response, result, start_time)
+                    return result
+                else:
+                    body = await response.json()
 
             message = body.get("choices", [{}])[0].get("message", {})
             content = message.get("content", "")
@@ -310,7 +343,7 @@ def make_mmmu_send_fn(
                 result.rtf = elapsed / result.audio_duration_s
             if result.completion_tokens > 0 and result.engine_time_s > 0:
                 result.tok_per_s = result.completion_tokens / result.engine_time_s
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             result.error = str(exc)
         finally:
             result.latency_s = time.perf_counter() - start_time
@@ -388,3 +421,122 @@ def build_mmmu_result_records(
         per_sample.append(record)
 
     return per_sample
+
+
+# note (wilsonzheng0327): the CI tests that request speech still call this; it leaves when the talker moves onto the benchmark CLI.
+@dataclass
+class MMMUEvalConfig:
+    model: str
+    base_url: str | None = None
+    host: str = "localhost"
+    port: int = 8000
+    max_samples: int | None = None
+    max_tokens: int = 2048
+    temperature: float = 0.0
+    seed: int | None = None
+    record_fingerprint: bool = False
+    output_dir: str | None = None
+    max_concurrency: int = 1
+    warmup: int | None = None
+    request_rate: float = float("inf")
+    disable_tqdm: bool = False
+    enable_audio: bool = False
+    stream: bool = False
+    asr_device: str = "cuda:0"
+    asr_concurrency: int = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
+    lang: str = "en"
+    repo_id: str | None = None
+    prompt_override: str | None = None
+    timeout_s: int = 300
+
+
+async def run_mmmu_eval(
+    config: MMMUEvalConfig,
+    *,
+    compute_wer: bool = True,
+) -> dict:
+    """Run full MMMU evaluation and return results dict.
+
+    Returns a dict with keys: summary, speed, config,
+    per_sample, and wer (only when enable_audio is True).
+    """
+    base_url = config.base_url or f"http://{config.host}:{config.port}"
+    api_url = f"{base_url}/v1/chat/completions"
+
+    samples = load_mmmu_samples(
+        config.max_samples,
+        repo_id=config.repo_id,
+        instruction_override=config.prompt_override,
+    )
+    logger.info(f"Prepared {len(samples)} MMMU samples")
+
+    audio_dir: str | None = None
+    if config.enable_audio and config.output_dir:
+        audio_dir = str(Path(config.output_dir) / "audio")
+        Path(audio_dir).mkdir(parents=True, exist_ok=True)
+
+    send_fn = make_mmmu_send_fn(
+        config.model,
+        api_url,
+        max_tokens=config.max_tokens,
+        temperature=config.temperature,
+        seed=config.seed,
+        enable_audio=config.enable_audio,
+        stream=config.stream,
+        audio_dir=audio_dir,
+    )
+
+    runner = BenchmarkRunner(
+        RunConfig(
+            max_concurrency=config.max_concurrency,
+            request_rate=config.request_rate,
+            warmup=config.warmup,
+            disable_tqdm=config.disable_tqdm,
+            timeout_s=config.timeout_s,
+        )
+    )
+    request_results = await runner.run(samples, send_fn)
+
+    per_sample = build_mmmu_result_records(samples, request_results)
+    summary = compute_mmmu_metrics(per_sample)
+    speed_metrics = compute_speed_metrics(
+        request_results, wall_clock_s=runner.wall_clock_s
+    )
+    warn_if_tail_percentile_is_thin(len(request_results))
+
+    config_dict = {
+        "model": config.model,
+        "base_url": base_url,
+        "max_samples": config.max_samples,
+        "max_tokens": config.max_tokens,
+        "temperature": config.temperature,
+        "seed": config.seed,
+        "max_concurrency": config.max_concurrency,
+        "warmup": resolve_warmup(config.warmup, config.max_concurrency),
+        "request_rate": config.request_rate,
+        "wall_clock_s": runner.wall_clock_s,
+        "enable_audio": config.enable_audio,
+        "stream": config.stream,
+        "asr_concurrency": config.asr_concurrency,
+        **fingerprint_fields(config.record_fingerprint, base_url),
+    }
+
+    results = {
+        "summary": summary,
+        "speed": speed_metrics,
+        "config": config_dict,
+        "per_sample": per_sample,
+    }
+
+    if config.enable_audio and compute_wer:
+        results["wer"] = compute_text_audio_consistency(
+            request_results,
+            config.lang,
+            config.asr_device,
+            asr_concurrency=config.asr_concurrency,
+        )
+
+    if config.output_dir:
+        save_json_results(results, config.output_dir, "mmmu_results.json")
+
+    return results

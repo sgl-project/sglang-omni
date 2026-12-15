@@ -45,6 +45,7 @@ func TestBoxWindowPreviewCanBeRemovedBeforeRequest(t *testing.T) {
 	var suppressed atomic.Bool
 	h := newHarness(t, &fakeFile{text: "make it polite"}, model, func(c *Config, s *settings.Settings) {
 		s.Privacy.SendWindow = true
+		s.Features.Rewrite.PolishInstruction = true // its request waits for the review too
 		c.Window = func(context.Context, int) ([]byte, error) { return shot, nil }
 		c.BoxInput = func(context.Context) (string, [][]byte, error) { return "", nil, nil }
 		c.BoxAutoSuppressed = func() (bool, bool) { return false, suppressed.Load() }
@@ -81,8 +82,8 @@ func TestBoxWindowPreviewCanBeRemovedBeforeRequest(t *testing.T) {
 		t.Fatalf("suppressed window image survived: end %s, hint %q", end.State, end.ImageHint)
 	}
 	reqs := model.requests()
-	if len(reqs) != 1 || len(reqs[0].Images) != 0 {
-		t.Fatalf("images sent after removing the preview: %+v", reqs)
+	if len(reqs) != 2 || len(reqs[0].Images) != 0 || len(reqs[1].Images) != 0 {
+		t.Fatalf("want the polish and the rewrite, no images, after removing the preview: %+v", reqs)
 	}
 }
 
@@ -279,17 +280,20 @@ func TestBoxWindowReviewDoesNotBlockMissingLanguageModel(t *testing.T) {
 func TestAutomaticImagePreviewFollowsTheImageSent(t *testing.T) {
 	clip, shot, own := []byte{0xff, 0xd8, 'c', 0xff, 0xd9}, []byte{0xff, 0xd8, 'w', 0xff, 0xd9}, []byte{0xff, 0xd8, 'o', 0xff, 0xd9}
 	for _, tc := range []struct {
-		name, wantKind string
-		images         [][]byte
-		want           []byte
+		name, wantKind, sel string
+		images              [][]byte
+		want                []byte
 	}{
 		{name: "clipboard", wantKind: "clipboard", want: clip},
-		{name: "box image wins", images: [][]byte{own}, wantKind: "", want: nil},
+		// VX-141: the selection goes instead of the clipboard's picture,
+		// so the box does not show it either.
+		{name: "selection drops the clipboard", sel: "ship friday?", wantKind: "", want: nil},
+		{name: "box image wins", sel: "ship friday?", images: [][]byte{own}, wantKind: "", want: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := &fakeLLM{text: "We ship on Friday."}
 			h := newHarness(t, &fakeFile{text: "make it polite"}, model, func(c *Config, s *settings.Settings) {
-				c.Select = &fakeSelector{text: "ship friday?"}
+				c.Select = &fakeSelector{text: tc.sel}
 				s.Privacy.SendClipboardImage = true
 				c.ClipboardImage = func(context.Context) ([]byte, error) { return clip, nil }
 			})

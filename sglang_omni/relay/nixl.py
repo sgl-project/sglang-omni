@@ -10,6 +10,7 @@ from typing import Callable, Dict
 
 import numpy as np
 import torch
+from sglang.srt.utils.aiter import pin_aiter_hip_runtime
 
 from .base import CreditAllocator, Relay, RelayOperation, register_relay
 
@@ -32,6 +33,7 @@ class Connection:
     def __init__(self, engine_id: str, num_threads: int = 2):
         self.name = engine_id
         config = nixl_agent_config(num_threads=num_threads)
+        pin_aiter_hip_runtime()
         self.nixl = NixlAgent(str(uuid.uuid4()), config)
         self.remote_agents: Dict[str, str] = {}
 

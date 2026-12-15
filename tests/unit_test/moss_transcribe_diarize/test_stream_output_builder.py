@@ -40,7 +40,7 @@ class ByteTokenizer:
         return b"".join(chunks).decode("utf-8", errors="replace")
 
 
-def make_req_data(*, stream: bool = True, inflight_middle_chunks: int = 0) -> Any:
+def make_req_data(*, stream: bool = True) -> Any:
     """Minimal req_data as OmniScheduler passes to stream_output_builder."""
     stage_payload = StagePayload(
         request_id="r",
@@ -51,7 +51,7 @@ def make_req_data(*, stream: bool = True, inflight_middle_chunks: int = 0) -> An
         ),
         data={},
     )
-    req = SimpleNamespace(inflight_middle_chunks=inflight_middle_chunks)
+    req = SimpleNamespace()
     return SimpleNamespace(req=req, stage_payload=stage_payload)
 
 
@@ -93,9 +93,7 @@ def test_silent_when_req_or_payload_missing():
     no_req = SimpleNamespace(req=None, stage_payload=None)
     assert builder("req-1", no_req, make_req_output(1)) == []
 
-    no_payload = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0), stage_payload=None
-    )
+    no_payload = SimpleNamespace(req=SimpleNamespace(), stage_payload=None)
     assert builder("req-1", no_payload, make_req_output(1)) == []
 
 

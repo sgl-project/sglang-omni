@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,12 +19,13 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
-// fixingChat corrects "Box" to "Voxt" in each line it is asked about,
-// leaving out the line "skip me", and answers a summary request with a
+// fixingChat corrects "Box" to "Voxt" and drops the filler "嗯" in each
+// line it is asked about, leaving out the line "skip me", and answers a summary request with a
 // summary of what it was given.
 type fixingChat struct {
-	mu   sync.Mutex
-	reqs []llm.Request
+	mu     sync.Mutex
+	reqs   []llm.Request
+	effort string // the reasoning_effort the service was sent
 }
 
 func (f *fixingChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
@@ -39,11 +42,11 @@ func (f *fixingChat) Chat(_ context.Context, req llm.Request) (llm.Response, err
 	var out []correctLine
 	for _, l := range lines {
 		if l.Text != "skip me" {
-			out = append(out, correctLine{I: l.I, Text: strings.ReplaceAll(l.Text, "Box", "Voxt")})
+			out = append(out, correctLine{I: l.I, Text: strings.ReplaceAll(strings.ReplaceAll(l.Text, "Box", "Voxt"), "嗯", "")})
 		}
 	}
 	b, _ := json.Marshal(out)
-	return llm.Response{Text: "```json\n" + string(b) + "\n```"}, nil
+	return llm.Response{Text: "```json\n" + string(b) + "\n```", Effort: f.effort}, nil
 }
 
 func correctFixture(t *testing.T, segs ...store.MeetingSegment) (*Manager, store.Meetings, *fixingChat) {
@@ -106,8 +109,21 @@ func TestCorrectTranscript(t *testing.T) {
 
 func TestCorrectSystemBlankStyleUsesDefault(t *testing.T) {
 	for _, style := range []string{"", " \n\t"} {
-		if got := correctSystem(TranscriptContext{}, "Box", style); got != correctPrompt {
+		if got, _ := correctSystem(TranscriptContext{}, "Box", style); got != correctPrompt {
 			t.Fatalf("blank style %q changed the prompt:\n%s", style, got)
+		}
+	}
+}
+
+// The default style keeps what a speaker said even where it looks
+// redundant: in batches of a few lines a model without thinking deleted
+// repeats, false starts and taken-back words, and turned numbers from
+// words to digits or back (behavior.md 5.31c: WER 0.143 to 0.114 on a replay).
+func TestCorrectionKeepsWhatWasSaid(t *testing.T) {
+	sys, _ := correctSystem(TranscriptContext{}, "Box", "")
+	for _, want := range []string{"repeated words and phrases", "false starts", `"ten, no, twenty" stays as it is`, "Leave numbers in the form recognition wrote them"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("the default correction prompt lacks %q:\n%s", want, sys)
 		}
 	}
 }
@@ -116,10 +132,11 @@ func TestCorrectSystemBlankStyleUsesDefault(t *testing.T) {
 // keeps its own prompt and the JSON correction contract stays intact.
 func TestCorrectTranscriptCustomStyle(t *testing.T) {
 	var segs []store.MeetingSegment
-	for i := range 35 {
+	for i := range 260 {
 		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, Text: "Box"})
 	}
 	m, _, chat := correctFixture(t, segs...)
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 130} } // two parts of 130 lines
 	style := strings.TrimSpace(strings.Repeat("保持原语气，句子简洁。Keep English product names. ", 20))
 	m.cfg.Settings = func() settings.Meeting {
 		return settings.Meeting{CorrectionStyle: style, Feature: settings.Feature{Prompt: "SUMMARY STYLE ONLY"}}
@@ -135,7 +152,7 @@ func TestCorrectTranscriptCustomStyle(t *testing.T) {
 				t.Fatalf("batch %d system prompt lacks %q:\n%s", i, want, sys)
 			}
 		}
-		for _, unwanted := range []string{"Drop stutters", "SUMMARY STYLE ONLY"} {
+		for _, unwanted := range []string{"Drop only filler sounds", "SUMMARY STYLE ONLY"} {
 			if strings.Contains(sys, unwanted) {
 				t.Fatalf("batch %d system prompt contains %q:\n%s", i, unwanted, sys)
 			}
@@ -167,27 +184,30 @@ func TestSummaryReadsCorrectedTranscript(t *testing.T) {
 	}
 }
 
-// Long transcripts go in several requests, each within its limits.
-func TestCorrectionBatches(t *testing.T) {
+// TestCorrectionPartsLikeDictation: the correction groups a meeting's
+// lines into requests as a dictation's clean-up groups a long text's
+// sentences into parts: the same word count, the same part size
+// (settings.CleanTuning.PartWords) and the same balanced cut.
+func TestCorrectionPartsLikeDictation(t *testing.T) {
 	var segs []store.MeetingSegment
-	for i := range 70 {
-		segs = append(segs, store.MeetingSegment{Idx: i, Text: strings.Repeat("字", 100)})
+	var text []string
+	for i := range 60 {
+		line := fmt.Sprintf("Line %d goes over the plan for the %sweek.", i, strings.Repeat("next ", i%9))
+		segs = append(segs, store.MeetingSegment{Idx: i, Text: line})
+		text = append(text, line)
 	}
-	segs = append(segs, store.MeetingSegment{Idx: 70, Text: "  "})
-	b := correctionBatches(segs)
-	n := 0
-	for _, batch := range b {
-		runes := 0
-		for _, s := range batch {
-			runes += len([]rune(s.Text))
+	segs = append(segs, store.MeetingSegment{Idx: 60, Text: "  "})
+	for _, words := range []int{0, 50} {
+		var got, want []int
+		for _, b := range (&corrector{clean: settings.CleanTuning{PartWords: words}}).batches(segs) {
+			got = append(got, len(b))
 		}
-		if len(batch) > correctBatchLines || runes > correctBatchRunes {
-			t.Fatalf("batch of %d lines, %d runes", len(batch), runes)
+		for _, p := range compose.PiecesOf(strings.Join(text, "\n"), settings.Or(words, compose.PieceWords)) {
+			want = append(want, strings.Count(p.Text, "\n")+1)
 		}
-		n += len(batch)
-	}
-	if n != 70 || len(b) != 3 {
-		t.Fatalf("%d lines in %d batches", n, len(b))
+		if len(got) < 2 || !slices.Equal(got, want) {
+			t.Errorf("part words %d: requests of %v lines, a dictation's parts of %v sentences", words, got, want)
+		}
 	}
 }
 
@@ -198,6 +218,23 @@ func TestParseCorrectionIgnoresOtherLines(t *testing.T) {
 	}
 	if got := parseCorrection("sorry, I cannot", batch); len(got) != 0 {
 		t.Fatalf("%v", got)
+	}
+}
+
+// A line the correction leaves without a word ("嗯" → "。") goes from the
+// transcript, as a recognised line of only punctuation never comes in.
+func TestCorrectionDropsALineLeftWithoutWords(t *testing.T) {
+	m, repo, _ := correctFixture(t,
+		store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, StartMS: 0, EndMS: 900, Text: "Box is free"},
+		store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, StartMS: 1000, EndMS: 1900, Text: "嗯。"},
+	)
+	ctx := context.Background()
+	if err := m.CorrectTranscript(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	_, segs, _ := repo.Meeting(ctx, "m")
+	if len(segs) != 1 || segs[0].Text != "Voxt is free" {
+		t.Fatalf("lines after the correction: %+v", segs)
 	}
 }
 
@@ -226,8 +263,8 @@ func TestCorrectAndSummarizeWarns(t *testing.T) {
 // every line and the others' under none).
 func TestLiveTranslationFindsItsLine(t *testing.T) {
 	m, _, _ := correctFixture(t)
-	m.commitSegment(Segment{Source: SourceSystem, Text: "one"})
-	m.commitSegment(Segment{Source: SourceSystem, Start: time.Second, Text: "two"})
+	m.commitSegment(Segment{Source: SourceSystem, Text: "one"}, nil)
+	m.commitSegment(Segment{Source: SourceSystem, Start: time.Second, Text: "two"}, nil)
 	m.segWrites.Wait()
 	m.applyTranslation(1, "二")
 	segs := m.Current().Segments
@@ -236,21 +273,16 @@ func TestLiveTranslationFindsItsLine(t *testing.T) {
 	}
 }
 
-// failAfterChat fails from request n+1 on.
-type failAfterChat struct {
+// failTextChat fails the requests that carry the text fail: batches are
+// asked together, so which one arrives second is up to the scheduler.
+type failTextChat struct {
 	inner *fixingChat
-	n     int
+	fail  string
 	err   error
-	mu    sync.Mutex
-	calls int
 }
 
-func (f *failAfterChat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
-	f.mu.Lock()
-	f.calls++
-	c := f.calls
-	f.mu.Unlock()
-	if c > f.n {
+func (f *failTextChat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if strings.Contains(req.Messages[len(req.Messages)-1].Content, f.fail) {
 		return llm.Response{}, f.err
 	}
 	return f.inner.Chat(ctx, req)
@@ -283,16 +315,20 @@ func TestCorrectTranscriptWriteFailureIsWhole(t *testing.T) {
 	}
 }
 
-// A correction that fails part-way leaves every line as recognised:
-// nothing is corrected by halves, unmarked.
-func TestCorrectTranscriptFailureIsWhole(t *testing.T) {
+// A batch whose request fails keeps the recognised text, and the other
+// batches still land (the per-part fallback of dictation, 5.31a): a
+// flaky request no longer undoes the whole correction. The failure still
+// surfaces, so it is logged.
+func TestCorrectTranscriptBatchFailureKeepsOtherBatches(t *testing.T) {
 	var segs []store.MeetingSegment
-	for i := 0; i <= correctBatchLines; i++ {
+	for i := 0; i <= 1; i++ {
 		segs = append(segs, store.MeetingSegment{Idx: i, Source: store.SegmentMic, StartMS: int64(i * 1000), EndMS: int64(i*1000 + 900), Text: "Box line"})
 	}
+	segs[1].Text = "Box last"
 	m, repo, chat := correctFixture(t, segs...)
+	m.cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 2} } // a part per line
 	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) {
-		return &failAfterChat{inner: chat, n: 1, err: errors.New("the model stopped")}, nil
+		return &failTextChat{inner: chat, fail: "Box last", err: errors.New("the model stopped")}, nil
 	}
 	ctx := context.Background()
 	if err := m.CorrectTranscript(ctx, "m"); err == nil {
@@ -303,8 +339,31 @@ func TestCorrectTranscriptFailureIsWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range got {
-		if s.Text != "Box line" {
-			t.Fatalf("line %d was corrected by halves: %q", s.Idx, s.Text)
+		want := "Voxt line"
+		if s.Idx == 1 {
+			want = "Box last" // the failed batch's line stays as recognised
 		}
+		if s.Text != want {
+			t.Fatalf("line %d: %q, want %q", s.Idx, s.Text, want)
+		}
+	}
+}
+
+// TestCorrectTranscriptBoundsReasoning: the proofreading request carries
+// the low-effort thinking bound (revert: it goes out with no Thinking).
+func TestCorrectTranscriptBoundsReasoning(t *testing.T) {
+	m, _, chat := correctFixture(t,
+		store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Text: "Box one"},
+		store.MeetingSegment{Idx: 1, Source: store.SegmentMic, Text: "Box two"},
+	)
+	if err := m.CorrectTranscript(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.reqs) != 1 {
+		t.Fatalf("requests %d", len(chat.reqs))
+	}
+	th := chat.reqs[0].Thinking
+	if th == nil || th.Mode != llm.ThinkEffort || th.Effort != "low" {
+		t.Fatalf("correction request thinking %+v", th)
 	}
 }

@@ -17,6 +17,7 @@ from sglang_omni.config import (
 from sglang_omni.models.moss_transcribe_diarize import (  # noqa: F401
     hf_config as _hf_config,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.cpu import bounded_intraop_threads
 
 _PKG = "sglang_omni.models.moss_transcribe_diarize"
@@ -114,6 +115,17 @@ class MossTranscribeDiarizePipelineConfig(PipelineConfig):
                 )
             )
         }
+        if current_platform.is_npu():
+            # torch_npu reads its host task-queue mode once when the stage
+            # process starts. The shared queue lets a decode-graph replay
+            # overlap the graph update that rebinds the KV lengths, which
+            # deadlocks the scheduler until the request times out.
+            derived["PER_STREAM_QUEUE"] = "1"
+        elif current_platform.is_cuda():
+            # note (ratish): a graph load whose batch and token count are not padded skips the reset pass over its input slots, and its dense integer inputs copy in one launch.
+            derived["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "1"
+        else:
+            pass
         return {**derived, **self.env_defaults}
 
 

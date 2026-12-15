@@ -9,6 +9,7 @@ import (
 	fammodels "github.com/hehehai/actnowkit/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
 )
 
 // ASROpener opens speech model id (a models catalogue id) from dir, its
@@ -23,8 +24,9 @@ type LLMOpener func(ctx context.Context, id, dir string) (Chat, error)
 // Openers are the runtimes behind the models; nil: that runtime is not
 // in this build (ErrNoRuntime).
 type Openers struct {
-	ASR ASROpener
-	LLM LLMOpener
+	ASR      ASROpener
+	LLM      LLMOpener
+	Speakers func(context.Context, string) (speaker.Stream, error)
 	// Unload stops what a runtime has loaded of model id, before its
 	// files are deleted (Library.Delete); nil: nothing to stop.
 	Unload func(id string)
@@ -125,6 +127,9 @@ func (l *Library) LLM(ctx context.Context, id string) (Chat, Model, error) {
 
 // claim makes sure VoxtNew claims model id (and the VAD a speech model
 // uses) before it opens; a failure is only logged: the session goes on.
+// A speech model that is here without its VAD (brought from the previous
+// Voxt, whose folders have none) starts the VAD's download: this session
+// runs without it, the next ones with it.
 func (l *Library) claim(ctx context.Context, id string) {
 	ids := []string{id}
 	if m, ok := models.Lookup(id); ok {
@@ -133,6 +138,11 @@ func (l *Library) claim(ctx context.Context, id string) {
 	for _, x := range ids {
 		if err := l.models.EnsureClaimed(ctx, x); err != nil {
 			log.Printf("local: claim %s: %v", x, err)
+		}
+		if need, _ := models.Lookup(x); need.Kind == models.VAD && !l.models.Status(x).OnDisk {
+			if err := l.models.Download(x); err != nil {
+				log.Printf("local: download %s, which %s uses: %v", x, id, err)
+			}
 		}
 	}
 }

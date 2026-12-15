@@ -120,6 +120,7 @@ def scheduler_request(
 def seeded_sampling_info(device: str) -> types.SimpleNamespace:
     return types.SimpleNamespace(
         sampling_seed=None,
+        rows_with_seed=None,
         device=device,
         need_min_p_sampling=False,
         need_top_p_sampling=False,

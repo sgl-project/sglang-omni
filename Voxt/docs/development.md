@@ -11,9 +11,10 @@ How to build Voxt from source, sign it during development and run its tests. To 
 
 ## Build from source
 
-Needs Go 1.27.4 (`GOTOOLCHAIN=auto` fetches it) and, to build the app, an Apple silicon Mac with macOS 15 or later, Xcode (the helper), and [uv](https://docs.astral.sh/uv/) or Python 3 for the Omni runtime's build tools (`scripts/build-omni.sh` builds `sglang_omni_mlx/native` and, the first time, the MLX commit it pins; git and CMake fetch MLX and the C++ dependencies from GitHub and metal-cpp from developer.apple.com, through the shell's `https_proxy` if needed). Run from `Voxt/`:
+Needs Go 1.27.5 (`GOTOOLCHAIN=auto` fetches it) and, to build the app, an Apple silicon Mac with macOS 15 or later, Xcode (the helper), and [uv](https://docs.astral.sh/uv/) or Python 3 for the Omni runtime's build tools (`scripts/build-omni.sh` builds `sglang_omni_mlx/native` and, the first time, the MLX commit it pins; git and CMake fetch MLX and the C++ dependencies from GitHub and metal-cpp from developer.apple.com, through the shell's `https_proxy` if needed). Run from `Voxt/`:
 
 ```sh
+scripts/build-speaker.sh             # the independent audio speaker process (Swift 6.2+), optional models downloaded in-app
 scripts/build-helper.sh              # the Swift helper, into resources/darwin-arm64/helper/
 scripts/build-omni.sh                # the Omni runtime (speech models), into resources/darwin-arm64/omni/
 go tool mygo dev                     # run with hot reload
@@ -21,6 +22,14 @@ go tool mygo build                   # build/darwin-arm64/Voxt.app and its disk 
 ```
 
 The helper must be built before `go tool mygo build` or `mygo dev`: `mygo.json` gives it its entitlements and fails without it. Without the Omni runtime the app runs but cannot recognise speech (or point `VOXTNEW_OMNI_RUNTIME` at one built with `scripts/build-omni.sh --out DIR`).
+
+**Developer-only Cleanup latency experiment:** the default is disabled and nothing is saved in user settings. After building the app, launch the actual macOS bundle with a Stop-relative fallback threshold in milliseconds:
+
+```sh
+open --env VOXT_EXPERIMENT_CLEANUP_FALLBACK_MS=1500 build/darwin-arm64/Voxt.app
+```
+
+Use `0` to disable it. Values from 1 to 60000 enable the experiment; invalid or larger values are ignored with a warning in the session log. The option applies only to ordinary Transcribe dictation.
 
 **The release build** is one command, on the Mac: `scripts/release.sh` builds the helper and the Omni runtime, packages and signs the app, and checks the result (`--runtimes DIR` takes prebuilt runtimes; with a Developer ID identity, `--notarize` notarises it; over ssh it runs through `scripts/mac-gui.sh`). A release is that build on GitHub: a `voxt-vX.Y.Z` tag runs the Voxt Release workflow, which signs it with the Developer ID of the team RY2TQTYSKQ, notarises it and puts its disk image and signed update files on a draft GitHub release. Local builds without a feed keep the GitHub update check. See [docs/release.md](release.md).
 
@@ -49,8 +58,8 @@ Voxt is a Go app on [MyGo](https://github.com/egoist/mygo) (native macOS UI from
 
 ```sh
 CGO_ENABLED=0 go test ./...          # everything; runs on Linux
-go tool mygo vet .                   # go vet and MyGo's UI-lifetime checks
-VOXTNEW_SNAPSHOTS=/tmp/shots go test -run TestSnapshots .   # every page as PNG, light/dark, en/zh-Hans
+go tool mygo vet ./app                   # go vet and MyGo's UI-lifetime checks
+VOXTNEW_SNAPSHOTS=/tmp/shots go test -run TestSnapshots ./app   # every page as PNG, light/dark, en/zh-Hans
 cd helper && swift test              # the Swift helper (on a Mac), against the same protocol fixtures
 scripts/mac.sh scripts/mac-e2e.sh    # headless Mac tests: the real helper, fake models
 scripts/mac.sh scripts/mac-regress.sh   # the real models on a Mac: runtimes, eval, the packaged app
@@ -90,16 +99,22 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_HUB` | Model library that `scripts/mac-latency.sh` reads. | `~/Library/Application Support/SGLang Omni/models` |
 | `VOXTNEW_INK` | Directory where the overlay tests write the rendered cards as PNG. | Unset: no pictures |
 | `VOXTNEW_LATENCY` | `1` runs `TestMacE2EFirstLatency` on a Mac. | Unset: the test skips |
+| `VOXTNEW_LATENCY_ATTEMPT` | Attempt number written to each latency JSON object; also overrides the round number for A/B runs. | `0`: use the round counter |
+| `VOXTNEW_LATENCY_ARM` | Arm label written to each latency JSON object for A/B comparisons. | Unset: empty arm |
+| `VOXTNEW_LATENCY_OUT` | File where each latency session appends one JSON object with stage times, text and its hash. | Unset: no JSONL output |
 | `VOXTNEW_LATENCY_PCM` | Recording that the latency test plays. | Unset: the bundled speech sample |
 | `VOXTNEW_LATENCY_ROUNDS` | Number of rounds of the latency test. | `3` |
 | `VOXTNEW_LATENCY_SETTLE` | Wait after the app is ready, before the first session of the latency test. | `3s` |
+| `VOXTNEW_LATENCY_SKIP_SWITCH` | `1` measures only cold and warm, without loading the second speech model on memory-constrained machines. | Unset: cold, warm and switch |
 | `VOXTNEW_LATENCY_SPEAK` | How long a latency test session records after its first speech. | `2s` |
 | `VOXTNEW_LEGACY_HOME` | Home directory where the import of Voxt 1.x data looks, for tests that run the app with a fake home. | Unset: the real home |
 | `VOXTNEW_LIVE_RELEASES` | Any value runs `TestReleaseLive`, which asks api.github.com, read-only, for the newest release as the GitHub update check does. Run it by hand after changing that check (`updates_github.go`). | Unset: the test skips |
 | `VOXTNEW_MAC` | Any value runs the tests that use real macOS services (Keychain, permissions, app activation). | Unset: these tests skip |
+| `VOXTNEW_MEETING_CASE` | Prepared real-app scenario for `TestMacE2EMeetingDetectLive`: `zoom-test`, `zoom-meeting`, `chrome-other`, `chrome-meet`; run by hand before shipping meeting detection, as in [manual-test.md](manual-test.md), 15.3a. | Unset: the live scenario skips |
 | `VOXTNEW_MAC_E2E` | `1` runs the headless end-to-end tests on a real Mac. | Unset: the tests skip |
 | `VOXTNEW_MAC_MIC_CAPTURE` | `1` lets the Mac end-to-end test record from the real microphone. | Unset: the test skips |
 | `VOXTNEW_MAC_SYSTEM_IDLE` | `1` lets the Mac end-to-end test capture real system audio while the output is idle. Run by hand on a Mac with nothing playing, before a release or when the meeting waveform or silence reminder changes; the built helper needs system audio permission. | Unset: the test skips |
+| `VOXTNEW_MAIN_SHA` | Source revision written to latency JSON objects, for binaries built without VCS stamps. | Unset: read `vcs.revision` from the binary, or `unknown` |
 | `VOXTNEW_MAC_OUTPUT` | UID of an output device that the output device test can switch to. | Unset: the test skips |
 | `VOXTNEW_MAC_OUTPUT_DEFAULT` | `1` lets the output device test change the default output device. | Unset: not allowed |
 | `VOXTNEW_MIN_FREE` | `scripts/mac-beta-e2e.sh` and `scripts/mac-regress.sh` stop when less than this percentage of memory is free. | `40` in `mac-beta-e2e.sh`, `30` in `mac-regress.sh` |
@@ -107,6 +122,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_MOVE_AS` | App id that claims the models that `TestRealMoveToHub` moves. | Unset: the VoxtNew id |
 | `VOXTNEW_MOVE_FROM` | Old model directory that `TestRealMoveToHub` moves into the model library. | Unset: the test skips |
 | `VOXTNEW_MOVE_ONLY` | Comma-separated model ids: `TestRealMoveToHub` moves only these models. | Unset: all models |
+| `VOXTNEW_SPEAKER_RUNTIME` | Built independent Core ML speaker executable used by `TestEvalMeetingLiveSpeakers` on a Mac before release. | Unset: real speaker eval skipped |
 | `VOXTNEW_MTD_DIR` | MTD model snapshot that `TestEvalMTD` measures. | Unset: catalogue models only |
 | `VOXTNEW_MTD_DRAFT_DIR` | DFlash draft model snapshot that `TestEvalMTD` uses with the MTD model. | Unset: no draft |
 | `VOXTNEW_OMNI_MODELS` | Speech models for the latency test, as `id=folder;…`. | Set by `scripts/mac-latency.sh` |
@@ -121,6 +137,8 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_SHOTS_ORDER` | `1` makes `scripts/mac-logs-shots.sh` capture the log order instead. | Unset: the normal captures |
 | `VOXTNEW_SIGN_IDENTITY` | Code signing identity for the helper and the release build. | Unset: ad hoc signing |
 | `VOXTNEW_SMOKE_LEGACY` | `1` runs the import check of the upgrade test in the app. | Unset: no check |
+| `VOXTNEW_SMOKE_LIBRARY` | `export`, `import` or `check`: one Mac's side of the library transfer test in `--smoke` (`scripts/library-e2e.sh`). | Unset: no transfer |
+| `VOXTNEW_SMOKE_LIBRARY_FILE` | The library file that `VOXTNEW_SMOKE_LIBRARY` exports to or imports from. | Unset: none |
 | `VOXTNEW_SMOKE_MODELS` | Speech model id that the app smoke test opens. | Unset: the first installed speech model |
 | `VOXTNEW_SNAPSHOTS` | Directory where `TestSnapshots` and the page snapshot tests write PNGs. | Unset: the tests skip |
 | `VOXTNEW_SNAPSHOTS_OUT` | File where `TestRealSnapshots` in `internal/models` writes its list. | Unset: the test skips |
@@ -141,9 +159,9 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 The [UI development guide](ui-development.md) explains how to render fixtures and change meeting, history, session-overlay, updates, home, onboarding, app enhancement, dictionary, Notes, remote, models, feature, settings, or shell views without the helper or models. Feature-side changes use the same boundary:
 
 1. Add display data to the input and result of the meeting builders, the history builders, the session builders in `session_overlay_state.go`, `session_overlay_card_state.go`, and `session_overlay_menu_state.go`, `buildUpdatesViewState` and `buildReleaseViewState`, `buildHomeViewState`, `buildOnboardingViewState`, `buildAppEnhancementViewState`, the dictionary and Notes builders, `buildRemotePageViewState`, `buildRemoteDialogViewState`, and `buildLLMDebugViewState`, `buildModelsViewState`, the feature builders in `feature_view_state.go`, `feature_shortcut_view_state.go`, `feature_prompt_view_state.go`, `feature_page_view_state.go`, and `try_view_state.go`, or the settings section builders and the shell builders in `shell_nav_view_state.go`, `shell_notices_view_state.go`, `shell_logs_view_state.go`, `shell_commands_view_state.go`, `shell_announcement_view_state.go`, and `shell_view_state.go`. Keep domain types and I/O out of the view state.
-2. Add a scenario to `meeting_fixture_scenarios_test.go`, `history_fixture_scenarios_test.go`, `session_fixture_scenarios_test.go`, `updates_fixture_scenarios_test.go`, `home_fixture_scenarios_test.go`, `onboarding_fixture_scenarios_test.go`, `appenhance_fixture_scenarios_test.go`, `dictionary_fixture_scenarios_test.go`, `remote_fixture_scenarios_test.go`, `models_fixture_scenarios_test.go`, `feature_fixture_scenarios_test.go`, `settings_fixture_scenarios_test.go`, or `shell_fixture_test.go` and regenerate the fixtures with `VOXTNEW_UPDATE_GOLDEN=1 go test -count=1 -run '^TestMeetingViewStateGolden$' .`.
+2. Add a scenario to `meeting_fixture_scenarios_test.go`, `history_fixture_scenarios_test.go`, `session_fixture_scenarios_test.go`, `updates_fixture_scenarios_test.go`, `home_fixture_scenarios_test.go`, `onboarding_fixture_scenarios_test.go`, `appenhance_fixture_scenarios_test.go`, `dictionary_fixture_scenarios_test.go`, `remote_fixture_scenarios_test.go`, `models_fixture_scenarios_test.go`, `feature_fixture_scenarios_test.go`, `settings_fixture_scenarios_test.go`, or `shell_fixture_test.go` and regenerate the fixtures with `VOXTNEW_UPDATE_GOLDEN=1 go test -count=1 -run '^TestMeetingViewStateGolden$' ./app`.
 3. For a new user intent, add the method to the area's actions in `meeting_actions.go`, `history_actions.go`, `sessionOverlayActions`, `updates_actions.go`, `home_actions.go`, `onboarding_actions.go`, `appenhance_actions.go`, `dictionary_actions.go`, `remote_actions.go`, `models_actions.go`, `feature_actions.go`, `try_actions.go`, `settings_actions.go`, `settings_dialog_actions.go`, `settings_about_actions.go`, `permissions.go`, or `shell_actions.go`, implement it on `app`, and record it on `meetingDemoHost`. Views call one intent instead of assembling a business workflow.
-4. Add a click test to `TestMeetingDemoActionControls`, `TestHistoryDemoActionControls`, `TestSessionDemoActionControls`, `TestUpdatesDemoActionControls`, `TestHomeDemoActionControls`, `TestOnboardingDemoActionControls`, `TestAppEnhancementDemoActionControls`, `TestDictionaryDemoActionControls`, `TestRemoteDemoActionControls`, `TestModelsDemoActionControls`, `TestFeatureDemoActionControls`, `TestSettingsDemoActionControls`, or `TestShellDemoActionControls`, then run `go test ./internal/archtest` and `go test -run '^(TestMeeting(ViewStateGolden|FixtureCoverage)|TestHistoryFixtureCoverage|TestSessionFixtureCoverage|TestUpdatesFixtureCoverage|TestHomeFixtureCoverage|TestOnboardingFixtureCoverage|TestAppEnhancementFixtureCoverage|TestDictionaryFixtureCoverage|TestRemoteFixtureCoverage|TestModelsFixtureCoverage|TestFeatureFixtureCoverage|TestSettingsFixtureCoverage|TestShellFixtureCoverage)$' .`.
+4. Add a click test to `TestMeetingDemoActionControls`, `TestHistoryDemoActionControls`, `TestSessionDemoActionControls`, `TestUpdatesDemoActionControls`, `TestHomeDemoActionControls`, `TestOnboardingDemoActionControls`, `TestAppEnhancementDemoActionControls`, `TestDictionaryDemoActionControls`, `TestRemoteDemoActionControls`, `TestModelsDemoActionControls`, `TestFeatureDemoActionControls`, `TestSettingsDemoActionControls`, or `TestShellDemoActionControls`, then run `go test ./internal/archtest` and `go test -run '^(TestMeeting(ViewStateGolden|FixtureCoverage)|TestHistoryFixtureCoverage|TestSessionFixtureCoverage|TestUpdatesFixtureCoverage|TestHomeFixtureCoverage|TestOnboardingFixtureCoverage|TestAppEnhancementFixtureCoverage|TestDictionaryFixtureCoverage|TestRemoteFixtureCoverage|TestModelsFixtureCoverage|TestFeatureFixtureCoverage|TestSettingsFixtureCoverage|TestShellFixtureCoverage)$' ./app`.
 
 - [docs/architecture.md](architecture.md): packages, threading, the session, the runtimes, data on disk, tests.
 - [docs/plan.md](plan.md): what the app is and its milestones.

@@ -26,8 +26,11 @@ type ChunkParams struct {
 // DefaultChunkParams matches the approved design defaults.
 func DefaultChunkParams() ChunkParams {
 	return ChunkParams{
-		Rate:        asr.SampleRate,
-		MaxDur:      22 * time.Second,
+		Rate: asr.SampleRate,
+		// Every request carries a fixed latency floor, so a short cap taxes
+		// pause-poor meetings once per cap; 60 s stays under the runtime's
+		// own per-request limit while merging most capped chunks.
+		MaxDur:      60 * time.Second,
 		MinDur:      600 * time.Millisecond,
 		PauseMin:    850 * time.Millisecond,
 		Pad:         120 * time.Millisecond,
@@ -242,4 +245,66 @@ func joinWords(w []string) string {
 		s += " " + x
 	}
 	return s
+}
+
+// nextPiece is where the piece of a track starting at sample cur ends:
+// the speech left, once it fits in Max, is the last piece; else where
+// dictation ends a live recording's next piece (vad.PieceEnd). pcm is the
+// track (PCM16), speech its speech.
+func nextPiece(pcm []byte, speech []vad.Segment, cur int, pc asr.Pieces, p ChunkParams) int {
+	samples := func(d time.Duration) int { return int(int64(d) * int64(p.rate()) / int64(time.Second)) }
+	lo, hi, total := samples(pc.Min), samples(pc.Max), len(pcm)/2
+	if len(speech) > 0 && speech[len(speech)-1].End <= cur+hi {
+		return speech[len(speech)-1].End
+	}
+	to := min(total, cur+hi)
+	var window []vad.Segment
+	for _, s := range speech {
+		if s.Start >= to {
+			break
+		}
+		if s.End > cur+lo {
+			window = append(window, vad.Segment{Start: max(s.Start, cur+lo) - cur - lo, End: min(s.End, to) - cur - lo})
+		}
+	}
+	if at, ok := vad.PieceEnd(pcm[cur*2:], window, lo, hi, samples(pc.PauseMin), samples(pc.Window)); ok {
+		return cur + at
+	}
+	return total
+}
+
+// pieceRule is pc with Max no longer than the model's own limit
+// (CapMaxDur), and whether it can cut at all: Min above zero and below
+// Max.
+func pieceRule(pc asr.Pieces, p ChunkParams) (asr.Pieces, bool) {
+	if p.CapMaxDur > 0 {
+		pc.Max = min(pc.Max, p.CapMaxDur)
+	}
+	return pc, pc.Min > 0 && pc.Max > pc.Min
+}
+
+// planPieces cuts a track (pcm, PCM16) from sample start as dictation
+// cuts a long recording (nextPiece); the silence between pieces is left
+// out.
+func planPieces(pcm []byte, speech []vad.Segment, start int, pc asr.Pieces, p ChunkParams) []Chunk {
+	total := len(pcm) / 2
+	pc, ok := pieceRule(pc, p)
+	if !ok {
+		return PlanChunks(speech, total, p)
+	}
+	var out []Chunk
+	cur := start
+	for i := 0; i < len(speech); {
+		for i < len(speech) && speech[i].End <= cur {
+			i++
+		}
+		if i == len(speech) {
+			break
+		}
+		cur = max(cur, speech[i].Start)
+		cut := nextPiece(pcm, speech[i:], cur, pc, p)
+		out = append(out, clampChunk(cur, cut, total, p))
+		cur = cut
+	}
+	return out
 }

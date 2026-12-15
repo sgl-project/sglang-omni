@@ -1,9 +1,9 @@
 package meeting
 
 import (
-	"encoding/binary"
-	"math"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 const (
@@ -15,20 +15,31 @@ const (
 	cutterPreRoll      = 300 * time.Millisecond
 	cutterQuietSearch  = time.Second
 	cutterQuietWindow  = 100 * time.Millisecond
-	cutterSpeechRMS    = 800.0
 )
 
 // Cutter splits a PCM16 mono stream into utterances for file-mode ASR (Voxt 1.x quality tier).
 type Cutter struct {
-	pos        time.Duration
-	pending    []byte
-	ring       []byte
-	buf        []byte
-	utterStart time.Duration
-	speechAt   int // byte offset where voiced audio starts in buf
-	voicedDur  time.Duration
-	inUtter    bool
-	silence    time.Duration
+	model         vad.ModelStream
+	modelSpeaking bool
+	modelBroken   bool
+	energy        *vad.Detector
+	pos           time.Duration
+	pending       []byte
+	ring          []byte
+	buf           []byte
+	utterStart    time.Duration
+	speechAt      int // byte offset where voiced audio starts in buf
+	voicedDur     time.Duration
+	inUtter       bool
+	silence       time.Duration
+}
+
+// SetModel attaches an optional Silero VAD stream so Cutter classifies speech
+// by neural probabilities rather than the energy fallback.
+func (c *Cutter) SetModel(model vad.ModelStream) {
+	c.model = model
+	c.modelSpeaking = false
+	c.modelBroken = false
 }
 
 // Push ingests PCM16 mono at 16 kHz and returns any completed utterances.
@@ -50,7 +61,7 @@ func (c *Cutter) Push(pcm []byte) []Utterance {
 
 func (c *Cutter) pushFrame(frame []byte) []Utterance {
 	c.appendRing(frame)
-	speech := frameRMS(frame) >= cutterSpeechRMS
+	speech := c.frameSpeaking(frame)
 	var out []Utterance
 	if !c.inUtter {
 		if !speech {
@@ -146,6 +157,36 @@ func (c *Cutter) cutAtQuietest(end time.Duration) (Utterance, bool) {
 	return u, true
 }
 
+func (c *Cutter) frameSpeaking(frame []byte) bool {
+	if c.model != nil && !c.modelBroken {
+		probs, err := c.model.Feed(frame)
+		if err != nil {
+			c.modelBroken = true
+		} else {
+			if len(probs) > 0 {
+				thr := c.model.Threshold()
+				c.modelSpeaking = false
+				for _, p := range probs {
+					if p >= thr {
+						c.modelSpeaking = true
+						break
+					}
+				}
+			}
+			return c.modelSpeaking
+		}
+	}
+	if c.energy == nil {
+		// Cutter enforces its own silence cut (450 ms) and minimum utterance
+		// duration (350 ms), so the detector uses minimal hangover while
+		// keeping the default 60 ms onset to reject transient clicks/typing
+		// and tracking the adaptive noise floor and stationary appliance noise.
+		c.energy = vad.NewDetector(cutterRate, vad.Params{FrameMS: 10, OnsetMS: 60, HangoverMS: 20})
+	}
+	c.energy.Write(frame)
+	return c.energy.Speaking()
+}
+
 func (c *Cutter) resetUtter() {
 	c.buf = nil
 	c.speechAt = 0
@@ -162,39 +203,12 @@ func pcmDuration(pcm []byte) time.Duration {
 	return time.Duration(samples) * time.Second / cutterRate
 }
 
-func frameRMS(pcm []byte) float64 {
-	n := len(pcm) / 2
-	if n == 0 {
-		return 0
-	}
-	var sum float64
-	for i := 0; i < n; i++ {
-		s := int16(binary.LittleEndian.Uint16(pcm[i*2:]))
-		v := float64(s)
-		sum += v * v
-	}
-	return math.Sqrt(sum / float64(n))
-}
-
+// quietestCutOffset is the middle of the quietest window of the last
+// search of pcm, in bytes; 0 when pcm is shorter than the window.
 func quietestCutOffset(pcm []byte, search, window time.Duration) int {
-	searchBytes := int(cutterRate*search/time.Second) * 2
-	winBytes := int(cutterRate*window/time.Second) * 2
-	frameBytes := int(cutterRate*cutterFrame/time.Second) * 2
-	if len(pcm) < winBytes || searchBytes > len(pcm) {
-		searchBytes = len(pcm)
-	}
-	tail := pcm[len(pcm)-searchBytes:]
-	bestOff := 0
-	best := math.MaxFloat64
-	for off := 0; off+winBytes <= len(tail); off += frameBytes {
-		rms := frameRMS(tail[off : off+winBytes])
-		if rms < best {
-			best = rms
-			bestOff = off
-		}
-	}
-	if best == math.MaxFloat64 {
+	n, w := len(pcm)/2, int(cutterRate*window/time.Second)
+	if n < w {
 		return 0
 	}
-	return len(pcm) - searchBytes + bestOff + winBytes/2
+	return vad.Quietest(pcm, n-min(int(cutterRate*search/time.Second), n), n, w) * 2
 }

@@ -5,15 +5,17 @@ and model checkpoints. Safe to rerun; finished steps are skipped."""
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from importlib.metadata import PackageNotFoundError, requires, version
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download, model_info, snapshot_download
-from huggingface_hub.errors import GatedRepoError
+from huggingface_hub.errors import GatedRepoError, LocalEntryNotFoundError
 from packaging.requirements import Requirement
 
 from benchmarks.duplex.fdb.common import (
@@ -24,11 +26,17 @@ from benchmarks.duplex.fdb.common import (
     PARAKEET_REPO_ID,
     PARAKEET_REVISION,
     PARAKEET_SHA256,
+    REPO_ROOT,
     Settings,
     log,
 )
 from benchmarks.duplex.reference_core import V10_REFERENCE_FILES
 from benchmarks.duplex.run_artifacts import file_sha256
+from benchmarks.duplex.v10_dataset import (
+    ANNOTATION_FILES,
+    DECLARED_COUNTS,
+    SUBSET_TASKS,
+)
 from benchmarks.duplex.v10_dataset import SUBSETS as V10_SUBSETS
 from benchmarks.duplex.v15_dataset import SUBSETS
 from benchmarks.metrics.speaker_similarity_assets import (
@@ -85,6 +93,9 @@ ALIGNER_PACKAGES = [
     "regex==2026.9.29",
     "websockets==17.3",
 ]
+INKLING_CHAT_SERVICE = (
+    REPO_ROOT / "examples" / "streaming_cascade" / "inkling_chat_service.sh"
+)
 SERVING_DISTRIBUTION = "sglang-omni"
 MODEL_EXTRA = "minicpm-o"
 
@@ -230,6 +241,30 @@ def setup_scoring_venv(settings: Settings) -> None:
         pass
 
 
+def candor_subset_ready(snapshot_directory: Path, subset: str) -> bool:
+    subset_directory = snapshot_directory / subset
+    if not subset_directory.is_dir():
+        return False
+    else:
+        pass
+    expected_count = DECLARED_COUNTS[subset]
+    required_files = ("input.wav", ANNOTATION_FILES[SUBSET_TASKS[subset]])
+    valid_samples = 0
+    for entry in subset_directory.iterdir():
+        if not entry.is_dir():
+            continue
+        else:
+            pass
+        if all(
+            (entry / filename).is_file() and (entry / filename).stat().st_size > 0
+            for filename in required_files
+        ):
+            valid_samples += 1
+        else:
+            pass
+    return valid_samples >= expected_count
+
+
 def setup_dataset(
     step: str, dataset: Path, revision_file: Path, subsets: tuple[str, ...]
 ) -> None:
@@ -238,22 +273,64 @@ def setup_dataset(
     checksum_lines: list[str] = []
     for subset in sorted(subsets):
         if subset in CANDOR_SUBSETS:
+            # note (0xtoward): read prefetched gated CANDOR snapshots offline before hitting the Hub API.
+            snapshot: Path | None = None
             try:
-                snapshot = Path(
+                cached_snapshot = Path(
                     snapshot_download(
                         CANDOR_REPO_ID,
                         repo_type="dataset",
                         revision=CANDOR_REVISION,
                         allow_patterns=f"{subset}/*",
+                        local_files_only=True,
                     )
                 )
-            except GatedRepoError as error:
+            except LocalEntryNotFoundError:
+                cached_snapshot = None
+            if cached_snapshot is not None and candor_subset_ready(
+                cached_snapshot, subset
+            ):
+                snapshot = cached_snapshot
+            else:
+                try:
+                    snapshot = Path(
+                        snapshot_download(
+                            CANDOR_REPO_ID,
+                            repo_type="dataset",
+                            revision=CANDOR_REVISION,
+                            allow_patterns=f"{subset}/*",
+                        )
+                    )
+                except GatedRepoError as error:
+                    raise SystemExit(
+                        f"ERROR: {CANDOR_REPO_ID} is gated; accept its license on the "
+                        "Hugging Face Hub and export HF_TOKEN for that account."
+                    ) from error
+            if not candor_subset_ready(snapshot, subset):
                 raise SystemExit(
-                    f"ERROR: {CANDOR_REPO_ID} is gated; accept its license on the "
-                    "Hugging Face Hub and export HF_TOKEN for that account."
-                ) from error
-            if not (dataset / subset).is_dir():
-                shutil.copytree(snapshot / subset, dataset / subset)
+                    f"ERROR: CANDOR subset {subset} at {snapshot / subset} is incomplete."
+                )
+            else:
+                pass
+            target_subset = dataset / subset
+            if not candor_subset_ready(dataset, subset):
+                staging_root = Path(tempfile.mkdtemp(prefix=f".{subset}.", dir=dataset))
+                try:
+                    staged_subset = staging_root / subset
+                    shutil.copytree(snapshot / subset, staged_subset)
+                    if not candor_subset_ready(staging_root, subset):
+                        raise SystemExit(
+                            f"ERROR: staged CANDOR subset {subset} at {staged_subset} is incomplete."
+                        )
+                    else:
+                        pass
+                    if target_subset.exists():
+                        shutil.rmtree(target_subset)
+                    else:
+                        pass
+                    staged_subset.rename(target_subset)
+                finally:
+                    shutil.rmtree(staging_root, ignore_errors=True)
             else:
                 pass
             checksum_lines.append(f"{CANDOR_REPO_ID}@{CANDOR_REVISION}  ./{subset}\n")
@@ -329,6 +406,15 @@ def setup_aligner_venv(settings: Settings) -> None:
     )
 
 
+def setup_inkling_venv(settings: Settings) -> None:
+    log(f"   Inkling chat service venv at {settings.inkling_venv}")
+    subprocess.run(
+        ["bash", str(INKLING_CHAT_SERVICE), "install"],
+        env={**os.environ, "INKLING_VENV": str(settings.inkling_venv)},
+        check=True,
+    )
+
+
 def setup_models(settings: Settings) -> None:
     engine = settings.engine
     if engine.launch_config is None:
@@ -344,9 +430,19 @@ def setup_models(settings: Settings) -> None:
     else:
         log(f"== [7/9] Models of {engine.name} in the Hugging Face cache")
         for model_id in engine.hf_model_ids:
-            snapshot_download(model_id)
+            # The model under test at the revision its launch config serves, the others at their latest.
+            snapshot_download(
+                model_id,
+                revision=(
+                    settings.model_revision if model_id == engine.model_id else None
+                ),
+            )
     if engine.needs_aligner:
         setup_aligner_venv(settings)
+    else:
+        pass
+    if engine.needs_inkling_venv:
+        setup_inkling_venv(settings)
     else:
         pass
     log(f"== [8/9] Judge model at {settings.judge_model_path} (JUDGE={settings.judge})")

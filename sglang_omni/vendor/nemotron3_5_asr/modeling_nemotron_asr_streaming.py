@@ -745,14 +745,26 @@ class NemotronAsrStreamingEncoderAttention(nn.Module):
             )
 
         # will compute matrix_ac - terms (a) and (c) - and add matrix_bd
+        if self.config._attn_implementation == "sdpa":
+            # note (hereisaway): Transformers inverts any non-bool attention
+            # mask when torch_npu is importable, which reads this relative-
+            # position bias as an all-masked matrix. It applies position_bias
+            # after that conversion, so pass the already-masked bias through it.
+            attn_kwargs = {
+                "attention_mask": None,
+                "position_bias": matrix_bd,
+                "is_causal": False,
+            }
+        else:
+            attn_kwargs = {"attention_mask": matrix_bd}
         attn_output, attn_weights = attention_interface(
             self,
             query=query_states_with_bias_u,
             key=key_states,
             value=value_states,
-            attention_mask=matrix_bd,
             dropout=0.0 if not self.training else self.attention_dropout,
             scaling=self.scaling,
+            **attn_kwargs,
             **kwargs,
         )
 
