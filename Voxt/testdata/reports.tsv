@@ -96,3 +96,4 @@ report	fix	symptom	level	check
 #4911	#4912	Qwen3-ASR echoes of dictionary terms separated by full stops escape the echo filter	L	TestFinalEcho
 #5158	#5158	An English word or number put right into the head-start answer loses the space the answer keeps between Chinese and English	L	TestHeadMatch
 #5187	#5220	Transcribe pastes a streamed cleanup error instead of the recognized speech and logs a successful request	L	TestCleanupErrorEnvelope
+#5279	#5281	A meeting with its language model on Automatic has a local model correct the transcript while it records	L	TestMeetingAutomaticLocalModelWaits
