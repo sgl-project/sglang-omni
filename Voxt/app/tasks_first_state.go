@@ -17,6 +17,7 @@ import (
 const (
 	taskFixSetup       = "setup"
 	taskFixUpdate      = "update"
+	taskFixCompatible  = "compatible"
 	taskFixCancelSetup = "cancel-setup" // stop the download
 	taskFixKey         = "key"          // Models → DeepSeek
 	taskFixTold        = "told"         // Got it
@@ -98,7 +99,7 @@ func taskDesktopProblem(translator *i18n.Translator, err error) *taskFixViewStat
 	case harness.ErrDesktopOld:
 		return &taskFixViewState{Text: translator.T("Update DeepSeek Harness to %s to use tasks.", harness.DesktopVersion), Button: translator.T("Update Harness"), Action: taskFixUpdate, Warn: true, Progress: -1}
 	case harness.ErrDesktopUnknown:
-		text = translator.T("Voxt does not support this version of DeepSeek Harness yet. Check for Voxt updates.")
+		return &taskFixViewState{Text: translator.T("Keep your version of DeepSeek Harness and install %s for Voxt only (%d MB).", harness.DesktopVersion, (harness.DownloadSize+500_000)/1_000_000), Button: translator.T("Install for Voxt"), Action: taskFixCompatible, Warn: true, Progress: -1}
 	case harness.ErrDesktopInvalid:
 		text = translator.T("Voxt could not verify DeepSeek Harness. Reinstall it from DeepSeek.")
 	default:
@@ -119,6 +120,8 @@ func taskSetupBlock(translator *i18n.Translator, setup taskSetup) taskFixViewSta
 	action := taskFixSetup
 	if setup.lookupErr == harness.ErrDesktopOld {
 		action = taskFixUpdate
+	} else if setup.lookupErr == harness.ErrDesktopUnknown {
+		action = taskFixCompatible
 	}
 	switch {
 	case setup.busy:

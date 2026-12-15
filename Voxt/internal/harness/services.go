@@ -55,6 +55,10 @@ func (p *process) scan(owned map[int]bool) (children, error) {
 	if err != nil {
 		return nil, fmt.Errorf("check task services: %w", err)
 	}
+	return p.scanTable(owned, out), nil
+}
+
+func (p *process) scanTable(owned map[int]bool, out []byte) children {
 	root := p.cmd.Process.Pid
 	// After a forced stop the old service handles can outlive dsh.
 	// Never trust the session ID if another process has reused its PID.
@@ -73,7 +77,6 @@ func (p *process) scan(owned map[int]bool) (children, error) {
 	type entry struct {
 		pid, sid, parent int
 		line             string
-		marked           bool
 	}
 	var entries []entry
 	for line := range strings.Lines(string(out)) {
@@ -95,7 +98,7 @@ func (p *process) scan(owned map[int]bool) (children, error) {
 		}
 		parent, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
 		ppid, _ := strconv.Atoi(parent)
-		entries = append(entries, entry{pid, sid, ppid, line, marked})
+		entries = append(entries, entry{pid, sid, ppid, line})
 	}
 	// A system shell may have neither the dsh session nor a visible marker.
 	// Capture its private command session while the parent chain still exists.
@@ -124,7 +127,8 @@ func (p *process) scan(owned map[int]bool) (children, error) {
 	}
 	found := children{}
 	for _, e := range entries {
-		if !owned[e.sid] && !e.marked {
+		// Apps launched via macOS open can inherit the marker in an existing session.
+		if !owned[e.sid] {
 			continue
 		}
 		f := strings.Fields(e.line)
@@ -134,7 +138,7 @@ func (p *process) scan(owned map[int]bool) (children, error) {
 		group, _ := strconv.Atoi(f[2])
 		found[e.pid] = child{e.parent, group, e.sid, strings.Join(f[4:9], " "), filepath.Base(f[9])}
 	}
-	return found, nil
+	return found
 }
 
 // since excludes services already running before this request, including

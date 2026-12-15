@@ -81,6 +81,7 @@ type taskServiceViewState struct {
 // taskTurnViewState is an earlier turn: what the user said and the answer.
 type taskTurnViewState struct {
 	Said string `json:"said"`
+	Note string `json:"note,omitempty"`
 	taskAnswerViewState
 }
 
@@ -88,6 +89,7 @@ type taskStateInput struct {
 	ID, Title, Dir, Home string
 	Turns                []taskTurn
 	Snapshot             harness.Snapshot
+	NoDiff               bool
 	CanInsert            bool // there is an app to put the answer in
 	Reports              bool // the answer only says what it did to files
 	Files                []foldersnap.Change
@@ -109,7 +111,11 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		if i == 0 && len(turn.Words) > 0 {
 			turn.Words = turn.Words[1:] // the title says them
 		}
-		if view := (taskTurnViewState{strings.Join(turn.Words, "\n"), taskAnswer(turn.Result)}); view != (taskTurnViewState{}) {
+		view := taskTurnViewState{Said: strings.Join(turn.Words, "\n"), taskAnswerViewState: taskAnswer(turn.Result)}
+		if turn.NoDiff {
+			view.Note = translator.T("Model reply · No changes detected in the task folder")
+		}
+		if view != (taskTurnViewState{}) {
 			task.Turns = append(task.Turns, view)
 		}
 	}
@@ -119,6 +125,11 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	switch {
 	case taskGives(s):
 		task.taskAnswerViewState = taskAnswer(s.Result)
+		if in.NoDiff && len(in.Files) == 0 {
+			task.Note = translator.T("Model reply · No changes detected in the task folder")
+		} else if len(s.Steps) > 0 || len(in.Files) > 0 {
+			task.Note = translator.T("Model reply")
+		}
 	case s.State == harness.Stopped || s.State == taskInterrupted:
 		task.Lead = taskText(s.Result) // where it got to
 	}
@@ -309,6 +320,8 @@ func taskRowLine(task taskViewState) string {
 	switch line = strings.TrimLeft(line, "#*>`- "); {
 	case line == "":
 		return task.Status
+	case task.Tone == toneWait && task.Note != "":
+		return task.Note + " · " + line
 	case task.Tone == toneStop:
 		return task.Status + " · " + line
 	}

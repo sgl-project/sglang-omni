@@ -83,7 +83,8 @@ type taskItem struct {
 	gone chan struct{}
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
-	before   foldersnap.Folder
+	noDiff   bool // a completed comparison found no changes for this turn
+	before   *taskFolderScan
 	files    []foldersnap.Change
 	services *taskServices
 }
@@ -92,6 +93,7 @@ type taskItem struct {
 type taskTurn struct {
 	Words  []string `json:"words"`
 	Result string   `json:"result"`
+	NoDiff bool     `json:"no_diff,omitempty"`
 }
 
 // title is what the user asked first.
@@ -142,10 +144,11 @@ type tasksModel struct {
 	field     string
 	// heardFor is the task the words being spoken now are for, as the
 	// shortcut was pressed.
-	heardFor string
-	loaded   bool // the kept tasks were read (tasks_store.go)
-	saves    snippetSaves
-	forgets  sync.WaitGroup // deletions on their way
+	heardFor      string
+	loaded        bool // the kept tasks were read (tasks_store.go)
+	saves         snippetSaves
+	discardBefore int            // First save after a clear that beat the startup read.
+	forgets       sync.WaitGroup // deletions on their way
 	// The shortcut can start Harness before the draft is sent.
 	warm   taskRun
 	warmAs harness.Config
@@ -521,7 +524,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{ID: item.id, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, Files: item.files, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{ID: item.id, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, NoDiff: item.noDiff, Files: item.files, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
@@ -553,6 +556,12 @@ func (a *app) closeTasks() {
 	}
 	save := a.savingTasks()
 	var ending sync.WaitGroup
+	if setup := a.tasks.setup; setup.cancel != nil {
+		setup.cancel()
+		if setup.finished != nil {
+			ending.Go(func() { <-setup.finished })
+		}
+	}
 	for _, item := range a.tasks.items {
 		if item.private || !a.prefs.Privacy.KeepHistory {
 			ending.Go(a.forgetting(item))

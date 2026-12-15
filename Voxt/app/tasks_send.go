@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -116,7 +115,7 @@ func (a *app) sendTask() {
 // that failed and one at rest since Ask me first was changed get a
 // conversation first, with the key and the settings of now.
 func (a *app) sayToTask(item *taskItem, words, context string) {
-	if !a.prefs.Features.TasksOn {
+	if !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
 	a.tasks.sending, item.sending, a.tasks.problem = true, true, nil
@@ -125,15 +124,24 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
 	fresh := run == nil || item.snap.State == harness.Failed || item.asks != ask && !item.snap.State.Busy()
 	rests := !item.snap.State.Busy()
+	// A turn could finish while the new baseline is being read.
+	var active []*taskFolderScan
+	if rests {
+		for _, other := range a.tasks.items {
+			if other.snap.State.Busy() && other.before != nil {
+				active = append(active, other.before)
+			}
+		}
+	}
 	a.async(func() {
 		var cfg harness.Config
 		var err error
 		if fresh {
 			cfg, err = a.taskConfig(item.dir, ask)
 		}
-		var before foldersnap.Folder
+		var before *taskFolderScan
 		if err == nil && rests {
-			before, _ = foldersnap.Look(item.dir, taskFilesMost) // without it the card lists no files
+			before = scanTaskFolder(item.dir)
 		}
 		if err == nil && fresh && run != nil {
 			run.Close() // a conversation is in one process at a time
@@ -162,7 +170,8 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				return
 			}
 			if !item.snap.State.Busy() {
-				item.context, item.before, item.files, item.services = context, before, nil, nil
+				a.startTaskScan(item, before, active)
+				item.context, item.files, item.services = context, nil, nil
 			}
 			// The last spoken to is the first of the page.
 			a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
@@ -201,11 +210,18 @@ func (a *app) taskRunFor(cfg harness.Config) taskRun {
 
 // leaveTaskRun lets go of item's conversation and ends its process.
 func (a *app) leaveTaskRun(item *taskItem) {
-	if item.run != nil {
-		close(item.gone)
-		a.async(item.run.Close)
-		item.run, item.services = nil, nil
+	if run := item.run; run != nil {
+		item.detachRun()
+		a.async(run.Close)
 	}
+}
+
+// Stop the watcher and invalidate any already posted callback.
+func (item *taskItem) detachRun() {
+	if item.gone != nil {
+		close(item.gone)
+	}
+	item.gone, item.run, item.services = nil, nil, nil
 }
 
 // continueTask goes on with a task that was stopped or broke off; one

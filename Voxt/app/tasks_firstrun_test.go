@@ -453,3 +453,140 @@ func TestTaskWarmupWaitsForNotice(t *testing.T) {
 		t.Fatal("expected warmup after acknowledgement")
 	}
 }
+
+func TestTasksResetAndResume(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "first")
+	a.resetSettings()
+	if !a.prefs.Features.TasksOn || !a.tasksBusy() {
+		t.Fatal("reset hid a busy task")
+	}
+	answer(a, item, "done")
+	a.setTasksOn(false)
+	if item.run != nil {
+		t.Fatal("disabled feature retained dsh")
+	}
+	a.setTasksOn(true)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
+	a.continueTask(item.id)
+	if item.run != nil || item.sending {
+		t.Fatal("continued without accepting the notice")
+	}
+}
+
+func TestResetWhileTasksActive(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	a.tasks.setup.busy = true
+	a.resetSettings()
+	if !a.prefs.Features.TasksOn {
+		t.Fatal("reset during installation")
+	}
+	a.tasks.setup.busy = false
+	item := send(t, a, tt, "run service")
+	run := item.run.(*fakeTask)
+	run.services = []harness.Service{{Name: "worker", PID: 4402}}
+	answer(a, item, "done")
+	a.resetSettings()
+	if !a.prefs.Features.TasksOn || item.run != run {
+		t.Fatal("reset hid a service")
+	}
+	click(t, tt, "Stop process 4402")
+	a.resetSettings()
+	if a.prefs.Features.TasksOn || item.run != nil || !slices.Contains(run.did, "close") {
+		t.Fatal("reset did not close idle process")
+	}
+}
+
+func TestTasksQuitDuringSetup(t *testing.T) {
+	a, _ := newFirstRunApp(t)
+	old := installHarness
+	t.Cleanup(func() { installHarness = old })
+	start, done := make(chan struct{}), make(chan struct{})
+	installHarness = func(ctx context.Context, dir, previous string, progress func(int64, int64)) error {
+		close(start)
+		select {
+		case <-ctx.Done():
+		case <-time.After(3 * time.Second):
+		}
+		close(done)
+		return ctx.Err()
+	}
+	a.setUpHarness(taskFixSetup)
+	select {
+	case <-start:
+	case <-time.After(3 * time.Second):
+		t.Fatal("setup did not start")
+	}
+	a.closeTasks()
+	select {
+	case <-done:
+	default:
+		a.tasks.setup.cancel()
+		<-done
+		t.Fatal("quit did not wait for cleanup")
+	}
+}
+
+func TestTasksNewerDesktop(t *testing.T) {
+	a, r := newFirstRunApp(t)
+	shared := filepath.Join(a.homeDir, "Applications")
+	write := func(dir, version string) string {
+		t.Helper()
+		bundle := filepath.Join(dir, "DeepSeek Harness.app")
+		bin := filepath.Join(bundle, "Contents/Resources/runtime/cli/bin/dsh")
+		if err := os.MkdirAll(filepath.Dir(bin), 0755); err != nil {
+			t.Fatal(err)
+		}
+		plist := "<plist><dict><key>CFBundleShortVersionString</key><string>" + version + "</string></dict></plist>"
+		if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte(plist), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bin, nil, 0755); err != nil {
+			t.Fatal(err)
+		}
+		return bin
+	}
+	write(shared, "0.3.1")
+	a.tasksShown()
+	r.drain(func() bool { return a.tasks.setup.lookupErr == harness.ErrDesktopUnknown })
+	b := a.tasksPageModel(time.Now()).Blocks[0]
+	if b.Action != taskFixCompatible {
+		t.Fatalf("newer desktop: %+v", b)
+	}
+	old := installHarness
+	t.Cleanup(func() { installHarness = old })
+	calls := 0
+	installHarness = func(ctx context.Context, dir, previous string, progress func(int64, int64)) error {
+		calls++
+		if previous != "" || dir != filepath.Join(a.harnessDir(), "desktop", harness.DesktopVersion) {
+			return errors.New("wrong installation target")
+		}
+		if calls == 1 {
+			return harness.ErrDownload
+		}
+		return nil
+	}
+	a.fixTask("", taskFixUpdate)
+	r.drain(func() bool { return !a.tasks.setup.busy })
+	if calls != 0 {
+		t.Fatal("stale update changed the user's copy")
+	}
+	a.fixTask("", b.Action)
+	r.drain(func() bool { return !a.tasks.setup.busy })
+	b = a.tasksPageModel(time.Now()).Blocks[0]
+	if calls != 1 || b.Action != taskFixCompatible || b.Button != "Try again" {
+		t.Fatalf("retry: %+v", b)
+	}
+	a.fixTask("", b.Action)
+	r.drain(func() bool { return !a.tasks.setup.busy })
+	if calls != 2 || a.tasks.setup.err != nil {
+		t.Fatalf("setup %d: %v", calls, a.tasks.setup.err)
+	}
+	want := write(a.taskInstallDir(harness.ErrDesktopUnknown), harness.DesktopVersion)
+	if got, err := a.harnessBinary(); got != want || err != nil {
+		t.Fatalf("compatible copy %s: %v", got, err)
+	}
+	if _, err := harness.FindRuntime(shared); err != harness.ErrDesktopUnknown {
+		t.Fatalf("changed shared app: %v", err)
+	}
+}

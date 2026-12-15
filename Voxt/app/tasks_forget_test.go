@@ -115,3 +115,92 @@ func TestForgottenAfterARestart(t *testing.T) {
 		t.Errorf("%d tasks, conversations left: %q", len(b.tasks.items), got)
 	}
 }
+
+func TestTasksClearWhileDisabled(t *testing.T) {
+	for _, op := range []string{"clear", "disable-history"} {
+		t.Run(op, func(t *testing.T) {
+			a, tt, _ := newTasksApp(t)
+			answer(a, send(t, a, tt, "saved"), "ok")
+			doc, ok, err := a.lib.store.Documents().Get(t.Context(), tasksKey)
+			if !ok || err != nil {
+				t.Fatal(err)
+			}
+			b, _, _ := newTestApp(t)
+			left := dshKeeps(t, b, "folder/s1", "folder/other")
+			if err = b.lib.store.Documents().Put(t.Context(), tasksKey, doc); err != nil {
+				t.Fatal(err)
+			}
+			b.tasks.loaded = false
+			b.findHarness = func() (string, error) { t.Fatal("looked for dsh while disabled"); return "", nil }
+			b.openTasks()
+			if op == "clear" {
+				b.clearHistory()
+			} else {
+				b.setKeepHistory(false)
+			}
+			if got := left(); !slices.Equal(got, []string{"folder/other"}) {
+				t.Fatalf("remaining: %v", got)
+			}
+			if len(b.tasks.items) != 0 {
+				t.Fatal("task retained")
+			}
+		})
+	}
+}
+
+func TestClearBeforeTaskLoad(t *testing.T) {
+	for _, op := range []string{"clear", "disable", "disabled-at-start"} {
+		t.Run(op, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			if op == "disabled-at-start" {
+				a.setKeepHistory(false)
+			}
+			docs := a.lib.store.Documents()
+			if err := docs.Put(t.Context(), tasksKey, []byte(`[{"id":"old","session":"primary","sessions":["child"]}]`)); err != nil {
+				t.Fatal(err)
+			}
+			left := dshKeeps(t, a, "folder/primary", "folder/child", "folder/unrelated")
+			a.tasks.loaded = false
+			var queue []func()
+			a.postQueue = func(f func()) { queue = append(queue, f) }
+			a.openTasks()
+			a.postQueue = nil
+			switch op {
+			case "clear":
+				a.clearHistory()
+			case "disable":
+				a.setKeepHistory(false)
+				a.setKeepHistory(true)
+			}
+			for _, f := range queue {
+				f()
+			}
+			if a.task("old") != nil {
+				t.Error("delayed read restored a cleared task")
+			}
+			if got := left(); !slices.Equal(got, []string{"folder/unrelated"}) {
+				t.Errorf("remaining sessions: %v", got)
+			}
+			if data, _, err := docs.Get(t.Context(), tasksKey); err != nil || bytes.Contains(data, []byte("primary")) {
+				t.Fatalf("old task on disk: %s, %v", data, err)
+			}
+		})
+	}
+}
+
+func TestTaskRetention(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	old := send(t, a, tt, "old")
+	answer(a, old, "done")
+	left := dshKeeps(t, a, "folder/s1", "folder/other")
+	for i := range tasksKept {
+		a.tasks.items = append([]*taskItem{{id: "new-" + itoa(i)}}, a.tasks.items...)
+	}
+	a.saveTasks()
+	if a.task(old.id) != nil || !slices.Equal(left(), []string{"folder/other"}) {
+		t.Fatal("old task or conversation remained past the limit")
+	}
+	if len(a.tasksDocument()) != tasksKept {
+		t.Fatal("wrong number of saved tasks")
+	}
+}

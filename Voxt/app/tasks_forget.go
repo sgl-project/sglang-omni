@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
@@ -28,7 +29,9 @@ func (item *taskItem) atRest() bool { return !item.sending && !item.snap.State.B
 
 // forgetTasks deletes every task at rest and returns how many; the caller
 // saves the list.
+// A clear must supersede a pending read even if there is nothing on screen.
 func (a *app) forgetTasks() int {
+	a.discardUnreadTasks()
 	n := 0
 	for _, item := range slices.Clone(a.tasks.items) {
 		if item.atRest() {
@@ -39,10 +42,41 @@ func (a *app) forgetTasks() int {
 	return n
 }
 
+// Prune at rest only. A live service must keep its Stop button even if
+// it has aged past the normal history limit.
+func (a *app) pruneTasks(now time.Time) bool {
+	if !a.tasks.loaded || !a.prefs.Privacy.KeepHistory {
+		return false
+	}
+	h := a.prefs.History
+	cutoff, limit := h.Cutoff(now), h.PerKind()
+	if limit == 0 || limit > tasksKept {
+		limit = tasksKept
+	}
+	kept := 0
+	var expired []*taskItem
+	for _, item := range a.tasks.items {
+		if item.private {
+			continue
+		}
+		end := item.snap.Ended
+		tooOld := !end.IsZero() && end.Before(cutoff)
+		if (tooOld || kept >= limit) && item.atRest() && !item.inserting && item.services == nil {
+			expired = append(expired, item)
+			continue
+		}
+		kept++
+	}
+	for _, item := range expired {
+		a.forgetTask(item)
+	}
+	return len(expired) > 0
+}
+
 // forgetTask deletes item, which is at rest; the caller saves the list.
 func (a *app) forgetTask(item *taskItem) {
 	forget := a.forgetting(item)
-	a.leaveTaskRun(item)
+	item.detachRun() // forgetting closes the run before removing its files
 	a.panelDrop(item.id)
 	a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
 	if a.tasks.to == item.id {

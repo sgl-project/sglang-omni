@@ -142,3 +142,70 @@ func TestTaskServiceStopDoesNotChangeTheNextTurn(t *testing.T) {
 		t.Errorf("late stop changed the next turn: %q", tt.Texts())
 	}
 }
+
+// A folder diff cannot tell which overlapping turn wrote the file. A
+// successful edit step still belongs to the task that ran it.
+func TestTasksConcurrentFiles(t *testing.T) {
+	for _, kind := range []string{"same", "alias", "nested", "independent"} {
+		t.Run(kind, func(t *testing.T) {
+			a, tt, _ := newTasksApp(t)
+			dir := folderOf(t, a, map[string]string{"notes.txt": "draft"})
+			text := send(t, a, tt, "shorten the selection")
+			text.target, text.field = panelNotes, "field"
+			switch kind {
+			case "alias":
+				link := filepath.Join(t.TempDir(), "work")
+				if err := os.Symlink(dir, link); err != nil {
+					t.Fatal(err)
+				}
+				a.prefs.Features.TaskDir = link
+			case "nested":
+				a.prefs.Features.TaskDir = filepath.Join(dir, "child")
+				if err := os.Mkdir(a.tasksDir(), 0700); err != nil {
+					t.Fatal(err)
+				}
+			case "independent":
+				a.prefs.Features.TaskDir = t.TempDir()
+			}
+			writer := send(t, a, tt, "write todo.txt")
+			change(a, writer, func(s *harness.Snapshot) { s.Steps = []harness.Step{{Tool: "write", Done: true}} })
+			folderOf(t, a, map[string]string{"todo.txt": "from writer"})
+			answer(a, writer, "Created.")
+			answer(a, text, "Shorter.")
+			if len(text.files) > 0 || !a.canInsertTask(text) || !writer.reports() || writer.noDiff {
+				t.Fatalf("text files %q insert %t; writer reports %t noDiff %t", filesOf(text), a.canInsertTask(text), writer.reports(), writer.noDiff)
+			}
+			if (filesOf(writer) == "new todo.txt") != (kind == "independent") {
+				t.Fatalf("writer files: %q", filesOf(writer))
+			}
+			next := send(t, a, tt, "make next.txt")
+			folderOf(t, a, map[string]string{"next.txt": "next"})
+			answer(a, next, "Done.")
+			if filesOf(next) != "new next.txt" {
+				t.Fatalf("next files: %q", filesOf(next))
+			}
+		})
+	}
+}
+
+func TestTasksDelayedFolderScan(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	first := send(t, a, tt, "shorten")
+	var pending []func()
+	a.postQueue = func(f func()) { pending = append(pending, f) }
+	a.taskFolderChanged(first)
+	a.postQueue = nil
+	if len(pending) == 0 {
+		t.Fatal("no pending scan")
+	}
+	first.snap.State = harness.Waiting
+	second := send(t, a, tt, "make next.txt")
+	folderOf(t, a, map[string]string{"next.txt": "next"})
+	answer(a, second, "Created.")
+	for _, fn := range pending {
+		fn()
+	}
+	if len(first.files) != 0 || first.noDiff || filesOf(second) != "new next.txt" {
+		t.Fatalf("old %q new %q", filesOf(first), filesOf(second))
+	}
+}

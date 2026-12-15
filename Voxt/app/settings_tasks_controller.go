@@ -34,13 +34,20 @@ func (a *app) setTasksOn(on bool) {
 			a.router.Replace("/home")
 			a.pageShown("/home")
 		}
-		if warm := a.tasks.warm; warm != nil {
-			a.tasks.warm = nil
-			a.async(warm.Close)
-		}
+		a.closeIdleTaskRuns()
 		a.syncTaskPanel()
 	}
 	a.overlaySync()
+}
+
+func (a *app) closeIdleTaskRuns() {
+	if warm := a.tasks.warm; warm != nil {
+		a.tasks.warm = nil
+		a.async(warm.Close)
+	}
+	for _, item := range a.tasks.items {
+		a.leaveTaskRun(item)
+	}
 }
 
 func (a *app) tasksSettingsModel() settingsTasksViewState {

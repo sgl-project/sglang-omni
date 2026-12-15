@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 const (
@@ -50,7 +52,8 @@ type savedTask struct {
 	Started  time.Time      `json:"started"`
 	Ended    time.Time      `json:"ended"`
 	// Files are what its last turn changed in Dir.
-	Files []foldersnap.Change `json:"files,omitempty"`
+	Files  []foldersnap.Change `json:"files,omitempty"`
+	NoDiff bool                `json:"no_diff,omitempty"`
 }
 
 // record keeps the latest turn, including updates queued when Voxt closes.
@@ -66,7 +69,10 @@ func (item *taskItem) record(snap harness.Snapshot) {
 	old := item.snap
 	again := !taskBegan(old) && strings.Join(old.Words, "\n") == strings.Join(snap.Words, "\n") // continueTask
 	if !snap.Started.Equal(old.Started) && len(old.Words) > 0 && !again {                       // the next turn began
-		item.turns = append(item.turns, taskTurn{Words: old.Words, Result: old.Result})
+		item.turns = append(item.turns, taskTurn{Words: old.Words, Result: old.Result, NoDiff: item.noDiff})
+	}
+	if !snap.Started.Equal(old.Started) {
+		item.noDiff = false
 	}
 	item.snap = snap
 	item.know(snap)
@@ -83,7 +89,7 @@ func taskProgressChanged(old, now harness.Snapshot) bool {
 // For an unfinished turn Ended is the checkpoint time, not a confirmed stop.
 func (item *taskItem) saved(now time.Time) savedTask {
 	snap := item.snap
-	s := savedTask{ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files}
+	s := savedTask{ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files, NoDiff: item.noDiff}
 	if snap.State.Busy() {
 		s.Ended = now
 	}
@@ -121,7 +127,7 @@ func (s savedTask) item() *taskItem {
 	if s.Error != "" {
 		snap.Err = errors.New(s.Error)
 	}
-	item := &taskItem{id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files}
+	item := &taskItem{id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files, noDiff: s.NoDiff}
 	item.know(snap) // one kept before Sessions were
 	return item
 }
@@ -133,28 +139,25 @@ func (a *app) openTasks() {
 	}
 	keep := a.prefs.Privacy.KeepHistory
 	if !keep {
-		a.saveTasks() // discard a stale document without opening it
+		a.saveTasks()
 	}
-	if !a.prefs.Features.TasksOn {
-		return
-	}
+	// Keep session IDs available for Clear History even with Tasks off.
+	enabled := a.prefs.Features.TasksOn
+	restore := keep && !a.tasks.loaded
 	docs := a.lib.store.Documents()
 	a.async(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), tasksIO)
-		defer cancel()
 		var kept []savedTask
 		var err error
-		if keep {
-			var data []byte
-			var ok bool
-			data, ok, err = docs.Get(ctx, tasksKey)
-			if err == nil && ok {
-				err = json.Unmarshal(data, &kept)
-			}
+		if restore {
+			kept, err = readTasks(docs)
 		}
-		_, missing := a.harnessBinary() // not the key: the Keychain may ask the user
+		found := false
+		if enabled {
+			_, missing := a.harnessBinary()
+			found = missing == nil
+		}
 		a.post(func() {
-			a.tasks.found = a.tasks.found || missing == nil
+			a.tasks.found = a.tasks.found || found
 			if err != nil || a.tasks.loaded { // history cleared while reading
 				return
 			}
@@ -165,11 +168,32 @@ func (a *app) openTasks() {
 				}
 			}
 			a.tasks.loaded = true
-			if started {
-				a.saveTasks() // a task started before the read finished
+			if a.pruneTasks(time.Now()) || started {
+				a.saveTasks()
 			}
 		})
 	})
+}
+
+func readTasks(docs store.Documents) ([]savedTask, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), tasksIO)
+	defer cancel()
+	data, ok, err := docs.Get(ctx, tasksKey)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var kept []savedTask
+	err = json.Unmarshal(data, &kept)
+	return kept, err
+}
+
+// Invalidate a delayed read now. The first writer through the save lock
+// must still collect the old conversation IDs before replacing the list.
+func (a *app) discardUnreadTasks() {
+	if !a.tasks.loaded {
+		a.tasks.loaded = true
+		a.tasks.discardBefore = a.tasks.saves.next + 1
+	}
 }
 
 // tasksDocument is the document for the tasks now; nil: nothing is kept.
@@ -179,7 +203,7 @@ func (a *app) tasksDocument() []savedTask {
 	}
 	kept, now := []savedTask{}, time.Now()
 	for _, item := range a.tasks.items {
-		if !item.private && len(kept) < tasksKept {
+		if !item.private {
 			kept = append(kept, item.saved(now))
 		}
 	}
@@ -192,7 +216,7 @@ func (a *app) saveTasks() { a.async(a.savingTasks()) }
 // Only an explicit deletion may replace a list that has not been read.
 func (a *app) savingTasks() func() {
 	if !a.prefs.Privacy.KeepHistory {
-		a.tasks.loaded = true // an explicit discard takes precedence over an outstanding read
+		a.discardUnreadTasks()
 		for _, item := range a.tasks.items {
 			item.private = true
 		}
@@ -200,7 +224,10 @@ func (a *app) savingTasks() func() {
 	if a.lib == nil || a.lib.store == nil || !a.tasks.loaded {
 		return func() {}
 	}
+	a.pruneTasks(time.Now())
 	kept := a.tasksDocument()
+	discardBefore := a.tasks.discardBefore
+	sessions := filepath.Join(a.harnessDir(), "home", "sessions")
 	saves := &a.tasks.saves
 	saves.next++ // main thread only; never wait for a disk write here
 	seq := saves.next
@@ -210,6 +237,18 @@ func (a *app) savingTasks() func() {
 		defer saves.mu.Unlock()
 		if seq < saves.written {
 			return
+		}
+		if saves.written < discardBefore {
+			old, err := readTasks(docs)
+			if err != nil {
+				log.Printf("tasks: could not read history for deletion: %v", err)
+				return
+			}
+			var ids []string
+			for _, s := range old {
+				ids = append(ids, s.item().sessions...)
+			}
+			forgetConversations(sessions, ids)
 		}
 		saves.written = seq // never let a stale save restore history after a deletion
 		var data []byte

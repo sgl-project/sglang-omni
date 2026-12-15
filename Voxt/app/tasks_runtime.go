@@ -15,7 +15,7 @@ func (a *app) tasksShown() {
 	recheckSpace := a.tasks.setup.err == errSetupDisk
 	a.async(func() {
 		bin, err := a.harnessBinary()
-		spaceAvailable := recheckSpace && taskInstallFits(a.homeDir, bin)
+		spaceAvailable := recheckSpace && taskInstallFits(a.taskInstallDir(err), bin)
 		noKey := err == nil && a.taskKey() == ""
 		a.post(func() {
 			if a.tasks.checkID == id {
@@ -52,5 +52,22 @@ func (a *app) harnessBinary() (string, error) {
 	if a.findHarness != nil {
 		return a.findHarness()
 	}
-	return harness.FindRuntime(taskSystemApplications, filepath.Join(a.homeDir, "Applications"))
+	bin, err := harness.FindRuntime(taskSystemApplications, filepath.Join(a.homeDir, "Applications"))
+	if err == nil || err == harness.ErrDesktopInvalid {
+		return bin, err
+	}
+	// Use only a complete desktop bundle. Launch still requires its signature.
+	private, problem := harness.FindRuntime(a.taskInstallDir(harness.ErrDesktopUnknown))
+	if problem == nil || problem == harness.ErrDesktopInvalid {
+		return private, problem
+	}
+	return bin, err
+}
+
+// A newer shared app belongs to the user. Never replace it with an older build.
+func (a *app) taskInstallDir(problem error) string {
+	if problem == harness.ErrDesktopUnknown {
+		return filepath.Join(a.harnessDir(), "desktop", harness.DesktopVersion)
+	}
+	return filepath.Join(a.homeDir, "Applications")
 }

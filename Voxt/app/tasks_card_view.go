@@ -135,6 +135,9 @@ func taskEarlier(c *ui.Context, turn *taskTurnViewState) {
 		if turn.Said != "" {
 			ui.Text(c, turn.Said).FontWeight(600).Selectable()
 		}
+		if turn.Note != "" {
+			ui.Text(c, turn.Note).FontSize(12.5).TextColor(k.Text2).Selectable()
+		}
 		taskAnswerBlock(c, &turn.taskAnswerViewState, k.Text2, 12)
 	})
 }

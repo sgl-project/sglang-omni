@@ -76,7 +76,7 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 	}
 	if r.req.Kind == store.KindRewrite || r.req.Task {
 		// A Rewrite answer can also be handed to a task.
-		params.BindTaskField = true
+		params.BindTaskField = r.req.Task || r.settings.Features.TasksOn
 		timeout, params.CopyTimeoutMS = cfg.RewriteReadTimeout, rewriteCopyMS
 	}
 	read := func() (proto.SelectionResult, error) {

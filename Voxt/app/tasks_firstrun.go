@@ -22,6 +22,7 @@ type taskSetup struct {
 	lookupErr   error
 	err         error // last download failure
 	cancel      context.CancelFunc
+	finished    <-chan struct{}
 }
 
 // installHarness sets up the runtime in dir (tests replace it).
@@ -42,8 +43,8 @@ const taskDiskLow = 100 << 20
 // the problem is of, "" for the page's.
 func (a *app) fixTask(id, action string) {
 	switch action {
-	case taskFixSetup, taskFixUpdate:
-		a.setUpHarness(action == taskFixUpdate)
+	case taskFixSetup, taskFixUpdate, taskFixCompatible:
+		a.setUpHarness(action)
 	case taskFixCancelSetup:
 		if a.tasks.setup.cancel != nil {
 			a.tasks.setup.cancel()
@@ -73,8 +74,7 @@ func (a *app) fixTask(id, action string) {
 }
 
 // Updates are staged beside the existing app. Voxt's data may be on another disk.
-func taskInstallFits(home, bin string) bool {
-	dir := filepath.Join(home, "Applications")
+func taskInstallFits(dir, bin string) bool {
 	if bin != "" {
 		dir = filepath.Dir(bin)
 	}
@@ -83,14 +83,23 @@ func taskInstallFits(home, bin string) bool {
 }
 
 // setUpHarness installs the desktop app or updates it with explicit consent.
-func (a *app) setUpHarness(update bool) {
+func (a *app) setUpHarness(action string) {
 	setup := &a.tasks.setup
 	if !a.prefs.Features.TasksOn || setup.busy {
 		return
 	}
-	dir := filepath.Join(a.homeDir, "Applications")
+	expected := map[string]error{
+		taskFixSetup:      harness.ErrNotInstalled,
+		taskFixUpdate:     harness.ErrDesktopOld,
+		taskFixCompatible: harness.ErrDesktopUnknown,
+	}[action]
+	if expected == nil {
+		return
+	}
+	dir := a.taskInstallDir(expected)
 	ctx, cancel := context.WithCancel(context.Background())
-	*setup = taskSetup{busy: true, cancel: cancel}
+	finished := make(chan struct{})
+	*setup = taskSetup{busy: true, cancel: cancel, finished: finished}
 	shown := int64(-1)
 	progress := func(done, total int64) {
 		if done>>20 == shown && done != total {
@@ -107,8 +116,8 @@ func (a *app) setUpHarness(update bool) {
 		// An old task card may still offer to install after the user installed the app.
 		bin, lookupErr := a.harnessBinary()
 		var err error
-		if (!update && lookupErr == harness.ErrNotInstalled) || (update && lookupErr == harness.ErrDesktopOld) {
-			if taskInstallFits(a.homeDir, bin) {
+		if lookupErr == expected {
+			if taskInstallFits(dir, bin) {
 				err = installHarness(ctx, dir, bin, progress)
 			} else {
 				err = errSetupDisk
@@ -118,9 +127,12 @@ func (a *app) setUpHarness(update bool) {
 			err = nil // the user stopped it: that says nothing
 		}
 		cancel()
+		close(finished) // staging has been removed, even if the window has closed
 		a.post(func() {
 			a.tasks.setup = taskSetup{err: err, lookupErr: lookupErr}
-			a.tasksShown()
+			if !a.quitting {
+				a.tasksShown()
+			}
 		})
 	}()
 }

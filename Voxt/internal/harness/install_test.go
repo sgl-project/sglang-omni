@@ -36,6 +36,9 @@ func TestDesktopDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	release.SHA512 = "bad"
+	if err := download(t.Context(), release, file, nil); !errors.Is(err, ErrDamaged) {
+		t.Fatalf("incorrect checksum accepted before extraction: %v", err)
+	}
 	if err := release.install(t.Context(), apps, false, nil); !errors.Is(err, ErrDamaged) {
 		t.Fatal(err)
 	}

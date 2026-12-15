@@ -1,4 +1,6 @@
 {
+  "Model reply · No changes detected in the task folder": "模型回复 · 本轮未检测到任务文件夹有变动",
+  "Model reply": "模型回复",
   "Voxt could not confirm that all background processes stopped.": "Voxt 无法确认后台进程是否已全部停止。",
   "Could not back up the task folder. Check the backup limits in Settings → Tasks. The request was not sent.": "任务文件夹备份失败，请求未发送。请到“设置 → 任务”查看备份限制。",
   "Return to the original field and selection, or copy the result.": "请回到原来的输入框，恢复光标位置或选区，或者直接复制结果。",
@@ -58,7 +60,8 @@
   "Voxt cannot update this installation. Open DeepSeek Harness and check for updates.": "Voxt 没有更新权限，请打开 DeepSeek Harness 并检查更新。",
   "Update Harness": "更新",
   "Quit DeepSeek Harness before updating.": "请退出 DeepSeek Harness 后再更新。",
-  "Voxt does not support this version of DeepSeek Harness yet. Check for Voxt updates.": "Voxt 暂不支持这个版本的 DeepSeek Harness，请检查 Voxt 更新。",
+  "Keep your version of DeepSeek Harness and install %s for Voxt only (%d MB).": "保留现有的 DeepSeek Harness，单独为 Voxt 安装 %s（%d MB）。",
+  "Install for Voxt": "仅为 Voxt 安装",
   "Voxt could not verify DeepSeek Harness. Reinstall it from DeepSeek.": "Voxt 无法验证 DeepSeek Harness，请从 DeepSeek 官网重新安装。",
   "DeepSeek Harness does not run on this Mac.": "DeepSeek Harness 不能在这台 Mac 上运行。",
   "DeepSeek Harness needs about %d MB of free disk.": "安装 DeepSeek Harness 需要约 %d MB 空闲空间。",
