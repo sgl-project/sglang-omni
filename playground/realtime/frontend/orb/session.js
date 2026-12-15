@@ -16,8 +16,7 @@ export const IMAGE = {
   TIME_FIELD: "t_ms",
   ACK_EVENT: "sglang.input_image.accepted",
 };
-// The model rescales frames to about 448x448, so a smaller short side would only be upscaled.
-export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1, max_short_side: 448 };
+export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1 };
 
 export function bytesToBase64(bytes) {
   let binary = "";
@@ -26,6 +25,13 @@ export function bytesToBase64(bytes) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + stride));
   }
   return btoa(binary);
+}
+
+// Renderers of plugin formats, the sglang.output_chunk events, by format: the page registers the formats it draws; an unknown format is logged once and dropped.
+const pluginRenderers = new Map();
+const unknownPluginFormats = new Set();
+export function registerPluginRenderer(format, render) {
+  pluginRenderers.set(format, render);
 }
 
 export function base64ToBytes(encoded) {
@@ -74,15 +80,12 @@ export class DuplexSession {
     this.closeReason = null;
     // Camera frames: one per native unit, stamped on the audio media clock.
     this.image = null;
-    this.frameSource = null;
-    this.frameBusy = false;
-    this.frameGeneration = 0;
-    this.lastFrameUnit = -1;
+    this.frameFeed = null;
     this.frames = [];
     this.framesSkipped = 0;
   }
 
-  // Granted image parameters ({format, maxBytes, maxShortSide}) or null.
+  // Granted image parameters ({format, maxBytes}) or null.
   get imageGranted() {
     return this.image !== null;
   }
@@ -175,43 +178,9 @@ export class DuplexSession {
     return sent;
   }
 
-  // source() resolves to {base64, bytes} or null (no frame ready); null turns frames off.
-  setFrameSource(source) {
-    this.frameSource = source;
-    this.stopFrames();
-  }
-
-  // Drops any capture in flight; called when the microphone stops.
-  stopFrames() {
-    this.frameGeneration += 1;
-    this.frameBusy = false;
-  }
-
-  // One frame per native unit: capture on the first input push at or past
-  // k x unit on the media clock. A capture still running when the next
-  // boundary passes makes that unit skip its frame; nothing is queued.
   maybeCaptureFrame() {
-    if (!this.image || !this.frameSource || this.frameBusy || this.inputPaused || this.state !== "ready") return;
-    const clockMs = this.inputClockMs;
-    const unit = Math.floor(clockMs / this.unitMs);
-    if (unit <= this.lastFrameUnit) return;
-    this.lastFrameUnit = unit;
-    this.frameBusy = true;
-    const generation = this.frameGeneration;
-    const tMs = Math.round(clockMs);
-    Promise.resolve()
-      .then(() => this.frameSource())
-      .then((frame) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        if (frame) this.sendFrame(frame, tMs);
-        else this.skipFrame(unit);
-      })
-      .catch((error) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        this.emit("warning", `camera frame: ${error.message}`);
-      });
+    if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`));
   }
 
   // The server binds a frame to unit floor(t_ms / unit) and rejects it once the
@@ -332,10 +301,10 @@ export class DuplexSession {
         if (Array.isArray(modalities) && modalities.includes(IMAGE.MODALITY)) {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
-          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side };
+          this.image = { format: types[0], maxBytes: format.max_bytes };
         } else {
           this.image = null;
-          this.stopFrames();
+          if (this.frameFeed) this.frameFeed.stop();
         }
         await this.emit("granted", this.granted);
         this.emit("image", this.image);
@@ -391,6 +360,15 @@ export class DuplexSession {
         this.responseId = null;
         if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
         this.emit("response", { open: false, id: event.response && event.response.id, status, stopConfirmed });
+        break;
+      }
+      case "sglang.output_chunk": {
+        const render = pluginRenderers.get(event.format);
+        if (render) render(event, this);
+        else if (!unknownPluginFormats.has(event.format)) {
+          unknownPluginFormats.add(event.format);
+          console.info(`no renderer for plugin format ${event.modality}/${event.format}; registerPluginRenderer(format, render) adds one`);
+        }
         break;
       }
       case "sglang.unit.done":

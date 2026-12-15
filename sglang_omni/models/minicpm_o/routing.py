@@ -14,6 +14,7 @@ THINKER_STAGE = "thinker"
 DECODE_STAGE = "decode"
 TALKER_STAGE = "talker"
 CODE2WAV_STAGE = "code2wav"
+REFERENCE_STAGE = "reference"
 
 
 def output_modalities(request: OmniRequest) -> set[str] | None:
@@ -89,6 +90,14 @@ def code2wav_reference_audio(payload: StagePayload) -> bytes | None:
     return None
 
 
+def has_inline_reference_audio(payload: StagePayload) -> bool:
+    # note (0xtoward): a hook that raises stops its stage, so Code2Wav rejects an invalid reference instead.
+    try:
+        return code2wav_reference_audio(payload) is not None
+    except ValueError:
+        return False
+
+
 def resolve_preprocessing_next_stages(
     request_id: str, output: StagePayload
 ) -> list[str]:
@@ -115,6 +124,33 @@ def resolve_thinker_wait_sources(
         "preprocessing",
         *encoder_stages_with_model_inputs(state.encoder_inputs),
     ]
+
+
+def resolve_speech_preprocessing_next_stages(
+    request_id: str, output: StagePayload
+) -> list[str]:
+    stages = resolve_preprocessing_next_stages(request_id, output)
+    if should_generate_audio_output(output) and has_inline_reference_audio(output):
+        stages.append(REFERENCE_STAGE)
+    else:
+        pass
+    return stages
+
+
+def project_preprocessing_to_reference(payload: StagePayload) -> StagePayload:
+    return payload_with_state(payload, MiniCPMOPipelineState())
+
+
+def resolve_code2wav_wait_sources(
+    request_id: str, from_stage: str, payload: StagePayload
+) -> list[str] | None:
+    """Select fan-in sources; request_id is required by the wait-source interface."""
+    if from_stage != TALKER_STAGE:
+        return None
+    elif has_inline_reference_audio(payload):
+        return [TALKER_STAGE, REFERENCE_STAGE]
+    else:
+        return [TALKER_STAGE]
 
 
 def project_preprocessing_to_image_encoder(payload: StagePayload) -> StagePayload:
@@ -232,8 +268,19 @@ def project_preprocessing_to_encoder(
     encoder_inputs = (
         {stage_name: dict(stage_inputs)} if isinstance(stage_inputs, dict) else {}
     )
-    if stage_name == IMAGE_STAGE and isinstance(stage_inputs, dict):
-        encoder_inputs[stage_name]["pixel_values"] = list(stage_inputs["pixel_values"])
+    pixel_values = (
+        stage_inputs.get("pixel_values") if isinstance(stage_inputs, dict) else None
+    )
+    cached_result = (
+        stage_inputs.get("cached_result") if isinstance(stage_inputs, dict) else None
+    )
+    if stage_name == IMAGE_STAGE and isinstance(pixel_values, list):
+        encoder_inputs[stage_name]["pixel_values"] = list(pixel_values)
+    else:
+        pass
+    if stage_name == IMAGE_STAGE and isinstance(cached_result, dict):
+        # Sharing the container disables local handoff; copy it per request.
+        encoder_inputs[stage_name]["cached_result"] = dict(cached_result)
     else:
         pass
     projected = MiniCPMOPipelineState(encoder_inputs=encoder_inputs)

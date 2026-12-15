@@ -1551,15 +1551,7 @@ class Qwen3TTSStreamingVocoderScheduler(
         origin: str,
     ) -> None:
         if origin == "payload":
-            params = source.request.params
-            if isinstance(params, Mapping):
-                state.initial_chunk_frames = resolve_initial_codec_chunk_frames(
-                    params,
-                    steady_chunk_frames=self.stream_stride,
-                    default_frames=self.default_initial_chunk_frames,
-                )
-            else:
-                pass
+            # note (ratish): the first codec chunk carries the request's width, and a payload landing after it would undo the trim's extra frame, so the payload never sets it.
             return
         else:
             pass

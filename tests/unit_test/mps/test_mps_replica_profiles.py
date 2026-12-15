@@ -14,6 +14,7 @@ from sglang_omni.cli.config import resolve_sources
 from sglang_omni.cli.serve import apply_engine_writes, patches_from_broadcast_flags
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.patch import ConfigPatch
+from sglang_omni.config.placement import StagePlacementPlan, build_stage_placement_plan
 from sglang_omni.config.resolver import diff_configs
 from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.config.sources import patches_from_dotted_cli
@@ -25,6 +26,8 @@ from sglang_omni.mps.devices import MpsPhysicalDevice
 from sglang_omni.mps.manager import MpsClientRef
 from sglang_omni.mps.replica_profiles import (
     B200,
+    H100,
+    H200,
     REPLICA_PROFILES,
     RTX_4090_D,
     MeasuredGpu,
@@ -33,7 +36,7 @@ from sglang_omni.mps.replica_profiles import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXAMPLE_GPUS = {"b200": B200, "rtx4090d": RTX_4090_D}
+EXAMPLE_GPUS = {"b200": B200, "h100": H100, "h200": H200, "rtx4090d": RTX_4090_D}
 EXAMPLES = sorted(
     (example, gpu)
     for directory, gpu in EXAMPLE_GPUS.items()
@@ -41,7 +44,27 @@ EXAMPLES = sorted(
 )
 MIB = 1 << 20
 WHISPER = "openai/whisper-large-v3"
+QWEN3_ASR = "Qwen/Qwen3-ASR-1.7B"
+DRAMA3 = "fishaudio/drama-3"
 MOSS_TD = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
+NEMOTRON = "nvidia/nemotron-3.5-asr-streaming-0.6b"
+
+
+class OneInstancePerStage:
+    """A placement policy that places each stage once and refuses replica instances."""
+
+    def validate(self, config: PipelineConfig, plan: StagePlacementPlan) -> None:
+        replicated = sorted(
+            name
+            for name, instances in plan.replica_instances.items()
+            if len(instances) > 1
+        )
+        if replicated:
+            raise ValueError(
+                f"this policy places each stage once, not replicas of {replicated}"
+            )
+        else:
+            pass
 
 
 class FakeMpsClient:
@@ -216,11 +239,40 @@ def idle_4090_d() -> MpsPhysicalDevice:
     )
 
 
+def idle_h200() -> MpsPhysicalDevice:
+    return MpsPhysicalDevice(
+        "GPU-200",
+        name=H200.name,
+        total_memory_bytes=H200.total_memory_mib * MIB,
+        free_memory_bytes=(H200.total_memory_mib - 600) * MIB,
+    )
+
+
+def idle_h100() -> MpsPhysicalDevice:
+    return MpsPhysicalDevice(
+        "GPU-100",
+        name=H100.name,
+        total_memory_bytes=H100.total_memory_mib * MIB,
+        free_memory_bytes=(H100.total_memory_mib - 600) * MIB,
+    )
+
+
 @pytest.mark.parametrize(
-    "device, gpu", [(idle_b200(), B200), (idle_4090_d(), RTX_4090_D)]
+    "device, gpu, model_path",
+    [
+        (idle_b200(), B200, MOSS_TD),
+        (idle_h100(), H100, NEMOTRON),
+        (idle_h200(), H200, MOSS_TD),
+        (idle_h200(), H200, WHISPER),
+        (idle_h200(), H200, QWEN3_ASR),
+        (idle_h200(), H200, DRAMA3),
+        (idle_4090_d(), RTX_4090_D, MOSS_TD),
+    ],
 )
-def test_each_gpu_serves_its_own_measured_count(mps_host, device, gpu) -> None:
-    profile = profile_for(MOSS_TD, gpu)
+def test_each_gpu_serves_its_own_measured_count(
+    mps_host, device, gpu, model_path
+) -> None:
+    profile = profile_for(model_path, gpu)
 
     decision = decide_replica_profile(
         model_default(profile),
@@ -230,7 +282,28 @@ def test_each_gpu_serves_its_own_measured_count(mps_host, device, gpu) -> None:
     )
 
     assert decision.profile is profile
-    assert decision.writes["processes.asr.num_replicas"] == profile.num_replicas
+    for process in profile.replicated_processes:
+        assert (
+            decision.writes[f"processes.{process}.num_replicas"] == profile.num_replicas
+        )
+    apply_engine_writes(model_default(profile), decision.writes)
+
+
+def test_moss_td_keeps_its_own_config_on_an_h100(mps_host) -> None:
+    config = model_default(profile_for(MOSS_TD))
+
+    decision = decide_replica_profile(
+        config,
+        user_patches=[],
+        device_info=FakeDeviceInfo(idle_h100()),
+        mps_client=FakeMpsClient(),
+    )
+
+    assert decision.writes == {}
+    assert (
+        "GPU 0 is NVIDIA H100 80GB HBM3 (81559 MiB); replica counts were measured on "
+        "NVIDIA B200 (183359 MiB), NVIDIA GeForce RTX 4090 D (24564 MiB), NVIDIA H200 (143771 MiB)"
+    ) in decision.message
 
 
 def test_model_measured_on_another_gpu_keeps_its_config_on_a_4090_d(mps_host) -> None:
@@ -253,13 +326,13 @@ def test_model_measured_on_another_gpu_keeps_its_config_on_a_4090_d(mps_host) ->
         (
             [],
             MpsPhysicalDevice(
-                "GPU-h100",
-                name="NVIDIA H100 80GB HBM3",
-                total_memory_bytes=81559 * MIB,
+                "GPU-a100",
+                name="NVIDIA A100-SXM4-80GB",
+                total_memory_bytes=81920 * MIB,
                 free_memory_bytes=81000 * MIB,
             ),
             {},
-            "GPU 0 is NVIDIA H100 80GB HBM3 (81559 MiB); replica counts were measured on NVIDIA B200 (183359 MiB)",
+            "GPU 0 is NVIDIA A100-SXM4-80GB (81920 MiB); replica counts were measured on NVIDIA B200 (183359 MiB)",
         ),
         (
             [],
@@ -481,3 +554,52 @@ def test_byte_reserves_count_toward_the_memory_the_replicas_need(mps_host) -> No
     assert decision.message.endswith(
         "GPU 0 has 130.0 GiB free and 2 replicas reserve 139.4 GiB"
     )
+
+
+@pytest.mark.parametrize(
+    "model_path, argv, reason",
+    [
+        (
+            WHISPER,
+            ["--placement.max_total_gpu_memory_fraction_per_gpu", "0.4"],
+            "the launch would refuse the profiled config: "
+            "GPU 0 total_gpu_memory_fraction=0.481 exceeds placement limit 0.400",
+        ),
+        (
+            "fishaudio/drama-3",
+            [
+                "--vocoder.factory.stateful_decode",
+                "true",
+                "--vocoder.factory.stream_crossfade_samples",
+                "0",
+            ],
+            "the launch would refuse the profiled config: Value error, "
+            "stateful_decode requires a dedicated TP1 vocoder process, "
+            "single replicas, and fixed routing",
+        ),
+        (
+            WHISPER,
+            ["--placement_policy", f"{__name__}.OneInstancePerStage"],
+            "the launch would refuse the profiled config: "
+            "this policy places each stage once, not replicas of ['asr']",
+        ),
+    ],
+)
+def test_config_the_launch_would_refuse_with_the_profile_keeps_serving_as_it_is(
+    mps_host, model_path, argv, reason
+) -> None:
+    """Each of these configs launches as it is, and fails the placement limit, Drama 3's validation or the placement policy once replicated."""
+    manager = ConfigManager(model_default(profile_for(model_path)))
+    config = manager.merge_config(manager.parse_extra_args(argv))
+    _, stages = compile_logical_processes(config)
+    build_stage_placement_plan(config, stages_cfg=stages)
+
+    decision = decide_replica_profile(
+        config,
+        user_patches=cli_patches(manager.config, argv),
+        device_info=FakeDeviceInfo(idle_b200()),
+        mps_client=FakeMpsClient(),
+    )
+
+    assert decision.writes == {}
+    assert decision.message.endswith(f"{model_path} not applied: {reason}")

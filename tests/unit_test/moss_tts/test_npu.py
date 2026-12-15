@@ -313,16 +313,29 @@ def test_npu_attention_reuses_weights_and_rotary_configuration(
 
     positions = torch.tensor([0])
     hidden_states = torch.ones(1, 4)
+    forward_batch = SimpleNamespace()
     prepared = (hidden_states, hidden_states, hidden_states)
     calls = []
 
-    def prepare_native(self, actual_positions, actual_hidden_states):
-        calls.append((self, actual_positions, actual_hidden_states))
+    def prepare_native(
+        self, actual_positions, actual_hidden_states, actual_forward_batch
+    ):
+        calls.append(
+            (self, actual_positions, actual_hidden_states, actual_forward_batch)
+        )
         return prepared
 
     monkeypatch.setattr(Qwen3Attention, "forward_prepare_native", prepare_native)
-    assert adapted.forward_prepare_npu(positions, hidden_states, None) is prepared
+    assert (
+        adapted.forward_prepare_npu(
+            positions=positions,
+            hidden_states=hidden_states,
+            forward_batch=forward_batch,
+        )
+        is prepared
+    )
     assert len(calls) == 1
     assert calls[0][0] is adapted
     assert calls[0][1] is positions
     assert calls[0][2] is hidden_states
+    assert calls[0][3] is forward_batch

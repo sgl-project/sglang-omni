@@ -27,6 +27,7 @@ from sglang_omni.model_runner.prefill_inputs import (
     attach_omni_prefill_inputs,
     get_omni_prefill_inputs,
 )
+from sglang_omni.models.moss_tts import audio_tokenizer as audio_tokenizer_module
 from sglang_omni.models.moss_tts.audio_tokenizer import MossAudioEncoder
 from sglang_omni.models.moss_tts_local.config import (
     MossTTSLocalColocatedPipelineConfig,
@@ -345,7 +346,7 @@ def test_audio_tokenizer_batches_mixed_sample_rates(monkeypatch):
     tokenizer = MossAudioEncoder(model, device="cpu")
     resample_calls = []
 
-    def fake_load(path):
+    def fake_load(path, source_name):
         if path == "ref-16k.wav":
             return torch.full((1, 4), 16.0), 16000
         return torch.full((1, 6), 48.0), 48000
@@ -354,11 +355,11 @@ def test_audio_tokenizer_batches_mixed_sample_rates(monkeypatch):
         resample_calls.append((orig_freq, new_freq))
         return waveform + 1
 
-    monkeypatch.setitem(
-        sys.modules,
+    monkeypatch.setattr(audio_tokenizer_module, "load_with_torchaudio", fake_load)
+    monkeypatch.setattr(
+        audio_tokenizer_module,
         "torchaudio",
         types.SimpleNamespace(
-            load=fake_load,
             functional=types.SimpleNamespace(resample=fake_resample),
         ),
     )
@@ -379,18 +380,18 @@ def test_audio_tokenizer_path_resamples_before_channel_fold(monkeypatch):
     tokenizer = MossAudioEncoder(model, device="cpu")
     observed_resample_shapes = []
 
-    def fake_load(path):
+    def fake_load(path, source_name):
         return torch.ones(1, 4), 16000
 
     def fake_resample(waveform, *, orig_freq, new_freq):
         observed_resample_shapes.append(tuple(waveform.shape))
         return waveform
 
-    monkeypatch.setitem(
-        sys.modules,
+    monkeypatch.setattr(audio_tokenizer_module, "load_with_torchaudio", fake_load)
+    monkeypatch.setattr(
+        audio_tokenizer_module,
         "torchaudio",
         types.SimpleNamespace(
-            load=fake_load,
             functional=types.SimpleNamespace(resample=fake_resample),
         ),
     )
@@ -1679,19 +1680,16 @@ def test_post_process_outputs_skips_chunked_rows():
     )
 
     # Build minimal sched_req stubs.
-    def req(inflight_middle_chunks):
-        return types.SimpleNamespace(inflight_middle_chunks=inflight_middle_chunks)
-
-    def sched_req(rid, inflight_middle_chunks):
-        data = types.SimpleNamespace(req=req(inflight_middle_chunks), output_rows=[])
+    def sched_req(rid):
+        data = types.SimpleNamespace(req=types.SimpleNamespace(), output_rows=[])
         return types.SimpleNamespace(request_id=rid, data=data)
 
-    req_a = sched_req(
-        "r0", inflight_middle_chunks=1
-    )  # mid-prefill chunk, must be skipped
-    req_b = sched_req("r1", inflight_middle_chunks=0)  # normal decode row
+    req_a = sched_req("r0")  # mid-prefill chunk, must be skipped
+    req_b = sched_req("r1")  # normal decode row
 
-    sched_output = types.SimpleNamespace(requests=[req_a, req_b])
+    sched_output = types.SimpleNamespace(
+        requests=[req_a, req_b], chunked_request=req_a.data.req
+    )
     outputs = {
         "r0": types.SimpleNamespace(data=1000),  # non-end token
         "r1": types.SimpleNamespace(data=1001),  # non-end token
@@ -1724,13 +1722,14 @@ def test_post_process_outputs_keeps_stream_rows_device_native():
 
     row = torch.arange(N_VQ + 1, dtype=torch.long).reshape(1, N_VQ + 1)
     data = types.SimpleNamespace(
-        req=None,
+        req=types.SimpleNamespace(),
         output_rows=[],
         stream_metadata={"modality": "audio"},
         stream_first_batch_sent=False,
     )
     sched_output = types.SimpleNamespace(
-        requests=[types.SimpleNamespace(request_id="r0", data=data)]
+        requests=[types.SimpleNamespace(request_id="r0", data=data)],
+        chunked_request=None,
     )
     result = types.SimpleNamespace(
         moss_journal=MossTTSLocalDecodeJournal(
@@ -1764,7 +1763,7 @@ def test_post_process_outputs_does_not_buffer_without_stream_outbox():
     )
     runner.outbox = None
     data = types.SimpleNamespace(
-        req=None,
+        req=types.SimpleNamespace(),
         output_rows=[],
         stream_metadata={"modality": "audio"},
         stream_pending_rows=[],
@@ -1781,7 +1780,8 @@ def test_post_process_outputs_does_not_buffer_without_stream_outbox():
             )
         ),
         types.SimpleNamespace(
-            requests=[types.SimpleNamespace(request_id="r0", data=data)]
+            requests=[types.SimpleNamespace(request_id="r0", data=data)],
+            chunked_request=None,
         ),
         {"r0": types.SimpleNamespace(data=1000)},
     )
@@ -1801,13 +1801,14 @@ def test_post_process_outputs_batches_stream_transport_rows():
     messages = []
     runner.outbox = types.SimpleNamespace(put=messages.append)
     data = types.SimpleNamespace(
-        req=None,
+        req=types.SimpleNamespace(),
         output_rows=[],
         stream_metadata={"stream": True, "modality": "audio_codes", "n_vq": N_VQ},
         stream_first_batch_sent=False,
     )
     sched_output = types.SimpleNamespace(
-        requests=[types.SimpleNamespace(request_id="r0", data=data)]
+        requests=[types.SimpleNamespace(request_id="r0", data=data)],
+        chunked_request=None,
     )
     rows = torch.arange(7 * (N_VQ + 1), dtype=torch.long).reshape(7, N_VQ + 1)
 
@@ -1864,13 +1865,14 @@ def test_on_request_finished_flushes_stream_tail_without_end_token():
     runner.outbox = types.SimpleNamespace(put=messages.append)
     runner.vocoder_target = "vocoder"
     data = types.SimpleNamespace(
-        req=None,
+        req=types.SimpleNamespace(),
         output_rows=[],
         stream_metadata={"stream": True, "modality": "audio_codes", "n_vq": N_VQ},
         stream_first_batch_sent=False,
     )
     sched_output = types.SimpleNamespace(
-        requests=[types.SimpleNamespace(request_id="r0", data=data)]
+        requests=[types.SimpleNamespace(request_id="r0", data=data)],
+        chunked_request=None,
     )
     rows = torch.arange(3 * (N_VQ + 1), dtype=torch.long).reshape(3, N_VQ + 1)
 
@@ -1909,7 +1911,7 @@ def test_on_request_finished_flushes_stream_tail_without_end_token():
 
 
 def test_chunked_prefill_generation_steps_matches_single_shot():
-    # A K-chunk prefill (mid chunks inflight_middle_chunks>0, final inflight_middle_chunks==0) must leave
+    # A K-chunk prefill (mid chunks are the batch's chunked request, the final one is not) must leave
     # generation_steps identical to a single-shot prefill, so the first decode
     # frame samples at the same position (position = generation_steps *
     # num_channels + channel) — bit-identical to the no-chunk path.
@@ -1934,7 +1936,7 @@ def test_chunked_prefill_generation_steps_matches_single_shot():
         runner.output_processor = OutputProcessor()
         return runner
 
-    def finalize_once(runner, sched_req):
+    def finalize_once(runner, sched_req, chunked_request):
         runner.finalize(
             types.SimpleNamespace(
                 next_token_ids=torch.tensor([0]),
@@ -1944,31 +1946,32 @@ def test_chunked_prefill_generation_steps_matches_single_shot():
             ),
             types.SimpleNamespace(),
             types.SimpleNamespace(is_prefill_only=False),
-            types.SimpleNamespace(requests=[sched_req]),
+            types.SimpleNamespace(
+                requests=[sched_req], chunked_request=chunked_request
+            ),
         )
 
     # Single-shot prefill: the only chunk is final → exactly one advance.
     runner = make_runner()
     data = types.SimpleNamespace(
-        req=types.SimpleNamespace(inflight_middle_chunks=0),
+        req=types.SimpleNamespace(),
         generation_steps=0,
         extra_model_outputs={},
     )
-    finalize_once(runner, types.SimpleNamespace(request_id="r", data=data))
+    finalize_once(runner, types.SimpleNamespace(request_id="r", data=data), None)
     assert data.generation_steps == 1
 
-    # 3-chunk prefill on the same request: mid chunks (inflight_middle_chunks>0) suppressed,
+    # 3-chunk prefill on the same request: mid chunks (the batch's chunked request) suppressed,
     # final chunk advances → same end state as single-shot.
     runner = make_runner()
     data = types.SimpleNamespace(
-        req=types.SimpleNamespace(inflight_middle_chunks=2),
+        req=types.SimpleNamespace(),
         generation_steps=0,
         extra_model_outputs={},
     )
     sched_req = types.SimpleNamespace(request_id="r", data=data)
-    for inflight_middle_chunks in (2, 1, 0):
-        data.req.inflight_middle_chunks = inflight_middle_chunks
-        finalize_once(runner, sched_req)
+    for chunked_request in (data.req, data.req, None):
+        finalize_once(runner, sched_req, chunked_request)
     assert data.generation_steps == 1
 
 
@@ -2044,7 +2047,7 @@ def test_async_launch_resolve_matches_sync_collect():
 
     def sched_req():
         data = types.SimpleNamespace(
-            req=None,
+            req=types.SimpleNamespace(),
             text_temperature=1.0,
             text_top_p=1.0,
             text_top_k=50,
@@ -2068,8 +2071,8 @@ def test_async_launch_resolve_matches_sync_collect():
     # Synchronous collect.
     rs = make_runner()
     rs.async_enabled = False
-    req_s, res_s, sb_s = sched_req(), result(), types.SimpleNamespace()
-    rs.collect_frame(res_s, None, sb_s, [req_s])
+    req_s, res_s = sched_req(), result()
+    rs.collect_frame(res_s, None, None, [req_s])
 
     # Async launch + resolve (separate runner/pool to avoid cross-overwrite).
     ra = make_runner()
@@ -2090,12 +2093,12 @@ def test_async_launch_resolve_matches_sync_collect():
     # output_rows append parity through the shared post_process_outputs tail.
     rs.post_process_outputs(
         res_s,
-        types.SimpleNamespace(requests=[req_s]),
+        types.SimpleNamespace(requests=[req_s], chunked_request=None),
         {"rid": types.SimpleNamespace(data=int(res_s.next_token_ids[0]))},
     )
     ra.post_process_outputs(
         res_a,
-        types.SimpleNamespace(requests=[req_a]),
+        types.SimpleNamespace(requests=[req_a], chunked_request=None),
         {"rid": types.SimpleNamespace(data=int(res_a.next_token_ids[0]))},
     )
     assert len(req_s.data.output_rows) == len(req_a.data.output_rows) == 1
@@ -2143,7 +2146,7 @@ def test_async_resolve_preserves_stop_id_through_output_ids_clobber():
     runner.model = model
 
     data = types.SimpleNamespace(
-        req=None,
+        req=types.SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -2219,9 +2222,9 @@ def test_chunked_rows_do_not_advance_sampling_steps():
             )
         )
 
-    def make_data(inflight_middle_chunks):
+    def make_data():
         return types.SimpleNamespace(
-            req=types.SimpleNamespace(inflight_middle_chunks=inflight_middle_chunks),
+            req=types.SimpleNamespace(),
             text_temperature=1.0,
             text_top_p=1.0,
             text_top_k=50,
@@ -2243,20 +2246,17 @@ def test_chunked_rows_do_not_advance_sampling_steps():
 
     # Single-shot prefill: the only chunk is final, advances sampling_steps to 1.
     r = make_runner()
-    single = types.SimpleNamespace(
-        request_id="r", data=make_data(inflight_middle_chunks=0)
-    )
-    r.run_frame_decode(result(), types.SimpleNamespace(), [single])
+    single = types.SimpleNamespace(request_id="r", data=make_data())
+    r.run_frame_decode(result(), types.SimpleNamespace(), [single], None)
     assert pool_sampling_steps(r, "r") == 1
 
     # Three-chunk prefill on the same request: the mid chunks do not advance, the
     # final chunk does, so the end state matches the single-shot path.
     r = make_runner()
-    data = make_data(inflight_middle_chunks=2)
+    data = make_data()
     sched = types.SimpleNamespace(request_id="r", data=data)
-    for inflight_middle_chunks, expected_steps in ((2, 0), (1, 0), (0, 1)):
-        data.req.inflight_middle_chunks = inflight_middle_chunks
-        r.run_frame_decode(result(), types.SimpleNamespace(), [sched])
+    for chunked_request, expected_steps in ((data.req, 0), (data.req, 0), (None, 1)):
+        r.run_frame_decode(result(), types.SimpleNamespace(), [sched], chunked_request)
         assert pool_sampling_steps(r, "r") == expected_steps
 
 

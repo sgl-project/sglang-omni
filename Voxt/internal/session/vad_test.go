@@ -80,6 +80,9 @@ func TestTrimmedUpload(t *testing.T) {
 		if end.State != Done || end.Result != "hello VoxtNew" || !end.Inserted {
 			t.Fatalf("off %v: end %+v", off, end)
 		}
+		if file.keepSilence != off {
+			t.Errorf("off %v: FileRequest.KeepSilence = %v, want %v", off, file.keepSilence, off)
+		}
 		got := pcmDuration(file.bytes)
 		e := h.hist.all()
 		if len(e) != 1 || e[0].SentMS != got.Milliseconds() || e[0].AudioMS != end.Timings.Audio.Milliseconds() || end.Timings.Sent != got {
@@ -170,6 +173,12 @@ func TestSpeechFromTheFirstToTheLastSample(t *testing.T) {
 			}
 			var got []byte
 			if tc.stream {
+				st.mu.Lock()
+				ks := st.keepSilence
+				st.mu.Unlock()
+				if ks != tc.vadOff {
+					t.Errorf("StreamRequest.KeepSilence = %v, want %v", ks, tc.vadOff)
+				}
 				s := st.streams[0]
 				s.mu.Lock()
 				got = append([]byte(nil), s.data...)

@@ -2,6 +2,7 @@ import VoxtNewHelperKit
 @preconcurrency import AVFoundation
 import CoreAudio
 import Foundation
+import os
 
 // capture.system's input: a Core Audio process tap (macOS 14.2+), as
 // Voxt 1.x's MeetingSystemAudioCapture. The tap takes every process's
@@ -55,21 +56,20 @@ final class SystemTap: @unchecked Sendable {
     private var defaultOutputAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                                   mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
-    /// Makes the tap and its aggregate device; device_unavailable without
-    /// an output.
-    init(ownPIDs: [Int32], outputChanged: @escaping @Sendable () -> Void) throws {
+    /// Makes the tap of plan and its aggregate device; device_unavailable
+    /// without an output.
+    init(_ plan: SystemTapPlan, outputChanged: @escaping @Sendable () -> Void) throws {
         guard let out = defaultOutput() else { throw RPCError(Code.deviceUnavailable, "No output device to record from") }
         deviceID = out.id
         outputUID = out.uid
-        let plan = systemTapPlan(ownPIDs: ownPIDs, outputUID: out.uid)
-        let desc = CATapDescription(monoGlobalTapButExcludeProcesses: plan.excludedPIDs.compactMap(processObject))
+        let desc = CATapDescription(monoGlobalTapButExcludeProcesses: plan.pids.compactMap(processObject))
         desc.name = "VoxtNew system audio"
         desc.isPrivate = plan.isPrivate
         desc.isMixdown = plan.mixdown
         desc.isMono = plan.mono
         desc.isExclusive = plan.exclusive
         desc.muteBehavior = plan.muted ? .muted : .unmuted
-        desc.deviceUID = plan.outputUID
+        desc.deviceUID = out.uid
         var tap = AudioObjectID(kAudioObjectUnknown), agg = AudioObjectID(kAudioObjectUnknown)
         let f: AVAudioFormat
         do {
@@ -82,11 +82,11 @@ final class SystemTap: @unchecked Sendable {
             let aggregate: [String: Any] = [
                 kAudioAggregateDeviceNameKey: "VoxtNew system audio",
                 kAudioAggregateDeviceUIDKey: "voxtnew.system." + UUID().uuidString,
-                kAudioAggregateDeviceMainSubDeviceKey: plan.outputUID,
+                kAudioAggregateDeviceMainSubDeviceKey: out.uid,
                 kAudioAggregateDeviceIsPrivateKey: true,
                 kAudioAggregateDeviceIsStackedKey: false,
                 kAudioAggregateDeviceTapAutoStartKey: true,
-                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: plan.outputUID]],
+                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: out.uid]],
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]],
             ]
             try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &agg), "the aggregate device")
@@ -104,10 +104,12 @@ final class SystemTap: @unchecked Sendable {
     }
 
     /// Starts the IOProc: each buffer goes to deliver, on the tap's queue.
-    func start(_ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+    /// Each buffer comes with the host time of its first sample, if known.
+    func start(_ deliver: @escaping @Sendable (AVAudioPCMBuffer, UInt64?) -> Void) throws {
         let format = format
-        try check(AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { _, input, _, _, _ in
-            if let b = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) { deliver(b) }
+        try check(AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { _, input, inputTime, _, _ in
+            let host = inputTime.pointee.mFlags.contains(.hostTimeValid) ? inputTime.pointee.mHostTime : nil
+            if let b = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) { deliver(b, host) }
         }, "the IOProc")
         try check(AudioDeviceStart(aggregateID, procID), "starting")
     }
@@ -132,4 +134,53 @@ final class SystemTap: @unchecked Sendable {
             tapID = AudioObjectID(kAudioObjectUnknown)
         }
     }
+}
+
+/// Whether macOS lets the helper record system audio. No call reads the
+/// permission, and without it a tap reads exact silence while every call
+/// succeeds, so the helper plays a tone and reads it back through a muted tap
+/// of its own sound (systemAudioTestPlan): the user hears nothing. Making the
+/// tap shows macOS's prompt the first time and returns once it was answered.
+func systemAudioAllowed() async throws -> Bool {
+    let engine = try silentTone()
+    let tap = try SystemTap(systemAudioTestPlan(helperPID: getpid())) {}
+    defer { tap.stop() }
+    defer { engine.stop() } // first: the tone must not outlive the tap that mutes it
+    let heard = OSAllocatedUnfairLock(initialState: false)
+    try tap.start { buffer, _ in
+        guard let read = buffer.floatChannelData?[0],
+              systemAudioTestHeard(UnsafeBufferPointer(start: read, count: Int(buffer.frameLength))) else { return }
+        heard.withLock { $0 = true }
+    }
+    engine.mainMixerNode.outputVolume = 1
+    for _ in 0..<50 { // 1 s: the tone comes back in about 0.3 s
+        if heard.withLock({ $0 }) { return true }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    return false
+}
+
+/// systemAudioAllowed's tone, looping on a new engine at volume 0: Core
+/// Audio gives the helper a process object to tap once it plays.
+private func silentTone() throws -> AVAudioEngine {
+    let engine = AVAudioEngine()
+    let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+    // A tenth of a second of 440 Hz holds whole cycles, so it loops without a click.
+    guard rate > 0, let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+          let tone = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate / 10)),
+          let samples = tone.floatChannelData?[0] else {
+        throw RPCError(Code.deviceUnavailable, "No output device to record from")
+    }
+    tone.frameLength = tone.frameCapacity
+    for i in 0..<Int(tone.frameLength) {
+        samples[i] = systemAudioTestTone * sin(2 * .pi * 440 * Float(i) / Float(rate))
+    }
+    let player = AVAudioPlayerNode()
+    engine.attach(player)
+    engine.connect(player, to: engine.mainMixerNode, format: format)
+    engine.mainMixerNode.outputVolume = 0
+    try engine.start()
+    player.scheduleBuffer(tone, at: nil, options: .loops)
+    player.play()
+    return engine
 }

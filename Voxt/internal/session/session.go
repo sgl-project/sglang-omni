@@ -200,6 +200,10 @@ type Snapshot struct {
 	// dictionary's aliases replaced), from Composing on; "" when nothing
 	// was said (a selection to translate).
 	Spoken string
+	// Polishing: Rewrite's spoken instruction goes through Transcribe's
+	// clean-up first and Raw is still as heard (wall 162). PolishFailed:
+	// that clean-up failed, so the instruction went as heard.
+	Polishing, PolishFailed bool
 	// Selection is the selected text read when the shortcut fired
 	// (Translate, Rewrite; "" for none), SelectionVia how ("ax", "copy").
 	Selection, SelectionVia string
@@ -318,10 +322,13 @@ type Services struct {
 	LLM     LLM
 	LLMInfo Model
 	// Fallback is Translate's fallback model, or with the Language models
-	// page's switch another language model, asked once when LLM fails;
-	// nil: none.
+	// page's switch another language model, asked when LLM fails; nil:
+	// none.
 	Fallback     LLM
 	FallbackInfo Model
+	// NextFallback opens the model after Fallback, for when Fallback fails
+	// too; a nil LLM: none is left, or ctx ended. nil: Fallback is the last.
+	NextFallback func(ctx context.Context) (LLM, Model)
 	// VAD is the voice activity model (Silero) that finds the speech in
 	// the recording; nil: the energy detector of internal/vad does, as it
 	// does when the model fails (vad_model.go).
@@ -380,6 +387,9 @@ type StartRequest struct {
 	// Target is the app in front (hotkey.event's front, else the last
 	// app.activated).
 	Target proto.App
+	// SelectionSource is the app whose selection Rewrite reads when it
+	// differs from Target, such as Continue in another app. Zero uses Target.
+	SelectionSource proto.App
 	// HoldBinding: a long press of this binding started it.
 	HoldBinding string
 	// Try: from a page's Try area; nothing is inserted and nothing kept

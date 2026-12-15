@@ -46,7 +46,10 @@ def scheduler_with_unit(stages: tuple[str, ...]):
         OmniScheduler.put_stream_messages, scheduler
     )
     sched_output = SimpleNamespace(
-        requests=[SimpleNamespace(request_id="unit-1", data="data")]
+        requests=[
+            SimpleNamespace(request_id="unit-1", data=SimpleNamespace(req=object()))
+        ],
+        chunked_request=None,
     )
     mr_output = SimpleNamespace(outputs={"unit-1": "output"})
     return scheduler, sched_output, mr_output

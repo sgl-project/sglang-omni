@@ -63,9 +63,12 @@ add_library(common STATIC
   src/common/audio.cpp
   src/common/audio_chunks.cpp
   src/common/campplus.cpp
+  src/common/campplus_weights.cpp
   src/common/dflash_draft.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
+  src/common/gpu_clock.cpp
+  src/common/kaldi_fbank.cpp
   src/common/kv_cache.cpp
   src/common/layers.cpp
   src/common/nemo_features.cpp
@@ -73,6 +76,7 @@ add_library(common STATIC
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
   src/common/reference_audio.cpp
+  src/common/sanm_encoder.cpp
   src/common/text.cpp
   src/common/tokenizer.cpp
   src/common/transcription.cpp
@@ -89,6 +93,10 @@ set_source_files_properties(src/common/npz.cpp src/common/reference_audio.cpp
 # Note (XXXXRT666): campplus keeps the rounding it was built with as part of
 # cosyvoice3.
 set_source_files_properties(src/common/campplus.cpp
+  PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# Note (wilsonzheng0327): the Kaldi mel filters and the Hamming window keep the
+# rounding they had in campplus and sensevoice_asr.
+set_source_files_properties(src/common/kaldi_fbank.cpp
   PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # Note (Mengwei Liu): energy cuts retain Cohere's and MOSS's separate float
 # operations.
@@ -139,6 +147,13 @@ target_compile_options(speech_service PRIVATE -Wall -Wextra)
 add_executable(qwen3_asr_server src/qwen3_asr/qwen3_asr_server.cpp src/silero_vad/vad_service.cpp
   src/sortformer/sortformer_service.cpp)
 target_link_libraries(qwen3_asr_server PRIVATE qwen3_asr asr_service silero_vad sortformer)
+
+add_executable(qwen3_asr_auto_language_test EXCLUDE_FROM_ALL
+  ci/qwen3_asr_auto_language_test.cpp)
+target_link_libraries(qwen3_asr_auto_language_test PRIVATE qwen3_asr omni_service)
+target_compile_options(qwen3_asr_auto_language_test PRIVATE -Wall -Wextra)
+set_target_properties(qwen3_asr_auto_language_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
 add_executable(silero_vad_probe tools/silero_vad_probe.cpp)
 target_link_libraries(silero_vad_probe PRIVATE silero_vad)
@@ -232,13 +247,15 @@ add_executable(moss_transcribe_diarize_server src/moss/moss_transcribe_diarize_s
 target_link_libraries(moss_transcribe_diarize_server PRIVATE moss_asr asr_service)
 add_executable(moss_transcribe tools/moss_transcribe.cpp)
 target_link_libraries(moss_transcribe PRIVATE moss_asr)
+add_executable(meeting_voice_encoder tools/meeting_voice_encoder.cpp)
+target_link_libraries(meeting_voice_encoder PRIVATE common)
 add_executable(moss_model_test EXCLUDE_FROM_ALL tests/moss_model_test.cpp)
 target_link_libraries(moss_model_test PRIVATE moss_asr)
 target_compile_options(moss_model_test PRIVATE -Wall -Wextra)
-set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_test PROPERTIES
+set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_test meeting_voice_encoder PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
-install(TARGETS moss_transcribe_diarize_server moss_transcribe RUNTIME DESTINATION bin)
+install(TARGETS moss_transcribe_diarize_server moss_transcribe meeting_voice_encoder RUNTIME DESTINATION bin)
 # Note (Dayuxiaoshui): Nemotron 3.5 ASR streaming on Sortformer's NeMo front end
 # and Qwen3-ASR's checkpoint loading, with its own server and parity tool.
 add_library(nemotron_asr STATIC src/nemotron/nemotron_model.cpp src/nemotron/nemotron_transcriber.cpp
@@ -298,6 +315,21 @@ set_target_properties(arkasr_server arkasr_transcribe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
 install(TARGETS arkasr_server arkasr_transcribe RUNTIME DESTINATION bin)
+
+# Note (wilsonzheng0327): Fun-ASR-Nano: funasr_server, with qwen3_asr_server's
+# API without realtime, and its parity tool; the encoder is SenseVoice's
+# shared SAN-M encoder and the decoder the shared Qwen3 decoder.
+add_library(funasr_asr STATIC src/funasr/funasr_model.cpp src/funasr/funasr_transcriber.cpp)
+target_link_libraries(funasr_asr PUBLIC common)
+target_compile_options(funasr_asr PRIVATE -Wall -Wextra)
+add_executable(funasr_server src/funasr/funasr_server.cpp)
+target_link_libraries(funasr_server PRIVATE funasr_asr asr_service)
+add_executable(funasr_transcribe tools/funasr_transcribe.cpp)
+target_link_libraries(funasr_transcribe PRIVATE funasr_asr)
+set_target_properties(funasr_server funasr_transcribe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS funasr_server funasr_transcribe RUNTIME DESTINATION bin)
 
 # AuK's reference front end uses the same SoX resampler revision as python-soxr.
 FetchContent_Declare(
@@ -509,6 +541,12 @@ add_executable(audio_chunk_test EXCLUDE_FROM_ALL tests/audio_chunk_test.cpp)
 target_link_libraries(audio_chunk_test PRIVATE common)
 target_compile_options(audio_chunk_test PRIVATE -Wall -Wextra)
 set_target_properties(audio_chunk_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
+target_link_libraries(dflash_draft_test PRIVATE common)
+target_compile_options(dflash_draft_test PRIVATE -Wall -Wextra)
+set_target_properties(dflash_draft_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
 add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)

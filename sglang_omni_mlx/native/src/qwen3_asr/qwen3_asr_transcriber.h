@@ -102,14 +102,17 @@ public:
   // With a DFlash draft directory, decoding verifies the draft's proposals
   // instead of one token per step; the transcript stays greedy.
   Qwen3ASRTranscriber(const std::filesystem::path &model_directory,
-                      const omni_common::DraftOptions &draft,
-                      omni_common::DraftPolicy draft_policy);
+                      const omni_common::DraftOptions &draft);
 
   std::vector<int> PromptIds(int audio_token_count,
                              const TranscriptionOptions &options) const;
   // Text already shown minus its last tokens, cut back to whole characters.
   RetainedText RetainedPrefix(const std::string &text,
                               int rollback_token_count) const;
+  // note (chenye): an auto-language decode generates the language header
+  // as well as the transcript. Propose both without adding them to the prompt.
+  std::vector<int> AutoLanguageGuesses(const std::string &language,
+                                       const std::string &text) const;
   // Audio over kMaxChunkSamples is cut at quiet points into chunks decoded one
   // by one, the silent ones left out; their texts are joined, they share
   // max_new_tokens, and the guesses go unused. Audio with reuse or a prefix is
@@ -214,7 +217,6 @@ private:
   int im_end_id_;
   std::vector<int> asr_text_ids_;
   std::optional<omni_common::DFlashDraft> draft_;
-  omni_common::DraftPolicy draft_policy_;
 };
 
 // One request the worker may decode together with others. Called alone it

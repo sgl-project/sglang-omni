@@ -37,19 +37,22 @@ from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from types import FrameType
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import httpx
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
+from sglang.srt.entrypoints.server_utils import set_prometheus_multiproc_dir
 from sglang.srt.utils.network import NetworkAddress
 
 from sglang_omni.client import Client
 from sglang_omni.client.types import GenerateChunk
 from sglang_omni.config import PipelineConfig
+from sglang_omni.config.runtime import apply_engine_writes, metrics_label_engine_writes
 from sglang_omni.http import admin_auth
 from sglang_omni.models.model_capabilities import get_model_capabilities
+from sglang_omni.native_generation.config import native_generation_metrics_enabled
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.preprocessing.resource_connector import export_media_policy
@@ -57,6 +60,7 @@ from sglang_omni.profiler.event_recorder import DEFAULT_FINALIZATION_TIMEOUT_SEC
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
 from sglang_omni.profiler.profiler_control import ProfilerControlClient
 from sglang_omni.proto.messages import StreamMessage
+from sglang_omni.serve.audio_metrics import OmniMetrics, create_omni_metrics
 from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.protocol import (
     DEFAULT_TTS_BATCH_MAX_ITEMS,
@@ -605,6 +609,12 @@ async def send_warmup_requests(
     return True
 
 
+class ServerReadyCallback(Protocol):
+    """Callback invoked when the server transitions to ready."""
+
+    def __call__(self) -> None: ...
+
+
 async def warm_up_server(
     server: PipelineUvicornServer,
     app: FastAPI,
@@ -616,6 +626,7 @@ async def warm_up_server(
     ],
     timeout_s: float,
     realtime_warmup: Callable[[float], Awaitable[None]] | None = None,
+    on_server_ready: ServerReadyCallback | None = None,
 ) -> None:
     """Mark the server up once its warmup requests have crossed every stage.
 
@@ -629,6 +640,10 @@ async def warm_up_server(
         await asyncio.sleep(SERVER_START_POLL_S)
     if not requests and realtime_warmup is None:
         app.state.server_status = ServerStatus.UP
+        if on_server_ready is not None:
+            on_server_ready()
+        else:
+            pass
         await freeze_serving_gc(server, coordinator)
         return
     else:
@@ -672,11 +687,15 @@ async def warm_up_server(
     # it runs before the server is up, as the freeze would keep them for good.
     gc.collect()
     app.state.server_status = ServerStatus.UP
+    if on_server_ready is not None:
+        on_server_ready()
+    else:
+        pass
     await freeze_serving_gc(server, coordinator)
     realtime_note = "" if realtime_warmup is None else " and a realtime session"
     logger.info(
-        f"Server warmup of {len(requests)} request(s){realtime_note} finished in "
-        f"{time.perf_counter() - start:.1f} s; the server is ready"
+        f"Server warmup of {len(requests)} request(s){realtime_note} "
+        f"and GC freeze completed in {time.perf_counter() - start:.1f} s"
     )
 
 
@@ -722,14 +741,37 @@ async def run_server(
         )
     else:
         pass
+    for stage in pipeline_config.stages:
+        stage.check_launch_inputs()
     # 0. Check port availability before loading models
     port = find_available_port(host, port)
     export_server_port(port)
+    metrics_label_writes = metrics_label_engine_writes(pipeline_config)
+    serves_metrics = bool(metrics_label_writes) or native_generation_metrics_enabled(
+        pipeline_config
+    )
+    omni_metrics: OmniMetrics | None = None
+    if serves_metrics:
+        pipeline_config = apply_engine_writes(pipeline_config, metrics_label_writes)
+        # note (wilsonzheng0327): each stage's scheduler writes its series to this directory,
+        # so it must exist before the stage processes start and import prometheus_client.
+        set_prometheus_multiproc_dir()
+        omni_metrics = create_omni_metrics()
+    else:
+        pass
 
-    async with ServiceProcesses(pipeline_config.services) as services:
+    server_start_seconds = time.monotonic()
+    async with ServiceProcesses(
+        pipeline_config.services,
+        service_startup_policy=pipeline_config.service_startup_policy,
+    ) as services:
+        pipeline_start_seconds = time.monotonic()
+        services_elapsed_seconds = pipeline_start_seconds - server_start_seconds
         mp_runner = MultiProcessPipelineRunner(pipeline_config)
         startup_timeout = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
         await mp_runner.start(timeout=startup_timeout)
+        http_setup_start_seconds = time.monotonic()
+        pipeline_elapsed_seconds = http_setup_start_seconds - pipeline_start_seconds
         coordinator = mp_runner.coordinator
 
         # Plans are resolved once inside ``mp_runner.start()`` (which applies
@@ -748,9 +790,8 @@ async def run_server(
         )
         log_model_capabilities(pipeline_config)
         logger.info(
-            "Pipeline '%s' started (%d GPU(s))",
-            pipeline_config.name,
-            len(gpu_ids),
+            f"Pipeline {pipeline_config.name!r} started ({len(gpu_ids)} GPU(s)) "
+            f"in {pipeline_elapsed_seconds:.2f} s"
         )
 
         try:
@@ -786,9 +827,10 @@ async def run_server(
                     pass
             else:
                 realtime_deployment = None
+            resolved_model_name = model_name or pipeline_config.name
             app = create_app(
                 client,
-                model_name=model_name or pipeline_config.name,
+                model_name=resolved_model_name,
                 supports_image_api=pipeline_config.supports_image_api,
                 image_decode_mode=pipeline_config.image_decode_mode(),
                 image_decode_steps=pipeline_config.image_decode_steps(),
@@ -833,10 +875,15 @@ async def run_server(
                 architectures=[pipeline_config.architecture],
                 audio_chunking=pipeline_config.resolved_audio_chunking,
                 interleaved_output=type(pipeline_config).interleaved_output,
+                audio_metrics=omni_metrics.audio if omni_metrics is not None else None,
             )
             profiler_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
             profiler_ctl = ProfilerControlClient(mp_runner.stage_control_endpoints)
             mount_profiler_routes(app, profiler_ctl, profiler_dir)
+            if omni_metrics is not None:
+                omni_metrics.mount(app)
+            else:
+                pass
             # Added last, and refused where a stage prefix reaches Omni's own routes.
             omni_routes = list(app.router.routes)
             for stage_name, prefixes, socket_path in mp_runner.stage_http_routes:
@@ -856,6 +903,7 @@ async def run_server(
                 port=port,
                 log_level=log_level,
                 timeout_keep_alive=KEEP_ALIVE_S,
+                ws_per_message_deflate=pipeline_config.ws_per_message_deflate,
             )
             server = PipelineUvicornServer(config)
             # note (ratish): a wildcard bind address is not a destination, so the
@@ -867,6 +915,20 @@ async def run_server(
             else:
                 loopback_host = host
             base_url = NetworkAddress(loopback_host, port).to_url()
+
+            def log_server_ready() -> None:
+                ready_seconds = time.monotonic()
+                ready_elapsed_seconds = ready_seconds - server_start_seconds
+                http_setup_and_warmup_elapsed_seconds = (
+                    ready_seconds - http_setup_start_seconds
+                )
+                logger.info(
+                    f"Server ready for {resolved_model_name!r} in {ready_elapsed_seconds:.2f} s "
+                    f"(services={services_elapsed_seconds:.2f} s, "
+                    f"pipeline={pipeline_elapsed_seconds:.2f} s, "
+                    f"http_setup_and_warmup={http_setup_and_warmup_elapsed_seconds:.2f} s)"
+                )
+
             warmup_task = asyncio.create_task(
                 warm_up_server(
                     server,
@@ -882,6 +944,7 @@ async def run_server(
                         if skip_server_warmup or realtime_deployment is None
                         else realtime_deployment.warmup
                     ),
+                    on_server_ready=log_server_ready,
                 )
             )
             try:

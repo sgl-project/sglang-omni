@@ -15,6 +15,7 @@ from typing import TypedDict
 
 import torch
 import torch.nn.functional as F
+import torchaudio
 from torch import nn
 from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 from typing_extensions import Unpack
@@ -48,6 +49,7 @@ from sglang_omni.models.weight_loader import (
     load_weights_by_prefix,
     resolve_model_path,
 )
+from sglang_omni.utils.audio import load_with_torchaudio
 from sglang_omni.utils.json import JsonValue
 
 logger = logging.getLogger(__name__)
@@ -1711,11 +1713,11 @@ class MossAudioEncoder:
         self,
         paths: Sequence[str | PathLike[str]],
     ) -> list[tuple[torch.Tensor, int]]:
-        import torchaudio
-
         waveforms = []
         for path in paths:
-            waveform, sample_rate = torchaudio.load(path)
+            waveform, sample_rate = load_with_torchaudio(
+                str(path), source_name="reference"
+            )
             if int(sample_rate) != self.sample_rate:
                 waveform = torchaudio.functional.resample(
                     waveform=waveform,
@@ -1809,8 +1811,6 @@ class MossAudioEncoder:
             else:
                 pass
         if int(sample_rate) != self.sample_rate:
-            import torchaudio
-
             waveform = torchaudio.functional.resample(
                 waveform=waveform,
                 orig_freq=int(sample_rate),

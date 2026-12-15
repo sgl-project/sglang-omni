@@ -61,19 +61,19 @@ https://github.com/user-attachments/assets/ab31c202-9415-47a1-b1d3-bc91a7285e8b
 
 - **应用增强**：把 App 和网站分组，每组有自己的提示词和插入后的按键，比如聊天时口语一些，插入后按回车发送。
 - **词典**：人名和专业术语，语音识别模型提前知道，语言模型照你的写法输出。Voxt 还会从历史和你的改正里建议新词。
-- **会议**：在菜单栏菜单或「会议」页选“开始会议”。Voxt 录你的麦克风、对方的声音，或两路都录，并实时显示字幕。装了 MOSS-Transcribe-Diarize 时，整理后的转录稿把对方按说话人 1–4 标出，你的话仍标为“我”。会后语言模型参考你的词典校对转录稿，再写一份总结，你可以接着追问。录对方的声音需要“系统录音”权限。
+- **会议**：在菜单栏菜单或「会议」页选“开始会议”。Voxt 录你的麦克风、对方的声音，或两路都录，并实时显示字幕。实时说话人编号最多区分八位远端说话人。安装 MOSS-Transcribe-Diarize 并打开说话人标签后，Voxt 还可以在会后给远端说话人编号。麦克风录到的话仍标为“我”。会后语言模型参考你的词典校对转录稿，再写一份总结，你可以接着追问。录对方的声音需要“系统录音”权限。
 - **笔记**：单按右 ⌘ 说话，Voxt 把说的话存成笔记，不输入到 App 里。
 - **历史**：每一条结果都在，可以搜索、从录音“重试”、导出。
 
-每个快捷键都可以在“设置”里对应的功能分节中修改，“设置 → 快捷键”里还有预设：右 ⌥、fn、⌘ 组合键，或者鼠标中键。⌃⌥V 再次粘贴上一条结果。
+每个快捷键都可以在对应的功能页里改，“设置 → 快捷键”里还有预设：右 ⌥、fn、⌘ 组合键，或者鼠标中键。⌃⌥V 再次粘贴上一条结果。
 
 ## 安装
 
 ### 第一次用 Voxt
 
-1. **下载** [`Voxt-2.1.4-arm64.dmg`][download]，打开后把 **Voxt** 拖进“应用程序”。
+1. **下载** [`Voxt-2.2.0-arm64.dmg`][download]，打开后把 **Voxt** 拖进“应用程序”。
 
-2. **打开 Voxt，跟着设置引导走**：授权麦克风和辅助功能，下载推荐的语音识别模型（MOSS-Transcribe-Diarize 及其转录加速草稿，2.1 GB），再配置一个语言模型用于整理、翻译和改写。
+2. **打开 Voxt，跟着设置引导走**：授权麦克风和辅助功能，下载推荐的语音识别模型（Qwen3-ASR 1.7B (8bit) 及其转录加速草稿，3.2 GB），再配置一个语言模型用于整理、翻译和改写。
 3. 在任意 App 里**单按右 Option**，说话，再按一下。
 
 分步说明：[Install Voxt][install-guide]。
@@ -98,7 +98,7 @@ https://github.com/user-attachments/assets/ab31c202-9415-47a1-b1d3-bc91a7285e8b
 ### 系统要求
 
 - **Apple 芯片**、**macOS 15** 及以上的 Mac。Voxt 2 不能在 Intel Mac 上运行，那里请继续用 Voxt 1.x。
-- app 约 280 MB，推荐的语音识别模型连同草稿需下载 2.1 GB。
+- app 约 280 MB，推荐的语音识别模型连同草稿需下载 3.2 GB。
 - Voxt 2 有新版本时会提示（“检查更新…”，以及每天一次的自动检查，可以在 设置 → 诊断与关于 里关掉）。带更新源的构建还可以自动安装更新；没有更新源的构建只检查 GitHub Releases，新版本需从 dmg 安装。
 
 ## 你的模型，你的数据
@@ -109,9 +109,9 @@ https://github.com/user-attachments/assets/ab31c202-9415-47a1-b1d3-bc91a7285e8b
 
 | 模型 | 擅长什么 | 下载大小 |
 |---|---|---|
-| **MOSS-Transcribe-Diarize**，推荐 | 中文和英语，为多人对话设计。实时显示文字，默认开启转录加速。不用词典和识别上下文，词典仍用于语言模型整理。 | 2.1 GB（含草稿） |
-| **Qwen3-ASR 1.7B (8bit)** | 最准确：口音、方言、人名、一句话里夹几种语言。实时显示文字。 | 2.5 GB |
+| **Qwen3-ASR 1.7B (8bit)**，推荐 | 最准确：口音、方言、人名、一句话里夹几种语言。实时显示文字，默认开启转录加速。 | 3.2 GB（含草稿） |
 | **Qwen3-ASR 0.6B (4bit)** | 更快、更省内存，适合在安静环境里清晰地说话。实时显示文字。 | 713 MB |
+| **MOSS-Transcribe-Diarize** | 中文和英语，为多人对话设计。实时显示文字。不用词典和识别上下文，词典仍用于语言模型整理。 | 1.8 GB |
 
 - **更多本地模型**：Nemotron 3.5 ASR 0.6B（28 种语言，实时显示文字）、Qwen3-ASR 1.7B (6bit)、Whisper Large v3 Turbo / Large v3 / Small（约 100 种语言）、Parakeet TDT 0.6B v3（25 种欧洲语言）、SenseVoice Small（中文、粤语、英语、日语、韩语）和 Cohere Transcribe 03-2026（14 种语言）。macOS 自带的系统听写也可以用，无需下载。
 - **Qwen3-ASR** 支持 30 种语言和 22 种中文方言，并且会用到你的词典；其他可下载的模型不用词典。
@@ -168,7 +168,7 @@ Apache License 2.0（[LICENSE](LICENSE)），与本仓其余部分一致。版�
 
 [![回到顶部][back-to-top]](#readme-top)
 
-[download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-v2.1.4/Voxt-2.1.4-arm64.dmg
+[download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-v2.2.0/Voxt-2.2.0-arm64.dmg
 [beta-download]: https://github.com/sgl-project/sglang-omni/actions/runs/42954481839/artifacts/13825829109
 [beta-run]: https://github.com/sgl-project/sglang-omni/actions/runs/42954481839#artifacts
 [beta-workflow]: https://github.com/sgl-project/sglang-omni/actions/workflows/voxt-beta.yaml

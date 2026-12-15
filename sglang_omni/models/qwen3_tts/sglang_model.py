@@ -29,11 +29,11 @@ from sglang.srt.layers.linear import RowParallelLinear
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.unquant import get_bf16_gemm_backend
 from sglang.srt.layers.sampler import multinomial_with_seed
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_executor.forward_context import get_token_to_kv_pool
 from sglang.srt.runtime_context import get_context, get_exec, get_parallel, get_schedule
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils import add_prefix
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 from torch import nn
 
 from sglang_omni.models.qwen3_omni.components.talker import (  # noqa: E501
@@ -337,7 +337,6 @@ class Qwen3TTSTalkerDecoderLayer(nn.Module):
             attention_bias=config.attention_bias,
             config=config,
             prefix=add_prefix("self_attn", prefix),
-            dual_chunk_attention_config=None,
             alt_stream=None,
         )
         self.mlp = Qwen3OmniMoeTalkerDenseMLP(
@@ -1694,7 +1693,6 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             # context restores it.
             with (
                 module.device(device),
-                current_platform.graph_capture_attention(),
                 self.predictor_graph_capture_state(bucket_size, signature),
                 module.stream(capture_stream),
             ):

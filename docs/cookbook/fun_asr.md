@@ -19,23 +19,35 @@ hf download FunAudioLLM/Fun-ASR-Nano-2512-hf
 
 ## Apple Silicon
 
-Fun-ASR runs on Apple Silicon through a Torch/MPS compatibility path. Install
-with the [Apple Silicon installer](../other_platforms/installation_apple_silicon.md)
-and follow its environment-activation and `DYLD_LIBRARY_PATH` steps; TorchCodec
-needs Homebrew's keg-only FFmpeg libraries on the path before the server starts.
-
-Use the official `FunAudioLLM/Fun-ASR-Nano-2512-hf` checkpoint with unquantized
-BF16 weights; no converted artifact is needed.
-Inference runs one request at a time and additional requests queue. Use
-`temperature=0` and upload audio segments no longer than 30 seconds. JSON and
-SSE transcription are supported; quantized checkpoints are not.
+Fun-ASR runs on Apple Silicon through a Torch/MPS compatibility path or the native MLX runtime. Both load the official `FunAudioLLM/Fun-ASR-Nano-2512-hf` checkpoint with unquantized BF16 weights; no converted artifact is needed.
 
 ### Torch/MPS
+
+Install with the [Apple Silicon installer](../other_platforms/installation_apple_silicon.md) and follow its environment-activation and `DYLD_LIBRARY_PATH` steps; TorchCodec needs Homebrew's keg-only FFmpeg libraries on the path before the server starts.
+
+Inference runs one request at a time and additional requests queue. Use `temperature=0` and upload audio segments no longer than 30 seconds. JSON and SSE transcription are supported; quantized checkpoints are not.
 
 ```bash
 sgl-omni serve \
   --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000
 ```
+
+### Native MLX runtime
+
+`funasr_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves the same `/v1/audio/transcriptions` API as one C++ process without PyTorch or Python. It decodes greedily, cuts audio longer than 30 seconds into windows at quiet points and joins their text, and leaves the checkpoint's `/sil` pause marker out of the transcript.
+
+```bash
+sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
+
+hf download FunAudioLLM/Fun-ASR-Nano-2512-hf config.json model.safetensors \
+  processor_config.json tokenizer.json \
+  --revision 7ef6cafdc445b5beff0b730cbeb51952c793ca6e --local-dir fun-asr-nano
+
+~/omni-runtime/bin/funasr_server --model-path fun-asr-nano \
+  --model-name FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000
+```
+
+Requests take `language`, `prompt` as comma-separated hotwords, `max_new_tokens` as one budget for the whole request, `repetition_penalty`, `stream` and `include_generation_metadata`. There is no realtime API.
 
 ## Server Configuration
 
@@ -159,9 +171,9 @@ SeedTTS clips average 4.7 s. SeedTTS EN at concurrency 1 goes from 32.4 to 43.2 
 
 ## Benchmarking
 
-SeedTTS EN/ZH concurrency/WER benchmarking for Fun-ASR-Nano lives in
-`benchmarks/eval/benchmark_asr_seedtts.py`. Pass the Fun-ASR-Nano model
-path with `--model-path`.
+SeedTTS EN/ZH concurrency/WER benchmarking for Fun-ASR-Nano runs through
+`python -m benchmarks run asr/seedtts-en` (or `asr/seedtts-zh`). Pass the
+Fun-ASR-Nano model name with `--model`.
 
 ```bash
 # Download the test set once:
@@ -171,19 +183,19 @@ python -m benchmarks.dataset.prepare --dataset seedtts
 sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000
 
 # Sweep the full SeedTTS EN set (1088 clips) at 1..64 concurrency, 3 repeats:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --concurrencies 1,2,4,8,16,32,64 --repeats 3
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --concurrency 1,2,4,8,16,32,64 --repeats 3
 
 # Quick smoke on a 20-sample subset:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1
 
 # Measure text TTFT and inter-chunk latency through the SSE endpoint:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
 ## Benchmark Results
