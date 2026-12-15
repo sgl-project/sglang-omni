@@ -670,6 +670,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#minicpm-o-4-5-omni-chat-and-speech-single-xpu">MiniCPM-o 4.5 (omni chat and speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#minimax-music-3-text-to-music-two-xpus">MiniMax Music 3 (text-to-music, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#yue2-text-to-music-single-xpu">YuE2 (text-to-music, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#magenta-realtime-3-live-music-accompaniment-single-xpu">Magenta RealTime 3 (live music accompaniment, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-omni-chat-and-speech-one-or-two-xpus">Ming-Omni (omni chat and speech, one or two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-16-8b-a3b-moe-two-xpus">Ming-Omni-TTS (16.8B-A3B MoE, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-3-0-audio-tiny-transcription-audio-chat-and-speech-two-xpus">Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)</a></li>
@@ -1721,6 +1722,21 @@ audio input, and voice cloning.</p>
 <p><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">song.wav</span></code> to hear the generated song.</p>
 <p>A seed repeats a take byte for byte on one server here, over 12 repeats at the regression suite’s parameters and 14 at a 256-token budget, where one repeat returned a different take of the same length and did not reproduce in 13 further attempts across three cards (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/issues/4576">#4576</a>).</p>
 </section>
+<section id="magenta-realtime-3-live-music-accompaniment-single-xpu">
+<h3>Magenta RealTime 3 (live music accompaniment, single XPU)<a class="headerlink" href="#magenta-realtime-3-live-music-accompaniment-single-xpu" title="Link to this heading">#</a></h3>
+<p>Both pipelines run on one card as on CUDA: the language model in bfloat16 replays its frame graph, which captures on XPU, and the SpectroStream codec and MusicCoCa run in float32. The codec steps stay eager, because an XPU graph cannot capture its FFT. On XPU the stages turn on oneDNN’s deterministic mode, as they pin cuDNN on CUDA; without it a float32 matmul in the codec decoder gives a different result each run, which moved decoded samples by up to 3e-5, so a replayed, concurrent or mono session no longer matched its reference byte for byte. The mode is process-wide, so in the generate stage it also covers the language model’s bfloat16 matmuls. Serving reads 10.0 GiB of <code class="docutils literal notranslate"><span class="pre">google/magenta-realtime-3</span></code>. See <a class="reference internal" href="../cookbook/magenta_rt3.html"><span class="std std-doc">docs/cookbook/magenta_rt3.md</span></a>.</p>
+<p><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>google/magenta-realtime-3<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Drop <code class="docutils literal notranslate"><span class="pre">--variant</span> <span class="pre">session</span> <span class="pre">--enable-realtime</span></code> for the offline file-to-file server. Send the cookbook’s realtime example or offline <code class="docutils literal notranslate"><span class="pre">curl</span></code> request unchanged.</p>
+<p><strong>Real-time limit.</strong> One card does not keep up with the 25 Hz frame rate. The model step takes about 43 ms against the 40 ms frame: 29 ms for the language-model graph, 17 ms of it the matmuls that read its 4.3 GiB of weights, and 12 ms for the eager codec. A live session also spends about 12 ms in its stage between steps, so a live frame costs about 56 ms and the output falls 16 ms further behind its input with every frame: over a 30 s session on a quiet host the unit round trip reached p50 6.1 s and p99 12.0 s, though every frame arrived and matched the offline output. Offline steps run back to back at 43 ms, so a 10 s recording takes 10.8 s; requests queued while a batch runs step together as the next batch, so four sent at once finished in 21.6 s, the first alone and the other three as one batch.</p>
+<p>Measured on one Arc Pro B60 23.91 GiB with torch 2.14.0+xpu and SGLang 1.0.0: the server was ready about 26 s after start, and the generate stage peaked at 4.80 GiB with the default four sessions.</p>
+<p><strong>Verified</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">MAGENTA_RT3_MODEL_PATH</span><span class="o">=</span>&lt;<span class="nb">local</span><span class="w"> </span>copy&gt;<span class="w"> </span>pytest<span class="w"> </span>tests/test_model/test_magenta_rt3_serving.py<span class="w"> </span>tests/test_model/test_magenta_rt3_offline.py<span class="w"> </span>-v
+</pre></div>
+</div>
+</section>
 <section id="ming-omni-omni-chat-and-speech-one-or-two-xpus">
 <h3>Ming-Omni (omni chat and speech, one or two XPUs)<a class="headerlink" href="#ming-omni-omni-chat-and-speech-one-or-two-xpus" title="Link to this heading">#</a></h3>
 <p>Ming-flash-omni-2.0’s thinker holds 194 GiB of bf16 weights, so on 24 GB cards it runs TP=1 with
@@ -2004,6 +2020,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#minicpm-o-4-5-omni-chat-and-speech-single-xpu">MiniCPM-o 4.5 (omni chat and speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#minimax-music-3-text-to-music-two-xpus">MiniMax Music 3 (text-to-music, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#yue2-text-to-music-single-xpu">YuE2 (text-to-music, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#magenta-realtime-3-live-music-accompaniment-single-xpu">Magenta RealTime 3 (live music accompaniment, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-omni-chat-and-speech-one-or-two-xpus">Ming-Omni (omni chat and speech, one or two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-16-8b-a3b-moe-two-xpus">Ming-Omni-TTS (16.8B-A3B MoE, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-3-0-audio-tiny-transcription-audio-chat-and-speech-two-xpus">Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)</a></li>

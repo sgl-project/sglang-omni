@@ -1276,6 +1276,28 @@ curl -X POST http://localhost:8000/v1/audio/speech \
 
 A seed repeats a take byte for byte on one server here, over 12 repeats at the regression suite's parameters and 14 at a 256-token budget, where one repeat returned a different take of the same length and did not reproduce in 13 further attempts across three cards ([#4576](https://github.com/sgl-project/sglang-omni/issues/4576)).
 
+### Magenta RealTime 3 (live music accompaniment, single XPU)
+
+Both pipelines run on one card as on CUDA: the language model in bfloat16 replays its frame graph, which captures on XPU, and the SpectroStream codec and MusicCoCa run in float32. The codec steps stay eager, because an XPU graph cannot capture its FFT. On XPU the stages turn on oneDNN's deterministic mode, as they pin cuDNN on CUDA; without it a float32 matmul in the codec decoder gives a different result each run, which moved decoded samples by up to 3e-5, so a replayed, concurrent or mono session no longer matched its reference byte for byte. The mode is process-wide, so in the generate stage it also covers the language model's bfloat16 matmuls. Serving reads 10.0 GiB of `google/magenta-realtime-3`. See [docs/cookbook/magenta_rt3.md](../cookbook/magenta_rt3.md).
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path google/magenta-realtime-3 --variant session --enable-realtime --port 8000
+```
+
+Drop `--variant session --enable-realtime` for the offline file-to-file server. Send the cookbook's realtime example or offline `curl` request unchanged.
+
+**Real-time limit.** One card does not keep up with the 25 Hz frame rate. The model step takes about 43 ms against the 40 ms frame: 29 ms for the language-model graph, 17 ms of it the matmuls that read its 4.3 GiB of weights, and 12 ms for the eager codec. A live session also spends about 12 ms in its stage between steps, so a live frame costs about 56 ms and the output falls 16 ms further behind its input with every frame: over a 30 s session on a quiet host the unit round trip reached p50 6.1 s and p99 12.0 s, though every frame arrived and matched the offline output. Offline steps run back to back at 43 ms, so a 10 s recording takes 10.8 s; requests queued while a batch runs step together as the next batch, so four sent at once finished in 21.6 s, the first alone and the other three as one batch.
+
+Measured on one Arc Pro B60 23.91 GiB with torch 2.14.0+xpu and SGLang 1.0.0: the server was ready about 26 s after start, and the generate stage peaked at 4.80 GiB with the default four sessions.
+
+**Verified**
+
+```bash
+MAGENTA_RT3_MODEL_PATH=<local copy> pytest tests/test_model/test_magenta_rt3_serving.py tests/test_model/test_magenta_rt3_offline.py -v
+```
+
 ### Ming-Omni (omni chat and speech, one or two XPUs)
 
 Ming-flash-omni-2.0's thinker holds 194 GiB of bf16 weights, so on 24 GB cards it runs TP=1 with
