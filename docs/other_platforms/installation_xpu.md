@@ -1155,7 +1155,9 @@ curl -s -X POST http://localhost:8000/v1/chat/completions \
 
 **DFlash draft (opt-in)**
 
-The thinker serves the Apache-2.0 DFlash draft [`wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash) on four cards; see [speculative decoding](../cookbook/qwen3_omni.md#speculative-decoding) for what it is. As on CUDA, it is served only on request:
+The thinker serves the Apache-2.0 DFlash draft [`wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash`](https://huggingface.co/wilsonzheng0327/Qwen3-Omni-30B-A3B-Instruct-thinker-dflash) on four cards; see [speculative decoding](../cookbook/qwen3_omni.md#speculative-decoding) for what it is. As on CUDA, it is served only on request.
+
+Decode graphs stay on, as on CUDA. The oneCCL 2022.1.1 which `torch==2.14.0+xpu` pins drops the tensor-parallel all-reduce from that capture, so first install oneCCL 2022.1.2 and its environment exports as in the [Nemotron Transcribe section](#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel), or pass `--thinker.engine.disable_cuda_graph true` to stay on 2022.1.1:
 
 ```bash
 export SGLANG_OMNI_STARTUP_TIMEOUT=1800
