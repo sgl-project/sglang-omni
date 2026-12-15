@@ -549,16 +549,14 @@ class SessionRuntime:
         async with self.command_lock:
             self.require_open()
             assert self.adapter is not None
-            if self.is_input_ended:
-                raise ProtocolError("invalid_state", "audio input has ended")
-            elif not self.capabilities.ordered_tool_inputs:
+            if not self.capabilities.ordered_tool_inputs:
                 await self.adapter.answer_call(call_id, output)
                 self.mark_activity()
                 return
+            elif self.is_input_ended:
+                raise ProtocolError("invalid_state", "audio input has ended")
             else:
-                queued_units = (
-                    len(self.pending_pcm) // self.capabilities.native_unit_bytes
-                )
+                queued_units = len(self.pending_pcm) // self.unit_bytes
                 pending_output = PendingCallOutput(
                     before_unit_index=self.next_unit_index + queued_units,
                     call_id=call_id,

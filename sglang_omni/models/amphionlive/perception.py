@@ -39,7 +39,6 @@ from sglang_omni.models.weight_loader import resolve_dtype
 from sglang_omni.platforms.device_graph import CudaDeviceGraphBackend, ReplayableGraph
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
-from sglang_omni.proto.streams import control_type
 from sglang_omni.scheduling.session import (
     BatchedSessionHooks,
     SessionAppend,
@@ -68,7 +67,6 @@ SPEECH_PROBABILITY_THRESHOLD = 0.5
 LISTENING_RMS_THRESHOLD = 0.01
 TALKING_OVER_RMS_THRESHOLD = 0.02
 GRAPH_BATCH_BUCKETS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64)
-ACOUSTIC_CACHE_RESET_CONTROL = "reset_acoustic_cache"
 
 
 class StreamingMelExtractor:
@@ -634,23 +632,6 @@ class PerceptionHooks(BatchedSessionHooks):
             mel_used_frames=mel_used_frames,
         )
 
-    def reset_acoustic_cache(self, session_identity: SessionIdentity) -> None:
-        """Reset streaming attention and conv caches after an idle pause without moving the frame clock."""
-        state = self.states[session_identity]
-        self.state_pool.restore_snapshot(state.encoder_slot, self.silence_prime)
-        state.speech_detector.reset()
-
-    def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
-        if session_identity not in self.states:
-            return
-        elif (
-            event.format == ACOUSTIC_CACHE_RESET_CONTROL
-            or control_type(event) == ACOUSTIC_CACHE_RESET_CONTROL
-        ):
-            self.reset_acoustic_cache(session_identity)
-        else:
-            pass
-
     def close(self, session_identity: SessionIdentity) -> None:
         state = self.states.pop(session_identity, None)
         if state is not None:
@@ -784,92 +765,47 @@ class PerceptionHooks(BatchedSessionHooks):
                 else:
                     pass
 
-                if first_group:
+                for is_first_chunk in (True, False):
+                    group = first_group if is_first_chunk else subsequent_group
+                    if not group:
+                        continue
+                    else:
+                        pass
                     mel_start_s = time.perf_counter()
-                    first_waveforms = torch.stack(
-                        [segment for _, segment, _, _ in first_group], dim=0
+                    waveforms = torch.stack(
+                        [segment for _, segment, _, _ in group], dim=0
                     )
-                    first_mel = self.mel_extractor.extract_batch(
-                        first_waveforms, center=True
-                    )
-                    _, _, first_slice_start, first_slice_end = first_group[0]
-                    first_features = first_mel[
-                        :, first_slice_start:first_slice_end, :
-                    ].to(dtype=self.dtype)
+                    mel = self.mel_extractor.extract_batch(waveforms, center=True)
+                    _, _, slice_start, slice_end = group[0]
+                    features = mel[:, slice_start:slice_end, :].to(dtype=self.dtype)
                     total_mel_ms += (time.perf_counter() - mel_start_s) * 1000.0
 
                     conformer_start_s = time.perf_counter()
-                    first_slot_ids = torch.tensor(
+                    slot_ids = torch.tensor(
                         [
                             session_state.encoder_slot.slot_id
-                            for session_state, _, _, _ in first_group
+                            for session_state, _, _, _ in group
                         ],
                         dtype=torch.long,
                         device=self.device,
                     )
-                    encoded_first = encode_pooled_encoder_windows(
-                        self.encoder,
-                        first_features,
-                        first_slot_ids,
-                        self.state_pool,
-                        is_first_chunk=True,
-                        num_lookahead_tokens=self.num_lookahead_tokens,
-                    )
-                    encoded_first_cpu = encoded_first.float().cpu()
-                    total_conformer_ms += (
-                        time.perf_counter() - conformer_start_s
-                    ) * 1000.0
-                    for row_index, (state, _, _, _) in enumerate(first_group):
-                        state.encoder_slot.seen_frames += int(
-                            encoded_first_cpu.shape[1]
-                        )
-                        for frame_index in range(encoded_first_cpu.shape[1]):
-                            state.ready_frames.append(
-                                encoded_first_cpu[row_index, frame_index]
-                            )
-                else:
-                    pass
-
-                if subsequent_group:
-                    mel_start_s = time.perf_counter()
-                    subsequent_waveforms = torch.stack(
-                        [segment for _, segment, _, _ in subsequent_group], dim=0
-                    )
-                    subsequent_mel = self.mel_extractor.extract_batch(
-                        subsequent_waveforms, center=True
-                    )
-                    _, _, sub_slice_start, sub_slice_end = subsequent_group[0]
-                    subsequent_features = subsequent_mel[
-                        :, sub_slice_start:sub_slice_end, :
-                    ].to(dtype=self.dtype)
-                    total_mel_ms += (time.perf_counter() - mel_start_s) * 1000.0
-
-                    conformer_start_s = time.perf_counter()
-                    subsequent_slot_ids = torch.tensor(
-                        [
-                            session_state.encoder_slot.slot_id
-                            for session_state, _, _, _ in subsequent_group
-                        ],
-                        dtype=torch.long,
-                        device=self.device,
-                    )
-                    encoded_subsequent_cpu = (
+                    encoded_cpu = (
                         self.graph_runner.replay(
-                            subsequent_features,
-                            subsequent_slot_ids,
+                            features,
+                            slot_ids,
                             self.state_pool.scratch_slot_id,
                         )
-                        if self.graph_runner is not None
+                        if not is_first_chunk and self.graph_runner is not None
                         else None
                     )
-                    if encoded_subsequent_cpu is None:
-                        encoded_subsequent_cpu = (
+                    if encoded_cpu is None:
+                        encoded_cpu = (
                             encode_pooled_encoder_windows(
                                 self.encoder,
-                                subsequent_features,
-                                subsequent_slot_ids,
+                                features,
+                                slot_ids,
                                 self.state_pool,
-                                is_first_chunk=False,
+                                is_first_chunk=is_first_chunk,
                                 num_lookahead_tokens=self.num_lookahead_tokens,
                             )
                             .float()
@@ -880,16 +816,12 @@ class PerceptionHooks(BatchedSessionHooks):
                     total_conformer_ms += (
                         time.perf_counter() - conformer_start_s
                     ) * 1000.0
-                    for row_index, (state, _, _, _) in enumerate(subsequent_group):
-                        state.encoder_slot.seen_frames += int(
-                            encoded_subsequent_cpu.shape[1]
-                        )
-                        for frame_index in range(encoded_subsequent_cpu.shape[1]):
+                    for row_index, (state, _, _, _) in enumerate(group):
+                        state.encoder_slot.seen_frames += int(encoded_cpu.shape[1])
+                        for frame_index in range(encoded_cpu.shape[1]):
                             state.ready_frames.append(
-                                encoded_subsequent_cpu[row_index, frame_index]
+                                encoded_cpu[row_index, frame_index]
                             )
-                else:
-                    pass
         return total_mel_ms, total_conformer_ms, encoded_slot_ids
 
     @torch.inference_mode()

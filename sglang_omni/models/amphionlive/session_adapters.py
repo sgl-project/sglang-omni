@@ -3,16 +3,20 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from array import array
 from collections.abc import Mapping
+from copy import copy
+from dataclasses import dataclass, field
 
 import torch
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
+from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.amphionlive.config import DEFAULT_COALESCE_MS
 from sglang_omni.models.amphionlive.fusion import (
     DuplexHeads,
@@ -23,10 +27,13 @@ from sglang_omni.models.amphionlive.spec import (
     MAX_SPEECH_GRACE_FRAMES,
     SUPPORTED_PROMPT_LANGUAGES,
     SUPPORTED_SESSION_MODES,
+    TALKER_SPEAKING_CONTROL_TYPE,
     AmphionLiveSpec,
     PromptLanguage,
+    ReplyDoneReason,
     SessionMode,
     SessionPromptLayout,
+    ThinkerFramePayload,
     optional_bool,
     optional_float,
     optional_int,
@@ -40,7 +47,6 @@ from sglang_omni.models.amphionlive.thinker_state import (
     AmphionLiveUnitRequestData,
     DeferredOpening,
     PendingPrefillFusionPlan,
-    ReplyDoneReason,
     decode_tokens_text,
     fuse_system_prefix,
 )
@@ -50,20 +56,17 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
+    SessionUnit,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.utils.json import JsonValue
+
+logger = logging.getLogger(__name__)
 
 IDLE_PAUSE_QUIET_FRAMES = 37
 FRAME_DURATION_SECONDS = FRAME_DURATION_MS / 1000.0
 FRAME_ROUNDING_EPSILON = 1e-9
 TALKER_SPEAKING_CONTROL_FORMAT = "session"
-TALKER_SPEAKING_CONTROL_TYPE = "amphionlive.talker_speaking"
-ToolCallPayload = dict[str, str | dict[str, str]]
-ThinkerFramePayload = dict[
-    str,
-    int | float | bool | str | None | list[ToolCallPayload] | dict[str, float],
-]
 
 
 def seconds_to_frame_count(duration_seconds: float) -> int:
@@ -115,6 +118,82 @@ def parse_string_list(
         raise ValueError(f"{field_name} must be a sequence of strings")
 
 
+@dataclass(kw_only=True)
+class FrameCheckpoint:
+    """Reuse a shallow state snapshot and cursors into append-only histories per session."""
+
+    saved: AmphionLiveSessionState
+    chunk: TimedChunk | None = None
+    fusion_row_count: int = 0
+    block_count: int = 0
+    spare_inserts: list[list[int]] = field(default_factory=list)
+    last_user: tuple[int, torch.Tensor, bool] | None = None
+    evicted_user: tuple[int, torch.Tensor, bool] | None = None
+    reply_token_count: int = 0
+    sent_chars: int = 0
+    text_finished: bool = False
+    speech_pending: bool = False
+    was_yielded: bool = False
+
+    def begin(self, state: AmphionLiveSessionState, chunk: TimedChunk) -> None:
+        self.chunk = chunk
+        vars(self.saved).update(vars(state))
+        self.fusion_row_count = len(state.fusion_rows)
+        self.block_count = len(state.block_listening)
+        if state.pending_inserts:
+            self.spare_inserts.clear()
+            state.pending_inserts, self.spare_inserts = (
+                self.spare_inserts,
+                state.pending_inserts,
+            )
+        else:
+            pass
+        users = state.recent_users
+        self.last_user = users[-1] if users else None
+        self.evicted_user = users[0] if len(users) == users.maxlen else None
+        reply = state.active_reply
+        if reply is not None:
+            self.reply_token_count = len(reply.token_ids)
+            self.sent_chars = reply.sent_chars
+            self.text_finished = reply.text_finished
+            self.speech_pending = reply.speech_pending
+            self.was_yielded = reply.reply_id in state.yielded_reply_ids
+        else:
+            pass
+
+    def restore(self, state: AmphionLiveSessionState) -> None:
+        if state.pending_inserts is not self.saved.pending_inserts:
+            self.spare_inserts = state.pending_inserts
+        else:
+            pass
+        vars(state).update(vars(self.saved))
+        del state.fusion_rows[self.fusion_row_count :]
+        del state.block_listening[self.block_count :]
+        del state.block_talking_over[self.block_count :]
+        users = state.recent_users
+        if users and users[-1] is not self.last_user:
+            users.pop()
+            if self.evicted_user is not None:
+                users.appendleft(self.evicted_user)
+            else:
+                pass
+        else:
+            pass
+        reply = state.active_reply
+        if reply is not None:
+            del reply.token_ids[self.reply_token_count :]
+            reply.sent_chars = self.sent_chars
+            reply.text_finished = self.text_finished
+            reply.speech_pending = self.speech_pending
+            if not self.was_yielded:
+                state.yielded_reply_ids.discard(reply.reply_id)
+            else:
+                pass
+        else:
+            pass
+        self.chunk = None
+
+
 class AmphionLiveThinkerAdapter(ARSessionAdapter):
     """ARSessionAdapter driving AmphionLive 80 ms frame units over SGLang sessions."""
 
@@ -142,6 +221,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         self.fusion_history_frames: int = max(0, spec.fusion_window_frames - 1)
         self.placeholder_token_id: int = 1 if tokenizer.bos_token_id == 0 else 0
         self.states: dict[SessionIdentity, AmphionLiveSessionState] = {}
+        self.checkpoints: dict[SessionIdentity, FrameCheckpoint] = {}
 
     def bind_scheduler(self, scheduler: OmniScheduler) -> None:
         """Attach the live OmniScheduler so prefill coalescing tracks active sessions."""
@@ -277,6 +357,9 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             force_yield_blocks=force_yield_blocks,
             apply_bias_window=apply_bias_window,
         )
+        self.checkpoints[session_identity] = FrameCheckpoint(
+            saved=copy(self.states[session_identity])
+        )
         self.sync_coalesce_target()
         if system_ids and self.spec.is_hybrid_backbone:
             chunk = TimedChunk("text", 0.0, 0.0, -1, b"")
@@ -287,6 +370,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         return None
 
     def close(self, session_identity: SessionIdentity) -> None:
+        self.checkpoints.pop(session_identity, None)
         self.states.pop(session_identity, None)
         self.sync_coalesce_target()
 
@@ -495,7 +579,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         else:
             state.deferred_opening = None
         if opening.tool_call_error is not None:
-            raise ValueError(opening.tool_call_error)
+            logger.warning(f"Dropping tool call: {opening.tool_call_error}")
         else:
             pass
         if opening.reply_id is not None:
@@ -505,7 +589,6 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             frame["speech_delay_frames"] = self.spec.speech_delay_frames - 1
             frame["reply_token_id"] = opening.first_token_id
             delta = frame["reply_text_delta"]
-            assert isinstance(delta, str)
             frame["reply_text_delta"] = opening.text_delta + delta
             frame["reply_text"] = frame["reply_text"] or opening.text
             if opening.finished:
@@ -517,7 +600,6 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             pass
         if opening.tool_calls:
             calls = frame["tool_calls"]
-            assert isinstance(calls, list)
             frame["tool_calls"] = [
                 call.to_payload_dict() for call in opening.tool_calls
             ] + calls
@@ -668,6 +750,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         unit_start_time = time.perf_counter()
         state = self.states[session_identity]
         if chunk is state.opening_chunk:
+            self.checkpoints[session_identity].begin(state, chunk)
             opening_ids = [self.placeholder_token_id] * len(state.system_ids)
             if len(opening_ids) >= self.context_length:
                 raise ValueError("AmphionLive system prefix exceeds context length")
@@ -711,12 +794,13 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             state.position_count + new_position_count + max_burst_tokens
             > self.context_length
         ):
-            raise ValueError(
-                "AmphionLive Thinker session reached context limit "
+            raise ContextExhaustedError(
+                f"{ContextExhaustedError.CODE}: AmphionLive Thinker session reached context limit "
                 f"{self.context_length}"
             )
         else:
             pass
+        self.checkpoints[session_identity].begin(state, chunk)
         raw_talker_speaking = payload_mapping.get("talker_speaking")
         if isinstance(raw_talker_speaking, bool):
             raw_talker_reply_id = payload_mapping.get("talker_speaking_reply_id")
@@ -734,7 +818,6 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         self.record_vad_flags(state, payload_mapping)
 
         state.pending_replay_users = None
-        state.pending_inserts.clear()
 
         token_in = state.prev_token_id
         consumed = state.yield_consumed
@@ -788,6 +871,13 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             unit_start_time=unit_start_time,
         )
 
+    def on_abort(self, session_identity: SessionIdentity, unit: SessionUnit) -> None:
+        checkpoint = self.checkpoints.get(session_identity)
+        if checkpoint is not None and checkpoint.chunk is unit.chunk:
+            checkpoint.restore(self.states[session_identity])
+        else:
+            pass
+
     def result(
         self,
         session_identity: SessionIdentity,
@@ -795,7 +885,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
     ) -> StagePayload:
         assert isinstance(request_data, AmphionLiveUnitRequestData)
         if request_data.tool_call_error is not None:
-            raise ValueError(request_data.tool_call_error)
+            logger.warning(f"Dropping tool call: {request_data.tool_call_error}")
         else:
             pass
         state = request_data.session_state
@@ -804,6 +894,7 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
         assert payload is not None
 
         if request_data.phase == "system_prefix":
+            self.checkpoints[session_identity].chunk = None
             payload.data = {"opened": True}
             return payload
         else:
@@ -861,4 +952,8 @@ class AmphionLiveThinkerAdapter(ARSessionAdapter):
             "micro_timings": merged_timings,
         }
         payload.data = self.include_deferred_opening(state, frame)
+        if request_data.phase != "header_burst":
+            self.checkpoints[session_identity].chunk = None
+        else:
+            pass
         return payload
