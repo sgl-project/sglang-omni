@@ -225,6 +225,7 @@ func featureKeyRecorder(c *ui.Context, local *keyRow, label string, state *featu
 		actions.markFeatureKeysHeard()
 		box.Border(1, colors.Accent)
 	} else {
+		local.refused = false
 		box.Border(1, colors.Line)
 	}
 	if box.Clicked() {

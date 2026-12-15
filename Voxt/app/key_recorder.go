@@ -117,6 +117,7 @@ func keyRecorder(c *ui.Context, r *keyRow, label string, save func(keys string),
 		actions.markShortcutRecorderFocused()
 		box.Border(1, k.Accent)
 	} else {
+		r.refused = false
 		box.Border(1, k.Line)
 	}
 	if box.Clicked() {
@@ -145,6 +146,7 @@ func keyRecorder(c *ui.Context, r *keyRow, label string, save func(keys string),
 		}
 		keys, ok := pressedKeys(ev)
 		r.unknown = !ok
+		r.refused = false
 		if ok {
 			shown = actions.saveShortcutRecorderKeys(keys, r, save)
 		}
