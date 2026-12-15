@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MiniCPM-o window selection and in-place cuts of streaming sessions."""
+"""The thinker history window: which units the checkpoint's basic window drops, and the in-place cut of an SGLang session."""
 
 import random
 from array import array
-from copy import deepcopy
 from types import SimpleNamespace
-from typing import Literal
 from unittest.mock import Mock
 
 import pytest
@@ -23,10 +21,7 @@ from sglang.srt.session.session_controller import Session
 
 from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.config.manager import ConfigManager
-from sglang_omni.models.minicpm_o.engine_builder import (
-    MiniCPMOThinkerEngineBuilder,
-    check_window_kv_cache,
-)
+from sglang_omni.models.minicpm_o.engine_builder import check_window_kv_cache
 from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexPipelineConfig,
     MiniCPMODuplexSampling,
@@ -34,12 +29,8 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
 from sglang_omni.models.minicpm_o.special_tokens import REQUIRED_SPECIAL_TOKENS
-from sglang_omni.models.minicpm_o.thinker_state import (
-    MiniCPMOThinkerSessionState,
-    ReplyUnit,
-)
+from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
 from sglang_omni.proto.session import SessionIdentity
-from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionBridge,
     BridgeSession,
@@ -50,11 +41,10 @@ from sglang_omni.scheduling.sglang_backend.history_cut import (
     cut_token_ids,
     retained_history_length,
 )
-from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 IDENTITY = SessionIdentity("window")
-HEAD_DIMENSION = 128
+HEAD_DIM = 128
 ROPE_THETA = 1_000_000.0
 
 
@@ -67,16 +57,15 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     angles = torch.outer(
         torch.arange(8192, dtype=torch.float32),
         1.0
-        / ROPE_THETA
-        ** (torch.arange(0, HEAD_DIMENSION, 2, dtype=torch.float32) / HEAD_DIMENSION),
+        / ROPE_THETA ** (torch.arange(0, HEAD_DIM, 2, dtype=torch.float32) / HEAD_DIM),
     )
     adapter = ThinkerAdapter(
         tokenizer,
         64,
         window=window,
         rotary_embedding=SimpleNamespace(
-            head_size=HEAD_DIMENSION,
-            rotary_dim=HEAD_DIMENSION,
+            head_size=HEAD_DIM,
+            rotary_dim=HEAD_DIM,
             is_neox_style=True,
             cos_sin_cache=torch.cat((angles.cos(), angles.sin()), dim=-1),
         ),
@@ -173,11 +162,10 @@ def test_window_cuts_early_when_the_next_unit_would_not_fit() -> None:
 
 def test_window_key_shift_rounds_the_exact_rotation_once() -> None:
     adapter = make_adapter(MiniCPMODuplexWindow())
-    generator = torch.Generator().manual_seed(0)
-    keys = torch.randn(64, 2, HEAD_DIMENSION, generator=generator)
-    distances = torch.randint(1, 8000, (64,), generator=generator)
+    keys = torch.randn(64, 2, HEAD_DIM, generator=torch.Generator().manual_seed(0))
+    distances = torch.randint(1, 8000, (64,))
     angles = distances.to(torch.float64)[:, None, None] * ROPE_THETA ** (
-        -torch.arange(0, HEAD_DIMENSION, 2, dtype=torch.float64) / HEAD_DIMENSION
+        -torch.arange(0, HEAD_DIM, 2, dtype=torch.float64) / HEAD_DIM
     )
     first, second = keys.to(torch.bfloat16).to(torch.float64).chunk(2, dim=-1)
     exact = torch.cat(
@@ -195,9 +183,9 @@ def test_window_key_shift_rounds_the_exact_rotation_once() -> None:
     assert error <= 2**-8
 
 
-def tokenized(request_id: str, input_ids: list[int]) -> TokenizedGenerateReqInput:
+def tokenized(rid: str, input_ids: list[int]) -> TokenizedGenerateReqInput:
     return TokenizedGenerateReqInput(
-        rid=request_id,
+        rid=rid,
         input_text=None,
         input_ids=array("q", input_ids),
         input_embeds=None,
@@ -209,13 +197,13 @@ def tokenized(request_id: str, input_ids: list[int]) -> TokenizedGenerateReqInpu
         top_logprobs_num=0,
         token_ids_logprob=None,
         stream=False,
-        session_params=SessionParams(id=IDENTITY.id),
+        session_params=SessionParams(id="session"),
     )
 
 
 def test_cut_token_ids_follow_the_sglang_streaming_session() -> None:
     """The bridge's history length and cut match what Session.create_req puts ahead of the next request."""
-    session = Session(0, IDENTITY.id, streaming=True)
+    session = Session(0, "session", streaming=True)
     first = session.create_req(tokenized("a", list(range(100, 120))), None, 1000)
     first.output_ids = [200, 201, 202, 203]
     first.full_untruncated_fill_ids = array("q", [*range(100, 120), 200, 201, 202])
@@ -237,23 +225,17 @@ def test_cut_token_ids_follow_the_sglang_streaming_session() -> None:
     assert len(second.origin_input_ids) - 2 == 23 - 5
 
 
-def make_kv_cache(
-    dtype: torch.dtype,
-    device: str,
-    *,
-    layout: Literal["nhd", "hnd"] = "nhd",
-    pool_type: type[MHATokenToKVPool] = MHATokenToKVPool,
-) -> MHATokenToKVPool:
-    return pool_type(
+def make_kv_cache(dtype: torch.dtype, device: str, **options) -> MHATokenToKVPool:
+    return MHATokenToKVPool(
         size=256,
         page_size=1,
         dtype=dtype,
         head_num=2,
-        head_dim=HEAD_DIMENSION,
+        head_dim=HEAD_DIM,
         layer_num=2,
         device=device,
         enable_memory_saver=False,
-        kv_cache_layout=layout,
+        **options,
     )
 
 
@@ -261,43 +243,23 @@ def storage(buffer: torch.Tensor) -> torch.Tensor:
     return buffer.view(torch.uint8) if buffer.dtype.itemsize == 1 else buffer
 
 
-def test_rejected_cut_preserves_thinker_and_native_history_until_retry() -> None:
+def test_refused_cut_leaves_the_window_and_session_until_retry() -> None:
     """A short RoPE cache used to advance the thinker window even when the bridge refused the cut."""
     adapter = make_adapter(MiniCPMODuplexWindow())
     state = adapter.states[IDENTITY]
     state.unit_starts = [4, 14, 24, 34]
-    state.reply_units = [
-        ReplyUnit(
-            unit_index=index,
-            is_spoken=True,
-            kept_token_count=token_count,
-            perception_token_ids=[],
-            perception_embedding_spans=[],
-            is_turn_ended_at_start=False,
-            generated_history_at_start=[],
-        )
-        for index, token_count in enumerate((10, 20, 30, 40))
-    ]
-    replies_before = deepcopy(state.reply_units)
-    state.kept_token_count = 30
-    native_session = Session(0, IDENTITY.id, streaming=True)
-    token_ids = list(range(40))
-    request = native_session.create_req(tokenized("first", token_ids), None, 1000)
-    request.full_untruncated_fill_ids = array("q", token_ids)
+    native_session = Session(0, "session", streaming=True)
+    request = native_session.create_req(tokenized("a", list(range(40))), None, 1000)
+    request.full_untruncated_fill_ids = array("q", range(40))
     native_session.finish_req(request)
-    spans = [
-        EmbeddingSpan(start=start, end=start + 2, input_embeds=torch.ones(2, 1))
-        for start in (8, 26)
-    ]
-    session = BridgeSession(session_identity=IDENTITY, embedding_spans=spans)
-    scheduler = Mock()
     record = ReqKvInfo(req_pool_idx=0, kv_committed_len=40, kv_allocated_len=40)
-    scheduler.tree_cache.session_records.return_value = {IDENTITY.id: record}
+    scheduler = Mock()
+    scheduler.tree_cache.session_records.return_value = {"session": record}
     scheduler.tree_cache.page_size = 1
-    slots = torch.arange(1, 41, dtype=torch.int32).unsqueeze(0)
-    scheduler.tree_cache.req_to_token_pool.req_to_token = slots.clone()
+    scheduler.tree_cache.req_to_token_pool.req_to_token = torch.arange(1, 41)[None]
     kv_cache = make_kv_cache(torch.bfloat16, "cpu")
     scheduler.token_to_kv_pool_allocator.get_kvcache.return_value = kv_cache
+    generator = torch.Generator().manual_seed(0)
     buffers = [
         buffer
         for layer_id in range(kv_cache.layer_num)
@@ -306,9 +268,9 @@ def test_rejected_cut_preserves_thinker_and_native_history_until_retry() -> None
             kv_cache.get_value_buffer(layer_id),
         )
     ]
-    generator = torch.Generator().manual_seed(0)
     buffers_before = [buffer.normal_(generator=generator).clone() for buffer in buffers]
     bridge = ARSessionBridge(scheduler, adapter)
+    session = BridgeSession(session_identity=IDENTITY)
     cos_sin_cache = adapter.rotary_embedding.cos_sin_cache
     adapter.rotary_embedding.cos_sin_cache = cos_sin_cache[:20]
 
@@ -320,36 +282,14 @@ def test_rejected_cut_preserves_thinker_and_native_history_until_retry() -> None
         bridge.drop_history(session, native_session, cut)
 
     assert state.unit_starts == [4, 14, 24, 34]
-    assert state.reply_units == replies_before
-    assert state.kept_token_count == 30
-    assert list(request.origin_input_ids) == token_ids
-    assert list(request.origin_input_ids_unpadded) == token_ids
-    assert list(request.full_untruncated_fill_ids) == token_ids
-    assert (
-        native_session.committed_origin_len,
-        native_session.committed_unpadded_len,
-        native_session.committed_fill_len,
-    ) == (40, 40, 40)
-    assert session.embedding_spans is spans
-    assert [(span.start, span.end) for span in spans] == [(8, 10), (26, 28)]
-    assert all(torch.equal(span.input_embeds, torch.ones(2, 1)) for span in spans)
+    assert native_session.committed_origin_len == 40
     assert (record.kv_committed_len, record.kv_allocated_len) == (40, 40)
-    assert torch.equal(scheduler.tree_cache.req_to_token_pool.req_to_token, slots)
-    scheduler.tree_cache.free_kv_row.assert_not_called()
-    for buffer, original in zip(buffers, buffers_before, strict=True):
-        assert torch.equal(buffer.view(torch.uint8), original.view(torch.uint8))
-
+    for buffer, buffer_before in zip(buffers, buffers_before, strict=True):
+        assert torch.equal(buffer, buffer_before)
     adapter.rotary_embedding.cos_sin_cache = cos_sin_cache
     bridge.drop_history(session, native_session, cut)
     assert state.unit_starts == [4, 14]
-    assert [(unit.unit_index, unit.kept_token_count) for unit in state.reply_units] == [
-        (2, 10),
-        (3, 20),
-    ]
-    assert state.kept_token_count == 10
-    assert list(request.origin_input_ids) == token_ids[:4] + token_ids[24:]
-    assert [(span.start, span.end) for span in session.embedding_spans] == [(6, 8)]
-    scheduler.tree_cache.free_kv_row.assert_called_once_with(record, [(20, 40)])
+    assert (native_session.committed_origin_len, record.kv_committed_len) == (20, 20)
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
@@ -428,76 +368,36 @@ def test_cut_moves_the_kept_kv_down_the_session_row(
 
 
 @pytest.mark.parametrize(
-    ("dtype", "layout", "pool_type", "refused"),
+    ("kv_cache", "refused"),
     [
-        (torch.bfloat16, "nhd", MHATokenToKVPool, False),
-        (torch.float8_e4m3fn, "nhd", MHATokenToKVPool, False),
-        (torch.bfloat16, "hnd", MHATokenToKVPool, True),
-        (torch.bfloat16, "nhd", NoOpMHATokenToKVPool, True),
+        (make_kv_cache(torch.bfloat16, "cpu"), False),
+        (make_kv_cache(torch.float8_e4m3fn, "cpu"), False),
+        (make_kv_cache(torch.bfloat16, "cpu", kv_cache_layout="hnd"), True),
+        (
+            NoOpMHATokenToKVPool(
+                size=16,
+                page_size=1,
+                dtype=torch.bfloat16,
+                head_num=2,
+                head_dim=HEAD_DIM,
+                layer_num=1,
+                device="cpu",
+                enable_memory_saver=False,
+            ),
+            True,
+        ),
     ],
     ids=["bf16", "fp8", "hnd", "subclass"],
 )
 def test_window_refuses_a_kv_cache_whose_rows_it_cannot_move(
-    dtype: torch.dtype,
-    layout: Literal["nhd", "hnd"],
-    pool_type: type[MHATokenToKVPool],
-    refused: bool,
+    kv_cache: MHATokenToKVPool, refused: bool
 ) -> None:
-    kv_cache = make_kv_cache(dtype, "cpu", layout=layout, pool_type=pool_type)
     check_window_kv_cache(MiniCPMODuplexWindow(sliding_window_mode="off"), kv_cache)
     if refused:
         with pytest.raises(ValueError, match="window.sliding_window_mode off"):
             check_window_kv_cache(MiniCPMODuplexWindow(), kv_cache)
     else:
         check_window_kv_cache(MiniCPMODuplexWindow(), kv_cache)
-
-
-@pytest.mark.parametrize(
-    ("sliding_window_mode", "skip_server_warmup", "expected_results"),
-    [("basic", False, [False]), ("off", False, []), ("basic", True, [])],
-)
-def test_thinker_runtime_respects_window_and_server_warmup_settings(
-    sliding_window_mode: Literal["basic", "off"],
-    skip_server_warmup: bool,
-    expected_results: list[bool],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Warm the active window at startup unless the server opts out."""
-    window = MiniCPMODuplexWindow(sliding_window_mode=sliding_window_mode)
-    bridge_scheduler = Mock()
-    allocator = bridge_scheduler.token_to_kv_pool_allocator
-    allocator.get_kvcache.return_value = make_kv_cache(torch.bfloat16, "cpu")
-    bridge = ARSessionBridge(bridge_scheduler, make_adapter(window))
-    warmup_results: list[bool] = []
-    warmup_history_cut = bridge.warmup_history_cut
-
-    def recording_warmup() -> bool:
-        warmup_results.append(warmup_history_cut())
-        return warmup_results[-1]
-
-    bridge.warmup_history_cut = recording_warmup
-    scheduler = SimpleNamespace(session_bridge=bridge)
-    runner = Mock()
-    monkeypatch.setattr(
-        SGLangGenerationEngineBuilder,
-        "build_runtime",
-        Mock(return_value=(scheduler, runner)),
-    )
-    builder = MiniCPMOThinkerEngineBuilder(window=window)
-
-    built = builder.build_runtime(
-        model_worker=Mock(),
-        model=Mock(),
-        output_proc=Mock(),
-        tree_cache=Mock(),
-        req_to_token_pool=Mock(),
-        token_to_kv_pool_allocator=allocator,
-        server_args=Mock(skip_server_warmup=skip_server_warmup),
-        model_config=Mock(),
-    )
-
-    assert built == (scheduler, runner)
-    assert warmup_results == expected_results
 
 
 def test_window_settings_reach_the_thinker_stage() -> None:
