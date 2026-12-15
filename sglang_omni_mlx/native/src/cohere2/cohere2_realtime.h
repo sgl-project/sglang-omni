@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -90,6 +91,8 @@ private:
   // The open segment's audio, from its start.
   std::vector<float> segment_;
   int segment_id_ = 0;
+  // Samples appended over the whole session.
+  int64_t received_samples_ = 0;
   // The segment's length when its last preview was taken; 0 before one.
   size_t previewed_samples_ = 0;
   // The segment has audio above the silence peak; it has no preview before.

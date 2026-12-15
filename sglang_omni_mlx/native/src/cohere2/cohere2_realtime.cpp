@@ -15,6 +15,10 @@ using omni_common::TranscriptionResult;
 
 namespace {
 
+// Note (luwux): a session takes one day of audio at most, so the audio it
+// holds and the text it keeps stay bounded.
+constexpr int64_t kMaxSessionSeconds = 24 * 60 * 60;
+
 bool IsSilent(const std::vector<float> &samples) {
   return omni_common::PeakIsSilent(samples.data(), samples.size(), kSilentPeak);
 }
@@ -137,7 +141,16 @@ void Cohere2RealtimeSession::Append(const nlohmann::json &audio) {
   std::optional<Decode> decode;
   omni_server::CancelFlag flag;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (received_samples_ + static_cast<int64_t>(appended->size()) >
+        kMaxSessionSeconds * kSampleRate) {
+      lock.unlock();
+      SendError("invalid_request_error", "session_too_long",
+                "A session takes at most 24 hours of audio.");
+      return;
+    } else {
+    }
+    received_samples_ += static_cast<int64_t>(appended->size());
     segment_.insert(segment_.end(), appended->begin(), appended->end());
     segment_is_audible_ = segment_is_audible_ || !IsSilent(*appended);
     decode = NextDecode();

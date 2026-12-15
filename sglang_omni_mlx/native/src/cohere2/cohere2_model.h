@@ -28,6 +28,7 @@ struct Cohere2Config {
   int decoder_layer_count = 0;
   float decoder_rope_theta = 0.0f;
   int max_positions = 0;
+  int vocabulary_size = 0;
   // Both stacks' RMSNorm epsilon (2^-32 in the release).
   float rms_norm_epsilon = 0.0f;
   int decoder_start_token_id = 0;
