@@ -73,7 +73,7 @@ class ThinkerWarmupMixin:
                         SessionOperation("open", identity, ("thinker",)),
                     )
                 warm_replay = self.spec.is_hybrid_backbone and batch_size == 1
-                # note (yutong): Replay can include the entire history plus the yield slot before the current frame.
+                # note (bianyutong): Replay can include the entire history plus the yield slot before the current frame.
                 warmup_frames = RECENT_USER_HISTORY_FRAMES + 2 if warm_replay else 2
                 for sequence in range(
                     -1 if self.spec.is_hybrid_backbone else 0, warmup_frames

@@ -112,7 +112,7 @@ All three sizes default to one session on a single GPU for the 80 ms realtime SL
 
 All three sizes met the realtime targets at the default of one session on a single A100-SXM4-80GB.
 
-`benchmark_duplex_serving sweep` ran at `0d1f15dc5` with Full-Duplex-Bench v1.5, profile `amphionlive-v1`, `mps: auto`, CUDA graphs and 10 ODE steps. Each load used four pairs per subset, with clean and overlap inputs for a total of 32 sessions and 5,176 units. `C` is the number of concurrent sessions on one server.
+`benchmark_duplex_serving sweep` ran at `39d219376` with Full-Duplex-Bench v1.5, profile `amphionlive-v1`, `mps: auto`, CUDA graphs and 10 ODE steps. Each load used four pairs per subset, with clean and overlap inputs for a total of 32 sessions and 5,176 units. `C` is the number of concurrent sessions on one server.
 
 | Model | `max_sessions` | C | Unit miss (%) | Unit lag p50 / p90 / p99 (ms) | First audio p50 / p90 (ms) | Buffer needed p50 / p90 (ms) | Underrun replies | Meets targets | Startup (s) | Peak VRAM (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: |
@@ -126,7 +126,7 @@ At two concurrent sessions, the 9B unit miss rate exceeded the 1% limit.
 
 The default 9B row averages each metric across two fresh servers, including the per-run percentiles and underrun counts. The two 9B loads with `max_sessions: 2` ran in order on one fresh server and share its startup time and peak memory. Each smaller model ran once on a fresh server. Startup measures time from launch to a successful `/health` response. GPU memory was sampled every 250 ms from launch to shutdown. No sessions failed, and there were no admission denials, in-session rejections or pacing violations.
 
-See the [design note](../design/amphionlive_1_0.md) for the Full-Duplex-Bench accuracy and reply quality results.
+See the [design note](../design/amphionlive_1_0.md) for the Full-Duplex-Bench accuracy results.
 
 ### 9B Talker DiT cache boundary
 

@@ -184,7 +184,7 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
 
     async def publish_speech(self, output: OutputChunk) -> None:
         assert self.output_sink is not None
-        # note (yutong): Late speech can arrive after input_done clears active_unit.
+        # note (bianyutong): Late speech can arrive after input_done clears active_unit.
         while (
             self.delivery_units
             and self.delivery_units[0].pipeline_sequence < output.input_seq

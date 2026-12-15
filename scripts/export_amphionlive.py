@@ -528,7 +528,7 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
     else:
         pass
     _, _, yield_token = load_talker_manifest_flags(export_dir / "amphionlive.json")
-    # note (yutong): Yield is a tokenizer-only marker, never an embedding lookup.
+    # note (bianyutong): Yield is a tokenizer-only marker, never an embedding lookup.
     tokenizer.add_tokens([yield_token], special_tokens=True)
     yield_token_id = tokenizer.convert_tokens_to_ids(yield_token)
     if yield_token_id != embedding_rows:

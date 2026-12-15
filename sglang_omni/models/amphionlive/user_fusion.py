@@ -300,7 +300,7 @@ class UserChannelFusion(nn.Module):
         """Fuse a known text burst with no user input, retaining single-token BF16 rounding."""
         fused_rows: list[torch.Tensor] = []
         projected_rows: list[torch.Tensor] = []
-        # note (yutong): Batched GEMM and attention change BF16 rounding.
+        # note (bianyutong): Batched GEMM and attention change BF16 rounding.
         for text_row in text_embeddings.split(1, dim=1):
             projected = self.carrier_proj(text_row.contiguous())
             projected_rows.append(projected)
@@ -348,7 +348,7 @@ class UserChannelFusion(nn.Module):
                 history=stacked_history,
             )
         else:
-            # note (yutong): Short histories need the same left padding as a single-session window.
+            # note (bianyutong): Short histories need the same left padding as a single-session window.
             stacked_history = (
                 self.window_pad.to(
                     device=text_embeddings.device, dtype=text_embeddings.dtype

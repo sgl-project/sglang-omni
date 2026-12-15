@@ -457,7 +457,7 @@ class ARSessionBridge:
             return None
 
     def fail_continuation(self, unit: SessionUnit, error: Exception) -> str | None:
-        # note (yutong): A failed continuation invalidates history even when a waiting append receives the error.
+        # note (bianyutong): A failed continuation invalidates history even when a waiting append receives the error.
         self.sessions[unit.session_identity.id].continuation_failure = str(error)
         waiting_request_id = self.take_waiting_request_id(unit)
         if waiting_request_id is not None:
@@ -1171,7 +1171,7 @@ class ARSessionBridge:
 
     def close_streaming_session(self, session: BridgeSession) -> None:
         if session.unit is not None:
-            # note (yutong): An interrupted opening must not recursively close the session.
+            # note (bianyutong): An interrupted opening must not recursively close the session.
             session.unit.is_opening = False
             self.bridge_scheduler.abort(session.unit.request_id)
         else:

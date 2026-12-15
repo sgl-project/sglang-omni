@@ -75,7 +75,7 @@ class ReplyText:
             spoken_text = raw_text
         token_count = self.pushed_tokens
         if token_count:
-            # note (yutong): Multiple byte tokens can share one character offset.
+            # note (bianyutong): Multiple byte tokens can share one character offset.
             prefix_end = self.cached_token_ends[token_count - 1]
             token_count = bisect_right(
                 self.cached_token_ends, prefix_end, lo=token_count

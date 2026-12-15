@@ -57,7 +57,7 @@ DEFAULT_VOICE = "serena"
 DEFAULT_MODE: SessionMode = "qa"
 DEFAULT_PROMPT_LANGUAGE: PromptLanguage = "en"
 
-# note (yutong): The three processes share one GPU and reserve at least 10% outside their combined memory budgets.
+# note (bianyutong): The three processes share one GPU and reserve at least 10% outside their combined memory budgets.
 PERCEPTION_GPU_MEMORY_FRACTION = 0.10
 THINKER_GPU_MEMORY_FRACTION_9B = 0.55
 THINKER_GPU_MEMORY_FRACTION_4B = 0.35
