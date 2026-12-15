@@ -18,6 +18,9 @@ import torch
 from sglang_omni.models.dots_tts.vocoder import DotsTTSStreamingVocoder
 from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
 from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
 
 LATENT_DIM = 5
 HIDDEN = 8
@@ -254,6 +257,59 @@ def test_default_vocoder_captures_serving_shapes(cuda_device: torch.device) -> N
 
 
 @pytest.mark.accelerator
+def test_decode_stream_replays_graph_and_resets_aborted_slot(
+    cuda_device: torch.device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vocoder = make_streaming_vocoder(
+        cuda_device, stream_slots=1, enable_incremental_audio_vae=False
+    )
+    pool = vocoder.ensure_slot_pool()
+    stream = vocoder.decode_stream
+    assert stream is not None and stream != torch.cuda.current_stream()
+    assert stream.priority == vocoder_decode_stream_priority(torch.cuda)
+    patch = scenario_inputs(cuda_device)[0][0]
+    reference = make_pool(cuda_device)
+    slot = reference.acquire()
+    expected = reference.step({slot: patch})[slot].cpu().numpy().tobytes()
+    item = StreamItem(0, patch, "latent_engine", {"stream": True})
+    resets = []
+    reset = pool.reset_slot
+    readers = []
+    record = torch.Tensor.record_stream
+
+    def reset_slot(slot: int) -> None:
+        resets.append(torch.cuda.current_stream())
+        reset(slot)
+
+    def record_stream(tensor: torch.Tensor, reader: torch.cuda.Stream) -> None:
+        if tensor is patch:
+            readers.append(reader)
+        else:
+            pass
+        record(tensor, reader)
+
+    monkeypatch.setattr(pool, "reset_slot", reset_slot)
+    monkeypatch.setattr(torch.Tensor, "record_stream", record_stream)
+    worker = threading.Thread(target=vocoder.start)
+    worker.start()
+    try:
+        for request_id in ("first", "reuse"):
+            vocoder.inbox.put(IncomingMessage(request_id, "stream_chunk", item))
+            output = vocoder.outbox.get(timeout=10)
+            assert output.type == "stream"
+            assert output.data["audio_waveform"] == expected
+            vocoder.abort(request_id)
+    finally:
+        vocoder.stop()
+        worker.join(timeout=10)
+
+    assert not worker.is_alive()
+    assert pool.graph_runner.replays == 2
+    assert readers == [stream, stream]
+    assert resets == [stream] * 4
+
+
+@pytest.mark.accelerator
 @pytest.mark.parametrize("failure_call", [1, 3], ids=["warmup", "capture"])
 def test_capture_failure_aborts_pool_setup(
     cuda_device: torch.device, monkeypatch: pytest.MonkeyPatch, failure_call: int
@@ -314,3 +370,70 @@ def test_capture_completes_when_a_collection_runs_while_an_earlier_pool_is_dead(
 
     assert len(collections_during_capture) == 1
     assert pool.graph_runner.captured_keys == ALL_KEYS
+
+
+@pytest.mark.parametrize(
+    ("streaming_graph", "incremental", "expect_incremental", "expect_step_graph"),
+    [
+        (True, True, True, False),
+        (True, False, False, True),
+        (False, True, False, False),
+    ],
+)
+def test_incremental_defaults_on_cuda_and_respects_opt_out(
+    monkeypatch: pytest.MonkeyPatch,
+    streaming_graph: bool,
+    incremental: bool,
+    expect_incremental: bool,
+    expect_step_graph: bool,
+) -> None:
+    vocoder = make_streaming_vocoder(
+        torch.device("cpu"),
+        enable_streaming_audio_vae_cuda_graph=streaming_graph,
+        enable_incremental_audio_vae=incremental,
+    )
+    monkeypatch.setattr(
+        DotsVocoderSlotPool, "device", property(lambda self: torch.device("cuda"))
+    )
+
+    def enable_fake_incremental(
+        self: DotsVocoderSlotPool, step_batch_max: int, patch_size: int
+    ) -> None:
+        del step_batch_max, patch_size
+        self.incremental = SimpleNamespace(graph_count=16)
+
+    monkeypatch.setattr(
+        DotsVocoderSlotPool, "enable_incremental", enable_fake_incremental
+    )
+    monkeypatch.setattr(
+        DotsTTSStreamingVocoder,
+        "capture_step_graphs",
+        lambda self, pool: SimpleNamespace(captured_keys=ALL_KEYS),
+    )
+
+    pool = vocoder.ensure_slot_pool()
+
+    assert (pool.incremental is not None) is expect_incremental
+    assert (pool.graph_runner is not None) is expect_step_graph
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "xpu", "npu"])
+def test_incremental_keeps_non_cuda_eager(
+    device_type: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vocoder = make_streaming_vocoder(torch.device("cpu"))
+    monkeypatch.setattr(
+        DotsVocoderSlotPool,
+        "device",
+        property(lambda self: SimpleNamespace(type=device_type)),
+    )
+    pool = vocoder.ensure_slot_pool()
+    assert pool.graph_runner is None and pool.incremental is None
+
+
+def test_intake_does_not_grow_capture_budget() -> None:
+    vocoder = make_streaming_vocoder(
+        torch.device("cpu"), max_batch_size=2, stream_intake_max=8, stream_slots=4
+    )
+    assert vocoder.stream_chunk_batch_max == 8
+    assert max(batch for batch, _ in vocoder.cuda_graph_capture_keys()) == 2
