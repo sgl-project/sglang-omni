@@ -21,6 +21,7 @@ from sglang.srt.runtime_context import get_context
 from typer.testing import CliRunner
 
 from sglang_omni.cli import app
+from sglang_omni.models.moss_speech.codec import MossSpeechCodec
 from sglang_omni.models.moss_speech.config import MossSpeechPipelineConfig
 from sglang_omni.models.moss_speech.engine_builder import MossSpeechEngineBuilder
 from sglang_omni.models.moss_speech.hf_config import (
@@ -45,6 +46,7 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.serve.launcher import model_capabilities_log_summary
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.utils.audio import load_audio_with_sample_rate
+from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.moss_speech import (
     AUDIO_PAD,
     MODALITY_PAD,
@@ -236,6 +238,29 @@ def test_native_reference_survives_result_adapter_without_reopening_source() -> 
     native.output_rows = [(MODALITY_PAD, 3), (MODALITY_PAD, 4)]
     codec.encoder = None
     assert codec.decode(build_result(native, config=SPEECH_CONFIG)).data["audio_data"]
+
+
+@pytest.mark.accelerator
+@pytest.mark.multi_gpu
+def test_decoder_initialization_preserves_other_cuda_rng() -> None:
+    """Loading the decoder reset the random stream on other visible GPUs."""
+    require_cuda(min_devices=2)
+
+    def build_decoder(**options: Path | torch.device) -> torch.nn.Module:
+        torch.cuda.manual_seed_all(0)
+        return torch.nn.Identity()
+
+    with (
+        torch.random.fork_rng(devices=range(torch.cuda.device_count())),
+        patch(
+            "sglang_omni.models.moss_speech.codec.get_class_from_dynamic_module",
+            return_value=build_decoder,
+        ),
+    ):
+        torch.cuda.manual_seed_all(123)
+        other_state = torch.cuda.get_rng_state(1)
+        MossSpeechCodec("codec", torch.device("cuda:0"), load_decoder=True)
+        assert torch.equal(torch.cuda.get_rng_state(1), other_state)
 
 
 def test_codec_preserves_usage_rng_and_releases_models() -> None:

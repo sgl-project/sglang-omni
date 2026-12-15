@@ -102,8 +102,14 @@ class AudioDecoder(Protocol):
 
 
 @contextmanager
-def codec_rng(device: torch.device) -> Iterator[None]:
-    devices = [device] if device.type == "cuda" else []
+def codec_rng(
+    device: torch.device, *, initializing_decoder: bool = False
+) -> Iterator[None]:
+    if initializing_decoder:
+        # note (BraveBeter): The Flow constructor reseeds all visible CUDA generators.
+        devices = range(torch.cuda.device_count())
+    else:
+        devices = [device] if device.type == "cuda" else []
     python_state = random.getstate()
     numpy_state = np.random.get_state()
     try:
@@ -122,7 +128,7 @@ class MossSpeechCodec:
         codec_directory = Path(codec_path)
         self.encoder: AudioEncoder | None = None
         self.decoder: AudioDecoder | None = None
-        with codec_rng(device):
+        with codec_rng(device, initializing_decoder=load_decoder):
             if load_decoder:
                 decoder_class = get_class_from_dynamic_module(
                     "modeling_moss_speech_codec.AudioDecoder",
