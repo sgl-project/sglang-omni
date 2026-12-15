@@ -29,7 +29,7 @@ install() {
   if [[ -f "${MARKER}" && "$(cat "${MARKER}")" == "${SGLANG_COMMIT}" ]]; then
     echo "Inkling venv at ${INKLING_VENV} already has SGLang ${SGLANG_COMMIT}"
 
-    if FLASHINFER_DISABLE_JIT=1 "${INKLING_PYTHON}" - <<'PY'
+    if PYTHONPATH="${REPO_ROOT}" FLASHINFER_DISABLE_JIT=1 "${INKLING_PYTHON}" - <<'PY'
 from flashinfer.jit.env import get_aot_artifacts
 from flashinfer.sampling import get_sampling_module
 
