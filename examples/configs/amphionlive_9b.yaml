@@ -2,7 +2,7 @@
 config_cls: AmphionLive9BPipelineConfig
 name: amphionlive-1.0-9b
 model_path: ./exported-amphionlive-9b
-# note (yutong): The three stages share one GPU and an 80 ms frame budget.
+# note (yutong): Five stages share one GPU and an 80 ms frame budget across three processes: perception, thinker with frame_out, and talker with vocoder.
 max_sessions: 1
 ode_steps: 10
 quantization: null

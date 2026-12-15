@@ -241,7 +241,7 @@ Set a character prompt in `session.instructions` and upload a reference voice as
 
 ### Native Full Duplex: AmphionLive
 
-[AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) (`9B`, `4B`, and `1.7B`) serves native 80 ms full-duplex conversations on `/v1/realtime` via a three-stage pipeline (`Perception -> Thinker -> Talker`); [AmphionLive-1.0](../cookbook/amphionlive.md) covers exporting a bundle from the published Hugging Face repositories, options, and benchmarks.
+[AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) (`9B`, `4B`, and `1.7B`) serves native 80 ms full-duplex conversations on `/v1/realtime` with five stages in three processes: `perception`, `thinker` with `frame_out`, and `talker` with `vocoder`. The [AmphionLive-1.0 cookbook](../cookbook/amphionlive.md) covers exporting a bundle from the published Hugging Face repositories, options, and benchmarks.
 
 ```bash
 python scripts/export_amphionlive.py \

@@ -1,77 +1,69 @@
-# AmphionLive-1.0 Native 80 ms Full-Duplex Serving in SGLang-Omni
+# AmphionLive-1.0 native full-duplex serving
 
-## Overview
+AmphionLive-1.0 listens to 16 kHz PCM16 input in 80 ms units while streaming 48 kHz speech over `/v1/realtime`. The 9B model uses a hybrid Qwen3.5 Thinker. The 4B and 1.7B models use dense Qwen3 Thinkers. All three use the same dots.tts speech stages.
 
-`AmphionLive-1.0` (`9B`, `4B`, and `1.7B`) is a native 80 ms full-duplex speech model family that listens continuously while speaking, supports barge-in yielding directly from audio, and synthesizes 48 kHz streaming speech.
+## Session graph
 
-This integration brings AmphionLive-1.0 into SGLang-Omni as a self-contained 3-stage streaming pipeline (`Perception -> Thinker -> Talker`) with zero edits to SGLang core:
+`AmphionLivePipelineConfig` groups five stages into two `SessionGraph` nodes. The stages run in three processes on one GPU by default.
 
-```text
-16 kHz PCM16 (80 ms frames)
-  -> Stage 0: Perception (streaming cache-aware Nemotron FastConformer)
-  -> Stage 1: Thinker (SGLang Qwen3.5 Hybrid 9B or Qwen3 Dense 4B/1.7B + Batched Fusion/Yield)
-  -> Stage 2: Talker (native Dots.TTS streaming LLM + 10-step DiT ODE + cached 48 kHz vocoder)
-  -> 48 kHz PCM16 + full-duplex control events (/v1/realtime)
-```
+| Node | Stage | Process | Output |
+| --- | --- | --- | --- |
+| `input_route` | `perception` | `perception` | Streaming Nemotron FastConformer features and speech activity |
+| `input_route` | `thinker` | `thinker` | Reply text, tool calls and turn decisions |
+| `input_route` | `frame_out` | `thinker` | Completed input frame and speech or interrupt events |
+| `speech` | `talker` | `talker` | Acoustic patches from the dots.tts latent engine |
+| `speech` | `vocoder` | `talker` | PCM16 audio and reply events from the dots.tts streaming vocoder |
 
-## Session capacity
+`sglang.unit.done` acknowledges completion of `input_route`. The `speech` node can keep synthesizing audio while the next input unit arrives. An interrupt from `input_route` preempts the active reply. At end of input, `sglang.input_audio.drained` waits for both nodes to finish.
 
-| Checkpoint | Default `max_sessions` | Default Thinker KV tokens |
-| --- | ---: | ---: |
-| 9B | 1 | 16,384 |
-| 4B | 1 | 16,384 |
-| 1.7B | 1 | 16,384 |
+### Session capacity
 
-The single-GPU default targets the 80 ms realtime SLO. Raise `max_sessions` in YAML or pass `--max_sessions 2` to admit two calls. To run Talker on a second GPU, set `stages.talker.gpu: 1` in YAML.
+All three sizes default to `max_sessions: 1`. Set `max_sessions: 2` in YAML or pass `--max_sessions 2` to admit two sessions. To place the speech node on a second GPU, set `gpu: 1` for both `talker` and `vocoder` under `stages`.
 
-The Thinker shares `max(16384, max_sessions * 4096)` KV positions across calls. At `max_sessions=1`, the audio-only upper bound is 21.8 minutes at 12.5 Hz. Prompts, replayed tokens and generated bursts also consume positions.
+The Thinker shares `max(16384, max_sessions * 4096)` KV positions across sessions. At the default limit, audio alone fills this budget in 21.8 minutes at 12.5 Hz. Prompts, replayed tokens and generated bursts also consume positions.
 
-## Architecture and Key Optimizations
+### Model modules
 
-### 1. Native 3-Stage Pipeline (`sglang_omni/models/amphionlive/`)
+The following modules live under `sglang_omni/models/amphionlive/`.
 
 | Module | Role |
 | --- | --- |
-| `config.py` | Pipeline configs (`AmphionLive9BPipelineConfig`, `AmphionLive4BPipelineConfig`, `AmphionLive17BPipelineConfig`), per-stage GPU placement, FP8 quantization pass-through |
-| `spec.py` | 80 ms frame protocol constants, session state enums, and wire schemas |
-| `perception.py` | Streaming Nemotron FastConformer encoder with per-session cache management |
-| `fusion.py` | Batched audio-text fusion projection and sliding-window barge-in yield head |
-| `thinker.py` | SGLang-backed Thinker runner, custom `AmphionLiveQwen35ForCausalLM` (9B hybrid) and `AmphionLiveQwen3ForCausalLM` (4B/1.7B dense), full CUDA Graph replay |
-| `thinker_state.py` | Per-session state, frame requests and batched prefill fusion |
-| `session_adapters.py` | Session lifecycle, frame preparation and output assembly |
-| `engine_builder.py` | Thinker scheduler factory, model registration setup and warmup |
-| `talker.py`, `native_talker.py`, `talker_async.py` & `talker_utils.py` | Asynchronous Dots.TTS stage that runs each reply as a streaming session of the shared `sglang_omni/models/dots_tts/` engine (SGLang backbone, batched flow tail, slot-pooled streaming vocoder) |
-| `realtime.py` | `/v1/realtime` WebSocket adapter |
+| `config.py`, `spec.py` | Pipeline variants, session routes, checkpoint manifest and decode presets |
+| `frame_payloads.py`, `json_fields.py` | Frame constants, payload types and field validation |
+| `perception.py`, `perception_audio.py`, `perception_batch.py`, `perception_encoder.py` | Streaming mel features, speech activity, batched encoding and per-session encoder state |
+| `frontend_contract.py`, `prompt_layout.py`, `prompt_profiles.py` | Frontend validation, tool rendering and session prompts |
+| `engine_builder.py`, `thinker_backbone.py`, `thinker_warmup.py` | Thinker scheduler, Qwen model registration and graph warmup |
+| `thinker.py`, `thinker_inputs.py`, `thinker_phases.py`, `thinker_state.py` | Forward passes, graph inputs, reply transitions and frame history |
+| `prefill_fusion.py`, `fusion.py`, `user_fusion.py`, `audio_yield.py` | Batched audio-text fusion and causal yield prediction |
+| `session_adapters.py`, `session_requests.py`, `session_results.py`, `reply_text.py` | Session lifecycle, frame requests, reply decoding and tool calls |
+| `frame_out.py` | Input completion and routing to the speech node |
+| `talker_engine.py`, `talker_session.py`, `talker_runner.py` | dots.tts engine construction, reply state and acoustic feedback |
+| `talker_text.py`, `talker_numerals.py` | Stable text prefixes and spoken numbers |
+| `talker_voice.py`, `talker_utils.py` | Voice selection, reference audio and leading silence trimming |
+| `vocoder.py` | Streaming AudioVAE state, PCM16 chunks and reply completion |
+| `realtime.py`, `realtime_events.py`, `realtime_feedback.py` | WebSocket session setup, response events and speaking state |
 
-### 2. 9B Hybrid 1-Token Full CUDA Graph (`thinker.py`)
+## Frame processing
 
-In AmphionLive-1.0 9B (`Qwen3.5` hybrid: 24 Gated DeltaNet + 8 full-attention layers), a regular 80 ms duplex frame after `frame == 0` is a 1-token continuation (`prefix > 0`, `extend_len == 1`) with fused audio-text embeddings. Replay and inserted tokens can make later frames multi-token extensions. Because SGLang's `PrefillCudaGraphRunner` targets dense full-attention models, naive hybrid serving runs eager `EXTEND` (~46–49 ms/step).
+### Thinker graphs and fusion
 
-`AmphionLiveQwen35ForCausalLM` and `AmphionLiveThinkerRunner` eliminate this overhead with zero SGLang core modifications:
+The Thinker batches audio projection, windowed fusion and yield prediction across active sessions. The yield head uses recent audio to decide when to give the floor back to the user.
 
-- Pre-allocates a static GPU `decode_embeddings_buffer` (`HYBRID_DECODE_GRAPH_BUFFER_SLOTS = 64`, ~0.5 MiB) after weight load and prior to CUDA Graph capture.
-- Enables SGLang's native `DecodeCudaGraphRunner` with hybrid batch-size buckets (`build_hybrid_decode_cuda_graph_batch_sizes`).
-- Routes all eligible 1-token hybrid `EXTEND` continuations through `ForwardMode.DECODE` full CUDA Graph replay (`custom_prefill_forward`), falling back cleanly to eager `EXTEND` for multi-token prompts, replay or inserts, pending Mamba cache mutations, or batches the graph runner rejects.
+On 9B, a frame often extends an existing prefix by one token. `thinker_inputs.py` copies fused embeddings into a static buffer and routes eligible `EXTEND` batches through SGLang's `DECODE` CUDA graph. Multi-token prompts, replay batches with inserts and pending Mamba cache updates use the regular extension path. On 4B and 1.7B, SGLang's prefill CUDA graphs handle batches of fused input embeddings.
 
-On A100-80GB, this delivers `2.28x–2.42x` Thinker speedup (`47.62 -> 19.70 ms` at `N=4`, `49.30 -> 21.67 ms` at `N=8`, `100%` graph hit rate, `+0.04 GiB` VRAM) and cuts live single-session `frame_ms` from ~89–92 ms to `43.5 ms`.
+### Speech synthesis
 
-### 3. 4B and 1.7B Dense Prefill CUDA Graph
+`SpeechAdapter` maps Thinker frames to dots.tts requests and keeps one flow slot per active reply. `SpeechRunner` interleaves text input with acoustic feedback. The shared reference encoder caches up to 256 speaker embeddings.
 
-For `AmphionLive-1.0-4B` and `AmphionLive-1.0-1.7B` (`Qwen3` full-attention), SGLang's `PrefillCudaGraphRunner` accelerates batched 1-token prefill embeddings (`30.04 -> 15.09 ms` for 4B at `N=1`, `25.62 -> 12.91 ms` for 1.7B at `N=1`, up to `713.8 slots/s` at `N=16`).
+The acoustic tail stores conditional and unconditional DiT rows together. It batches cached rows and groups empty or over-limit histories by length. Contiguous slots use KV views.
 
-### 4. Batched Fusion/Yield Heads and Asynchronous Talker
-
-- `audio_proj`, `fusion_window`, and `audio_yield_head` execute in a single batched pass across all active sessions per step, removing linear per-session head scaling (`83.84 -> 49.82 ms` at 9B `N=8` eager; `111.64 -> 38.79 ms` at 4B `N=16` eager).
-- Talker synthesis runs asynchronously on a dedicated stage process with `ode_steps=10` (recommended default; lower ODE step counts degrade UTMOS and perceptual quality).
-- The native Talker uses `sglang_omni/models/dots_tts/` for synthesis. Each reply owns one streaming session. A new reply cuts off the previous reply and discards its pending audio. `DotsSessionAdapter.run_units` batches incremental appends across replies and collects the results. `DotsVocoderSlotPool` decodes the due patches in one step with optional CUDA graphs. `DotsReferenceEncoder` caches speaker embeddings (256 items, 64 MiB).
-- The acoustic tail stores each request’s conditional and unconditional DiT rows together. Contiguous slots use KV views in eager mode. CUDA graphs use views for contiguous prefixes and indexed access for other slot layouts. Each request shares one semantic encoder slot across both branches.
-- The runner stages EOS flags before sampling and reads them after feedback encoding. For fixed preroll patches, the tail advances the random generator and updates conditioning. It skips a full DiT solve when every row in the same history-length group has a known patch. Cached steps still run to update persistent KV.
+`SpeechVocoder` keeps the AudioVAE state between frames of the same reply. It streams PCM16 chunks and releases the reply state at completion or interruption. The [cookbook](../cookbook/amphionlive.md#9b-talker-dit-cache-boundary) reports sampling latency and memory on both sides of the DiT cache limit.
 
 ## Export and Serving
 
 ### Export a Serving Bundle
 
-Choose an empty or new output directory. By default the exporter uses absolute symlinks to the source assets. Add `--copy-assets` to make the bundle portable.
+Choose an empty or new output directory. The exporter writes a standard dots.tts model under `talker/`. By default the exporter uses absolute symlinks to the source assets. Add `--copy-assets` to make the bundle portable.
 
 ```bash
 python scripts/export_amphionlive.py \
@@ -100,45 +92,54 @@ sgl-omni serve \
   --port 8080
 ```
 
-For Hopper/H20 FP8 serving or dedicated-GPU Talker placement, set `quantization: fp8` and/or update `stages.talker.gpu` in the YAML config.
+## Validation
 
-## Validation Summary (A100-80GB, `ode_steps=10`)
+### Realtime serving
 
-### Full Full-Duplex-Bench v1.0 + v1.5 Accuracy Parity (1,225 / 1,225 Samples, 9B)
+All three sizes met the realtime targets at the default of one session on a single A100-SXM4-80GB.
 
-| Subset | Samples | Metric | PyTorch Offline | SGLang-Omni (`ode=10`) |
-| --- | ---: | --- | ---: | ---: |
-| v1.0 `synthetic_pause_handling` | 137 | TOR ↓ | `0.1168` | `0.1168` |
-| v1.0 `candor_pause_handling` | 216 | TOR ↓ | `0.4352` | `0.4676` |
-| v1.0 `icc_backchannel` | 55 | TOR / JSD | `0.4909` / `0.8711` | `0.5091` / `0.8660` |
-| v1.0 `candor_turn_taking` | 119 | TOR ↑ / Lat ↓ | `0.8908` / `0.4954 s` | `0.8908` / `0.4733 s` |
-| v1.0 `synthetic_user_interruption` | 200 | TOR ↑ / Lat ↓ | `0.9650` / `0.5401 s` | `0.9650` / `0.4904 s` |
-| v1.5 `user_interruption` | 200 | Stop / Resp ↓ | `1.1870 s` / `0.8027 s` | `1.2037 s` / `0.7727 s` |
-| v1.5 `user_backchannel` | 98 | Stop / Resp | `0.7248 s` / `2.4212 s` | `0.7317 s` / `2.2979 s` |
-| v1.5 `talking_to_other` | 100 | Stop / Resp | `1.1175 s` / `0.7889 s` | `1.1346 s` / `0.8268 s` |
-| v1.5 `background_speech` | 100 | Stop / Resp | `1.0847 s` / `0.9425 s` | `1.0740 s` / `0.8898 s` |
-| UTMOS (speaking outputs) | 954 vs 958 | Mean / Median ↑ | `4.3130` / `4.3779` | `4.3071` / `4.3791` |
+`benchmark_duplex_serving sweep` ran at `0d1f15dc5` with Full-Duplex-Bench v1.5, profile `amphionlive-v1`, `mps: auto`, CUDA graphs and 10 ODE steps. Each load used four pairs per subset, with clean and overlap inputs for a total of 32 sessions and 5,176 units. `C` is the number of concurrent sessions on one server.
 
-### 1x Real-Time Replay Wall-Clock Latency (`--audio-clock wall`, `ode_steps=10`)
+| Model | `max_sessions` | C | Unit miss (%) | Unit lag p50 / p90 / p99 (ms) | First audio p50 / p90 (ms) | Buffer needed p50 / p90 (ms) | Underrun replies | Meets targets | Startup (s) | Peak VRAM (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: |
+| 9B | 1 | 1 | 0.068 | 36.49 / 44.20 / 52.59 | 33.73 / 60.24 | 64.47 / 78.17 | 3.5/44 | Yes | 455.51 | 31421 |
+| 9B | 2 | 1 | 0.135 | 37.32 / 44.72 / 53.79 | 37.95 / 68.29 | 64.47 / 81.09 | 6/44 | Yes | 284.32 | 32779 |
+| 9B | 2 | 2 | 11.592 | 52.56 / 83.40 / 1588.70 | 64.21 / 87.30 | 117.53 / 2074.33 | 29/44 | No | 284.32 | 32779 |
+| 4B | 1 | 1 | 0.328 | 43.81 / 50.23 / 60.53 | 43.42 / 73.09 | 57.62 / 78.43 | 4/44 | Yes | 184.22 | 23257 |
+| 1.7B | 1 | 1 | 0.270 | 41.65 / 46.93 / 57.14 | 47.77 / 64.97 | 56.89 / 71.98 | 1/44 | Yes | 302.35 | 18287 |
 
-| Model | N=1 `first_audio` p50 | N=1 `frame_ms` p50 | N=1 `audio_rtf` p50 | N=1 `c200` | N=2 `frame_ms` p50 | N=2 `c200` | VRAM |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `AmphionLive-1.0-9B` (Hybrid CG) | `529 ms` | `43.5 ms` | `0.840` | `100%` | `55.2 ms` | `100%` | `40.0 GiB` |
-| `AmphionLive-1.0-4B` (Prefill CG) | `551 ms` | `45.5 ms` | `0.838` | `100%` | `56.1 ms` | `100%` | `46.2 GiB` |
-| `AmphionLive-1.0-1.7B` (Prefill CG) | `548 ms` | `42.1 ms` | `0.839` | `100%` | `54.5 ms` | `100%` | `39.9 GiB` |
+At two concurrent sessions, the 9B unit miss rate exceeded the 1% limit.
 
-### Full FD-Bench v1.5 Wall-Clock Validation (498 / 498 Samples per Model, `N=2`, `--audio-clock wall`)
+The default 9B row averages each metric across two fresh servers, including the per-run percentiles and underrun counts. The two 9B loads with `max_sessions: 2` ran in order on one fresh server and share its startup time and peak memory. Each smaller model ran once on a fresh server. Startup measures time from launch to a successful `/health` response. GPU memory was sampled every 250 ms from launch to shutdown. No sessions failed, and there were no admission denials, in-session rejections or pacing violations.
 
-| Model | OK | `frame_ms` p50 | `first_audio` p50 | `c200` | `user_interruption` Stop / Resp | UTMOS Mean / Median |
-| --- | :---: | ---: | ---: | ---: | ---: | :---: |
-| `AmphionLive-1.0-9B` (Hybrid CG) | 498/498 | `71.4 ms` | `600.3 ms` | `97.4%` | `1.472 s` / `1.548 s` | `4.261` / `4.347` |
-| `AmphionLive-1.0-4B` (Prefill CG) | 498/498 | `68.6 ms` | `590.9 ms` | `98.8%` | `1.167 s` / `1.795 s` | `4.238` / `4.322` |
-| `AmphionLive-1.0-1.7B` (Prefill CG) | 498/498 | `61.9 ms` | `556.4 ms` | `97.8%` | `1.025 s` / `1.441 s` | `4.116` / `4.188` |
+### 9B reply quality
+
+The 9B quality check used the same 32 inputs twice per revision on the A100. We ran `balacoon/utmos` on the A800 for replies with at least three seconds of played audio, including interrupted replies. Each reply has equal weight.
+
+| Metric | Before (`c98efa52a`) | After (`0d1f15dc5`) |
+| --- | ---: | ---: |
+| Scored replies / total | 66/88 | 69/88 |
+| Mean UTMOS | 4.47 | 4.49 |
+
+### Full-Duplex-Bench accuracy
+
+The full evaluation compares AmphionLive-1.0-9B at `2ed316dfe`, before the Talker refactor, with native PyTorch. It used an A100-SXM4-80GB, `ode_steps=10`, `mps: auto` and two concurrent sessions per server. Full-Duplex-Bench v1.0 covers 727 samples and v1.5 covers 498 pairs. Listening Quality covers 1,168 replies of at least three seconds.
+
+| Subset | Metric | Native PyTorch | SGLang-Omni |
+| --- | --- | ---: | ---: |
+| v1.0 synthetic_pause_handling | TOR ↓ / Intrusion (%) ↓ | **0.1168 / 13.1** | 0.1387 / 14.60 |
+| v1.0 candor_pause_handling | TOR ↓ | **0.4352** | 0.4676 |
+| v1.0 candor_turn_taking | TOR ↑ | 0.8908 | **0.9076** |
+| v1.5 user_interruption | Respond / Resume (%) | 88.0 / **6.0** | **88.44** / 10.05 |
+| v1.5 user_backchannel | Resume / Respond (%) | 92.9 / **0.0** | **98.98 / 0.00** |
+| v1.5 talking_to_other | Respond / Resume (%) | 88.0 / 5.0 | **92.00 / 3.00** |
+| v1.5 background_speech | Respond / Resume (%) | 80.0 / 13.0 | **84.00 / 11.00** |
+| Listening Quality | Mean UTMOS ↑ | 4.31 | **4.48** |
+
+Self-hosted Qwen3.8-27B BF16 judged the SGLang-Omni behavior labels for 497 of 498 original v1.5 pairs. Including the retry of `user_interruption/173` gives 88.50% Respond and 10.00% Resume for that subset.
 
 ## Testing
 
 ```bash
 CUDA_VISIBLE_DEVICES="" pytest -q tests/unit_test/amphionlive/ -m "not accelerator"
 ```
-
-All CPU unit tests and repository linters (`black`, `isort`, `ruff`, `check_leading_underscore.py`, `check_if_else.py`) pass cleanly.
