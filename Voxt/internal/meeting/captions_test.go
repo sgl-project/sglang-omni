@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,5 +116,50 @@ func TestCaptionUnavailable(t *testing.T) {
 	}
 	if m.diag.queued != 1 || m.diag.dropped != 1 {
 		t.Fatalf("diagnostics counted %+v", m.diag)
+	}
+}
+
+// A talk past 200 captions keeps the latest 200, newest last: the overlay follows the end.
+func TestCaptionsKeepTheLatestPastTheLimit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	chat := captionChat(func(_ context.Context, req llm.Request) (llm.Response, error) {
+		return llm.Response{Text: `{"text":"` + req.Messages[1].Content + `","translation":"t"}`}, nil
+	})
+	m := NewManager(Config{LLM: func(context.Context, string) (SummaryChat, error) { return chat, nil }})
+	m.snap = Snapshot{ID: "test", Translate: "en", Presenting: true}
+	m.id, m.state = m.snap.ID, StateRecording
+	if err := m.startCaptions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	published := make(chan string, maxSnapshotSegments+8)
+	m.Subscribe(func(s Snapshot) {
+		if n := len(s.Captions); n > 0 {
+			published <- s.Captions[n-1].ID
+		}
+	})
+	const total = maxSnapshotSegments + 5
+	for i := range total {
+		id := strconv.Itoa(i)
+		m.mu.Lock()
+		m.queueCaption(Segment{ID: id, Text: "line " + id})
+		m.mu.Unlock()
+		for last := ""; last != id; {
+			select {
+			case last = <-published:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("caption %d not published", i)
+			}
+		}
+	}
+	s := m.Current()
+	if len(s.Captions) != maxSnapshotSegments || s.Captions[0].ID != "5" || s.Captions[len(s.Captions)-1].ID != strconv.Itoa(total-1) {
+		t.Fatalf("kept %d captions, %s to %s", len(s.Captions), s.Captions[0].ID, s.Captions[len(s.Captions)-1].ID)
+	}
+	m.mu.Lock()
+	d := m.diag
+	m.mu.Unlock()
+	if d.published != total || d.dropped != 0 {
+		t.Fatalf("diagnostics: %+v", d)
 	}
 }
