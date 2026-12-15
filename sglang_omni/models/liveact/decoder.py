@@ -149,10 +149,10 @@ class StreamingDecoder:
             band = x[..., above : above + band.shape[-2] * scale, :]
         return band
 
-    def decode(self, latent: torch.Tensor, first: bool) -> torch.Tensor:
+    def decode(self, latent: torch.Tensor, is_first: bool) -> torch.Tensor:
         # Note (Junnan Li): A block's (C, T, H, W) latents decode to (1, 3, 4T, 8H, 8W) frames in [-1, 1] on every decoding GPU, 4T - 3 for a Session's first block.
         # Note (Junnan Li): The causal cache runs on across a Session's blocks, so each latent decodes once, as in the whole video; the authors decode the block before's last three latents again.
-        if first:
+        if is_first:
             self.cache = [None] * self.convs
         else:
             pass

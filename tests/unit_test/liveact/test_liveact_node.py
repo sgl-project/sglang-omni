@@ -386,7 +386,7 @@ def test_a_chunk_of_a_session_the_model_has_left_starts_on_no_gpu():
     liveact = LiveActRenderer(
         SessionModel(), [(OtherGpuProcess(), pipe)], threading.Event()
     )
-    state = LiveActState(generator_state=torch.zeros(1), first=False, session=1)
+    state = LiveActState(generator_state=torch.zeros(1), is_first=False, session=1)
     with pytest.raises(RuntimeError, match="Session"):
         liveact.render(state, np.zeros(1, dtype=np.float32))
     assert pipe.sent == []
@@ -427,7 +427,7 @@ def test_the_stage_stops_when_the_other_gpus_process_exits(monkeypatch):
     assert not watcher.is_alive() and not stopped.is_set()
     with pytest.raises(RuntimeError, match="closing"):
         liveact.render(
-            LiveActState(generator_state=torch.zeros(1), first=False, session=2),
+            LiveActState(generator_state=torch.zeros(1), is_first=False, session=2),
             np.zeros(1, dtype=np.float32),
         )
     lost = OtherGpuProcess()

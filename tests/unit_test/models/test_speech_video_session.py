@@ -430,7 +430,7 @@ def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_st
 class GoingOnRenderer(ScriptedRenderer):
     """A renderer whose model keeps its own memory, so no chunk of it renders again."""
 
-    renders_again = False
+    can_render_again = False
 
 
 def test_a_renderer_that_cannot_render_again_goes_on_from_the_lead_past_an_interrupt():
@@ -631,13 +631,13 @@ def reply_start_hooks(renderer, tail_ms: float = 0.0) -> SpeechVideoHooks:
         render_lead_ms=80,
         max_output_lead_ms=1000,
         tail_ms=tail_ms,
-        start_chunk_at_reply=True,
+        should_start_chunk_at_reply=True,
         clock=Clock(),
     )
 
 
 def test_a_replys_first_chunk_starts_on_its_first_frame_when_the_chunk_is_longer_than_the_lead():
-    """With start_chunk_at_reply, the held frames up to a reply placed 80 ms past the cursor go out at once and its 200 ms chunks start at the reply."""
+    """With should_start_chunk_at_reply, the held frames up to a reply placed 80 ms past the cursor go out at once and its 200 ms chunks start at the reply."""
     renderer = ScriptedRenderer()
     hooks = reply_start_hooks(renderer)
     session = Session(hooks)

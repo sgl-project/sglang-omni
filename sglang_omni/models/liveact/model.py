@@ -72,7 +72,7 @@ PROMPT_CACHE_SIZE = 16
 class LiveActState(RendererState):
     # Note (Junnan Li): The noise generator after the Session's last chunk, and whether it had none; the memory and the decoder's causal cache stay in the model, as the authors' model never goes back.
     generator_state: torch.Tensor
-    first: bool
+    is_first: bool
     # note (ratish): Which of the model's Sessions the state is of, as the memory it renders from is the model's and holds one Session.
     session: int
 
@@ -410,7 +410,7 @@ class LiveActModel:
             pass
         return LiveActState(
             generator_state=self.generator.get_state(),
-            first=True,
+            is_first=True,
             session=self.session,
         )
 
@@ -422,14 +422,14 @@ class LiveActModel:
         audio = self.audio_features(speech)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             # Note (Junnan Li): Block 0 reads the portrait, and none of its frames are shown.
-            if state.first and not self.prime:
+            if state.is_first and not self.prime:
                 self.run_block(0, audio, update_cache=False)
             else:
                 pass
-            video = self.run_block(1, audio, update_cache=not state.first)
+            video = self.run_block(1, audio, update_cache=not state.is_first)
         next_state = LiveActState(
             generator_state=self.generator.get_state(),
-            first=False,
+            is_first=False,
             session=state.session,
         )
         if video is None:

@@ -179,7 +179,7 @@ def watch_follower(process: BaseProcess, is_closing: threading.Event) -> None:
 
 class LiveActRenderer(ChunkRenderer):
     # note (ratish): The KV caches, the compressed memory and the decoder's causal cache stay in the model, about 40 GB that no state can hand back.
-    renders_again = False
+    can_render_again = False
     avatar_settings = AVATAR_SETTINGS
 
     def __init__(
@@ -399,7 +399,7 @@ def create_scheduler(
             max_output_lead_ms=max(max_output_lead_ms, CHUNK_MS + render_lead_ms),
             tail_ms=tail_ms,
             # Note (Junnan Li): A chunk takes most of its length to render, so a reply's second chunk is on time only if its first starts on the reply's first frame.
-            start_chunk_at_reply=True,
+            should_start_chunk_at_reply=True,
         ),
         max_open_sessions=1,
         max_concurrency=DEFAULT_MAX_CONCURRENCY,

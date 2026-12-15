@@ -133,7 +133,7 @@ class ChunkRenderer:
     geometry: ChunkGeometry
     idle_picture: bytes
     # note (ratish): False for a model that keeps its own memory of the chunks before, which a state handed back cannot restore.
-    renders_again: bool = True
+    can_render_again: bool = True
     avatar_settings: tuple[AvatarSetting, ...]
 
     def create_state(self) -> RendererState:
@@ -181,7 +181,7 @@ class SpeechSession:
     # note (ratish): Each interrupt's turn and the user's audio position when it came, which is where its reply was heard to end.
     pending_interrupts: list[tuple[int | None, int]] = field(default_factory=list)
     # note (ratish): The chunk at the cursor renders although no reply speaks in it, so the mouth of a reply cut on screen closes.
-    closes_mouth: bool = False
+    should_close_mouth: bool = False
     # note (ratish): A failed preparation, kept until the Session's next append: the scheduler drops an error while no reader has attached, and an append comes after the reader.
     unreported_error: BaseException | None = None
 
@@ -205,7 +205,7 @@ class SpeechVideoHooks(SessionHooks):
         render_lead_ms: float,
         max_output_lead_ms: float,
         tail_ms: float = 0.0,
-        start_chunk_at_reply: bool = False,
+        should_start_chunk_at_reply: bool = False,
         input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -217,7 +217,7 @@ class SpeechVideoHooks(SessionHooks):
         self.render_lead = timeline_sample(render_lead_ms)
         self.max_output_lead = timeline_sample(max_output_lead_ms)
         self.tail = timeline_sample(tail_ms)
-        self.start_chunk_at_reply = start_chunk_at_reply
+        self.should_start_chunk_at_reply = should_start_chunk_at_reply
         self.clock = clock
         self.sessions: dict[SessionIdentity, SpeechSession] = {}
         # Note (Junnan Li): advance, next_chunk and next_work run with the lock held.
@@ -399,7 +399,7 @@ class SpeechVideoHooks(SessionHooks):
             ]
         if not unheard:
             replies.interrupt(turn, at=max(heard, session.cursor))
-        elif self.renderer.renders_again:
+        elif self.renderer.can_render_again:
             # note (ratish): The client drops a cut reply's frames it has not shown and holds its last picture, so the chunk the cut falls in is rendered again with the reply ended where the user heard it end.
             cut = max(heard, min(reply.start for reply in unheard))
             back = [
@@ -442,7 +442,7 @@ class SpeechVideoHooks(SessionHooks):
                     pass
             session.cursor = min(session.cursor, in_time)
             session.history = []
-            session.closes_mouth = was_on_screen
+            session.should_close_mouth = was_on_screen
             self.place(session)
 
     def user_position(self, session: SpeechSession) -> int:
@@ -453,7 +453,7 @@ class SpeechVideoHooks(SessionHooks):
 
     def speaks(self, session: SpeechSession, start: int) -> bool:
         return (
-            session.closes_mouth
+            session.should_close_mouth
             or session.replies.turn_at(
                 start - self.tail, self.tail + self.geometry.chunk_samples
             )
@@ -492,7 +492,7 @@ class SpeechVideoHooks(SessionHooks):
         )
         # Note (Junnan Li): The held frames up to the reply go out now, so the reply's first chunk starts on its first frame and the next one is on time.
         if (
-            self.start_chunk_at_reply
+            self.should_start_chunk_at_reply
             and upcoming is not None
             and session.replies.turn_at(
                 session.cursor - self.tail, self.tail + upcoming - session.cursor
@@ -584,7 +584,7 @@ class SpeechVideoHooks(SessionHooks):
             ),
         )
         session.cursor = start + geometry.chunk_samples
-        session.closes_mouth = False
+        session.should_close_mouth = False
         # note (ratish): A chunk taken back renders again with the same window, so a finished reply stays until no chunk still in the history reads it.
         replies.drop_finished(session.history[0][0] - geometry.context_samples)
         return work
