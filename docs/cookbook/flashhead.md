@@ -12,6 +12,8 @@ The SoulX-FlashHead code and transformer weights are released under the Apache 2
 
 Install SGLang-Omni by following [Installation](../get_started/installation.md).
 
+For Intel GPUs, follow the [FlashHead XPU recipe](../other_platforms/installation_xpu.md#flashhead-avatar-rendering-stage-single-xpu).
+
 The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` runs on 2× H100:
 
 | GPU | Runs | Measured memory |
@@ -105,6 +107,29 @@ Measured on 2× H200 with the bundled profile, the `flashhead` stage sharing GPU
 | One Session, frames late against the reply's voice | none |
 | Two Sessions whose 20 s replies start together | 0 to 6 of a reply's frames up to 0.20 s late |
 | Three and four Sessions whose 20 s replies start together | frames up to 0.53 s and 0.86 s late through the reply |
+
+## Intel CPU
+
+The stage holds no accelerator code of its own and takes its device from the platform layer, so the [CPU installation](../other_platforms/installation_cpu.md) runs the FlashHead Lite transformer, the LTX-Video VAE and wav2vec2 on CPU with no stage option to change. The Docker image already carries `diffusers`, which the VAE is loaded through, from its SGLang CPU base; the manual install builds SGLang without the `diffusion` extra that pins it, so add it there. It declares no torch dependency, so it cannot replace the CPU build:
+
+```bash
+pip install diffusers==0.37.0
+```
+
+There is no CPU launch path yet: the bundled profile's chat, ASR and TTS services need an accelerator, and the cascade refuses a profile whose only node is `speech_video`, so `sgl-omni serve` cannot start the stage on its own. The numbers below come from driving the stage in process through its own factory and session hooks, with a portrait and one recorded reply.
+
+A chunk takes far longer on CPU than the 960 ms of speech it covers, so a reply's frames arrive long after its voice, and the realtime cascade and the playground need an accelerator. Measured on one 2-socket Intel Xeon 6980P (256 cores, AMX bf16) with torch 2.14.0+cpu, the host shared with other jobs:
+
+| Metric | Value |
+|---|---|
+| Weights read from the Hugging Face cache | 8.2 GB |
+| Model load | 2.7 s |
+| Warm-up, the stage's two chunks, warm `torch.compile` cache | 84 s |
+| Warm-up, cold `torch.compile` cache | 168 s |
+| Render time per 960 ms chunk (24 frames), after a run's first | 24.2 to 38.8 s observed, median 27 to 35 s |
+| Peak resident memory of the stage | 10.8 GB |
+
+`torch.compile` earns its warm-up on CPU as well, where only the graph replay `reduce-overhead` asks for goes unused: interleaved runs of four chunks each measured a median 27 to 35 s per chunk compiled against 43 to 49 s eager.
 
 ## Troubleshooting
 

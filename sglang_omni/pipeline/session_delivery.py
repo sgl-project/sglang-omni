@@ -11,6 +11,7 @@ from dataclasses import replace
 from sglang_omni.proto.session import OutputChunk, wire_size
 from sglang_omni.proto.streams import (
     AUDIO_FORMATS,
+    PCM16_STEREO,
     PCM_F32,
     TURN_DONE,
     TURN_INTERRUPTED,
@@ -31,7 +32,7 @@ def split_audio(
     """The first head_ms of an audio chunk and the rest, cut on a sample boundary, or None when head_ms holds no whole sample; the two sizes add up to `size`."""
     payload = output.payload
     assert isinstance(payload, bytes)
-    sample_bytes = 4 if output.format == PCM_F32 else 2
+    sample_bytes = 4 if output.format in (PCM_F32, PCM16_STEREO) else 2
     cut = (
         int(len(payload) * head_ms / output.duration_ms) // sample_bytes * sample_bytes
     )

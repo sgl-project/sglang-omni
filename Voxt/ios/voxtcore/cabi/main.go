@@ -23,15 +23,22 @@ import (
 
 var calls voxtcore.Calls
 
+func goString(p *C.char) string {
+	if p == nil {
+		return ""
+	}
+	return C.GoString(p)
+}
+
 //export VoxtCoreCall
 func VoxtCoreCall(id, method, params *C.char) *C.char {
-	reply := calls.Call(C.GoString(id), C.GoString(method), []byte(C.GoString(params)))
+	reply := calls.Call(goString(id), goString(method), []byte(goString(params)))
 	return C.CString(string(reply))
 }
 
 //export VoxtCoreCancel
 func VoxtCoreCancel(id *C.char) C.int {
-	if calls.Cancel(C.GoString(id)) {
+	if calls.Cancel(goString(id)) {
 		return 1
 	}
 	return 0

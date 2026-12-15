@@ -780,16 +780,16 @@ def test_only_tts_workloads_accept_evaluator_options(
         pytest.param("0", [*REQUIRED, "--", "--repeats", "1"], id="client-repeats"),
         pytest.param(
             "0",
-            [*REQUIRED, "--", "--max-concurrency", "16"],
+            [*REQUIRED, "--", "--concurrency", "16"],
             id="client-concurrency-alias",
         ),
         pytest.param(
             "0",
-            [*REQUIRED, "--", "--max-concurrency=16"],
+            [*REQUIRED, "--", "--concurrency=16"],
             id="client-concurrency-alias-equals",
         ),
         pytest.param(
-            "0", [*REQUIRED, "--", "--max-conc", "16"], id="client-flag-abbreviation"
+            "0", [*REQUIRED, "--", "--concurr", "16"], id="client-flag-abbreviation"
         ),
         pytest.param(
             "0",

@@ -271,19 +271,19 @@ own seed and position, never on its batch neighbours.
 ## Benchmarking
 
 MOSS-TTS-Local clones from each prompt (`--ref-format references`) and estimates a per-sample
-duration with `--token-count auto`. Run at `--max-concurrency 16`.
+duration with `--token-count auto`. Run at `--concurrency 16`.
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5 --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+    --model OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5 \
     --ref-format references \
     --token-count auto \
     --output-dir results/moss_tts_en \
-    --lang en --max-concurrency 16
+    --concurrency 16
+python -m benchmarks score results/moss_tts_en --metrics wer
 ```
 
-Use `--lang zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
+Use `tts/seedtts-zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
 
 ## Evaluation Benchmarks
 
