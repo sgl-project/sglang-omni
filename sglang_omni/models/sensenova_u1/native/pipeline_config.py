@@ -43,6 +43,11 @@ def check_tensor_parallel_size(
         raise ValueError(
             "SenseNova tensor parallelism requires a dense language backbone."
         )
+    elif language_config.tie_word_embeddings:
+        raise ValueError(
+            "SenseNova tensor parallelism requires separate embedding and LM head "
+            "weights (tie_word_embeddings=False)."
+        )
     else:
         pass
     # note (Wes): The embedding splits its rows after padding them to a multiple of 64; the LM head splits the vocabulary unpadded.

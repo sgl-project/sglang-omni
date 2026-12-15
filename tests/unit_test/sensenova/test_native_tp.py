@@ -20,6 +20,7 @@ from sglang.multimodal_gen.runtime.distributed import (
     init_distributed_environment,
     initialize_model_parallel,
 )
+from sglang.multimodal_gen.runtime.loader import fsdp_load
 from sglang.multimodal_gen.runtime.managers.scheduler import Scheduler
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.server_args import ServerArgs, set_global_server_args
@@ -149,8 +150,21 @@ def check_tp_generation(
                 sequence_parallel_degree=1,
                 backend="gloo",
             )
-            pipeline = SenseNovaU1Pipeline(str(checkpoint), args)
+            with patch.object(
+                fsdp_load,
+                "safetensors_weights_iterator",
+                wraps=fsdp_load.safetensors_weights_iterator,
+            ) as full_checkpoint_iterator:
+                pipeline = SenseNovaU1Pipeline(str(checkpoint), args)
+            full_checkpoint_iterator.assert_not_called()
             stage = pipeline.get_stage("sensenova_u1_generation_stage")
+            full_embedding = reference.model.language_model.model.embed_tokens.weight
+            torch.testing.assert_close(
+                stage.model.language_model.model.embed_tokens.weight,
+                full_embedding.chunk(tp_size)[rank],
+                rtol=0,
+                atol=0,
+            )
             mlp = stage.model.language_model.model.layers[0].mlp_mot_gen
             reference_mlp = reference.model.language_model.model.layers[0].mlp_mot_gen
             mlp._pack_npu_gate_up_weights()  # noqa: leading-underscore -- exercise Ascend weight packing on a real shard.

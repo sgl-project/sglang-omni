@@ -410,6 +410,18 @@ def test_tensor_parallel_startup_rejects_moe_backbone() -> None:
         check_tensor_parallel_size(NEOMoELLMConfig(num_experts=8), 2)
 
 
+def test_tensor_parallel_startup_rejects_tied_embeddings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tied checkpoints can omit the LM head weight required by the TP loader."""
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
+    server_args = startup_server_args(
+        tmp_path, RELEASED_LANGUAGE_WIDTHS | {"tie_word_embeddings": True}, 2, {}
+    )
+    with pytest.raises(ValueError, match="tie_word_embeddings"):
+        pipeline_config.SenseNovaU1PipelineConfig().validate_server_args(server_args)
+
+
 @pytest.mark.parametrize(
     ("tp_size", "error"), [(1, None), (2, "Intel XPU requires tp_size=1")]
 )

@@ -255,6 +255,10 @@ class TensorParallelSenseNovaModel(NEOChatModel):
             language.hidden_size,
             padding_size=DEFAULT_VOCAB_PADDING_SIZE,
         )
+        # note (Wes): Rank-local loading requires a transform even when the vocabulary rows are already in order.
+        embedding_weight = self.language_model.model.embed_tokens.weight
+        embedding_weight.rank_local_tp_shard_dim = 0
+        embedding_weight.rank_local_tp_weight_transform = torch.nn.Identity()
         self.language_model.lm_head = ColumnParallelProjection(
             language.hidden_size, language.vocab_size, bias=False, gather_output=True
         )
