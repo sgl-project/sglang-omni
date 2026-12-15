@@ -128,6 +128,7 @@ type taskSelection struct {
 type tasksModel struct {
 	items          []*taskItem // the newest first
 	sending        bool
+	sendingTo      string            // A new task is not in items until its first send succeeds.
 	sendingDraft   string            // words in flight, empty for Continue and Retry
 	problem        *taskFixViewState // why the last Send did not go, and what solves it
 	checkID        uint64            // Ignore checks superseded by a new check or a saved key.
@@ -170,6 +171,9 @@ func (a *app) taskKeyPressed() {
 func (a *app) taskListening() string {
 	if item := a.task(a.panel.current); item != nil && a.panel.open && a.panelVisible() {
 		return item.id
+	}
+	if a.tasks.sendingTo != "" {
+		return a.tasks.sendingTo
 	}
 	for _, item := range a.tasks.items {
 		if item.snap.State.Busy() {
@@ -538,6 +542,9 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, Selection: a.tasks.selection,
 		Now: now,
+	}
+	if input.To != "" && a.task(input.To) == nil {
+		input.To = "" // Keep the draft visible until its card exists.
 	}
 	for _, item := range a.tasks.items {
 		input.Items = append(input.Items, a.taskInput(item, now))

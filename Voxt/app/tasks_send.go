@@ -105,7 +105,7 @@ func (a *app) sendTask() {
 	if item == nil {
 		item = &taskItem{id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
-	a.tasks.sendingDraft = words
+	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
 	a.sayToTask(item, words, taskContext(a.tasks.selection))
 }
 
@@ -121,6 +121,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	a.tasks.sending, item.sending, a.tasks.problem = true, true, nil
 	private := !a.prefs.Privacy.KeepHistory
 	target, field := a.tasks.target, a.tasks.field
+	to, selection := a.tasks.to, a.tasks.selection
 	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
 	fresh := run == nil || item.snap.State == harness.Failed || item.asks != ask && !item.snap.State.Busy()
 	rests := !item.snap.State.Busy()
@@ -161,8 +162,19 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				err = item.run.SayWithBackup(words, context, backupDir)
 			}
 			draft := a.tasks.sendingDraft
-			a.tasks.sending, item.sending, a.tasks.sendingDraft = false, false, ""
+			a.tasks.sending, item.sending = false, false
+			a.tasks.sendingDraft, a.tasks.sendingTo = "", ""
 			if err != nil {
+				// The first words are still in the draft. Retry them where the user sent them.
+				if draft != "" {
+					a.tasks.target, a.tasks.field, a.tasks.selection = target, field, selection
+					if a.tasks.heardFor == item.id {
+						a.tasks.heardFor = to
+					}
+					if a.tasks.to != to {
+						a.talkToTask(to)
+					}
+				}
 				if !errors.Is(err, errTaskBlocked) {
 					a.tasks.problem = taskNotStarted(err)
 				}
