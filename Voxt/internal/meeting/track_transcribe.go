@@ -87,6 +87,7 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	}
 	m.mu.Lock()
 	merged := ta.Stereo != nil && m.mode == ModeMeeting
+	m.ownSpeakers = m.ownSpeakers || ta.Stereo != nil
 	if merged {
 		// Its streams after a pause or a restart keep the speakers' numbers.
 		ta.StreamReq.Speakers = m.id
@@ -218,6 +219,7 @@ func (tr *trackTranscriber) finish(ctx context.Context) error {
 		}
 		tr.mgr.mu.Unlock()
 		tr.mix.close()
+		tr.mgr.updateMergedLive("", "", tr.owner) // both tracks' live text was this stream's
 	}
 	if tr.live != nil {
 		tr.updateLive("")

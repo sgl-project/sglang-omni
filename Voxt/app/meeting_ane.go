@@ -247,7 +247,8 @@ func (a *app) warmMeetingANE() {
 // setMeetingPowerSaving turns power-saving meeting mode on or off. It turns on
 // only once the chosen model is installed and loaded (aneReady).
 func (a *app) setMeetingPowerSaving(on bool) {
-	if on && !a.aneReady() {
+	// A meeting keeps its route, so its speakers keep one labeller.
+	if a.meetSnap.State.Active() || on && !a.aneReady() {
 		a.loadSettingsForm() // the switch shows the setting again
 		return
 	}

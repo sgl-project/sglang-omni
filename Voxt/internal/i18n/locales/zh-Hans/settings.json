@@ -491,5 +491,6 @@
   "Meetings are recognised on the Neural Engine with Cohere Transcribe 2, and Nemotron 3 tells the speakers apart. This uses less power than running the speech model on the GPU. The dictionary is not used, so names and terms are recognised less accurately. For a more accurate transcript, choose Reprocess with the speech model in the meeting's ••• menu.": "会议改在神经网络引擎上用 Cohere Transcribe 2 转写，由 Nemotron 3 区分说话人，比在 GPU 上运行语音识别模型更省电。不使用词典，人名和术语更容易出错。需要更准确的转录稿时，在会议的 ••• 菜单里选“用语音识别模型重新整理”。",
   "Downloading a model also downloads Nemotron 3 (%s), which tells the speakers apart.": "下载模型时会同时下载 Nemotron 3（%s），用来区分说话人。",
   "Downloading Nemotron 3, which tells the speakers apart (%s)…": "正在下载用来区分说话人的 Nemotron 3（%s）…",
-  "Could not download Nemotron 3, which tells the speakers apart: %s": "无法下载用来区分说话人的 Nemotron 3：%s"
+  "Could not download Nemotron 3, which tells the speakers apart: %s": "无法下载用来区分说话人的 Nemotron 3：%s",
+  "Power-saving meeting mode can be changed once the current meeting ends.": "当前会议结束后才能切换省电会议模式。"
 }

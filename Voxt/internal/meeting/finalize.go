@@ -39,10 +39,9 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	if err != nil {
 		return err
 	}
-	if cfg.keepLive {
-		// The live transcript is the final one: the meeting is only filed.
+	if cfg.keepLive { // the live transcript is the final one: the meeting is only filed
 		if err := (voicePass{}).save(ctx, cfg, current, previous, nil); err != nil {
-			return err
+			return errors.Join(err, cfg.Store.InterruptMatching(ctx, current, retryAudioUntil(cfg, current)))
 		}
 		return applyAudioRetention(ctx, cfg, current, mode)
 	}
@@ -51,8 +50,7 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		live = nil
 	}
 	var kept []Segment
-	// A meeting can end in subtitles after earlier rows have acquired names.
-	// A merged meeting keeps its live lines through its pieces (live.take).
+	// A meeting can end in subtitles after earlier rows have acquired names; a merged one keeps them through live.take.
 	if cfg.preserveLiveSpeakers && slices.Contains(sources, SourceSystem) && !live.isMerged() {
 		kept = labeledSystemTrack(previous)
 	}
@@ -172,11 +170,12 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		// Echo detection compares consecutive words, including across restored turns.
 		slices.SortStableFunc(sys, bySegmentStart)
 	}
+	if !live.isMerged() {
+		clear(heads) // only a merged meeting's live lines keep the stream's speakers
+	}
+	voices.head = heads[SourceSystem]
 	if micOK && len(sys) > 0 {
-		n := 0
-		if live.isMerged() {
-			n = min(heads[SourceMic], len(mic))
-		}
+		n := min(heads[SourceMic], len(mic))
 		done[SourceMic] = append(mic[:n:n], dropEchoes(mic[n:], sys)...)
 	}
 	if first == nil {

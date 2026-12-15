@@ -39,6 +39,8 @@ type settingsExperimentalStateInput struct {
 	ANEBin    bool
 	// ANESpeakers: the loaded engine has Nemotron 3.
 	ANESpeakers bool
+	// MeetingActive: a meeting is on, so Power-saving's switch waits for it to end.
+	MeetingActive bool
 }
 
 func buildSettingsExperimentalViewState(translator *i18n.Translator, input settingsExperimentalStateInput) settingsExperimentalViewState {

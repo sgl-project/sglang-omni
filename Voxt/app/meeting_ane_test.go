@@ -155,6 +155,12 @@ func TestPowerSavingSwitchWaitsForModel(t *testing.T) {
 	if !a.prefs.Features.Meeting.PowerSaving || a.meetingANE() == nil || e.Diar == "" {
 		t.Fatal("ready model with Nemotron 3: the switch did not turn on")
 	}
+	a.meetSnap.State = meeting.StatePaused // a meeting keeps its route and its speaker labeller
+	a.setMeetingPowerSaving(false)
+	if !a.prefs.Features.Meeting.PowerSaving {
+		t.Fatal("turned off during a meeting")
+	}
+	a.meetSnap.State = meeting.StateIdle
 	a.aneMu.Lock()
 	a.aneFailed = a.aneEng
 	a.aneMu.Unlock()
@@ -256,6 +262,9 @@ func TestPowerSavingRow(t *testing.T) {
 	}
 	if r := row(on); !r.On || !r.ModelLocked || !strings.HasPrefix(r.LockNote, "Using 2B.") || r.Status != "Meetings are recognised on the Neural Engine." {
 		t.Errorf("ready, on: %+v", r)
+	}
+	if r := row(func(c *settingsExperimentalStateInput) { on(c); c.MeetingActive = true }); !r.Locked || !strings.Contains(r.Status, "current meeting ends") {
+		t.Errorf("during a meeting: %+v", r)
 	}
 }
 

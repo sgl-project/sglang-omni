@@ -24,26 +24,29 @@ type Manager struct {
 	// there).
 	modeStarted func()
 
-	voice      *voiceRun
-	acoustic   acousticSpeakers
-	speakers   speakerTracker
-	mu         sync.Mutex
-	id         string
-	seq        int64
-	mode       Mode
-	state      State
-	snap       Snapshot
-	timeline   *Timeline
-	heard      time.Duration // the timeline's time at the last sound (Snapshot.Quiet)
-	archive    *Archive
-	mix        *mixer // a merged meeting's (TrackASR.Stereo), nil otherwise
-	cancel     context.CancelFunc
-	runCtx     context.Context
-	tracks     map[Source]*track
-	trackFails map[Source]int
-	jobGen     int
-	segIdx     int
-	segWrites  sync.WaitGroup // segments on their way to the store
+	voice    *voiceRun
+	acoustic acousticSpeakers
+	speakers speakerTracker
+	mu       sync.Mutex
+	id       string
+	seq      int64
+	mode     Mode
+	state    State
+	snap     Snapshot
+	timeline *Timeline
+	heard    time.Duration // the timeline's time at the last sound (Snapshot.Quiet)
+	archive  *Archive
+	mix      *mixer // a merged meeting's (TrackASR.Stereo), nil otherwise
+	// ownSpeakers: the meeting is on Power-saving's route (TrackASR.Stereo),
+	// whose merged stream names the speakers; the live speaker model stays off.
+	ownSpeakers bool
+	cancel      context.CancelFunc
+	runCtx      context.Context
+	tracks      map[Source]*track
+	trackFails  map[Source]int
+	jobGen      int
+	segIdx      int
+	segWrites   sync.WaitGroup // segments on their way to the store
 	// compressing are the kept recordings being compressed (compressLater).
 	compressing sync.WaitGroup
 	translator  *LiveTranslator
@@ -109,7 +112,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	// A timed-out track can outlive an interrupted meeting; it must not own the new archive or transcript.
 	m.tracks = map[Source]*track{}
-	m.mix = nil
+	m.mix, m.ownSpeakers = nil, false
 	started := m.cfg.Now()
 	id := core.NewID(started)
 	m.id = id

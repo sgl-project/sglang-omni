@@ -79,7 +79,7 @@ func powerSavingSettings(c *ui.Context, state powerSavingViewState, actions sett
 func powerSavingRows(c *ui.Context, state powerSavingViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
 	t := c.Theme()
 	settingRowNoteTip(c, "ex-power-saving", i18n.T("Power-saving meeting mode (experimental)"), i18n.T("Meetings are recognised on the Neural Engine with Cohere Transcribe 2, and Nemotron 3 tells the speakers apart. This uses less power than running the speech model on the GPU. The dictionary is not used, so names and terms are recognised less accurately. For a more accurate transcript, choose Reprocess with the speech model in the meeting's ••• menu."), state.Status, func() {
-		if ui.Switch(c.Key("ex-power-saving-switch"), &local.powerSaving).Label(i18n.T("Power-saving meeting mode (experimental)")).Disabled(!state.On && !state.CanTurnOn).Changed() {
+		if ui.Switch(c.Key("ex-power-saving-switch"), &local.powerSaving).Label(i18n.T("Power-saving meeting mode (experimental)")).Disabled(state.Locked || !state.On && !state.CanTurnOn).Changed() {
 			actions.setMeetingPowerSaving(local.powerSaving)
 		}
 	})

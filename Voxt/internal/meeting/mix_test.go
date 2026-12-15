@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -286,38 +287,52 @@ func TestMergedLiveLines(t *testing.T) {
 	}
 }
 
-// TestMergedMeetingRunsOneSpeakerLabeller: a merged meeting's stream names the
-// speakers, so the live speaker model never starts in it, and a settings
-// change does not clear the stream's labels. Any other meeting starts it.
-func TestMergedMeetingRunsOneSpeakerLabeller(t *testing.T) {
-	for _, merged := range []bool{false, true} {
+// TestPowerSavingRunsOneSpeakerLabeller: a Power-saving meeting
+// (TrackASR.Stereo) names its speakers in the merged stream, so the live
+// speaker model never starts in it, even when it turns full after subtitles
+// without a mixer, and a settings change does not clear the stream's labels.
+// A meeting on the speech model starts it.
+func TestPowerSavingRunsOneSpeakerLabeller(t *testing.T) {
+	for _, ane := range []bool{false, true} {
+		m, _, _ := liveFixture(t, settings.MeetingTuning{})
 		model := &voiceTestModel{ready: make(chan struct{}), entered: make(chan struct{}, 1)}
-		m := NewManager(Config{SpeakerModel: model, Settings: func() settings.Meeting { return settings.Meeting{LiveSpeakers: true} }})
-		m.mode, m.state = ModeMeeting, StateRecording
+		m.cfg.SpeakerModel = model
+		m.cfg.Settings = func() settings.Meeting { return settings.Meeting{LiveSpeakers: true} }
+		if ane {
+			asrFor := m.cfg.ASR
+			m.cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+				ta, err := asrFor(ctx, src)
+				ta.Stereo = &liveFakeStreamer{}
+				return ta, err
+			}
+		}
+		m.mode, m.state = ModeSubtitles, StateRecording
 		m.snap = Snapshot{State: StateRecording, LiveSpeakers: map[Source]string{SourceSystem: "s1"}}
 		m.timeline = newTimeline(time.Now, time.Now())
-		if merged {
-			m.mix = newMixer()
+		if _, err := m.newTrackTranscriber(context.Background(), SourceSystem, "j1", nil); err != nil {
+			t.Fatal(err)
 		}
+		m.mode = ModeMeeting // turned full: the system track keeps its own stream, no mixer
 		m.mu.Lock()
 		run := m.speakerRunLocked()
 		m.mu.Unlock()
 		if run != nil {
 			run.close()
 		}
-		if (run == nil) != merged {
-			t.Fatalf("merged %t: speaker model started %t", merged, run != nil)
+		if (run == nil) != ane || m.mix != nil {
+			t.Fatalf("Power-saving %t: speaker model started %t", ane, run != nil)
 		}
 		m.RefreshLiveSpeakers()
-		if got := m.Current().LiveSpeakers[SourceSystem]; (got == "s1") != merged {
-			t.Errorf("merged %t: live speaker after a settings change = %q", merged, got)
+		if got := m.Current().LiveSpeakers[SourceSystem]; (got == "s1") != ane {
+			t.Errorf("Power-saving %t: live speaker after a settings change = %q", ane, got)
 		}
 	}
 }
 
 // TestMergedFinalPassKeepsLiveSpeakers: the final pass of a merged meeting
 // keeps its live lines and the numbers the stream gave them, so names saved
-// by number stay on the same voice; only the audio after them is recognised.
+// by number stay on the same voice, a short reply's and overlapping voices'
+// too; only the audio after them is recognised.
 func TestMergedFinalPassKeepsLiveSpeakers(t *testing.T) {
 	m, file, _ := liveFixture(t, settings.MeetingTuning{})
 	cfg := m.cfg
@@ -325,7 +340,7 @@ func TestMergedFinalPassKeepsLiveSpeakers(t *testing.T) {
 	cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true} }
 	cfg.preserveLiveSpeakers = true
 	ctx := context.Background()
-	mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: toStoreMode(ModeMeeting), Audio: "m1", Speakers: `{"s2":"Alice"}`})
+	mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: toStoreMode(ModeMeeting), Audio: "m1", Speakers: `{"s2":"Alice","s3":"Bob"}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,15 +348,17 @@ func TestMergedFinalPassKeepsLiveSpeakers(t *testing.T) {
 	lines := []Segment{
 		{Source: SourceSystem, Speaker: "s1", Start: 0, End: 4 * s, Text: "first"},
 		{Source: SourceSystem, Speaker: "s2", Start: 4 * s, End: 8 * s, Text: "second"},
-		{Source: SourceMic, Speaker: "me", Start: 8 * s, End: 10 * s, Text: "mine"},
+		{Source: SourceSystem, Speaker: "s3", Start: 8 * s, End: 8400 * time.Millisecond, Text: "ok"},
+		{Source: SourceMic, Speaker: "me", Start: 8400 * time.Millisecond, End: 10 * s, Text: "mine"},
 		{Source: SourceSystem, Speaker: "s1", Start: 10 * s, End: 14 * s, Text: "first again"},
+		{Source: SourceSystem, Speaker: "s2", Start: 13600 * time.Millisecond, End: 15 * s, Text: "over it"},
 	}
 	l := &livePieces{meeting: "m1", merged: true, tracks: map[Source]*pieceTrack{SourceSystem: {}}}
 	var rows []store.MeetingSegment
 	for i, seg := range lines {
 		l.add(seg)
 		row := segmentToStore(seg, seg.Source)
-		row.Idx = i
+		row.Idx, row.Final = i, false // as the live pieces wrote them
 		rows = append(rows, row)
 	}
 	if err := cfg.Store.AppendSegments(ctx, mt.Seq, rows); err != nil {
@@ -364,18 +381,84 @@ func TestMergedFinalPassKeepsLiveSpeakers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"first": "s1", "second": "s2", "mine": "me", "first again": "s1"}
+	want := map[string]string{"first": "s1", "second": "s2", "ok": "s3", "mine": "me", "first again": "s1", "over it": "s2"}
 	for _, row := range got {
 		if w, ok := want[row.Text]; ok {
 			if row.Speaker != w {
 				t.Errorf("%q by %q, want %q", row.Text, row.Speaker, w)
 			}
 			delete(want, row.Text)
-		} else if row.StartMS < 13000 {
+		} else if row.StartMS < 14000 {
 			t.Errorf("%q at %d ms: audio the live lines cover was recognised again", row.Text, row.StartMS)
 		}
 	}
 	if len(want) != 0 || calls(file) == 0 {
 		t.Errorf("live lines lost %v; the rest recognised %d times", want, calls(file))
+	}
+}
+
+// refusingStore turns every matched save away, as a concurrent rename does.
+type refusingStore struct{ store.Meetings }
+
+func (refusingStore) SaveMatchedTracks(context.Context, store.Meeting, []store.MeetingSegment, map[store.SegmentSource]store.MatchedTrack) (bool, error) {
+	return false, nil
+}
+
+// TestKeepLiveRetriesAfterAConcurrentEdit: when Keep the live transcript
+// cannot file the meeting (a rename landed meanwhile), the meeting is left to
+// retry with its recording, not stuck finishing.
+func TestKeepLiveRetriesAfterAConcurrentEdit(t *testing.T) {
+	m, _, _ := liveFixture(t, settings.MeetingTuning{})
+	cfg := m.cfg
+	cfg.Dir = t.TempDir()
+	cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true} }
+	cfg.keepLive = true
+	ctx := context.Background()
+	mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: toStoreMode(ModeMeeting), Audio: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := cfg.Store
+	cfg.Store = refusingStore{real}
+	if err := FinalizePass(ctx, cfg, mt, nil); !errors.Is(err, ErrFinalizeRetry) {
+		t.Fatalf("FinalizePass = %v, want a retry", err)
+	}
+	got, _, err := real.Meeting(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.MeetingInterrupted || got.Audio != "m1" {
+		t.Errorf("status %s, audio %q; want interrupted with its recording", got.Status, got.Audio)
+	}
+}
+
+// TestMergedStreamEndClearsLiveText: when the merged stream ends (a pause, or
+// a switch to one track), both tracks' live text and the stream's speakers go.
+func TestMergedStreamEndClearsLiveText(t *testing.T) {
+	m, _, _ := liveFixture(t, settings.MeetingTuning{})
+	stereo := &liveFakeStreamer{partial: "mine"}
+	asrFor := m.cfg.ASR
+	m.cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+		ta, err := asrFor(ctx, src)
+		ta.Stereo, ta.SentencePieces = stereo, true
+		return ta, err
+	}
+	m.mode = ModeMeeting
+	m.timeline = newTimeline(time.Now, time.Now())
+	m.tracks = map[Source]*track{SourceSystem: {src: SourceSystem}}
+	ctx := context.Background()
+	tx, err := m.newTrackTranscriber(ctx, SourceSystem, "j1", m.tracks[SourceSystem])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stereo.streams[0].events <- asr.Event{Kind: asr.EventPartial, Text: "mine", Result: asr.Result{Segments: []asr.SpeakerSegment{{Speaker: "me"}}}}
+	m.mix.add(SourceMic, speechPCM(time.Second, asr.SampleRate), int64(samplesAt(time.Second)))
+	m.mix.add(SourceSystem, silencePCM(time.Second, asr.SampleRate), int64(samplesAt(time.Second)))
+	if s := m.Current(); s.Live[SourceMic] == "" || !s.StreamSpeakers {
+		t.Fatalf("no live text of mine: %+v", s)
+	}
+	_ = tx.finish(ctx)
+	if s := m.Current(); len(s.Live) != 0 || len(s.LiveSpeakers) != 0 || s.StreamSpeakers {
+		t.Errorf("after the stream: live %v, speakers %v, stream's %t", s.Live, s.LiveSpeakers, s.StreamSpeakers)
 	}
 }

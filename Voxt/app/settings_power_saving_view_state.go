@@ -18,6 +18,8 @@ type powerSavingViewState struct {
 	// CanTurnOn: the chosen model is installed and loaded, so the switch
 	// can be turned on. The switch can always be turned off.
 	CanTurnOn bool `json:"can_turn_on,omitempty"`
+	// Locked: a meeting is on; its speakers keep one labeller, so the switch waits for it to end.
+	Locked bool `json:"locked,omitempty"`
 	// ModelLocked: the switch is on, so the model cannot be changed;
 	// LockNote names the model in use and how to change it.
 	ModelLocked bool   `json:"model_locked,omitempty"`
@@ -115,6 +117,10 @@ func buildPowerSavingViewState(translator *i18n.Translator, input settingsExperi
 	default:
 		state.CanTurnOn = true
 		state.Status = translator.T("The model is ready. Turn on power-saving meeting mode to use it.")
+	}
+	if input.MeetingActive {
+		state.Locked = true
+		state.Status = translator.T("Power-saving meeting mode can be changed once the current meeting ends.")
 	}
 	return state
 }

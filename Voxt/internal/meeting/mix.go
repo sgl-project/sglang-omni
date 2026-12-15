@@ -189,7 +189,7 @@ func (m *Manager) updateMergedLive(text, speaker string, expected *track) {
 		live[src] = text
 		speakers[src] = speaker
 	}
-	m.snap.Live, m.snap.LiveSpeakers, m.snap.StreamSpeakers = live, speakers, true
+	m.snap.Live, m.snap.LiveSpeakers, m.snap.StreamSpeakers = live, speakers, text != ""
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s)
