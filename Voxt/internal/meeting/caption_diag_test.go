@@ -3,10 +3,13 @@ package meeting
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
@@ -77,5 +80,52 @@ func TestNextMeetingForgetsTheLastOnesLanguageAndCounts(t *testing.T) {
 	defer m.mu.Unlock()
 	if m.diag.queued != 0 || m.diag.track(SourceMic).errors != 0 {
 		t.Fatalf("diagnostics carried over: %+v", m.diag)
+	}
+}
+
+type textChat struct{}
+
+func (textChat) Chat(context.Context, llm.Request) (llm.Response, error) {
+	return llm.Response{Text: `{"text":"a","translation":"b"}`}, nil
+}
+
+// A presentation logs its diagnostics line while it records.
+func TestPresentationLogsDiagnostics(t *testing.T) {
+	was := captionDiagEvery
+	captionDiagEvery = 10 * time.Millisecond
+	t.Cleanup(func() { captionDiagEvery = was })
+	ctx := context.Background()
+	db, err := sqlitestore.Open(ctx, filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	lines := make(chan string, 64)
+	m := NewManager(Config{Mic: &idleMic{}, Store: db.Meetings(), Dir: t.TempDir(),
+		Log: func(line string) {
+			select {
+			case lines <- line:
+			default:
+			}
+		},
+		LLM:       func(context.Context, string) (SummaryChat, error) { return textChat{}, nil },
+		Settings:  func() settings.Meeting { return settings.Meeting{NoAutoSummary: true} },
+		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		FreeSpace: func(string) (int64, error) { return diskMinStartBytes + 1, nil }})
+	id, err := m.Start(ctx, StartRequest{Mode: ModeRecording, CaptionTarget: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Finish(ctx, id)
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case line := <-lines:
+			if strings.Contains(line, "captions: mic[") {
+				return
+			}
+		case <-deadline:
+			t.Fatal("no diagnostics line")
+		}
 	}
 }

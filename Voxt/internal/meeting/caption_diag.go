@@ -9,8 +9,9 @@ import (
 
 // A presentation logs when each step of its captions last ran, so a trial
 // whose captions stop names the step that stopped. No caption text.
+var captionDiagEvery = 30 * time.Second // a var: tests shorten it
+
 const (
-	captionDiagEvery = 30 * time.Second
 	// loudDBFS is a level above a quiet room's: the track hears something.
 	loudDBFS = -50
 	// trackErrorLogEvery logs a track's first recognition error, then one in this many.
