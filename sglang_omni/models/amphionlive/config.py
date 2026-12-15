@@ -14,21 +14,30 @@ from sglang_omni.config.schema import (
     FactoryArgs,
     PipelineConfig,
     PlacementConfig,
+    SessionControlEdgeConfig,
+    SessionNodeConfig,
     StageConfig,
 )
 from sglang_omni.models.amphionlive.frame_payloads import (
+    AMPHIONLIVE_OUTPUT_FORMAT,
     MAX_SPEECH_GRACE_FRAMES,
     OUTPUT_SAMPLE_RATE_HZ,
+    TALKER_SPEAKING_CONTROL_TYPE,
 )
 from sglang_omni.models.amphionlive.prompt_layout import SessionMode
 from sglang_omni.models.amphionlive.prompt_profiles import PromptLanguage
 from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES, YieldReadoutMode
+from sglang_omni.proto.streams import INTERRUPT
 
 AMPHIONLIVE_ARCHITECTURE = "AmphionLiveForConditionalGeneration"
 AMPHIONLIVE_PACKAGE = "sglang_omni.models.amphionlive"
 PERCEPTION_STAGE = "perception"
 THINKER_STAGE = "thinker"
 TALKER_STAGE = "talker"
+FRAME_OUTPUT_STAGE = "frame_out"
+VOCODER_STAGE = "vocoder"
+SPEECH_FRAME_FORMAT = "amphionlive.frame"
+TOOL_REJECTION_FORMAT = "amphionlive.tool_rejected"
 
 DEFAULT_MAX_SESSIONS = 1
 DEFAULT_ODE_STEPS = 10
@@ -116,7 +125,7 @@ def build_amphionlive_stages(
     thinker_gpu_memory_fraction: float,
     talker_gpu_memory_fraction: float = TALKER_GPU_MEMORY_FRACTION_9B,
 ) -> list[StageConfig]:
-    """Create the three-stage Perception -> Thinker -> Talker session pipeline."""
+    """Separate input acknowledgement from reply synthesis across three processes."""
     return [
         StageConfig(
             name=PERCEPTION_STAGE,
@@ -135,15 +144,29 @@ def build_amphionlive_stages(
             factory_path=f"{AMPHIONLIVE_PACKAGE}.engine_builder.create_thinker_scheduler",
             factory=FactoryArgs(dtype="bfloat16"),
             engine=EngineArgs(enable_torch_compile=False),
-            next=TALKER_STAGE,
+            next=FRAME_OUTPUT_STAGE,
         ),
         StageConfig(
+            name=FRAME_OUTPUT_STAGE,
+            process=THINKER_STAGE,
+            factory_path=f"{AMPHIONLIVE_PACKAGE}.frame_out.create_frame_output",
+            terminal=True,
+        ),
+        EngineStageConfig(
             name=TALKER_STAGE,
             process=TALKER_STAGE,
             gpu=0,
             gpu_memory_fraction=talker_gpu_memory_fraction,
-            factory_path=f"{AMPHIONLIVE_PACKAGE}.talker.create_talker_scheduler",
+            factory_path=f"{AMPHIONLIVE_PACKAGE}.talker_engine.create_speech_engine",
             factory=FactoryArgs(dtype="bfloat16"),
+            next=VOCODER_STAGE,
+            stream_to=[VOCODER_STAGE],
+        ),
+        StageConfig(
+            name=VOCODER_STAGE,
+            process=TALKER_STAGE,
+            gpu=0,
+            factory_path=f"{AMPHIONLIVE_PACKAGE}.vocoder.create_speech_vocoder",
             terminal=True,
         ),
     ]
@@ -180,6 +203,31 @@ class AmphionLivePipelineConfig(PipelineConfig):
     is_realtime_only: ClassVar[bool] = True
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         THINKER_STAGE: EngineStageConfig,
+        TALKER_STAGE: EngineStageConfig,
+    }
+    session_nodes: dict[str, SessionNodeConfig] = {
+        "input_route": SessionNodeConfig(
+            stages=[PERCEPTION_STAGE, THINKER_STAGE, FRAME_OUTPUT_STAGE],
+            inputs=[
+                "input",
+                SessionControlEdgeConfig(
+                    kind="control", source="input", event=TALKER_SPEAKING_CONTROL_TYPE
+                ),
+            ],
+        ),
+        "speech": SessionNodeConfig(
+            stages=[TALKER_STAGE, VOCODER_STAGE],
+            inputs=[
+                f"input_route:{SPEECH_FRAME_FORMAT}",
+                SessionControlEdgeConfig(
+                    kind="control", source="input_route", event=INTERRUPT, preempt=True
+                ),
+            ],
+        ),
+    }
+    session_publish: dict[str, list[str]] = {
+        "input_route": [TOOL_REJECTION_FORMAT],
+        "speech": [AMPHIONLIVE_OUTPUT_FORMAT],
     }
 
     model_path: str
@@ -229,16 +277,23 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "prefill_coalesce_wait_ms": self.coalesce_ms,
                 "server_args_overrides": server_args_overrides,
             }
+        elif stage_name == FRAME_OUTPUT_STAGE:
+            return {"max_open_sessions": self.max_sessions}
+        elif stage_name == VOCODER_STAGE:
+            return {
+                "max_open_sessions": self.max_sessions,
+                "enable_cuda_graph": self.enable_cuda_graph,
+                "output_sample_rate_hz": self.output_sample_rate_hz,
+                "enable_incremental_audio_vae": self.enable_incremental_audio_vae,
+                "lead_trim_ms": self.lead_trim_ms,
+            }
         elif stage_name == TALKER_STAGE:
             talker_kwargs: dict[str, JsonValue] = {
                 "max_open_sessions": self.max_sessions,
                 "ode_steps": self.ode_steps,
                 "dit_patch_capacity": self.dit_patch_capacity,
-                "output_sample_rate_hz": self.output_sample_rate_hz,
                 "default_voice": self.default_voice,
                 "enable_cuda_graph": self.enable_cuda_graph,
-                "enable_incremental_audio_vae": self.enable_incremental_audio_vae,
-                "lead_trim_ms": self.lead_trim_ms,
             }
             if self.decode.eos_threshold is not None:
                 talker_kwargs["eos_threshold"] = self.decode.eos_threshold

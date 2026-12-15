@@ -696,6 +696,8 @@ class DotsTTSFlowHead(nn.Module):
         guidance_scales: list[float],
         eos_thresholds: list[float],
         append_hidden: bool,
+        check_eos: list[bool] | None = None,
+        preroll_patches: dict[int, torch.Tensor] | None = None,
     ) -> list[DotsFlowStep]:
         if not self.is_batched:
             if len(states) != 1:
@@ -727,7 +729,17 @@ class DotsTTSFlowHead(nn.Module):
         for steps, method in zip(num_steps, ode_methods, strict=True):
             self.validate_request(num_steps=steps, ode_method=method)
         hidden = hidden_states[:, -1] if hidden_states.ndim == 3 else hidden_states
-        probabilities = self.eos_proj(hidden).softmax(dim=-1)[:, 1]
+        logits = self.eos_proj(hidden)
+        if check_eos is not None:
+            # note (yutong): Incremental replies compare the full-precision EOS probability.
+            logits = logits.float()
+            eos_thresholds = [
+                threshold if enabled else 1.0
+                for threshold, enabled in zip(eos_thresholds, check_eos, strict=True)
+            ]
+        else:
+            pass
+        probabilities = logits.softmax(dim=-1)[:, 1]
         eos_hits = probabilities.gt(probabilities.new_tensor(eos_thresholds))
         for row, state in enumerate(states):
             if state.suppress_first_eos_check and state.decoded_patches == 0:
@@ -740,7 +752,10 @@ class DotsTTSFlowHead(nn.Module):
         else:
             pass
         normalized = self.sample_patches(
-            slots, hidden_states=hidden, guidance_scales=guidance_scales
+            slots,
+            hidden_states=hidden,
+            guidance_scales=guidance_scales,
+            preroll_patches=preroll_patches,
         )
         latent_patches, feedback = self.encode_patches(slots, normalized)
         self.tail.note_decode_cycle()

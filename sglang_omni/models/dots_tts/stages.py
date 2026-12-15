@@ -510,6 +510,7 @@ def create_vocoder_executor(
     max_batch_size: int = 4,
     max_batch_wait_ms: int = 2,
     stream_slots: int = 16,
+    vocoder_class: type[DotsTTSStreamingVocoder] = DotsTTSStreamingVocoder,
     npu_decoder_precision: Literal["float32", "float16"] = "float32",
 ) -> DotsTTSStreamingVocoder:
     concrete_device = resolve_concrete_device(device, gpu_id)
@@ -534,7 +535,7 @@ def create_vocoder_executor(
         device=str(concrete_device),
         decoder_dtype=decoder_dtype,
     )
-    vocoder = DotsTTSStreamingVocoder(
+    vocoder = vocoder_class(
         codec,
         optimize=optimize,
         enable_streaming_audio_vae_cuda_graph=enable_streaming_audio_vae_cuda_graph,

@@ -43,13 +43,6 @@ class DotsTTSSGLangRequestData(SGLangARRequestData):
     chunk_id: int = 0
     control_token_id: int = 0
     engine_start_s: float = 0.0
-    is_incremental_session: bool = False
-    session_id: str = ""
-    max_audio_patches: int = 0
-    check_eos: bool = False
-    preroll_patches: tuple[torch.Tensor, ...] = ()
-    session_patch_index: int = 0
-    eos_reached: bool = False
 
 
 def build_native_request(
@@ -164,42 +157,6 @@ def build_sglang_dots_tts_request(
     )
 
 
-def build_incremental_dots_tts_request(
-    payload: StagePayload,
-    *,
-    session_id: str,
-    input_ids: list[int],
-    vocab_size: int,
-    control_token_id: int,
-    max_new_tokens: int,
-    state: DotsTTSState,
-    max_audio_patches: int,
-    check_eos: bool = False,
-    preroll_patches: tuple[torch.Tensor, ...] = (),
-) -> DotsTTSSGLangRequestData:
-    """Build one continuation unit of a streaming session that shares a flow slot."""
-    request = build_native_request(
-        payload.request_id, input_ids, vocab_size, max_new_tokens
-    )
-    return DotsTTSSGLangRequestData(
-        state=state,
-        stage_payload=payload,
-        req=request,
-        output_ids=request.output_ids,
-        input_ids=torch.tensor([list(input_ids)], dtype=torch.long),
-        max_new_tokens=int(max_new_tokens),
-        input_embeds_are_projected=True,
-        control_token_id=int(control_token_id),
-        engine_start_s=time.perf_counter(),
-        stream_metadata={"modality": "audio_latents", "stream": True},
-        is_incremental_session=True,
-        session_id=session_id,
-        max_audio_patches=int(max_audio_patches),
-        check_eos=bool(check_eos),
-        preroll_patches=tuple(preroll_patches),
-    )
-
-
 def build_stream_output(
     request_id: str,
     data: DotsTTSSGLangRequestData,
@@ -251,7 +208,6 @@ def apply_latent_result(data: DotsTTSSGLangRequestData) -> StagePayload:
 __all__ = [
     "DotsTTSSGLangRequestData",
     "apply_latent_result",
-    "build_incremental_dots_tts_request",
     "build_sglang_dots_tts_request",
     "build_stream_output",
 ]
