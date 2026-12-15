@@ -29,18 +29,21 @@ func (p *process) children() (children, error) {
 
 // A system process listing can block even after cancellation. The task
 // queue must stay responsive while the OS finishes reaping the scanner.
-func processTable(columns string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+func processTable() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	var out []byte
 	var err error
 	go func() {
-		out, err = exec.CommandContext(ctx, "/bin/ps", psFlags, "-o", columns).Output()
+		out, err = exec.CommandContext(ctx, "/bin/ps", psFlags, "-o", "pid=,ppid=,pgid=,state=,lstart=,ucomm=,command=").Output()
 		close(done)
 	}()
 	select {
 	case <-done:
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return out, err
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -51,7 +54,7 @@ func processTable(columns string) ([]byte, error) {
 // identify its supervisor (e.g. bash) in the same private command session.
 // Never extend ownership to a session that predates our first request.
 func (p *process) scan(owned map[int]bool) (children, error) {
-	out, err := processTable("pid=,ppid=,pgid=,state=,lstart=,ucomm=,command=")
+	out, err := processTable()
 	if err != nil {
 		return nil, fmt.Errorf("check task services: %w", err)
 	}

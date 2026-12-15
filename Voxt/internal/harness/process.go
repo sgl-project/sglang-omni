@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -292,24 +291,16 @@ func (p *process) close() {
 	}
 }
 
-// killAll kills a dsh that hangs, with all it started: its commands run in
-// groups of their own. They are the processes below it, and those with its
-// mark that were left by the one that started them.
+// Before a hung runtime exits, remember its known workers while their
+// parents are still present. close rechecks them with the normal service
+// ownership rules. A marker alone must never select an application.
 func (p *process) killAll() {
-	all, _ := processTable("pid=,ppid=,command=") // none: dsh alone
-	ours := map[string]bool{strconv.Itoa(p.cmd.Process.Pid): true}
-	for found := 0; found < len(ours); {
-		found = len(ours)
-		for line := range strings.Lines(string(all)) {
-			if f := strings.Fields(line); len(f) > 1 && (ours[f[1]] || slices.Contains(f, startedBy+p.dir)) {
-				ours[f[0]] = true
-			}
+	if p.existing != nil {
+		if all, err := p.children(); err == nil {
+			p.observed.Store(&all)
 		}
 	}
-	for one := range ours {
-		pid, _ := strconv.Atoi(one)
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-	}
+	_ = p.cmd.Process.Kill() // close waits for exit and cleans up the services.
 }
 
 // left reports whether the conversation still owns a service.
