@@ -16,22 +16,21 @@ from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.moss_speech.chat import AudioTokenEncoder, chat_rows
 from sglang_omni.models.moss_speech.fsm import (
-    AUDIO_PAD,
-    EOSP,
     IM_END,
-    MODALITY_PAD,
     TEXT_ENDOFTEXT,
-    TEXT_VOCAB,
     Mode,
     MossSamplingParams,
     initial_mode,
 )
-from sglang_omni.models.moss_speech.hf_config import MAX_CONTEXT_TOKENS
+from sglang_omni.models.moss_speech.hf_config import (
+    MAX_CONTEXT_TOKENS,
+    MossSpeechConfig,
+)
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.pipeline_state import DeclarativeStateBase, wire
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
-TTS_SYSTEM_PROMPT = "You are a helpful voice assistant. Answer the user's questions with spoken responses."
+SPOKEN_RESPONSE_PROMPT = "You are a helpful voice assistant. Answer the user's questions with spoken responses."
 
 
 class RequestValidationError(ValueError):
@@ -98,7 +97,8 @@ class MossSpeechState(DeclarativeStateBase):
     effective_seed: int = wire(0, codec="int")
     max_new_tokens: int = wire(0, codec="int")
     audio_codes: list[int] = wire(default_factory=list, codec="list")
-    reference_audio: str = wire("", codec="str")
+    reference_waveform: torch.Tensor | None = wire(None, codec="tensor_cpu")
+    reference_tokens: torch.Tensor | None = wire(None, codec="tensor_cpu")
 
 
 @dataclass
@@ -115,13 +115,19 @@ def preprocess_request(
     payload: StagePayload,
     tokenizer: PreTrainedTokenizerBase,
     audio_encoder: AudioTokenEncoder | None = None,
+    *,
+    config: MossSpeechConfig,
 ) -> StagePayload:
     request = payload.request
     is_chat = isinstance(request.inputs, list)
     output_modalities = request.metadata.get("output_modalities") or (
         ["text"] if is_chat else ["audio"]
     )
-    if request.metadata.get("task") not in (None, "tts"):
+    if request.metadata.get("task") == "tts":
+        raise RequestValidationError(
+            "MOSS-Speech answers questions. Use /v1/chat/completions for spoken replies."
+        )
+    elif request.metadata.get("task") is not None:
         raise RequestValidationError("unsupported task")
     elif output_modalities not in (["audio"], ["text"]):
         raise RequestValidationError("Select one text or audio output modality")
@@ -170,13 +176,13 @@ def preprocess_request(
                 reference_audio = prompt_reference_audio
         if not is_chat:
             if not text.strip():
-                raise RequestValidationError("TTS requires a non-empty text prompt")
+                raise RequestValidationError("A text prompt must not be empty")
             else:
                 conversation = [
                     {
                         "role": "system",
                         "content": (
-                            TTS_SYSTEM_PROMPT
+                            SPOKEN_RESPONSE_PROMPT
                             if output_modalities == ["audio"]
                             else "You are a helpful assistant. Respond with text outputs."
                         ),
@@ -188,7 +194,7 @@ def preprocess_request(
         if output_modalities == ["audio"] and (
             reference_audio is None or not reference_audio.strip()
         ):
-            raise ValueError("Provide ref_audio with each TTS request")
+            raise ValueError("Provide ref_audio for speech output")
         else:
             pass
         if (
@@ -199,7 +205,9 @@ def preprocess_request(
             raise ValueError("conflicting speech seeds")
         else:
             pass
-        rows = chat_rows(conversation, tokenizer, audio_encoder, output_modalities[0])
+        rows = chat_rows(
+            conversation, tokenizer, audio_encoder, output_modalities[0], config
+        )
     except ValueError as error:
         raise RequestValidationError(str(error)) from error
     seed = parameters.seed if parameters.seed is not None else voice_options.seed
@@ -234,12 +242,30 @@ def preprocess_request(
         repetition_penalty=parameters.repetition_penalty,
         effective_seed=seed,
         max_new_tokens=max_new_tokens,
-        reference_audio=reference_audio or "",
     )
+    if state.output_modality == "audio":
+        if audio_encoder is None:
+            raise RequestValidationError(
+                "Speech output requires preprocessing.factory.codec_path"
+            )
+        else:
+            assert reference_audio is not None
+        try:
+            state.reference_waveform, state.reference_tokens = (
+                audio_encoder.encode_reference(reference_audio)
+            )
+        except RequestValidationError:
+            raise
+        except ValueError as error:
+            raise RequestValidationError(str(error)) from error
+    else:
+        pass
     return StagePayload(payload.request_id, request, state.to_dict())
 
 
-def build_sglang_moss_request(payload: StagePayload) -> MossSpeechSGLangRequestData:
+def build_sglang_moss_request(
+    payload: StagePayload, *, config: MossSpeechConfig
+) -> MossSpeechSGLangRequestData:
     state = MossSpeechState.from_dict(payload.data)
     text_tokens = torch.tensor(state.text_token_ids, dtype=torch.long)
     prompt_rows = torch.stack(
@@ -248,7 +274,7 @@ def build_sglang_moss_request(payload: StagePayload) -> MossSpeechSGLangRequestD
             (
                 torch.tensor(state.audio_token_ids, dtype=torch.long)
                 if state.audio_token_ids
-                else torch.full_like(text_tokens, AUDIO_PAD)
+                else torch.full_like(text_tokens, config.audio_pad_token_id)
             ),
         ),
         dim=1,
@@ -264,21 +290,21 @@ def build_sglang_moss_request(payload: StagePayload) -> MossSpeechSGLangRequestD
         max_new_tokens=state.max_new_tokens, temperature=0.0
     )
     engine_sampling.normalize(None)
-    engine_sampling.verify(TEXT_VOCAB)
+    engine_sampling.verify(config.vocab_size)
     engine_request = Req(
         rid=payload.request_id,
         origin_input_text="",
         origin_input_ids=array("q", state.text_token_ids),
         sampling_params=engine_sampling,
         eos_token_ids={TEXT_ENDOFTEXT, IM_END},
-        vocab_size=TEXT_VOCAB,
+        vocab_size=config.vocab_size,
     )
     engine_request.tokenizer = None
     return MossSpeechSGLangRequestData(
         req=engine_request,
         input_ids=text_tokens,
         prompt_rows=prompt_rows,
-        mode=initial_mode(prompt_rows),
+        mode=initial_mode(prompt_rows, config),
         params=parameters,
         effective_seed=state.effective_seed,
         max_new_tokens=state.max_new_tokens,
@@ -287,26 +313,32 @@ def build_sglang_moss_request(payload: StagePayload) -> MossSpeechSGLangRequestD
     )
 
 
-def extract_output_codes(rows: list[tuple[int, int]]) -> list[int]:
+def extract_output_codes(
+    rows: list[tuple[int, int]], config: MossSpeechConfig
+) -> list[int]:
     codes: list[int] = []
     for text_token, audio_token in rows:
-        if text_token != MODALITY_PAD:
+        if text_token != config.modality_pad_token_id:
             continue
-        elif audio_token == EOSP:
+        elif audio_token == config.eosp_token_id:
             break
         else:
-            assert 0 <= audio_token < EOSP
+            assert 0 <= audio_token < config.eosp_token_id
             codes.append(audio_token)
     return codes
 
 
-def build_result(request_data: MossSpeechSGLangRequestData) -> StagePayload:
+def build_result(
+    request_data: MossSpeechSGLangRequestData, *, config: MossSpeechConfig
+) -> StagePayload:
     payload = request_data.stage_payload
     assert payload is not None
     state = MossSpeechState.from_dict(payload.data)
-    state.audio_codes = extract_output_codes(request_data.output_rows)
+    state.audio_codes = extract_output_codes(request_data.output_rows, config)
     state.output_text_token_ids = [
-        row[0] for row in request_data.output_rows if row[0] != MODALITY_PAD
+        row[0]
+        for row in request_data.output_rows
+        if row[0] != config.modality_pad_token_id
     ]
     state.completion_token_count = len(request_data.output_rows)
     state.finish_reason = request_data.finish_reason or ""

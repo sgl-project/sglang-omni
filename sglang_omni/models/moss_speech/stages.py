@@ -9,6 +9,7 @@ from transformers import AutoTokenizer
 from sglang_omni.models.moss_speech.codec import MossSpeechCodec
 from sglang_omni.models.moss_speech.engine_builder import MossSpeechEngineBuilder
 from sglang_omni.models.moss_speech.hf_config import (
+    MossSpeechConfig,
     ensure_moss_speech_config_registered,
 )
 from sglang_omni.models.moss_speech.request_builders import (
@@ -29,6 +30,8 @@ def create_preprocessing_executor(
     gpu_id: int | None = None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     ensure_moss_speech_config_registered()
+    config = MossSpeechConfig.from_pretrained(model_path)
+    config.validate_token_ids()
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=False)
     codec = (
         MossSpeechCodec(
@@ -38,7 +41,9 @@ def create_preprocessing_executor(
         else None
     )
     return SimpleScheduler(
-        partial(preprocess_request, tokenizer=tokenizer, audio_encoder=codec),
+        partial(
+            preprocess_request, tokenizer=tokenizer, audio_encoder=codec, config=config
+        ),
         shutdown_callback=codec.close if codec is not None else None,
     )
 
@@ -77,7 +82,9 @@ def create_audio_vocoder_executor(
         raise ValueError("Set audio_vocoder.factory.codec_path")
     else:
         pass
-    codec = MossSpeechCodec(codec_path, resolve_concrete_device(device, gpu_id))
+    codec = MossSpeechCodec(
+        codec_path, resolve_concrete_device(device, gpu_id), load_decoder=True
+    )
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=False)
     return SimpleScheduler(
         partial(codec.decode, tokenizer=tokenizer), shutdown_callback=codec.close

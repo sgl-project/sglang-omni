@@ -8,15 +8,10 @@ from typing import Literal
 
 import torch
 
-MODALITY_PAD = 151667
-SOSP = 151646
-EOSP = 16384
-AUDIO_PAD = 512
+from sglang_omni.models.moss_speech.hf_config import MossSpeechConfig
+
 TEXT_ENDOFTEXT = 151643
 IM_END = 151645
-AUDIO_FORBIDDEN_FROM = 16385
-TEXT_VOCAB = 151680
-AUDIO_VOCAB = 16512
 MODE_TEXT: Literal[0] = 0
 MODE_AUDIO: Literal[1] = 1
 Mode = Literal[0, 1]
@@ -33,24 +28,28 @@ class MossSamplingParams:
     repetition_penalty: float = 1.0
 
 
-def initial_mode(prompt_rows: torch.Tensor) -> Mode:
+def initial_mode(prompt_rows: torch.Tensor, config: MossSpeechConfig) -> Mode:
     """The audio padding check takes precedence over modality padding."""
     text_token, audio_token = prompt_rows[-1].tolist()
-    if audio_token == AUDIO_PAD:
+    if audio_token == config.audio_pad_token_id:
         return MODE_TEXT
-    elif text_token == MODALITY_PAD:
+    elif text_token == config.modality_pad_token_id:
         return MODE_AUDIO
     else:
         return MODE_TEXT
 
 
-def next_mode(last_row: tuple[int, int] | torch.Tensor, current_mode: Mode) -> Mode:
+def next_mode(
+    last_row: tuple[int, int] | torch.Tensor,
+    current_mode: Mode,
+    config: MossSpeechConfig,
+) -> Mode:
     """Transition from the last committed row before sampling the next one."""
-    if current_mode == MODE_TEXT and int(last_row[0]) == SOSP:
+    if current_mode == MODE_TEXT and int(last_row[0]) == config.sosp_token_id:
         current_mode = MODE_AUDIO
     else:
         pass
-    if current_mode == MODE_AUDIO and int(last_row[1]) == EOSP:
+    if current_mode == MODE_AUDIO and int(last_row[1]) == config.eosp_token_id:
         return MODE_TEXT
     else:
         return current_mode
@@ -107,12 +106,13 @@ def sample_row(
     params: MossSamplingParams,
     text_history: torch.Tensor,
     audio_history: torch.Tensor,
+    config: MossSpeechConfig,
     generator: torch.Generator | None = None,
 ) -> tuple[int, int]:
     """Keep float upcasting, audio constraints, penalties, and RNG draw order."""
     text_scores = text_logits.detach().float().clone()
     audio_scores = audio_logits.detach().float().clone()
-    audio_scores[AUDIO_FORBIDDEN_FROM:] = float("-inf")
+    audio_scores[config.eosp_token_id + 1 :] = float("-inf")
     text_scores = repetition_penalty_scores(
         text_scores, text_history, params.repetition_penalty
     )
@@ -130,15 +130,17 @@ def sample_row(
     )
 
 
-def finalize_row(text_token: int, audio_token: int, mode: Mode) -> tuple[int, int]:
+def finalize_row(
+    text_token: int, audio_token: int, mode: Mode, config: MossSpeechConfig
+) -> tuple[int, int]:
     if mode == MODE_AUDIO:
-        return MODALITY_PAD, audio_token
+        return config.modality_pad_token_id, audio_token
     else:
         return text_token, audio_token
 
 
-def row_selected_token(row: tuple[int, int]) -> int:
-    return row[1] if row[0] == MODALITY_PAD else row[0]
+def row_selected_token(row: tuple[int, int], config: MossSpeechConfig) -> int:
+    return row[1] if row[0] == config.modality_pad_token_id else row[0]
 
 
 def channel_histories(

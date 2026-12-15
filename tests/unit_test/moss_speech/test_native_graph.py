@@ -19,21 +19,20 @@ from sglang.srt.model_executor.forward_batch_info import (
     ForwardMode,
 )
 
-from sglang_omni.models.moss_speech.fsm import (
-    AUDIO_FORBIDDEN_FROM,
-    AUDIO_PAD,
-    AUDIO_VOCAB,
-    MODALITY_PAD,
-    MODE_AUDIO,
-    MODE_TEXT,
-    TEXT_VOCAB,
-)
+from sglang_omni.models.moss_speech.fsm import MODE_AUDIO, MODE_TEXT
 from sglang_omni.models.moss_speech.hf_config import MossSpeechConfig
 from sglang_omni.models.moss_speech.request_builders import MossSpeechSGLangRequestData
 from sglang_omni.models.moss_speech.stages import create_ar_engine_executor
 from sglang_omni.scheduling.types import SchedulerRequest
 from tests.unit_test.fixtures.accelerator import require_cuda
-from tests.unit_test.moss_speech.model_helpers import checkpoint_weights
+from tests.unit_test.fixtures.moss_speech import (
+    AUDIO_PAD,
+    AUDIO_VOCAB,
+    EOSP,
+    MODALITY_PAD,
+    TEXT_VOCAB,
+)
+from tests.unit_test.fixtures.moss_speech_model import checkpoint_weights
 
 
 @pytest.mark.accelerator
@@ -217,7 +216,7 @@ def run_native_decode_graph(tmp_path: Path) -> None:
                 for row_index, request in enumerate(requests):
                     text_token = int(captured_logits[0][row_index].argmax())
                     audio_token = int(
-                        captured_logits[1][row_index, :AUDIO_FORBIDDEN_FROM].argmax()
+                        captured_logits[1][row_index, : EOSP + 1].argmax()
                     )
                     expected_row = (
                         MODALITY_PAD if request.data.mode == MODE_AUDIO else text_token,

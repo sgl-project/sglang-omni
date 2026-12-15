@@ -3,14 +3,19 @@
 
 from typing import Literal, Protocol
 
+import torch
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from transformers import PreTrainedTokenizerBase
 
-from sglang_omni.models.moss_speech.fsm import AUDIO_PAD, EOSP, MODALITY_PAD, SOSP
+from sglang_omni.models.moss_speech.hf_config import MossSpeechConfig
 
 
 class AudioTokenEncoder(Protocol):
     def encode_audio(self, source: str) -> list[int]: ...
+
+    def encode_reference(
+        self, reference_audio: str
+    ) -> tuple[torch.Tensor, torch.Tensor]: ...
 
 
 class InputAudio(BaseModel):
@@ -43,6 +48,7 @@ def chat_rows(
     tokenizer: PreTrainedTokenizerBase,
     audio_encoder: AudioTokenEncoder | None,
     output_modality: Literal["text", "audio"],
+    config: MossSpeechConfig,
 ) -> list[list[int]]:
     turns = TypeAdapter(list[ChatTurn]).validate_python(inputs)
     if not turns or turns[-1].role != "user":
@@ -99,7 +105,7 @@ def chat_rows(
             if isinstance(segment, str):
                 rows.extend(
                     [
-                        [token, AUDIO_PAD]
+                        [token, config.audio_pad_token_id]
                         for token in tokenizer.encode(segment, add_special_tokens=False)
                     ]
                 )
@@ -108,9 +114,9 @@ def chat_rows(
             else:
                 rows.extend(
                     [
-                        [SOSP, AUDIO_PAD],
-                        *[[MODALITY_PAD, token] for token in segment],
-                        [MODALITY_PAD, EOSP],
+                        [config.sosp_token_id, config.audio_pad_token_id],
+                        *[[config.modality_pad_token_id, token] for token in segment],
+                        [config.modality_pad_token_id, config.eosp_token_id],
                     ]
                 )
     suffix = "<|im_start|>assistant\n" + (
@@ -118,7 +124,7 @@ def chat_rows(
     )
     rows.extend(
         [
-            [token, AUDIO_PAD]
+            [token, config.audio_pad_token_id]
             for token in tokenizer.encode(suffix, add_special_tokens=False)
         ]
     )

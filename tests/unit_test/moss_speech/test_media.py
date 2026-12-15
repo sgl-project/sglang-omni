@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Speech input media policies and public input-error classification."""
 
+import ipaddress
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -23,12 +24,17 @@ from tests.unit_test.fixtures.moss_speech import (
 )
 
 
+@pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize("case", ["allowed", "forbidden", "redirect"])
-def test_speech_input_enforces_domain_policy_and_redirects(
-    monkeypatch: pytest.MonkeyPatch, case: str
+def test_speech_audio_enforces_domain_policy_and_redirects(
+    monkeypatch: pytest.MonkeyPatch, case: str, reference: bool
 ) -> None:
     monkeypatch.setenv("SGLANG_OMNI_ALLOWED_MEDIA_DOMAINS", "allowed.example")
     connector = MultiModalResourceConnector()
+    monkeypatch.setattr(
+        "sglang_omni.preprocessing.resource_connector.resolve_remote_addresses",
+        lambda hostname: (ipaddress.ip_address("8.8.8.8"),),
+    )
     fetched = []
     encoded = decode_audio_data_uri(audio_reference())
 
@@ -42,6 +48,7 @@ def test_speech_input_enforces_domain_policy_and_redirects(
 
     codec = make_codec()
     codec.encode_tokens = Mock(wraps=codec.encode_tokens)
+    encode = codec.encode_reference if reference else codec.encode_audio
     source = (
         f"https://{'forbidden' if case == 'forbidden' else 'allowed'}.example/voice.wav"
     )
@@ -51,20 +58,21 @@ def test_speech_input_enforces_domain_policy_and_redirects(
         monkeypatch.setattr(global_http_connection, "get_sync_client", lambda: client)
         with resource_connector_scope(connector):
             if case == "allowed":
-                assert codec.encode_audio(source)
+                assert encode(source)
                 codec.encode_tokens.assert_called_once()
             else:
                 with pytest.raises(
                     ValueError, match="Domain forbidden.example is not allowed"
                 ):
-                    codec.encode_audio(source)
+                    encode(source)
                 codec.encode_tokens.assert_not_called()
     assert fetched == ([] if case == "forbidden" else [source])
 
 
+@pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize("case", ["allowed", "file_uri", "outside", "symlink"])
-def test_speech_input_enforces_local_directory_policy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+def test_speech_audio_enforces_local_directory_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, reference: bool
 ) -> None:
     allowed = tmp_path / "allowed"
     allowed.mkdir()
@@ -85,14 +93,40 @@ def test_speech_input_enforces_local_directory_policy(
     }
     codec = make_codec()
     codec.encode_tokens = Mock(wraps=codec.encode_tokens)
+    encode = codec.encode_reference if reference else codec.encode_audio
     with resource_connector_scope(MultiModalResourceConnector()):
         if case in ("allowed", "file_uri"):
-            assert codec.encode_audio(sources[case])
+            assert encode(sources[case])
             codec.encode_tokens.assert_called_once()
         else:
             with pytest.raises(ValueError, match="not within allowed directory"):
-                codec.encode_audio(sources[case])
+                encode(sources[case])
             codec.encode_tokens.assert_not_called()
+
+
+def test_chat_blocks_private_reference_before_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        global_http_connection,
+        "get_sync_client",
+        Mock(side_effect=AssertionError("Blocked reference reached the HTTP client")),
+    )
+    codec = make_codec()
+    codec.encode_tokens = Mock(wraps=codec.encode_tokens)
+    with TestClient(create_app(SpeechClient(codec), model_name="moss-speech")) as http:
+        response = http.post(
+            "/v1/chat/completions",
+            json={
+                "messages": [{"role": "user", "content": "Hello"}],
+                "modalities": ["audio"],
+                "audio": {"ref_audio": "http://127.0.0.1/voice.wav"},
+                "stream": False,
+            },
+        )
+    assert response.status_code == 400, response.text
+    assert "address" in response.text
+    codec.encode_tokens.assert_not_called()
 
 
 @pytest.mark.parametrize(

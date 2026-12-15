@@ -142,6 +142,7 @@ class MossSpeechModelRunner(ModelRunner[MossSpeechSGLangRequestData]):
             logits_output.text_logits is not None
             and logits_output.audio_logits is not None
         )
+        config = self.model.config
         selected_tokens = []
         logits_device = logits_output.text_logits.device
         for index, request in enumerate(requests):
@@ -154,7 +155,7 @@ class MossSpeechModelRunner(ModelRunner[MossSpeechSGLangRequestData]):
                 if request_data.output_rows
                 else request_data.prompt_rows[-1]
             )
-            request_data.mode = next_mode(last_row, request_data.mode)
+            request_data.mode = next_mode(last_row, request_data.mode, config)
             text_history, audio_history = channel_histories(
                 request_data.prompt_rows, request_data.output_rows
             )
@@ -169,11 +170,12 @@ class MossSpeechModelRunner(ModelRunner[MossSpeechSGLangRequestData]):
                 request_data.params,
                 text_history.to(logits_device),
                 audio_history.to(logits_device),
+                config,
                 generator,
             )
-            row = finalize_row(text_token, audio_token, request_data.mode)
+            row = finalize_row(text_token, audio_token, request_data.mode, config)
             request_data.output_rows.append(row)
-            selected_tokens.append(row_selected_token(row))
+            selected_tokens.append(row_selected_token(row, config))
         return torch.tensor(selected_tokens, dtype=torch.long, device=logits_device)
 
     def lookahead_eligible(self, batch: ScheduleBatch) -> bool:

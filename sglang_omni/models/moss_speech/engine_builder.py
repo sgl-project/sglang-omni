@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Protocol
 
 import torch
@@ -163,4 +164,7 @@ class MossSpeechEngineBuilder(
         self, model: torch.nn.Module
     ) -> tuple[RequestBuilder, ResultAdapter]:
         assert isinstance(model, MossSpeechSGLangModel)
-        return build_sglang_moss_request, build_result
+        model.config.validate_token_ids()
+        return partial(build_sglang_moss_request, config=model.config), partial(
+            build_result, config=model.config
+        )

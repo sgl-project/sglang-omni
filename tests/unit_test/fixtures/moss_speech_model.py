@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import torch
 from sglang.srt.layers.attention.torch_native_backend import TorchNativeAttnBackend
+from sglang.srt.mem_cache.kv.alloc.runner_ids import RunnerIds
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
@@ -24,6 +25,7 @@ class AttentionPools:
     device: str
     req_to_token_pool: ReqToTokenPool
     token_to_kv_pool: MHATokenToKVPool
+    runner_ids: RunnerIds
 
 
 @contextmanager
@@ -168,6 +170,13 @@ def prefill(
             device=str(device),
             req_to_token_pool=request_pool,
             token_to_kv_pool=kv_pool,
+            runner_ids=RunnerIds(
+                req_to_token=request_pool.req_to_token,
+                token_to_kv_pool_allocator=None,
+                token_to_kv_pool=kv_pool,
+                page_size=1,
+                device=str(device),
+            ),
         )
     )
     batch = ForwardBatch(
@@ -236,3 +245,49 @@ def decode(
     backend.init_forward_metadata(batch)
     with forward_context(ForwardContext(attn_backend=backend)):
         return model(batch.input_ids, batch.positions, batch)
+
+
+def assert_native_request_isolation(device: torch.device) -> None:
+    with native_runtime(device), torch.no_grad():
+        generator = torch.Generator(device=device).manual_seed(183)
+        model = tiny_model(device)
+        prompt_embeddings = [
+            torch.randn((length, 128), generator=generator, device=device)
+            for length in (2, 3)
+        ]
+        feedback_rows = torch.tensor(
+            [[3, 17], [model.config.modality_pad_token_id, 4]], device=device
+        )
+        packed_prefill, packed_backend = prefill(
+            model, prompt_embeddings, ["first", "second"]
+        )
+        packed_decode = decode(
+            model, packed_backend, [2, 3], feedback_rows, ["first", "second"]
+        )
+        for request_index, prompt in enumerate(prompt_embeddings):
+            isolated_prefill, isolated_backend = prefill(model, [prompt], ["isolated"])
+            isolated_decode = decode(
+                model,
+                isolated_backend,
+                [len(prompt)],
+                feedback_rows[request_index : request_index + 1],
+                ["isolated"],
+            )
+            for packed, isolated in (
+                (packed_prefill.text_logits, isolated_prefill.text_logits),
+                (packed_prefill.audio_logits, isolated_prefill.audio_logits),
+                (packed_decode.text_logits, isolated_decode.text_logits),
+                (packed_decode.audio_logits, isolated_decode.audio_logits),
+            ):
+                assert packed is not None and isolated is not None
+                torch.testing.assert_close(
+                    packed[request_index], isolated[0], rtol=0, atol=0
+                )
+        first_tail = model.config.num_shared_layers
+        second_tail = first_tail + model.config.num_modality_layers
+        text_keys = packed_backend.token_to_kv_pool.get_key_buffer(first_tail)
+        audio_keys = packed_backend.token_to_kv_pool.get_key_buffer(second_tail)
+        assert text_keys.data_ptr() != audio_keys.data_ptr()
+        assert torch.count_nonzero(text_keys[1:8]) > 0
+        assert torch.count_nonzero(audio_keys[1:8]) > 0
+        assert not torch.equal(text_keys[1:8], audio_keys[1:8])

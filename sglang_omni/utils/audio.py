@@ -318,6 +318,22 @@ def audio_request_timeout() -> int:
     return timeout
 
 
+def load_audio_with_sample_rate(
+    source: bytes | str, *, source_name: str = "audio", mono: bool = True
+) -> tuple[torch.Tensor, int]:
+    """Decode bytes or a local file to channels by samples at the native rate."""
+    audio, sample_rate = load_with_torchaudio(source, source_name=source_name)
+    if audio.ndim == 1:
+        audio = audio.unsqueeze(0)
+    else:
+        pass
+    if mono and audio.ndim == 2 and audio.shape[0] > 1:
+        audio = audio.mean(dim=0, keepdim=True)
+    else:
+        pass
+    return audio.to(torch.float32), int(sample_rate)
+
+
 def load_audio(
     source: object,
     source_name: str = "audio",
@@ -325,10 +341,7 @@ def load_audio(
     mono: bool = True,
     trim_top_db: float | None = None,
     resample_kwargs: ResampleOptions | None = None,
-    *,
-    preserve_sample_rate: bool = False,
-) -> NDArray[np.float32] | tuple[NDArray[np.float32], int]:
-    """Load samples, or return native samples and their rate when preservation is enabled."""
+) -> NDArray[np.float32]:
     if isinstance(source, memoryview):
         source = source.tobytes()
     else:
@@ -357,12 +370,7 @@ def load_audio(
     if isinstance(source, bytes):
         # Note (akazaakane): The direct WAV/NumPy path avoids torchaudio decoder
         # startup when mono=True without changing channel-preserving loads.
-        if (
-            not preserve_sample_rate
-            and mono
-            and trim_top_db is None
-            and is_riff_wav(source)
-        ):
+        if mono and trim_top_db is None and is_riff_wav(source):
             fast = try_fast_wav_decode(
                 source, target_sample_rate, resample_kwargs=resample_kwargs
             )
@@ -372,23 +380,16 @@ def load_audio(
                 pass
         else:
             pass
-        audio, sample_rate = load_with_torchaudio(source, source_name=source_name)
-    elif isinstance(source, str):
-        audio, sample_rate = load_with_torchaudio(source, source_name=source_name)
-    else:
+    elif not isinstance(source, str):
         raise ValueError(
             f"Unsupported {source_name} audio input: {type(source).__name__}"
         )
+    else:
+        pass
 
-    if audio.ndim == 1:
-        audio = audio.unsqueeze(0)
-    else:
-        pass
-    if mono and audio.ndim == 2 and audio.shape[0] > 1:
-        audio = audio.mean(dim=0, keepdim=True)
-    else:
-        pass
-    audio = audio.to(torch.float32)
+    audio, sample_rate = load_audio_with_sample_rate(
+        source, source_name=source_name, mono=mono
+    )
     if trim_top_db is not None:
         import librosa
 
@@ -396,7 +397,7 @@ def load_audio(
         audio = torch.from_numpy(trimmed)
     else:
         pass
-    if not preserve_sample_rate and sample_rate != target_sample_rate:
+    if sample_rate != target_sample_rate:
         if current_platform.supports_torchaudio_resample():
             audio = torchaudio.functional.resample(
                 audio,
@@ -416,8 +417,7 @@ def load_audio(
         audio = audio.squeeze(0)
     else:
         pass
-    samples = audio.cpu().numpy()
-    return (samples, int(sample_rate)) if preserve_sample_rate else samples
+    return audio.cpu().numpy()
 
 
 def audio_fingerprint(audio: NDArray[np.generic]) -> str:

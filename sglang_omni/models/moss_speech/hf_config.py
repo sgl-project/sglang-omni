@@ -39,9 +39,10 @@ class MossSpeechConfig(PretrainedConfig):
         layer_types: list[str] | None = None,
         attention_dropout: float = 0.0,
         audio_vocab_size: int | None = None,
-        modality_pad_token_id: int = 0,
-        sosp_token_id: int | None = None,
-        eosp_token_id: int | None = None,
+        modality_pad_token_id: int = 151667,
+        audio_pad_token_id: int = 512,
+        sosp_token_id: int = 151646,
+        eosp_token_id: int = 16384,
         num_shared_layers: int = 32,
         num_modality_layers: int = 4,
         **kwargs: object,
@@ -76,8 +77,9 @@ class MossSpeechConfig(PretrainedConfig):
         self.attention_dropout: float = attention_dropout
         self.audio_vocab_size: int | None = audio_vocab_size
         self.modality_pad_token_id: int = modality_pad_token_id
-        self.sosp_token_id: int | None = sosp_token_id
-        self.eosp_token_id: int | None = eosp_token_id
+        self.audio_pad_token_id: int = audio_pad_token_id
+        self.sosp_token_id: int = sosp_token_id
+        self.eosp_token_id: int = eosp_token_id
         self.num_shared_layers: int = num_shared_layers
         self.num_modality_layers: int = num_modality_layers
         if layer_types is None:
@@ -103,6 +105,19 @@ class MossSpeechConfig(PretrainedConfig):
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
         self.standardize_rope_params()
         self.validate_rope()
+
+    def validate_token_ids(self) -> None:
+        if self.audio_vocab_size is None or not (
+            0 <= self.modality_pad_token_id < self.vocab_size
+            and 0 <= self.sosp_token_id < self.vocab_size
+            and 0 <= self.audio_pad_token_id < self.audio_vocab_size
+            and 0 < self.eosp_token_id < self.audio_vocab_size
+        ):
+            raise ValueError(
+                "MOSS-Speech special tokens must fit their channel vocabularies"
+            )
+        else:
+            pass
 
 
 def ensure_moss_speech_config_registered() -> None:

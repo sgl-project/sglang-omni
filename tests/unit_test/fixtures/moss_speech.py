@@ -16,7 +16,7 @@ from transformers import EncoderDecoderCache, WhisperFeatureExtractor
 from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateChunk, GenerateRequest
 from sglang_omni.models.moss_speech.codec import AudioEncoderOutput, MossSpeechCodec
-from sglang_omni.models.moss_speech.fsm import AUDIO_PAD, MODALITY_PAD, SOSP
+from sglang_omni.models.moss_speech.hf_config import MossSpeechConfig
 from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechState,
     build_result,
@@ -24,6 +24,14 @@ from sglang_omni.models.moss_speech.request_builders import (
     preprocess_request,
 )
 from sglang_omni.proto.request import StagePayload
+
+SPEECH_CONFIG = MossSpeechConfig(audio_vocab_size=16512)
+AUDIO_PAD = SPEECH_CONFIG.audio_pad_token_id
+MODALITY_PAD = SPEECH_CONFIG.modality_pad_token_id
+SOSP = SPEECH_CONFIG.sosp_token_id
+EOSP = SPEECH_CONFIG.eosp_token_id
+AUDIO_VOCAB = SPEECH_CONFIG.audio_vocab_size
+TEXT_VOCAB = SPEECH_CONFIG.vocab_size
 
 
 class TextTokenizer:
@@ -108,8 +116,9 @@ class SpeechClient(Client):
             StagePayload(request_id, Client.build_omni_request(request), {}),
             TextTokenizer(),
             self.codec,
+            config=SPEECH_CONFIG,
         )
-        native = build_sglang_moss_request(prepared)
+        native = build_sglang_moss_request(prepared, config=SPEECH_CONFIG)
         if MossSpeechState.from_dict(prepared.data).output_modality == "text":
             native.output_rows = [(token, AUDIO_PAD) for token in b"four"]
         else:
@@ -119,5 +128,7 @@ class SpeechClient(Client):
                 (MODALITY_PAD, 4),
             ][: native.max_new_tokens]
         native.finish_reason = "length"
-        result = self.codec.decode(build_result(native), tokenizer=TextTokenizer())
+        result = self.codec.decode(
+            build_result(native, config=SPEECH_CONFIG), tokenizer=TextTokenizer()
+        )
         yield Client.default_result_builder(request_id, result.data)

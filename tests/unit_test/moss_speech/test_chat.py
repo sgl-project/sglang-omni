@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Chat inputs, dual-channel rows and all four output combinations."""
 
+import base64
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,7 +12,6 @@ import torch
 from fastapi.testclient import TestClient
 
 from sglang_omni.models.moss_speech.chat import chat_rows
-from sglang_omni.models.moss_speech.fsm import AUDIO_PAD, MODALITY_PAD
 from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechState,
     RequestValidationError,
@@ -22,6 +22,9 @@ from sglang_omni.models.moss_speech.request_builders import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.serve.openai_api import create_app
 from tests.unit_test.fixtures.moss_speech import (
+    AUDIO_PAD,
+    MODALITY_PAD,
+    SPEECH_CONFIG,
     SpeechClient,
     TextTokenizer,
     audio_reference,
@@ -29,7 +32,7 @@ from tests.unit_test.fixtures.moss_speech import (
 )
 
 
-def test_public_speech_and_chat_return_the_requested_modality() -> None:
+def test_speech_rejects_tts_while_chat_answers_questions() -> None:
     with TestClient(
         create_app(SpeechClient(make_codec()), model_name="moss-speech")
     ) as http:
@@ -42,8 +45,8 @@ def test_public_speech_and_chat_return_the_requested_modality() -> None:
                 "ref_audio": audio_reference(),
             },
         )
-        assert response.status_code == 200, response.text
-        assert response.content[:4] == b"RIFF" and len(response.content) > 44
+        assert response.status_code == 400, response.text
+        assert "/v1/chat/completions" in response.text
         response = http.post(
             "/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "Hello"}], "stream": False},
@@ -75,6 +78,7 @@ def test_chat_preserves_both_token_channels_and_output_modality(
     """Text and audio prompts must reach one AR engine without losing codec rows."""
     encoder = Mock()
     encoder.encode_audio.return_value = [3, 17]
+    encoder.encode_reference.return_value = (torch.ones(1, 2400), torch.tensor([5]))
     content = (
         [{"type": "audio_url", "audio_url": {"url": "speech.wav"}}]
         if speech_input
@@ -96,9 +100,11 @@ def test_chat_preserves_both_token_channels_and_output_modality(
         ),
         {},
     )
-    prepared = preprocess_request(payload, TextTokenizer(), encoder)
+    prepared = preprocess_request(
+        payload, TextTokenizer(), encoder, config=SPEECH_CONFIG
+    )
     state = MossSpeechState.from_dict(prepared.data)
-    native = build_sglang_moss_request(prepared)
+    native = build_sglang_moss_request(prepared, config=SPEECH_CONFIG)
     assert state.output_modality == output_modality
     assert native.prompt_rows.shape == (state.prompt_token_count, 2)
     if speech_input:
@@ -118,21 +124,27 @@ def test_chat_preserves_both_token_channels_and_output_modality(
         (114, AUDIO_PAD),
     ]
     native.finish_reason = "length"
-    result = build_result(native)
+    result = build_result(native, config=SPEECH_CONFIG)
     assert not MossSpeechState.from_dict(result.data).audio_token_ids
     if output_modality == "text":
         codec = make_codec()
         codec.decoder = None
         assert codec.decode(result, tokenizer=TextTokenizer()).data["text"] == "four"
+        encoder.encode_reference.assert_not_called()
     else:
-        assert MossSpeechState.from_dict(result.data).reference_audio == "voice.wav"
+        encoder.encode_reference.assert_called_once_with("voice.wav")
+        assert MossSpeechState.from_dict(result.data).reference_tokens.tolist() == [5]
 
 
 @pytest.mark.parametrize("output_modality", ["text", "audio"])
 def test_missing_system_matches_checkpoint_segment_order(output_modality: str) -> None:
     """The checkpoint appends its default system segment after supplied turns."""
     rows = chat_rows(
-        [{"role": "user", "content": "Hello"}], TextTokenizer(), None, output_modality
+        [{"role": "user", "content": "Hello"}],
+        TextTokenizer(),
+        None,
+        output_modality,
+        config=SPEECH_CONFIG,
     )
     text = bytes(row[0] for row in rows).decode()
     expected = "<|im_start|>user\nHello<|im_end|>\n<|im_start|>system\nYou are a helpful assistant. Respond with "
@@ -179,7 +191,8 @@ def test_chat_http_supports_all_four_modalities(
     if output_modality == "text":
         assert message["content"] == "four"
     else:
-        assert message["audio"]["data"]
+        waveform = base64.b64decode(message["audio"]["data"])
+        assert waveform[:4] == b"RIFF" and len(waveform) > 44
 
 
 @pytest.mark.parametrize("failure", ["missing_reference", "conflicting_seed"])
@@ -211,5 +224,5 @@ def test_invalid_chat_is_rejected_before_audio_encoding(failure: str) -> None:
         else "conflicting speech seeds"
     )
     with pytest.raises(RequestValidationError, match=message):
-        preprocess_request(payload, TextTokenizer(), encoder)
+        preprocess_request(payload, TextTokenizer(), encoder, config=SPEECH_CONFIG)
     encoder.encode_audio.assert_not_called()

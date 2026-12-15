@@ -6,8 +6,10 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import copy
 from pathlib import Path
 from typing import Protocol, TypedDict
+from urllib.parse import urlparse
 
 import numpy as np
 import onnxruntime
@@ -27,13 +29,13 @@ from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechState,
     RequestValidationError,
 )
-from sglang_omni.preprocessing.base import MediaIO, is_url
+from sglang_omni.preprocessing.base import MediaIO
 from sglang_omni.preprocessing.resource_connector import get_global_resource_connector
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.utils.audio import (
     audio_request_timeout,
     decode_audio_data_uri,
-    load_audio,
+    load_audio_with_sample_rate,
 )
 
 SAMPLE_RATE_HZ = 24000
@@ -100,11 +102,12 @@ class AudioDecoder(Protocol):
 
 
 @contextmanager
-def codec_rng() -> Iterator[None]:
+def codec_rng(device: torch.device) -> Iterator[None]:
+    devices = [device] if device.type == "cuda" else []
     python_state = random.getstate()
     numpy_state = np.random.get_state()
     try:
-        with torch.random.fork_rng():
+        with torch.random.fork_rng(devices=devices):
             yield
     finally:
         random.setstate(python_state)
@@ -113,28 +116,33 @@ def codec_rng() -> Iterator[None]:
 
 class MossSpeechCodec:
     def __init__(
-        self, codec_path: str, device: torch.device, *, load_decoder: bool = True
+        self, codec_path: str, device: torch.device, *, load_decoder: bool
     ) -> None:
         self.device: torch.device = device
         codec_directory = Path(codec_path)
-        decoder_class = get_class_from_dynamic_module(
-            "modeling_moss_speech_codec.AudioDecoder", codec_path, local_files_only=True
-        )
-        encoder_class = get_class_from_dynamic_module(
-            "modeling_whisper.WhisperVQEncoder", codec_path, local_files_only=True
-        )
-        with codec_rng():
-            self.decoder: AudioDecoder | None = (
-                decoder_class(
+        self.encoder: AudioEncoder | None = None
+        self.decoder: AudioDecoder | None = None
+        with codec_rng(device):
+            if load_decoder:
+                decoder_class = get_class_from_dynamic_module(
+                    "modeling_moss_speech_codec.AudioDecoder",
+                    codec_path,
+                    local_files_only=True,
+                )
+                self.decoder = decoder_class(
                     config_path=codec_directory / "flow/config.yaml",
                     flow_ckpt_path=codec_directory / "flow/flow.pt",
                     hift_ckpt_path=codec_directory / "flow/hift.pt",
                     campplus_model=codec_directory / "flow/campplus.onnx",
                     device=device,
                 ).eval()
-                if load_decoder
-                else None
-            )
+                return
+            else:
+                encoder_class = get_class_from_dynamic_module(
+                    "modeling_whisper.WhisperVQEncoder",
+                    codec_path,
+                    local_files_only=True,
+                )
             configuration = encoder_class.config_class.from_pretrained(codec_path)
             encoder = encoder_class(configuration).to(device, torch.float32).eval()
             checkpoint = load_file(str(codec_directory / "model.safetensors"))
@@ -155,7 +163,7 @@ class MossSpeechCodec:
                 )
             else:
                 pass
-            self.encoder: AudioEncoder | None = encoder
+            self.encoder = encoder
             self.feature_frames_per_token: int = (
                 encoder.conv1.stride[0]
                 * encoder.conv2.stride[0]
@@ -202,36 +210,46 @@ class MossSpeechCodec:
             )
         return torch.cat(tokens)
 
-    def encode_audio(self, source: str) -> list[int]:
+    @staticmethod
+    def load_speech_audio(source: str, *, reference: bool) -> tuple[torch.Tensor, int]:
         connector = get_global_resource_connector()
-        if source.startswith(("http://", "https://")):
+        scheme = urlparse(source).scheme
+        if scheme in ("http", "https"):
+            if reference:
+                connector = copy(connector)
+                connector.reject_unsafe_remote_addresses = True
+            else:
+                pass
             connector.assert_url_allowed(source)
-        elif source.startswith("file:") and connector.allowed_local_media_path is None:
+        elif scheme not in ("", "file", "data"):
+            raise ValueError(f"Unsupported audio URL scheme: {scheme}")
+        elif scheme == "file" and connector.allowed_local_media_path is None:
             raise ValueError("Local file loading is disabled.")
         else:
             pass
         media_io = MossSpeechAudioBytes()
         encoded = (
             connector.load_resource(source, media_io, timeout=audio_request_timeout())
-            if is_url(source)
+            if scheme
             else connector.load_local_path(source, media_io)
         )
-        samples, sample_rate = load_audio(
+        return load_audio_with_sample_rate(
             encoded,
-            source_name="reference audio",
-            mono=False,
-            preserve_sample_rate=True,
+            source_name="reference audio" if reference else "speech input",
+            mono=reference,
         )
-        waveform = torch.from_numpy(samples[:1])
-        return self.encode_tokens(waveform, sample_rate).cpu().tolist()
+
+    def encode_audio(self, source: str) -> list[int]:
+        waveform, sample_rate = self.load_speech_audio(source, reference=False)
+        return self.encode_tokens(waveform[:1], sample_rate).cpu().tolist()
 
     @torch.inference_mode()
-    def encode_reference(self, reference_audio: str) -> VoiceConditioning:
-        assert self.encoder is not None and self.decoder is not None
-        samples, reference_sample_rate = load_audio(
-            reference_audio, source_name="reference audio", preserve_sample_rate=True
+    def encode_reference(
+        self, reference_audio: str
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        reference_waveform, reference_sample_rate = self.load_speech_audio(
+            reference_audio, reference=True
         )
-        reference_waveform = torch.from_numpy(samples).unsqueeze(0)
         waveform = torchaudio.transforms.Resample(
             reference_sample_rate, SAMPLE_RATE_HZ
         )(reference_waveform)
@@ -255,6 +273,12 @@ class MossSpeechCodec:
         else:
             pass
         prompt_tokens = self.encode_tokens(reference_waveform, reference_sample_rate)
+        return waveform, prompt_tokens.cpu()
+
+    def voice_conditioning(
+        self, waveform: torch.Tensor, prompt_tokens: torch.Tensor
+    ) -> VoiceConditioning:
+        assert self.decoder is not None
         prompt_mel = (
             self.decoder.feat_extractor(waveform)
             .squeeze(0)
@@ -322,7 +346,7 @@ class MossSpeechCodec:
             pass
         assert self.decoder is not None
         with (
-            codec_rng(),
+            codec_rng(self.device),
             torch.backends.cudnn.flags(
                 enabled=torch.backends.cudnn.enabled,
                 benchmark=False,
@@ -330,10 +354,21 @@ class MossSpeechCodec:
                 allow_tf32=torch.backends.cudnn.allow_tf32,
             ),
         ):
-            voice = self.encode_reference(state.reference_audio)
+            assert (
+                state.reference_waveform is not None
+                and state.reference_tokens is not None
+            )
+            voice = self.voice_conditioning(
+                state.reference_waveform, state.reference_tokens
+            )
             random.seed(state.effective_seed)
             np.random.seed(state.effective_seed % (1 << 32))
-            torch.manual_seed(state.effective_seed)
+            torch.default_generator.manual_seed(state.effective_seed)
+            if self.device.type == "cuda":
+                with torch.cuda.device(self.device):
+                    torch.cuda.manual_seed(state.effective_seed)
+            else:
+                pass
             waveform, _ = self.decoder.token2wav(
                 torch.tensor([state.audio_codes], dtype=torch.long, device=self.device),
                 uuid=payload.request_id,

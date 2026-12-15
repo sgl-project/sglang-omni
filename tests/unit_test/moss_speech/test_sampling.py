@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent sampling oracles, modality transitions, and request histories."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 from transformers import (
@@ -11,16 +13,10 @@ from transformers import (
 )
 
 from sglang_omni.models.moss_speech.fsm import (
-    AUDIO_PAD,
-    AUDIO_VOCAB,
-    EOSP,
     IM_END,
-    MODALITY_PAD,
     MODE_AUDIO,
     MODE_TEXT,
-    SOSP,
     TEXT_ENDOFTEXT,
-    TEXT_VOCAB,
     Mode,
     MossSamplingParams,
     apply_warpers,
@@ -32,6 +28,7 @@ from sglang_omni.models.moss_speech.fsm import (
     row_selected_token,
     sample_row,
 )
+from sglang_omni.models.moss_speech.hf_config import MossSpeechConfig
 from sglang_omni.models.moss_speech.model_runner import MossSpeechModelRunner
 from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechSGLangRequestData,
@@ -45,7 +42,16 @@ from sglang_omni.models.moss_speech.sglang_model import MossSpeechModelOutput
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import SchedulerRequest
 from tests.unit_test.fixtures.accelerator import require_cuda
-from tests.unit_test.fixtures.moss_speech import TextTokenizer
+from tests.unit_test.fixtures.moss_speech import (
+    AUDIO_PAD,
+    AUDIO_VOCAB,
+    EOSP,
+    MODALITY_PAD,
+    SOSP,
+    SPEECH_CONFIG,
+    TEXT_VOCAB,
+    TextTokenizer,
+)
 
 
 @pytest.mark.parametrize(
@@ -120,11 +126,57 @@ def test_modality_transitions_keep_audio_end_precedence(
     expected_mode: Mode,
 ) -> None:
     """A row containing both SOSP and EOSP must finish in text mode."""
-    assert initial_mode(torch.tensor([prompt_row])) == current_mode
-    assert next_mode(last_row, current_mode) == expected_mode
-    finalized = finalize_row(42, 7, expected_mode)
+    assert (
+        initial_mode(torch.tensor([prompt_row]), config=SPEECH_CONFIG) == current_mode
+    )
+    assert next_mode(last_row, current_mode, config=SPEECH_CONFIG) == expected_mode
+    finalized = finalize_row(42, 7, expected_mode, config=SPEECH_CONFIG)
     assert finalized == ((MODALITY_PAD, 7) if expected_mode == MODE_AUDIO else (42, 7))
-    assert row_selected_token(finalized) == (7 if expected_mode == MODE_AUDIO else 42)
+    assert row_selected_token(finalized, config=SPEECH_CONFIG) == (
+        7 if expected_mode == MODE_AUDIO else 42
+    )
+
+
+def test_custom_checkpoint_tokens_follow_the_request_through_sampling() -> None:
+    config = MossSpeechConfig(
+        vocab_size=152000,
+        audio_vocab_size=64,
+        modality_pad_token_id=151700,
+        audio_pad_token_id=12,
+        sosp_token_id=151701,
+        eosp_token_id=32,
+    )
+    payload = StagePayload(
+        "custom-tokens",
+        OmniRequest(
+            inputs=[{"role": "user", "content": "Hello"}], params={"temperature": 0}
+        ),
+        {},
+    )
+    prepared = preprocess_request(payload, TextTokenizer(), config=config)
+    native = build_sglang_moss_request(prepared, config=config)
+    assert native.req.vocab_size == 152000
+    assert torch.all(native.prompt_rows[:, 1] == 12)
+    native.output_rows = [(151701, 12)]
+    request = SchedulerRequest(request_id=payload.request_id, data=native)
+    runner = object.__new__(MossSpeechModelRunner)
+    runner.model = SimpleNamespace(config=config)
+    text_logits = torch.zeros(1, config.vocab_size)
+    audio_logits = torch.zeros(1, config.audio_vocab_size)
+    audio_logits[0, 40] = 100
+    output = MossSpeechModelOutput(
+        next_token_logits=text_logits,
+        text_logits=text_logits,
+        audio_logits=audio_logits,
+    )
+    for token in (7, 32):
+        audio_logits[0, token] = token
+        selected = runner.sample_next_token_ids(output, None, None, [request])
+        assert selected.tolist() == [token]
+        assert native.output_rows[-1] == (151700, token)
+    result = MossSpeechState.from_dict(build_result(native, config=config).data)
+    assert result.audio_codes == [7]
+    assert result.output_text_token_ids == [151701]
 
 
 def test_greedy_sampling_bypasses_warpers_and_penalizes_each_channel() -> None:
@@ -136,7 +188,12 @@ def test_greedy_sampling_bypasses_warpers_and_penalizes_each_channel() -> None:
         do_sample=False, temperature=0.0, top_p=0.01, top_k=1, repetition_penalty=2.0
     )
     assert sample_row(
-        text_logits, audio_logits, parameters, torch.tensor([0]), torch.tensor([3])
+        text_logits,
+        audio_logits,
+        parameters,
+        torch.tensor([0]),
+        torch.tensor([3]),
+        config=SPEECH_CONFIG,
     ) == (1, 4)
     assert torch.equal(text_logits, original_text)
     assert torch.equal(audio_logits, original_audio)
@@ -162,6 +219,7 @@ def test_sample_row_uses_text_then_audio_rng_draw_order() -> None:
         parameters,
         torch.empty(0, dtype=torch.long),
         torch.empty(0, dtype=torch.long),
+        SPEECH_CONFIG,
         generator,
     )
     assert row == expected
@@ -185,6 +243,7 @@ def test_request_rng_history_and_retry_are_independent_of_other_requests() -> No
             parameters,
             torch.tensor([1]),
             torch.tensor([AUDIO_PAD]),
+            SPEECH_CONFIG,
             expected_generator,
         )
         for _ in range(3)
@@ -198,6 +257,7 @@ def test_request_rng_history_and_retry_are_independent_of_other_requests() -> No
                     audio_logits,
                     parameters,
                     *histories,
+                    SPEECH_CONFIG,
                     MossSpeechModelRunner.generator_for(request, torch.device("cpu")),
                 )
             )
@@ -218,6 +278,7 @@ def test_request_rng_history_and_retry_are_independent_of_other_requests() -> No
             parameters,
             torch.tensor([1]),
             torch.tensor([AUDIO_PAD]),
+            SPEECH_CONFIG,
             restarted,
         )
         == expected_rows[0]
@@ -263,7 +324,7 @@ def test_terminal_audio_preserves_last_valid_code_at_length_boundary(
     rows = [(MODALITY_PAD, index % 100) for index in range(511)] + [
         (MODALITY_PAD, terminal_code)
     ]
-    codes = extract_output_codes(rows)
+    codes = extract_output_codes(rows, config=SPEECH_CONFIG)
     assert len(codes) == expected_codes
     assert codes[-1] == (10 if natural_audio_end else 123)
 
@@ -283,9 +344,13 @@ def test_sampled_tokens_use_engine_termination_state(
         ),
         {},
     )
-    native = build_sglang_moss_request(preprocess_request(payload, TextTokenizer()))
+    native = build_sglang_moss_request(
+        preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG),
+        config=SPEECH_CONFIG,
+    )
     request = SchedulerRequest(request_id=payload.request_id, data=native)
     runner = object.__new__(MossSpeechModelRunner)
+    runner.model = SimpleNamespace(config=SPEECH_CONFIG)
     for index, token in enumerate((7, terminal_token)):
         text_logits = torch.full((1, TEXT_VOCAB), -10.0)
         text_logits[0, token] = 10.0
@@ -299,6 +364,6 @@ def test_sampled_tokens_use_engine_termination_state(
         native.req.update_finish_state()
         assert native.req.finished() is (index == 1)
     native.finish_reason = native.req.finished_reason.to_json()["type"]
-    result = MossSpeechState.from_dict(build_result(native).data)
+    result = MossSpeechState.from_dict(build_result(native, config=SPEECH_CONFIG).data)
     assert result.finish_reason == termination
     assert result.completion_token_count == 2
