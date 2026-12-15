@@ -101,6 +101,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Theme |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | Theme |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
+| `appearance.font` | string | `""` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts) | Font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | | Play the opening at start (shown off and resting while Reduce motion is on, which skips the opening; the saved choice comes back when it is off) |
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | Opening speed: a slider of three stops from the turtle (the opening in 3 s) to the rabbit (1 s), along the same timeline; the row shows only while Play the opening at start is on and Reduce motion is off |
@@ -116,7 +117,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
 | `privacy.keepHistory` | bool | `true` | | Keep a history |
-| `privacy.keepAudio` | bool | `false` | | Keep recordings |
+| `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | | Write text to the log |
 | `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | Send a screenshot |
 | `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | Send a copied image |
@@ -266,9 +267,33 @@ And their own fields:
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
-| `features.meeting.speakers` | bool | `false` | `true` labels the system audio Speaker 1–4 with MOSS-Transcribe-Diarize; a document from before version 8 gets `true` | Speaker labels |
+| `features.meeting.liveSpeakers` | bool | `false` | `true` uses a local model to number remote voices while recording a meeting. This works independently of the MOSS setting below. | Live speaker labels |
+| `features.meeting.speakers` | bool | `false` | `true` numbers remote speakers after the meeting with MOSS-Transcribe-Diarize, independently of live labels; a document from before version 8 gets `true` | Speaker labels |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | (no settings row) |
+
+**Match voiceprints after meetings** is off each time Voxt starts. Voxt never
+imports this permission from settings. Without it, the usual speaker labels,
+overlap matching and manual names still work.
+
+Voiceprints may count as biometric data. Check local requirements and get
+permission from participants before each meeting and before reprocessing a
+recording. For Chinese or English meetings, turn on MOSS speaker labels and
+the final pass. In Meeting settings, turn on voiceprint matching, confirm
+permission and select the local [3D-Speaker CAM++ ONNX model](https://huggingface.co/csukuangfj/speaker-embedding-models/blob/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx).
+Voxt checks the file and does not download it for you.
+
+Voxt compares remote voices on this Mac across sections of one recording.
+It skips transcripts with saved names and preserves confirmed live labels
+when a meeting ends. It does not save or upload voiceprints. The transcript
+keeps the resulting numbers, which can be wrong. Turning off matching or
+quitting Voxt stops matching without undoing saved labels. The recording's
+retention settings are separate.
+
+When retranscription combines a named turn with an unlabeled one, Voxt may
+leave the new line anonymous. For example, if Pat spoke for four seconds
+and the next second had no label, Voxt won't attribute the full five seconds
+to Pat. The saved name stays in the meeting.
 
 ### Dictionary (Dictionary page)
 

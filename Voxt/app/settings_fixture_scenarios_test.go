@@ -143,6 +143,9 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scale110 := newSettingsFixtureScenario("settings-appearance-scale-110", "appearance")
 	scale110.settings.preferences.Appearance.Scale = 1.1
 	scenarios = append(scenarios, scale110)
+	fontSerif := newSettingsFixtureScenario("settings-appearance-font-serif", "appearance")
+	fontSerif.settings.preferences.Appearance.Font = settings.FontSerif
+	scenarios = append(scenarios, fontSerif)
 
 	overlay := newSettingsFixtureScenario("settings-appearance-overlay-top-live-lines", "appearance")
 	overlay.settings.preferences.Overlay.Position = "top"
@@ -227,6 +230,21 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scenarios = append(scenarios, checkOnly)
 
 	scenarios = append(scenarios, newMeetingSettingsFixtureScenario("meeting-settings-normal"))
+	liveSpeakers := newMeetingSettingsFixtureScenario("meeting-settings-live-speakers")
+	liveSpeakers.meetingSettings.Meeting.LiveSpeakers = true
+	moss := local.Model{ID: "asr.moss", Name: "MOSS-Transcribe-Diarize", Kind: local.ASR}
+	liveSpeakers.meetingSettings.ReadyASR = append(liveSpeakers.meetingSettings.ReadyASR, moss)
+	liveSpeakers.meetingSettings.ShownASR = append(liveSpeakers.meetingSettings.ShownASR, moss)
+	scenarios = append(scenarios, liveSpeakers)
+	speakerDownload := newMeetingSettingsFixtureScenario("meeting-speakers-downloading")
+	speakerDownload.meetingSettings.SpeakerReady = false
+	speakerDownload.meetingSettings.SpeakerDownloading = true
+	speakerDownload.meetingSettings.SpeakerProgress = 42
+	scenarios = append(scenarios, speakerDownload)
+	speakerFailure := newMeetingSettingsFixtureScenario("meeting-speakers-download-failed")
+	speakerFailure.meetingSettings.SpeakerReady = false
+	speakerFailure.meetingSettings.SpeakerFailed = true
+	scenarios = append(scenarios, speakerFailure)
 	customCorrection := newMeetingSettingsFixtureScenario("meeting-settings-custom-style")
 	customCorrection.meetingSettings.Meeting.CorrectionStyle = "Keep the conversation's tone. 保留英文产品名。"
 	customCorrection.meetingSettings.CorrectionText = customCorrection.meetingSettings.Meeting.CorrectionStyle
@@ -400,6 +418,7 @@ func newMeetingSettingsFixtureScenario(name string) meetingFixtureScenario {
 	return meetingFixtureScenario{
 		name: name, kind: "meeting-settings",
 		meetingSettings: settingsMeetingStateInput{
+			SpeakerReady: true,
 			Meeting: settings.Meeting{
 				Feature: settings.Feature{ASR: "fixture-speech-two", LLM: "fixture-language-two"},
 				Lang:    "en", HideFromSharing: true,

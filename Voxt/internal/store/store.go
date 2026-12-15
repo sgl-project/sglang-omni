@@ -342,6 +342,12 @@ type MeetingSegment struct {
 	Final       bool
 }
 
+type MatchedTrack struct {
+	Rows []MeetingSegment
+	// Non-nil keeps live rows in place for late translations and appends only new turns.
+	LiveLabels map[int]string
+}
+
 // MeetingQuery lists meetings; zero lists all, newest first.
 type MeetingQuery struct {
 	Search string // full text on segment text and translation
@@ -352,12 +358,21 @@ type MeetingQuery struct {
 // Meetings stores meeting metadata and segments (no call site in C1-1b-store).
 type Meetings interface {
 	CreateMeeting(ctx context.Context, m Meeting) (Meeting, error)
+	// UpdateMeeting saves the live names when recording ends. Later metadata
+	// snapshots cannot overwrite names edited in the meantime.
 	UpdateMeeting(ctx context.Context, m Meeting) error
+	// RenameSpeakers updates only the supplied voices. An empty name clears it.
+	RenameSpeakers(ctx context.Context, id string, names map[string]string) error
 	AppendSegments(ctx context.Context, seq int64, segs []MeetingSegment) error
 	UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
 	ReplaceSegments(ctx context.Context, seq int64, src SegmentSource, segs []MeetingSegment) error
+	// SaveMatchedTracks saves both tracks together only if the meeting still
+	// has the same recording, names and transcript as when matching started.
+	SaveMatchedTracks(ctx context.Context, before Meeting, previous []MeetingSegment, tracks map[SegmentSource]MatchedTrack) (bool, error)
+	// InterruptMatching updates the retry status without restoring a deleted recording.
+	InterruptMatching(ctx context.Context, before Meeting, until time.Time) error
 	Meeting(ctx context.Context, id string) (Meeting, []MeetingSegment, error)
 	ListMeetings(ctx context.Context, q MeetingQuery) ([]Meeting, error)
 	DeleteMeeting(ctx context.Context, id string) error

@@ -23,6 +23,7 @@ type settingsOverlayPreviewState struct {
 	faceRadius float32
 	faceAlpha  float32
 	palette    string
+	font       string
 	dark       bool
 }
 
@@ -42,6 +43,8 @@ type settingsOverlayViewState struct {
 	AlignOptions      []string `json:"align_options"`
 	// Palette is the appearance's accent the preview's pill takes.
 	Palette string `json:"palette,omitempty"`
+	// Font is the resolved reading font for the preview's pill.
+	Font string `json:"font,omitempty"`
 }
 
 func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings.Overlay) settingsOverlayViewState {
@@ -84,7 +87,7 @@ func (f *overlayForm) overlay() settings.Overlay {
 // session overlay's production builders so the preview draws what the
 // overlay draws; the renderer stays a view and reads only this state.
 // dark: the face the preview draws (Overlay.Dark, resolved by the caller).
-func (f *overlayForm) previewState(palette string, dark bool) settingsOverlayPreviewState {
+func (f *overlayForm) previewState(palette, font string, dark bool) settingsOverlayPreviewState {
 	overlay := f.overlay()
 	return settingsOverlayPreviewState{
 		Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius,
@@ -95,6 +98,7 @@ func (f *overlayForm) previewState(palette string, dark bool) settingsOverlayPre
 		faceRadius: faceRadius(overlay, ovRecording, layout.PillH),
 		faceAlpha:  layout.FaceAlpha(overlay),
 		palette:    palette,
+		font:       font,
 		dark:       dark,
 	}
 }
