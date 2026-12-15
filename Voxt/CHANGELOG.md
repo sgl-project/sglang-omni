@@ -10,7 +10,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
 - **Optional voiceprint matching**: With your permission and a local CAM++ model, Voxt can match remote voices across parts of one meeting after transcription. This is off by default and turns off when you quit. Voxt does not save or upload voiceprints.
 - **Speaker names on retranscription**: When MOSS restarts numbering partway through a meeting, Voxt checks each part against earlier speaker turns before reusing a saved name.
-- **Power-saving meeting mode** (experimental, Settings → Experimental → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, the recommended one, a 2.3 GB download, or Nano, 0.5 GB) instead of the speech model on the GPU, both live and after the meeting. The switch turns on once the chosen model is downloaded and ready. Nemotron 3, downloaded with the model, tells the speakers apart. The dictionary is not used. Reprocess with the speech model in a meeting's ••• menu recognises it again with the speech model.
+- **Power-saving meeting mode** (experimental, Settings → Experimental → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, the recommended one, a 2.3 GB download, or Nano, 0.5 GB) instead of the speech model on the GPU, both live and after the meeting. The switch turns on once the chosen model is downloaded and ready. Nemotron 3, downloaded with the model, tells the speakers apart, in place of Live speaker labels. The dictionary is not used. Reprocess with the speech model in a meeting's ••• menu recognises it again with the speech model.
 
 ### Changed
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
@@ -32,7 +32,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。
 - **可选的声纹匹配**：经你确认并选择本机的 CAM++ 模型后，Voxt 可以在转录完成后比对同一场会议中不同段落的远端声音。此功能默认关闭，退出后自动关闭。Voxt 不保存或上传声纹。
 - **重新转录时保留说话人姓名**：如果 MOSS 中途重新编号，Voxt 会逐段核对原来的发言时间，确认对应关系后再沿用已保存的姓名。
-- **省电会议模式**（实验功能，设置 → 实验功能 → 省电会议模式）：开会时和会后都改在神经网络引擎上用 Cohere Transcribe 2 识别（推荐 2B，需下载 2.3 GB；Nano 需 0.5 GB），不再在 GPU 上运行语音识别模型。选中的模型下载并准备好后才能开启。随模型一起下载的 Nemotron 3 负责区分说话人；不使用词典。会议 ••• 菜单里的“用语音识别模型重新整理”可以用语音识别模型重新识别。
+- **省电会议模式**（实验功能，设置 → 实验功能 → 省电会议模式）：开会时和会后都改在神经网络引擎上用 Cohere Transcribe 2 识别（推荐 2B，需下载 2.3 GB；Nano 需 0.5 GB），不再在 GPU 上运行语音识别模型。选中的模型下载并准备好后才能开启。随模型一起下载的 Nemotron 3 负责区分说话人，代替“实时区分说话人”；不使用词典。会议 ••• 菜单里的“用语音识别模型重新整理”可以用语音识别模型重新识别。
 
 #### 变更
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。

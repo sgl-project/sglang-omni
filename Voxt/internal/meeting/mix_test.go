@@ -285,3 +285,97 @@ func TestMergedLiveLines(t *testing.T) {
 		t.Fatalf("lines %+v, want my line", m.snap.Segments)
 	}
 }
+
+// TestMergedMeetingRunsOneSpeakerLabeller: a merged meeting's stream names the
+// speakers, so the live speaker model never starts in it, and a settings
+// change does not clear the stream's labels. Any other meeting starts it.
+func TestMergedMeetingRunsOneSpeakerLabeller(t *testing.T) {
+	for _, merged := range []bool{false, true} {
+		model := &voiceTestModel{ready: make(chan struct{}), entered: make(chan struct{}, 1)}
+		m := NewManager(Config{SpeakerModel: model, Settings: func() settings.Meeting { return settings.Meeting{LiveSpeakers: true} }})
+		m.mode, m.state = ModeMeeting, StateRecording
+		m.snap = Snapshot{State: StateRecording, LiveSpeakers: map[Source]string{SourceSystem: "s1"}}
+		m.timeline = newTimeline(time.Now, time.Now())
+		if merged {
+			m.mix = newMixer()
+		}
+		m.mu.Lock()
+		run := m.speakerRunLocked()
+		m.mu.Unlock()
+		if run != nil {
+			run.close()
+		}
+		if (run == nil) != merged {
+			t.Fatalf("merged %t: speaker model started %t", merged, run != nil)
+		}
+		m.RefreshLiveSpeakers()
+		if got := m.Current().LiveSpeakers[SourceSystem]; (got == "s1") != merged {
+			t.Errorf("merged %t: live speaker after a settings change = %q", merged, got)
+		}
+	}
+}
+
+// TestMergedFinalPassKeepsLiveSpeakers: the final pass of a merged meeting
+// keeps its live lines and the numbers the stream gave them, so names saved
+// by number stay on the same voice; only the audio after them is recognised.
+func TestMergedFinalPassKeepsLiveSpeakers(t *testing.T) {
+	m, file, _ := liveFixture(t, settings.MeetingTuning{})
+	cfg := m.cfg
+	cfg.Dir = t.TempDir()
+	cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true} }
+	cfg.preserveLiveSpeakers = true
+	ctx := context.Background()
+	mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: toStoreMode(ModeMeeting), Audio: "m1", Speakers: `{"s2":"Alice"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := time.Second
+	lines := []Segment{
+		{Source: SourceSystem, Speaker: "s1", Start: 0, End: 4 * s, Text: "first"},
+		{Source: SourceSystem, Speaker: "s2", Start: 4 * s, End: 8 * s, Text: "second"},
+		{Source: SourceMic, Speaker: "me", Start: 8 * s, End: 10 * s, Text: "mine"},
+		{Source: SourceSystem, Speaker: "s1", Start: 10 * s, End: 14 * s, Text: "first again"},
+	}
+	l := &livePieces{meeting: "m1", merged: true, tracks: map[Source]*pieceTrack{SourceSystem: {}}}
+	var rows []store.MeetingSegment
+	for i, seg := range lines {
+		l.add(seg)
+		row := segmentToStore(seg, seg.Source)
+		row.Idx = i
+		rows = append(rows, row)
+	}
+	if err := cfg.Store.AppendSegments(ctx, mt.Seq, rows); err != nil {
+		t.Fatal(err)
+	}
+	cfg.livePieces = l
+	a := newArchive(filepath.Join(cfg.Dir, "m1"))
+	for _, src := range []Source{SourceMic, SourceSystem} {
+		if err := a.Write(src, tonePCMSamples(rateSamples(20*s))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := cfg.Store.Meeting(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"first": "s1", "second": "s2", "mine": "me", "first again": "s1"}
+	for _, row := range got {
+		if w, ok := want[row.Text]; ok {
+			if row.Speaker != w {
+				t.Errorf("%q by %q, want %q", row.Text, row.Speaker, w)
+			}
+			delete(want, row.Text)
+		} else if row.StartMS < 13000 {
+			t.Errorf("%q at %d ms: audio the live lines cover was recognised again", row.Text, row.StartMS)
+		}
+	}
+	if len(want) != 0 || calls(file) == 0 {
+		t.Errorf("live lines lost %v; the rest recognised %d times", want, calls(file))
+	}
+}
