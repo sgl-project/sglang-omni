@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Checkpoint overlays, acoustic tail setup, and scheduler integration."""
+"""Acoustic tail setup, and scheduler integration."""
 
 from __future__ import annotations
 
-import json
-from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal, NoReturn
@@ -19,7 +17,6 @@ from sglang_omni.models.dots_tts.engine_builder import (
     DotsSchedulerExtras,
     DotsTTSEngineBuilder,
 )
-from sglang_omni.models.dots_tts.hf_config import resolve_dots_tts_checkpoint_paths
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 from sglang_omni.models.dots_tts.stages import (
@@ -33,8 +30,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
-from sglang_omni.scheduling.step_scheduler import ShutdownCallback
-from tests.unit_test.fixtures.dots_tts_checkpoint import write_dots_checkpoint
 
 
 def test_dots_engine_uses_shared_tts_builder() -> None:
@@ -245,106 +240,6 @@ def test_dots_engine_rejects_unsupported_generation_modes(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSEngineBuilder().adjust_overrides(overrides)
-
-
-def test_split_checkpoint_serves_base_dir_with_core_vocabulary(tmp_path: Path) -> None:
-    write_dots_checkpoint(tmp_path, split=True, base_vocab_size=4, core_vocab_size=5)
-    builder = DotsTTSEngineBuilder(enable_streaming_session=True)
-
-    assert builder.resolve_checkpoint(str(tmp_path)) == str(
-        (tmp_path / "dots_base").resolve()
-    )
-    overrides: dict[str, str | int | bool] = {
-        "tp_size": 1,
-        "json_model_override_args": json.dumps(
-            {"llm_config": {"rope_theta": 2.0}, "patch_size": 4}
-        ),
-    }
-    builder.adjust_overrides(overrides)
-
-    assert json.loads(overrides["json_model_override_args"]) == {
-        "llm_config": {"rope_theta": 2.0, "vocab_size": 5},
-        "patch_size": 4,
-        "allow_short_embed_padding": True,
-    }
-    assert overrides["enable_streaming_session"] is True
-    assert overrides["enable_return_hidden_states"] is True
-
-
-def test_before_memory_pool_loads_core_weights_and_builds_session_tail(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Core weights and the batched tail must exist before SGLang sizes the KV pool."""
-    write_dots_checkpoint(tmp_path, split=True, base_vocab_size=4, core_vocab_size=5)
-    tail = Mock(backend="eager")
-    flow = SimpleNamespace(init_batched_tail=Mock(), batched_tail=tail)
-    loaded_names: list[str] = []
-
-    def load_weights(weights: Iterable[tuple[str, torch.Tensor]]) -> None:
-        assert model.allow_short_embed_padding
-        loaded_names.extend(name for name, tensor in weights)
-
-    model = SimpleNamespace(flow=flow, eval=Mock(), load_weights=load_weights)
-    monkeypatch.setattr(
-        engine_builder,
-        "get_schedule",
-        lambda: SimpleNamespace(max_running_requests=1),
-    )
-    builder = DotsTTSEngineBuilder(
-        num_steps=4,
-        max_audio_patches=64,
-        dit_patch_capacity=32,
-        enable_streaming_session=True,
-        checkpoint_paths=resolve_dots_tts_checkpoint_paths(tmp_path),
-    )
-    assert builder.resolve_checkpoint("unused") == str(tmp_path / "dots_base")
-
-    builder.before_memory_pool(
-        model_worker=SimpleNamespace(model_runner=SimpleNamespace(model=model)),
-        checkpoint_dir=str(tmp_path),
-        device="cpu",
-        gpu_id=0,
-        server_args=None,
-    )
-
-    assert sorted(loaded_names) == [
-        "eos_proj.0.weight",
-        "llm.model.embed_tokens.weight",
-    ]
-    assert flow.optimize is False
-    flow.init_batched_tail.assert_called_once_with(
-        num_slots=1,
-        nfe=4,
-        max_audio_patches=64,
-        optimize=True,
-        dit_patch_capacity=32,
-    )
-    assert not model.allow_short_embed_padding
-    callbacks: dict[str, ShutdownCallback] = builder.extra_scheduler_callbacks()
-    callbacks["shutdown_callback"]()
-    tail.log_graph_counters.assert_called_once_with()
-
-
-def test_failed_overlay_restores_strict_embedding_loading(tmp_path: Path) -> None:
-    write_dots_checkpoint(tmp_path, split=False, base_vocab_size=4, core_vocab_size=5)
-    builder = DotsTTSEngineBuilder(
-        checkpoint_paths=resolve_dots_tts_checkpoint_paths(tmp_path)
-    )
-
-    def load_weights(weights: Iterable[tuple[str, torch.Tensor]]) -> None:
-        assert model.allow_short_embed_padding
-        raise ValueError("invalid overlay")
-
-    model = SimpleNamespace(load_weights=load_weights)
-    with pytest.raises(ValueError, match="invalid overlay"):
-        builder.before_memory_pool(
-            model_worker=SimpleNamespace(model_runner=SimpleNamespace(model=model)),
-            checkpoint_dir=str(tmp_path),
-            device="cpu",
-            gpu_id=0,
-            server_args=None,
-        )
-    assert not model.allow_short_embed_padding
 
 
 @pytest.mark.parametrize(

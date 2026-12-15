@@ -24,7 +24,13 @@ from sglang_omni.models.amphionlive.spec import (
     FrontendContract,
     YieldAudioSpec,
 )
-from sglang_omni.models.amphionlive.talker_utils import TEXT_COND_END_TOKEN
+from sglang_omni.models.amphionlive.talker_utils import (
+    AUDIO_GEN_START_TOKEN,
+    DOTS_YIELD_TOKEN,
+    TEXT_COND_END_TOKEN,
+    TTS_INTERLEAVE_PREFIX,
+    load_talker_manifest_flags,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +48,6 @@ DEFAULT_CONTRACT_PATH = (
 DEFAULT_ATT_CONTEXT_SIZE: list[int] = list(AmphionLiveSpec.att_context_size)
 DEFAULT_ENCODER_PRIME_FRAMES = AmphionLiveSpec.encoder_prime_frames
 DEFAULT_USER_FRAME_LAG = AmphionLiveSpec.user_frame_lag
-DEFAULT_DOTS_YIELD_TOKEN = "<|audio_gen_yield|>"
 
 THINKER_METADATA_FILES: tuple[str, ...] = (
     "config.json",
@@ -410,9 +415,7 @@ def export_hf_bundle(
     )
     shutil.copy2(resolved_contract_path, output_dir / "frontend_contract.json")
 
-    link_or_copy(
-        talker_dir, output_dir / "talker" / "dots_base", copy_assets=copy_assets
-    )
+    link_or_copy(talker_dir, output_dir / "talker", copy_assets=copy_assets)
     link_or_copy(encoder_dir, output_dir / "encoder", copy_assets=copy_assets)
 
     voices_target = output_dir / "voices"
@@ -451,7 +454,7 @@ def export_hf_bundle(
         "fused_call_after_reply": fused_call_after_reply,
         "header_frames": header_frames,
         "talker_number_words": talker_number_words,
-        "dots_yield_token": DEFAULT_DOTS_YIELD_TOKEN,
+        "dots_yield_token": DOTS_YIELD_TOKEN,
         "talker_has_trained_weights": True,
         "talker_bridge_enabled": False,
         "talker_bridge_text_scale": 0.0,
@@ -489,7 +492,7 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
     else:
         pass
 
-    required_dirs = ("encoder", "talker/dots_base")
+    required_dirs = ("encoder", "talker")
     missing_dirs = [name for name in required_dirs if not (export_dir / name).is_dir()]
     if missing_dirs:
         raise FileNotFoundError(
@@ -498,7 +501,7 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
     else:
         pass
 
-    talker_dir = export_dir / "talker" / "dots_base"
+    talker_dir = export_dir / "talker"
     validate_talker_dir(talker_dir)
     try:
         tokenizer = AutoTokenizer.from_pretrained(
@@ -506,8 +509,39 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
         )
     except (OSError, ValueError) as exc:
         raise ValueError(f"Cannot load Talker tokenizer from {talker_dir}") from exc
-    if TEXT_COND_END_TOKEN not in tokenizer.get_vocab():
-        raise ValueError(f"Talker tokenizer lacks {TEXT_COND_END_TOKEN}")
+    with safe_open(talker_dir / "model.safetensors", framework="pt") as weights:
+        embedding_key = "llm.model.embed_tokens.weight"
+        if embedding_key not in weights.keys():
+            raise ValueError(f"Missing Talker weight {embedding_key}")
+        else:
+            embedding_rows = weights.get_slice(embedding_key).get_shape()[0]
+    llm_config = read_json_object(talker_dir / "llm_config.json")
+    vocabulary = tokenizer.get_vocab()
+    if embedding_rows != llm_config.get("vocab_size") or embedding_rows != len(
+        tokenizer
+    ):
+        raise ValueError(
+            f"Talker embedding rows={embedding_rows}, vocab_size={llm_config.get('vocab_size')}, tokenizer size={len(tokenizer)}"
+        )
+    else:
+        pass
+    prefix_ids = tokenizer.encode(TTS_INTERLEAVE_PREFIX, add_special_tokens=False)
+    end_id = vocabulary.get(TEXT_COND_END_TOKEN, -1)
+    control_id = vocabulary.get(AUDIO_GEN_START_TOKEN, -1)
+    if not prefix_ids or not all(
+        0 <= token_id < embedding_rows for token_id in (*prefix_ids, end_id, control_id)
+    ):
+        raise ValueError("Invalid Talker prefix, text end or audio start token IDs")
+    else:
+        pass
+    _, _, yield_token = load_talker_manifest_flags(export_dir / "amphionlive.json")
+    # note (yutong): Yield is a tokenizer-only marker, never an embedding lookup.
+    tokenizer.add_tokens([yield_token], special_tokens=True)
+    yield_id = tokenizer.convert_tokens_to_ids(yield_token)
+    if yield_id != embedding_rows:
+        raise ValueError(
+            f"Expected Talker yield marker at {embedding_rows}, got {yield_id}"
+        )
     else:
         pass
     validate_encoder_dir(export_dir / "encoder")
@@ -551,6 +585,11 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
         "shard_count": len(shard_paths),
         "duplex_heads_tensor_count": len(heads_keys),
         "talker_ready": True,
+        "talker_embedding_rows": embedding_rows,
+        "talker_prefix_ids": prefix_ids,
+        "talker_text_end_id": end_id,
+        "talker_control_id": control_id,
+        "talker_yield_id": yield_id,
         "encoder_ready": True,
         "voice_wav_count": voice_count,
     }

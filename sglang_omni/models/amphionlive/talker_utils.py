@@ -21,10 +21,6 @@ from sglang_omni.models.amphionlive.spec import (
     ReplyDoneReason,
     ToolCallPayload,
 )
-from sglang_omni.models.dots_tts.hf_config import (
-    DotsTTSCheckpointPaths,
-    resolve_dots_tts_checkpoint_paths,
-)
 from sglang_omni.preprocessing.numerals import (
     EnglishNumerals,
     chinese_digits,
@@ -227,32 +223,28 @@ def load_talker_manifest_flags(
 
 def resolve_amphionlive_talker_assets(
     model_path: str | Path,
-) -> tuple[Path, Path | None, Path | None, DotsTTSCheckpointPaths]:
+) -> tuple[Path, Path | None, Path | None]:
     """Locate the bundle and validate its checkpoint files."""
     root_dir = Path(model_path)
-    if (root_dir / "talker" / "dots_base").is_dir():
-        talker_dir = root_dir / "talker"
-    else:
-        talker_dir = root_dir
+    talker_dir = root_dir / "talker"
     voices_dir = (root_dir / "voices") if (root_dir / "voices").is_dir() else None
     manifest_path = (
         (root_dir / "amphionlive.json")
         if (root_dir / "amphionlive.json").is_file()
         else None
     )
-    paths = resolve_dots_tts_checkpoint_paths(talker_dir)
-    core_weights_path = paths.core_weights_path or paths.base_dir / "model.safetensors"
-    for required_path in (
-        core_weights_path,
-        paths.vocoder_weights_path,
-        paths.speaker_weights_path,
-        paths.latent_stats_path,
+    for filename in (
+        "model.safetensors",
+        "vocoder.safetensors",
+        "speaker_encoder.safetensors",
+        "latent_stats.pt",
     ):
+        required_path = talker_dir / filename
         if not required_path.is_file():
             raise FileNotFoundError(f"Missing required talker asset: {required_path}")
         else:
             pass
-    return talker_dir, voices_dir, manifest_path, paths
+    return talker_dir, voices_dir, manifest_path
 
 
 def resolve_voice_path(voice_name_or_path: str, voices_dir: Path | None) -> Path:
