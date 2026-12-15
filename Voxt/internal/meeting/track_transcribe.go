@@ -108,14 +108,7 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			OnCommit:  tr.emit,
 			OnPiece:   tr.piece,
 			OnOpen:    func(lang string) { m.noteTrackLang(src, lang) },
-			LangNow: func() string {
-				m.mu.Lock()
-				defer m.mu.Unlock()
-				if m.speechLangSet {
-					return m.speechLang
-				}
-				return ta.StreamReq.Lang
-			},
+			LangNow:   func() string { return m.spokenLang(ta.StreamReq.Lang) },
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()
@@ -280,12 +273,14 @@ func (tr *trackTranscriber) fileWorker(ctx context.Context) {
 
 func (tr *trackTranscriber) transcribeFile(ctx context.Context, u Utterance) {
 	req := tr.fileReq
+	req.Lang = tr.mgr.spokenLang(req.Lang)
 	req.Audio = u.PCM
 	res, err := tr.file.Transcribe(ctx, req)
 	if err != nil {
+		tr.mgr.noteTrackError(tr.src, err)
 		return
 	}
-	text := sanitizeSegmentText(res.Text, tr.fileReq, true)
+	text := sanitizeSegmentText(res.Text, req, true)
 	if text == "" {
 		return
 	}

@@ -77,3 +77,24 @@ func TestCaptionDiagLineNamesStepsNotText(t *testing.T) {
 		t.Fatalf("line\n got %s\nwant %s", got, want)
 	}
 }
+
+type langFile struct{ langs []string }
+
+func (*langFile) Caps() asr.Caps { return asr.Caps{File: true} }
+func (f *langFile) Transcribe(_ context.Context, req asr.FileRequest) (asr.Result, error) {
+	f.langs = append(f.langs, req.Lang)
+	return asr.Result{}, nil // no text: nothing to commit
+}
+
+// A model that transcribes cut pieces follows a spoken language changed mid-meeting too.
+func TestFileTrackFollowsSpokenLanguageChange(t *testing.T) {
+	m := NewManager(Config{})
+	f := &langFile{}
+	tr := &trackTranscriber{mgr: m, src: SourceMic, file: scriptedFile{FileTranscriber: f}, fileReq: asr.FileRequest{Lang: "en"}}
+	tr.transcribeFile(context.Background(), Utterance{End: time.Second})
+	m.SetSpeechLang("zh")
+	tr.transcribeFile(context.Background(), Utterance{End: time.Second})
+	if len(f.langs) != 2 || f.langs[0] != "en" || f.langs[1] != "zh" {
+		t.Fatalf("pieces asked in %v", f.langs)
+	}
+}

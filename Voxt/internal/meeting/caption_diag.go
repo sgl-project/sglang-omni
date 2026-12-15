@@ -99,6 +99,16 @@ func (m *Manager) SetSpeechLang(lang string) {
 	m.mu.Unlock()
 }
 
+// spokenLang is SetSpeechLang's language once set, else fallback (the track's own).
+func (m *Manager) spokenLang(fallback string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.speechLangSet {
+		return m.speechLang
+	}
+	return fallback
+}
+
 func (m *Manager) noteTrackLang(src Source, lang string) {
 	m.mu.Lock()
 	m.diag.track(src).lang = lang
