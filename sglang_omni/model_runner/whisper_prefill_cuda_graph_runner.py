@@ -85,6 +85,8 @@ class WhisperPrefillCudaGraphRunner(PrefillCudaGraphRunner):
         static_forward_batch.encoder_lens_cpu = forward_batch.encoder_lens_cpu
         static_forward_batch.encoder_cached = forward_batch.encoder_cached
         static_forward_batch.encoder_out_cache_loc = forward_batch.encoder_out_cache_loc
+        # The eager tail finds each request's <|startoftranscript|> row by its request id.
+        static_forward_batch.rids = forward_batch.rids
         return static_forward_batch, shared_read_ends
 
 

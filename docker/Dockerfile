@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-ARG SGLANG_IMAGE=lmsysorg/sglang@sha256:f7876bef696ccf9cf75a2bf7ccb82970f5fac577f082fb8ca95c9a59d2160eb5
+ARG SGLANG_IMAGE=lmsysorg/sglang@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
 
 FROM ${SGLANG_IMAGE} AS runtime
 
@@ -50,9 +50,9 @@ RUN python3 -c 'import tomllib; print("\n".join(tomllib.load(open("/tmp/pyprojec
     && CMAKE_ARGS='-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89;90;100;120' \
         CMAKE_BUILD_PARALLEL_LEVEL=8 uv pip install --no-cache --python /opt/sglang/bin/python3 \
         --overrides /tmp/omni-overrides.txt -r /tmp/pyproject.toml \
-        --extra audar-tts --extra fun-cosyvoice3 --extra minicpm-o \
+        --extra audar-tts --extra fun-cosyvoice3 --extra minicpm-o --extra haru \
     && uv pip install --python /opt/sglang/bin/python3 --no-deps qwen-tts==0.1.1 \
-    && uv pip install --python /opt/sglang/bin/python3 --no-deps --reinstall flashinfer-python==0.7.2 \
+    && uv pip install --python /opt/sglang/bin/python3 --no-deps --reinstall flashinfer-python==0.7.4 \
     && rm /tmp/pyproject.toml /tmp/omni-overrides.txt
 
 ENV FLASHINFER_WORKSPACE_BASE=/root \
@@ -61,31 +61,9 @@ ENV FLASHINFER_WORKSPACE_BASE=/root \
 # llama.cpp must load the same NCCL as Torch, not the older system copy.
 ENV LD_LIBRARY_PATH=/opt/sglang/lib/python3.12/site-packages/nvidia/nccl/lib:${LD_LIBRARY_PATH}
 
-RUN <<'EOF'
-cat >/usr/local/bin/sglang-omni-entrypoint <<'SCRIPT'
-#!/usr/bin/env bash
-set -euo pipefail
-
-repo_dir="${SGLANG_OMNI_REPO_DIR:-/workspace/sglang-omni}"
-
-if [ "${SGLANG_OMNI_AUTO_CLONE:-1}" = "1" ]; then
-    if [ -d "${repo_dir}/.git" ]; then
-        git -C "${repo_dir}" pull --ff-only origin main
-    elif [ -e "${repo_dir}" ]; then
-        echo "Repository path exists but is not a git checkout: ${repo_dir}" >&2
-        exit 1
-    else
-        git clone --depth 1 --branch main \
-            https://github.com/sgl-project/sglang-omni.git "${repo_dir}"
-    fi
-    python3 -m pip install --no-deps --no-build-isolation -e "${repo_dir}"
-    cd "${repo_dir}"
-fi
-
-exec /opt/nvidia/nvidia_entrypoint.sh "$@"
-SCRIPT
-chmod 0755 /usr/local/bin/sglang-omni-entrypoint
-EOF
+# note (ratish): the entrypoint is a file of the build context because the podman on the build hosts does not parse an inline script step.
+COPY docker/sglang-omni-entrypoint.sh /usr/local/bin/sglang-omni-entrypoint
+RUN chmod 0755 /usr/local/bin/sglang-omni-entrypoint
 
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/sglang-omni-entrypoint"]

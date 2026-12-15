@@ -129,8 +129,12 @@ class HiggsTTSModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del schedule_batch
-        self.collect_step_outputs(result, requests, forward_batch)
+        self.collect_step_outputs(
+            result,
+            requests,
+            forward_batch,
+            chunked_request=schedule_batch.chunked_req,
+        )
 
     def before_decode(
         self,
@@ -452,7 +456,7 @@ class HiggsTTSModelRunner(ModelRunner):
     ) -> None:
         """Host-side collect loop over an already-D2H'd staging snapshot:
         append per-request codes, mark finishes, build ``result.next_token_ids``.
-        Skips chunked and already-done rows, making the one-step-lookahead
+        Skips already-done rows, making the one-step-lookahead
         overrun harmless.
 
         These are reporting tokens for CPU-side output processing. The next
@@ -468,11 +472,6 @@ class HiggsTTSModelRunner(ModelRunner):
         for b, sched_req in enumerate(requests):
             data = sched_req.data
             req = data.req
-            if req.inflight_middle_chunks > 0:
-                cb0_per_row.append(0)
-                continue
-            else:
-                pass
             # Already finished in an earlier step? Skip its append. Under async
             # lookahead the finished req gets one extra (wasted) forward before
             # being dropped; this prevents leaking that overrun token. Catches
@@ -569,6 +568,8 @@ class HiggsTTSModelRunner(ModelRunner):
         result: GenerationBatchResult,
         requests: list[SchedulerRequest],
         forward_batch: ForwardBatch | None = None,
+        *,
+        chunked_request: Req | None,
     ) -> None:
         """Pull per-request newly emitted codes from the model into
         ``data.output_codes`` and overwrite ``result.next_token_ids``
@@ -593,12 +594,7 @@ class HiggsTTSModelRunner(ModelRunner):
             rid = sched_req.request_id
             row = model.rid_to_row.get(rid)
             codes_log = model.output_codes.get(rid)
-            if (
-                req.inflight_middle_chunks > 0
-                or row is None
-                or not codes_log
-                or req.finished()
-            ):
+            if req is chunked_request or row is None or not codes_log or req.finished():
                 cb0_per_row.append(0)
                 continue
             else:

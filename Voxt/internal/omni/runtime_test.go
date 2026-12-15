@@ -142,7 +142,7 @@ func waitUnloaded(t *testing.T, unloaded <-chan string, id string) {
 	}
 }
 
-// fakeClock stands for the idle timers' clock: tests move it on by hand,
+// fakeClock stands for the runtime timers' clock: tests move it on by hand,
 // and the timers due run in the caller, in order.
 type fakeClock struct {
 	mu     sync.Mutex
@@ -156,7 +156,7 @@ type fakeTimer struct {
 	done bool // stopped or run
 }
 
-// install makes rt's idle timers run on c.
+// install makes rt's timers run on c.
 func (c *fakeClock) install(rt *Runtime) *fakeClock {
 	rt.afterFunc = func(d time.Duration, fn func()) func() {
 		c.mu.Lock()
@@ -327,7 +327,7 @@ func TestOlderServer(t *testing.T) {
 }
 
 // TestFinalChunks: a recording longer than a chunk is several requests
-// sharing one budget, the first's language forced on the rest. Their
+// sharing one budget, each detecting its own language (Qwen3-ASR). Their
 // texts are joined as the live pieces are: a space between two words or
 // sentences of a spaced script, none in Chinese. The Final used to put
 // them end to end ("the Republic.Socrates begins").
@@ -358,13 +358,31 @@ func TestFinalChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	finals := f.records("final")
-	for i, want := range []struct{ lang, tokens string }{{"", "256"}, {"Chinese", "246"}, {"Chinese", "236"}} {
+	// wall 179: no hint, so every chunk detects its own language; the first
+	// chunk's is no hint for the next (Qwen3-ASR would translate into it).
+	for i, want := range []struct{ lang, tokens string }{{"", "256"}, {"", "246"}, {"", "236"}} {
 		if got := finals[i].Fields; got["language"] != want.lang || got["max_new_tokens"] != want.tokens {
 			t.Errorf("request %d: language %q budget %q, want %q %q", i, got["language"], got["max_new_tokens"], want.lang, want.tokens)
 		}
 	}
 	if res.Lang != "Chinese" {
 		t.Errorf("language %q", res.Lang)
+	}
+}
+
+// TestWhisperFinalKeepsTheFirstLanguage: wall 179 drops the pin for
+// Qwen3-ASR only. Whisper's later requests still get the first detected
+// language as their hint, which steadies its per-window detection.
+func TestWhisperFinalKeepsTheFirstLanguage(t *testing.T) {
+	f := newFake(t, omnitest.Opts{Text: "片段"}, withServers(t, "whisper_server"))
+	a := f.asr(t, ASRWhisperTurbo)
+	a.spec.ASR.ChunkSeconds, a.spec.ASR.CutSearch = 2, 100*time.Millisecond
+	if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(5*time.Second, 0.3), Format: "pcm"}); err != nil {
+		t.Fatal(err)
+	}
+	finals := f.records("final")
+	if len(finals) < 2 || finals[0].Fields["language"] != "" || finals[len(finals)-1].Fields["language"] != "Chinese" {
+		t.Fatalf("requests %+v: the first detects, the last carries its language", finals)
 	}
 }
 
@@ -635,7 +653,7 @@ func TestUnload(t *testing.T) {
 	}
 	f.rt.Unload(ASRFast)
 	f.rt.Unload("nothing")
-	if _, _, err := a.final(ctx, l, tone(time.Second, 0.3), "", bias{}); err != nil {
+	if _, _, err := a.final(ctx, l, tone(time.Second, 0.3), "", bias{}, prior{}); err != nil {
 		t.Fatalf("the use in progress failed: %v", err)
 	}
 	l.release()

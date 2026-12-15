@@ -2,14 +2,15 @@ package omni
 
 import (
 	"bytes"
-	"encoding/binary"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 // sampleRate is the runtime's (and VoxtNew's) audio rate.
@@ -47,8 +48,9 @@ func (s Spec) languageHint(code string) string {
 
 // bias is a Final request's context and the dictionary's terms in it.
 type bias struct {
-	context string
-	terms   []string
+	context  string
+	terms    []string
+	hotwords []string
 }
 
 // contextBias is the Final's context: prompt (free text), then the
@@ -82,6 +84,9 @@ func (t *ASRTuning) contextBias(hints []string, prompt string) bias {
 		if len(terms) >= t.ContextTerms || chars >= t.ContextChars {
 			break
 		}
+	}
+	if t.Hotwords {
+		return bias{context: t.Instruction, hotwords: terms}
 	}
 	parts := []string{}
 	if p := strings.TrimSpace(prompt); p != "" {
@@ -184,34 +189,13 @@ func (t *ASRTuning) splitChunks(pcm []byte) []chunk {
 		}
 		cut := end
 		if to-from > window {
-			cut = quietest(pcm, from, to, window)
+			cut = vad.Quietest(pcm, from, to, window)
 		}
 		cut = max(cut, start+sampleRate)
 		out = append(out, chunk{pcm: padded(start, min(cut, total)), offset: at(start)})
 		start = cut
 	}
 	return out
-}
-
-// quietest is the middle of the quietest window samples of PCM16 pcm
-// between samples from and to (a range longer than the window).
-func quietest(pcm []byte, from, to, window int) int {
-	sample := func(i int) float64 {
-		return float64(int16(binary.LittleEndian.Uint16(pcm[i*2:]))) / 32768
-	}
-	var sum float64
-	for i := from; i < from+window; i++ {
-		sum += sample(i) * sample(i)
-	}
-	best, bestAt := sum, 0
-	for off := 1; off <= to-from-window; off++ {
-		leaving, entering := sample(from+off-1), sample(from+off+window-1)
-		sum += entering*entering - leaving*leaving
-		if sum < best {
-			best, bestAt = sum, off
-		}
-	}
-	return from + bestAt + window/2
 }
 
 // unspaced are the scripts written without spaces between words (the
@@ -253,6 +237,30 @@ func joinParts(parts []string) string {
 		b.WriteString(p)
 	}
 	return b.String()
+}
+
+// mossTag is a timestamp ([12.34]) or speaker label ([S01]): MOSS writes
+// them even when its instruction asks for plain text. A bare integer
+// ([1]) stays: a reference, not a timestamp.
+var mossTag = regexp.MustCompile(`\[(?:\d+[.,]\d+|S\d+)\]`)
+
+// mossTail is a tag's end at the text's start (0.00], S01]): MOSS also
+// writes it bare, and a piece's text can begin with it. Mid-text it
+// stays: a real 3.5] is the user's.
+var mossTail = regexp.MustCompile(`^\s*(?:\d+[.,]\d+|S\d+)\]`)
+
+// plainText is MOSS's text without those tags when it was asked for
+// plain text; other models', and MOSS's other tasks', as it is.
+func (a *ASR) plainText(text string) string {
+	if a.spec.Kind != kindMoss || a.spec.ASR.Instruction != mossPlain {
+		return text
+	}
+	return stripTags(text)
+}
+
+// stripTags is text without MOSS's tags.
+func stripTags(text string) string {
+	return joinParts(mossTag.Split(mossTail.ReplaceAllString(text, ""), -1))
 }
 
 func itoa(v int) string { return strconv.Itoa(v) }

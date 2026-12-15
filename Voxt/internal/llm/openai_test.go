@@ -61,7 +61,8 @@ func oaText(text string) map[string]any {
 	return map[string]any{
 		"model":   "m-reported",
 		"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop"}},
-		"usage":   map[string]any{"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+		"usage": map[string]any{"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18,
+			"prompt_tokens_details": map[string]any{"cached_tokens": 5}},
 	}
 }
 
@@ -96,7 +97,7 @@ func TestOpenAIChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Text != "hola" || resp.Model != "m-reported" || resp.Provider != "openai" || resp.FinishReason != FinishStop || resp.Usage.TotalTokens != 18 {
+	if resp.Text != "hola" || resp.Model != "m-reported" || resp.Provider != "openai" || resp.FinishReason != FinishStop || resp.Usage.TotalTokens != 18 || resp.Usage.CachedTokens != 5 {
 		t.Fatalf("resp %+v", resp)
 	}
 	r := f.requests()[0]
@@ -108,6 +109,68 @@ func TestOpenAIChat(t *testing.T) {
 	}
 	if msgs := r.Body["messages"].([]any); len(msgs) != 2 || msgs[0].(map[string]any)["role"] != "system" {
 		t.Fatalf("messages %v", msgs)
+	}
+}
+
+func TestOpenAIErrorWithOKStatus(t *testing.T) {
+	const quota = `{"error":{"type":"insufficient_quota","code":"429"}}`
+	for _, tc := range []struct {
+		name   string
+		reply  http.HandlerFunc
+		stream bool
+	}{
+		{"body", jsonReply(200, json.RawMessage(quota)), false},
+		{"event", sse("data: " + quota + "\n\n"), true},
+		{"body instead of events", jsonReply(200, json.RawMessage(quota)), true},
+		{"answer", jsonReply(200, oaText(quota)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServer(t, tc.reply)
+			c := &Client{Backend: NewOpenAI(presetAt(t, "openai", f.srv.URL), "sk-test", f.srv.Client()), Sleep: noSleep, Meter: &Meter{}}
+			req := Request{Skill: SkillTranscribeEnhance, Messages: msgs("spoken")}
+			if tc.stream {
+				req.OnDelta = func(string) {}
+			}
+			resp, err := c.Chat(t.Context(), req)
+			if Code(err) != CodeRateLimited || resp.Text != "" || len(f.requests()) != 1 {
+				t.Fatalf("response %+v, error %v, requests %d", resp, err, len(f.requests()))
+			}
+			if records := c.Meter.Snapshot(); len(records) != 1 || records[0].Failures != 1 {
+				t.Fatalf("usage %+v", records)
+			}
+		})
+	}
+}
+
+func TestCleanupJSON(t *testing.T) {
+	const quota = `{"error":{"type":"insufficient_quota","code":429}}`
+	for _, tc := range []struct {
+		name, input, answer string
+		skill               Skill
+		wantCode            string
+	}{
+		{"tagged error", "spoken", "<output>" + quota + "</output>", SkillTranscribeEnhance, CodeRateLimited},
+		{"server error", "spoken", `{"error":{"message":"busy","type":"server_error","code":null}}`, SkillTranscribeEnhance, CodeServer},
+		{"account", "spoken", `{"error":{"type":"invalid_request_error","code":"account_deactivated"}}`, SkillTranscribeEnhance, CodeAuth},
+		{"numeric status", "spoken", `{"error":{"message":"invalid request","code":400}}`, SkillTranscribeEnhance, CodeBadRequest},
+		{"previous block", "<before>" + quota + "</before>\n<input>spoken</input>", quota, SkillTranscribeEnhance, CodeRateLimited},
+		{"dictated envelope", "<input>\n" + quota + "\n</input>", `{ "error": {"code": 429, "type": "insufficient_quota"} }`, SkillTranscribeEnhance, ""},
+		{"ordinary JSON", "error message try again", `{"error":{"message":"try again"}}`, SkillTranscribeEnhance, ""},
+		{"other fields", "spoken", `{"error":{"type":"server_error"},"retries":2}`, SkillTranscribeEnhance, ""},
+		{"quoted in prose", "spoken", "Example: " + quota, SkillTranscribeEnhance, ""},
+		{"rewrite", "write an example", quota, SkillRewrite, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Client{Backend: &fakeBackend{steps: []step{text(tc.answer)}}}
+			resp, err := c.Chat(t.Context(), Request{Skill: tc.skill, Messages: msgs(tc.input)})
+			wantText := tc.answer
+			if tc.wantCode != "" {
+				wantText = ""
+			}
+			if Code(err) != tc.wantCode || resp.Text != wantText {
+				t.Fatalf("text %q, error %v", resp.Text, err)
+			}
+		})
 	}
 }
 
@@ -268,8 +331,8 @@ func TestOpenAIErrorsHideKey(t *testing.T) {
 	}
 }
 
-// TestResolveAddress: keys go over https, plain http only to this Mac,
-// never with credentials in the URL; a custom server needs an address.
+// TestResolveAddress: API-key services accept HTTP, sign-in tokens only
+// use remote HTTPS, and URLs cannot contain credentials.
 func TestResolveAddress(t *testing.T) {
 	for base, ok := range map[string]bool{
 		"":                                           true, // the preset's
@@ -277,8 +340,9 @@ func TestResolveAddress(t *testing.T) {
 		"http://localhost:11434/v1":                  true,
 		"http://127.0.0.1:8080/v1":                   true,
 		"http://[::1]:8080/v1":                       true,
-		"http://example.com/v1":                      false,
-		"http://192.168.1.5:11434/v1":                false,
+		"http://example.com/v1":                      true,
+		"http://192.168.1.5:11434/v1":                true,
+		"http://user:pass@example.com/v1":            false,
 		"https://user:pass@example.com/v1":           false,
 		"ftp://example.com/v1":                       false,
 		"example.com/v1":                             false,
@@ -292,6 +356,9 @@ func TestResolveAddress(t *testing.T) {
 	}
 	if _, err := (ProviderConfig{ID: Custom}).Resolve(); Code(err) != CodeConfig {
 		t.Errorf("custom without an address: %v", err)
+	}
+	if _, err := (ProviderConfig{ID: "codex", BaseURL: "http://example.com/backend-api/codex"}).Resolve(); Code(err) != CodeConfig {
+		t.Errorf("sign-in token over remote HTTP: %v", err)
 	}
 	if _, err := (ProviderConfig{ID: "nope"}).Resolve(); Code(err) != CodeUnknown {
 		t.Errorf("unknown preset: %v", err)
@@ -365,5 +432,107 @@ func TestProbe(t *testing.T) {
 		if e, _ := err.(*Error); tc.code == CodeBadRequest && (e == nil || e.Params["detail"] == "") {
 			t.Errorf("no detail: %v", err)
 		}
+	}
+}
+
+// TestConnect: the chat after Connect uses the connection it opened, with
+// a request that carries no key and follows no redirect.
+func TestConnect(t *testing.T) {
+	var from []string
+	f := newFakeServer(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			from = append(from, r.RemoteAddr)
+			http.Redirect(w, r, "/docs", http.StatusFound)
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			from = append(from, r.RemoteAddr)
+			jsonReply(200, oaText("hi"))(w, r)
+		})
+	c := &Client{Backend: NewOpenAI(Preset{ID: "x", BaseURL: f.srv.URL + "/v1", DefaultModel: "m"}, "sk-secret", f.srv.Client())}
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hello"}}}); err != nil {
+		t.Fatal(err)
+	}
+	reqs := f.requests()
+	if len(reqs) != 2 || reqs[0].Path != "/v1" || reqs[0].Header.Get("Authorization") != "" {
+		t.Fatalf("requests %+v", reqs)
+	}
+	if from[0] != from[1] {
+		t.Errorf("the chat came from %s, Connect from %s", from[1], from[0])
+	}
+}
+
+// TestConnectSignIn: nothing is sent to a service one signs in to.
+func TestConnectSignIn(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("hi")))
+	if err := NewOpenAI(Preset{ID: "x", BaseURL: f.srv.URL, SignIn: true}, "", f.srv.Client()).Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if reqs := f.requests(); len(reqs) != 0 {
+		t.Errorf("requests %+v", reqs)
+	}
+}
+
+// TestOpenAIRelaxReasoningEffort: a server without the reasoning_effort
+// field gets the request retried without it (revert: the error stands).
+func TestOpenAIRelaxReasoningEffort(t *testing.T) {
+	f := newFakeServer(t,
+		jsonReply(400, map[string]any{"error": map[string]any{"message": "Unsupported parameter: reasoning_effort"}}),
+		jsonReply(200, map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "done"}, "finish_reason": "stop"}}}),
+	)
+	c := &Client{Backend: NewOpenAI(presetAt(t, "deepseek", f.srv.URL), "sk-ds", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low"}})
+	if err != nil || resp.Text != "done" {
+		t.Fatalf("%v %+v", err, resp)
+	}
+	rs := f.requests()
+	if len(rs) != 2 || rs[0].Body["reasoning_effort"] != "low" {
+		t.Fatalf("first request %+v", rs[0].Body)
+	}
+	if rs[1].Body["reasoning_effort"] != nil {
+		t.Fatalf("retry kept reasoning_effort: %+v", rs[1].Body)
+	}
+	if resp.Effort != "" {
+		t.Errorf("Effort %q, want none: the retry sent none", resp.Effort)
+	}
+}
+
+// TestOpenAIEffortOff: a preset that turns thinking off without
+// reasoning_effort (DeepSeek's thinking disabled) reports "off", not an
+// empty effort that reads as the model's default.
+func TestOpenAIEffortOff(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m"}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ExtraBody = map[string]any{"thinking": map[string]any{"type": "disabled"}}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := f.requests()[0].Body; body["reasoning_effort"] != nil || body["thinking"] == nil || resp.Effort != "off" {
+		t.Errorf("sent %v, Effort %q", body, resp.Effort)
+	}
+}
+
+// TestOpenAIEffortSent: the response names the reasoning_effort that went
+// out, the preset's "none" where it caps the request's "low".
+func TestOpenAIEffortSent(t *testing.T) {
+	f := newFakeServer(t, jsonReply(200, oaText("ok")))
+	p, err := ProviderConfig{ID: Custom, BaseURL: f.srv.URL + "/v1", Model: "m", Generation: Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "none"}}}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, Thinking: &Thinking{Mode: ThinkEffort, Effort: "low", Cap: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requests()[0].Body["reasoning_effort"]; got != "none" || resp.Effort != "none" {
+		t.Errorf("sent %v, Effort %q", got, resp.Effort)
 	}
 }

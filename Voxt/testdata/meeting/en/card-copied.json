@@ -46,6 +46,7 @@
       "thinking": {},
       "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",
       "insert_tooltip": "The selection in Arc cannot be edited. Copy the result, or click where it should go and insert.",
+      "copy_tooltip": "Copy (C)",
       "size_step": 0,
       "levels": [
         0,
@@ -116,7 +117,7 @@
       "radius": 24,
       "margin": 96,
       "show_time": false,
-      "live_lines": true
+      "live_lines": false
     },
     "language_menu": {
       "kind": "language",

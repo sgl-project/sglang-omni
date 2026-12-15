@@ -88,11 +88,7 @@ class MimiDecodeSlots:
         graph_pool = graph_backend.graph_pool_handle()
         capture_started = time.perf_counter()
         allocated_bytes_before = device_module.memory_allocated(device)
-        with (
-            torch.inference_mode(),
-            device_module.device(device),
-            current_platform.graph_capture_attention(),
-        ):
+        with torch.inference_mode(), device_module.device(device):
             capture_stream.wait_stream(device_module.current_stream(device))
             # Note (nightdecode): Largest batch and widest chunk first, so smaller
             # graphs reuse their blocks from the shared pool. The static inputs are

@@ -17,11 +17,11 @@ import onnxruntime
 import torch
 import xxhash
 from pydantic import JsonValue
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
-from sglang.srt.utils.hf_transformers.tokenizer import get_tokenizer
 from transformers import AutoConfig, PreTrainedTokenizerBase
 
 from sglang_omni.models.ming3_tts.checkpoint import (
@@ -64,9 +64,9 @@ from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
-    falls_back_to_breakable_prefill,
     get_prefill_cuda_graph_backend,
     operator_selected_prefill_backend,
+    prefill_graph_fallback,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.reference_encoder import (
@@ -634,7 +634,8 @@ def create_tts_engine_executor(
     if (
         defaults_full_prefill
         and get_prefill_cuda_graph_backend(server_args) == CudaGraphBackend.FULL
-        and falls_back_to_breakable_prefill(server_args, "Ming 3 TTS")
+        and prefill_graph_fallback(server_args, "Ming 3 TTS", supports_breakable=True)
+        is not None
     ):
         overrides["cuda_graph_backend_prefill"] = CudaGraphBackend.BREAKABLE
         server_args = build_sglang_server_args(

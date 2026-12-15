@@ -43,24 +43,26 @@ The first startup will take several minutes for compilation and warmup. Then, in
 curl -i http://localhost:8000/health
 ```
 
+<span id="ascend-npu-baseline"></span>
+
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). From the repository root, start the 0.6B Base model on one NPU for [voice cloning](#voice-cloning).
+
+```bash
+sgl-omni serve \
+  --model-path Qwen/Qwen3-TTS-12Hz-0.6B-Base \
+  --config examples/configs/qwen3_tts_0_6b_npu.yaml \
+  --port 8000
+```
+
+For the 1.7B Base model, use `examples/configs/qwen3_tts_1_7b_npu.yaml`. See [NPU configurations and graph settings](qwen3_tts/platforms.md#ascend-npu-baseline) for the other checkpoints.
+
 <span id="generate-speech"></span>
 
 ## Synthesizing Speech
 
-```bash
-curl --fail-with-body http://localhost:8000/v1/audio/speech \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-    "input": "Hello! This is Qwen3-TTS running with SGLang-Omni.",
-    "voice": "Ryan",
-    "language": "English",
-    "instructions": "Speak clearly and calmly."
-  }' \
-  --output output.wav
-```
-
-Open `output.wav` in an audio player. The response is WAV audio by default. For Python or the OpenAI SDK, use the [TTS client examples](../basic_usage/tts.md#python).
+With the 1.7B CustomVoice server running, use the [cURL example](../basic_usage/tts.md#curl) in TTS Model Usage to generate `output.wav`. The same guide includes [Python and OpenAI SDK examples](../basic_usage/tts.md#python).
 
 ## Choose a model
 
@@ -70,7 +72,7 @@ Open `output.wav` in an audio player. The response is WAV audio by default. For 
 | Clone a voice | [Base](#voice-cloning) | Text and reference audio; include its transcript for better cloning |
 | Describe a new voice | [VoiceDesign](#voicedesign) | Text and a voice description |
 
-Use CustomVoice if you do not have a reference clip. For other hardware, such as Ascend NPU or Intel XPU, or for the native Apple Silicon runtime, see [platform deployment](qwen3_tts/platforms.md).
+Use CustomVoice if you do not have a reference clip. See [Ascend NPU](#ascend-npu) for the NPU launch command and [platform deployment](qwen3_tts/platforms.md) for Intel XPU and native Apple Silicon.
 
 <span id="text-only-requests"></span>
 
@@ -114,25 +116,7 @@ Use the full checkpoint ID in `--model-path` and the request's `model` field.
 
 ## Streaming
 
-With the CustomVoice server running, send a streaming request:
-
-```bash
-curl --fail-with-body -N http://localhost:8000/v1/audio/speech \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-    "input": "Hello! This is Qwen3-TTS running with SGLang-Omni.",
-    "voice": "Ryan",
-    "language": "English",
-    "stream": true,
-    "response_format": "wav"
-  }' \
-  --output streaming.wav
-```
-
-This saves the streamed audio to `streaming.wav`.
-
-All three voice modes support streaming. For detailed examples, see [TTS streaming examples](../basic_usage/tts.md#raw-wav-and-pcm), [SSE](../basic_usage/tts.md#sse-event-framing), and [WebSocket](../basic_usage/tts.md#websocket-speech-streaming).
+All three voice modes support streaming. With the CustomVoice server running, use the [raw WAV and PCM examples](../basic_usage/tts.md#raw-wav-and-pcm) in TTS Model Usage. The guide also includes [SSE](../basic_usage/tts.md#sse-event-framing) and [WebSocket](../basic_usage/tts.md#websocket-speech-streaming) clients.
 
 The default chunk schedule favors early audio. If playback stalls under load, see [first-audio chunk tuning](qwen3_tts/tuning.md#first-audio-chunk-ramp).
 
@@ -141,22 +125,7 @@ The default chunk schedule favors early audio. If playback stalls under load, se
 
 ## Common options
 
-With the 1.7B CustomVoice server running, customize the language, speaking style, generation limit, and sampling seed:
-
-```bash
-curl --fail-with-body http://localhost:8000/v1/audio/speech \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-    "input": "你好，欢迎使用 SGLang-Omni。",
-    "voice": "Vivian",
-    "language": "Chinese",
-    "instructions": "用平静、自然的语气说话。",
-    "max_new_tokens": 512,
-    "seed": 42
-  }' \
-  --output chinese-speech.wav
-```
+The 1.7B CustomVoice checkpoint supports speaking-style control through `instructions`; see [CustomVoice](#customvoice) for checkpoint differences.
 
 Reaching `max_new_tokens` can truncate speech. A fixed `seed` does not guarantee byte-identical audio; see [deterministic inference](qwen3_tts/tuning.md#deterministic-inference).
 
@@ -181,7 +150,6 @@ See [Qwen3-TTS parameters](qwen3_tts/reference.md#generation-parameters) for def
 <span id="codec-decoding-defaults"></span>
 <span id="first-audio-chunk-ramp"></span>
 <span id="precomputed-speaker-embedding"></span>
-<span id="ascend-npu-baseline"></span>
 <span id="apple-silicon-native-mlx"></span>
 <span id="benchmarking"></span>
 <span id="benchmark-results"></span>

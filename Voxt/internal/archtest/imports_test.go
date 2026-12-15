@@ -14,7 +14,7 @@ import (
 
 // The layering of internal/ (docs/architecture.md §1 and "Code structure
 // rules"). Package names here are paths under internal/, "a/**" is a and
-// the packages under it, "main" is the app at the module root. Imports
+// the packages under it, "main" is the app in app/. Imports
 // are read from every non-test file whatever its build constraints.
 const (
 	mygoUI   = "github.com/egoist/mygo/ui"
@@ -23,7 +23,7 @@ const (
 
 // leaves import no internal package: the bottom layer.
 var leaves = []string{"core", "settings", "i18n", "lang", "permission", "macx", "vad",
-	"appbundle", "helper/proto", "trayicon", "store", "icons", "models", "secrets"}
+	"appbundle", "helper/proto", "trayicon", "store", "icons", "models", "secrets", "overlay/reveal", "pages/home"}
 
 // uiPackages may import MyGo's UI. The rest of internal/ is front-end
 // free: the domain, and the pure logic taken out of the app, testable
@@ -47,11 +47,12 @@ var mygoOther = map[string]string{
 // actnowKit is the ActNow family's shared module (actnowkit, the family
 // spec's reference implementation); actnowUsers are the internal packages
 // that use it: VoxtNew's part in the family, its model library, the words
-// of its errors, the logs (actnowkit/redact). Its conformance package is
-// for tests only.
+// of its errors, the logs (actnowkit/redact), its own cue sounds (a
+// catalogue of actnowkit/sounds). Its conformance package is for tests
+// only.
 const actnowKit = "github.com/hehehai/actnowkit"
 
-var actnowUsers = []string{"actnow", "models", "models/**", "local", "uitext", "logs"}
+var actnowUsers = []string{"actnow", "models", "models/**", "local", "uitext", "logs", "cues"}
 
 // forbidden are imports that break the layering, and why.
 var forbidden = []struct {
@@ -143,7 +144,7 @@ func TestImports(t *testing.T) {
 		}
 		var from string
 		switch dir := f.dir(); {
-		case dir == ".":
+		case dir == appDir:
 			from = "main"
 		case strings.HasPrefix(dir, "internal/"):
 			from = strings.TrimPrefix(dir, "internal/")

@@ -7,9 +7,7 @@ from typing import Any
 
 import pytest
 import torch
-from sglang.srt.layers.rotary_embedding.mrope_rope_index import (
-    get_rope_index_qwen3_omni,
-)
+from sglang.srt.multimodal.mrope_rope_index import get_rope_index_qwen3_omni
 
 from sglang_omni.models.qwen3_omni.mrope_positions import (
     feat_extract_output_lengths,
@@ -115,9 +113,7 @@ def audio_in_video_span(grid_thw: list[int], audio_seqlen: int) -> list[int]:
 
 
 def test_feat_extract_lengths_matches_sglang() -> None:
-    from sglang.srt.layers.rotary_embedding.mrope_rope_index import (
-        _get_feat_extract_output_lengths,
-    )
+    from sglang.srt.multimodal.mrope_rope_index import _get_feat_extract_output_lengths
 
     for n in (1, 50, 100, 101, 250, 1000):
         assert feat_extract_output_lengths(n) == int(

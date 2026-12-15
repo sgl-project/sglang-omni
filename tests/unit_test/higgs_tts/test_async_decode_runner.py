@@ -37,7 +37,6 @@ def build_runner(
     codes_BN,
     was_done,
     active_generation_done,
-    inflight_middle_chunks,
     finished,
     async_enabled=False,
     n_codebooks=3,
@@ -79,12 +78,7 @@ def build_runner(
         ),
     )
     reqs = [
-        SimpleNamespace(
-            inflight_middle_chunks=inflight_middle_chunks[i],
-            finished_reason=None,
-            finished=finished[i],
-        )
-        for i in range(n)
+        SimpleNamespace(finished_reason=None, finished=finished[i]) for i in range(n)
     ]
     datas = [
         SimpleNamespace(
@@ -118,14 +112,13 @@ def snapshot(reqs, datas, result):
     }
 
 
-# A 4-row mixed batch: row0 chunked, row1 was-done(skip), row2 active(not done),
-# row3 active(EOC done). Same shape as test_higgs_model_runner_collect_cg_mixed_batch.
+# A 3-row mixed batch: row0 was-done(skip), row1 active(not done),
+# row2 active(EOC done).
 MIXED = dict(
-    codes_BN=[[1, 1, 1], [7, 8, 9], [20, 1, 2], [EOC_ID, 3, 4]],
-    was_done=[False, True, False, False],
-    active_generation_done=[False, True, False, True],
-    inflight_middle_chunks=[1, 0, 0, 0],
-    finished=[lambda: False, lambda: False, lambda: False, lambda: False],
+    codes_BN=[[7, 8, 9], [20, 1, 2], [EOC_ID, 3, 4]],
+    was_done=[True, False, False],
+    active_generation_done=[True, False, True],
+    finished=[lambda: False, lambda: False, lambda: False],
 )
 
 
@@ -163,15 +156,14 @@ def test_async_matches_sync_mixed_batch(monkeypatch):
     asy = run_async(monkeypatch, **MIXED)
 
     # Lock the expected sync values first (regression anchor independent of async).
-    assert sync["output_codes"] == [[], [], [[20, 1, 2]], [[EOC_ID, 3, 4]]]
-    assert sync["generation_done"] == [False, False, False, True]
+    assert sync["output_codes"] == [[], [[20, 1, 2]], [[EOC_ID, 3, 4]]]
+    assert sync["generation_done"] == [False, False, True]
     assert sync["finished_reason"] == [
-        None,
         None,
         None,
         {"type": "stop", "matched": EOC_ID},
     ]
-    assert sync["next_token_ids"] == [0, 0, 20, EOC_ID]
+    assert sync["next_token_ids"] == [0, 20, EOC_ID]
 
     # Then assert the async path is byte-for-byte the same on all four outputs.
     assert asy == sync
@@ -186,7 +178,6 @@ def test_async_next_token_ids_published_at_launch(monkeypatch):
         codes_BN=[[5, 1, 2], [-1, 3, 4]],  # row1 cb0 = -1 (STOP) -> clamp to 0
         was_done=[False, False],
         active_generation_done=[False, True],
-        inflight_middle_chunks=[0, 0],
         finished=[lambda: False, lambda: False],
     )
     runner, sched, result, fb, reqs, datas = build_runner(async_enabled=True, **kw)
@@ -207,7 +198,6 @@ def test_async_resolve_overrun_guard_skips_finished_row(monkeypatch):
         codes_BN=[[11, 1, 2], [22, 3, 4]],
         was_done=[False, False],
         active_generation_done=[False, False],
-        inflight_middle_chunks=[0, 0],
         finished=[lambda: False, lambda: True],
     )
     sync = run_sync(**kw)
@@ -272,7 +262,7 @@ def test_async_real_pinned_path_matches_sync():
     torch.cuda.set_device(dev)
 
     def build(async_enabled):
-        n = 4
+        n = 3
         runner = object.__new__(HiggsTTSModelRunner)
         runner.outbox = None
         runner.vocoder_target = "vocoder"
@@ -287,14 +277,12 @@ def test_async_real_pinned_path_matches_sync():
             cg_row_indices=torch.arange(n, device=dev),
             cg_active_delay_count=torch.zeros(n, dtype=torch.int32, device=dev),
             cg_active_eoc_countdown=torch.zeros(n, dtype=torch.int32, device=dev),
-            cg_active_generation_done=torch.tensor(
-                [False, True, False, True], device=dev
-            ),
+            cg_active_generation_done=torch.tensor([True, False, True], device=dev),
             cg_active_last_codes=torch.zeros((n, 3), dtype=torch.long, device=dev),
             cg_active_step_count=torch.zeros(n, dtype=torch.long, device=dev),
-            cg_was_done=torch.tensor([False, True, False, False], device=dev),
+            cg_was_done=torch.tensor([True, False, False], device=dev),
             cg_codes_BN=torch.tensor(
-                [[1, 1, 1], [7, 8, 9], [20, 1, 2], [EOC_ID, 3, 4]], device=dev
+                [[7, 8, 9], [20, 1, 2], [EOC_ID, 3, 4]], device=dev
             ),
             cg_collect_staging=torch.zeros((n, 3 + 2), dtype=torch.long, device=dev),
             sampler_pool=SimpleNamespace(
@@ -306,10 +294,8 @@ def test_async_real_pinned_path_matches_sync():
             ),
         )
         reqs = [
-            SimpleNamespace(
-                inflight_middle_chunks=c, finished_reason=None, finished=lambda: False
-            )
-            for c in (1, 0, 0, 0)
+            SimpleNamespace(finished_reason=None, finished=lambda: False)
+            for _ in range(n)
         ]
         datas = [
             SimpleNamespace(

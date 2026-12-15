@@ -193,6 +193,12 @@ public final class MuteClaims: @unchecked Sendable {
     }
 }
 
+/// Whether another app is in a call: output alone also stays open while
+/// browsers and chat apps are silent.
+public func othersInCall(_ processes: [(pid: Int32, runningInput: Bool, runningOutput: Bool)], ownPIDs: [Int32]) -> Bool {
+    processes.contains { !ownPIDs.contains($0.pid) && $0.runningInput && $0.runningOutput }
+}
+
 /// Whether a process runs (a signal 0 reaches it).
 public func processRuns(_ pid: Int32) -> Bool {
     kill(pid, 0) == 0 || errno == EPERM
@@ -206,8 +212,6 @@ public final class OutputWatch: @unchecked Sendable {
     private var last: OutputState?
 
     public init() {}
-
-    public var isOn: Bool { lock.withLock { on } }
 
     /// Turns it on or off at state now (the result of output.watch).
     public func set(_ on: Bool, at now: OutputState) {

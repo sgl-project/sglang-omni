@@ -210,23 +210,24 @@ func TestKeyParity(t *testing.T) {
 var catalogAreas = []string{
 	"appenhance", "dictionary", "feature", "history", "home", "legacy",
 	"meeting", "models", "notes", "onboarding", "overlay", "remote",
-	"session", "settings", "shell", "updates",
+	"session", "settings", "share", "shell", "snippets", "updates",
 }
 
 // catalogAliases name a root file's area when its name prefix does not:
 // meetings is the meeting area, update the updates one, try the feature
 // area's try cards, tray the shell's, llm the remote (language models)
-// area's debug page and wait dialog.
+// area's debug page and wait dialog, insights the share area's card of totals.
 var catalogAliases = map[string]string{
 	"meetings": "meeting",
 	"update":   "updates",
 	"try":      "feature",
 	"tray":     "shell",
 	"llm":      "remote",
+	"insights": "share",
 }
 
 // catalogFileOf names the zh-Hans catalog file (without .json) a key
-// belongs in: the area of the files whose i18n calls use it, where a root
+// belongs in: the area of the files whose i18n calls use it, where an app/
 // file's area is its name up to the first "_" or "."; common when more
 // than one area uses it or only shared code does (internal/, wiring, the
 // UI kit).
@@ -234,7 +235,7 @@ func catalogFileOf(files []string) string {
 	area := ""
 	for _, f := range files {
 		a := "common"
-		if !strings.Contains(f, "/") {
+		if f, ok := strings.CutPrefix(f, "app/"); ok && !strings.Contains(f, "/") {
 			tok := f
 			if i := strings.IndexAny(tok, "_."); i >= 0 {
 				tok = tok[:i]

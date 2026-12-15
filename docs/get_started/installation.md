@@ -23,20 +23,20 @@ Choose [Docker](#docker-recommended) for a prebuilt CUDA environment,
 
 **Prerequisites.** Use a CUDA-compatible NVIDIA driver, Docker, and the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-The image includes UCX, flash-attn, SGLang, and CUDA.
+The image includes UCX, SGLang, and CUDA.
 
 **Pull the image.**
 
 ```bash
-docker pull hongccc/sglang-omni:dev
+docker pull zhaochenyang20/sglang-omni:dev
 ```
 
 ````{note}
 The `:dev` tag moves with `main`. For reproducible runs, use the pulled image's
-repository digest in place of `hongccc/sglang-omni:dev` in both the pull and run commands:
+repository digest in place of `zhaochenyang20/sglang-omni:dev` in both the pull and run commands:
 
 ```bash
-docker image inspect --format '{{index .RepoDigests 0}}' hongccc/sglang-omni:dev
+docker image inspect --format '{{index .RepoDigests 0}}' zhaochenyang20/sglang-omni:dev
 ```
 ````
 
@@ -49,7 +49,7 @@ docker run -it \
     --ipc host \
     --network host \
     --privileged \
-    hongccc/sglang-omni:dev \
+    zhaochenyang20/sglang-omni:dev \
     /bin/zsh
 ```
 
@@ -65,6 +65,8 @@ source .venv/bin/activate
 uv pip install --prerelease=allow "sglang-omni==0.2.0"
 ```
 
+**FlashInfer kernels.** The image's provided `/opt/sglang` Python environment already includes compatible precompiled FlashInfer kernels, so it does not need a separate JIT-cache installation. The `.venv` created above is isolated and may not inherit those packages; if you use it, you can install the optional cache there after installing SGLang-Omni.
+
 (option-b-manual-install)=
 ### pip / uv
 
@@ -72,7 +74,6 @@ uv pip install --prerelease=allow "sglang-omni==0.2.0"
 these build dependencies first:
 
 - **UCX 1.20.x** with CUDA + verbs — [upstream](https://github.com/openucx/ucx), or reuse flags in [`docker/Dockerfile`](../../docker/Dockerfile).
-- **flash-attn-4** `>=4.0.0b18`, matching `torch==2.14.1` and SGLang 0.5.23's `nvidia-cutlass-dsl` 4.8.0 pin.
 
 **Prepare the environment.**
 
@@ -116,6 +117,22 @@ source .venv/bin/activate
 
 uv pip install --prerelease=allow -v -e .   # drop -e for a non-editable install
 ```
+
+### Optional: Precompiled FlashInfer Kernels
+
+After installing SGLang-Omni with pip / uv or from source, you can optionally install FlashInfer's precompiled JIT-cache kernels into that same Python environment. This step is for supported NVIDIA CUDA environments only; it does not apply to CPU, Apple Silicon, Intel XPU, AMD ROCm, Ascend NPU, or MUSA.
+
+```bash
+flashinfer install-jit-cache-wheel --mode minimal
+```
+
+The FlashInfer CLI detects the CUDA version used by PyTorch and matches the JIT-cache package to the installed `flashinfer-python` and CUDA environment. It also detects visible NVIDIA GPU architectures and installs only their best compatible providers, avoiding packages for unrelated architectures. Precompiled coverage is not available for every NVIDIA GPU or kernel variant, so variants without coverage may still require JIT compilation. Run the command again after upgrading FlashInfer so the cache stays compatible.
+
+Installing the cache can reduce first-launch compilation and cold-start overhead. It generally does not improve steady-state GPU execution when the same kernels are already compiled and cached.
+
+For heterogeneous NVIDIA deployments, make sure compatible providers are installed for every GPU architecture used by the deployment. If GPUs are unavailable during installation, such as during an image build, automatic detection may not find the target architectures; use FlashInfer's [CLI architecture-selection option](https://docs.flashinfer.ai/cli.html#install-jit-cache-wheel) (`--sm`, repeatable) to select them explicitly.
+
+To also install the separate precompiled cubin package, run `flashinfer install-cubin-wheel` after the JIT-cache installation above.
 
 ## Next steps
 

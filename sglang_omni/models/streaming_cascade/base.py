@@ -6,6 +6,7 @@ import math
 import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
+from dataclasses import asdict, dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -17,11 +18,17 @@ from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     CONTROL,
+    EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
+    PAUSE_COMPLETE,
     PCM16,
     PCM_F32,
+    PREFETCH,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
@@ -43,6 +50,10 @@ SENTENCE_END = re.compile(r"[.!?;。！？；…]+[\"')\]”’」』）]*$")
 CJK_SENTENCE_END = re.compile(r"[。！？；…]+[\"')\]”’」』）]*(?=\S)")
 # note (luojiaxuan): A word ending in a comma, colon or dash ends a clause, where a sentence too long for one speech request is cut when the cut may fall there.
 CLAUSE_END = re.compile(r"[,:，、：—–]+[\"')\]”’」』）]*$")
+# note (Haoling Pu): a reply puts what the user should read, not hear, between <screen> and </screen>; a block still being written runs to the end of the text.
+SCREEN_BLOCK = re.compile(
+    r"<screen>.*?(?:</screen>|\Z)|</screen>", re.DOTALL | re.IGNORECASE
+)
 
 
 class StreamComponent:
@@ -76,13 +87,30 @@ class StreamComponent:
         return 0
 
 
-class ChatMessage(BaseModel):
-    """One history entry; uncertain marks an assistant reply cut where the listener may have heard part of the next sentence, and is_cut an assistant reply the listener cut before its end. Neither field goes into the request; is_cut changes how the prompt shows the reply."""
+class FunctionCall(BaseModel):
+    """The function of an assistant tool call as the chat API carries it: the arguments are the JSON text the model wrote."""
 
-    role: Literal["system", "user", "assistant"]
+    name: str
+    arguments: str
+
+
+class AssistantToolCall(BaseModel):
+    id: str
+    type: Literal["function"] = "function"
+    function: FunctionCall
+
+
+class ChatMessage(BaseModel):
+    """One history entry; uncertain marks an assistant reply cut where the listener may have heard part of the next sentence, is_cut an assistant reply the listener cut before its end, and style_starts the offsets in an assistant reply where a style the model named begins. None of these fields goes into the request; is_cut and style_starts change how the prompt shows the reply. An assistant entry that called tools carries them in tool_calls, and a tool entry answers the call named by tool_call_id. A user entry may carry the camera frame of its utterance as a data URL in image_url."""
+
+    role: Literal["system", "user", "assistant", "tool"]
     content: str = ""
+    image_url: str | None = None
+    tool_calls: list[AssistantToolCall] | None = None
+    tool_call_id: str | None = None
     uncertain: bool = False
     is_cut: bool = False
+    style_starts: list[tuple[int, str]] = Field(default_factory=list)
 
 
 def control_chunk(
@@ -109,49 +137,137 @@ def with_language(
         return {**payload, "language": language}
 
 
+@dataclass(frozen=True, kw_only=True)
+class SpeakerSegment:
+    """Words of one speaker in an utterance, from start_ms to end_ms."""
+
+    speaker: str
+    start_ms: float
+    end_ms: float
+    text: str
+
+
 def transcript_chunk(
-    text: str, is_final: bool, language: str | None = None
+    text: str,
+    is_final: bool,
+    language: str | None = None,
+    segments: list[SpeakerSegment] | None = None,
 ) -> TimedChunk:
+    payload = with_language({"text": text, "is_final": is_final}, language)
     return TimedChunk(
         TRANSCRIPT,
         0,
         0,
         0,
-        with_language({"text": text, "is_final": is_final}, language),
+        (
+            payload
+            if segments is None
+            else {**payload, "segments": [asdict(segment) for segment in segments]}
+        ),
         format=TRANSCRIPT_FORMAT,
     )
 
 
-def text_chunk(text: str, turn: int, language: str | None = None) -> TimedChunk:
+def early_transcript_chunk(
+    text: str, language: str | None = None, image: bytes | None = None
+) -> TimedChunk:
+    payload = with_language({"type": EARLY_TRANSCRIPT, "text": text}, language)
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        payload if image is None else {**payload, "image": image},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def early_transcript_withdrawn_chunk() -> TimedChunk:
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        {"type": EARLY_TRANSCRIPT_WITHDRAWN},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def pause_complete_chunk(pause_ms: float, silence_duration_ms: int) -> TimedChunk:
+    """The mark for the speech.paused whose t_ms is pause_ms, which a control edge takes to the VAD."""
+    return TimedChunk(
+        CONTROL,
+        pause_ms,
+        0,
+        0,
+        {
+            "type": PAUSE_COMPLETE,
+            "t_ms": pause_ms,
+            "silence_duration_ms": silence_duration_ms,
+        },
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def prefetch_chunk(messages_chunk: TimedChunk) -> TimedChunk:
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        {**messages_chunk.payload, "type": PREFETCH},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def text_chunk(
+    text: str, turn: int, language: str | None = None, style: str | None = None
+) -> TimedChunk:
+    payload = with_language({"text": text}, language)
     return TimedChunk(
         TEXT,
         0,
         0,
         0,
-        with_language({"text": text}, language),
+        payload if style is None else {**payload, "style": style},
         format=TEXT_DELTA,
         turn=turn,
     )
 
 
 def messages_chunk(
-    messages: list[ChatMessage], turn: int, language: str | None = None
+    messages: list[ChatMessage],
+    turn: int,
+    language: str | None = None,
+    tool_choice: str | None = None,
+    origin_group_id: int | None = None,
 ) -> TimedChunk:
+    payload = with_language(
+        {"messages": [message_dict(message) for message in messages]}, language
+    )
+    if tool_choice is not None:
+        payload["tool_choice"] = tool_choice
+    else:
+        pass
+    if origin_group_id is not None:
+        payload[TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID] = origin_group_id
+    else:
+        pass
     return TimedChunk(
         TEXT,
         0,
         0,
         0,
-        with_language(
-            {"messages": [message_dict(message) for message in messages]}, language
-        ),
+        payload,
         format=MESSAGES,
         turn=turn,
     )
 
 
 def message_dict(message: ChatMessage) -> dict[str, object]:
-    return message.model_dump(exclude_none=True, exclude={"uncertain", "is_cut"})
+    return message.model_dump(
+        exclude_none=True, exclude={"uncertain", "is_cut", "style_starts"}
+    )
 
 
 def audio_chunk(samples: np.ndarray, sample_rate_hz: int, turn: int) -> TimedChunk:
@@ -176,8 +292,10 @@ def audio_bytes(chunk: TimedChunk) -> bytes:
 
 
 def messages_of(chunk: TimedChunk) -> list[ChatMessage]:
-    if chunk.format != MESSAGES or not isinstance(chunk.payload, dict):
-        raise ValueError("generator input must be messages chunks")
+    if (chunk.format != MESSAGES and control_type(chunk) != PREFETCH) or not isinstance(
+        chunk.payload, dict
+    ):
+        raise ValueError("generator input must be messages chunks or their prefetch")
     else:
         return [ChatMessage.model_validate(item) for item in chunk.payload["messages"]]
 
@@ -415,18 +533,23 @@ def sentence_end(text: str, max_words: int, *, is_complete: bool = False) -> int
 
 async def sentences(
     inputs: AsyncIterator[TimedChunk], max_words: int
-) -> AsyncIterator[str]:
-    """The reply text cut into the spans sent to speech, each with its own spacing, so the spans join back to the text."""
+) -> AsyncIterator[tuple[str, bool]]:
+    """The reply text cut into the spans sent to speech, each with its own spacing so the spans join back to the text, and whether the span ends its sentence rather than at a cut by max_words."""
     pending = ""
     async for text in texts(inputs):
         pending += text
         while (end := sentence_end(pending, max_words)) is not None:
-            yield pending[:end]
+            yield pending[:end], end == first_sentence_end(pending, False)
             pending = pending[end:]
     while pending:
         end = sentence_end(pending, max_words, is_complete=True)
-        yield pending[:end]
+        yield pending[:end], end == first_sentence_end(pending, True)
         pending = pending[end:]
+
+
+def blank_screen_blocks(text: str) -> str:
+    """The text with every screen block, its tags included, and every stray closing tag turned into spaces, so the rest keeps its character offsets."""
+    return SCREEN_BLOCK.sub(lambda block: " " * len(block.group()), text)
 
 
 class ComponentConfig(BaseModel):
