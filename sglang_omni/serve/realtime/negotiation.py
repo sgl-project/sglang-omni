@@ -239,6 +239,17 @@ class SessionNegotiation:
                 )
             else:
                 pass
+        unsupported_avatar = set(extension.get("avatar", {})) - set(
+            self.capabilities.avatar_settings
+        )
+        if unsupported_avatar:
+            raise ProtocolError(
+                "not_applicable",
+                f"unsupported avatar settings: {', '.join(sorted(unsupported_avatar))}",
+                "session.sglang.avatar",
+            )
+        else:
+            pass
         if (
             "max_slice_nums" in extension
             and "image" not in self.capabilities.input_modalities
