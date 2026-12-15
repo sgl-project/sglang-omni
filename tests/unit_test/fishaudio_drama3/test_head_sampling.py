@@ -23,6 +23,7 @@ from sglang_omni.models.fishaudio_drama3.head_sampling import (
 from sglang_omni.models.fishaudio_drama3.sampling import MINIMUM_TEMPERATURE
 from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
     FIRST_CODEBOOK_HEAD_STREAM,
+    INVALID_SAMPLED_CODE,
     CodebookSampler,
     sample_codebook_head,
 )
@@ -191,6 +192,13 @@ def test_a_captured_fused_head_replays_the_eager_codes() -> None:
             replayed = out.clone()
             draw()
             assert torch.equal(replayed, out), step
+
+        clean = out.clone()
+        hidden[1].fill_(float("nan"))
+        graph.replay()
+        assert out[1].item() == INVALID_SAMPLED_CODE
+        assert torch.equal(out[:1], clean[:1])
+        assert torch.equal(out[2:], clean[2:])
 
 
 @pytest.mark.usefixtures("published_server_args")

@@ -29,6 +29,7 @@ from sglang_omni.models.fishaudio_drama3.sampling import (
     RAS_TOP_K,
     RAS_TOP_P,
 )
+from sglang_omni.models.fishaudio_drama3.sampling_kernels import INVALID_SAMPLED_CODE
 from tests.unit_test.fishaudio_drama3.dense_attention import DenseAttention
 from tests.unit_test.fishaudio_drama3.test_audio_decoder import torch_fused_op_backend
 from tests.unit_test.fishaudio_drama3.test_hf_config import fish_config_dict
@@ -233,6 +234,20 @@ def test_draws_follow_the_renormalised_kept_probabilities(
         torch.nonzero(expected).flatten().tolist()
     )
     assert_follows(frequencies_of(draws, 1024), expected, draw_count)
+
+
+def test_reference_sampling_refuses_to_choose_a_masked_legal_column() -> None:
+    logits = torch.tensor(
+        [
+            [float("-inf"), float("-inf"), 3.0],
+            [float("-inf"), 2.0, 3.0],
+            [float("inf"), 2.0, 3.0],
+        ]
+    )
+
+    sampled = truncated_sample(logits, 1.0, -1, 1.0, 0.0, legal_column_count=2)
+
+    assert sampled.tolist() == [INVALID_SAMPLED_CODE, 1, INVALID_SAMPLED_CODE]
 
 
 def test_every_draw_stays_in_its_rows_kept_set() -> None:

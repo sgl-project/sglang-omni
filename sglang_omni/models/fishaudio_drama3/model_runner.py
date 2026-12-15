@@ -40,6 +40,7 @@ from sglang_omni.models.fishaudio_drama3.model_inputs import (
     next_frame_labels,
 )
 from sglang_omni.models.fishaudio_drama3.request_builders import Drama3RequestData
+from sglang_omni.models.fishaudio_drama3.sampling_kernels import INVALID_SAMPLED_CODE
 from sglang_omni.models.fishaudio_drama3.sglang_model import Drama3ForCausalLM
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerRequest
@@ -330,7 +331,20 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
     ) -> None:
         result.next_token_ids = frames[:, 0]
         for request, frame_row in zip(requests, frames.tolist(), strict=True):
-            request_data_of(request).frame_rows.append(frame_row)
+            self.record_sampled_frame(request_data_of(request), frame_row)
+
+    def record_sampled_frame(
+        self, request_data: Drama3RequestData, frame_row: list[int]
+    ) -> None:
+        if INVALID_SAMPLED_CODE in frame_row:
+            request_data.has_invalid_sampling_logits = True
+            request = request_data.req
+            assert request is not None
+            request.skip_radix_cache_insert = True
+        else:
+            pass
+        # A retracted request's prefill must replay every frame, invalid ones included.
+        request_data.frame_rows.append(frame_row)
 
     def post_prefill(
         self,
@@ -397,5 +411,5 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
                 if sglang_request.finished() or self.req_is_retracted(sglang_request):
                     pass
                 else:
-                    request_data.frame_rows.append(frame_row)
+                    self.record_sampled_frame(request_data, frame_row)
             result.next_token_ids = frames[:, 0]

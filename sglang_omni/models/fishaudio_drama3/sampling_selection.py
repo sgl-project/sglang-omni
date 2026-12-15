@@ -71,6 +71,11 @@ if HAS_TRITON:
         return -libdevice.log(uniform)
 
     @triton.jit
+    def sampling_score_maximum(scores: tl.tensor) -> tl.tensor:
+        """Expose NaN as positive infinity even when the max reduction ignores NaN."""
+        return tl.max(tl.where(scores < float("inf"), scores, float("inf")), axis=0)
+
+    @triton.jit
     def candidate_selection(
         main_logits: tl.tensor,
         main_is_candidate: tl.tensor,
@@ -96,7 +101,7 @@ if HAS_TRITON:
             float("-inf"),
         )
         row_maximum = tl.maximum(
-            tl.max(main_scores, axis=0), tl.max(tail_scores, axis=0)
+            sampling_score_maximum(main_scores), sampling_score_maximum(tail_scores)
         )
         main_weights = libdevice.exp(main_scores - row_maximum)
         tail_weights = libdevice.exp(tail_scores - row_maximum)

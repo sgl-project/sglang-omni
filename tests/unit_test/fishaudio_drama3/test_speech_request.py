@@ -23,6 +23,10 @@ from sglang_omni.models.fishaudio_drama3.request_builders import (
     Drama3GenerationInput,
     Drama3RequestBuilder,
 )
+from sglang_omni.models.fishaudio_drama3.sampling import sample_top_k_top_p
+from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
+    FIRST_CODEBOOK_HEAD_STREAM,
+)
 from sglang_omni.models.fishaudio_drama3.speech_request import Drama3SpeechPreprocessor
 from sglang_omni.models.fishaudio_s2_pro.stages import (
     FishReferenceEncodeHook,
@@ -567,6 +571,32 @@ def test_top_k_within_int32_is_admitted(tokenizer: Tokenizer, top_k: int) -> Non
     )
 
     assert request_data.top_k == top_k
+
+
+def test_a_zero_temperature_request_draws_the_argmax_of_near_tied_logits(
+    tokenizer: Tokenizer,
+) -> None:
+    torch.manual_seed(0)
+    draws = 2000
+    request_data = engine_request_builder(tokenizer)(
+        speech_preprocessor(tokenizer)(
+            lowered({"input": "hello", "temperature": 0.0, "top_p": 1.0})
+        )
+    )
+    logits = torch.full((draws, 64), -5.0)
+    logits[:, 0] = 3.0
+    logits[:, 1] = 3.0 - 1e-5
+
+    sampled = sample_top_k_top_p(
+        logits,
+        torch.full((draws,), request_data.temperature),
+        torch.full((draws,), request_data.top_k, dtype=torch.int64),
+        torch.full((draws,), request_data.top_p),
+        None,
+        FIRST_CODEBOOK_HEAD_STREAM,
+    )
+
+    assert torch.equal(sampled, torch.zeros(draws, dtype=torch.int64))
 
 
 def test_preprocessing_builds_cpu_rows_under_another_default_device(

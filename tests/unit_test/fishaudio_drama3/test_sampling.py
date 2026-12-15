@@ -22,6 +22,7 @@ from sglang_omni.models.fishaudio_drama3.sampling import (
 from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
     FIRST_CODEBOOK_HEAD_STREAM,
     FIRST_DRAW_STREAM,
+    INVALID_SAMPLED_CODE,
     RAS_DRAW_STREAM,
 )
 
@@ -73,6 +74,40 @@ def test_top_k_one_takes_the_argmax() -> None:
     )
 
     assert torch.equal(sampled, logits.argmax(dim=-1))
+
+
+def test_sampling_distinguishes_invalid_rows_from_masked_candidates() -> None:
+    logits = torch.tensor(
+        [
+            [float("nan"), 1.0, 2.0],
+            [float("inf"), 1.0, 2.0],
+            [float("-inf"), float("-inf"), float("-inf")],
+            [float("-inf"), 1.0, 2.0],
+        ]
+    )
+
+    sampled = sample_top_k_top_p(
+        logits, *request_parameters(4, 1.0, 1, 1.0), None, FIRST_CODEBOOK_HEAD_STREAM
+    )
+
+    assert sampled.tolist() == [INVALID_SAMPLED_CODE] * 3 + [2]
+
+
+def test_top_k_one_takes_the_lowest_of_tied_top_columns_like_the_kernels() -> None:
+    torch.manual_seed(0)
+    rows, width = 64, 4096
+    logits = torch.randn(rows, width)
+    tied_columns = torch.stack([torch.randperm(width)[:4] for _ in range(rows)])
+    logits.scatter_(1, tied_columns, 10.0)
+
+    sampled = sample_top_k_top_p(
+        logits,
+        *request_parameters(rows, 1.0, 1, 1.0),
+        None,
+        FIRST_CODEBOOK_HEAD_STREAM,
+    )
+
+    assert torch.equal(sampled, tied_columns.min(dim=-1).values)
 
 
 @pytest.mark.parametrize(("top_p", "kept_tokens"), [(0.8, {0, 1}), (0.79, {0})])
@@ -558,6 +593,9 @@ def test_sampling_imports_and_samples_on_pytorch_without_triton() -> None:
                 from sglang_omni.models.fishaudio_drama3 import sampling_kernels
 
                 assert not sampling_kernels.HAS_TRITON
+                assert all(
+                    hasattr(sampling_kernels, name) for name in sampling_kernels.__all__
+                )
                 assert (
                     sampling_kernels.triton_sampling_unsupported_reason(
                         torch.device("cpu"), 64, 65
