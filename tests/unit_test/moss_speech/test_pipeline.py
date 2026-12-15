@@ -71,11 +71,12 @@ def test_native_prompt_preserves_user_question_and_budget() -> None:
         payload, TextTokenizer(), make_codec(), config=SPEECH_CONFIG
     )
     state = MossSpeechState.from_dict(prepared.data)
-    assert bytes(state.text_token_ids).decode() == (
+    assert bytes(state.text_token_ids[:-1]).decode() == (
         "<|im_start|>system\nYou are a helpful voice assistant. Answer the user's questions with spoken responses.<|im_end|>\n"
         "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n"
-        "<|im_start|>assistant\n<|object_ref_start|>"
+        "<|im_start|>assistant\n"
     )
+    assert state.text_token_ids[-1] == SPEECH_CONFIG.sosp_token_id
     native = build_sglang_moss_request(prepared, config=SPEECH_CONFIG)
     assert state.reference_tokens is not None
     assert native.effective_seed == 19 and native.max_new_tokens == 32

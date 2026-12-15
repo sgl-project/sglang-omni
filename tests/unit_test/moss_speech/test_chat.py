@@ -12,6 +12,7 @@ import torch
 from fastapi.testclient import TestClient
 
 from sglang_omni.models.moss_speech.chat import chat_rows
+from sglang_omni.models.moss_speech.hf_config import MossSpeechConfig
 from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechState,
     RequestValidationError,
@@ -23,6 +24,7 @@ from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.serve.openai_api import create_app
 from tests.unit_test.fixtures.moss_speech import (
     AUDIO_PAD,
+    AUDIO_VOCAB,
     MODALITY_PAD,
     SPEECH_CONFIG,
     SpeechClient,
@@ -139,18 +141,23 @@ def test_chat_preserves_both_token_channels_and_output_modality(
 @pytest.mark.parametrize("output_modality", ["text", "audio"])
 def test_missing_system_matches_checkpoint_segment_order(output_modality: str) -> None:
     """The checkpoint appends its default system segment after supplied turns."""
+    config = MossSpeechConfig(audio_vocab_size=AUDIO_VOCAB, sosp_token_id=151651)
     rows = chat_rows(
         [{"role": "user", "content": "Hello"}],
         TextTokenizer(),
         None,
         output_modality,
-        config=SPEECH_CONFIG,
+        config=config,
     )
+    if output_modality == "audio":
+        assert rows[-1] == [config.sosp_token_id, AUDIO_PAD]
+        rows = rows[:-1]
+    else:
+        pass
     text = bytes(row[0] for row in rows).decode()
     expected = "<|im_start|>user\nHello<|im_end|>\n<|im_start|>system\nYou are a helpful assistant. Respond with "
     expected += "spoken" if output_modality == "audio" else "text"
     expected += " outputs.<|im_end|>\n<|im_start|>assistant\n"
-    expected += "<|object_ref_start|>" if output_modality == "audio" else ""
     assert text == expected
 
 

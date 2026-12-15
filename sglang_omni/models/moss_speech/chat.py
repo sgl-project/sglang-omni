@@ -119,13 +119,16 @@ def chat_rows(
                         [config.modality_pad_token_id, config.eosp_token_id],
                     ]
                 )
-    suffix = "<|im_start|>assistant\n" + (
-        "<|object_ref_start|>" if output_modality == "audio" else ""
-    )
     rows.extend(
         [
             [token, config.audio_pad_token_id]
-            for token in tokenizer.encode(suffix, add_special_tokens=False)
+            for token in tokenizer.encode(
+                "<|im_start|>assistant\n", add_special_tokens=False
+            )
         ]
     )
+    if output_modality == "audio":
+        rows.append([config.sosp_token_id, config.audio_pad_token_id])
+    else:
+        pass
     return rows
