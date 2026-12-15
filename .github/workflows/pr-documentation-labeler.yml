@@ -2,13 +2,20 @@ name: Label pull requests
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, edited]
+    # closed, labeled and unlabeled are received for the docs preview only;
+    # see the docs-preview job.
+    types: [opened, reopened, synchronize, ready_for_review, edited, labeled, unlabeled, closed]
   workflow_dispatch:
     inputs:
       pr_number:
         description: Existing pull request to label
         required: true
         type: number
+      preview_docs:
+        description: Deploy the docs preview of the pull request instead of labeling it (sent by /preview-docs)
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -18,6 +25,11 @@ concurrency:
 
 jobs:
   label:
+    # Labeling follows the pull request and its pushes. The other events this
+    # workflow receives, and a /preview-docs dispatch, only drive the preview.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.preview_docs) ||
+      contains(fromJSON('["opened", "reopened", "synchronize", "ready_for_review", "edited"]'), github.event.action)
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -150,3 +162,34 @@ jobs:
           PR_NUMBER: ${{ steps.label.outputs.pr_number }}
         run: |
           gh workflow run pr-ci-stage-suggestion.yml --repo "${GITHUB_REPOSITORY}" -f pr_number="${PR_NUMBER}"
+
+  # The Actions execution-protection policy rejects docs-preview.yaml's own
+  # triggers, so the preview runs here, on the events this workflow is allowed
+  # to receive, after the label job has added the labels it reads. Those
+  # labels raise no event of their own. For a qualifying documentation pull
+  # request the preview waits for Docs Check, a few minutes, and the next run
+  # of this workflow for that pull request queues behind it; a push ends the
+  # wait. See the header of docs-preview.yaml.
+  docs-preview:
+    name: docs preview
+    needs: label
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'workflow_dispatch' && inputs.preview_docs) ||
+       (github.event_name == 'pull_request_target' && github.event.action != 'edited' &&
+        (!contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) ||
+         contains(fromJSON('["documentation", "ci-approved"]'), github.event.label.name))))
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/docs-preview.yaml
+    with:
+      pr_number: ${{ github.event.pull_request.number || inputs.pr_number }}
+      trigger: >-
+        ${{ github.event_name == 'workflow_dispatch' && 'manual'
+        || github.event.action == 'closed' && 'closed'
+        || github.event.action == 'labeled' && 'labeled'
+        || github.event.action == 'unlabeled' && 'unlabeled'
+        || 'update' }}
+      label: ${{ github.event.label.name || '' }}

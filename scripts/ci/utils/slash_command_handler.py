@@ -51,7 +51,9 @@ MANAGED_RUN_TITLE_PATTERN = re.compile(
     r"\(PR #(?P<pull_number>\d+) @ (?P<head_sha>[0-9a-f]{40})\)$", re.IGNORECASE
 )
 DOCS_CHECK_WORKFLOW_FILE = "docs-check.yaml"
-DOCS_PREVIEW_WORKFLOW_FILE = "docs-preview.yaml"
+# The Actions execution-protection policy rejects docs-preview.yaml's own
+# triggers, so Label pull requests calls it; its dispatch takes preview_docs.
+DOCS_PREVIEW_CALLER_WORKFLOW_FILE = "pr-documentation-labeler.yml"
 DOCS_HTML_ARTIFACT_NAME = "docs-html"
 
 
@@ -919,8 +921,11 @@ def handle_preview_docs(
     else:
         pass
 
-    dispatched = repository.get_workflow(DOCS_PREVIEW_WORKFLOW_FILE).create_dispatch(
-        repository.default_branch, {"pr_number": str(pull_request.number)}
+    dispatched = repository.get_workflow(
+        DOCS_PREVIEW_CALLER_WORKFLOW_FILE
+    ).create_dispatch(
+        repository.default_branch,
+        {"pr_number": str(pull_request.number), "preview_docs": "true"},
     )
     if not dispatched:
         print(
