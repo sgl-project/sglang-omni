@@ -7,6 +7,7 @@ import logging
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -40,7 +41,11 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
-from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, code2wav_reference_audio
+from sglang_omni.models.minicpm_o.routing import (
+    IMAGE_STAGE,
+    TALKER_STAGE,
+    code2wav_reference_audio,
+)
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as emit_event
@@ -59,7 +64,11 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
 )
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
-from sglang_omni.scheduling.stage_cache import StageOutputCache
+from sglang_omni.scheduling.stage_cache import (
+    PROCESS_STAGE_CACHES,
+    StageOutputCache,
+    stage_cache_scope,
+)
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -68,6 +77,24 @@ from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.misc import avail_gpu_mem
 
 logger = logging.getLogger(__name__)
+
+
+ENCODER_CACHE_MAX_ENTRIES = 64
+ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
+
+
+@lru_cache(maxsize=None)
+def encoder_output_cache(
+    stage_name: str,
+) -> StageOutputCache[dict[str, torch.Tensor]]:
+    """Return the process-wide encoder cache, so every stage sees the same entries."""
+    with stage_cache_scope(PROCESS_STAGE_CACHES):
+        return StageOutputCache(
+            max_size=ENCODER_CACHE_MAX_ENTRIES,
+            max_bytes=ENCODER_CACHE_MAX_BYTES,
+            cache_device="cpu",
+            name=f"{stage_name}_outputs",
+        )
 
 
 def create_preprocessing_executor(
@@ -92,6 +119,7 @@ def create_preprocessing_executor(
         speech_enabled=speech_enabled,
         device=resolve_concrete_device(device, gpu_id),
         video_decode_threads=video_decode_threads,
+        image_cache=encoder_output_cache(IMAGE_STAGE),
     )
 
     async def preprocess_with_events(payload: StagePayload) -> StagePayload:
@@ -115,10 +143,6 @@ def create_preprocessing_executor(
         return ThreadedSimpleScheduler(
             preprocess_with_events, max_concurrency=max_concurrency
         )
-
-
-ENCODER_CACHE_MAX_ENTRIES = 64
-ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
 
 
 def create_reference_executor(
@@ -161,12 +185,7 @@ def create_encoder_executor(
         encoder_stream.wait_stream(device_module.current_stream(encoder.device))
     else:
         encoder_stream = None
-    cache = StageOutputCache(
-        max_size=ENCODER_CACHE_MAX_ENTRIES,
-        max_bytes=ENCODER_CACHE_MAX_BYTES,
-        cache_device="cpu",
-        name=f"{stage_name}_outputs",
-    )
+    cache = encoder_output_cache(stage_name)
 
     @contextmanager
     def encoder_context() -> Iterator[None]:
