@@ -9,6 +9,7 @@ import os
 import threading
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
@@ -210,8 +211,8 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         self.graphs_lock = threading.Lock()
         self.graph_pool.runners.append(self)
 
-    def capture(self) -> None:
-        """Capture every configured hot shape before serving readiness."""
+    def capture(self, *, gc_frozen: bool = False) -> None:
+        """Capture all shapes, reusing the scheduler's GC freeze when present."""
         if not self.configured or self.capture_complete:
             return
         else:
@@ -226,11 +227,12 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         pool: DeviceGraphPool | None = None
         capture_stream: torch.Stream | None = None
         try:
-            # note (swsqy): a graph finalizer can invalidate CUDA capture, so freeze GC across all shapes.
-            with (
-                device_guard(self.device),
-                freeze_gc(enable_cudagraph_gc=not current_platform.is_cuda()),
-            ):
+            collection_guard = (
+                nullcontext()
+                if gc_frozen
+                else freeze_gc(enable_cudagraph_gc=not current_platform.is_cuda())
+            )
+            with device_guard(self.device), collection_guard:
                 before = self.memory_snapshot()
                 self.memory_stats["before"] = before
                 self.require_headroom(before["free_bytes"])

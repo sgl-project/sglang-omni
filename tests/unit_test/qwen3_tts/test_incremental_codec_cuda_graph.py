@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from sglang_omni.models.qwen3_tts import incremental_codec_cuda_graph
+from sglang_omni.models.qwen3_tts import incremental_codec_cuda_graph, streaming_vocoder
 from sglang_omni.models.qwen3_tts.incremental_codec import Qwen3TTSIncrementalCodecState
 from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
     CaptureResourceSet,
@@ -527,6 +527,53 @@ def test_incremental_codec_capture_rollback_resets_temporary_graphs(
     assert temporary == {}
 
 
+@pytest.mark.parametrize("fail_last", [False, True])
+def test_incremental_codec_warmup_shares_one_gc_freeze(
+    monkeypatch: pytest.MonkeyPatch, fail_last: bool
+) -> None:
+    """All five CUDA runners share a freeze, even when the last capture raises."""
+    monkeypatch.setattr(
+        streaming_vocoder, "current_platform", SimpleNamespace(is_cuda=lambda: True)
+    )
+    freeze = Mock(wraps=streaming_vocoder.freeze_gc)
+    monkeypatch.setattr(streaming_vocoder, "freeze_gc", freeze)
+    scheduler = Qwen3TTSStreamingVocoderScheduler.__new__(
+        Qwen3TTSStreamingVocoderScheduler
+    )
+    scheduler.async_decode = True
+    scheduler.initial_decode_graphs = Mock()
+    scheduler.followup_graph_holders = ()
+    scheduler.decodes_whole_requests = False
+    scheduler.full_decode_graphs = Mock()
+    states: list[tuple[bool, bool]] = []
+
+    def capture(*, gc_frozen: bool) -> None:
+        states.append((gc_frozen, gc.isenabled()))
+        if fail_last and len(states) == 5:
+            raise RuntimeError("injected tail failure")
+        else:
+            pass
+
+    runners = [
+        SimpleNamespace(configured=True, capture_complete=False, capture=capture)
+        for _ in range(5)
+    ]
+    scheduler.followup_incremental_graph_holders = tuple(runners[:2])
+    scheduler.initial_incremental_decode_graphs = runners[2]
+    scheduler.initial_window_decode_graphs = runners[3]
+    scheduler.initial_tail_decode_graphs = runners[4]
+    was_enabled = gc.isenabled()
+    with (
+        pytest.raises(RuntimeError, match="injected tail failure")
+        if fail_last
+        else nullcontext()
+    ):
+        scheduler.warmup_now()
+    assert gc.isenabled() == was_enabled
+    freeze.assert_called_once_with(enable_cudagraph_gc=False)
+    assert states == [(True, False)] * 5
+
+
 @pytest.mark.parametrize(
     ("decodes_whole_requests", "windows_captured", "serves_whole_requests"),
     [(False, True, False), (True, True, True), (True, False, False)],
@@ -538,7 +585,12 @@ def test_incremental_codec_graphs_capture_during_vocoder_warmup(
     captures: list[str] = []
 
     def graph_holder(name: str, enabled: bool = True) -> SimpleNamespace:
-        return SimpleNamespace(capture=lambda: captures.append(name), enabled=enabled)
+        return SimpleNamespace(
+            capture=lambda *, gc_frozen=False: captures.append(name),
+            configured=True,
+            capture_complete=False,
+            enabled=enabled,
+        )
 
     scheduler = Qwen3TTSStreamingVocoderScheduler.__new__(
         Qwen3TTSStreamingVocoderScheduler
