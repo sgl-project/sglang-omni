@@ -43,7 +43,10 @@ from sglang_omni.models.gpt_sovits.sovits.text_encoder import (
     TextEncoder,
     speed_adjusted_lengths,
 )
-from sglang_omni.models.gpt_sovits.sovits_v5.block_cache import BlockCacheConfig
+from sglang_omni.models.gpt_sovits.sovits_v5.block_cache import (
+    BlockCacheConfig,
+    warm_block_cache_kernels,
+)
 from sglang_omni.models.gpt_sovits.sovits_v5.cfm import ConditionalFlowMatching
 from sglang_omni.models.gpt_sovits.sovits_v5.chunking import (
     TOTAL_CHUNK_FRAMES,
@@ -169,6 +172,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
         dtype: torch.dtype,
         max_batch_size: int,
         cache_front_blocks: int = 0,
+        block_cache_downsample: int = 4,
     ) -> SoVITSV5Synthesizer:
         """Load the V5 weights and select the flow and waveform precision."""
         vocoder_values = json.loads(
@@ -210,7 +214,9 @@ class SoVITSV5Synthesizer(SemanticCodec):
             model.vocoder.use_channels_last()
             model.vocoder.capture_waveforms(WAVEFORM_FRAME_CAPACITIES)
             model.capture_content_graphs(max_batch_size)
-            model.capture_block_graphs(max_batch_size, cache_front_blocks)
+            model.capture_block_graphs(
+                max_batch_size, cache_front_blocks, block_cache_downsample
+            )
         else:
             pass
         return model
@@ -245,7 +251,10 @@ class SoVITSV5Synthesizer(SemanticCodec):
         torch.cuda.current_stream(device).wait_stream(stream)
 
     def capture_block_graphs(
-        self, max_batch_size: int, cache_front_blocks: int = 0
+        self,
+        max_batch_size: int,
+        cache_front_blocks: int = 0,
+        block_cache_downsample: int = 4,
     ) -> None:
         """Capture DiT blocks for the supported sentence batches, including classifier-free guidance."""
         row_counts = [
@@ -310,6 +319,17 @@ class SoVITSV5Synthesizer(SemanticCodec):
                     )
                 else:
                     pass
+        if cache_front_blocks > 0:
+            warm_block_cache_kernels(
+                channels=weight.shape[1],
+                dtype=weight.dtype,
+                device=weight.device,
+                max_rows=2 * max_batch_size,
+                max_samples=(TOTAL_CHUNK_FRAMES + block_cache_downsample - 1)
+                // block_cache_downsample,
+            )
+        else:
+            pass
 
     def content_features(
         self,

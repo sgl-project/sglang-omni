@@ -83,6 +83,7 @@ class RecordingV5Synthesizer(SoVITSV5Synthesizer):
         self.sample_rate = 48000
         self.max_batch_size: int | None = None
         self.cache_front_blocks: int | None = None
+        self.block_cache_downsample: int | None = None
         self.decoded_phone_ids: list[list[int]] = []
         self.batch_sizes: list[int] = []
         self.prompt_phone_ids: list[list[int]] = []
@@ -186,8 +187,10 @@ def synthesizers(
         dtype: torch.dtype,
         max_batch_size: int,
         cache_front_blocks: int,
+        block_cache_downsample: int = 4,
     ) -> RecordingV5Synthesizer:
         recording_v5_synthesizer.cache_front_blocks = cache_front_blocks
+        recording_v5_synthesizer.block_cache_downsample = block_cache_downsample
         recording_v5_synthesizer.max_batch_size = max_batch_size
         return recording_v5_synthesizer
 

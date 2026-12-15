@@ -24,6 +24,8 @@ SPLITK_OUT_SPLITS = 4
 SPLITK_DOWN_SPLITS = 8
 # note (XXXXRT666): replaying three captured decode steps per host round hides host overhead on single-row decode while keeping end-of-sequence overshoot under 1 ms.
 DECODE_BURST_STEPS = 3
+# note (XXXXRT666): num_warps=4 already runs 128 threads per CTA, so flooring BLOCK at 128 compiles one binary for all batch sizes up to 128.
+BURST_BLOCK_MIN = 128
 
 if current_platform.is_cuda():
     import triton
@@ -39,7 +41,7 @@ else:
 
 if current_platform.is_cuda():
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["slots"])
     def prefix_attention_kernel(
         projected: tl.tensor,
         keys: tl.tensor,
@@ -439,7 +441,14 @@ if current_platform.is_cuda():
         else:
             pass
 
-    @triton.jit(do_not_specialize=["count", "burst_steps", "req_to_token_stride"])
+    @triton.jit(
+        do_not_specialize=[
+            "burst_slots",
+            "count",
+            "burst_steps",
+            "req_to_token_stride",
+        ]
+    )
     def write_burst_slots_kernel(
         req_to_token: tl.tensor,
         req_pool_indices: tl.tensor,
@@ -466,6 +475,7 @@ if current_platform.is_cuda():
 
     @triton.jit(
         do_not_specialize=[
+            "burst_slots",
             "count",
             "capacity",
             "burst_steps",
@@ -532,6 +542,7 @@ if current_platform.is_cuda():
 
     @triton.jit(
         do_not_specialize=[
+            "burst_slots",
             "count",
             "step",
             "burst_steps",
@@ -1036,6 +1047,11 @@ def decode_attention(
     return output
 
 
+def burst_block_size(rows: int) -> int:
+    """Single-CTA block size for burst metadata kernels."""
+    return max(BURST_BLOCK_MIN, triton.next_power_of_2(max(1, rows)))
+
+
 def write_burst_slots(
     req_to_token: torch.Tensor,
     req_pool_indices: torch.Tensor,
@@ -1044,7 +1060,7 @@ def write_burst_slots(
 ) -> None:
     """Write burst_steps allocated KV slots per row into req_to_token in one launch."""
     count, burst_steps = burst_slots.shape
-    block = max(32, triton.next_power_of_2(count))
+    block = burst_block_size(count)
     write_burst_slots_kernel[(1,)](
         req_to_token,
         req_pool_indices,
@@ -1072,7 +1088,7 @@ def prepare_burst_decode(
 ) -> None:
     """Initialize graph decode_inputs for step 0 of a multi-step burst, masking already-finished and padded rows."""
     count, burst_steps = burst_slots.shape
-    block = max(32, triton.next_power_of_2(capacity))
+    block = burst_block_size(capacity)
     prepare_burst_decode_kernel[(1,)](
         req_pool_indices,
         input_ids,
@@ -1108,7 +1124,7 @@ def advance_burst_decode(
     eos_token_id: int,
 ) -> None:
     """Record the drawn token, retire EOS or capped rows on-device, and advance decode_inputs to the next burst step."""
-    block = max(32, triton.next_power_of_2(count))
+    block = burst_block_size(count)
     advance_burst_decode_kernel[(1,)](
         decode_inputs,
         next_token_ids,
@@ -1127,3 +1143,79 @@ def advance_burst_decode(
         block,
         num_warps=4,
     )
+
+
+def warm_burst_decode_kernels(
+    req_to_token: torch.Tensor,
+    row_finished: torch.Tensor,
+    generated_counts: torch.Tensor,
+    max_new_tokens: torch.Tensor,
+    decode_inputs: torch.Tensor,
+    next_token_ids: torch.Tensor,
+    burst_tokens: torch.Tensor,
+    last_tokens: torch.Tensor,
+    *,
+    max_batch_size: int,
+    scratch_pool_row: int,
+    eos_token_id: int,
+) -> None:
+    """Compile the out-of-graph burst-decode Triton kernels for every reachable block size without writing state."""
+    if not current_platform.is_cuda() or decode_inputs.device.type != "cuda":
+        return
+    else:
+        pass
+    device = decode_inputs.device
+    dummy_indices = torch.zeros((1,), dtype=torch.int64, device=device)
+    dummy_burst_slots = torch.zeros(
+        (1, DECODE_BURST_STEPS), dtype=torch.int64, device=device
+    )
+    block = BURST_BLOCK_MIN
+    limit = burst_block_size(max_batch_size)
+    while block <= limit:
+        write_burst_slots_kernel[(1,)](
+            req_to_token,
+            dummy_indices,
+            dummy_indices,
+            dummy_burst_slots,
+            0,
+            DECODE_BURST_STEPS,
+            req_to_token.stride(0),
+            block,
+            num_warps=4,
+        )
+        prepare_burst_decode_kernel[(1,)](
+            dummy_indices,
+            dummy_indices,
+            dummy_indices,
+            dummy_burst_slots,
+            row_finished,
+            generated_counts,
+            max_new_tokens,
+            decode_inputs,
+            0,
+            0,
+            DECODE_BURST_STEPS,
+            decode_inputs.stride(0),
+            scratch_pool_row,
+            block,
+            num_warps=4,
+        )
+        advance_burst_decode_kernel[(1,)](
+            decode_inputs,
+            next_token_ids,
+            dummy_burst_slots,
+            burst_tokens,
+            last_tokens,
+            row_finished,
+            generated_counts,
+            max_new_tokens,
+            0,
+            0,
+            DECODE_BURST_STEPS,
+            decode_inputs.stride(0),
+            scratch_pool_row,
+            eos_token_id,
+            block,
+            num_warps=4,
+        )
+        block *= 2

@@ -34,6 +34,9 @@ MIN_FLOW_STEPS = 16
 RESIDUAL_EPSILON = 1e-6
 # note (XXXXRT666): one program scans the frame partials for all guided rows. Bound it to 32 x 1024 values even at stride one.
 MAX_COMPACT_ROWS = 32
+# note (XXXXRT666): flooring the single-CTA cache decision tile at 16 x 256 covers up to 8 guided sentences x 1000 frames (stride 4) in one compiled binary.
+CACHE_ROWS_BLOCK_MIN = 16
+CACHE_SAMPLES_BLOCK_MIN = 256
 
 
 if current_platform.is_cuda():
@@ -220,8 +223,8 @@ class BlockCache:
                 rows,
                 self.config.threshold,
                 RESIDUAL_EPSILON,
-                triton.next_power_of_2(rows),
-                triton.next_power_of_2(samples),
+                max(CACHE_ROWS_BLOCK_MIN, triton.next_power_of_2(rows)),
+                max(CACHE_SAMPLES_BLOCK_MIN, triton.next_power_of_2(samples)),
             )
         elif self.step >= self.config.warmup_steps:
             residual = front[:, ::stride].float() - hidden_states[:, ::stride].float()
@@ -303,3 +306,64 @@ class BlockCache:
             result = front + self.middle_residuals
             result.index_copy_(0, indices, output)
             return result
+
+
+def warm_block_cache_kernels(
+    *,
+    channels: int,
+    dtype: torch.dtype,
+    device: torch.device,
+    max_rows: int,
+    max_samples: int,
+) -> None:
+    """Compile the out-of-graph V5 block-cache Triton kernels for every reachable tile."""
+    if not current_platform.is_cuda() or device.type != "cuda":
+        return
+    else:
+        pass
+    capped_rows = min(max_rows, MAX_COMPACT_ROWS)
+    front = torch.zeros((1, 1, channels), dtype=dtype, device=device)
+    inputs = torch.zeros((1, 1, channels), dtype=dtype, device=device)
+    previous = torch.zeros((1, 1, channels), dtype=torch.float32, device=device)
+    residual = torch.empty_like(previous)
+    partials = torch.zeros((2, 1, 1), dtype=torch.float32, device=device)
+    mask = torch.ones((1, 1, 1), dtype=torch.bool, device=device)
+    for valid_mask in (None, mask):
+        residual_partials_kernel[(1,)](
+            front,
+            inputs,
+            previous,
+            valid_mask,
+            residual,
+            partials,
+            1,
+            1,
+            front.stride(0),
+            inputs.stride(0),
+            valid_mask.stride(0) if valid_mask is not None else 0,
+            1,
+            channels,
+        )
+    decisions = torch.empty((1,), dtype=torch.bool, device=device)
+    indices = torch.empty((1,), dtype=torch.int64, device=device)
+    rows_limit = max(CACHE_ROWS_BLOCK_MIN, triton.next_power_of_2(max(1, capped_rows)))
+    samples_limit = max(
+        CACHE_SAMPLES_BLOCK_MIN, triton.next_power_of_2(max(1, max_samples))
+    )
+    rows_block = CACHE_ROWS_BLOCK_MIN
+    while rows_block <= rows_limit:
+        samples_block = CACHE_SAMPLES_BLOCK_MIN
+        while samples_block <= samples_limit:
+            cache_rows_kernel[(1,)](
+                partials,
+                decisions,
+                indices,
+                1,
+                1,
+                0.0,
+                RESIDUAL_EPSILON,
+                rows_block,
+                samples_block,
+            )
+            samples_block *= 2
+        rows_block *= 2

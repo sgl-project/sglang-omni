@@ -25,6 +25,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 )
 from torch import nn
 
+from sglang_omni.models.gpt_sovits import decode_kernels
 from sglang_omni.models.gpt_sovits.config import GPTSoVITSEngineFactoryArgs
 from sglang_omni.models.gpt_sovits.decode_kernels import (
     DECODE_BURST_STEPS,
@@ -36,7 +37,9 @@ from sglang_omni.models.gpt_sovits.decode_kernels import (
     prepare_burst_decode,
     splitk_residual_norm,
     supports_pdl,
+    warm_burst_decode_kernels,
     write_burst_slots,
+    write_prefix_attention,
 )
 from sglang_omni.models.gpt_sovits.engine_builder import (
     GPTSoVITSEngineBuilder,
@@ -669,6 +672,136 @@ def test_burst_decode_kernels_mask_eos_and_capped_rows_and_write_all_slots() -> 
     ]
     assert last_tokens[:count].tolist() == [52, EOS_TOKEN_ID, 71]
     assert row_finished.tolist() == [1, 0, 0, 1, 0, 0]
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="NVIDIA CUDA required",
+)
+@torch.inference_mode()
+def test_warm_burst_decode_and_prefix_attention_avoid_runtime_triton_recompiles() -> (
+    None
+):
+    device = torch.device("cuda")
+    device_index = torch.cuda.current_device()
+    max_batch_size = 128
+    scratch_row = max_batch_size + 1
+    req_to_token = torch.full((scratch_row, 64), 7, dtype=torch.int32, device=device)
+    row_finished = torch.full((scratch_row + 1,), 1, dtype=torch.uint8, device=device)
+    generated_counts = torch.full(
+        (scratch_row + 1,), 5, dtype=torch.int64, device=device
+    )
+    max_new_tokens = torch.full(
+        (scratch_row + 1,), 100, dtype=torch.int64, device=device
+    )
+    decode_inputs = torch.full((4, max_batch_size), 9, dtype=torch.int64, device=device)
+    next_token_ids = torch.zeros(max_batch_size, dtype=torch.int64, device=device)
+    burst_tokens = torch.full(
+        (max_batch_size * DECODE_BURST_STEPS,), -3, dtype=torch.int64, device=device
+    )
+    last_tokens = torch.full((max_batch_size,), -4, dtype=torch.int64, device=device)
+
+    warm_burst_decode_kernels(
+        req_to_token,
+        row_finished,
+        generated_counts,
+        max_new_tokens,
+        decode_inputs,
+        next_token_ids,
+        burst_tokens,
+        last_tokens,
+        max_batch_size=max_batch_size,
+        scratch_pool_row=scratch_row,
+        eos_token_id=EOS_TOKEN_ID,
+    )
+    torch.cuda.synchronize()
+    assert bool((req_to_token == 7).all())
+    assert bool((row_finished == 1).all())
+    assert bool((generated_counts == 5).all())
+    assert bool((decode_inputs == 9).all())
+    assert bool((burst_tokens == -3).all())
+    assert bool((last_tokens == -4).all())
+
+    burst_kernels = (
+        decode_kernels.write_burst_slots_kernel,
+        decode_kernels.prepare_burst_decode_kernel,
+        decode_kernels.advance_burst_decode_kernel,
+    )
+    warmed_counts = [
+        len(kernel.device_caches[device_index][0]) for kernel in burst_kernels
+    ]
+    assert all(count >= 1 for count in warmed_counts)
+
+    slots_pool = torch.arange(
+        1, max_batch_size * DECODE_BURST_STEPS + 8, dtype=torch.int64, device=device
+    )
+    req_pool_indices = torch.arange(max_batch_size, dtype=torch.int64, device=device)
+    seq_lens = torch.full((max_batch_size,), 10, dtype=torch.int64, device=device)
+    input_ids = torch.zeros(max_batch_size, dtype=torch.int64, device=device)
+    for offset in (0, 1):
+        for count in (1, 33, 64, 128):
+            burst_slots = slots_pool[offset : offset + count * DECODE_BURST_STEPS].view(
+                count, DECODE_BURST_STEPS
+            )
+            write_burst_slots(
+                req_to_token, req_pool_indices[:count], seq_lens[:count], burst_slots
+            )
+            prepare_burst_decode(
+                req_pool_indices[:count],
+                input_ids[:count],
+                seq_lens[:count] + DECODE_BURST_STEPS,
+                burst_slots,
+                row_finished,
+                generated_counts,
+                max_new_tokens,
+                decode_inputs,
+                max_batch_size,
+                scratch_row,
+            )
+            advance_burst_decode(
+                decode_inputs,
+                next_token_ids,
+                burst_slots,
+                burst_tokens,
+                last_tokens,
+                row_finished,
+                generated_counts,
+                max_new_tokens,
+                count,
+                0,
+                DECODE_BURST_STEPS,
+                scratch_row,
+                EOS_TOKEN_ID,
+            )
+    torch.cuda.synchronize()
+    assert [
+        len(kernel.device_caches[device_index][0]) for kernel in burst_kernels
+    ] == warmed_counts
+
+    hidden = 512
+    projected = torch.zeros((64, 3 * hidden), dtype=torch.float16, device=device)
+    keys = torch.zeros((256, 16, 32), dtype=torch.float16, device=device)
+    values = torch.zeros((256, 16, 32), dtype=torch.float16, device=device)
+    output = torch.zeros((64, hidden), dtype=torch.float16, device=device)
+    starts = torch.tensor([0], dtype=torch.int32, device=device)
+    lengths = torch.tensor([16], dtype=torch.int32, device=device)
+    phones = torch.tensor([8], dtype=torch.int32, device=device)
+    write_prefix_attention(
+        projected, keys, values, slots_pool[:64], starts, lengths, phones, output, 64
+    )
+    torch.cuda.synchronize()
+    prefix_count = len(
+        decode_kernels.prefix_attention_kernel.device_caches[device_index][0]
+    )
+    write_prefix_attention(
+        projected, keys, values, slots_pool[1:65], starts, lengths, phones, output, 64
+    )
+    torch.cuda.synchronize()
+    assert (
+        len(decode_kernels.prefix_attention_kernel.device_caches[device_index][0])
+        == prefix_count
+    )
 
 
 def test_long_non_streaming_request_pipelines_full_vocoder_batches(

@@ -638,6 +638,7 @@ def create_vocoder_executor(
                 if block_cache != "auto" and block_cache_config.threshold > 0
                 else 0
             ),
+            block_cache_downsample=block_cache_config.downsample,
         )
     else:
         synthesizer = SoVITSSynthesizer.from_directory(

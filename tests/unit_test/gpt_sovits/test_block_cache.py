@@ -7,11 +7,13 @@ import pytest
 import torch
 from torch import nn
 
+from sglang_omni.models.gpt_sovits.sovits_v5 import block_cache as block_cache_module
 from sglang_omni.models.gpt_sovits.sovits_v5 import cfm, dit
 from sglang_omni.models.gpt_sovits.sovits_v5.block_cache import (
     BlockCache,
     BlockCacheConfig,
     BlockCacheMode,
+    warm_block_cache_kernels,
 )
 
 HIDDEN_CHANNELS = 64
@@ -270,3 +272,100 @@ def test_the_cached_sampler_reuses_steps_and_stays_close_to_the_uncached_mel(
     ] == [32, 32]
     relative_error = (cached - off).norm() / off.norm()
     assert relative_error < 0.2
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="NVIDIA CUDA required",
+)
+@torch.inference_mode()
+def test_warm_block_cache_kernels_covers_all_compact_shapes_without_recompiling() -> (
+    None
+):
+    device = torch.device("cuda")
+    device_index = torch.cuda.current_device()
+    warm_block_cache_kernels(
+        channels=HIDDEN_CHANNELS,
+        dtype=torch.float16,
+        device=device,
+        max_rows=16,
+        max_samples=250,
+    )
+    torch.cuda.synchronize()
+    cache_kernels = (
+        block_cache_module.residual_partials_kernel,
+        block_cache_module.cache_rows_kernel,
+    )
+    warmed_counts = [
+        len(kernel.device_caches[device_index][0]) for kernel in cache_kernels
+    ]
+    assert all(count >= 1 for count in warmed_counts)
+
+    config = BlockCacheConfig(mode="f1", threshold=0.05, warmup_steps=1, downsample=4)
+    blocks = nn.ModuleList(
+        [
+            dit.DiffusionTransformerBlock(HIDDEN_CHANNELS).to(
+                device=device, dtype=torch.float16
+            )
+            for _ in range(2)
+        ]
+    ).eval()
+    for rows, frames, with_mask in (
+        (2, 128, False),
+        (2, 380, False),
+        (6, 512, True),
+        (16, 1000, True),
+    ):
+        hidden = torch.randn(
+            rows, frames, HIDDEN_CHANNELS, device=device, dtype=torch.float16
+        )
+        front_delta = torch.full_like(hidden, 0.25)
+
+        def front_replay(
+            states: torch.Tensor,
+            block_modulations: torch.Tensor,
+            valid_frames: torch.Tensor | None,
+            delta: torch.Tensor = front_delta,
+        ) -> torch.Tensor:
+            del block_modulations, valid_frames
+            return states + delta
+
+        def middle_replay(
+            states: torch.Tensor,
+            block_modulations: torch.Tensor,
+            valid_frames: torch.Tensor | None,
+        ) -> torch.Tensor:
+            del block_modulations, valid_frames
+            return states * 1.1
+
+        cache = BlockCache(
+            config,
+            front_block_count=1,
+            branch_count=rows,
+            front_replay=front_replay,
+            middle_replays=((rows, middle_replay),),
+        )
+        modulations = torch.zeros(
+            2,
+            dit.BLOCK_MODULATION_COUNT,
+            HIDDEN_CHANNELS,
+            device=device,
+            dtype=torch.float16,
+        )
+        rotary_phases = dit.compute_rotary_phases(frames, device)
+        valid_mask = (
+            torch.ones(rows, frames, 1, dtype=torch.bool, device=device)
+            if with_mask
+            else None
+        )
+        first = cache.run_blocks(blocks, hidden, modulations, rotary_phases, valid_mask)
+        second = cache.run_blocks(
+            blocks, hidden, modulations, rotary_phases, valid_mask
+        )
+        assert torch.allclose(first, second, rtol=1e-3, atol=1e-3)
+        assert cache.reused_steps == [1] * rows
+    torch.cuda.synchronize()
+    assert [
+        len(kernel.device_caches[device_index][0]) for kernel in cache_kernels
+    ] == warmed_counts

@@ -37,6 +37,7 @@ from sglang_omni.models.gpt_sovits.decode_kernels import (
     splitk_residual_norm,
     supports_fused_attention,
     supports_pdl,
+    warm_burst_decode_kernels,
     write_prefix_attention,
 )
 from sglang_omni.models.gpt_sovits.sglang_model import GPTSoVITSTextToSemanticModel
@@ -449,6 +450,22 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 ):
                     draw(batch_size)
                 graphs[batch_size] = graph
+        if self.decode_graphs:
+            warm_burst_decode_kernels(
+                self.tp_worker.model_runner.req_to_token_pool.req_to_token,
+                self.row_finished,
+                self.generated_counts,
+                self.max_new_tokens,
+                self.decode_inputs,
+                self.graph_next_token_ids,
+                self.burst_tokens,
+                self.burst_last_tokens,
+                max_batch_size=largest,
+                scratch_pool_row=self.scratch_pool_row,
+                eos_token_id=self.eos_token_id,
+            )
+        else:
+            pass
 
     def decode_top_k_rows(self, batch_size: int) -> None:
         """Capture one full step over SGLang's live request table, without repacking KV indices."""
@@ -758,9 +775,9 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
             )
             used_graph = True
         elif self.prefill_pool is not None and self.prefill_pool is kv_pool:
-            # note (XXXXRT666): larger batches keep packed input order, with no padded copies or quadratic attention mask.
-            prompt_lengths = lengths + phones
-            starts = prompt_lengths.cumsum(0) - prompt_lengths
+            # note (XXXXRT666): larger batches keep packed input order, with no padded copies or quadratic attention mask. Use int32 metadata to reuse PrefillGraph's compiled kernel.
+            prompt_lengths = (lengths + phones).to(torch.int32)
+            starts = prompt_lengths.cumsum(0, dtype=torch.int32) - prompt_lengths
             logits = prefill_rows(
                 model,
                 kv_pool,
@@ -768,7 +785,7 @@ class GPTSoVITSModelRunner(ModelRunner[GPTSoVITSRequestData]):
                 forward_batch.out_cache_loc,
                 starts,
                 prompt_lengths,
-                phones,
+                phones.to(torch.int32),
                 longest,
             )
             used_graph = False
