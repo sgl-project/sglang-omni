@@ -1,6 +1,9 @@
 package harness
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"syscall"
@@ -75,5 +78,40 @@ func TestServiceWorkers(t *testing.T) {
 	all[12] = worker
 	if got := all.subtree(tree); len(got) != 1 || got[12] != worker {
 		t.Fatal("expected only the orphaned worker")
+	}
+}
+
+func TestVoiceTurnBaseline(t *testing.T) {
+	timeout := fmt.Errorf("check task services: %w", context.DeadlineExceeded)
+	for _, tc := range []struct {
+		name                string
+		aloud               bool
+		state               State
+		first, second, want error
+		calls               int
+	}{
+		{"transient", true, Working, timeout, nil, nil, 2},
+		{"persistent", true, Working, timeout, timeout, timeout, 2},
+		{"stopping", true, Stopping, timeout, nil, timeout, 1},
+		{"other error", true, Working, context.Canceled, nil, context.Canceled, 1},
+		{"desktop", false, Working, timeout, nil, timeout, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Session{cfg: Config{Aloud: tc.aloud}, snap: Snapshot{State: tc.state}}
+			calls := 0
+			got, err := s.turnBaseline(func() (children, error) {
+				calls++
+				if calls == 1 {
+					return nil, tc.first
+				}
+				if tc.second != nil {
+					return nil, tc.second
+				}
+				return children{42: {start: "existing"}}, nil
+			})
+			if calls != tc.calls || !errors.Is(err, tc.want) || err == nil && got[42].start != "existing" {
+				t.Fatalf("got %v after %d scans: %v", got, calls, err)
+			}
+		})
 	}
 }

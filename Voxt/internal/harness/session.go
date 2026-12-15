@@ -366,7 +366,7 @@ func (s *Session) begin(text, backupDir string) {
 			return
 		}
 	}
-	before, err := s.p.children()
+	before, err := s.turnBaseline(s.p.children)
 	if err != nil {
 		s.fail(err)
 		return
@@ -374,6 +374,16 @@ func (s *Session) begin(text, backupDir string) {
 	s.before = before
 	s.p.baseline.Store(&before)
 	s.prompt(text + "\n\n" + standing(s.cfg))
+}
+
+// A busy Mac can miss the process scan deadline when several voice tasks
+// start together. Only retry the snapshot, before sending anything to dsh.
+func (s *Session) turnBaseline(scan func() (children, error)) (children, error) {
+	before, err := scan()
+	if s.cfg.Aloud && errors.Is(err, context.DeadlineExceeded) && s.Snapshot().State != Stopping {
+		return scan()
+	}
+	return before, err
 }
 
 // prompt gives dsh a turn to do.
