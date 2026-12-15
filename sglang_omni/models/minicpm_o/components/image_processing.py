@@ -130,9 +130,9 @@ def slice_tile_boxes(
     else:
         tile_columns, tile_rows = grid
         assert tile_columns > 0 and tile_rows > 0, f"Invalid slice grid: {grid}"
-        assert width % tile_columns == 0 and height % tile_rows == 0, (
-            f"Refined image size {(width, height)} is not divisible by grid {grid}"
-        )
+        assert (
+            width % tile_columns == 0 and height % tile_rows == 0
+        ), f"Refined image size {(width, height)} is not divisible by grid {grid}"
         tile_width = width // tile_columns
         tile_height = height // tile_rows
         return [
@@ -146,9 +146,9 @@ def slice_patch_grid(
     slice_height: int, slice_width: int, patch_size: int
 ) -> tuple[int, int]:
     """Return (patch_rows, patch_columns) for one slice, asserting exact divisibility."""
-    assert slice_height % patch_size == 0 and slice_width % patch_size == 0, (
-        f"Slice size {(slice_height, slice_width)} is not divisible by patch_size {patch_size}"
-    )
+    assert (
+        slice_height % patch_size == 0 and slice_width % patch_size == 0
+    ), f"Slice size {(slice_height, slice_width)} is not divisible by patch_size {patch_size}"
     return slice_height // patch_size, slice_width // patch_size
 
 
