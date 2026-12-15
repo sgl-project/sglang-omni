@@ -5,13 +5,16 @@ import base64
 import io
 from itertools import chain
 from pathlib import Path
+from threading import local
 
 import av
 import librosa
 import numpy as np
 import soxr
+import torch
 from numpy.typing import NDArray
 from scipy.io import wavfile
+from silero_vad import get_speech_timestamps, load_silero_vad
 
 from sglang_omni.models.index_translate import ASR_WINDOW_SECONDS, IndexRequestError
 from sglang_omni.models.index_translate.config import IndexTranslatePipelineConfig
@@ -26,6 +29,7 @@ from sglang_omni.utils.audio import AudioDecodeError, audio_request_timeout
 
 SAMPLE_RATE = 16000
 ASR_SILENCE_PEAK = 4 / 32768  # Four PCM16 levels, about -78 dBFS.
+margin_detector = local()
 
 
 class ClipBytes(MediaIO[bytes]):
@@ -142,6 +146,26 @@ def speech_bounds(samples: NDArray[np.float32], rate: int) -> tuple[int, int]:
     return int(start), int(end)
 
 
+def margin_contains_speech(
+    samples: NDArray[np.float32], rate: int, start: int, end: int
+) -> bool:
+    # A loud speaker can mask a quieter one in a relative-energy test.
+    # Silero keeps recurrent state, so each request builder needs its own model.
+    if not hasattr(margin_detector, "vad"):
+        margin_detector.vad = load_silero_vad()
+    else:
+        pass
+    return any(
+        get_speech_timestamps(
+            torch.from_numpy(resample_clip(edge, rate)),
+            margin_detector.vad,
+            sampling_rate=SAMPLE_RATE,
+        )
+        for edge in (samples[:start], samples[end:])
+        if edge.size
+    )
+
+
 def prepare_asr_audio(waveform: NDArray[np.float32], scale: str) -> NDArray[np.float32]:
     """Keep the input duration separate from the signal used for recognition."""
     if (
@@ -160,7 +184,11 @@ def prepare_asr_audio(waveform: NDArray[np.float32], scale: str) -> NDArray[np.f
         margin = min(start, len(waveform) - end)
         if margin >= SAMPLE_RATE and 2 * (end - start) < len(waveform):
             pad = SAMPLE_RATE // 2
-            return waveform[start - pad : end + pad]
+            start, end = start - pad, end + pad
+            if margin_contains_speech(waveform, SAMPLE_RATE, start, end):
+                return waveform
+            else:
+                return waveform[start:end]
         else:
             pass
     elif scale in ("9B", "35B"):
@@ -215,6 +243,12 @@ def dubbing_clip(
             if len(samples) - end >= rate
             else len(samples)
         )
+    if (start or end < len(samples)) and margin_contains_speech(
+        samples, rate, start, end
+    ):
+        start, end = 0, len(samples)
+    else:
+        pass
     if peak < 0.01:
         samples = samples * (0.05 / peak)
     else:

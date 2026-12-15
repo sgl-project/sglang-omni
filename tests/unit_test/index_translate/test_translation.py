@@ -36,6 +36,7 @@ from sglang_omni.models.index_translate.media import (
     audio_source,
     decode_clip,
     dubbing_clip,
+    prepare_asr_audio,
     recognition_windows,
     subtitle_clip,
 )
@@ -896,6 +897,25 @@ def test_short_phrase_with_long_background_margins(
     processor.encode_audio(request, "<audio>", [torch.cat([room, phrase, room])])
     assert request.duration_s == spoken_s + 4
     assert request.audio_features[0].shape[1] == pytest.approx(frames, abs=3)
+
+
+@pytest.mark.parametrize("side", ["start", "end", "both"])
+def test_loud_peak_does_not_discard_quieter_words(side: str) -> None:
+    path = Path(__file__).parents[3] / "Voxt/testdata/eval/en-2.wav"
+    words = decode_clip(path.read_bytes())
+    words *= 0.015 / np.max(np.abs(words))
+    room = np.full(16000, 0.0003, dtype=np.float32)
+    center = np.full(16000, 0.5, dtype=np.float32)
+    left = room if side == "end" else words
+    right = room if side == "start" else words
+    samples = np.concatenate([left, room, center, room, right])
+
+    np.testing.assert_array_equal(prepare_asr_audio(samples, "2B"), samples)
+    stream = io.BytesIO()
+    sf.write(stream, samples, 16000, format="WAV", subtype="FLOAT")
+    reference, speech = dubbing_clip(stream.getvalue(), 30, tail_seconds=0.25)
+    np.testing.assert_array_equal(speech, samples)
+    np.testing.assert_array_equal(decode_clip(reference), samples)
 
 
 def test_default_asr_preserves_quiet_speech_after_a_pause(
