@@ -203,9 +203,7 @@ def test_max_new_tokens_default_applies_without_cli(model, max_new_tokens):
     payload = _build_tts_payload(
         SEEDTTS_SAMPLE,
         model,
-        **tts._build_generation_kwargs(
-            config
-        ),  # noqa: leading-underscore  # production name
+        **tts._build_generation_kwargs(config),  # noqa: leading-underscore  # production name
     )
     assert payload.get("max_new_tokens") == max_new_tokens
 
@@ -1713,6 +1711,7 @@ def test_request_latency_ends_at_body_completion(
     assert result.audio_duration_s == 1.0
     assert result.latency_s == 2.0
     assert result.rtf == 2.0
+
 
 def write_saved_pass(
     directory: Path, *, config: dict[str, JsonValue], extra: dict[str, JsonValue]
