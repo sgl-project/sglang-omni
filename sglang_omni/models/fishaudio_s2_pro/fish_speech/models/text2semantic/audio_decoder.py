@@ -143,7 +143,7 @@ def npu_kvcache_attention(
     return out
 
 
-def cpu_kvcache_attention(
+def sdpa_kvcache_attention(
     *,
     q: torch.Tensor,
     k_cache: torch.Tensor,
@@ -152,9 +152,9 @@ def cpu_kvcache_attention(
     v: torch.Tensor | None,
     cache_position: int,
 ) -> torch.Tensor:
-    """Run single-token Fast-AR attention on CPU with PyTorch's SDPA."""
+    """Run single-token Fast-AR attention on CPU and XPU with PyTorch's SDPA."""
     if k is None or v is None:
-        raise ValueError("CPU Fast-AR attention requires k and v")
+        raise ValueError("Fast-AR attention requires k and v")
     else:
         pass
     if q.shape[0] != k.shape[0] or q.shape[0] != v.shape[0]:
@@ -162,11 +162,11 @@ def cpu_kvcache_attention(
     else:
         pass
     if cache_position < 0:
-        raise ValueError("CPU Fast-AR attention requires cache_position")
+        raise ValueError("Fast-AR attention requires cache_position")
     else:
         pass
     if q.shape[1] != 1 or k.shape[1] != 1 or v.shape[1] != 1:
-        raise ValueError("CPU Fast-AR attention requires a single-token query/KV")
+        raise ValueError("Fast-AR attention requires a single-token query/KV")
     else:
         pass
 
@@ -328,8 +328,8 @@ def flash_attn_kvcache_op(
             num_splits=num_splits,
             cache_position=cache_position,
         )
-    elif device_type == "cpu":
-        output = cpu_kvcache_attention(
+    elif device_type in ("cpu", "xpu"):
+        output = sdpa_kvcache_attention(
             q=q,
             k_cache=k_cache,
             v_cache=v_cache,
@@ -353,7 +353,7 @@ def flash_attn_kvcache_op(
         )
     else:
         raise RuntimeError(
-            "FishAudio S2-Pro Fast-AR attention supports CUDA, NPU, MUSA and CPU, "
+            "FishAudio S2-Pro Fast-AR attention supports CUDA, NPU, MUSA, CPU and XPU, "
             f"but got device type {device_type!r}"
         )
     return output
