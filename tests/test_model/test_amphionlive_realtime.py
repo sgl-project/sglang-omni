@@ -25,16 +25,16 @@ from sglang_omni.models.amphionlive.config import (
     AmphionLive17BPipelineConfig,
     AmphionLivePipelineConfig,
 )
-from sglang_omni.models.amphionlive.realtime import create_realtime_deployment
-from sglang_omni.models.amphionlive.spec import (
+from sglang_omni.models.amphionlive.frame_payloads import (
     FRAME_DURATION_MS,
     FRAME_SAMPLES,
     INPUT_SAMPLE_RATE_HZ,
     OUTPUT_SAMPLE_RATE_HZ,
     PCM16_AMPLITUDE_SCALE,
     PCM16_BYTES_PER_SAMPLE,
-    AmphionLiveSpec,
 )
+from sglang_omni.models.amphionlive.realtime import create_realtime_deployment
+from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.serve.openai_api import create_app

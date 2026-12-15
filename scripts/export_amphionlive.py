@@ -18,10 +18,10 @@ from safetensors.torch import load_file as load_safetensors
 from safetensors.torch import save_file as save_safetensors
 from transformers import AutoTokenizer
 
+from sglang_omni.models.amphionlive.frontend_contract import FrontendContract
 from sglang_omni.models.amphionlive.spec import (
     SUPPORTED_BACKBONE_MODEL_TYPES,
     AmphionLiveSpec,
-    FrontendContract,
     YieldAudioSpec,
 )
 from sglang_omni.models.amphionlive.talker_utils import (

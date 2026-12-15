@@ -13,7 +13,7 @@ from typing import Literal, Protocol
 import torch
 
 from sglang_omni.admission import QueueFullError
-from sglang_omni.models.amphionlive.spec import FRAME_DURATION_MS
+from sglang_omni.models.amphionlive.frame_payloads import FRAME_DURATION_MS
 from sglang_omni.models.amphionlive.talker_utils import (
     TalkerFrameInput,
     TalkerRequestError,
