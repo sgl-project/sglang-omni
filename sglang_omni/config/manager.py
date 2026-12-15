@@ -21,6 +21,7 @@ from sglang_omni.utils import (
     try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
+from sglang_omni.utils.hf import is_index_translate_omni
 
 
 def resolve_config_cls_for_model_path(model_path: str):
@@ -91,6 +92,12 @@ def resolve_config_cls_for_model_path(model_path: str):
         raise ValueError(
             f"Could not resolve model architecture for {model_path!r}{hint}"
         )
+    else:
+        pass
+    if arch == "Qwen3OmniMoeForConditionalGeneration" and is_index_translate_omni(
+        repo_id, revision
+    ):
+        return PIPELINE_CONFIG_REGISTRY.get_config("IndexTranslateOmni")
     else:
         pass
     return PIPELINE_CONFIG_REGISTRY.get_config(arch)

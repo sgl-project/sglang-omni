@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Speech translation with ordered subtitle windows."""
+
+from typing import ClassVar
+
+from sglang_omni.config.schema import (
+    EngineArgs,
+    EngineStageConfig,
+    FactoryArgs,
+    PipelineConfig,
+    StageConfig,
+)
+
+PACKAGE = "sglang_omni.models.index_translate"
+
+
+class IndexEchoS2TTPipelineConfig(PipelineConfig):
+    architecture: ClassVar[str] = "IndexEchoS2TT"
+    stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
+        "translate": EngineStageConfig
+    }
+
+    @classmethod
+    def process_local_edges(cls) -> frozenset[tuple[str, str]]:
+        return frozenset({("translate", "subtitles")})
+
+    stages: list[StageConfig] = [
+        StageConfig(
+            name="windows",
+            process="translate",
+            factory_path=f"{PACKAGE}.subtitles.create_windows",
+            next=["translate", "subtitles"],
+            route_fn=f"{PACKAGE}.subtitles.next_window",
+        ),
+        EngineStageConfig(
+            name="translate",
+            process="translate",
+            factory_path=f"{PACKAGE}.stages.create_executor",
+            factory=FactoryArgs(dtype="bfloat16"),
+            engine=EngineArgs(
+                max_running_requests=16, context_length=8192, max_total_tokens=32768
+            ),
+            gpu=0,
+            stream_to=["subtitles"],
+            stream_done_to_fn=f"{PACKAGE}.subtitles.stream_done_targets",
+            next=["translate", "subtitles"],
+            route_fn=f"{PACKAGE}.subtitles.next_window",
+        ),
+        StageConfig(
+            name="subtitles",
+            process="translate",
+            factory_path=f"{PACKAGE}.subtitles.create_subtitles",
+            terminal=True,
+            can_accept_stream_before_payload=True,
+        ),
+    ]
+
+    def supports_audio_translation(self) -> bool:
+        return True
+
+
+EntryClass = IndexEchoS2TTPipelineConfig

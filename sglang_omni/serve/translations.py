@@ -105,12 +105,10 @@ def register_translations(app: FastAPI) -> None:
         segment_timestamps = response_format in speech_to_text.SEGMENT_RESPONSE_FORMATS
         # Note (Akazaakane): Reject unsupported subtitle requests before audio
         # decode and GPU dispatch, matching the transcription endpoint.
-        if (
-            segment_timestamps
-            and not speech_to_text.resolve_speech_to_text_adapter(
-                getattr(app.state, "architectures", None)
-            ).supports_segment_timestamps
-        ):
+        adapter = speech_to_text.resolve_speech_to_text_adapter(
+            getattr(app.state, "architectures", None)
+        )
+        if segment_timestamps and not adapter.supports_segment_timestamps:
             return invalid_request(
                 f"response_format {response_format!r} requires a "
                 "segment-timestamp capability",
@@ -133,7 +131,7 @@ def register_translations(app: FastAPI) -> None:
         )
 
         language = form.language
-        if language is None:
+        if language is None and adapter.supports_language_detection:
             language = await speech_to_text.detect_speech_language(
                 client,
                 audio_bytes=audio_bytes,

@@ -213,6 +213,37 @@ def test_omitted_language_detects_the_source() -> None:
     assert backend.requests[-1].extra_params["language"] == "zh"
 
 
+@pytest.mark.parametrize("architecture", ["IndexTranslateOmni", "IndexEchoS2TT"])
+def test_translation_without_language_detection(architecture: str) -> None:
+    backend = RecordingTranslationClient()
+    app = create_app(
+        backend,
+        model_name=architecture,
+        architectures=[architecture],
+        supports_audio_translation=True,
+    )
+    response = post_translation(app, model=architecture, language=None)
+    assert response.status_code == 200
+    assert len(backend.requests) == 1
+    assert backend.requests[0].extra_params["task"] == "translate"
+    assert not backend.requests[0].extra_params.get("detect_language")
+
+
+def test_echo_translation_returns_bilingual_subtitles() -> None:
+    backend = RecordingTranslationClient(
+        timestamp_text="[00:00.30-00:02.15]\n你好\nHello"
+    )
+    app = create_app(
+        backend,
+        model_name="echo",
+        architectures=["IndexEchoS2TT"],
+        supports_audio_translation=True,
+    )
+    response = post_translation(app, model="echo", language="zh", response_format="srt")
+    assert response.status_code == 200
+    assert response.text == "1\n00:00:00,300 --> 00:00:02,150\n你好\nHello\n\n"
+
+
 def test_invalid_response_format_returns_openai_400() -> None:
     client, backend = translation_client()
 

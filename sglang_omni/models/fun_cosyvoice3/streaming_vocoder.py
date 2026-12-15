@@ -947,6 +947,13 @@ class FunCosyVoice3StreamingVocoderScheduler(
             "modality": "audio",
             "sample_rate": self.sample_rate,
         }
+        # The waveform was already streamed. Dubbing also owes the generated text.
+        transcript = payload.request.metadata.get("audio_transcript")
+        if isinstance(transcript, str) and transcript:
+            final_data["modality"] = "text"
+            final_data["text"] = transcript
+        else:
+            pass
         pipeline_state = FunCosyVoice3State.from_dict(payload.data)
         final_data["finish_reason"] = pipeline_state.finish_reason
         if pipeline_state.spec_tokens_details is not None:

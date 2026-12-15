@@ -265,6 +265,23 @@ def test_streaming_vocoder_emits_causal_chunk_then_finalizes_remainder(
     assert "req-stream" not in scheduler.stream_states
 
 
+def test_streamed_dubbing_returns_generated_transcript_after_audio() -> None:
+    _, scheduler = make_scheduler()
+    payload = stream_payload()
+    payload.request.metadata["audio_transcript"] = "Translated speech"
+    scheduler.handle_streaming_new_request("req-stream", payload)
+    scheduler.handle_stream_chunk("req-stream", item(list(range(28))))
+    serve(scheduler)
+    scheduler.handle_stream_done("req-stream")
+    serve(scheduler)
+    messages = drain(scheduler)
+    assert [message.type for message in messages] == ["stream", "stream", "result"]
+    final = messages[-1].data.data
+    assert final["modality"] == "text"
+    assert final["text"] == "Translated speech"
+    assert final["finish_reason"] == "length"
+
+
 @pytest.mark.parametrize("token_mel_ratio", [TOKEN_MEL_RATIO, 3])
 def test_streaming_vocoder_pads_prompt_and_decodes_first_hop_at_28(
     token_mel_ratio: int,

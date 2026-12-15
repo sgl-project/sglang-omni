@@ -2,7 +2,7 @@
 
 This guide uses [Whisper ASR](../cookbook/whisper_asr.md) as an example model
 with the OpenAI-compatible `POST /v1/audio/translations` endpoint, which
-translates source speech to English. The endpoint is served only by pipelines
+translates source speech to English with Whisper. The endpoint is served only by pipelines
 that declare audio-translation capability; other ASR models return an explicit
 HTTP 400 instead of silently transcribing.
 
@@ -39,7 +39,7 @@ curl -X POST http://localhost:8000/v1/audio/translations \
 
 `language` is an optional source-language hint and a SGLang-Omni extension;
 OpenAI's official audio translations schema does not define it, and the
-translation target is English in both APIs.
+Whisper translation target is English in both APIs.
 
 ## Model Support
 
@@ -47,6 +47,8 @@ translation target is English in both APIs.
 |---|---|
 | [Whisper ASR](../cookbook/whisper_asr.md) | Supported |
 | [Hy-SimulMT](../cookbook/hy_simulmt.md) | Chinese to English |
+| [Index-Translate Omni](../cookbook/index_translate.md) | Chinese to English and English to Chinese |
+| [Index-Echo S2TT](../cookbook/index_translate.md#bilingual-subtitles) | Bilingual subtitles, Chinese to English by default |
 | [Qwen3-ASR](../cookbook/qwen3_asr.md) | HTTP 400 |
 | [Fun-ASR](../cookbook/fun_asr.md) | HTTP 400 |
 | [ARK-ASR](../cookbook/arkasr.md) | HTTP 400 |
@@ -62,9 +64,9 @@ See each model's cookbook for its transcription workflow.
 | `json` | JSON object containing `text` |
 | `verbose_json` | JSON with `task="translate"`, text, duration, and segments |
 | `text` | Raw translated text with `text/plain` content type |
-| `srt`, `vtt` | Whisper subtitles with model-derived segment timestamps |
+| `srt`, `vtt` | Whisper or Index-Echo S2TT subtitles with model-derived segment timestamps |
 
-`verbose_json` returns a single segment spanning the audio duration, matching
+For Whisper, `verbose_json` returns a single segment spanning the audio duration, matching
 `/v1/audio/transcriptions`. Subtitle formats require a model adapter with real
 segment timestamps; unsupported models return HTTP 400 before inference.
 

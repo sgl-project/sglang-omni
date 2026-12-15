@@ -116,6 +116,10 @@ audar-tts = [
     "neucodec==0.0.6",
     "torchao==0.13.0",  # NeuCodec's torchtune imports the removed torchao.dtypes.nf4tensor.
 ]
+index-echo-s2st = [
+    "pyopenjtalk==0.4.1",
+]
+
 fun-cosyvoice3 = [
     "conformer==0.3.2",
     "HyperPyYAML==1.2.3",

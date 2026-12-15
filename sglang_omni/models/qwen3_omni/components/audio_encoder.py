@@ -197,27 +197,20 @@ class GraphedLayerStack(nn.Module):
         return (hidden_states,)
 
 
-class Qwen3OmniAudioEncoder(nn.Module):
-    """Audio tower extracted from the HF thinker."""
+class PackedAudioEncoder(nn.Module):
+    """Run a loaded Qwen3-Omni audio tower with shared segment metadata."""
 
     def __init__(
         self,
-        model_path: str,
+        audio_tower: nn.Module,
         *,
-        device: str = "cuda",
-        dtype: str | torch.dtype | None = None,
-        enable_layer_cuda_graph: bool = False,
+        device: str,
+        torch_dtype: torch.dtype | None,
+        enable_layer_cuda_graph: bool,
     ) -> None:
         super().__init__()
-        torch_dtype = resolve_dtype(dtype)
-        thinker_cfg = load_thinker_config(model_path)
         self.device = torch.device(device)
-        self.audio_tower = build_audio_tower(
-            model_path,
-            thinker_cfg=thinker_cfg,
-            torch_dtype=torch_dtype,
-            device=device,
-        )
+        self.audio_tower = audio_tower
         self.downsample_lengths = (
             hf_modeling._get_feat_extract_output_lengths
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -339,3 +332,30 @@ class Qwen3OmniAudioEncoder(nn.Module):
             "audio_feature_lengths": audio_feature_lengths,
             "audio_output_lengths": audio_output_lengths,
         }
+
+
+class Qwen3OmniAudioEncoder(PackedAudioEncoder):
+    """Audio tower extracted from the HF thinker."""
+
+    def __init__(
+        self,
+        model_path: str,
+        *,
+        device: str = "cuda",
+        dtype: str | torch.dtype | None = None,
+        enable_layer_cuda_graph: bool = False,
+    ) -> None:
+        torch_dtype = resolve_dtype(dtype)
+        thinker_cfg = load_thinker_config(model_path)
+        audio_tower = build_audio_tower(
+            model_path,
+            thinker_cfg=thinker_cfg,
+            torch_dtype=torch_dtype,
+            device=device,
+        )
+        super().__init__(
+            audio_tower,
+            device=device,
+            torch_dtype=torch_dtype,
+            enable_layer_cuda_graph=enable_layer_cuda_graph,
+        )

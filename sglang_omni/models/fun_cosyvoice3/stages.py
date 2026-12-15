@@ -1196,37 +1196,42 @@ def load_cosyvoice3_flow_hift(
     *,
     autocast_dtype: torch.dtype | None,
     enable_flow_estimator_trt: bool = False,
+    load_vocoder_only: bool = False,
 ) -> "tuple[FunCosyVoice3Flow, CausalHiFTGenerator | CpuF0HiFTAdapter]":
     if torch.device(device).type == "mps":
         return load_cosyvoice3_flow_hift_lightweight(checkpoint_dir, device=device)
     else:
         pass
-    # note (db-ol): the first modelscope import sets every root StreamHandler
-    # to ERROR once torch.distributed is initialized, which silences the stage
-    # process that hosts both the engine and this vocoder. Undo that change.
-    saved = [(handler, handler.level) for handler in logging.getLogger().handlers]
-    try:
-        importlib.import_module("modelscope")
-    except ImportError:
-        pass
-    for handler, level in saved:
-        if handler.level != level:
-            handler.setLevel(level)
-            logger.info(
-                "Restored root log handler level to %s after the modelscope "
-                "import changed it",
-                logging.getLevelName(level),
-            )
-        else:
+    if load_vocoder_only:
+        flow, hift = load_vocoder_weights(checkpoint_dir)
+    else:
+        # note (db-ol): the first modelscope import sets every root StreamHandler
+        # to ERROR once torch.distributed is initialized, which silences the stage
+        # process that hosts both the engine and this vocoder. Undo that change.
+        saved = [(handler, handler.level) for handler in logging.getLogger().handlers]
+        try:
+            importlib.import_module("modelscope")
+        except ImportError:
             pass
-    try:
-        from cosyvoice.cli.cosyvoice import CosyVoice3
-    except ImportError as exc:
-        raise RuntimeError(COSYVOICE_INSTALL_HINT) from exc
+        for handler, level in saved:
+            if handler.level != level:
+                handler.setLevel(level)
+                logger.info(
+                    "Restored root log handler level to %s after the modelscope "
+                    "import changed it",
+                    logging.getLevelName(level),
+                )
+            else:
+                pass
+        try:
+            from cosyvoice.cli.cosyvoice import CosyVoice3
+        except ImportError as exc:
+            raise RuntimeError(COSYVOICE_INSTALL_HINT) from exc
 
-    cv = CosyVoice3(checkpoint_dir, fp16=fp16)
-    flow = cv.model.flow
-    hift = cv.model.hift
+        cv = CosyVoice3(checkpoint_dir, fp16=fp16)
+        flow = cv.model.flow
+        hift = cv.model.hift
+        del cv.model.llm
     flow.to(device).eval()
     hift.to(device).eval()
     keep_hift_constants_on_device(hift, device)
@@ -1254,7 +1259,6 @@ def load_cosyvoice3_flow_hift(
         hift = CpuF0HiFTAdapter(hift, device)
     else:
         pass
-    del cv.model.llm
     if autocast_dtype is not None and torch.device(device).type == "cuda":
         # note(ratish): autocast caches no weight cast under inference mode, so
         # each Linear and Conv1d would recast its weights on every Euler step.
@@ -1404,12 +1408,10 @@ def patch_sine_harmonics(hift: "CausalHiFTGenerator", device: str) -> None:
     sine_generator.forward = forward
 
 
-def load_cosyvoice3_flow_hift_lightweight(
+def load_vocoder_weights(
     checkpoint_dir: str,
-    *,
-    device: str,
-) -> "tuple[FunCosyVoice3Flow, CausalHiFTGenerator | CpuF0HiFTAdapter]":
-    """Load only Flow and HiFT for CPU/MPS without constructing a second LLM."""
+) -> tuple[CausalMaskedDiffWithDiT, CausalHiFTGenerator]:
+    """Load Flow and HiFT without building another language model or text frontend."""
     try:
         from hyperpyyaml import load_hyperpyyaml
     except ImportError as exc:
@@ -1445,6 +1447,16 @@ def load_cosyvoice3_flow_hift_lightweight(
         ).items()
     }
     hift.load_state_dict(hift_state, strict=True)
+    return flow, hift
+
+
+def load_cosyvoice3_flow_hift_lightweight(
+    checkpoint_dir: str,
+    *,
+    device: str,
+) -> "tuple[FunCosyVoice3Flow, CausalHiFTGenerator | CpuF0HiFTAdapter]":
+    """Load only Flow and HiFT for CPU/MPS without constructing a second LLM."""
+    flow, hift = load_vocoder_weights(checkpoint_dir)
     flow.to(device).eval()
     hift.to(device).eval()
     if (
@@ -1454,7 +1466,6 @@ def load_cosyvoice3_flow_hift_lightweight(
         hift = CpuF0HiFTAdapter(hift, device)
     else:
         pass
-    del configs
     return (
         FunCosyVoice3Flow(
             flow, packed_estimator=PackedDiT(flow.decoder.estimator, device=device)
@@ -2491,6 +2502,7 @@ def create_vocoder_executor(
     enable_hift_cuda_graph: bool,
     flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] | None = None,
     enable_flow_estimator_trt: bool = False,
+    load_vocoder_only: bool = False,
     hift_dtype: str = "float32",
     hift_max_padding_waste: float = 1.5,
     token_hop_len: int = TOKEN_HOP_LEN,
@@ -2580,6 +2592,7 @@ def create_vocoder_executor(
         fp16=(dtype == "float16"),
         autocast_dtype=autocast_dtype,
         enable_flow_estimator_trt=enable_flow_estimator_trt,
+        load_vocoder_only=load_vocoder_only,
     )
 
     flow.is_buffered_packed = has_ragged_attention
