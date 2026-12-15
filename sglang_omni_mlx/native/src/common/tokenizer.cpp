@@ -115,67 +115,6 @@ std::string NormalizeNfc(const std::string &text) {
   return out;
 }
 
-// Note (Jiaxin Deng): matches Rust's String::from_utf8_lossy, one U+FFFD per
-// maximal invalid subpart.
-std::string FromUtf8Lossy(const std::string &bytes) {
-  std::string out;
-  out.reserve(bytes.size());
-  size_t i = 0;
-  const auto byte = [&](size_t k) { return static_cast<uint8_t>(bytes[k]); };
-  while (i < bytes.size()) {
-    const uint8_t lead = byte(i);
-    if (lead < 0x80) {
-      out.push_back(static_cast<char>(lead));
-      ++i;
-      continue;
-    } else {
-    }
-    size_t need = 0;
-    uint8_t low = 0x80;
-    uint8_t high = 0xBF;
-    if (lead >= 0xC2 && lead <= 0xDF) {
-      need = 1;
-    } else if (lead >= 0xE0 && lead <= 0xEF) {
-      need = 2;
-      low = lead == 0xE0 ? 0xA0 : 0x80;
-      high = lead == 0xED ? 0x9F : 0xBF;
-    } else if (lead >= 0xF0 && lead <= 0xF4) {
-      need = 3;
-      low = lead == 0xF0 ? 0x90 : 0x80;
-      high = lead == 0xF4 ? 0x8F : 0xBF;
-    } else {
-      out += "\xEF\xBF\xBD";
-      ++i;
-      continue;
-    }
-    size_t consumed = 1;
-    bool valid = true;
-    for (size_t k = 0; k < need; ++k) {
-      if (i + consumed >= bytes.size()) {
-        valid = false;
-        break;
-      } else {
-      }
-      const uint8_t continuation = byte(i + consumed);
-      const uint8_t allowed_low = k == 0 ? low : 0x80;
-      const uint8_t allowed_high = k == 0 ? high : 0xBF;
-      if (continuation < allowed_low || continuation > allowed_high) {
-        valid = false;
-        break;
-      } else {
-      }
-      ++consumed;
-    }
-    if (valid) {
-      out.append(bytes, i, consumed);
-    } else {
-      out += "\xEF\xBF\xBD";
-    }
-    i += consumed;
-  }
-  return out;
-}
-
 } // namespace
 
 struct Tokenizer::Pcre2Regex {
