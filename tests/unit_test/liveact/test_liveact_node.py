@@ -88,7 +88,9 @@ def test_a_cascade_with_the_liveact_stage_publishes_its_frames_on_the_input_time
 def test_the_liveact_profile_is_the_inkling_profile_with_a_speech_video_node_on_the_liveact_stage():
     liveact = yaml.safe_load(LIVEACT_PROFILE.read_text())
     inkling = yaml.safe_load(INKLING_PROFILE.read_text())
-    assert liveact.pop("stages").keys() == {LIVEACT_STAGE}
+    stages = liveact.pop("stages")
+    stages.pop(LIVEACT_STAGE)
+    assert stages == inkling.pop("stages", {})
     assert liveact.pop("max_output_lead_ms") > 1600
     assert liveact["session_nodes"].pop("speech_video") == LIVEACT_NODE
     assert liveact["session_publish"].pop("speech_video") == [JPEG_FRAME]
