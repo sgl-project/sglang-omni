@@ -114,6 +114,14 @@ func TestPresentationOverlayNamesSourceAndLanguages(t *testing.T) {
 			t.Fatalf("the source menu still offers %+v", option)
 		}
 	}
+	if state.ProblemText != "" {
+		t.Fatalf("a talk on the microphone warns %q", state.ProblemText)
+	}
+	s.Mode = meeting.ModeSubtitles
+	if got := buildMeetingOverlayViewState(translator, s, false, 0).ProblemText; got != "Captions hear only system audio, not the microphone." {
+		t.Fatalf("system audio only warns %q", got)
+	}
+	s.Mode = meeting.ModeRecording
 	s.SpeechLang = ""
 	if got := buildMeetingOverlayViewState(translator, s, false, 0).ModeTitle; got != "Microphone only · Automatic → English" {
 		t.Fatalf("detected language reads %q", got)

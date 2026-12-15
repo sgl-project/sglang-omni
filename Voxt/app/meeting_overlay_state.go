@@ -111,6 +111,10 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	} else if snapshot.CaptionMissed {
 		state.ProblemKey = "caption_missed"
 		state.ProblemText = translator.T("A caption was skipped. Check the meeting language model and connection.")
+	} else if snapshot.Presenting && snapshot.Mode == meeting.ModeSubtitles {
+		// 12-14: a talk switched to system audio only went on with no captions and no word why.
+		state.ProblemKey = "presentation_no_microphone"
+		state.ProblemText = translator.T("Captions hear only system audio, not the microphone.")
 	}
 	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeRecording} {
 		option := meetingModeOptionState{
