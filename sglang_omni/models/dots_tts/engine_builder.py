@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from functools import cache
@@ -12,7 +11,6 @@ from threading import Lock
 from typing import Protocol
 
 import torch
-from safetensors import safe_open
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config
 from sglang.srt.runtime_context import get_exec, get_schedule
@@ -22,9 +20,7 @@ from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 from sglang_omni.models.dots_tts.hf_config import (
     DOTS_TTS_MODEL_ARCH_OVERRIDE,
-    DotsTTSCheckpointPaths,
     register_dots_tts_hf_config,
-    resolve_dots_tts_checkpoint_paths,
 )
 from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
 from sglang_omni.models.dots_tts.request_builders import (
@@ -121,7 +117,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         dit_patch_capacity: int | None = None,
         enable_streaming_session: bool = False,
         session_adapter_factory: DotsTTSSessionAdapterFactory | None = None,
-        checkpoint_paths: DotsTTSCheckpointPaths | None = None,
     ) -> None:
         self.model_arch_override = DOTS_TTS_MODEL_ARCH_OVERRIDE
         self.optimize = bool(optimize)
@@ -147,21 +142,11 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         )
         self.enable_streaming_session = bool(enable_streaming_session)
         self.session_adapter_factory = session_adapter_factory
-        self.checkpoint_paths = checkpoint_paths
         self.is_acoustic_tail_prepared: bool = False
         self.model: DotsTTSSGLangModel | None = None
         self.model_runner: DotsTTSModelRunner | None = None
         self.session_adapter: ARSessionAdapter | None = None
         self.acoustic_tail: DotsTtsAcousticTail | None = None
-
-    def resolve_checkpoint(self, model_path: str) -> str:
-        if self.checkpoint_paths is None:
-            self.checkpoint_paths = resolve_dots_tts_checkpoint_paths(
-                super().resolve_checkpoint(model_path)
-            )
-        else:
-            pass
-        return str(self.checkpoint_paths.base_dir)
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         register_dots_tts_hf_config()
@@ -231,27 +216,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
             overrides["enable_return_hidden_states"] = True
         else:
             pass
-        if (
-            self.checkpoint_paths is not None
-            and self.checkpoint_paths.core_weights_path is not None
-            and self.checkpoint_paths.vocab_size_override is not None
-        ):
-            # note (yutong): SGLang applies these after DotsTTSConfig.from_dict, so a
-            # nested dict updates llm_config in place.
-            raw_override = overrides.get("json_model_override_args")
-            if isinstance(raw_override, str) and raw_override:
-                model_overrides = dict(json.loads(raw_override))
-            elif isinstance(raw_override, dict):
-                model_overrides = dict(raw_override)
-            else:
-                model_overrides = {}
-            llm_overrides = dict(model_overrides.get("llm_config") or {})
-            llm_overrides["vocab_size"] = self.checkpoint_paths.vocab_size_override
-            model_overrides["llm_config"] = llm_overrides
-            model_overrides["allow_short_embed_padding"] = True
-            overrides["json_model_override_args"] = json.dumps(model_overrides)
-        else:
-            pass
         if self.enable_streaming_session:
             overrides["enable_streaming_session"] = True
         else:
@@ -302,26 +266,6 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         server_args: ServerArgs,
     ) -> None:
         model = model_worker.model_runner.model
-        if (
-            self.checkpoint_paths is not None
-            and self.checkpoint_paths.core_weights_path is not None
-        ):
-            model.allow_short_embed_padding = (
-                self.checkpoint_paths.vocab_size_override is not None
-            )
-            try:
-                with safe_open(
-                    self.checkpoint_paths.core_weights_path,
-                    framework="pt",
-                    device="cpu",
-                ) as weights:
-                    model.load_weights(
-                        (name, weights.get_tensor(name)) for name in weights.keys()
-                    )
-            finally:
-                model.allow_short_embed_padding = False
-        else:
-            pass
         # note (yutong): Only session tails count as resident memory during KV sizing; standalone TTS defers to setup_model.
         if self.enable_streaming_session:
             self.prepare_acoustic_tail(

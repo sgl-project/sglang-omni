@@ -34,6 +34,7 @@ def write_synthetic_tokenizer(target_dir: Path) -> None:
         "</tool_call>": 4,
         "hello": 5,
         "<|text_cond_end|>": 6,
+        "<|audio_gen_start|>": 7,
     }
     backend = Tokenizer(WordLevel(vocab=vocab, unk_token="<|endoftext|>"))
     backend.pre_tokenizer = Whitespace()
@@ -117,9 +118,12 @@ def build_synthetic_hf_repos(tmp_path: Path) -> tuple[Path, Path, Path]:
 
     write_synthetic_tokenizer(talker_dir)
     (talker_dir / "config.json").write_text("{}", encoding="utf-8")
-    (talker_dir / "llm_config.json").write_text("{}", encoding="utf-8")
+    (talker_dir / "llm_config.json").write_text('{"vocab_size": 8}', encoding="utf-8")
+    save_safetensors(
+        {"llm.model.embed_tokens.weight": torch.zeros(8, 4)},
+        str(talker_dir / "model.safetensors"),
+    )
     for filename in (
-        "model.safetensors",
         "vocoder.safetensors",
         "speaker_encoder.safetensors",
     ):
@@ -155,13 +159,13 @@ def test_export_hf_bundle_roundtrip_and_loading(tmp_path: Path) -> None:
         ).audio_proj.fc2.out_features
         == 32
     )
-    resolved_talker_dir, voices_dir, manifest_path, checkpoint_paths = (
-        resolve_amphionlive_talker_assets(output_dir)
+    resolved_talker_dir, voices_dir, manifest_path = resolve_amphionlive_talker_assets(
+        output_dir
     )
     assert resolved_talker_dir == output_dir / "talker"
     assert voices_dir == output_dir / "voices"
     assert manifest_path == output_dir / "amphionlive.json"
-    assert (checkpoint_paths.base_dir / "model.safetensors").is_file()
+    assert (resolved_talker_dir / "model.safetensors").is_file()
 
 
 def test_export_and_verify_error_contracts(
@@ -216,7 +220,7 @@ def test_export_and_verify_error_contracts(
         verify_export_directory(output)
     contract_file.write_text(original_contract, encoding="utf-8")
 
-    for path in (output / "talker" / "dots_base").glob("tokenizer*.json"):
+    for path in (output / "talker").glob("tokenizer*.json"):
         path.unlink()
     with pytest.raises(ValueError, match="Talker tokenizer"):
         verify_export_directory(output)

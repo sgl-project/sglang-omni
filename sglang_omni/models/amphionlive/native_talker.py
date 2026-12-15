@@ -233,26 +233,26 @@ class NativeDotsTalkerBackend:
         self.max_patches = int(max_patches)
         self.max_dit_patches = int(max_dit_patches)
 
-        talker_dir, voices_dir, manifest_path, paths = (
-            resolve_amphionlive_talker_assets(model_path)
+        talker_dir, voices_dir, manifest_path = resolve_amphionlive_talker_assets(
+            model_path
         )
         self.use_number_words, _, self.yield_token_text = load_talker_manifest_flags(
             manifest_path
         )
 
-        self.codec = load_dots_audio_codec(str(paths.base_dir), device=str(self.device))
+        self.codec = load_dots_audio_codec(str(talker_dir), device=str(self.device))
         self.reference_encoder = DotsReferenceEncoder(
-            self.codec, model_id=str(paths.base_dir)
+            self.codec, model_id=str(talker_dir)
         )
         self.voice_cache = AmphionLiveVoiceCache(
             self.reference_encoder, voices_dir=voices_dir
         )
         self.initial_silence_patches = self.codec.compute_initial_silence_patches(
-            initial_silence_patches, paths.latent_stats_path
+            initial_silence_patches, talker_dir / "latent_stats.pt"
         )
 
         self.tokenizer: PreTrainedTokenizerBase = AutoTokenizer.from_pretrained(
-            str(paths.base_dir), local_files_only=True
+            str(talker_dir), local_files_only=True
         )
         if self.yield_token_text not in self.tokenizer.get_vocab():
             self.tokenizer.add_tokens(
@@ -316,7 +316,6 @@ class NativeDotsTalkerBackend:
             dit_patch_capacity=self.max_dit_patches,
             enable_streaming_session=True,
             session_adapter_factory=self.create_session_adapter,
-            checkpoint_paths=paths,
         )
         self.scheduler = builder.build(
             str(talker_dir),
