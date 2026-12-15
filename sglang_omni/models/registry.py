@@ -104,21 +104,28 @@ def import_pipeline_configs(
             )
         else:
             pass
-        config_cls = config_module.EntryClass
-        for arch in iter_config_architectures(config_cls):
-            existing_config_cls = model_arch_to_config_cls.get(arch)
-            if (
-                existing_config_cls is not None
-                and existing_config_cls is not config_cls
-            ):
-                raise ValueError(
-                    f"Config for architecture {arch} is registered by both "
-                    f"{existing_config_cls.__module__}.{existing_config_cls.__name__} "
-                    f"and {config_cls.__module__}.{config_cls.__name__}"
-                )
-            else:
-                pass
-            model_arch_to_config_cls[arch] = config_cls
+        # A family package may expose several pipeline classes, one per
+        # architecture, in addition to its default EntryClass.
+        entry_classes = getattr(config_module, "EntryClasses", None)
+        if entry_classes is None:
+            entry_classes = (config_module.EntryClass,)
+        else:
+            pass
+        for config_cls in entry_classes:
+            for arch in iter_config_architectures(config_cls):
+                existing_config_cls = model_arch_to_config_cls.get(arch)
+                if (
+                    existing_config_cls is not None
+                    and existing_config_cls is not config_cls
+                ):
+                    raise ValueError(
+                        f"Config for architecture {arch} is registered by both "
+                        f"{existing_config_cls.__module__}.{existing_config_cls.__name__} "
+                        f"and {config_cls.__module__}.{config_cls.__name__}"
+                    )
+                else:
+                    pass
+                model_arch_to_config_cls[arch] = config_cls
     return model_arch_to_config_cls
 
 

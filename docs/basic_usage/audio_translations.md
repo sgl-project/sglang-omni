@@ -47,6 +47,7 @@ translation target is English in both APIs.
 |---|---|
 | [Whisper ASR](../cookbook/whisper_asr.md) | Supported |
 | [Hy-SimulMT](../cookbook/hy_simulmt.md) | Chinese to English |
+| [Index-Translate](../cookbook/index_translate.md) | Index-Echo S2TT to English; Index-Translate-Omni with a prompt-selected target |
 | [Qwen3-ASR](../cookbook/qwen3_asr.md) | HTTP 400 |
 | [Fun-ASR](../cookbook/fun_asr.md) | HTTP 400 |
 | [ARK-ASR](../cookbook/arkasr.md) | HTTP 400 |

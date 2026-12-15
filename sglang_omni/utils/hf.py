@@ -15,6 +15,11 @@ from transformers import AutoConfig, PretrainedConfig
 from transformers.initialization import no_init_weights
 from transformers.utils.hub import cached_file
 
+from sglang_omni.models.index_translate.constants import (
+    ECHO_ARCH,
+    OMNI_PIPELINE_ARCH,
+    S2ST_ARCH,
+)
 from sglang_omni.utils.json import JsonValue
 
 _CONFIG_MODEL_TYPE_TO_ARCH = {
@@ -342,6 +347,37 @@ def try_resolve_arch_from_miburi_layout(
     except (OSError, ValueError):
         return None
     return _MIBURI_ARCHITECTURE
+
+
+def try_resolve_arch_from_index_translate_layout(
+    model_path: str, revision: str | None = None
+) -> str | None:
+    """Resolve the bilibili Index-Translate family from its checkpoint layout."""
+    raw = load_raw_config(model_path, revision)
+    if raw is None:
+        return None
+    else:
+        pass
+    model_type = raw.get("model_type")
+    if model_type == "index_echo_s2tt":
+        return ECHO_ARCH
+    elif model_type == "dubbing_bridge":
+        return S2ST_ARCH
+    else:
+        pass
+    local_path = Path(model_path)
+    if (local_path / "split_manifest.json").is_file():
+        return OMNI_PIPELINE_ARCH
+    else:
+        pass
+    audio_config = local_path / "audio" / "native-omni-config.json"
+    if audio_config.is_file():
+        return OMNI_PIPELINE_ARCH
+    elif any(local_path.glob("assets/*/native-omni-config.json")):
+        return OMNI_PIPELINE_ARCH
+    else:
+        pass
+    return None
 
 
 def try_resolve_arch_from_magenta_rt3_layout(

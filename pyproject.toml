@@ -136,6 +136,21 @@ minicpm-o = [
 
 haru = ["haru-speech==0.1.1"]
 
+# Index-Echo S2ST wraps the released PyTorch runtime (Hidden2CV and
+# CosyVoice3) from the model package, so only that variant needs these.
+index-s2st = [
+    "conformer==0.3.2",
+    "gdown==5.1.0",
+    "HyperPyYAML==1.2.3",
+    "kaldifst==1.8.0",
+    "lightning==2.6.6",
+    "matplotlib==3.11.2",
+    "pyworld==0.3.5",
+    "rootutils==1.0.7",
+    "setuptools<80",
+    "wetext==0.0.4",
+]
+
 # Drama 3 vocoder imports dac and audiotools. These stay out of the base
 # dependencies, so `uv pip install -e .` for other models is unchanged.
 # descript-audiotools pins protobuf<3.20; tool.uv.override-dependencies keeps

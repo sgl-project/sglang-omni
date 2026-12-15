@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Five-stage split pipeline for Index-Translate-Omni 35B-A3B FP8.
+# The FP8 checkpoint is about 35.3 GiB with the FP8 language, BF16 audio and
+# FP32 vision runtime; vision is about 2.1% and audio 1.5% of an 85 GB card.
+# The thinker effective mem_fraction_static is 0.80 - 0.036 = 0.764.
+config_cls: IndexOmniPipelineConfig
+model_path: Index-Translate-omni-35B-FP8
+
+stages:
+  preprocessing:
+    factory:
+      max_new_tokens: 256
+      max_seq_len: 8192
+  image_encoder:
+    gpu_memory_fraction: 0.021
+    factory:
+      dtype: float32
+  audio_encoder:
+    gpu_memory_fraction: 0.015
+  thinker:
+    gpu_memory_fraction: 0.80
+    engine:
+      max_running_requests: 1
+      context_length: 8192
+    factory:
+      max_new_tokens: 256
+      encoder_mem_reserve: 0.036

@@ -12,6 +12,7 @@ from sglang_omni.utils import (
     architecture_from_hf_config,
     try_resolve_arch_from_auk_layout,
     try_resolve_arch_from_cosyvoice3_layout,
+    try_resolve_arch_from_index_translate_layout,
     try_resolve_arch_from_magenta_rt3_layout,
     try_resolve_arch_from_miburi_layout,
     try_resolve_arch_from_mistral_config,
@@ -37,6 +38,13 @@ def resolve_config_cls_for_model_path(model_path: str):
     dense_arch = try_resolve_ming3_dense_tts(repo_id, revision=revision)
     if dense_arch is not None:
         return PIPELINE_CONFIG_REGISTRY.get_config(dense_arch)
+    else:
+        pass
+    index_arch = try_resolve_arch_from_index_translate_layout(
+        repo_id, revision=revision
+    )
+    if index_arch is not None:
+        return PIPELINE_CONFIG_REGISTRY.get_config(index_arch)
     else:
         pass
     hf_kwargs = {"revision": revision} if revision else {}

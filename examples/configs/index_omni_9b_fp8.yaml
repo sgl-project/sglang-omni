@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Five-stage split pipeline for Index-Translate-Omni 9B FP8.
+# Measured component weights are about 2.1% (FP32 vision master with BF16
+# autocast compute) and 1.5% (BF16 audio tower and connector) of an 85 GB card.
+# The thinker effective mem_fraction_static is 0.95 - 0.036 = 0.914.
+config_cls: IndexOmniPipelineConfig
+model_path: Index-Translate-omni-9B-FP8
+
+stages:
+  preprocessing:
+    factory:
+      max_new_tokens: 256
+      max_seq_len: 2048
+  image_encoder:
+    gpu_memory_fraction: 0.021
+    factory:
+      dtype: float32
+  audio_encoder:
+    gpu_memory_fraction: 0.015
+  thinker:
+    gpu_memory_fraction: 0.95
+    engine:
+      max_running_requests: 1
+      context_length: 2048
+    factory:
+      max_new_tokens: 256
+      encoder_mem_reserve: 0.036

@@ -834,6 +834,9 @@ class SGLModelRunner(ModelRunner):
             "LlamaForCausalLMEagle3": "sglang_omni.speculative.eagle3_draft:OmniLlamaForCausalLMEagle3",
             "ReducedVocabularyDFlashDraftModel": "sglang_omni.speculative.dflash_draft:ReducedVocabularyDFlashDraftModel",
             "ReducedVocabularyDSparkDraftModel": "sglang_omni.speculative.dspark_draft:ReducedVocabularyDSparkDraftModel",
+            "IndexEchoForConditionalGeneration": "sglang_omni.models.index_translate.sglang_model:IndexEchoForConditionalGeneration",
+            "IndexOmniThinkerForCausalLM": "sglang_omni.models.index_translate.omni.components.thinker:IndexOmniThinkerForCausalLM",
+            "IndexOmniMoeThinkerForCausalLM": "sglang_omni.models.index_translate.omni.components.thinker:IndexOmniMoeThinkerForCausalLM",
         }
         for arch, path in sglang_omni_models.items():
             module_path, _, attr = path.partition(":")

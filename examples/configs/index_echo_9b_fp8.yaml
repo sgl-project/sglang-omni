@@ -1,0 +1,13 @@
+config_cls: IndexEchoPipelineConfig
+model_path: Index-Echo-S2TT-9B-FP8
+
+stages:
+  asr:
+    engine:
+      # The FP8 checkpoint uses about 12.3 GB; a lower static fraction leaves
+      # no room for KV cache on a 16 GB card.
+      mem_fraction_static: 0.875
+      max_running_requests: 1
+      context_length: 4096
+    factory:
+      max_new_tokens: 256

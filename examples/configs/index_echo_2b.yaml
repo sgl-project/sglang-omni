@@ -1,0 +1,11 @@
+config_cls: IndexEchoPipelineConfig
+model_path: Index-Echo-S2TT-2B
+
+stages:
+  asr:
+    engine:
+      mem_fraction_static: 0.5
+      max_running_requests: 4
+      context_length: 8192
+    factory:
+      max_new_tokens: 1024

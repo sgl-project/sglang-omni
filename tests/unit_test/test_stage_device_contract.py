@@ -30,6 +30,7 @@ MODELS_DIR = Path(importlib.import_module("sglang_omni.models").__file__).parent
 # stage placed on a GPU in the "text" topology for pure colocation.
 CPU_ONLY_GPU_PLACED = {
     ("qwen3_omni", "mm_aggregate"),
+    ("index_translate", "mm_aggregate"),
     ("zonos2", "preprocessing"),
 }
 
@@ -284,6 +285,16 @@ def test_gpu_stage_factories_forward_gpu_id_into_device_spec_resolution(
 # note (lennox): forwarding into resolve_device_spec isn't the same as binding
 # its result -- this drives the real build() chain and checks what it fixed.
 ENGINE_FACTORIES = {
+    "index_echo": (
+        "sglang_omni.models.index_translate.echo.stages.create_index_echo_executor",
+        "sglang_omni.models.index_translate.echo.stages",
+        "IndexEchoEngineBuilder",
+    ),
+    "index_omni": (
+        "sglang_omni.models.index_translate.omni.stages.create_thinker_executor",
+        "sglang_omni.models.index_translate.omni.stages",
+        "IndexOmniThinkerEngineBuilder",
+    ),
     "firered_tts3": (
         "sglang_omni.models.firered_tts3.stages.create_talker_executor",
         "sglang_omni.models.firered_tts3.engine_builder",

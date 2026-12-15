@@ -3,8 +3,8 @@
 This guide uses [Qwen3-ASR](../cookbook/qwen3_asr.md) as the example. The same
 `/v1/audio/transcriptions` endpoint also serves Whisper ASR, Fun-ASR-Nano,
 ARK-ASR-3B, Nemotron 3.5 ASR, Nemotron Transcribe, MOSS-Transcribe-Diarize,
-Ming-3.0-ASR, and Cohere Transcribe 2 Nano. Every ASR pipeline accepts one
-uploaded audio file per request and returns text.
+Ming-3.0-ASR, Cohere Transcribe 2 Nano, and the Index-Translate family. Every
+ASR pipeline accepts one uploaded audio file per request and returns text.
 
 Speech translation is a separate route. `/v1/audio/translations` is served only
 by pipelines that declare audio-translation capability: Whisper ASR translates
@@ -45,6 +45,7 @@ packages a pipeline imports beyond the base installation.
 | [MOSS-Transcribe-Diarize](../cookbook/moss_transcribe_diarize.md) | `--model-path` only | Multi-speaker transcription, diarization and timestamps in one pass; up to ~90 minutes; `verbose_json` speaker segments and `srt`/`vtt` from real timestamps |
 | [Whisper ASR](../cookbook/whisper_asr.md) | `--model-path` only | Experimental transcription and speech-to-English translation; `srt` and `vtt` subtitles with model-derived timestamps |
 | [Cohere Transcribe 2 Nano](../cookbook/cohere_asr_v2.md) | `--model-path` only | Verbatim transcription in 14 languages with language detection; splits uploads longer than 30 s; `srt` and `vtt` rejected |
+| [Index-Translate](../cookbook/index_translate.md) | `examples/configs/index_echo_2b.yaml`, `examples/configs/index_echo_9b_fp8.yaml` | Index-Echo S2TT returns timestamped source transcript and target translation; Index-Translate-Omni audio requests use a prompt with an `<audio>` marker |
 
 ## Launch the Server
 
