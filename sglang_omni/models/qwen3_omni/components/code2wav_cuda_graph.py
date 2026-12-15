@@ -169,7 +169,7 @@ def xpu_capture_pins() -> Generator[None, None, None]:
         return
     else:
         pass
-    with current_platform.graph_capture_attention(), unpacked_sequence_mask():
+    with unpacked_sequence_mask():
         yield
 
 

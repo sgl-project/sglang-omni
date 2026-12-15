@@ -19,10 +19,14 @@ DEFAULT_SPEECH_STATE_BYTES_PER_SESSION = 2 << 30
 THINKER_CONTEXT_LENGTH = 8192
 THINKER_GPU_MEMORY_FRACTION = 0.52
 TALKER_CONTEXT_LENGTH = 4096
+# note (Xinhao Tan): the duplex thinker and session talker prefill unchunked, so this caps the capture. One unit prefilled at most 337 tokens on FDB v1.5, and a longer prefill runs eagerly.
+DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS = 512
 # note (Junnan Li): One vocoder forward with the chunk graphs costs about this much before its width adds to it.
 FORWARD_FLOOR_MS = 45
 # note (wenyao): The thinker writes text faster than the talker speaks it, so a turn the model ends can still owe speech; at most this many more units speak it.
 MAX_DRAIN_UNITS = 3
+# note (bianyutong): the thinker drafts its next unit as if that unit is silent, in its own code; no SGLang draft worker serves this algorithm.
+SILENCE_HYPOTHESIS_ALGORITHM = "SILENCE_HYPOTHESIS"
 
 
 def stages() -> list[StageConfig]:
@@ -43,7 +47,14 @@ def stages() -> list[StageConfig]:
             factory_path=f"{PKG}.create_thinker_scheduler",
             next="talker",
             # note (Junnan Li): Compiling every decode graph batch size adds minutes to startup.
-            engine=EngineArgs(enable_torch_compile=False),
+            # note (wilsonzheng0327): the duplex thinker's engine builder serves no draft, so the
+            # registry's default MiniCPM-o draft must stay off this stage.
+            # note (bianyutong): the stage names its own draft algorithm, so turning speculative decoding on serves that draft and the registry adds none.
+            engine=EngineArgs(
+                enable_torch_compile=False,
+                disable_speculative_decoding=True,
+                speculative_algorithm=SILENCE_HYPOTHESIS_ALGORITHM,
+            ),
         ),
         EngineStageConfig(
             name="talker",
@@ -120,11 +131,16 @@ class MiniCPMODuplexSpeech(BaseModel):
     enable_dit_torch_compile: bool = False
     enable_hift_torch_compile: bool = False
     n_timesteps: int = Field(default=5, ge=1)
+    enable_fused_qkv: bool = False
     enable_chunk_cuda_graph: bool = True
     "Replay the flow's chunk loop from CUDA graphs captured at startup; false decodes every chunk eagerly."
     # note (Junnan Li): Units that wait for another session's unit wait at most half the forward that unit would otherwise run alone.
     gather_window_ms: float = Field(default=FORWARD_FLOOR_MS / 2, ge=0)
     "How long an idle speech stage waits for other sessions' units to decode them together; 0 decodes what is ready."
+    stream_decode_chunks: bool = False
+    """Deliver playable PCM before the final decode round of a speech unit."""
+    deliver_partial_audio: bool = False
+    """Publish audio to realtime clients before an input unit finishes."""
 
 
 DEFAULT_SPEECH_SETTINGS = MiniCPMODuplexSpeech()
@@ -172,6 +188,7 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
     window: MiniCPMODuplexWindow = Field(default_factory=MiniCPMODuplexWindow)
     entry_stage: str = "perception"
     stages: list[StageConfig] = Field(default_factory=stages)
+    mps: Literal["off", "on", "auto"] = "auto"
 
     realtime_deployment_factory: ClassVar[str] = (
         "sglang_omni.models.minicpm_o.session_adapters.build_realtime_deployment"
@@ -200,8 +217,10 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                     self.speech.enable_hift_torch_compile
                 )
                 kwargs["n_timesteps"] = self.speech.n_timesteps
+                kwargs["enable_fused_qkv"] = self.speech.enable_fused_qkv
                 kwargs["enable_chunk_cuda_graph"] = self.speech.enable_chunk_cuda_graph
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
+                kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
             else:
                 pass
             return kwargs

@@ -163,6 +163,10 @@ func TestEditedBuiltinPromptKeepsOneCleanup(t *testing.T) {
 	if n := strings.Count(edited.System, "Can you send the weekly report to Anna before 5?"); n != 1 {
 		t.Errorf("the example appears %d times:\n%s", n, edited.System)
 	}
+	precedence := "Custom rules and basic cleanup:\n- The custom rules above take precedence over basic cleanup when they request translation or reformatting."
+	if !strings.HasSuffix(edited.System, precedence) {
+		t.Errorf("edited built-in prompt lacks the final custom-rule precedence layer:\n%s", edited.System)
+	}
 }
 
 func TestLayersAndProfile(t *testing.T) {
@@ -498,6 +502,25 @@ func TestLanguageMismatch(t *testing.T) {
 	} {
 		if got := LanguageMismatch(tc.text, tc.target); got != tc.want {
 			t.Errorf("LanguageMismatch(%q, %s) = %v, want %v", tc.text, tc.target, got, tc.want)
+		}
+	}
+}
+
+func TestTranslateInto(t *testing.T) {
+	for _, tc := range []struct {
+		target, main, text, want string
+	}{
+		{"en", "zh", "早上好，团队。", "en"},
+		{"en", "zh", "Good morning, team.", "zh-Hans"},
+		{"fr", "en", "Good morning", "fr"},
+		{"fr", "en", "Bonjour, je suis en retard ce matin.", "en"},
+		{"en", "es", "Where is the meeting this afternoon?", "es"},
+		{"en", "es", "Hola, gracias por el trabajo.", "en"},
+		{"fr", "en", "Voxt", "fr"},
+		{"en", "", "Good morning", "en"},
+	} {
+		if got := TranslateInto(tc.target, tc.main, tc.text); got != tc.want {
+			t.Errorf("TranslateInto(%q, %q, %q) = %q, want %q", tc.target, tc.main, tc.text, got, tc.want)
 		}
 	}
 }

@@ -301,6 +301,7 @@ def speech_append(
         payload=SimpleNamespace(
             data=dict(
                 text="hi",
+                delegates=[],
                 codec_tokens=codec_tokens,
                 talker_conditions=[] if is_listen else [object()],
                 is_listen=is_listen,
@@ -345,9 +346,17 @@ def test_speech_hooks_gather_peers_only_for_units_the_vocoder_runs(
     assert hooks.gathers_peers(append.payload, chunk) is gathers
 
 
-def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
+@pytest.mark.parametrize("stream_decode_chunks", [False, True])
+def test_speech_hooks_emit_voice_chunks_for_the_correct_session(
+    stream_decode_chunks: bool,
+) -> None:
     runtime = open_runtime([])
-    hooks = speech_hooks(runtime)
+    hooks = SpeechHooks(
+        runtime,
+        b"voice",
+        gather_window_ms=DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+        stream_decode_chunks=stream_decode_chunks,
+    )
     listening, speaking = SessionIdentity("listening"), SessionIdentity("speaking")
     for session_identity in (listening, speaking):
         hooks.open(session_identity, SimpleNamespace(params={}))
@@ -358,7 +367,7 @@ def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
         speech_append(
             speaking,
             speaking_chunks,
-            codec_tokens=list(range(CODEC_CHUNK_SIZE)),
+            codec_tokens=list(range(2 * CODEC_CHUNK_SIZE)),
             is_listen=False,
         ),
     ]
@@ -367,13 +376,41 @@ def test_speech_hooks_emit_one_voice_chunk_per_unit() -> None:
 
     assert payloads == [append.payload for append in appends]
     assert [chunk.payload["pcm"] for chunk in listening_chunks] == [b""]
-    (voice,) = speaking_chunks
-    decoded = [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH + SPEAKING_TOKENS
-    decoded_pcm = np.array(decoded + [OPENED_HISTORY_FRAMES, 0], dtype="<i2")
-    assert voice.payload["pcm"] == decoded_pcm.tobytes()
-    assert voice.duration_ms == decoded_pcm.size * 1000 / OUTPUT_SAMPLE_RATE
-    assert voice.payload["is_speech_cut"] is False
-    assert runtime.token2wav.forward_sizes == [1]
+    assert not listening_chunks[0].payload["is_partial_unit"]
+    first_round_pcm = np.array(
+        [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH
+        + SPEAKING_TOKENS
+        + [OPENED_HISTORY_FRAMES, 0],
+        dtype="<i2",
+    )
+    final_round_pcm = np.array(
+        list(range(CODEC_CHUNK_SIZE - PRE_LOOKAHEAD, 2 * CODEC_CHUNK_SIZE))
+        + [OPENED_HISTORY_FRAMES + 1, 0],
+        dtype="<i2",
+    )
+    decoded_pcm = np.concatenate((first_round_pcm, final_round_pcm))
+    if stream_decode_chunks:
+        assert [chunk.payload["is_partial_unit"] for chunk in speaking_chunks] == [
+            True,
+            False,
+        ]
+        assert [chunk.payload["pcm"] for chunk in speaking_chunks] == [
+            first_round_pcm.tobytes(),
+            final_round_pcm.tobytes(),
+        ]
+    else:
+        assert len(speaking_chunks) == 1
+        assert not speaking_chunks[0].payload["is_partial_unit"]
+    assert (
+        b"".join(chunk.payload["pcm"] for chunk in speaking_chunks)
+        == decoded_pcm.tobytes()
+    )
+    assert sum(chunk.duration_ms for chunk in speaking_chunks) == pytest.approx(
+        decoded_pcm.size * 1000 / OUTPUT_SAMPLE_RATE
+    )
+    assert "".join(chunk.payload["text"] for chunk in speaking_chunks) == "hi"
+    assert all(not chunk.payload["is_speech_cut"] for chunk in speaking_chunks)
+    assert runtime.token2wav.forward_sizes == [1, 1]
 
 
 def run_speech_stage(
@@ -396,6 +433,7 @@ def run_speech_stage(
             append = message(f"{session_id}{seq}", "append", session_id, seq)
             append.data.data = dict(
                 text=session_id,
+                delegates=[],
                 codec_tokens=list(range(100 * offset, 100 * offset + talker_tokens)),
                 talker_conditions=[object()],
                 is_listen=False,
@@ -491,24 +529,31 @@ def test_speech_hooks_stamp_voice_chunks_with_the_reply_turn(
 def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_reply_closes_it() -> (
     None
 ):
-    """The talker's speech in units after the model ended its turn was never vocoded, and a new reply that cut it left the old reply open with the old turn's audio state."""
+    """The talker's speech in units after the model ended its turn was never vocoded, and a new reply that cut it left the old reply open with the old turn's audio state, or put the tasks of the new reply's first unit on the old turn's end instead of that unit's own chunk."""
     hooks = speech_hooks(open_runtime([]))
     session_identity = SessionIdentity("s")
     hooks.open(session_identity, SimpleNamespace(params={}))
     chunks: list[TimedChunk] = []
     new_reply_tokens = list(range(100, 100 + CODEC_CHUNK_SIZE))
     units = [
-        (SPEAKING_TOKENS, False, True, False),
-        (SPEAKING_TOKENS, False, False, False),
-        (SPEAKING_TOKENS, True, False, False),
-        (new_reply_tokens, False, True, True),
+        (SPEAKING_TOKENS, False, True, False, []),
+        (SPEAKING_TOKENS, False, False, False, []),
+        (SPEAKING_TOKENS, True, False, False, []),
+        (new_reply_tokens, False, True, True, ["weather in Nanjing"]),
     ]
-    for codec_tokens, is_listen, speech_turn_start, ends_previous_turn in units:
+    for (
+        codec_tokens,
+        is_listen,
+        speech_turn_start,
+        ends_previous_turn,
+        delegates,
+    ) in units:
         append = speech_append(
             session_identity, chunks, codec_tokens=codec_tokens, is_listen=is_listen
         )
         append.payload.data["speech_turn_start"] = speech_turn_start
         append.payload.data["ends_previous_turn"] = ends_previous_turn
+        append.payload.data["delegates"] = delegates
         hooks.append_batch([append])
     fresh_hooks = speech_hooks(open_runtime([]))
     fresh_hooks.open(session_identity, SimpleNamespace(params={}))
@@ -536,3 +581,5 @@ def test_speech_after_the_model_ends_its_turn_stays_in_that_turn_until_a_new_rep
     ]
     assert chunks[3].payload["is_speech_cut"] is True
     assert chunks[4].payload["pcm"] == fresh_chunks[0].payload["pcm"]
+    assert [chunk.payload["delegates"] for chunk in chunks[:4]] == [[]] * 4
+    assert chunks[4].payload["delegates"] == ["weather in Nanjing"]

@@ -18,7 +18,7 @@ These defaults describe the SGLang-Omni Python server. The [native Apple Silicon
 | `references` | `null` | Reference clip for cloning. Each item has `audio_path` and `text`, or only `speaker_embedding`: the checkpoint's speaker-encoder x-vector of the clip, 1024 values for 0.6B Base and 2048 for 1.7B Base. See [Precomputed Speaker Embedding](#precomputed-speaker-embedding) |
 | `ref_audio` / `ref_text` | `null` | Shorthand for `references[0].audio_path` / `references[0].text` |
 | `language` | `auto` | Target-language hint. Supported languages: Chinese, English, Japanese, Korean, German, French, Russian, Portuguese, Spanish, and Italian |
-| `temperature` | `0.9` | Sampling temperature |
+| `temperature` | `0.9` | Talker sampling temperature. At `0`, Subtalker also uses greedy decoding by default. At positive temperatures, Subtalker uses its own sampling settings. |
 | `top_p` | `1.0` | Top-p sampling |
 | `top_k` | `50` | Top-k sampling |
 | `repetition_penalty` | `1.05` | Repetition penalty |
@@ -137,7 +137,7 @@ Do not add `onnxruntime` to those installation commands — it is already a SGLa
 
 > Do **not** install `qwen-tts` with dependencies here. Its declared dependency set can pull a different Transformers/Torch stack than the SGLang-Omni runtime.
 
-Concretely, `qwen-tts` 0.1.1 pins Transformers 4.57.3, and its model code calls APIs that Transformers 5.12 has since renamed or removed — most visibly the mask factories (`create_causal_mask` and friends), which now spell `input_embeds` as `inputs_embeds` and no longer accept `cache_position`. SGLang-Omni patches these differences in `sglang_omni/models/qwen3_tts/compat.py`, which every Qwen3-TTS entry point applies before importing `qwen_tts`. The pinned Transformers 5.19 / SGLang 0.5.23 stack is therefore the supported configuration, not a workaround.
+Concretely, `qwen-tts` 0.1.1 pins Transformers 4.57.3, and its model code calls APIs that Transformers 5.12 has since renamed or removed — most visibly the mask factories (`create_causal_mask` and friends), which now spell `input_embeds` as `inputs_embeds` and no longer accept `cache_position`. SGLang-Omni patches these differences in `sglang_omni/models/qwen3_tts/compat.py`, which every Qwen3-TTS entry point applies before importing `qwen_tts`. The pinned Transformers 5.19 / SGLang 1.0.0 stack is therefore the supported configuration, not a workaround.
 
 If you hit a `TypeError` raised from inside `qwen_tts`, do not resolve it by installing the package's own Transformers pin — that breaks the rest of the runtime. Report it instead, so the shim can cover it.
 

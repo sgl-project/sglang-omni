@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import pytest
 from click.testing import Result
 from pydantic import JsonValue, ValidationError
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from transformers import AutoConfig
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 from typer.testing import CliRunner
@@ -22,14 +23,20 @@ from sglang_omni.cli import app
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import (
     apply_typed_stage_kwargs,
+    resolve_stage_factory_args,
     resolve_stage_typed_kwargs,
 )
-from sglang_omni.models.minicpm_o import native_stages, stages
+from sglang_omni.models.minicpm_o import engine_builder, native_stages, stages
 from sglang_omni.models.minicpm_o.components import audio_encoder, image_encoder
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.models.minicpm_o.engine_builder import MiniCPMOThinkerEngineBuilder
-from sglang_omni.models.minicpm_o.hf_config import MiniCPMOConfig
+from sglang_omni.models.minicpm_o.hf_config import (
+    MiniCPMOConfig,
+    register_minicpm_o_hf_config,
+)
 from sglang_omni.models.minicpm_o.native_config import (
+    DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    SILENCE_HYPOTHESIS_ALGORITHM,
     TALKER_CONTEXT_LENGTH,
     THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexPipelineConfig,
@@ -37,13 +44,41 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.native_stages import SpeechHooks
 from sglang_omni.models.minicpm_o.session_adapters import build_realtime_deployment
+from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
 from sglang_omni.scheduling.session import BatchedSessionHooks
+from sglang_omni.scheduling.sglang_backend.server_args_builder import (
+    build_sglang_server_args,
+)
 from sglang_omni.scheduling.stage_kv_budget import consume_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_memory import GpuDeviceInfo
 
 
 class ConfigLoaded(Exception):
     """Stop at the configuration boundary before allocating any model or GPU."""
+
+
+def test_duplex_thinker_rejects_chunked_prefill_before_loading_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With drafts on, a split prefill is refused at the configuration boundary, before any weights load; with drafts off, it is not."""
+    monkeypatch.setattr(
+        engine_builder,
+        "resolved_view",
+        Mock(return_value=Mock(chunked_prefill_size=4096)),
+    )
+    monkeypatch.setattr(engine_builder, "validate_generation_batch_policy", Mock())
+
+    builder = MiniCPMOThinkerEngineBuilder()
+    builder.adjust_overrides({"speculative_algorithm": SILENCE_HYPOTHESIS_ALGORITHM})
+
+    with pytest.raises(ValueError, match="chunked_prefill_size=-1"):
+        builder.validate_before_infrastructure(Mock())
+
+    builder.adjust_overrides({})
+    builder.validate_before_infrastructure(Mock())
 
 
 @pytest.fixture
@@ -407,6 +442,84 @@ def test_duplex_settings_select_decode_graphs_without_compile(
     )
 
 
+@pytest.mark.parametrize(
+    ("server_args_overrides", "is_cuda", "backend"),
+    [
+        ({}, True, "breakable"),
+        ({"cuda_graph_backend_prefill": "disabled"}, True, "disabled"),
+        ({"disable_cuda_graph": True}, True, "disabled"),
+        ({}, False, "disabled"),
+    ],
+)
+def test_thinker_defaults_breakable_prefill_graphs_on_nvidia(
+    monkeypatch: pytest.MonkeyPatch,
+    server_args_overrides: dict[str, JsonValue],
+    is_cuda: bool,
+    backend: str,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=server_args_overrides,
+        **MiniCPMOThinkerEngineBuilder().generation_defaults(dtype="bfloat16"),
+    )
+    assert MiniCPMOThinkerEngineBuilder.supports_breakable_prefill_cuda_graph
+    assert overrides["cuda_graph_backend_prefill"] == backend
+    if backend == "breakable":
+        assert (
+            overrides["cuda_graph_max_bs_prefill"]
+            == DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
+        )
+    else:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("server_args_overrides", "error"),
+    [
+        ({}, None),
+        (
+            {"disable_cuda_graph": True, "cuda_graph_backend_prefill": "breakable"},
+            "require CUDA graphs enabled",
+        ),
+        ({"cuda_graph_bs_prefill": [0, 512]}, "values must be >= 1"),
+    ],
+)
+def test_thinker_checks_its_batch_policy_before_infrastructure(
+    monkeypatch: pytest.MonkeyPatch,
+    snapshot: Path,
+    server_args_overrides: dict[str, JsonValue],
+    error: str | None,
+) -> None:
+    """The thinker used to skip the shared batch policy check, so it accepted a prefill graph policy that the runtime can not serve."""
+    monkeypatch.setenv("SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN", "1")
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    mapping = dict(
+        CONFIG_MAPPING._extra_content
+    )  # noqa: leading-underscore  # upstream name
+    monkeypatch.setattr(CONFIG_MAPPING, "_extra_content", mapping)
+    register_minicpm_o_hf_config()
+    builder = MiniCPMOThinkerEngineBuilder()
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=server_args_overrides,
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+    server_args = build_sglang_server_args(
+        str(snapshot),
+        context_length=THINKER_CONTEXT_LENGTH,
+        device="cuda",
+        attention_backend="fa3",
+        **overrides,
+    )
+    if error is None:
+        builder.validate_before_infrastructure(server_args)
+        prefill_config = resolved_view(server_args).cuda_graph_config.prefill
+        assert prefill_config.backend == "breakable"
+        assert prefill_config.max_bs == DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
+    else:
+        with pytest.raises(ValueError, match=error):
+            builder.validate_before_infrastructure(server_args)
+
+
 def test_minicpmo_configs_load_without_sglang(tmp_path: Path) -> None:
     config_path = tmp_path / "duplex.yaml"
     script = """
@@ -483,8 +596,9 @@ def test_variant_session_requires_enable_realtime(
 
 
 @pytest.mark.parametrize("use_cli", [False, True])
+@pytest.mark.parametrize("enable_fused_qkv", [False, True])
 def test_duplex_speech_settings_reach_the_vocoder(
-    tmp_path: Path, stub_stage_models: None, use_cli: bool
+    tmp_path: Path, stub_stage_models: None, use_cli: bool, enable_fused_qkv: bool
 ) -> None:
     reference_path = tmp_path / "reference.wav"
     reference_path.write_bytes(b"reference")
@@ -493,6 +607,7 @@ def test_duplex_speech_settings_reach_the_vocoder(
         "config_cls: MiniCPMODuplexPipelineConfig\nmodel_path: unused\n"
         "speech:\n  dtype: float16\n  enable_dit_torch_compile: true\n"
         "  enable_hift_torch_compile: true\n  n_timesteps: 6\n"
+        f"  enable_fused_qkv: {str(enable_fused_qkv).lower()}\n"
     )
     manager = ConfigManager.from_file(str(config_path))
     if use_cli:
@@ -503,11 +618,21 @@ def test_duplex_speech_settings_reach_the_vocoder(
                 "speech.enable_dit_torch_compile": "true",
                 "speech.enable_hift_torch_compile": "true",
                 "speech.n_timesteps": "6",
+                "speech.enable_fused_qkv": str(enable_fused_qkv).lower(),
             }
         )
     else:
         config = manager.config
-    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference_path)
+    codec = native_stages.MiniCPMOCode2Wav.return_value
+    codec.default_prompt_wav = str(reference_path)
+    blocks = [Mock(), Mock()]
+    codec.token2wav.flow.decoder.estimator.blocks = blocks
+    calls = Mock()
+    for index, block in enumerate(blocks):
+        calls.attach_mock(block.attn.enable_fused_qkv, f"fuse_block_{index}")
+    calls.attach_mock(
+        native_stages.MiniCPMOVocoderRuntime.return_value.warm_up, "warm_up"
+    )
     native_stages.create_speech_scheduler(
         config.model_path, device="cpu", **config.stage_factory_kwargs("speech")
     )
@@ -518,6 +643,14 @@ def test_duplex_speech_settings_reach_the_vocoder(
     assert codec_kwargs["n_timesteps"] == 6
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
         b"reference", capture_chunk_graphs=True
+    )
+    for block in blocks:
+        if enable_fused_qkv:
+            block.attn.enable_fused_qkv.assert_called_once_with()
+        else:
+            block.attn.enable_fused_qkv.assert_not_called()
+    assert [mock_call[0] for mock_call in calls.mock_calls] == (
+        ["fuse_block_0", "fuse_block_1", "warm_up"] if enable_fused_qkv else ["warm_up"]
     )
     runtime_kwargs = native_stages.MiniCPMOVocoderRuntime.call_args.kwargs
     assert runtime_kwargs["max_open_sessions"] == config.max_sessions
@@ -586,3 +719,78 @@ def test_each_duplex_session_optimization_turns_off_alone(
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
         b"reference", capture_chunk_graphs=captures_chunk_graphs
     )
+
+
+def test_speech_fused_qkv_is_opt_in() -> None:
+    default = MiniCPMODuplexPipelineConfig(model_path="local")
+    enabled = MiniCPMODuplexPipelineConfig(
+        model_path="local", speech={"enable_fused_qkv": True}
+    )
+    assert default.stage_factory_kwargs("speech")["enable_fused_qkv"] is False
+    assert enabled.stage_factory_kwargs("speech")["enable_fused_qkv"] is True
+
+
+def test_speech_talker_graph_fill_fast_path_default_is_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = MiniCPMOSpeechPipelineConfig(model_path="unused")
+
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    assert (
+        config.resolved_stage_env_defaults("talker")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "1"
+    )
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("thinker")
+    )
+
+    config.stage_named("talker").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "0"
+    assert (
+        config.resolved_stage_env_defaults("talker")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "0"
+    )
+
+    del config.stage_named("talker").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"]
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: False)
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("talker")
+    )
+
+
+@pytest.mark.parametrize(
+    ("setting", "is_drafting", "served_algorithm"),
+    [
+        ([], False, None),
+        (["--thinker.engine.disable_speculative_decoding", "false"], True, None),
+        (
+            [
+                "--thinker.engine.disable_speculative_decoding",
+                "false",
+                "--thinker.engine.speculative_algorithm",
+                "DSPARK",
+            ],
+            False,
+            "DSPARK",
+        ),
+    ],
+    ids=["default", "speculative-on", "another-algorithm"],
+)
+def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting(
+    setting: list[str], is_drafting: bool, served_algorithm: str | None
+) -> None:
+    """SGLang never receives the thinker's own algorithm, and an algorithm a launch names replaces it."""
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    config = manager.merge_config(manager.parse_extra_args(setting))
+    overrides = resolve_stage_factory_args(config.stage_named("thinker"), config)[
+        "server_args_overrides"
+    ]
+    builder = MiniCPMOThinkerEngineBuilder()
+
+    builder.adjust_overrides(overrides)
+
+    assert builder.is_draft_enabled == is_drafting
+    assert overrides.get("speculative_algorithm") == served_algorithm

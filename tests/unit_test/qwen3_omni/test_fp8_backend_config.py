@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from sglang.srt.arg_groups.overrides import resolution_result
+from sglang.srt.arg_groups.overrides import declare_resolution, resolution_result
 
 from sglang_omni.model_runner import model_worker
 from sglang_omni.platforms import cuda
@@ -546,8 +546,8 @@ def test_fp8_cutlass_moe_support_matches_sglang_0_5_16_contract(
 
 
 @pytest.fixture
-def backend_globals() -> Iterator[tuple[object, ModuleType]]:
-    from sglang.srt.layers.quantization import fp8_utils
+def backend_globals() -> Iterator[tuple[object, ModuleType, ModuleType]]:
+    from sglang.srt.layers.quantization import fp4_utils, fp8_utils
     from sglang.srt.runtime_context import get_context, get_flags
 
     moe_flags = get_flags().moe
@@ -555,14 +555,19 @@ def backend_globals() -> Iterator[tuple[object, ModuleType]]:
         name: getattr(moe_flags, name) for name in moe_flags.__struct_fields__
     }
     saved_fp8_backend = fp8_utils.FP8_GEMM_RUNNER_BACKEND
+    saved_fp4_backend = fp4_utils.FP4_GEMM_RUNNER_BACKEND
     moe_flags.runner_backend = None
     fp8_utils.FP8_GEMM_RUNNER_BACKEND = None
+    fp4_utils.FP4_GEMM_RUNNER_BACKEND = None
     published = get_context().override_server_args(
-        moe_runner_backend="triton", fp8_gemm_runner_backend="triton"
+        moe_runner_backend="triton",
+        fp8_gemm_runner_backend="triton",
+        fp4_gemm_runner_backend="marlin",
     )
     published.install()
-    yield moe_flags, fp8_utils
+    yield moe_flags, fp8_utils, fp4_utils
     published.restore()
+    fp4_utils.FP4_GEMM_RUNNER_BACKEND = saved_fp4_backend
     fp8_utils.FP8_GEMM_RUNNER_BACKEND = saved_fp8_backend
     for name, value in saved_moe_flags.items():
         setattr(moe_flags, name, value)
@@ -572,7 +577,7 @@ def test_backend_global_initialization_for_fp8_moe_model(backend_globals) -> Non
     from sglang.srt.layers.moe.utils import MoeRunnerBackend
     from sglang.srt.layers.quantization.fp8_utils import Fp8GemmRunnerBackend
 
-    moe_flags, fp8_utils = backend_globals
+    moe_flags, fp8_utils, fp4_utils = backend_globals
 
     model_worker.initialize_model_worker_backend_globals(
         make_model_config(quantization="fp8", native_fp8_block_quant=True),
@@ -581,12 +586,32 @@ def test_backend_global_initialization_for_fp8_moe_model(backend_globals) -> Non
 
     assert moe_flags.runner_backend == MoeRunnerBackend.TRITON
     assert fp8_utils.FP8_GEMM_RUNNER_BACKEND == Fp8GemmRunnerBackend.TRITON
+    assert fp4_utils.FP4_GEMM_RUNNER_BACKEND is None
+
+
+@pytest.mark.parametrize("quantization", ["modelopt_mixed", "modelopt_fp4"])
+def test_backend_global_initialization_for_fp4_moe_model(
+    backend_globals, quantization: str
+) -> None:
+    from sglang.srt.layers.moe.utils import MoeRunnerBackend
+    from sglang.srt.layers.quantization.fp4_utils import Fp4GemmRunnerBackend
+
+    moe_flags, fp8_utils, fp4_utils = backend_globals
+
+    model_worker.initialize_model_worker_backend_globals(
+        make_model_config(quantization=quantization),
+        quantization,
+    )
+
+    assert moe_flags.runner_backend == MoeRunnerBackend.TRITON
+    assert fp8_utils.FP8_GEMM_RUNNER_BACKEND is None
+    assert fp4_utils.FP4_GEMM_RUNNER_BACKEND == Fp4GemmRunnerBackend.MARLIN
 
 
 def test_backend_global_initialization_for_bf16_moe_omits_fp8(backend_globals) -> None:
     from sglang.srt.layers.moe.utils import MoeRunnerBackend
 
-    moe_flags, fp8_utils = backend_globals
+    moe_flags, fp8_utils, fp4_utils = backend_globals
 
     model_worker.initialize_model_worker_backend_globals(
         make_model_config(quantization=None),
@@ -595,6 +620,7 @@ def test_backend_global_initialization_for_bf16_moe_omits_fp8(backend_globals) -
 
     assert moe_flags.runner_backend == MoeRunnerBackend.TRITON
     assert fp8_utils.FP8_GEMM_RUNNER_BACKEND is None
+    assert fp4_utils.FP4_GEMM_RUNNER_BACKEND is None
 
 
 @dataclass(frozen=True)
@@ -862,4 +888,278 @@ def test_configure_backend_policy_fp8_gemm_ordering(
     assert (
         resolution_result(server_args, "fp8_gemm_runner_backend")
         == case.expected_fp8_gemm_backend
+    )
+
+
+def mixed_quant_config(
+    expert_algo: str = "NVFP4",
+    dense_algos: tuple[tuple[str, str], ...] = (("q_proj", "NVFP4"),),
+) -> dict[str, object]:
+    """Build a minimal ModelOpt mixed-precision quantization config."""
+    layers: dict[str, dict[str, object]] = {
+        "language_model.model.layers.1.mixer.experts": {
+            "quant_algo": expert_algo,
+            "group_size": 16,
+        }
+    }
+    for proj_name, algo in dense_algos:
+        layers[f"language_model.model.layers.5.mixer.{proj_name}"] = {
+            "quant_algo": algo,
+            "group_size": 16,
+        }
+    return {
+        "quant_method": "modelopt",
+        "quant_algo": "MIXED_PRECISION",
+        "quantized_layers": layers,
+    }
+
+
+NVFP4_MIXED_QUANT_CONFIG = mixed_quant_config()
+
+
+@dataclass(frozen=True)
+class Sm100Fp4PolicyCase:
+    name: str
+    sm100_supported: bool = True
+    model_quantization: str | None = "modelopt_mixed"
+    server_quantization: str | None = "modelopt_mixed"
+    quant_config: dict[str, object] | None = None
+    use_default_quant_config: bool = True
+    dtype_name: str = "bfloat16"
+    hidden_size: int = 2688
+    mlp_hidden_act: str = "relu2"
+    raw_moe_backend: str = "auto"
+    predeclared_moe_backend: str | None = None
+    predeclared_spec_moe_backend: str | None = None
+    initial_fp4_gemm_backend: str | None = "auto"
+    per_token_activation: bool = False
+    cutedsl_w4a16: bool = False
+    expected_moe_backend: str | None = None
+    expected_spec_moe_backend: str | None = None
+    expected_fp4_gemm_backend: str | None = None
+    error_match: str | None = None
+
+
+SM100_FP4_POLICY_CASES = [
+    Sm100Fp4PolicyCase(
+        name="sm100_auto_nemotron_redirects_trtllm_moe_and_dense_fp4",
+        predeclared_moe_backend="flashinfer_trtllm",
+        predeclared_spec_moe_backend="flashinfer_trtllm",
+        expected_moe_backend="flashinfer_cutlass",
+        expected_spec_moe_backend="flashinfer_cutlass",
+        expected_fp4_gemm_backend="flashinfer_trtllm",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_explicit_trtllm_moe_rejected_without_per_token_activation",
+        raw_moe_backend="flashinfer_trtllm",
+        error_match="hidden_size=2688.*SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION=1",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_explicit_trtllm_routed_moe_rejected",
+        raw_moe_backend="flashinfer_trtllm_routed",
+        error_match="hidden_size=2688.*512",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_explicit_trtllm_allowed_with_per_token_activation",
+        raw_moe_backend="flashinfer_trtllm",
+        per_token_activation=True,
+        expected_moe_backend="flashinfer_trtllm",
+        expected_fp4_gemm_backend="flashinfer_trtllm",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_online_modelopt_fp4_rejects_trtllm_even_with_per_token_env",
+        model_quantization="modelopt_fp4",
+        server_quantization="modelopt_fp4",
+        use_default_quant_config=False,
+        raw_moe_backend="flashinfer_trtllm",
+        per_token_activation=True,
+        error_match="hidden_size=2688.*quantization='nvfp4_online'",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_online_modelopt_fp4_auto_redirects_moe_and_keeps_auto_dense",
+        model_quantization="modelopt_fp4",
+        server_quantization="modelopt_fp4",
+        use_default_quant_config=False,
+        predeclared_moe_backend="flashinfer_trtllm",
+        per_token_activation=True,
+        expected_moe_backend="flashinfer_cutlass",
+        expected_fp4_gemm_backend="auto",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_fp16_preserves_auto_fp4_gemm",
+        dtype_name="float16",
+        predeclared_moe_backend="flashinfer_trtllm",
+        expected_moe_backend="flashinfer_cutlass",
+        expected_fp4_gemm_backend="auto",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_512_aligned_keeps_trtllm_moe",
+        hidden_size=3072,
+        predeclared_moe_backend="flashinfer_trtllm",
+        expected_moe_backend="flashinfer_trtllm",
+        expected_fp4_gemm_backend="flashinfer_trtllm",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_gated_silu_keeps_trtllm_moe",
+        mlp_hidden_act="silu",
+        predeclared_moe_backend="flashinfer_trtllm",
+        expected_moe_backend="flashinfer_trtllm",
+        expected_fp4_gemm_backend="flashinfer_trtllm",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_mixed_fp8_experts_nvfp4_dense_keeps_trtllm_moe",
+        quant_config=mixed_quant_config(expert_algo="FP8"),
+        use_default_quant_config=False,
+        predeclared_moe_backend="flashinfer_trtllm",
+        expected_moe_backend="flashinfer_trtllm",
+        expected_fp4_gemm_backend="flashinfer_trtllm",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_w4a16_only_dense_preserves_auto_fp4_gemm",
+        quant_config=mixed_quant_config(
+            expert_algo="W4A16_NVFP4",
+            dense_algos=(("o_proj", "W4A16_NVFP4"),),
+        ),
+        use_default_quant_config=False,
+        raw_moe_backend="marlin",
+        expected_moe_backend="marlin",
+        expected_fp4_gemm_backend="auto",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_mixed_w4a4_and_w4a16_dense_selects_trtllm",
+        quant_config=mixed_quant_config(
+            expert_algo="W4A16_NVFP4",
+            dense_algos=(("q_proj", "NVFP4"), ("o_proj", "W4A16_NVFP4")),
+        ),
+        use_default_quant_config=False,
+        raw_moe_backend="marlin",
+        expected_moe_backend="marlin",
+        expected_fp4_gemm_backend="flashinfer_trtllm",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_cutedsl_w4a16_env_preserves_auto_fp4_gemm",
+        predeclared_moe_backend="flashinfer_trtllm",
+        cutedsl_w4a16=True,
+        expected_moe_backend="flashinfer_cutlass",
+        expected_fp4_gemm_backend="auto",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_explicit_dense_fp4_override_preserved",
+        raw_moe_backend="flashinfer_cutedsl",
+        initial_fp4_gemm_backend="flashinfer_cutlass",
+        expected_moe_backend="flashinfer_cutedsl",
+        expected_fp4_gemm_backend="flashinfer_cutlass",
+    ),
+    Sm100Fp4PolicyCase(
+        name="non_sm100_leaves_nvfp4_backends_untouched",
+        sm100_supported=False,
+        predeclared_moe_backend="marlin",
+        expected_moe_backend="marlin",
+        expected_fp4_gemm_backend="auto",
+    ),
+    Sm100Fp4PolicyCase(
+        name="sm100_modelopt_fp8_untouched",
+        model_quantization="modelopt_fp8",
+        server_quantization="modelopt_fp8",
+        quant_config={"quant_method": "modelopt", "quant_algo": "FP8"},
+        use_default_quant_config=False,
+        predeclared_moe_backend="flashinfer_trtllm",
+        expected_moe_backend="flashinfer_trtllm",
+        expected_fp4_gemm_backend="auto",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "case",
+    SM100_FP4_POLICY_CASES,
+    ids=lambda case: case.name,
+)
+def test_sm100_nvfp4_backend_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    case: Sm100Fp4PolicyCase,
+) -> None:
+    """Covers SM100 non-gated NVFP4 MoE alignment and dense FP4 backend defaults."""
+    import torch
+
+    monkeypatch.setattr(
+        "sglang.srt.utils.is_sm100_supported", lambda: case.sm100_supported
+    )
+    if case.per_token_activation:
+        monkeypatch.setenv("SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION", "1")
+    else:
+        monkeypatch.delenv(
+            "SGLANG_FLASHINFER_NVFP4_PER_TOKEN_ACTIVATION", raising=False
+        )
+    if case.cutedsl_w4a16:
+        monkeypatch.setenv("SGLANG_FLASHINFER_CUTEDSL_NVFP4_W4A16", "1")
+    else:
+        monkeypatch.delenv("SGLANG_FLASHINFER_CUTEDSL_NVFP4_W4A16", raising=False)
+
+    server_args = StrictServerArgsDouble(
+        quantization=case.server_quantization,
+        moe_runner_backend=case.raw_moe_backend,
+        moe_a2a_backend="none",
+        speculative_moe_runner_backend=None,
+        fp8_gemm_runner_backend="auto",
+        fp4_gemm_runner_backend=case.initial_fp4_gemm_backend,
+        ep_size=1,
+    )
+    if case.predeclared_moe_backend is not None:
+        declare_resolution(
+            server_args,
+            "nemotron_h_overrides",
+            moe_runner_backend=case.predeclared_moe_backend,
+        )
+    if case.predeclared_spec_moe_backend is not None:
+        declare_resolution(
+            server_args,
+            "speculative_moe_runner_default",
+            speculative_moe_runner_backend=case.predeclared_spec_moe_backend,
+        )
+
+    quant_config = (
+        NVFP4_MIXED_QUANT_CONFIG if case.use_default_quant_config else case.quant_config
+    )
+    text_config = SimpleNamespace(
+        num_experts_per_tok=6,
+        hidden_size=case.hidden_size,
+        mlp_hidden_act=case.mlp_hidden_act,
+    )
+    model_config = SimpleNamespace(
+        quantization=case.model_quantization,
+        dtype=getattr(torch, case.dtype_name),
+        hidden_size=case.hidden_size,
+        hf_text_config=text_config,
+        hf_config=SimpleNamespace(quantization_config=quant_config),
+    )
+
+    if case.error_match:
+        with pytest.raises(ValueError, match=case.error_match):
+            cuda_platform.apply_model_worker_backend_policy(
+                server_args,
+                model_config,
+                "NemotronTranscribeForConditionalGeneration",
+            )
+        return
+
+    effective_quantization = cuda_platform.apply_model_worker_backend_policy(
+        server_args,
+        model_config,
+        "NemotronTranscribeForConditionalGeneration",
+    )
+
+    assert effective_quantization == case.model_quantization
+    assert (
+        resolution_result(server_args, "moe_runner_backend")
+        == case.expected_moe_backend
+    )
+    if case.expected_spec_moe_backend is not None:
+        assert (
+            resolution_result(server_args, "speculative_moe_runner_backend")
+            == case.expected_spec_moe_backend
+        )
+    assert (
+        resolution_result(server_args, "fp4_gemm_runner_backend")
+        == case.expected_fp4_gemm_backend
     )

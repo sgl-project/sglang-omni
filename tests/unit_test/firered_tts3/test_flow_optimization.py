@@ -38,7 +38,13 @@ try:
 except ImportError:
     gemm_kernel_module = None
 
-pytestmark = pytest.mark.usefixtures("disable_flow_optimization_environment")
+pytestmark = [
+    pytest.mark.usefixtures("disable_flow_optimization_environment"),
+    pytest.mark.skipif(
+        not torch.cuda.is_available(),
+        reason="the compiled-flow caches and their torch.cuda.Stream are CUDA-only",
+    ),
+]
 
 
 @pytest.mark.accelerator

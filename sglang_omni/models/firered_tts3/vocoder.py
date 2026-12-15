@@ -45,6 +45,7 @@ from sglang_omni.models.firered_tts3.vocoder_graph import (
 from sglang_omni.models.firered_tts3.vocoder_graph import RedAEVocoderGraphRunner
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.streaming_vocoder import StreamingVocoderBase
+from sglang_omni.utils.device import supports_device_streams
 
 logger = logging.getLogger(__name__)
 
@@ -185,8 +186,10 @@ class FireRedTTS3StreamingVocoder(
         else:
             with self.batch.decode_stream_context():
                 event = state.pending_codes_ready_event or state.codes_ready_event
-                if event is not None and codes.is_cuda:
-                    torch.cuda.current_stream(self.device).wait_event(event)
+                if event is not None and supports_device_streams(codes.device):
+                    torch.get_device_module(self.device).current_stream(
+                        self.device
+                    ).wait_event(event)
                 else:
                     pass
                 converted_latents = codes.to(device=self.device, dtype=torch.float32)

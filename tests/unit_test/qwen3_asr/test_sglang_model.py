@@ -105,8 +105,8 @@ def test_forward_keeps_long_positions_for_native_rope(
 def test_fused_asr_qk_norm_rope_is_bound_per_attention(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def original(positions, hidden_states):
-        return positions, hidden_states
+    def original(positions, hidden_states, forward_batch):
+        return positions, hidden_states, forward_batch
 
     supported = SimpleNamespace(
         head_dim=128,
@@ -141,8 +141,8 @@ def test_fused_asr_qk_norm_rope_is_bound_per_attention(
 def test_fused_asr_qk_norm_rope_is_not_bound_without_platform_kernel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def original(positions, hidden_states):
-        return positions, hidden_states
+    def original(positions, hidden_states, forward_batch):
+        return positions, hidden_states, forward_batch
 
     attention = SimpleNamespace(
         head_dim=128,
@@ -160,21 +160,30 @@ def test_fused_asr_qk_norm_rope_is_not_bound_without_platform_kernel(
 
 
 def test_fused_asr_qk_norm_rope_falls_back_before_projection() -> None:
-    expected = (object(), object(), object())
+    positions = torch.tensor([0], dtype=torch.int32)
+    hidden_states = torch.zeros((1, 1, 8), dtype=torch.float16)
+    forward_batch = SimpleNamespace()
     attention = SimpleNamespace(
         qkv_proj=lambda hidden_states: pytest.fail(
             f"unexpected projection for {hidden_states.dtype}"
         ),
-        _asr_unfused_forward_prepare_native=lambda positions, hidden_states: expected,
+        _asr_unfused_forward_prepare_native=lambda positions, hidden_states, forward_batch: (
+            positions,
+            hidden_states,
+            forward_batch,
+        ),
     )
 
     actual = sglang_model.fused_asr_forward_prepare_native(
         attention,
-        torch.tensor([0], dtype=torch.int32),
-        torch.zeros((1, 1, 8), dtype=torch.float16),
+        positions=positions,
+        hidden_states=hidden_states,
+        forward_batch=forward_batch,
     )
 
-    assert actual is expected
+    assert actual[0] is positions
+    assert actual[1] is hidden_states
+    assert actual[2] is forward_batch
 
 
 def test_get_audio_feature_preserves_masks_in_mixed_batch() -> None:

@@ -16,23 +16,23 @@ base SGLang environment, follow the SGLang Moore Threads GPU installation guide.
 
 ### Docker
 
-Clone SGLang-Omni first. The installation below is pinned to SGLang `v0.5.23`.
+Clone SGLang-Omni first. The installation below is pinned to SGLang `v1.0.0`.
 
 ```bash
 git clone https://github.com/sgl-project/sglang-omni.git sglang-omni
 omni_root="$(cd sglang-omni && pwd)"
-git clone --branch v0.5.23 --single-branch \
+git clone --branch v1.0.0 --single-branch \
   https://github.com/sgl-project/sglang.git "${omni_root}/../sglang"
 cd "${omni_root}/../sglang"
 docker build -f docker/musa.Dockerfile \
-  -t sglang:v0.5.23-musa520-s5000 .
+  -t sglang:v1.0.0-musa520-s5000 .
 cd "${omni_root}"
 docker build -f docker/musa.Dockerfile \
-  --build-arg SGLANG_MUSA_IMAGE=sglang:v0.5.23-musa520-s5000 \
+  --build-arg SGLANG_MUSA_IMAGE=sglang:v1.0.0-musa520-s5000 \
   -t sglang-omni:main-musa520-s5000 .
 ```
 
-The base image is built from the immutable `v0.5.23` release tag, which
+The base image is built from the immutable `v1.0.0` release tag, which
 includes `docker/musa.Dockerfile`.
 
 Run the image with MUSA devices exposed by the host runtime. If `mthreads` is
@@ -55,12 +55,12 @@ docker run -it --rm \
 
 ### From source
 
-Start from an environment where SGLang `v0.5.23` has been installed with MUSA
+Start from an environment where SGLang `v1.0.0` has been installed with MUSA
 support. If you build SGLang from source, clone the pinned tag rather than
 `main`:
 
 ```bash
-git clone --depth 1 --branch v0.5.23 \
+git clone --depth 1 --branch v1.0.0 \
   https://github.com/sgl-project/sglang.git sglang
 ```
 

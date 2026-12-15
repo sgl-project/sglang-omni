@@ -1,6 +1,7 @@
 """Exercise reference conditioning and prefix memory admission on CPU."""
 
 import inspect
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -13,9 +14,6 @@ import torch
 from PIL import Image
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import WhitespaceSplit
 from tqdm.auto import tqdm
 from transformers import PreTrainedTokenizerFast
 from transformers.cache_utils import DynamicCache
@@ -24,7 +22,6 @@ from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1Generat
 from sglang_omni.models.sensenova_u1.native.sampling import SenseNovaU1SamplingParams
 from sglang_omni.native_generation import cancellation
 from sglang_omni.vendor.sensenova_u1 import image_edit
-from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import NEOChatConfig
 from sglang_omni.vendor.sensenova_u1.image_edit import build_it2i_queries, it2i_generate
 from sglang_omni.vendor.sensenova_u1.image_edit_memory import (
     estimate_it2i_prefix_memory_bytes,
@@ -33,51 +30,23 @@ from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import (
     NEOChatModel,
     prepare_flash_kv_cache,
 )
+from tests.unit_test.fixtures.sensenova import (
+    mock_cpu_device_memory,
+    tiny_sensenova_model,
+    tiny_sensenova_tokenizer,
+    torch_fused_op_backend,
+)
+
+
+@pytest.fixture(autouse=True)
+def cpu_fused_ops() -> Iterator[None]:
+    with torch_fused_op_backend():
+        yield
 
 
 @pytest.fixture
 def edit_model_and_tokenizer() -> tuple[NEOChatModel, PreTrainedTokenizerFast]:
-    torch.manual_seed(0)
-    config = NEOChatConfig(
-        vision_config={
-            "hidden_size": 32,
-            "llm_hidden_size": 32,
-            "patch_size": 16,
-            "max_position_embeddings_vision": 64,
-        },
-        llm_config={
-            "architectures": ["Qwen3ForCausalLM"],
-            "vocab_size": 16,
-            "hidden_size": 32,
-            "intermediate_size": 64,
-            "num_hidden_layers": 1,
-            "num_attention_heads": 4,
-            "num_key_value_heads": 2,
-            "head_dim": 8,
-            "max_position_embeddings": 2048,
-            "max_position_embeddings_hw": 64,
-        },
-        template="neo1_0",
-        use_pixel_head=False,
-        fm_head_layers=2,
-        concat_time_token_num=0,
-        noise_scale=1.0,
-        noise_scale_mode="constant",
-        noise_scale_base_image_seq_len=1,
-        add_noise_scale_embedding=True,
-        noise_scale_max_value=10.0,
-    )
-    model = NEOChatModel(config).eval()
-    vocabulary = {"[PAD]": 0, "[UNK]": 1, "<img>": 2, "</img>": 3, "<IMG_CONTEXT>": 4}
-    tokenizer_backend = Tokenizer(WordLevel(vocabulary, unk_token="[UNK]"))
-    tokenizer_backend.pre_tokenizer = WhitespaceSplit()
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer_backend,
-        unk_token="[UNK]",
-        pad_token="[PAD]",
-        additional_special_tokens=["<img>", "</img>", "<IMG_CONTEXT>"],
-    )
-    return model, tokenizer
+    return tiny_sensenova_model(), tiny_sensenova_tokenizer()
 
 
 @pytest.mark.parametrize(
@@ -430,9 +399,7 @@ def test_edit_loop_checks_cancellation_between_steps(
         "get_global_server_args",
         lambda: SimpleNamespace(comfyui_mode=False),
     )
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (4 * 1024**3, 0))
-    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 0)
-    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 0)
+    mock_cpu_device_memory(monkeypatch)
     monkeypatch.setattr(cancellation.CancellationState, "enabled", True)
     original_progress_bar = stage_base.PipelineStage.progress_bar
 

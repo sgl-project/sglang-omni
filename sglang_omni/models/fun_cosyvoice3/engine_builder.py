@@ -7,14 +7,12 @@ import importlib
 import logging
 import os
 from collections.abc import Callable
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-from sglang.srt.arg_groups.model_override_base import (
-    attention_backends_of,
-    resolved_view,
-)
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.model_executor.cuda_graph_config import Phase, with_phase
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -41,10 +39,8 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.generation_batch_policy import (
-    FULL_PREFILL_ATTENTION_BACKENDS,
     CudaGraphBackend,
     nested_prefill_overrides,
-    operator_selected_prefill_backend,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.checkpoint import resolve_checkpoint as _resolve_checkpoint
@@ -91,6 +87,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         self.checkpoint_root: str | None = None
         self.device: str | None = None
         self.has_draft_model: bool = False
+        self.draft_checkpoint: TemporaryDirectory[str] | None = None
 
         # note (Dayuxiaoshui): both ONNX sessions get a pool of this size, so
         # cap it at the host core count instead of trusting the default of 16.
@@ -161,21 +158,6 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         prefill = graph_config.prefill
         if (
             prefill.backend == CudaGraphBackend.FULL
-            and attention_backends_of(resolved)[0]
-            not in FULL_PREFILL_ATTENTION_BACKENDS
-            and not operator_selected_prefill_backend(self.server_args_overrides)
-        ):
-            # note (ratish): the full prefill graph is this model's default only where
-            # the attention backend captures it; elsewhere the prefill stays eager.
-            override_server_args(
-                server_args,
-                "fun_cosyvoice3.prefill_cuda_graph_backend",
-                cuda_graph_config=with_phase(
-                    graph_config, Phase.PREFILL, backend=CudaGraphBackend.DISABLED
-                ),
-            )
-        elif (
-            prefill.backend == CudaGraphBackend.FULL
             and prefill.bs
             and prefill.bs[0] != 1
             and self.server_args_overrides.get("cuda_graph_bs_prefill") is None
@@ -231,9 +213,10 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             # note (wilsonzheng0327): SGLang reads the draft config while resolving
             # the server args, so the stage-vocabulary copy must exist before that.
             overrides["speculative_algorithm"] = SpeculativeAlgorithm.DSPARK.name
-            overrides["speculative_draft_model_path"] = materialize_draft_checkpoint(
+            self.draft_checkpoint = materialize_draft_checkpoint(
                 draft_model_path, overrides.get("speculative_draft_model_revision")
             )
+            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
             overrides["speculative_draft_model_revision"] = None
             overrides["speculative_dspark_block_size"] = DRAFT_TOKENS_PER_STEP
             # note (wilsonzheng0327): matches the scheduler's per-decode reservation,
