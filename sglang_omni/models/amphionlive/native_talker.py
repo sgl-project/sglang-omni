@@ -26,7 +26,6 @@ from sglang_omni.models.amphionlive.talker_utils import (
     DEFAULT_EOS_THRESHOLD,
     DEFAULT_GUIDANCE_SCALE,
     DEFAULT_INITIAL_SILENCE_PATCHES,
-    DEFAULT_ODE_STEPS,
     DEFAULT_SPEAKER_SCALE,
     DOTS_SAMPLE_RATE_HZ,
     FRAMES_PER_PATCH,
@@ -72,7 +71,6 @@ from sglang_omni.proto.session import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_DIT_PATCHES = 128
 MIN_ENGINE_TOTAL_TOKENS = 4096
 STANDALONE_ENGINE_MEM_FRACTION = 0.30
 ENGINE_TOKENS_PER_PATCH = 2
@@ -203,9 +201,9 @@ class NativeDotsTalkerBackend:
         device: str | torch.device,
         dtype: torch.dtype = torch.bfloat16,
         max_open_sessions: int = DEFAULT_MAX_SESSIONS,
-        ode_steps: int = DEFAULT_ODE_STEPS,
+        ode_steps: int,
         output_sample_rate_hz: int = DOTS_SAMPLE_RATE_HZ,
-        default_voice: str = "serena",
+        default_voice: str,
         enable_cuda_graph: bool = True,
         enable_incremental_audio_vae: bool = True,
         lead_trim_ms: int = PATCH_DURATION_MS,
@@ -214,7 +212,7 @@ class NativeDotsTalkerBackend:
         guidance_scale: float = DEFAULT_GUIDANCE_SCALE,
         initial_silence_patches: int = DEFAULT_INITIAL_SILENCE_PATCHES,
         max_patches: int = DEFAULT_MAX_PATCHES,
-        max_dit_patches: int = DEFAULT_MAX_DIT_PATCHES,
+        max_dit_patches: int,
         speaker_scale: float = DEFAULT_SPEAKER_SCALE,
         total_gpu_memory_fraction: float | None = None,
     ) -> None:
@@ -270,12 +268,10 @@ class NativeDotsTalkerBackend:
         yield_token_id = self.tokenizer.convert_tokens_to_ids(self.yield_token_text)
         if not isinstance(text_cond_end_id, int) or text_cond_end_id < 0:
             raise ValueError(f"Missing required token {TEXT_COND_END_TOKEN}")
-        else:
-            self.text_cond_end_id = text_cond_end_id
-        if not isinstance(yield_token_id, int) or yield_token_id < 0:
+        elif not isinstance(yield_token_id, int) or yield_token_id < 0:
             raise ValueError(f"Missing required token {self.yield_token_text}")
         else:
-            self.yield_token_id = yield_token_id
+            self.text_cond_end_id = text_cond_end_id
 
         # note (yutong): ARSessionBridge keeps request slots free for sessions that already hold KV.
         max_open_sessions = max(1, int(max_open_sessions))
@@ -481,7 +477,7 @@ class NativeDotsTalkerBackend:
                 turn.committed_source_end = source_ends[-1]
             else:
                 pass
-            is_whole = turn.committed_source_end == len(raw_text)
+            is_whole = turn.text_finished or turn.committed_source_end == len(raw_text)
         else:
             spoken_text = raw_text
             is_whole = True

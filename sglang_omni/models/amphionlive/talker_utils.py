@@ -18,7 +18,8 @@ from sglang_omni.admission import QueueFullError
 from sglang_omni.models.amphionlive.spec import (
     PCM16_BYTES_PER_SAMPLE,
     DecodePresetSpec,
-    JsonObject,
+    ReplyDoneReason,
+    ToolCallPayload,
 )
 from sglang_omni.models.dots_tts.hf_config import (
     DotsTTSCheckpointPaths,
@@ -49,7 +50,6 @@ FRAMES_PER_PATCH = 2
 DEFAULT_SPEECH_DELAY_FRAMES = 2
 DEFAULT_SPEAKER_SCALE = 1.5
 DEFAULT_GUIDANCE_SCALE = 1.2
-DEFAULT_ODE_STEPS = 10
 DEFAULT_EOS_THRESHOLD = DecodePresetSpec.eos_threshold
 PCM16_OUTPUT_SCALE = 32767.0
 PCM16_SAMPLE_BYTES = PCM16_BYTES_PER_SAMPLE
@@ -82,7 +82,8 @@ NUMBER_PATTERN = re.compile(
 )
 RANGE_PATTERN = re.compile(r"\s?[-\u2013~]\s?(?=[$\u20ac\u00a3\u00a5]?\d)")
 GROWING_TAIL_PATTERN = re.compile(
-    r"(?:[$\u20ac\u00a3\u00a5]?\d[\d,.:]*(?:\s?[-\u2013~]\s?[$\u20ac\u00a3\u00a5]?[\d,.:]*)?(?:\s?\u00b0\s?[CF]?)?|\d+[snrt]|[$\u20ac\u00a3\u00a5])$"
+    r"(?:[$\u20ac\u00a3\u00a5]?\d[\d,.:]*(?:\s?[-\u2013~]\s?[$\u20ac\u00a3\u00a5]?[\d,.:]*)?"
+    r"(?:\s?\u00b0\s?[CF]?|(?<=\d)[a-zA-Z]+)?|[$\u20ac\u00a3\u00a5])$"
 )
 SCALE_TAIL_PATTERN = re.compile(r"[$\u20ac\u00a3\u00a5]?\d[\d,.]* ([a-z]{0,9})$")
 SCALE_WORDS = ("thousand", "million", "billion", "trillion")
@@ -166,14 +167,14 @@ class TalkerFrameInput:
     reply_text_delta: str = ""
     reply_text: str = ""
     reply_finished: bool = False
-    reply_done_reason: str | None = None
+    reply_done_reason: ReplyDoneReason | None = None
     previous_reply_finished: bool = False
     previous_reply_id: int | None = None
     previous_reply_text: str = ""
-    previous_reply_done_reason: str | None = None
+    previous_reply_done_reason: ReplyDoneReason | None = None
     yield_fired: bool = False
     yield_prob: float = 0.0
-    tool_calls: list[JsonObject] = field(default_factory=list)
+    tool_calls: list[ToolCallPayload] = field(default_factory=list)
     upstream_micro_timings: dict[str, float] = field(default_factory=dict)
 
 
@@ -183,7 +184,7 @@ class TalkerStepOutput:
 
     pcm_patches: list[bytes] = field(default_factory=list)
     discarded: bool = False
-    reply_done_reason: str | None = None
+    reply_done_reason: ReplyDoneReason | None = None
     reply_done_reply_id: int | None = None
     talker_speaking: bool = False
     playout_end_frame: int | None = None
@@ -557,19 +558,22 @@ def spoken_number_words(text: str, *, source_start: int = 0) -> tuple[str, list[
 
 def stable_text_length(text: str, finished: bool = False) -> int:
     """Return the prefix length of streaming text safe to normalize without trailing-number ambiguity."""
+    end = len(text)
+    while end and text[end - 1] == "\ufffd":
+        end -= 1
     if finished:
-        return len(text)
+        return end
     else:
         pass
-    grow_match = GROWING_TAIL_PATTERN.search(text)
+    grow_match = GROWING_TAIL_PATTERN.search(text, 0, end)
     if grow_match is not None:
         return grow_match.start()
     else:
         pass
-    scale_match = SCALE_TAIL_PATTERN.search(text)
+    scale_match = SCALE_TAIL_PATTERN.search(text, 0, end)
     if scale_match is not None and any(
         word.startswith(scale_match.group(1)) for word in SCALE_WORDS
     ):
         return scale_match.start()
     else:
-        return len(text)
+        return end

@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from sglang_omni.models.amphionlive.config import DEFAULT_VOICE
 from sglang_omni.models.amphionlive.native_talker import (
     AmphionLiveVoiceCache,
     NativeDotsTalkerBackend,
@@ -121,7 +122,7 @@ def test_native_dots_warmup_skips_missing_default_voice(
 def test_invalid_threshold_rejected_before_session_open(params: JsonObject) -> None:
     backend = Mock(spec=AsyncTalkerBackend)
     with pytest.raises(ValueError, match="eos_threshold|decode"):
-        TalkerHooks(backend).open(
+        TalkerHooks(backend, default_voice=DEFAULT_VOICE).open(
             SessionIdentity("invalid"), OmniRequest(None, params=params)
         )
     backend.open_session.assert_not_called()

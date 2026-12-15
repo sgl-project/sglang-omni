@@ -8,7 +8,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, NotRequired, Protocol, TypedDict
 
 from sglang_omni.utils.json import JsonValue
 
@@ -31,10 +31,20 @@ DELEGATION_PROMPTS_V5_1_FILENAME = "serving_delegation_prompts_v5_1.json"
 
 AMPHIONLIVE_INSERT_FORMAT = "amphionlive_insert"
 AMPHIONLIVE_OUTPUT_FORMAT = "amphionlive"
+TALKER_SPEAKING_CONTROL_TYPE = "amphionlive.talker_speaking"
 
 ModelArchitectureType = Literal["qwen3_5_text", "qwen3"]
 YieldReadoutMode = Literal["real", "null", "either"]
 SessionMode = Literal["qa", "delegation"]
+ReplyDoneReason = Literal[
+    "eos",
+    "yield",
+    "next_reply",
+    "session_end",
+    "cut",
+    "max_patches",
+    "eos_drain_timeout",
+]
 PromptLanguage = Literal["en", "zh"]
 PromptProfile = Literal["training", "9b_reproduction"]
 
@@ -61,6 +71,45 @@ SUPPORTED_SESSION_MODES: tuple[SessionMode, ...] = ("qa", "delegation")
 SUPPORTED_PROMPT_LANGUAGES: tuple[PromptLanguage, ...] = ("en", "zh")
 
 JsonObject = dict[str, JsonValue]
+
+
+class ToolCallPayload(TypedDict):
+    name: str
+    arguments: dict[str, str]
+    text: str
+    delegate_mode: NotRequired[str]
+
+
+class AmphionLiveFramePayload(TypedDict):
+    frame_index: int
+    reply_id: int | None
+    reply_started: bool
+    reply_forced: bool
+    reply_text_delta: str
+    reply_text: str
+    reply_finished: bool
+    reply_done_reason: ReplyDoneReason | None
+    previous_reply_finished: bool
+    previous_reply_id: int | None
+    previous_reply_text: str
+    previous_reply_done_reason: ReplyDoneReason | None
+    yield_fired: bool
+    yield_prob: float
+    tool_calls: list[ToolCallPayload]
+    micro_timings: dict[str, float]
+
+
+class ThinkerFramePayload(AmphionLiveFramePayload):
+    eos: bool
+    speech_delay_frames: int
+    reply_token_id: int | None
+
+
+class TalkerStepPayload(AmphionLiveFramePayload):
+    talker_speaking: bool
+    pcm_patches: list[bytes]
+    output_sample_rate_hz: int
+
 
 DEFAULT_V5_1_DELEGATION_PROMPTS: dict[PromptLanguage, str] = {
     "en": (
@@ -414,7 +463,6 @@ class AmphionLiveSpec:
     """Unified AmphionLive-1.0 serving manifest loaded from amphionlive.json."""
 
     model_dir: Path
-    format_version: str = "amphionlive_export_v1"
     model_type: ModelArchitectureType
     hidden_size: int
     vocab_size: int
@@ -434,11 +482,6 @@ class AmphionLiveSpec:
     yield_audio: YieldAudioSpec | None = None
     fused_call_after_reply: bool = True
     header_frames: int = 0
-    talker_number_words: bool = True
-    dots_yield_token: str = "<|audio_gen_yield|>"
-    talker_has_trained_weights: bool = False
-    talker_bridge_enabled: bool = False
-    talker_bridge_text_scale: float = 0.0
     decode_preset: DecodePresetSpec = field(default_factory=DecodePresetSpec)
     frontend_contract_sha256: str | None = None
 
@@ -465,14 +508,6 @@ class AmphionLiveSpec:
     @property
     def frontend_contract_path(self) -> Path:
         return self.model_dir / FRONTEND_CONTRACT_FILENAME
-
-    @property
-    def talker_dir(self) -> Path:
-        return self.model_dir / "talker"
-
-    @property
-    def voices_dir(self) -> Path:
-        return self.model_dir / "voices"
 
     @classmethod
     def from_model_dir(cls, model_dir: str | Path) -> AmphionLiveSpec:
@@ -551,9 +586,6 @@ class AmphionLiveSpec:
 
         return cls(
             model_dir=resolved_dir,
-            format_version=optional_str(
-                raw_manifest, "format", "amphionlive_export_v1"
-            ),
             model_type=model_type,
             hidden_size=require_int(raw_manifest, "hidden_size"),
             vocab_size=require_int(raw_manifest, "vocab_size"),
@@ -575,21 +607,6 @@ class AmphionLiveSpec:
                 raw_manifest, "fused_call_after_reply", True
             ),
             header_frames=optional_int(raw_manifest, "header_frames", 0),
-            talker_number_words=optional_bool(
-                raw_manifest, "talker_number_words", True
-            ),
-            dots_yield_token=optional_str(
-                raw_manifest, "dots_yield_token", "<|audio_gen_yield|>"
-            ),
-            talker_has_trained_weights=optional_bool(
-                raw_manifest, "talker_has_trained_weights", False
-            ),
-            talker_bridge_enabled=optional_bool(
-                raw_manifest, "talker_bridge_enabled", False
-            ),
-            talker_bridge_text_scale=optional_float(
-                raw_manifest, "talker_bridge_text_scale", 0.0
-            ),
             decode_preset=decode_preset,
             frontend_contract_sha256=frontend_contract_sha256,
         )
@@ -1031,11 +1048,10 @@ class SessionPromptLayout:
         without_delegate: bool = False,
     ) -> str:
         """Render the system prompt for a session mode, language, and operator instructions."""
-        if instructions:
-            if base_prompt:
-                return f"{self.contract.system_prompt}\n\n{instructions}"
-            else:
-                return instructions
+        if instructions and not base_prompt:
+            return instructions
+        elif instructions and mode == "delegation" and not without_delegate:
+            return f"{self.contract.system_prompt}\n\n{instructions}"
         else:
             pass
 
@@ -1046,7 +1062,9 @@ class SessionPromptLayout:
         else:
             pass
 
-        use_qa_prompt = mode == "qa" and not self.qa_assistant_prompt
+        use_qa_prompt = mode == "qa" and (
+            bool(instructions) or not self.qa_assistant_prompt
+        )
         if use_qa_prompt:
             base_text = self.contract.qa_system_prompt
         elif mode == "delegation" and without_delegate:
@@ -1066,7 +1084,9 @@ class SessionPromptLayout:
             base_text = self.chinese_system_prompts.get(base_text, base_text)
         else:
             pass
-        if not use_qa_prompt and not self.suppress_memory_calls:
+        if instructions:
+            return f"{base_text}\n\n{instructions}" if base_text else instructions
+        elif not use_qa_prompt and not self.suppress_memory_calls:
             base_text = format_frontend_system_text(base_text, memories)
         else:
             pass

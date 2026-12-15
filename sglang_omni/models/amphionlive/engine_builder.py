@@ -42,6 +42,10 @@ from sglang_omni.models.amphionlive.thinker import (
     DecodeEmbeddingBufferMixin,
     register_amphionlive_models,
 )
+from sglang_omni.models.amphionlive.thinker_state import (
+    RECENT_USER_HISTORY_FRAMES,
+    AmphionLiveSessionState,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
@@ -272,6 +276,25 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
                 pass
             self.warm_up_sessions(scheduler)
 
+    def prepare_warmup_replay(
+        self,
+        state: AmphionLiveSessionState,
+        replay_frames: int,
+        max_input_tokens: int,
+    ) -> bool:
+        """Stop before the next replay exceeds the session context or scheduler KV limit."""
+        frame_tokens, burst_tokens = self.adapter.next_frame_token_counts(state)
+        positions = state.position_count + replay_frames + frame_tokens
+        if (
+            positions + burst_tokens > self.adapter.context_length
+            or positions >= max_input_tokens
+        ):
+            return False
+        else:
+            _, embedding, _ = state.recent_users[-1]
+            state.pending_replay_users = [embedding] * replay_frames
+            return True
+
     @torch.inference_mode()
     def warm_up_sessions(self, scheduler: OmniScheduler) -> None:
         bridge = scheduler.session_bridge
@@ -296,9 +319,19 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
                         SessionOperation("open", identity, ("thinker",)),
                     )
                 warm_replay = self.spec.is_hybrid_backbone and batch_size == 1
+                # note (yutong): Replay can include the entire history plus the yield slot before the current frame.
+                warmup_frames = RECENT_USER_HISTORY_FRAMES + 2 if warm_replay else 2
                 for sequence in range(
-                    -1 if self.spec.is_hybrid_backbone else 0, 4 if warm_replay else 2
+                    -1 if self.spec.is_hybrid_backbone else 0, warmup_frames
                 ):
+                    if sequence >= 2 and not self.prepare_warmup_replay(
+                        self.adapter.states[identities[0]],
+                        sequence,
+                        scheduler.max_req_input_len,
+                    ):
+                        break
+                    else:
+                        pass
                     chunk = TimedChunk(
                         "audio",
                         sequence * FRAME_DURATION_MS,
@@ -330,14 +363,6 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
                             SessionOperation("append", identity, ("thinker",), chunk),
                         )
                         bridge.prepare_unit(unit, payload)
-                        if sequence >= 2:
-                            # note (yutong): Hybrid prefill needs both replay cache alignments.
-                            state = self.adapter.states[identity]
-                            state.pending_replay_users = [
-                                embedding for _, embedding, _ in state.recent_users
-                            ]
-                        else:
-                            pass
                         unit_request = self.adapter.build(identity, chunk, payload)
                         unit_request.req.sampling_params.max_new_tokens = 1
                         scheduler.enqueue_built_request(payload, False, unit_request)

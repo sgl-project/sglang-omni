@@ -2457,21 +2457,33 @@ async def test_cancellation_during_connection_cleanup_preserves_its_origin(
 
 
 @pytest.mark.asyncio
-async def test_ordered_tool_input_skips_cancelled_result_without_separate_eos() -> None:
+@pytest.mark.parametrize("channels", [1, 2])
+async def test_ordered_tool_input_skips_cancelled_result_without_separate_eos(
+    channels: int,
+) -> None:
     """A cancelled queued answer used to consume the call ID before retry."""
     answers: list[tuple[str, str]] = []
 
     class OrderedAdapter(GatedAdapter):
         async def answer_call(self, call_id: str, output: str) -> None:
+            assert len(self.units) == 2
             answers.append((call_id, output))
 
     adapter = OrderedAdapter([])
     async with open_runtime(
-        adapter, capabilities=Capabilities(ordered_tool_inputs=True)
+        adapter,
+        capabilities=Capabilities(ordered_tool_inputs=True, input_channels=(1, 2)),
+        config={
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 16000, "channels": channels}
+                }
+            }
+        },
     ) as runtime:
-        await runtime.append(bytes(UNIT_BYTES), 0, None, "audio")
+        await runtime.append(bytes(UNIT_BYTES * channels), 0, None, "audio")
         await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
-        await runtime.append(bytes(UNIT_BYTES), 1, None, "queued")
+        await runtime.append(bytes(UNIT_BYTES * channels), 1, None, "queued")
         cancelled = asyncio.create_task(runtime.answer_call("call", "cancelled"))
         await asyncio.sleep(0)
         cancelled.cancel()
@@ -2486,3 +2498,20 @@ async def test_ordered_tool_input_skips_cancelled_result_without_separate_eos() 
         assert answers == [("call", "retry")]
         await receive_until(runtime, Drained)
         assert [unit.eos for unit in adapter.units] == [False, False, True]
+
+
+@pytest.mark.asyncio
+async def test_unordered_tool_result_after_input_end() -> None:
+    """Ending audio input must not block a direct tool response."""
+    answers: list[tuple[str, str]] = []
+
+    class DirectAdapter(GatedAdapter):
+        async def answer_call(self, call_id: str, output: str) -> None:
+            answers.append((call_id, output))
+
+    adapter = DirectAdapter([])
+    async with open_runtime(adapter) as runtime:
+        await runtime.end("end")
+        await runtime.answer_call("call", "answer")
+        assert answers == [("call", "answer")]
+        adapter.release.set()

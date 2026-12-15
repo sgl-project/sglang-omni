@@ -26,8 +26,11 @@ from sglang_omni.models.amphionlive.spec import (
     AMPHIONLIVE_INSERT_FORMAT,
     FRAME_DURATION_MS,
     INPUT_SAMPLE_RATE_HZ,
-    OUTPUT_SAMPLE_RATE_HZ,
     PCM16_BYTES_PER_SAMPLE,
+    TALKER_SPEAKING_CONTROL_TYPE,
+    ReplyDoneReason,
+    TalkerStepPayload,
+    require_int,
 )
 from sglang_omni.models.amphionlive.talker_utils import (
     VOICE_FILENAME_SUFFIXES,
@@ -71,16 +74,17 @@ MAX_CALL_OUTPUT_CHARS = 3000
 REFERENCE_AUDIO_WORKERS = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="reference-audio"
 )
-TALKER_SPEAKING_CONTROL_TYPE = "amphionlive.talker_speaking"
 AMPHIONLIVE_MAX_OUTPUT_CHUNKS = 1024
 AMPHIONLIVE_MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 NATIVE_TERMINAL_COMPLETED: tuple[ResponseStatus, str] = ("completed", "stop")
 NATIVE_TERMINAL_CUT: tuple[ResponseStatus, str] = ("incomplete", "max_output_tokens")
 
 
-def native_terminal_for_reason(raw_reason: str | None) -> tuple[ResponseStatus, str]:
+def native_terminal_for_reason(
+    raw_reason: ReplyDoneReason | None,
+) -> tuple[ResponseStatus, str]:
     """Map an AmphionLive internal reply done reason to a native realtime terminal."""
-    if raw_reason in ("yield", "max_patches", "eos_drain_timeout"):
+    if raw_reason in ("cut", "next_reply", "yield", "max_patches", "eos_drain_timeout"):
         return NATIVE_TERMINAL_CUT
     else:
         return NATIVE_TERMINAL_COMPLETED
@@ -103,14 +107,14 @@ class AmphionLiveFrameOutput:
     reply_id: int | None
     reply_started: bool
     reply_forced: bool
-    text_delta: str
+    reply_text_delta: str
     reply_text: str
     reply_finished: bool
-    reply_done_reason: str | None
+    reply_done_reason: ReplyDoneReason | None
     previous_reply_finished: bool
     previous_reply_id: int | None
     previous_reply_text: str
-    previous_reply_done_reason: str | None
+    previous_reply_done_reason: ReplyDoneReason | None
     yield_fired: bool
     yield_prob: float
     tool_calls: tuple[AmphionLiveToolCall, ...]
@@ -159,21 +163,6 @@ def parse_int_field(
         return default
     else:
         return parsed_value
-
-
-def parse_float_field(
-    payload: Mapping[str, object],
-    field_name: str,
-    *,
-    default: float,
-) -> float:
-    raw_value = payload.get(field_name)
-    if raw_value is None:
-        return default
-    elif isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool):
-        return float(raw_value)
-    else:
-        raise ValueError(f"Expected float for {field_name}")
 
 
 def parse_optional_str_field(
@@ -239,33 +228,18 @@ def parse_tool_calls(raw_tool_calls: object) -> tuple[AmphionLiveToolCall, ...]:
     return tuple(parsed_calls)
 
 
-def parse_pcm_patches(payload: Mapping[str, object]) -> tuple[bytes, ...]:
-    raw_patches = payload.get("pcm_patches")
-    patches: list[bytes] = []
-    if raw_patches is not None:
-        if not isinstance(raw_patches, list):
-            raise ValueError("Expected list of bytes for pcm_patches")
-        else:
-            pass
-        for patch_bytes in raw_patches:
-            if not isinstance(patch_bytes, bytes):
-                raise ValueError("Each pcm_patches entry must be bytes")
-            elif len(patch_bytes) % PCM16_BYTES_PER_SAMPLE != 0:
-                raise ValueError("PCM16 audio patch must have even byte length")
-            elif patch_bytes:
-                patches.append(patch_bytes)
-            else:
-                pass
+def parse_pcm_patches(raw_patches: object) -> tuple[bytes, ...]:
+    if not isinstance(raw_patches, list):
+        raise ValueError("Expected list of bytes for pcm_patches")
     else:
-        raw_pcm = payload.get("pcm")
-        if raw_pcm is None:
-            pass
-        elif not isinstance(raw_pcm, bytes):
-            raise ValueError("Expected bytes for pcm")
-        elif len(raw_pcm) % PCM16_BYTES_PER_SAMPLE != 0:
-            raise ValueError("PCM16 audio chunk must have even byte length")
-        elif raw_pcm:
-            patches.append(raw_pcm)
+        patches: list[bytes] = []
+    for patch_bytes in raw_patches:
+        if not isinstance(patch_bytes, bytes):
+            raise ValueError("Each pcm_patches entry must be bytes")
+        elif len(patch_bytes) % PCM16_BYTES_PER_SAMPLE != 0:
+            raise ValueError("PCM16 audio patch must have even byte length")
+        elif patch_bytes:
+            patches.append(patch_bytes)
         else:
             pass
     return tuple(patches)
@@ -295,50 +269,31 @@ def parse_amphionlive_output_chunk(
     output_chunk: OutputChunk,
 ) -> AmphionLiveFrameOutput:
     """Validate and decode a terminal OutputChunk into AmphionLiveFrameOutput."""
-    raw_payload = output_chunk.payload
-    if not isinstance(raw_payload, Mapping):
+    frame: TalkerStepPayload = output_chunk.payload
+    if not isinstance(frame, Mapping):
         raise ValueError("AmphionLive terminal payload must be a mapping")
     else:
         pass
-    text_delta = parse_str_field(raw_payload, "text_delta", default="")
-    if not text_delta:
-        text_delta = parse_str_field(raw_payload, "reply_text_delta", default="")
-    else:
-        pass
-    if not text_delta:
-        text_delta = parse_str_field(raw_payload, "text", default="")
-    else:
-        pass
     return AmphionLiveFrameOutput(
-        frame_index=parse_int_field(
-            raw_payload, "frame_index", default=output_chunk.input_seq
-        ),
-        reply_id=parse_optional_int_field(raw_payload, "reply_id"),
-        reply_started=parse_bool_field(raw_payload, "reply_started", default=False),
-        reply_forced=parse_bool_field(raw_payload, "reply_forced", default=False),
-        text_delta=text_delta,
-        reply_text=parse_str_field(raw_payload, "reply_text", default=""),
-        reply_finished=parse_bool_field(raw_payload, "reply_finished", default=False),
-        reply_done_reason=parse_optional_str_field(raw_payload, "reply_done_reason"),
-        previous_reply_finished=parse_bool_field(
-            raw_payload, "previous_reply_finished", default=False
-        ),
-        previous_reply_id=parse_optional_int_field(raw_payload, "previous_reply_id"),
-        previous_reply_text=parse_str_field(
-            raw_payload, "previous_reply_text", default=""
-        ),
-        previous_reply_done_reason=parse_optional_str_field(
-            raw_payload, "previous_reply_done_reason"
-        ),
-        yield_fired=parse_bool_field(raw_payload, "yield_fired", default=False),
-        yield_prob=parse_float_field(raw_payload, "yield_prob", default=0.0),
-        tool_calls=parse_tool_calls(raw_payload.get("tool_calls")),
-        pcm_patches=parse_pcm_patches(raw_payload),
-        output_sample_rate_hz=parse_int_field(
-            raw_payload, "output_sample_rate_hz", default=OUTPUT_SAMPLE_RATE_HZ
-        ),
-        micro_timings=parse_micro_timings(raw_payload.get("micro_timings")),
-        talker_speaking=parse_bool_field(raw_payload, "talker_speaking", default=False),
+        frame_index=require_int(frame, "frame_index"),
+        reply_id=frame["reply_id"],
+        reply_started=frame["reply_started"],
+        reply_forced=frame["reply_forced"],
+        reply_text_delta=frame["reply_text_delta"],
+        reply_text=frame["reply_text"],
+        reply_finished=frame["reply_finished"],
+        reply_done_reason=frame["reply_done_reason"],
+        previous_reply_finished=frame["previous_reply_finished"],
+        previous_reply_id=frame["previous_reply_id"],
+        previous_reply_text=frame["previous_reply_text"],
+        previous_reply_done_reason=frame["previous_reply_done_reason"],
+        yield_fired=frame["yield_fired"],
+        yield_prob=frame["yield_prob"],
+        tool_calls=parse_tool_calls(frame["tool_calls"]),
+        pcm_patches=parse_pcm_patches(frame["pcm_patches"]),
+        output_sample_rate_hz=frame["output_sample_rate_hz"],
+        micro_timings=parse_micro_timings(frame["micro_timings"]),
+        talker_speaking=frame["talker_speaking"],
     )
 
 
@@ -588,7 +543,7 @@ class AmphionLiveOutputConverter:
         else:
             pass
 
-        if frame_output.text_delta or frame_output.pcm_patches:
+        if frame_output.reply_text_delta or frame_output.pcm_patches:
             if self.response_id is None:
                 events.extend(
                     self.open_response(session_identity, frame_output.reply_id)
@@ -596,10 +551,12 @@ class AmphionLiveOutputConverter:
             else:
                 pass
             assert self.response_id is not None and self.item_id is not None
-            if frame_output.text_delta:
-                self.transcript += frame_output.text_delta
+            if frame_output.reply_text_delta:
+                self.transcript += frame_output.reply_text_delta
                 events.append(
-                    TextDelta(self.response_id, self.item_id, frame_output.text_delta)
+                    TextDelta(
+                        self.response_id, self.item_id, frame_output.reply_text_delta
+                    )
                 )
             else:
                 pass
