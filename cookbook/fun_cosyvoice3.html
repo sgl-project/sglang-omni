@@ -635,6 +635,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-mlx-runtime">Native MLX runtime</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zero-shot-voice-cloning">Zero-shot Voice Cloning</a></li>
@@ -767,6 +768,22 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:8000/v1/a
 <p>Measured on an Apple M5 (24 GB, macOS 26.3.1), warm, over 8 utterances (76 s of audio): 0.2 s load, real-time factor 0.33, about 2.4 GB peak MLX memory (3.2 GB with a reference). With the same speech tokens, the legacy Python MLX implementation from <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/1964">#1964</a> takes RTF 0.36 on the same MLX build. Transcribed back with Qwen3-ASR-1.7B-8bit, 16 English corpus sentences give 0.62% WER and 16 Chinese ones 0.97% CER. Against the official ONNX front end, the native one gives identical reference speech tokens on 20 of 20 corpus clips (speaker embedding cosine 0.99999, prompt mel within 7e-4), and with the same seed identical cloned speech tokens; cloned output transcribes at 1.03% WER (English) and 5.83% CER (Chinese, mostly digits and Latin names), the same with either front end. Mac CI checks seven seeded requests’ speech tokens (English, Chinese, Chinese with instructions, a <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> cap, the default length limit, an English clone and a cross-lingual clone) against <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/ci/model_golden/fun-cosyvoice3-0.5b-2512.json</span></code>, and on every chip the mel of two of them vocoded from the recorded tokens, within a tolerance.</p>
 <p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#fun-cosyvoice3-text-to-speech-single-xpu"><span class="std std-ref">Fun-CosyVoice3 XPU recipe</span></a>. On Intel XPU the stage also serves its DSpark draft by default; see <a class="reference internal" href="../other_platforms/installation_xpu.html#speculative-decoding-dflash-and-dspark-drafts"><span class="std std-ref">speculative decoding on XPU</span></a>.</p>
 </section>
+</section>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>On Intel Xeon CPUs, install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> as in the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>. The CPU requirements manifest has no <code class="docutils literal notranslate"><span class="pre">fun-cosyvoice3</span></code> extra and omits some core dependencies it imports, so install them directly, then install SoX and clone CosyVoice with its Matcha-TTS submodule as in <a class="reference internal" href="#prerequisites"><span class="std std-ref">Prerequisites</span></a>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="nv">conformer</span><span class="o">==</span><span class="m">0</span>.3.2<span class="w"> </span><span class="nv">HyperPyYAML</span><span class="o">==</span><span class="m">1</span>.2.3<span class="w"> </span><span class="nv">pyworld</span><span class="o">==</span><span class="m">0</span>.3.4<span class="w"> </span><span class="s2">"setuptools&lt;80"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="nv">wetext</span><span class="o">==</span><span class="m">0</span>.0.4<span class="w"> </span><span class="nv">inflect</span><span class="o">==</span><span class="m">7</span>.3.1<span class="w"> </span><span class="nv">gdown</span><span class="o">==</span><span class="m">5</span>.1.0<span class="w"> </span><span class="nv">wget</span><span class="o">==</span><span class="m">3</span>.2<span class="w"> </span><span class="nv">lightning</span><span class="o">==</span><span class="m">2</span>.6.5<span class="w"> </span>matplotlib<span class="w"> </span>hydra-core<span class="w"> </span>x-transformers<span class="w"> </span><span class="nv">diffusers</span><span class="o">==</span><span class="m">0</span>.37.0<span class="w"> </span>openai-whisper<span class="o">==</span><span class="m">20250625</span>
+</pre></div>
+</div>
+<p>Serve with the CPU engine and the DiT eager:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>FunAudioLLM/Fun-CosyVoice3-0.5B-2512<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.factory.enable_dit_torch_compile<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>On CPU the <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> decodes without graphs or the DSpark draft, and the vocoder runs the padded DiT without Flow graphs or the prefix cache. The compiled DiT also serves correctly on CPU, but its warmup makes the server take about twice as long to start with no measured latency gain, so the command above turns it off. It has been validated on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0.</p>
 </section>
 <section id="ascend-npu">
 <h2>Ascend NPU<a class="headerlink" href="#ascend-npu" title="Link to this heading">#</a></h2>
@@ -1616,6 +1633,7 @@ in sync if you change the hop):</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-mlx-runtime">Native MLX runtime</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zero-shot-voice-cloning">Zero-shot Voice Cloning</a></li>
