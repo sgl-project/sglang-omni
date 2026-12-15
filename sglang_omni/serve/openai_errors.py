@@ -48,6 +48,7 @@ _BAD_REQUEST_MARKERS = (
     "video_url requires a media URL",
     "chat content part",
     "max_new_tokens must be",
+    "sampling_seed must be in [-2**63, 2**63 - 1]",
     "Fun-ASR Apple currently requires temperature=0",
     "supports only greedy decoding",
     "Audar-TTS temperature must be non-negative",

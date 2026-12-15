@@ -34,6 +34,12 @@ SpeechOutputSampleRate = Annotated[
 ]
 
 
+# note (dundysm): SGLang's sampler takes a signed 64-bit seed and msgpack cannot
+# encode an integer past 2**64 - 1, so a seed outside int64 is rejected with the
+# request instead of failing inside the pipeline.
+SamplingSeed = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
+
+
 class UsageResponse(BaseModel):
     """Token usage statistics."""
 
@@ -205,7 +211,7 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1)
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
-    seed: int | None = None
+    seed: SamplingSeed | None = None
 
     # Streaming
     stream: bool = False
@@ -336,7 +342,7 @@ class RolloutSamplingParams(BaseModel):
     repetition_penalty: float | None = Field(default=None, gt=0.0)
     stop: str | list[str] | None = None
     stop_token_ids: list[int] | None = None
-    seed: int | None = None
+    seed: SamplingSeed | None = None
     max_new_tokens: int | None = Field(default=None, ge=1)
     max_tokens: int | None = Field(default=None, ge=1)
 

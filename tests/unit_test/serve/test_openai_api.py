@@ -875,6 +875,47 @@ def test_chat_rejects_invalid_envelope_before_generation(
     assert response.json()["detail"][0]["loc"] == ["body", field]
 
 
+@pytest.mark.parametrize("seed", [-(2**63) - 1, 2**63, 2**64, 2**70])
+def test_chat_rejects_seed_outside_int64_before_generation(seed: int) -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], "seed": seed},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "seed"]
+
+
+@pytest.mark.parametrize("seed", [-(2**63), 2**63 - 1])
+def test_chat_request_forwards_int64_boundary_seeds(seed: int) -> None:
+    req = ChatCompletionRequest(
+        model="qwen3-omni",
+        messages=[{"role": "user", "content": "hello"}],
+        seed=seed,
+    )
+
+    params = Client.build_omni_request(build_chat_generate_request(req)).params
+
+    assert params["seed"] == seed
+
+
+def test_chat_seed_rejected_by_the_sampler_returns_400() -> None:
+    error = "sampling_seed must be in [-2**63, 2**63 - 1], got 9223372036854775808."
+    client = TestClient(
+        create_app(fault_client("qwen3-omni", error=error), model_name="qwen3-omni")
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], "stream": False},
+    )
+
+    assert response.status_code == 400
+    assert error in response.json()["detail"]
+
+
 @pytest.mark.parametrize(
     ("media", "expected_status"),
     [

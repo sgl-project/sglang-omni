@@ -322,6 +322,34 @@ def test_generate_rejects_invalid_stop_type() -> None:
     assert client.requests == []
 
 
+@pytest.mark.parametrize("seed", [-(2**63) - 1, 2**63, 2**64])
+def test_generate_rejects_seed_outside_int64(seed: int) -> None:
+    client = RolloutClient(text_result())
+    tc = TestClient(create_app(client, model_name="qwen3-omni"))
+
+    resp = tc.post(
+        "/generate",
+        json={"prompt": "hi", "sampling_params": {"seed": seed}},
+    )
+
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "sampling_params", "seed"]
+    assert client.requests == []
+
+
+def test_generate_forwards_int64_boundary_seed() -> None:
+    client = RolloutClient(text_result())
+    tc = TestClient(create_app(client, model_name="qwen3-omni"))
+
+    resp = tc.post(
+        "/generate",
+        json={"prompt": "hi", "sampling_params": {"seed": 2**63 - 1}},
+    )
+
+    assert resp.status_code == 200
+    assert client.requests[0].sampling.seed == 2**63 - 1
+
+
 def test_generate_rejects_message_without_role_or_content() -> None:
     client = RolloutClient(text_result())
     tc = TestClient(create_app(client, model_name="qwen3-omni"))
