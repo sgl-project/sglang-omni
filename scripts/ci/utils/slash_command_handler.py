@@ -29,7 +29,10 @@ from pr_ci_approval import (
 )
 from resolve_ci_labels import (
     GATED_WORKFLOWS,
+    OMNI_CI_WORKFLOW,
+    RUN_LINT_ONLY_LABEL,
     build_labels_by_target,
+    is_lint_only_selection,
     labels_after_tagging,
     resolve_ci_plan,
     select_workflows,
@@ -271,6 +274,64 @@ def write_step_output(key: str, value: str) -> None:
         pass
 
 
+def validate_command_comment(
+    pull_request: github.PullRequest.PullRequest,
+    comment: github.IssueComment.IssueComment,
+    user_login: str,
+    actor_login: str,
+    comment_action: str,
+) -> bool:
+    """Verify a CI command is a new comment from its author."""
+    if comment_action != "created":
+        print("Refusing command on an edited comment.")
+        pull_request.create_issue_comment(
+            "CI commands require a new comment, not an edited comment."
+        )
+        comment.create_reaction("confused")
+        return False
+    elif actor_login != user_login:
+        print(
+            f"Refusing command: actor '{actor_login}' does not match "
+            f"comment author '{user_login}'."
+        )
+        comment.create_reaction("confused")
+        return False
+    else:
+        return True
+
+
+def validate_approval_comment(
+    repository: github.Repository.Repository,
+    pull_request: github.PullRequest.PullRequest,
+    comment: github.IssueComment.IssueComment,
+    user_login: str,
+    actor_login: str,
+    comment_action: str,
+) -> bool:
+    """Verify an approval command came from an authorized approver on a new comment."""
+    if not validate_command_comment(
+        pull_request,
+        comment,
+        user_login,
+        actor_login,
+        comment_action,
+    ):
+        return False
+    else:
+        pass
+    token = get_env_var("GITHUB_TOKEN")
+    if not check_login_can_approve(token, repository.full_name, user_login):
+        print(f"Permission denied: {user_login} cannot approve CI.")
+        pull_request.create_issue_comment(
+            f"PR was not approved for CI: {user_login} lacks write access "
+            f"and can_approve_ci in {PERMISSIONS_FILE_PATH}."
+        )
+        comment.create_reaction("confused")
+        return False
+    else:
+        return True
+
+
 def approve_pull_request_ci(
     repository: github.Repository.Repository,
     pull_request: github.PullRequest.PullRequest,
@@ -283,27 +344,14 @@ def approve_pull_request_ci(
 ) -> bool:
     """Verify the approving comment, then authorize this PR and its future commits."""
     token = get_env_var("GITHUB_TOKEN")
-    if comment_action != "created":
-        print("Refusing PR approval on an edited comment.")
-        pull_request.create_issue_comment(
-            "PR approval requires a new comment, not an edited comment."
-        )
-        comment.create_reaction("confused")
-        return False
-    elif actor_login != user_login:
-        print(
-            f"Refusing PR approval: actor '{actor_login}' does not match "
-            f"comment author '{user_login}'."
-        )
-        comment.create_reaction("confused")
-        return False
-    elif not check_login_can_approve(token, repository.full_name, user_login):
-        print(f"Permission denied: {user_login} cannot approve CI.")
-        pull_request.create_issue_comment(
-            f"PR was not approved for CI: {user_login} lacks write access "
-            f"and can_approve_ci in {PERMISSIONS_FILE_PATH}."
-        )
-        comment.create_reaction("confused")
+    if not validate_approval_comment(
+        repository,
+        pull_request,
+        comment,
+        user_login,
+        actor_login,
+        comment_action,
+    ):
         return False
     else:
         pass
@@ -569,6 +617,7 @@ def rerun_matching_workflows(
     pr: github.PullRequest.PullRequest,
     full_rerun_workflows: frozenset[str] | None = None,
     only_approval_skipped: bool = False,
+    allow_lint_only_omni_rerun: bool = False,
 ) -> RerunOutcome:
     head_sha = pr.head.sha
     live_pull_request = gh_repo.get_pull(pr.number)
@@ -583,6 +632,11 @@ def rerun_matching_workflows(
         normalize_workflow_path(run.path) in MANAGED_WORKFLOW_NAMES_BY_PATH
         for run in runs
     )
+    if allow_lint_only_omni_rerun:
+        live_labels = frozenset(label.name for label in live_pull_request.get_labels())
+        is_lint_only_omni_rerun = is_lint_only_selection(live_labels)
+    else:
+        is_lint_only_omni_rerun = False
     head_repository = live_pull_request.head.repo
     same_repo_approved = (
         head_repository is not None
@@ -610,7 +664,12 @@ def rerun_matching_workflows(
     for run in latest_runs.values():
         workflow_path = normalize_workflow_path(getattr(run, "path", None))
         workflow_name = canonical_workflow_name(run)
-        requires_approval = workflow_path in MANAGED_WORKFLOW_NAMES_BY_PATH
+        workflow_requires_approval = workflow_path in MANAGED_WORKFLOW_NAMES_BY_PATH
+        lint_only_omni_rerun = (
+            is_lint_only_omni_rerun
+            and workflow_requires_approval
+            and workflow_name == OMNI_CI_WORKFLOW
+        )
         if (
             full_rerun_workflows is not None
             and workflow_name not in full_rerun_workflows
@@ -660,14 +719,14 @@ def rerun_matching_workflows(
         else:
             pass
 
-        if requires_approval and not pr_approved:
+        if workflow_requires_approval and not pr_approved and not lint_only_omni_rerun:
             print(
                 f"PR #{pr.number} lacks authorized {APPROVAL_LABEL}; refusing CI rerun."
             )
             rejected_workflows.append(workflow_name)
             continue
         elif (
-            requires_approval
+            workflow_requires_approval
             and not same_repo_approved
             and parse_approval_mode(os.environ.get("CI_APPROVAL_MODE"))
             == STRICT_APPROVAL_MODE
@@ -687,7 +746,7 @@ def rerun_matching_workflows(
         print(f"Processing {run.conclusion} workflow: {workflow_name} (ID: {run.id})")
         try:
             if (
-                requires_approval
+                workflow_requires_approval
                 or full_rerun_workflows is not None
                 or only_approval_skipped
                 or run.conclusion == "skipped"
@@ -1065,19 +1124,32 @@ def main() -> None:
             return
         else:
             pass
-        approval_ok = approve_pull_request_ci(
-            repository=repo,
-            pull_request=pr,
-            comment=comment,
-            user_login=user_login,
-            actor_login=actor_login,
-            comment_action=comment_action,
-        )
-        if not approval_ok:
-            return
-        else:
-            pass
         current_labels, requested_labels, final_labels = planned
+        is_lint_only_request = requested_labels == frozenset({RUN_LINT_ONLY_LABEL})
+        if is_lint_only_request:
+            if not validate_command_comment(
+                pr,
+                comment,
+                user_login,
+                actor_login,
+                comment_action,
+            ):
+                return
+            else:
+                pass
+        else:
+            approval_ok = approve_pull_request_ci(
+                repository=repo,
+                pull_request=pr,
+                comment=comment,
+                user_login=user_login,
+                actor_login=actor_login,
+                comment_action=comment_action,
+            )
+            if not approval_ok:
+                return
+            else:
+                pass
         apply_requested_labels(
             pr,
             comment,
@@ -1090,7 +1162,17 @@ def main() -> None:
         time.sleep(5)
         pr.update()
         labels = frozenset(label.name for label in pr.get_labels())
-        workflows_to_rerun = select_workflows(labels)
+        if is_lint_only_request:
+            if is_lint_only_selection(labels):
+                workflows_to_rerun = frozenset({OMNI_CI_WORKFLOW})
+            else:
+                comment.create_reaction("+1")
+                pr.create_issue_comment(
+                    "Applied lint-only selection. Existing hardware targets are not authorized or rerun by a lint-only request; use /approve-ci or /tag-and-rerun-ci with a hardware target to run them."
+                )
+                return
+        else:
+            workflows_to_rerun = select_workflows(labels)
         if not workflows_to_rerun:
             comment.create_reaction("+1")
             return
@@ -1100,6 +1182,7 @@ def main() -> None:
             repo,
             pr,
             full_rerun_workflows=workflows_to_rerun,
+            allow_lint_only_omni_rerun=is_lint_only_request,
         )
         if outcome.rerun_count > 0:
             if outcome.rejection_reasons:

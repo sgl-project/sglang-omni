@@ -270,6 +270,11 @@ def select_workflows(labels: frozenset[str]) -> frozenset[str]:
         return stage_workflows
 
 
+def is_lint_only_selection(labels: frozenset[str]) -> bool:
+    """Whether lint is the only selected CI work, so no protected stage runs."""
+    return RUN_LINT_ONLY_LABEL in labels and not select_workflows(labels)
+
+
 def build_labels_by_target() -> dict[str, frozenset[str]]:
     """The labels that each /tag-and-rerun-ci target adds."""
     labels_by_target: dict[str, frozenset[str]] = {

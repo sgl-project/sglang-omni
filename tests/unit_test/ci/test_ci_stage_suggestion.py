@@ -151,11 +151,11 @@ class RecordingGithub:
         if path == f"/pulls/{PULL_REQUEST_NUMBER}":
             return self.pull_request_payload()
         elif path == f"/issues/{PULL_REQUEST_NUMBER}/events":
-            if "ci-approved" in self.labels:
+            if "approved-to-run-ci" in self.labels:
                 return [
                     {
                         "event": "labeled",
-                        "label": {"name": "ci-approved"},
+                        "label": {"name": "approved-to-run-ci"},
                         "actor": {"login": self.approval_actor},
                     }
                 ]
@@ -353,7 +353,7 @@ def test_fork_pull_request_with_stage_label_and_no_ci_approved_prompts_for_appro
     assert method == "POST"
     assert endpoint == f"repos/{REPOSITORY}/issues/{PULL_REQUEST_NUMBER}/comments"
     assert "/approve-ci" in written_body
-    assert "ci-approved" in written_body
+    assert "approved-to-run-ci" in written_body
     assert "All set." not in written_body
 
 
@@ -366,7 +366,7 @@ def test_unauthorized_ci_approved_label_on_fork_prompts_for_authorized_approval(
         comments=[
             {"id": 5, "body": f"{MARKER}\nstale", "login": "github-actions[bot]"}
         ],
-        labels=["ci-approved", "run-whisper-large-v3"],
+        labels=["approved-to-run-ci", "run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
         head_repository_full_name=FORK_REPOSITORY,
         approval_actor=TRIAGE_LOGIN,
@@ -445,7 +445,7 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
                 "login": "github-actions[bot]",
             }
         ],
-        labels=["ci-approved", "run-whisper-large-v3"],
+        labels=["approved-to-run-ci", "run-whisper-large-v3"],
         changed_paths=[WHISPER_PATH],
         head_repository_full_name=FORK_REPOSITORY,
         approval_actor="github-actions[bot]",
@@ -525,7 +525,7 @@ def test_voxt_go_workflow_needs_mac_label_without_hardware_approval(
         [".github/workflows/voxtnew-ci.yaml"], frozenset(), PULL_REQUEST_NUMBER, False
     )
     assert body and "`run-mac-ci`" in body and "Ubuntu" in body
-    assert "run-lint-only" not in body and "ci-approved" not in body
+    assert "run-lint-only" not in body and "approved-to-run-ci" not in body
     assert "/approve-ci" not in body
 
 
@@ -536,7 +536,7 @@ def test_invalid_fork_approval_is_visible_before_target_selection(
 ) -> None:
     github = RecordingGithub(
         [],
-        labels=["ci-approved"],
+        labels=["approved-to-run-ci"],
         changed_paths=[WHISPER_PATH],
         approval_actor=TRIAGE_LOGIN,
     )
@@ -609,7 +609,7 @@ def test_voxt_docs_only_pull_request_with_ci_approved_does_not_prompt_for_target
 ) -> None:
     recording_github = RecordingGithub(
         comments=[],
-        labels=["ci-approved"],
+        labels=["approved-to-run-ci"],
         changed_paths=[VOXT_DOCS_PATH],
         head_repository_full_name=FORK_REPOSITORY,
         approval_actor="github-actions[bot]",
@@ -691,7 +691,7 @@ def test_uppercase_voxt_markdown_with_ci_approved_still_prompts_for_mac_target(
 ) -> None:
     recording_github = RecordingGithub(
         comments=[],
-        labels=["ci-approved"],
+        labels=["approved-to-run-ci"],
         changed_paths=[VOXT_UPPERCASE_DOCS_PATH],
         head_repository_full_name=FORK_REPOSITORY,
         approval_actor="github-actions[bot]",
@@ -731,7 +731,7 @@ def test_removing_last_target_label_on_unapproved_fork_does_not_report_all_set(
     assert "All set." not in written_body
 
 
-@pytest.mark.parametrize("approval_labels", [[], ["ci-approved"]])
+@pytest.mark.parametrize("approval_labels", [[], ["approved-to-run-ci"]])
 def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
     approval_labels: list[str],
     suggester: ModuleType,
@@ -823,7 +823,7 @@ def test_unapproved_fork_gets_only_a_comment_with_manual_label_choices(
         word for word in body.split("`") if word.startswith("run-")
     } == expected_labels
     assert "/tag-" not in body and "/approve-ci" not in body
-    assert ("ci-approved" in body) == ("run-lint-only" not in expected_labels)
+    assert ("approved-to-run-ci" in body) == ("run-lint-only" not in expected_labels)
     assert ("H100" in body) == bool(
         expected_labels - {"run-lint-only", "run-mac-ci", "run-mac-metal-ci"}
     )
