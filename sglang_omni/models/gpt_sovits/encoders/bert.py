@@ -54,7 +54,7 @@ class ChineseBertEncoder:
     @CUDNN_ATTENTION_OFF
     @torch.no_grad()
     def phone_features(self, segments: list[TextSegment]) -> torch.Tensor:
-        """[hidden_size, total_phones] float32: BERT features for Chinese segments, zeros otherwise."""
+        """Return [hidden_size, total_phones] in BERT's dtype, with zeros for non-Chinese segments."""
         config = self.model.config
         chinese_indices = [
             index for index, segment in enumerate(segments) if segment.language == "zh"
@@ -63,7 +63,7 @@ class ChineseBertEncoder:
             return torch.zeros(
                 config.hidden_size,
                 sum(len(s.phone_ids) for s in segments),
-                dtype=torch.float32,
+                dtype=self.model.dtype,
                 device=self.device,
             )
         elif self.fast_encoder is not None:
@@ -112,9 +112,7 @@ class ChineseBertEncoder:
                 assert word_to_phone_counts is not None
                 assert len(word_to_phone_counts) == len(segment.normalized_text)
                 assert lengths[row] >= len(word_to_phone_counts) + 2
-                character_features = hidden[
-                    row, 1 : 1 + len(word_to_phone_counts)
-                ].float()
+                character_features = hidden[row, 1 : 1 + len(word_to_phone_counts)]
                 features[index] = torch.repeat_interleave(
                     character_features,
                     torch.tensor(word_to_phone_counts).to(
@@ -131,7 +129,7 @@ class ChineseBertEncoder:
                     else torch.zeros(
                         config.hidden_size,
                         len(segment.phone_ids),
-                        dtype=torch.float32,
+                        dtype=self.model.dtype,
                         device=self.device,
                     )
                 )
@@ -206,16 +204,12 @@ class ChineseBertEncoder:
         gather_index_tensor = host_int64_tensor(gather_positions).to(
             self.device, non_blocking=True
         )
-        gathered_features = flat_hidden_states.index_select(
-            0, gather_index_tensor
-        ).float()
+        gathered_features = flat_hidden_states.index_select(0, gather_index_tensor)
         if not has_non_chinese:
             return gathered_features.T.contiguous()
         else:
-            output = torch.zeros(
-                (total_phone_count, config.hidden_size),
-                dtype=torch.float32,
-                device=self.device,
+            output = gathered_features.new_zeros(
+                (total_phone_count, config.hidden_size)
             )
             destination_index_tensor = host_int64_tensor(destination_positions).to(
                 self.device, non_blocking=True

@@ -70,7 +70,7 @@ PREFILL_TOKEN_CAPACITIES = (320, 384)
 class TextToSemanticState:
     """One sentence of a speech request, with its own sampling history and stop condition.
 
-    phone_ids [phones] are the prompt text's phones then the target text's, bert_features [bert_feature_size, phones] float32, prompt_semantic_ids [codes] the reference clip's semantic ids. The engine fills semantic_ids [codes] and finish_reason.
+    phone_ids [phones] are the prompt text's phones then the target text's. bert_features [bert_feature_size, phones] retain BERT's dtype. prompt_semantic_ids [codes] are the reference clip's semantic ids. The engine fills semantic_ids [codes] and finish_reason.
     """
 
     phone_ids: torch.Tensor

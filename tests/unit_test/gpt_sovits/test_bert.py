@@ -98,6 +98,44 @@ def encoder() -> ChineseBertEncoder:
     )
 
 
+@pytest.mark.parametrize(
+    "dtype,packed",
+    [
+        (torch.float16, False),
+        (torch.bfloat16, False),
+        (torch.float32, False),
+        (torch.float16, True),
+    ],
+)
+@torch.no_grad()
+def test_phone_features_preserve_bert_dtype(
+    encoder: ChineseBertEncoder, dtype: torch.dtype, packed: bool
+) -> None:
+    """Expanding characters and inserting English zeros used to promote half precision to float32."""
+    encoder.model.to(dtype)
+    chinese = chinese_segment("好。", [2, 1])
+    english = TextSegment(
+        language="en", normalized_text="hi", phone_ids=[7, 8], word_to_phone_counts=None
+    )
+    ids = encoder.tokenizer.encode(chinese.normalized_text).ids
+    hidden = encoder.model(input_ids=torch.tensor([ids])).last_hidden_state[0]
+    if packed:
+        encoder.fast_encoder = Mock(spec=FastBertEncoder)
+        encoder.fast_encoder.encode_packed.return_value = (hidden, [0])
+    else:
+        pass
+    repeated = hidden[[1, 1, 2]].T
+    zeros = torch.zeros(encoder.model.config.hidden_size, 2, dtype=dtype)
+    for spans, expected in (
+        ([chinese], repeated),
+        ([english], zeros),
+        ([english, chinese], torch.cat([zeros, repeated], dim=1)),
+    ):
+        torch.testing.assert_close(
+            encoder.phone_features(spans), expected, atol=0, rtol=0
+        )
+
+
 def test_bert_batches_unequal_chinese_spans_and_skips_english(
     encoder: ChineseBertEncoder,
 ) -> None:

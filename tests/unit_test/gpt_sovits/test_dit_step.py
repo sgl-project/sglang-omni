@@ -154,8 +154,11 @@ def test_rotary_kernel_changes_only_the_leading_query_and_key(frames: int) -> No
 @pytest.mark.skipif(
     not torch.cuda.is_available()
     or torch.version.hip is not None
-    or torch.cuda.get_device_capability()[0] != 9,
-    reason="Hopper FP8 projections required",
+    or (
+        torch.cuda.get_device_capability() != (8, 9)
+        and torch.cuda.get_device_capability()[0] != 9
+    ),
+    reason="Ada or Hopper FP8 projections required",
 )
 @torch.inference_mode()
 def test_fp8_projection_is_limited_to_the_middle_graph_blocks(

@@ -190,9 +190,12 @@ class SoVITSV5Synthesizer(SemanticCodec):
         model.load_state_dict(weights)
         model.cfm.to(dtype=dtype)
         use_graphs = supports_v5_block_graphs(device, dtype)
-        model.cfm.estimator.fuse_projections(
-            fp8=use_graphs and torch.cuda.get_device_capability(device)[0] == 9
-        )
+        if use_graphs:
+            major, minor = torch.cuda.get_device_capability(device)
+            use_fp8 = major == 9 or (major, minor) == (8, 9)
+        else:
+            use_fp8 = False
+        model.cfm.estimator.fuse_projections(fp8=use_fp8)
         model.eval().requires_grad_(False)
         if use_graphs:
             # note (XXXXRT666): keeping the mel projection and first upsampling stage in float32 preserved at least 54 dB SNR on the H200 speech samples.

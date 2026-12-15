@@ -282,7 +282,7 @@ def parse_request(
 
 @dataclass(frozen=True, kw_only=True)
 class PromptFeatures:
-    """The reference transcript's phone ids and their BERT features [bert_feature_size, phones] float32."""
+    """The reference transcript's phone ids and their features [bert_feature_size, phones] in BERT's dtype."""
 
     phone_ids: tuple[int, ...]
     bert_features: torch.Tensor
