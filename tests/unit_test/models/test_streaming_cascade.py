@@ -104,6 +104,7 @@ from sglang_omni.proto.streams import (
     REPLY_HEARD,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_SYNTHESIZED,
     SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
@@ -1910,8 +1911,8 @@ async def test_openai_speech_flushes_each_reply_before_turn_done(backends):
     assert spoken == ["Hello world.", "Second sentence here", "Again"]
     labels = [control_type(o) or o.format for o in outputs]
     runs = [label for i, label in enumerate(labels) if i == 0 or labels[i - 1] != label]
-    assert runs == [PCM_F32, TURN_DONE] * 2
-    assert [o.turn for o in outputs if o.format == SESSION_CONTROL] == [1, 2]
+    assert runs == [PCM_F32, REPLY_SYNTHESIZED, TURN_DONE] * 2
+    assert [o.turn for o in outputs if o.format == SESSION_CONTROL] == [1, 1, 2, 2]
     samples = [
         np.frombuffer(o.payload, dtype="<f4") for o in outputs if o.modality == AUDIO
     ]

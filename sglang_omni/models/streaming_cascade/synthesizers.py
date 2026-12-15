@@ -34,6 +34,7 @@ from sglang_omni.proto.streams import (
     PCM_F32,
     REPLY_PROGRESS,
     REPLY_SENTENCE,
+    REPLY_SYNTHESIZED,
     REPLY_TRUNCATED,
     SPEECH_ERROR,
     SPOKEN_TEXT_END,
@@ -187,6 +188,8 @@ class TurnSpeaker(Replier):
                 fields[REPLY_TRUNCATED] = True
             else:
                 pass
+            # note (ratish): The turn.done reaches this node's readers only once the client has played the audio, and a node that renders from the audio places a reply shorter than its chunk when it knows no audio follows.
+            emit(control_chunk(REPLY_SYNTHESIZED, turn=turn))
             emit(control_chunk(TURN_DONE, turn=turn, **fields))
 
         async def speak_then_end(turn: int) -> None:
