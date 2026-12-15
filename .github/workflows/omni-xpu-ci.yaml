@@ -316,7 +316,7 @@ jobs:
         run: |
           set -euxo pipefail
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
-            bash -c "git config --global --add safe.directory /workspace/sglang-omni-pr && cp pyproject_xpu.toml pyproject.toml && pip install --no-cache-dir --no-deps --no-build-isolation -e ."
+            bash -c "git config --global --add safe.directory /workspace/sglang-omni-pr && cp pyproject_xpu.toml pyproject.toml && pip install --no-cache-dir --no-deps --no-build-isolation -e . && git checkout -- pyproject.toml"
 
       - name: Verify XPU state
         shell: bash
@@ -339,6 +339,7 @@ jobs:
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/xpu/test_device_layer.py \
               tests/unit_test/xpu/test_fishaudio_s2_pro.py \
+              tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_registers_the_default_entry_points \
               tests/unit_test/miburi/test_miburi_gesture_xpu.py \
               tests/unit_test/models/test_ellsa2_xpu.py \
               tests/unit_test/benchmarks/test_ellsa2_parity.py \
