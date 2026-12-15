@@ -265,7 +265,8 @@ class SpeechVideoHooks(SessionHooks):
             ):
                 logger.error(f"preparing {session_identity} failed", exc_info=error)
                 session.error = error
-                session.unreported_error = error
+                # note (ratish): A chunk already taken renders from the failed preparation and reports the failure itself.
+                session.unreported_error = None if session.is_rendering else error
             else:
                 pass
             self.wake.notify_all()

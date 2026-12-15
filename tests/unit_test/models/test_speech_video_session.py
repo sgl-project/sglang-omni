@@ -3,6 +3,7 @@
 import base64
 import io
 import threading
+from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
 
@@ -892,6 +893,47 @@ def test_a_failed_preparation_fails_its_session_at_its_next_audio():
         session.user(200)
         assert len(session.errors) == 1
         assert renderer.windows == [] and session.outputs == []
+    finally:
+        stop(session.hooks, renderer)
+
+
+class HeldFuture(Future):
+    """A Future whose done callbacks the test runs, and whose result the render thread waits for until the test lets it go."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.callbacks: list[Callable[[Future[RendererState]], None]] = []
+        self.is_taken = threading.Event()
+        self.is_released = threading.Event()
+
+    def add_done_callback(self, fn: Callable[[Future[RendererState]], None]) -> None:
+        self.callbacks.append(fn)
+
+    def result(self, timeout: float | None = None) -> RendererState:
+        self.is_taken.set()
+        assert self.is_released.wait(WAIT_S)
+        return super().result(timeout)
+
+
+def test_a_preparation_that_fails_as_its_first_chunk_is_taken_is_reported_once():
+    """The failure reaches the Session once when the preparation's callback and an append both run between the render thread taking the first chunk and failing on it."""
+    renderer = PreparingRenderer()
+    renderer.prepared = HeldFuture()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.speech(500, turn=1)
+        renderer.prepared.set_exception(RuntimeError("no portrait"))
+        session.user(200)
+        assert renderer.prepared.is_taken.wait(WAIT_S)
+        for callback in renderer.prepared.callbacks:
+            callback(renderer.prepared)
+        session.user(300)
+        assert session.errors == []
+        renderer.prepared.is_released.set()
+        session.wait_for(lambda: len(session.errors) == 1)
+        session.user(400)
+        assert [str(error) for error in session.errors] == ["no portrait"]
     finally:
         stop(session.hooks, renderer)
 
