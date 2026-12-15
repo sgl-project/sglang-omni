@@ -8,7 +8,11 @@ import pytest
 import torch
 
 from sglang_omni.models.minicpm_o.components.tts_runtime import CODEC_CHUNK_SIZE
-from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexWindow
+from sglang_omni.models.minicpm_o.native_config import (
+    DEFAULT_SPEECH_SETTINGS,
+    MiniCPMODuplexWindow,
+)
+from sglang_omni.models.minicpm_o.native_stages import SpeechHooks
 from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
 from sglang_omni.models.minicpm_o.talker_session import TalkerAdapter
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
@@ -331,3 +335,118 @@ def test_the_vocoder_passes_unit_counts_on_and_none_on_a_previous_turn_end() -> 
         None,
         counts(160, 4, len(SPEAKING_TOKENS)),
     ]
+
+
+@pytest.mark.parametrize("stream_decode_chunks", [False, True])
+def test_a_unit_vocoded_in_partial_chunks_is_counted_once(
+    stream_decode_chunks: bool,
+) -> None:
+    """With partial audio, a unit's voice arrives in several chunks, and only its final chunk carries the unit's counts."""
+    hooks = SpeechHooks(
+        open_runtime([]),
+        b"voice",
+        gather_window_ms=DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+        stream_decode_chunks=stream_decode_chunks,
+    )
+    session_identity = SessionIdentity("s")
+    hooks.open(session_identity, SimpleNamespace(params={}))
+    converter = OutputConverter()
+    for seq, (context, text) in enumerate([(100, 3), (130, 2)]):
+        chunks: list[TimedChunk] = []
+        append = speech_append(
+            session_identity,
+            chunks,
+            codec_tokens=list(range(2 * CODEC_CHUNK_SIZE)),
+            is_listen=False,
+        )
+        append.payload.data.update(context_tokens=context, text_tokens=text)
+        hooks.append_batch([append])
+        assert [chunk.payload["usage"] for chunk in chunks] == [None] * (
+            len(chunks) - 1
+        ) + [counts(context, text, 2 * CODEC_CHUNK_SIZE)]
+        assert (len(chunks) > 1) is stream_decode_chunks
+        for chunk in chunks:
+            converter(
+                OutputChunk(
+                    session_identity,
+                    seq,
+                    seq,
+                    chunk.modality,
+                    chunk.t_start_ms,
+                    chunk.duration_ms,
+                    chunk.payload,
+                    None,
+                    eos=chunk.eos,
+                    turn=chunk.turn,
+                )
+            )
+    reply = converter.reply
+    assert (reply.input_tokens, reply.text_tokens, reply.audio_tokens) == (
+        130,
+        5,
+        4 * CODEC_CHUNK_SIZE,
+    )
+
+
+def test_a_unit_whose_final_chunk_has_no_audio_is_still_counted() -> None:
+    """When the vocoder's last round for a unit decodes no audio, the unit's final chunk is empty but still carries its counts."""
+    runtime = open_runtime([])
+    stream_batch = runtime.token2wav.stream_batch
+    decode_calls = []
+
+    def stream_batch_without_last_round_audio(chunks):
+        decode_calls.append(len(chunks))
+        results = stream_batch(chunks)
+        if len(decode_calls) % 2 == 0:
+            # note (panxyz123): Each unit below decodes in two rounds, so every second call is a unit's last round.
+            return [(b"", caches) for _, caches in results]
+        else:
+            return results
+
+    runtime.token2wav.stream_batch = stream_batch_without_last_round_audio
+    hooks = SpeechHooks(
+        runtime,
+        b"voice",
+        gather_window_ms=DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+        stream_decode_chunks=True,
+    )
+    session_identity = SessionIdentity("s")
+    hooks.open(session_identity, SimpleNamespace(params={}))
+    converter = OutputConverter()
+    for seq, (context, text) in enumerate([(100, 3), (130, 2)]):
+        chunks: list[TimedChunk] = []
+        append = speech_append(
+            session_identity,
+            chunks,
+            codec_tokens=list(range(2 * CODEC_CHUNK_SIZE)),
+            is_listen=False,
+        )
+        append.payload.data.update(context_tokens=context, text_tokens=text)
+        hooks.append_batch([append])
+        partial, final = chunks
+        assert partial.payload["is_partial_unit"] and partial.payload["pcm"]
+        assert not final.payload["is_partial_unit"]
+        assert (final.payload["pcm"], final.payload["text"]) == (b"", "")
+        assert final.payload["usage"] == counts(context, text, 2 * CODEC_CHUNK_SIZE)
+        for chunk in chunks:
+            converter(
+                OutputChunk(
+                    session_identity,
+                    seq,
+                    seq,
+                    chunk.modality,
+                    chunk.t_start_ms,
+                    chunk.duration_ms,
+                    chunk.payload,
+                    None,
+                    eos=chunk.eos,
+                    turn=chunk.turn,
+                )
+            )
+    reply = converter.reply
+    assert reply.response_id.endswith("-response-0")
+    assert (reply.input_tokens, reply.text_tokens, reply.audio_tokens) == (
+        130,
+        5,
+        4 * CODEC_CHUNK_SIZE,
+    )
