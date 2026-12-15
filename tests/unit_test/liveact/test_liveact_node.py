@@ -390,7 +390,7 @@ def test_the_stage_stops_when_the_other_gpus_process_exits(monkeypatch):
     watcher.join(5)
     assert not watcher.is_alive() and not stopped.is_set()
     with pytest.raises(RuntimeError, match="closing"):
-        liveact.render(
+        liveact.render_jpegs(
             LiveActState(generator_state=torch.zeros(1), is_first=False, session=2),
             np.zeros(1, dtype=np.float32),
         )

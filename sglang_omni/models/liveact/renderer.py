@@ -272,6 +272,7 @@ class LiveActRenderer(ChunkRenderer):
     def close(self) -> None:
         # note (ratish): The stop is a step of its own on the device thread, so a chunk being rendered ends on every GPU first.
         self.device_thread.submit(self.stop_followers).result()
+        self.device_thread.shutdown()
         for process, _ in self.followers:
             process.join(FOLLOWER_EXIT_TIMEOUT_S)
 
