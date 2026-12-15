@@ -12,6 +12,10 @@ from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, Forw
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.model_runner.prefill_inputs import (
+    OmniPrefillInputs,
+    attach_omni_prefill_inputs,
+)
 from sglang_omni.models.dots_tts.flow_head import DotsFlowStep
 from sglang_omni.models.dots_tts.request_builders import (
     DotsFlowResume,
@@ -30,7 +34,7 @@ else:
 
 @dataclass
 class DotsFlowLaunchBuf:
-    """Acoustic-tail launch payload; finish is applied in _resolve_flow_finish."""
+    """Acoustic-tail launch payload; finish is applied in resolve_flow_finish."""
 
     data_rows: list[DotsTTSSGLangRequestData]
     steps: list[DotsFlowStep]
@@ -54,7 +58,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del schedule_batch
         if not requests:
             return
         else:
@@ -131,7 +134,9 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                 else:
                     pass
                 rows.append(torch.cat(request_rows, dim=0))
-            forward_batch.input_embeds = torch.cat(rows, dim=0)
+            attach_omni_prefill_inputs(
+                forward_batch, OmniPrefillInputs(input_embeds=torch.cat(rows, dim=0))
+            )
         except BaseException:
             for request_id, data in materialized:
                 self.request_data.pop(request_id, None)
@@ -146,7 +151,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         *,
         is_lookahead: bool = False,
     ) -> None:
-        del schedule_batch, is_lookahead
         if not requests:
             return
         else:
@@ -179,17 +183,11 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
     def requested_capture_hidden_mode_prefill(
         self, schedule_batch: ScheduleBatch | None, requests: list[SchedulerRequest]
     ) -> CaptureHiddenMode:
-        del schedule_batch, requests
-        from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
-
         return CaptureHiddenMode.FULL
 
     def requested_capture_hidden_mode_decode(
         self, schedule_batch: ScheduleBatch | None, requests: list[SchedulerRequest]
     ) -> CaptureHiddenMode:
-        del schedule_batch, requests
-        from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
-
         # note (luojiaxuan): decode runs one token per request, so FULL and LAST return the same
         # rows. The decode CUDA graph is captured with FULL (via
         # enable_return_hidden_states) and load_batch raises when a batch requests
@@ -207,8 +205,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del forward_batch
-        if bool(getattr(schedule_batch, "is_prefill_only", False)):
+        if schedule_batch is not None and schedule_batch.is_prefill_only:
             return
         else:
             pass
@@ -276,7 +273,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         forward_batch: ForwardBatch | None,
         requests: list[SchedulerRequest],
     ) -> DotsFlowLaunchBuf | None:
-        del forward_batch
         if not requests:
             return None
         else:
@@ -300,7 +296,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del result, forward_batch, schedule_batch, requests
         self.resolve_flow_finish(launch_buf)
 
     def launch_flow_batch(
@@ -369,12 +364,11 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
 
     @staticmethod
     def hidden_states(result: GenerationBatchResult | None) -> torch.Tensor:
-        logits_output = getattr(result, "logits_output", None)
-        hidden = getattr(logits_output, "hidden_states", None)
-        if hidden is None:
-            hidden = getattr(result, "hidden_states", None)
-        else:
-            pass
+        hidden = (
+            result.logits_output.hidden_states
+            if result is not None and result.logits_output is not None
+            else None
+        )
         if not isinstance(hidden, torch.Tensor):
             raise RuntimeError("dots.tts SGLang forward did not return hidden states")
         else:
