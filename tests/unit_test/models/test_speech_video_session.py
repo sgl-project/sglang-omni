@@ -825,6 +825,32 @@ def test_a_session_whose_avatar_is_malformed_is_refused_at_its_open(avatar):
         )
 
 
+def shaped_picture(width: int, height: int) -> dict[str, object]:
+    output = io.BytesIO()
+    Image.new("RGB", (width, height)).save(output, format="PNG")
+    return {"media_type": "image/png", "data": output.getvalue()}
+
+
+@pytest.mark.parametrize("size", [(401, 100), (100, 401), (4000, 25)])
+def test_an_avatar_picture_with_one_side_over_4_times_the_other_is_refused_at_its_open(
+    size,
+):
+    """A picture a stage would scale to many times its own size to cover its frame is refused by its shape, inside the byte and pixel limits."""
+    with pytest.raises(ValueError, match="longer side"):
+        SessionSettings.from_request(
+            OmniRequest(None, params={"avatar": {"image": shaped_picture(*size)}}),
+            ("image",),
+        )
+
+
+def test_an_avatar_picture_with_one_side_4_times_the_other_is_taken():
+    image = shaped_picture(400, 100)
+    settings = SessionSettings.from_request(
+        OmniRequest(None, params={"avatar": {"image": image}}), ("image",)
+    )
+    assert settings.image == image["data"]
+
+
 def test_a_session_that_sets_an_avatar_field_its_stage_does_not_render_by_is_refused_at_its_open():
     """A stage that renders by no avatar field refuses a Session that sets a valid picture, and opens one that sets no avatar."""
     renderer = ScriptedRenderer()

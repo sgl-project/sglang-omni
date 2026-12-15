@@ -13,6 +13,8 @@ AVATAR_IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
 # Note (Junnan Li): A node scales the picture down to its frame, so the limits only have to hold a phone camera's photo.
 MAX_AVATAR_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_AVATAR_IMAGE_PIXELS = 50_000_000
+# note (ratish): A stage scales a picture to cover its frame before it crops it, so a picture with one side many times the other would be scaled to many times its own size.
+MAX_AVATAR_IMAGE_ASPECT_RATIO = 4
 # note (ratish): T5 reads at most 512 tokens of a prompt, so a longer one only costs its encoding.
 MAX_AVATAR_PROMPT_CHARACTERS = 2000
 # note (ratish): torch.Generator.manual_seed raises on a larger seed, which on two GPUs ends the other GPU's process.
@@ -33,6 +35,13 @@ def check_avatar_image(image: bytes, media_type: str) -> bytes:
         ) as picture:
             if picture.width * picture.height > MAX_AVATAR_IMAGE_PIXELS:
                 raise ValueError("avatar image exceeds pixel limit")
+            elif (
+                max(picture.width, picture.height)
+                > min(picture.width, picture.height) * MAX_AVATAR_IMAGE_ASPECT_RATIO
+            ):
+                raise ValueError(
+                    f"avatar image's longer side exceeds {MAX_AVATAR_IMAGE_ASPECT_RATIO} times its shorter side"
+                )
             else:
                 picture.load()
     except (OSError, Image.DecompressionBombError) as exc:
@@ -80,6 +89,7 @@ def params_without_avatar_image(params: dict[str, object]) -> dict[str, object]:
 __all__ = [
     "AVATAR_IMAGE_FORMATS",
     "AvatarSetting",
+    "MAX_AVATAR_IMAGE_ASPECT_RATIO",
     "MAX_AVATAR_IMAGE_BYTES",
     "MAX_AVATAR_IMAGE_PIXELS",
     "MAX_AVATAR_PROMPT_CHARACTERS",
