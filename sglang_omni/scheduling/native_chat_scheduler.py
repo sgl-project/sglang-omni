@@ -360,7 +360,7 @@ def warm_up(
         pass
 
 
-class NativeEngineScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
+class NativeChatScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
     """Submit every request to the native engine loop and let SRT own admission.
 
     Each request becomes one coroutine on the Engine event loop. No worker
@@ -371,6 +371,8 @@ class NativeEngineScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload])
     def __init__(
         self,
         engine: Engine,
+        serving_chat: OpenAIServingChat,
+        request_type: type[ChatCompletionRequest],
         stage_name: str,
         max_concurrency: int | None = None,
         device: int | None = None,
@@ -378,7 +380,12 @@ class NativeEngineScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload])
         self.engine = engine
         self.stage_name = stage_name
         self.device = device
+        self.serving_chat = serving_chat
+        self.request_type = request_type
         self.native_lock = threading.Lock()
+        # Remote media fetched under a domain allowlist keeps native's size cap.
+        max_media_mb = getattr(engine.server_args, "media_url_max_file_size_mb", 0)
+        self.max_media_bytes = max_media_mb * 1024 * 1024 if max_media_mb else None
         self.closed = False
         self.ready = threading.Event()
         if engine.loop.is_running():
@@ -430,63 +437,6 @@ class NativeEngineScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload])
             return asyncio.run_coroutine_threadsafe(
                 self.complete(payload), self.engine.loop
             )
-
-    async def complete(self, payload: StagePayload) -> StagePayload:
-        raise NotImplementedError
-
-    async def cancel_native_tasks(self) -> None:
-        self.engine.tokenizer_manager.abort_request(abort_all=True)
-        tasks = [
-            task for task in asyncio.all_tasks() if task is not asyncio.current_task()
-        ]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-    def stop(self) -> None:
-        super().stop()
-        with self.native_lock:
-            if self.closed:
-                return
-            else:
-                pass
-            self.closed = True
-        with self.lock:
-            futures = list(self.pending.values())
-        for future in futures:
-            future.cancel()
-        try:
-            asyncio.run_coroutine_threadsafe(
-                self.cancel_native_tasks(), self.engine.loop
-            ).result(timeout=10)
-        finally:
-            try:
-                self.engine.shutdown()
-            finally:
-                self.engine.loop.call_soon_threadsafe(self.engine.loop.stop)
-                self.loop_thread.join(timeout=5)
-                if self.loop_thread.is_alive():
-                    raise RuntimeError("The native tokenizer event loop did not stop")
-                else:
-                    pass
-                self.engine.loop.close()
-
-
-class NativeChatScheduler(NativeEngineScheduler):
-    def __init__(
-        self,
-        engine: Engine,
-        serving_chat: OpenAIServingChat,
-        request_type: type[ChatCompletionRequest],
-        stage_name: str,
-        max_concurrency: int | None = None,
-        device: int | None = None,
-    ):
-        self.serving_chat = serving_chat
-        self.request_type = request_type
-        max_media_mb = getattr(engine.server_args, "media_url_max_file_size_mb", 0)
-        self.max_media_bytes = max_media_mb * 1024 * 1024 if max_media_mb else None
-        super().__init__(engine, stage_name, max_concurrency, device)
 
     async def complete(self, payload: StagePayload) -> StagePayload:
         fetched: list[Path] = []
@@ -591,6 +541,43 @@ class NativeChatScheduler(NativeEngineScheduler):
             logger.warning("Native chat request %s failed: %s", request_id, exc)
         else:
             super().log_failure(request_id, exc)
+
+    async def cancel_native_tasks(self) -> None:
+        self.engine.tokenizer_manager.abort_request(abort_all=True)
+        tasks = [
+            task for task in asyncio.all_tasks() if task is not asyncio.current_task()
+        ]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def stop(self) -> None:
+        super().stop()
+        with self.native_lock:
+            if self.closed:
+                return
+            else:
+                pass
+            self.closed = True
+        with self.lock:
+            futures = list(self.pending.values())
+        for future in futures:
+            future.cancel()
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.cancel_native_tasks(), self.engine.loop
+            ).result(timeout=10)
+        finally:
+            try:
+                self.engine.shutdown()
+            finally:
+                self.engine.loop.call_soon_threadsafe(self.engine.loop.stop)
+                self.loop_thread.join(timeout=5)
+                if self.loop_thread.is_alive():
+                    raise RuntimeError("The native tokenizer event loop did not stop")
+                else:
+                    pass
+                self.engine.loop.close()
 
 
 def native_chat_server_kwargs(

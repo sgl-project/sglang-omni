@@ -17,6 +17,7 @@ from pydantic import (
 )
 from typing_extensions import NotRequired, Required, TypedDict
 
+from sglang_omni.audio.segmentation import MinimumSpeechDurationMs
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
     normalize_reference_wav,
@@ -61,6 +62,7 @@ class TurnDetectionConfig(TypedDict, total=False):
     threshold: float | None
     prefix_padding_ms: int | None
     silence_duration_ms: int | None
+    min_speech_duration_ms: MinimumSpeechDurationMs | None
     eagerness: str | None
     interrupt_response: bool
 
@@ -229,7 +231,6 @@ class GrantedCapabilities(TypedDict, total=False):
     native_full_duplex: bool
     proactive_output: bool
     turn_control: list[str | None]
-    supports_turn_detection_overrides: bool
     client_commit: bool
     input_modalities: list[str]
     output_modalities: list[str]

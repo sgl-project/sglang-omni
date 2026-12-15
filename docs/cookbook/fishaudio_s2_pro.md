@@ -4,6 +4,8 @@
 
 ## Prerequisites
 
+For Intel GPUs, use the [Intel XPU setup](#intel-xpu).
+
 S2-Pro uses the `fishaudio` extra for the Descript DAC codec. For a source install, follow the [CUDA source installation guide](../get_started/installation.md#from-source) to prepare the environment and clone the repository, then install the extra from the repository root.
 
 ```bash
@@ -209,6 +211,14 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 Once `/health` returns HTTP 200, use the same [synthesis](#synthesize-speech), [voice cloning](#voice-cloning) and [streaming](#streaming) requests. The CPU engine uses BF16 and eager decode. By default it allows 8 running requests and sizes the KV pool to `max_running_requests × context_length`, which gives 32,768 tokens with the 4,096-token context. An explicit `max_total_tokens` or `kv_cache_bytes` takes precedence.
 
 The CPU path was exercised on an AMX-capable Intel Xeon 6980P with the stage's CPU affinity restored. The current CPU engine can restrict the stage to one core after startup, which makes synthesis slow. See the [CPU affinity fix in #5147](https://github.com/sgl-project/sglang-omni/pull/5147).
+
+## Intel XPU
+
+Follow the [single-card S2-Pro recipe](../other_platforms/installation_xpu.md#fish-audio-s2-pro-text-to-speech-single-xpu) for the XPU environment, Descript codec dependencies and launch command. The recipe installs both Descript packages with `--no-deps` and supplies their runtime dependencies separately to avoid the outdated Protobuf constraint.
+
+S2-Pro defaults to BF16 and uses PyTorch SDPA for Fast-AR on XPU. Decode graphs and `torch.compile` are disabled by default. On a 24 GB Intel Arc Pro B60, the recipe sets `--tts_engine.engine.mem_fraction_static 0.55` to leave memory for the reference encoder and vocoder. An eight-second utterance ran out of memory at the default `0.85` on that card.
+
+After `/health` returns HTTP 200, use the [synthesis](#synthesize-speech), [voice cloning](#voice-cloning) and [streaming](#streaming) requests above.
 
 ## Next steps
 
