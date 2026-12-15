@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, TypeAdapter
 from pydantic.dataclasses import dataclass
 
-from sglang_omni.models.amphionlive.json_fields import optional_bool
+from sglang_omni.models.amphionlive.json_fields import read_bool
 from sglang_omni.utils.json import JsonValue
 
 BIAS_WINDOW = TypeAdapter(tuple[StrictInt, StrictInt])
@@ -29,11 +29,6 @@ YieldReadoutMode = Literal["real", "null", "either"]
 SUPPORTED_BACKBONE_MODEL_TYPES: tuple[ModelArchitectureType, ...] = (
     "qwen3_5_text",
     "qwen3",
-)
-SUPPORTED_YIELD_READOUT_MODES: tuple[YieldReadoutMode, ...] = (
-    "real",
-    "null",
-    "either",
 )
 
 
@@ -156,13 +151,15 @@ class AmphionLiveSpec:
         else:
             pass
 
-        banded = optional_bool(manifest, "yield_audio_banded", YieldAudioSpec.banded)
+        banded = read_bool(manifest, "yield_audio_banded", YieldAudioSpec.banded)
         audio_config = manifest.get("yield_audio_config")
         if audio_config is None:
             yield_audio = None
         elif isinstance(audio_config, dict):
             audio_settings = {
-                key: value for key, value in audio_config.items() if value is not None
+                setting_name: setting_value
+                for setting_name, setting_value in audio_config.items()
+                if setting_value is not None
             }
             audio_settings["banded"] = banded
             yield_audio = YieldAudioSpec(**audio_settings)
@@ -183,9 +180,9 @@ class AmphionLiveSpec:
             pass
 
         settings = {
-            key: value
-            for key, value in manifest.items()
-            if value is not None or key == "att_context_size"
+            setting_name: setting_value
+            for setting_name, setting_value in manifest.items()
+            if setting_value is not None or setting_name == "att_context_size"
         }
         settings.update(
             model_dir=resolved_dir, yield_audio=yield_audio, decode_preset=preset

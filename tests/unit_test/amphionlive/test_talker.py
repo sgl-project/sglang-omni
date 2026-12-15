@@ -16,6 +16,7 @@ from sglang_omni.models.amphionlive.talker_numerals import (
 )
 from sglang_omni.models.amphionlive.talker_session import SpeechAdapter
 from sglang_omni.models.amphionlive.talker_utils import (
+    AUDIO_GEN_START_TOKEN,
     DOTS_SAMPLE_RATE_HZ,
     TEXT_COND_END_TOKEN,
     LeadSilenceTrimmer,
@@ -57,7 +58,8 @@ def test_lead_silence_trimmer_budget_and_preroll() -> None:
     )
     silent_patch = torch.zeros(int(DOTS_SAMPLE_RATE_HZ * 0.16), dtype=torch.float32)
     assert trimmer.trim(silent_patch) is None
-    assert trimmer.trimmed_samples == silent_patch.numel()
+    untrimmed = trimmer.trim(silent_patch)
+    assert untrimmed is not None and torch.equal(untrimmed, silent_patch)
 
     trimmer_partial = LeadSilenceTrimmer(
         budget_samples=budget_samples, sample_rate_hz=DOTS_SAMPLE_RATE_HZ
@@ -66,11 +68,12 @@ def test_lead_silence_trimmer_budget_and_preroll() -> None:
     onset_patch[3000:] = 0.2
     trimmed = trimmer_partial.trim(onset_patch)
     assert trimmed is not None
-    assert trimmed.numel() == onset_patch.numel() - (3000 - DOTS_SAMPLE_RATE_HZ // 50)
+    assert torch.equal(trimmed[:960], torch.zeros(960))
+    assert torch.equal(trimmed[960:], onset_patch[3000:])
 
 
 @pytest.mark.parametrize(
-    "params",
+    "session_parameters",
     [
         {"decode": {"eos_threshold": -0.01}},
         {"eos_threshold": 1.01},
@@ -78,20 +81,27 @@ def test_lead_silence_trimmer_budget_and_preroll() -> None:
         {"decode": "invalid"},
     ],
 )
-def test_invalid_threshold_rejected_before_session_open(params: JsonObject) -> None:
+def test_invalid_threshold_rejected_before_session_open(
+    session_parameters: JsonObject,
+) -> None:
     tokenizer = Mock()
-    tokenizer.get_vocab.return_value = {TEXT_COND_END_TOKEN: 1}
+    tokenizer.get_vocab.return_value = {
+        TEXT_COND_END_TOKEN: 1,
+        AUDIO_GEN_START_TOKEN: 2,
+    }
     voices = Mock()
     adapter = SpeechAdapter(
         Mock(),
         tokenizer,
         voices,
         (),
-        use_number_words=True,
+        should_spell_numbers=True,
         default_voice=DEFAULT_VOICE,
         eos_threshold=0.5,
         ode_steps=10,
     )
     with pytest.raises(ValueError, match="eos_threshold|decode"):
-        adapter.open(SessionIdentity("invalid"), OmniRequest(None, params=params))
+        adapter.open(
+            SessionIdentity("invalid"), OmniRequest(None, params=session_parameters)
+        )
     voices.get_speaker_embedding.assert_not_called()

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import time
-from collections import Counter
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -45,12 +44,9 @@ def extract_last_hidden_rows(
 ) -> torch.Tensor:
     """Extract final token hidden states for selected requests without per-row host syncs."""
     raw_hidden = logits_output.hidden_states
-    if raw_hidden is None:
-        raise RuntimeError(
-            "AmphionLive Thinker requires CaptureHiddenMode.LAST hidden states"
-        )
-    else:
-        pass
+    assert (
+        raw_hidden is not None
+    ), "AmphionLive Thinker requires CaptureHiddenMode.LAST hidden states"
     if int(raw_hidden.shape[0]) == batch_size and row_indices == list(
         range(batch_size)
     ):
@@ -102,9 +98,7 @@ class AmphionLiveThinkerRunner(ThinkerInputsMixin, ThinkerPhasesMixin, ModelRunn
         self.header_last_token_id: int = layout.header_ids[-1]
         self.fusion_history_frames: int = max(0, spec.fusion_window_frames - 1)
         self.forward_start_seconds: float = 0.0
-        self.last_prefill_input_embeds: torch.Tensor | None = None
-        self.hybrid_single_token_graph_hits: int = 0
-        self.hybrid_graph_misses: Counter[str] = Counter()
+        self.last_prefill_input_embeddings: torch.Tensor | None = None
 
     def backbone_model(self) -> AmphionLiveBackboneModel:
         model = self.model
@@ -152,7 +146,7 @@ class AmphionLiveThinkerRunner(ThinkerInputsMixin, ThinkerPhasesMixin, ModelRunn
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> torch.Tensor:
-        self.backbone_model().set_decode_input_embeds(None)
+        self.backbone_model().set_decode_input_embeddings(None)
         backbone_ms = (time.perf_counter() - self.forward_start_seconds) * 1000.0
         logits_matrix = logits_output.next_token_logits
         batch_size = len(requests)
@@ -210,12 +204,12 @@ class AmphionLiveThinkerRunner(ThinkerInputsMixin, ThinkerPhasesMixin, ModelRunn
                 pass
             frame_argmax_tensor = frame_logits.argmax(dim=-1)
 
-            yield_start = time.perf_counter()
-            frame_hiddens = extract_last_hidden_rows(
+            yield_start_seconds = time.perf_counter()
+            frame_hidden_states = extract_last_hidden_rows(
                 logits_output, forward_batch, frame_row_indices, batch_size
             )
-            device = frame_hiddens.device
-            frame_encoders = torch.stack(
+            device = frame_hidden_states.device
+            encoder_frames = torch.stack(
                 [
                     unit_data.encoder_frame
                     for unit_data in frame_units
@@ -223,7 +217,7 @@ class AmphionLiveThinkerRunner(ThinkerInputsMixin, ThinkerPhasesMixin, ModelRunn
                 ],
                 dim=0,
             )
-            assert int(frame_encoders.shape[0]) == len(frame_units)
+            assert int(encoder_frames.shape[0]) == len(frame_units)
             text_frames = [not unit_data.is_closed_slot for unit_data in frame_units]
             audio_histories: list[torch.Tensor | None] = []
             readouts: list[YieldReadoutMode] = []
@@ -241,8 +235,8 @@ class AmphionLiveThinkerRunner(ThinkerInputsMixin, ThinkerPhasesMixin, ModelRunn
                 ),
             ):
                 batched_yield = self.heads.readout_yield_logits_batched(
-                    frame_hiddens,
-                    frame_encoders,
+                    frame_hidden_states,
+                    encoder_frames,
                     audio_histories=audio_histories,
                     text_frames=text_frames,
                     readouts=readouts,
@@ -251,7 +245,7 @@ class AmphionLiveThinkerRunner(ThinkerInputsMixin, ThinkerPhasesMixin, ModelRunn
                 yield_probability_tensor = batched_yield.selected_logits.sigmoid()
             frame_argmax_ids: list[int] = frame_argmax_tensor.tolist()
             yield_probabilities: list[float] = yield_probability_tensor.tolist()
-            batch_yield_ms = (time.perf_counter() - yield_start) * 1000.0
+            batch_yield_ms = (time.perf_counter() - yield_start_seconds) * 1000.0
             for frame_position, row_index in enumerate(frame_row_indices):
                 unit_data = units[row_index]
                 state = unit_data.session_state
@@ -311,9 +305,9 @@ class AmphionLiveThinkerRunner(ThinkerInputsMixin, ThinkerPhasesMixin, ModelRunn
                 next_token = self.spec.im_end_token_id
             sampled_token_ids[row_index] = next_token
         sampled_ids = torch.tensor(sampled_token_ids, dtype=torch.long, device="cpu")
-        sample_end = time.perf_counter()
+        sample_end_seconds = time.perf_counter()
         for unit_data in units:
-            unit_data.last_sample_time = sample_end
+            unit_data.last_sample_seconds = sample_end_seconds
         return sampled_ids
 
     def post_process_outputs(

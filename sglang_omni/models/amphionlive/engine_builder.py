@@ -12,16 +12,13 @@ from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
+from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.server_args import ServerArgs
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.amphionlive.config import (
-    DEFAULT_COALESCE_MS,
-    DEFAULT_ENABLE_CUDA_GRAPH,
-    DEFAULT_IDLE_PAUSE,
-    DEFAULT_MAX_SESSIONS,
     EXTRA_THINKER_REQUEST_SLOTS,
     QuantizationKind,
     thinker_server_defaults,
@@ -46,7 +43,6 @@ from sglang_omni.models.amphionlive.thinker_warmup import (
 )
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
-    CudaGraphBackend,
     get_decode_cuda_graph_max_bs,
     validate_generation_batch_policy,
 )
@@ -55,6 +51,7 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.utils.device import resolve_concrete_device
 
 DEFAULT_CONTEXT_LENGTH = 16384
+KV_TOKENS_PER_SESSION = 4096
 EngineOverrideValue = str | int | float | bool | list[int] | list[str] | None
 
 
@@ -73,7 +70,7 @@ def build_prefill_token_buckets(max_open_sessions: int) -> list[int]:
     )
 
 
-def build_hybrid_decode_cuda_graph_bs(max_batch_size: int) -> list[int]:
+def build_hybrid_decode_cuda_graph_batch_sizes(max_batch_size: int) -> list[int]:
     """Build decode graph buckets up to the maximum batch size."""
     target_cap = max(1, int(max_batch_size))
     candidates = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128)
@@ -100,17 +97,17 @@ class AmphionLiveThinkerEngineBuilder(
         self,
         spec: AmphionLiveSpec,
         *,
-        max_open_sessions: int = DEFAULT_MAX_SESSIONS,
-        idle_pause: bool = DEFAULT_IDLE_PAUSE,
-        quantization: QuantizationKind | None = None,
-        enable_prefill_cuda_graph: bool = DEFAULT_ENABLE_CUDA_GRAPH,
-        prefill_coalesce_wait_ms: float = DEFAULT_COALESCE_MS,
+        max_open_sessions: int,
+        idle_pause: bool,
+        quantization: QuantizationKind | None,
+        enable_prefill_cuda_graph: bool,
+        prefill_coalesce_wait_ms: float,
     ) -> None:
         self.spec: AmphionLiveSpec = spec
         self.max_open_sessions: int = max(1, int(max_open_sessions))
-        self.idle_pause: bool = bool(idle_pause)
+        self.idle_pause: bool = idle_pause
         self.quantization: QuantizationKind | None = quantization
-        self.enable_prefill_cuda_graph: bool = bool(enable_prefill_cuda_graph)
+        self.enable_prefill_cuda_graph: bool = enable_prefill_cuda_graph
         self.prefill_coalesce_wait_ms: float = max(0.0, float(prefill_coalesce_wait_ms))
         if spec.is_hybrid_backbone:
             self.model_arch_override = AMPHIONLIVE_QWEN35_ARCH
@@ -121,7 +118,9 @@ class AmphionLiveThinkerEngineBuilder(
         self, *, dtype: str
     ) -> dict[str, str | int | float | bool | list[int]]:
         # note (yutong): Colocated Perception and Talker stages share the GPU memory budget.
-        kv_token_budget = max(self.context_length, self.max_open_sessions * 4096)
+        kv_token_budget = max(
+            self.context_length, self.max_open_sessions * KV_TOKENS_PER_SESSION
+        )
         use_prefill_graph = (
             self.enable_prefill_cuda_graph and not self.spec.is_hybrid_backbone
         )
@@ -149,7 +148,7 @@ class AmphionLiveThinkerEngineBuilder(
             and not bool(overrides.get("disable_cuda_graph"))
             and "cuda_graph_bs" not in self.server_args_overrides
         ):
-            overrides["cuda_graph_bs"] = build_hybrid_decode_cuda_graph_bs(
+            overrides["cuda_graph_bs"] = build_hybrid_decode_cuda_graph_batch_sizes(
                 int(overrides["cuda_graph_max_bs"])
             )
         else:
@@ -180,14 +179,18 @@ class AmphionLiveThinkerEngineBuilder(
             int(maximum_decode_batch_size or 1),
         )
         assert isinstance(model, DecodeEmbeddingBufferMixin)
-        model.ensure_decode_embeds_buffer(target_slots)
+        model.ensure_decode_embeddings_buffer(target_slots)
 
     def validate_after_model_setup(
         self, model: torch.nn.Module, server_args: ServerArgs
     ) -> None:
         assert isinstance(model, DecodeEmbeddingBufferMixin)
-        buffer = model.decode_embeds_buffer
-        model_buffer_batch_size = int(buffer.shape[0]) if buffer is not None else None
+        decode_embedding_buffer = model.decode_embeddings_buffer
+        model_buffer_batch_size = (
+            int(decode_embedding_buffer.shape[0])
+            if decode_embedding_buffer is not None
+            else None
+        )
         validate_generation_batch_policy(
             model_name=self.model_name,
             server_args=server_args,
@@ -285,11 +288,11 @@ class AmphionLiveThinkerEngineBuilder(
         server_args: ServerArgs,
         model_config: ModelConfig,
     ) -> tuple[OmniScheduler[AmphionLiveUnitRequestData], AmphionLiveThinkerRunner]:
-        hidden_output_proc = SGLangOutputProcessor(capture_hidden=True)
+        hidden_output_processor = SGLangOutputProcessor(capture_hidden=True)
         return super().build_runtime(
             model_worker=model_worker,
             model=model,
-            output_proc=hidden_output_proc,
+            output_proc=hidden_output_processor,
             tree_cache=tree_cache,
             req_to_token_pool=req_to_token_pool,
             token_to_kv_pool_allocator=token_to_kv_pool_allocator,
@@ -301,14 +304,14 @@ class AmphionLiveThinkerEngineBuilder(
 def create_thinker_scheduler(
     model_path: str,
     *,
-    dtype: str = "bfloat16",
+    dtype: str,
     device: str | None = None,
     gpu_id: int | None = None,
-    max_open_sessions: int = DEFAULT_MAX_SESSIONS,
-    idle_pause: bool = DEFAULT_IDLE_PAUSE,
-    quantization: QuantizationKind | None = None,
-    enable_prefill_cuda_graph: bool = DEFAULT_ENABLE_CUDA_GRAPH,
-    prefill_coalesce_wait_ms: float = DEFAULT_COALESCE_MS,
+    max_open_sessions: int,
+    idle_pause: bool,
+    quantization: QuantizationKind | None,
+    enable_prefill_cuda_graph: bool,
+    prefill_coalesce_wait_ms: float,
     server_args_overrides: dict[str, EngineOverrideValue] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[AmphionLiveUnitRequestData]:

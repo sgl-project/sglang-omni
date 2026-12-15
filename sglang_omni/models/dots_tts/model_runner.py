@@ -340,7 +340,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             return DotsFlowLaunchBuf(
                 data_rows=data_rows,
                 steps=steps,
-                batched=bool(self.model.flow.is_batched),
+                batched=self.model.flow.is_batched,
             )
         except BaseException:
             if self.model.flow.is_batched:

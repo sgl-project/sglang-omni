@@ -25,8 +25,8 @@ class AmphionLiveVoiceCache:
     def __init__(
         self, reference_encoder: DotsReferenceEncoder, *, voices_dir: Path | None
     ) -> None:
-        self.reference_encoder = reference_encoder
-        self.voices_dir = voices_dir
+        self.reference_encoder: DotsReferenceEncoder = reference_encoder
+        self.voices_dir: Path | None = voices_dir
 
     def get_speaker_embedding(
         self, voice: str, voice_sample_pcm16: bytes | str | None = None

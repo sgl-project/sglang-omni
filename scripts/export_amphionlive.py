@@ -7,12 +7,11 @@ import argparse
 import json
 import logging
 import shutil
-from collections.abc import Mapping
 from pathlib import Path
 
 import torch
 from huggingface_hub import snapshot_download
-from pydantic import JsonValue
+from pydantic import BaseModel, Field, JsonValue, StrictBool, StrictInt, StrictStr
 from safetensors import safe_open
 from safetensors.torch import load_file as load_safetensors
 from safetensors.torch import save_file as save_safetensors
@@ -77,6 +76,25 @@ ENCODER_IGNORE_PATTERNS: list[str] = [
 ]
 
 
+class BackboneShardIndex(BaseModel):
+    weight_map: dict[StrictStr, StrictStr] = Field(min_length=1)
+
+
+class BackboneConfig(BaseModel):
+    model_type: str
+    hidden_size: StrictInt
+    vocabulary_size: StrictInt = Field(alias="vocab_size")
+
+
+class DuplexConfig(BaseModel):
+    frontend_contract_sha256: StrictStr | None = None
+    speech_delay_frames: StrictInt = AmphionLiveSpec.speech_delay_frames
+    header_frames: StrictInt = AmphionLiveSpec.header_frames
+    talker_number_words: StrictBool = True
+    fused_call_after_reply: StrictBool = AmphionLiveSpec.fused_call_after_reply
+    decode_preset: dict[str, JsonValue] | None = None
+
+
 def read_json_object(json_path: Path) -> dict[str, JsonValue]:
     loaded: object = json.loads(json_path.read_text(encoding="utf-8"))
     if not isinstance(loaded, dict):
@@ -121,22 +139,16 @@ def resolve_backbone_shards(thinker_dir: Path) -> tuple[list[Path], Path | None]
     """Return the backbone weight shards and their optional index."""
     index_path = thinker_dir / "model.safetensors.index.json"
     if index_path.is_file():
-        index_data = read_json_object(index_path)
-        raw_weight_map = index_data.get("weight_map")
-        if not isinstance(raw_weight_map, Mapping) or not raw_weight_map:
-            raise ValueError(f"Invalid weight_map in {index_path}")
-        else:
-            shard_names = sorted(
-                {str(shard_name) for shard_name in raw_weight_map.values()}
+        shard_index = BackboneShardIndex.model_validate(read_json_object(index_path))
+        shard_names = sorted(set(shard_index.weight_map.values()))
+        shard_paths = [thinker_dir / shard_name for shard_name in shard_names]
+        missing_shard_paths = [path for path in shard_paths if not path.is_file()]
+        if missing_shard_paths:
+            raise FileNotFoundError(
+                f"Missing backbone shards referenced by {index_path}: {missing_shard_paths}"
             )
-            shard_paths = [thinker_dir / shard_name for shard_name in shard_names]
-            missing = [path for path in shard_paths if not path.is_file()]
-            if missing:
-                raise FileNotFoundError(
-                    f"Missing backbone shards referenced by {index_path}: {missing}"
-                )
-            else:
-                return shard_paths, index_path
+        else:
+            return shard_paths, index_path
     else:
         single_shard = thinker_dir / "model.safetensors"
         if not single_shard.is_file():
@@ -234,7 +246,7 @@ def merge_duplex_heads(
     else:
         pass
 
-    inferred: dict[str, JsonValue] = {
+    inferred_head_settings: dict[str, JsonValue] = {
         "encoder_dim": encoder_dimension,
         "fusion_dim": fusion_dimension,
         "fusion_window_frames": fusion_window_frames,
@@ -242,7 +254,7 @@ def merge_duplex_heads(
         "yield_audio_config": yield_audio_config,
         "yield_audio_banded": yield_audio_banded,
     }
-    return merged, inferred
+    return merged, inferred_head_settings
 
 
 def resolve_special_token_ids(thinker_dir: Path) -> dict[str, int]:
@@ -255,12 +267,12 @@ def resolve_special_token_ids(thinker_dir: Path) -> dict[str, int]:
         ("tool_close_id", "</tool_call>"),
     ):
         token_id = tokenizer.convert_tokens_to_ids(token_text)
-        if not isinstance(token_id, int) or token_id < 0:
+        if isinstance(token_id, bool) or not isinstance(token_id, int) or token_id < 0:
             raise ValueError(
                 f"Tokenizer in {thinker_dir} missing required token {token_text!r}"
             )
         else:
-            token_ids[field_name] = int(token_id)
+            token_ids[field_name] = token_id
 
     pad_token_id = tokenizer.pad_token_id
     if pad_token_id is None:
@@ -289,16 +301,10 @@ def resolve_contract_path(
         raise FileNotFoundError(f"Frontend contract not found at {contract_path}")
     else:
         pass
-    contract = FrontendContract.from_file(contract_path)
-    contract_sha = contract.sha256
-    if expected_sha256 and contract_sha != expected_sha256:
-        raise ValueError(
-            f"Frontend contract sha256 mismatch: {contract_sha} != {expected_sha256} "
-            f"(from {contract_path})"
-        )
-    else:
-        pass
-    return contract_path, contract_sha
+    contract = FrontendContract.from_file(
+        contract_path, expected_sha256=expected_sha256
+    )
+    return contract_path, contract.sha256
 
 
 def validate_talker_dir(talker_dir: Path) -> None:
@@ -369,27 +375,27 @@ def export_hf_bundle(
     validate_talker_dir(talker_dir)
     validate_encoder_dir(encoder_dir)
 
-    backbone_config = read_json_object(thinker_dir / "config.json")
-    duplex_config = read_json_object(thinker_dir / "duplex_config.json")
+    backbone_config = BackboneConfig.model_validate(
+        read_json_object(thinker_dir / "config.json")
+    )
+    duplex_config = DuplexConfig.model_validate(
+        read_json_object(thinker_dir / "duplex_config.json")
+    )
 
-    model_type = backbone_config.get("model_type")
+    model_type = backbone_config.model_type
     if model_type not in SUPPORTED_BACKBONE_MODEL_TYPES:
         raise ValueError(
             f"Unsupported Thinker model_type {model_type!r} in {thinker_dir / 'config.json'}"
         )
     else:
         pass
-    hidden_size = int(backbone_config["hidden_size"])
-    vocab_size = int(backbone_config["vocab_size"])
 
     shard_paths, index_path = resolve_backbone_shards(thinker_dir)
-    merged_heads, inferred_heads = merge_duplex_heads(thinker_dir)
+    merged_heads, inferred_head_settings = merge_duplex_heads(thinker_dir)
     token_ids = resolve_special_token_ids(thinker_dir)
 
-    raw_expected_sha = duplex_config.get("frontend_contract_sha256")
-    expected_sha = raw_expected_sha if isinstance(raw_expected_sha, str) else None
     resolved_contract_path, contract_sha = resolve_contract_path(
-        contract_path, expected_sha
+        contract_path, duplex_config.frontend_contract_sha256
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -424,45 +430,31 @@ def export_hf_bundle(
     else:
         voices_target.mkdir(parents=True, exist_ok=True)
 
-    speech_delay_frames = int(
-        duplex_config.get("speech_delay_frames", AmphionLiveSpec.speech_delay_frames)
-    )
-    header_frames = int(
-        duplex_config.get("header_frames", AmphionLiveSpec.header_frames)
-    )
-    talker_number_words = bool(duplex_config.get("talker_number_words", True))
-    fused_call_after_reply = bool(
-        duplex_config.get(
-            "fused_call_after_reply", AmphionLiveSpec.fused_call_after_reply
-        )
-    )
-
     manifest: dict[str, JsonValue] = {
         "format": "amphionlive_export_v1",
         "source_thinker": thinker_source,
         "source_talker": talker_source,
         "source_encoder": encoder_source,
-        "model_type": str(model_type),
-        "hidden_size": hidden_size,
-        "vocab_size": vocab_size,
+        "model_type": model_type,
+        "hidden_size": backbone_config.hidden_size,
+        "vocab_size": backbone_config.vocabulary_size,
         **token_ids,
-        "speech_delay_frames": speech_delay_frames,
+        "speech_delay_frames": duplex_config.speech_delay_frames,
         "user_frame_lag": DEFAULT_USER_FRAME_LAG,
         "encoder_prime_frames": DEFAULT_ENCODER_PRIME_FRAMES,
         "att_context_size": list(DEFAULT_ATT_CONTEXT_SIZE),
-        **inferred_heads,
-        "fused_call_after_reply": fused_call_after_reply,
-        "header_frames": header_frames,
-        "talker_number_words": talker_number_words,
+        **inferred_head_settings,
+        "fused_call_after_reply": duplex_config.fused_call_after_reply,
+        "header_frames": duplex_config.header_frames,
+        "talker_number_words": duplex_config.talker_number_words,
         "dots_yield_token": DOTS_YIELD_TOKEN,
         "talker_has_trained_weights": True,
         "talker_bridge_enabled": False,
         "talker_bridge_text_scale": 0.0,
         "frontend_contract_sha256": contract_sha,
     }
-    raw_preset = duplex_config.get("decode_preset")
-    if isinstance(raw_preset, Mapping):
-        manifest["decode_preset"] = dict(raw_preset)
+    if duplex_config.decode_preset is not None:
+        manifest["decode_preset"] = duplex_config.decode_preset
     else:
         pass
     (output_dir / "amphionlive.json").write_text(
@@ -526,10 +518,11 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
     else:
         pass
     prefix_ids = tokenizer.encode(TTS_INTERLEAVE_PREFIX, add_special_tokens=False)
-    end_id = vocabulary.get(TEXT_COND_END_TOKEN, -1)
-    control_id = vocabulary.get(AUDIO_GEN_START_TOKEN, -1)
+    text_end_token_id = vocabulary.get(TEXT_COND_END_TOKEN, -1)
+    audio_start_token_id = vocabulary.get(AUDIO_GEN_START_TOKEN, -1)
     if not prefix_ids or not all(
-        0 <= token_id < embedding_rows for token_id in (*prefix_ids, end_id, control_id)
+        0 <= token_id < embedding_rows
+        for token_id in (*prefix_ids, text_end_token_id, audio_start_token_id)
     ):
         raise ValueError("Invalid Talker prefix, text end or audio start token IDs")
     else:
@@ -537,27 +530,20 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
     _, _, yield_token = load_talker_manifest_flags(export_dir / "amphionlive.json")
     # note (yutong): Yield is a tokenizer-only marker, never an embedding lookup.
     tokenizer.add_tokens([yield_token], special_tokens=True)
-    yield_id = tokenizer.convert_tokens_to_ids(yield_token)
-    if yield_id != embedding_rows:
+    yield_token_id = tokenizer.convert_tokens_to_ids(yield_token)
+    if yield_token_id != embedding_rows:
         raise ValueError(
-            f"Expected Talker yield marker at {embedding_rows}, got {yield_id}"
+            f"Expected Talker yield marker at {embedding_rows}, got {yield_token_id}"
         )
     else:
         pass
     validate_encoder_dir(export_dir / "encoder")
 
     loaded_spec = AmphionLiveSpec.from_model_dir(export_dir)
-    contract = FrontendContract.from_file(export_dir / "frontend_contract.json")
-    if (
-        loaded_spec.frontend_contract_sha256
-        and loaded_spec.frontend_contract_sha256 != contract.sha256
-    ):
-        raise ValueError(
-            "Exported frontend_contract.json sha256 disagrees with amphionlive.json: "
-            f"{contract.sha256} != {loaded_spec.frontend_contract_sha256}"
-        )
-    else:
-        pass
+    FrontendContract.from_file(
+        export_dir / "frontend_contract.json",
+        expected_sha256=loaded_spec.frontend_contract_sha256 or None,
+    )
 
     shard_paths, _ = resolve_backbone_shards(export_dir)
 
@@ -587,9 +573,9 @@ def verify_export_directory(export_dir: Path) -> dict[str, JsonValue]:
         "talker_ready": True,
         "talker_embedding_rows": embedding_rows,
         "talker_prefix_ids": prefix_ids,
-        "talker_text_end_id": end_id,
-        "talker_control_id": control_id,
-        "talker_yield_id": yield_id,
+        "talker_text_end_id": text_end_token_id,
+        "talker_control_id": audio_start_token_id,
+        "talker_yield_id": yield_token_id,
         "encoder_ready": True,
         "voice_wav_count": voice_count,
     }
@@ -669,8 +655,6 @@ def main() -> None:
             )
         else:
             pass
-        summary = verify_export_directory(parsed_arguments.output)
-        print(json.dumps(summary, indent=2))
     else:
         if not parsed_arguments.thinker:
             raise ValueError("--thinker is required unless --verify is set")
@@ -683,10 +667,10 @@ def main() -> None:
             encoder_source=parsed_arguments.encoder,
             contract_path=parsed_arguments.contract,
             voices_dir=parsed_arguments.voices_dir,
-            copy_assets=bool(parsed_arguments.copy_assets),
+            copy_assets=parsed_arguments.copy_assets,
         )
-        summary = verify_export_directory(parsed_arguments.output)
-        print(json.dumps(summary, indent=2))
+    summary = verify_export_directory(parsed_arguments.output)
+    print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":

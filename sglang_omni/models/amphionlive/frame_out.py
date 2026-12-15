@@ -9,7 +9,10 @@ from sglang_omni.models.amphionlive.config import (
     SPEECH_FRAME_FORMAT,
     TOOL_REJECTION_FORMAT,
 )
-from sglang_omni.models.amphionlive.frame_payloads import ThinkerFramePayload
+from sglang_omni.models.amphionlive.frame_payloads import (
+    ThinkerFramePayload,
+    ToolRejectionPayload,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import CONTROL, INTERRUPT, SESSION_CONTROL
@@ -35,8 +38,8 @@ class FrameOutput(SessionHooks):
     def append(
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
     ) -> StagePayload:
-        frame: ThinkerFramePayload = payload.data
-        if frame.get("tool_output_rejected"):
+        frame: ThinkerFramePayload | ToolRejectionPayload = payload.data
+        if "tool_output_rejected" in frame:
             context.emit(replace(chunk, format=TOOL_REJECTION_FORMAT, payload=frame))
             return payload
         else:

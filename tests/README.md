@@ -983,12 +983,7 @@ that happened to contain an older version of the test.
   Tests run on CPU without model weights and require SGLang and `haru-speech`,
   but do not start an engine.
 
-- `unit_test/amphionlive/`: AmphionLive-1.0 80 ms full-duplex HF bundle export,
-  pipeline config and `/v1/realtime` adapter, causal audio-text fusion and
-  barge-in yield head, talker trimming and numeral normalization, and
-  synthetic-weights dense CUDA graph replay (`accelerator`) tests. Non-accelerator
-  tests run on CPU without model weights (`test_thinker.py` requires SGLang). Live
-  multi-process server smoke coverage lives in `test_model/test_amphionlive_realtime.py`.
+- `unit_test/amphionlive/`: AmphionLive-1.0 80 ms full-duplex HF bundle export, pipeline config and `/v1/realtime` adapter, causal audio-text fusion and barge-in yield head, talker trimming and numeral normalization, and synthetic-weights dense CUDA graph replay (`accelerator`) tests. Non-accelerator tests run on CPU without model weights (`test_thinker.py` requires SGLang). Live multi-process server smoke coverage lives in `test_model/test_amphionlive_realtime.py`.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence

@@ -135,10 +135,12 @@ class EncoderStatePool:
         )
         self.value_states: torch.Tensor = torch.empty_like(self.key_states)
         self.convolution_states: dict[str, torch.Tensor] = {
-            name: torch.empty(
-                (capacity_slots, *shape), dtype=layout.dtype, device=layout.device
+            convolution_cache_key: torch.empty(
+                (capacity_slots, *convolution_shape),
+                dtype=layout.dtype,
+                device=layout.device,
             )
-            for name, shape in layout.convolution_shapes.items()
+            for convolution_cache_key, convolution_shape in layout.convolution_shapes.items()
         }
         self.seen_frames: torch.Tensor = torch.zeros(
             capacity_slots, dtype=torch.long, device=layout.device

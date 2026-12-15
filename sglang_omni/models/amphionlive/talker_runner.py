@@ -66,7 +66,7 @@ class SpeechInbox(Queue[IncomingMessage]):
 
     def __init__(self, active: dict[str, SpeechRequest]) -> None:
         super().__init__()
-        self.active = active
+        self.active: dict[str, SpeechRequest] = active
 
     def put(
         self, message: IncomingMessage, block: bool = True, timeout: float | None = None
@@ -92,20 +92,20 @@ class SpeechRunner(DotsTTSModelRunner):
     ) -> None:
         rows = []
         for index, request in enumerate(requests):
-            data: SpeechRequest = request.data
-            self.request_data[request.request_id] = data
-            if data.reply.flow is None:
-                data.reply.flow, _ = self.model.flow.new_batched_request(
+            speech_request: SpeechRequest = request.data
+            self.request_data[request.request_id] = speech_request
+            if speech_request.reply.flow is None:
+                speech_request.reply.flow, _ = self.model.flow.new_batched_request(
                     prompt_latents=None,
-                    speaker_embedding=data.state.speaker_embedding,
-                    speaker_scale=data.state.speaker_scale,
-                    rng=data.state.seed,
+                    speaker_embedding=speech_request.state.speaker_embedding,
+                    speaker_scale=speech_request.state.speaker_scale,
+                    rng=speech_request.state.seed,
                 )
             else:
                 pass
             rows.append(
                 session_prefill_rows(
-                    data,
+                    speech_request,
                     self.model.get_input_embeddings(),
                     forward_batch.input_ids.device,
                     prefix_len=forward_batch.extend_prefix_lens_cpu[index],
@@ -123,8 +123,8 @@ class SpeechRunner(DotsTTSModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        hidden = self.hidden_states(result)
-        rows = hidden.reshape(-1, hidden.shape[-1]).split(
+        hidden_states = self.hidden_states(result)
+        rows = hidden_states.reshape(-1, hidden_states.shape[-1]).split(
             forward_batch.extend_seq_lens_cpu
         )
         self.advance(result, requests, torch.stack([row[-1] for row in rows]))
@@ -136,47 +136,56 @@ class SpeechRunner(DotsTTSModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        hidden = self.hidden_states(result)
-        self.advance(result, requests, hidden.reshape(-1, hidden.shape[-1]))
+        hidden_states = self.hidden_states(result)
+        self.advance(
+            result, requests, hidden_states.reshape(-1, hidden_states.shape[-1])
+        )
 
     def advance(
         self,
         result: GenerationBatchResult,
         requests: list[SchedulerRequest],
-        hidden: torch.Tensor,
+        hidden_states: torch.Tensor,
     ) -> None:
-        acoustic: list[SpeechRequest] = []
-        indices = []
-        tokens = []
+        acoustic_requests: list[SpeechRequest] = []
+        acoustic_row_indices = []
+        next_token_ids = []
         for index, request in enumerate(requests):
-            data: SpeechRequest = request.data
-            token = data.control_token_id
-            if data.cancelled:
-                data.req.finished_reason = FINISH_MATCHED_TOKEN(token)
-            elif data.force_text:
-                data.text_index += 1
-                token = data.text_ids[data.text_index]
-                data.feed(
+            speech_request: SpeechRequest = request.data
+            token = speech_request.control_token_id
+            if speech_request.cancelled:
+                speech_request.req.finished_reason = FINISH_MATCHED_TOKEN(token)
+            elif speech_request.force_text:
+                speech_request.text_index += 1
+                token = speech_request.text_ids[speech_request.text_index]
+                speech_request.feed(
                     self.model.get_input_embeddings()(
-                        torch.tensor([token], device=hidden.device)
+                        torch.tensor([token], device=hidden_states.device)
                     )
                 )
-                data.force_text = False
+                speech_request.force_text = False
             else:
-                acoustic.append(data)
-                indices.append(index)
-            tokens.append(token)
+                acoustic_requests.append(speech_request)
+                acoustic_row_indices.append(index)
+            next_token_ids.append(token)
         result.next_token_ids = torch.tensor(
-            tokens, dtype=torch.long, device=hidden.device
+            next_token_ids, dtype=torch.long, device=hidden_states.device
         )
-        if acoustic:
+        if acoustic_requests:
             self.generate_patches(
-                acoustic, hidden if len(acoustic) == len(requests) else hidden[indices]
+                acoustic_requests,
+                (
+                    hidden_states
+                    if len(acoustic_requests) == len(requests)
+                    else hidden_states[acoustic_row_indices]
+                ),
             )
         else:
             pass
 
-    def generate_patches(self, rows: list[SpeechRequest], hidden: torch.Tensor) -> None:
+    def generate_patches(
+        self, rows: list[SpeechRequest], hidden_states: torch.Tensor
+    ) -> None:
         flow = self.model.flow
         can_end = [
             row.reply.text_end_sent and row.text_index + 1 >= len(row.text_ids)
@@ -189,7 +198,7 @@ class SpeechRunner(DotsTTSModelRunner):
         }
         steps = flow.decode_batch(
             [row.reply.flow for row in rows],
-            hidden_states=hidden,
+            hidden_states=hidden_states,
             num_steps=[row.state.num_steps for row in rows],
             ode_methods=[row.state.ode_method for row in rows],
             guidance_scales=[row.state.guidance_scale for row in rows],
@@ -204,7 +213,7 @@ class SpeechRunner(DotsTTSModelRunner):
                 row.req.finished_reason = FINISH_MATCHED_TOKEN(row.control_token_id)
                 continue
             else:
-                row.feed(step.feedback_embedding.to(hidden))
+                row.feed(step.feedback_embedding.to(hidden_states))
             row.force_text = row.text_index + 1 < len(row.text_ids)
             if eos:
                 row.reply.reason = "eos"

@@ -14,7 +14,7 @@ from sglang_omni.models.amphionlive.frame_payloads import (
     FRAME_DURATION_MS,
     ThinkerFramePayload,
 )
-from sglang_omni.models.amphionlive.json_fields import require_float, require_int
+from sglang_omni.models.amphionlive.json_fields import read_float, read_int
 from sglang_omni.models.amphionlive.spec import DEFAULT_MAX_PATCHES
 from sglang_omni.models.amphionlive.talker_runner import (
     SpeechReply,
@@ -23,8 +23,6 @@ from sglang_omni.models.amphionlive.talker_runner import (
 )
 from sglang_omni.models.amphionlive.talker_utils import (
     AUDIO_GEN_START_TOKEN,
-    DEFAULT_GUIDANCE_SCALE,
-    DEFAULT_SPEAKER_SCALE,
     FRAMES_PER_PATCH,
     TEXT_COND_END_TOKEN,
     TTS_INTERLEAVE_PREFIX,
@@ -43,6 +41,9 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
 
 RUN_AHEAD_FRAMES = round(1000 / FRAME_DURATION_MS)
 DRAIN_TIMEOUT_SECONDS = 15.0
+# note (yutong): Match the speaker and guidance scales of the dots.tts request preset.
+DEFAULT_SPEAKER_SCALE = 1.5
+DEFAULT_GUIDANCE_SCALE = 1.2
 
 
 @dataclass
@@ -63,52 +64,59 @@ class SpeechAdapter(ARSessionAdapter):
         voices: AmphionLiveVoiceCache,
         silence: tuple[torch.Tensor, ...],
         *,
-        use_number_words: bool,
+        should_spell_numbers: bool,
         default_voice: str,
         eos_threshold: float,
         ode_steps: int,
     ) -> None:
-        self.runner = runner
-        self.tokenizer = tokenizer
-        self.voices = voices
-        self.silence = silence
-        self.use_number_words = use_number_words
-        self.default_voice = default_voice
-        self.eos_threshold = eos_threshold
-        self.ode_steps = ode_steps
+        self.runner: SpeechRunner = runner
+        self.tokenizer: PreTrainedTokenizerBase = tokenizer
+        self.voices: AmphionLiveVoiceCache = voices
+        self.silence: tuple[torch.Tensor, ...] = silence
+        self.should_spell_numbers: bool = should_spell_numbers
+        self.default_voice: str = default_voice
+        self.eos_threshold: float = eos_threshold
+        self.ode_steps: int = ode_steps
         self.sessions: dict[SessionIdentity, SpeechSession] = {}
-        self.prefix = tokenizer.encode(TTS_INTERLEAVE_PREFIX, add_special_tokens=False)
-        vocab = tokenizer.get_vocab()
-        self.end = vocab[TEXT_COND_END_TOKEN]
-        self.control_id = vocab.get(AUDIO_GEN_START_TOKEN, self.end)
+        self.prefix_token_ids: list[int] = tokenizer.encode(
+            TTS_INTERLEAVE_PREFIX, add_special_tokens=False
+        )
+        token_vocabulary = tokenizer.get_vocab()
+        self.text_end_token_id: int = token_vocabulary[TEXT_COND_END_TOKEN]
+        self.control_token_id: int = token_vocabulary[AUDIO_GEN_START_TOKEN]
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        params = request.params
-        decode = params.get("decode")
-        if decode is not None and not isinstance(decode, Mapping):
+        session_parameters = request.params
+        decode_overrides = session_parameters.get("decode")
+        if decode_overrides is not None and not isinstance(decode_overrides, Mapping):
             raise ValueError("decode session parameter must be a mapping")
-        elif decode is not None and decode.get("eos_threshold") is not None:
-            threshold = require_float(decode, "eos_threshold")
-        elif params.get("eos_threshold") is not None:
-            threshold = require_float(params, "eos_threshold")
+        elif (
+            decode_overrides is not None
+            and decode_overrides.get("eos_threshold") is not None
+        ):
+            eos_threshold = read_float(decode_overrides, "eos_threshold")
+        elif session_parameters.get("eos_threshold") is not None:
+            eos_threshold = read_float(session_parameters, "eos_threshold")
         else:
-            threshold = self.eos_threshold
-        if not 0 <= threshold <= 1:
+            eos_threshold = self.eos_threshold
+        if not 0 <= eos_threshold <= 1:
             raise ValueError("eos_threshold must be in [0, 1]")
         else:
             pass
         state = DotsTTSState(
             stream=True,
             speaker_embedding=self.voices.get_speaker_embedding(
-                params.get("voice") or self.default_voice,
-                params.get("voice_sample_pcm16"),
+                session_parameters.get("voice") or self.default_voice,
+                session_parameters.get("voice_sample_pcm16"),
             ),
             speaker_scale=DEFAULT_SPEAKER_SCALE,
             guidance_scale=DEFAULT_GUIDANCE_SCALE,
-            eos_threshold=threshold,
+            eos_threshold=eos_threshold,
             num_steps=self.ode_steps,
             seed=(
-                require_int(params, "seed") if params.get("seed") is not None else None
+                read_int(session_parameters, "seed")
+                if session_parameters.get("seed") is not None
+                else None
             ),
         )
         self.sessions[session_identity] = SpeechSession(state)
@@ -191,22 +199,26 @@ class SpeechAdapter(ARSessionAdapter):
         else:
             pass
         reply.next_patch_frame = max(reply.next_patch_frame, frame["frame_index"])
-        text.refresh_turn_tokens(self.tokenizer, self.use_number_words)
-        remaining = DEFAULT_MAX_PATCHES - reply.patches
-        budget = (
-            remaining
+        text.refresh_turn_tokens(self.tokenizer, self.should_spell_numbers)
+        remaining_patches = DEFAULT_MAX_PATCHES - reply.patches
+        patch_budget = (
+            remaining_patches
             if chunk.eos
-            else min(remaining, 1 + max(0, len(self.silence) - reply.patches))
+            else min(remaining_patches, 1 + max(0, len(self.silence) - reply.patches))
         )
-        tokens = text.take_tokens(budget)
-        if text.text_finished and len(tokens) < budget and not reply.text_end_sent:
-            tokens.append(self.end)
+        tokens = text.take_tokens(patch_budget)
+        if (
+            text.text_finished
+            and len(tokens) < patch_budget
+            and not reply.text_end_sent
+        ):
+            tokens.append(self.text_end_token_id)
             reply.text_end_sent = True
         else:
             pass
         session.tokens = tokens
         session.patch_budget = (
-            budget if chunk.eos else max(len(tokens), int(reply.text_end_sent))
+            patch_budget if chunk.eos else max(len(tokens), int(reply.text_end_sent))
         )
         return ARSessionPreparation(
             reset_history=frame["reply_started"],
@@ -223,10 +235,10 @@ class SpeechAdapter(ARSessionAdapter):
         reply = session.reply
         assert reply is not None
         tokens = session.tokens
-        prompt = ([] if reply.patches else self.prefix) + tokens[:1]
+        prompt = ([] if reply.patches else self.prefix_token_ids) + tokens[:1]
         # note (yutong): Each text token after the first needs one forced transition from feedback.
         steps = session.patch_budget + max(0, len(tokens) - 1)
-        req = build_native_request(
+        native_request = build_native_request(
             payload.request_id,
             prompt,
             self.runner.model.config.llm_config.vocab_size,
@@ -235,12 +247,12 @@ class SpeechAdapter(ARSessionAdapter):
         return SpeechRequest(
             state=session.state,
             stage_payload=payload,
-            req=req,
-            output_ids=req.output_ids,
+            req=native_request,
+            output_ids=native_request.output_ids,
             input_ids=torch.tensor([prompt], dtype=torch.long),
             max_new_tokens=steps,
             input_embeds_are_projected=True,
-            control_token_id=self.control_id,
+            control_token_id=self.control_token_id,
             reply=reply,
             text_ids=tokens,
             silence=self.silence,

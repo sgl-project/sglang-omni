@@ -3,18 +3,20 @@
 
 from __future__ import annotations
 
-import json
 import math
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 import torch
+from pydantic import BaseModel, StrictBool, StrictInt, StrictStr
 
-from sglang_omni.models.amphionlive.frame_payloads import PCM16_BYTES_PER_SAMPLE
-from sglang_omni.models.amphionlive.spec import DecodePresetSpec
+from sglang_omni.models.amphionlive.frame_payloads import (
+    PCM16_AMPLITUDE_SCALE,
+    PCM16_BYTES_PER_SAMPLE,
+)
+from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
 from sglang_omni.utils.audio import (
     ResampleOptions,
     cached_resample,
@@ -30,13 +32,7 @@ AUDIO_GEN_START_TOKEN = "<|audio_gen_start|>"
 DOTS_SAMPLE_RATE_HZ = 48000
 SPEAKER_SAMPLE_RATE_HZ = 16000
 FRAMES_PER_PATCH = 2
-DEFAULT_SPEECH_DELAY_FRAMES = 2
-DEFAULT_SPEAKER_SCALE = 1.5
-DEFAULT_GUIDANCE_SCALE = 1.2
-DEFAULT_EOS_THRESHOLD = DecodePresetSpec.eos_threshold
 PCM16_OUTPUT_SCALE = 32767.0
-PCM16_SAMPLE_BYTES = PCM16_BYTES_PER_SAMPLE
-DEFAULT_INITIAL_SILENCE_PATCHES = 2
 VOICE_FILENAME_SUFFIXES: tuple[str, ...] = (
     "_en_ref_16k",
     "_zh_ref_16k",
@@ -49,7 +45,6 @@ VOICE_CLONE_MAX_SECONDS = 12.0
 VOICE_CLONE_MIN_RMS = 0.005
 LEAD_SILENCE_THRESHOLD = 0.002
 LEAD_PREROLL_DIVISOR = 50
-PCM16_INPUT_SCALE = 32768.0
 HIGH_QUALITY_RESAMPLE_OPTIONS: ResampleOptions = {
     "lowpass_filter_width": 64,
     "rolloff": 0.95,
@@ -107,38 +102,25 @@ def waveform_to_pcm16_bytes(
     return (clipped * PCM16_OUTPUT_SCALE).astype("<i2").tobytes()
 
 
+class TalkerManifest(BaseModel):
+    talker_number_words: StrictBool = True
+    speech_delay_frames: StrictInt = AmphionLiveSpec.speech_delay_frames
+    dots_yield_token: StrictStr = DOTS_YIELD_TOKEN
+
+
 def load_talker_manifest_flags(
     manifest_path: Path | None,
 ) -> tuple[bool, int, str]:
-    """Read talker_number_words, speech_delay_frames, and yield token from amphionlive.json."""
+    """Read Talker settings from the bundle or use the manifest defaults."""
     if manifest_path is None or not manifest_path.is_file():
-        return True, DEFAULT_SPEECH_DELAY_FRAMES, DOTS_YIELD_TOKEN
+        manifest = TalkerManifest()
     else:
-        pass
-    raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if not isinstance(raw_manifest, Mapping):
-        raise ValueError(f"Invalid manifest JSON at {manifest_path}")
-    else:
-        pass
-    use_number_words = raw_manifest.get("talker_number_words", True)
-    speech_delay_frames = raw_manifest.get(
-        "speech_delay_frames", DEFAULT_SPEECH_DELAY_FRAMES
+        manifest = TalkerManifest.model_validate_json(manifest_path.read_bytes())
+    return (
+        manifest.talker_number_words,
+        manifest.speech_delay_frames,
+        manifest.dots_yield_token,
     )
-    yield_token_text = raw_manifest.get("dots_yield_token", DOTS_YIELD_TOKEN)
-    if not isinstance(use_number_words, bool):
-        raise ValueError(
-            f"Expected bool for talker_number_words, got {use_number_words!r}"
-        )
-    elif isinstance(speech_delay_frames, bool) or not isinstance(
-        speech_delay_frames, int
-    ):
-        raise ValueError(
-            f"Expected integer for speech_delay_frames, got {speech_delay_frames!r}"
-        )
-    elif not isinstance(yield_token_text, str):
-        raise ValueError(f"Expected str for dots_yield_token, got {yield_token_text!r}")
-    else:
-        return use_number_words, speech_delay_frames, yield_token_text
 
 
 def resolve_amphionlive_talker_assets(
@@ -208,11 +190,13 @@ def load_reference_waveform_16k(audio_path: Path) -> torch.Tensor:
 
 def decode_voice_clone_pcm16(raw_bytes: bytes) -> torch.Tensor:
     """Validate and decode a 16 kHz mono PCM16 voice sample."""
-    if len(raw_bytes) == 0 or len(raw_bytes) % 2 != 0:
+    if len(raw_bytes) == 0 or len(raw_bytes) % PCM16_BYTES_PER_SAMPLE != 0:
         raise ValueError("voice_sample must contain complete 16-bit PCM samples")
     else:
         pass
-    pcm = np.frombuffer(raw_bytes, dtype="<i2").astype(np.float32) / PCM16_INPUT_SCALE
+    pcm = (
+        np.frombuffer(raw_bytes, dtype="<i2").astype(np.float32) / PCM16_AMPLITUDE_SCALE
+    )
     duration_seconds = len(pcm) / SPEAKER_SAMPLE_RATE_HZ
     if not VOICE_CLONE_MIN_SECONDS <= duration_seconds <= VOICE_CLONE_MAX_SECONDS:
         raise ValueError(

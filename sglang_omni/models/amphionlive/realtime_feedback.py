@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from typing import Protocol
 
 from pydantic import JsonValue
 
@@ -32,16 +33,16 @@ class TalkerSpeakingFeedbackState:
     observed_speaking: bool = False
     observed_reply_id: int | None = None
     observed_frame_index: int = 0
-    source_seq: int = -1
+    source_sequence: int = -1
     synced_speaking: bool = False
     synced_reply_id: int | None = None
-    control_seq: int = 0
+    control_sequence: int = 0
 
     def observe(self, frame: TalkerStepPayload) -> None:
-        if frame["source_seq"] < self.source_seq:
+        if frame["source_seq"] < self.source_sequence:
             return
         else:
-            self.source_seq = frame["source_seq"]
+            self.source_sequence = frame["source_seq"]
         self.observed_speaking = frame["talker_speaking"]
         self.observed_reply_id = frame["reply_id"]
         self.observed_frame_index = max(self.observed_frame_index, frame["frame_index"])
@@ -59,7 +60,7 @@ class TalkerSpeakingFeedbackState:
             modality=CONTROL,
             t_start_ms=float(self.observed_frame_index * FRAME_DURATION_MS),
             duration_ms=0.0,
-            seq=self.control_seq,
+            seq=self.control_sequence,
             payload={
                 "type": TALKER_SPEAKING_CONTROL_TYPE,
                 "talker_speaking": self.observed_speaking,
@@ -68,12 +69,8 @@ class TalkerSpeakingFeedbackState:
             format=SESSION_CONTROL,
             eos=False,
         )
-        self.control_seq += 1
+        self.control_sequence += 1
         return chunk, self.observed_speaking, self.observed_reply_id
-
-    def mark_synced(self, speaking: bool, reply_id: int | None) -> None:
-        self.synced_speaking = speaking
-        self.synced_reply_id = reply_id
 
 
 async def sync_talker_speaking_to_thinker(
@@ -93,7 +90,12 @@ async def sync_talker_speaking_to_thinker(
         control_chunk,
         should_preempt=False,
     )
-    feedback_state.mark_synced(speaking, reply_id)
+    feedback_state.synced_speaking = speaking
+    feedback_state.synced_reply_id = reply_id
+
+
+class SpeechPublisher(Protocol):
+    async def __call__(self, output: OutputChunk) -> None: ...
 
 
 class AmphionLiveControlProxyClient:
@@ -101,7 +103,7 @@ class AmphionLiveControlProxyClient:
 
     def __init__(self, client: Client) -> None:
         self.client: Client = client
-        self.publish: Callable[[OutputChunk], Awaitable[None]]
+        self.publish: SpeechPublisher
         self.feedback_by_session: dict[SessionIdentity, TalkerSpeakingFeedbackState] = (
             {}
         )

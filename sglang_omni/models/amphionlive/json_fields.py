@@ -5,55 +5,60 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from pydantic import StrictBool, StrictFloat, StrictInt, TypeAdapter, ValidationError
+
 from sglang_omni.utils.json import JsonValue
 
 JsonObject = dict[str, JsonValue]
+INTEGER_FIELD = TypeAdapter(StrictInt)
+FLOAT_FIELD = TypeAdapter(StrictFloat)
+BOOLEAN_FIELD = TypeAdapter(StrictBool)
 
 
-def require_int(mapping: Mapping[str, object], field_name: str) -> int:
+def read_int(
+    mapping: Mapping[str, object], field_name: str, default: int | None = None
+) -> int:
     field_value = mapping.get(field_name)
-    if isinstance(field_value, bool) or not isinstance(field_value, int):
-        raise ValueError(f"Expected integer for {field_name!r}, got {field_value!r}")
-    else:
-        return field_value
-
-
-def require_float(mapping: Mapping[str, object], field_name: str) -> float:
-    field_value = mapping.get(field_name)
-    if isinstance(field_value, bool) or not isinstance(field_value, (int, float)):
-        raise ValueError(f"Expected float for {field_name!r}, got {field_value!r}")
-    else:
-        return float(field_value)
-
-
-def require_bool(mapping: Mapping[str, object], field_name: str) -> bool:
-    field_value = mapping.get(field_name)
-    if not isinstance(field_value, bool):
-        raise ValueError(f"Expected boolean for {field_name!r}, got {field_value!r}")
-    else:
-        return field_value
-
-
-def optional_int(mapping: Mapping[str, object], field_name: str, default: int) -> int:
-    if mapping.get(field_name) is None:
+    if field_value is None and default is not None:
         return default
+    elif type(field_value) is int:
+        return field_value
     else:
-        return require_int(mapping, field_name)
+        try:
+            return INTEGER_FIELD.validate_python(field_value)
+        except ValidationError as error:
+            raise ValueError(
+                f"Expected integer for {field_name!r}, got {field_value!r}"
+            ) from error
 
 
-def optional_float(
-    mapping: Mapping[str, object], field_name: str, default: float
+def read_float(
+    mapping: Mapping[str, object], field_name: str, default: float | None = None
 ) -> float:
-    if mapping.get(field_name) is None:
+    field_value = mapping.get(field_name)
+    if field_value is None and default is not None:
         return default
+    elif isinstance(field_value, float):
+        return field_value
     else:
-        return require_float(mapping, field_name)
+        try:
+            return FLOAT_FIELD.validate_python(field_value)
+        except ValidationError as error:
+            raise ValueError(
+                f"Expected float for {field_name!r}, got {field_value!r}"
+            ) from error
 
 
-def optional_bool(
-    mapping: Mapping[str, object], field_name: str, default: bool
-) -> bool:
-    if mapping.get(field_name) is None:
+def read_bool(mapping: Mapping[str, object], field_name: str, default: bool) -> bool:
+    field_value = mapping.get(field_name)
+    if field_value is None:
         return default
+    elif isinstance(field_value, bool):
+        return field_value
     else:
-        return require_bool(mapping, field_name)
+        try:
+            return BOOLEAN_FIELD.validate_python(field_value)
+        except ValidationError as error:
+            raise ValueError(
+                f"Expected boolean for {field_name!r}, got {field_value!r}"
+            ) from error

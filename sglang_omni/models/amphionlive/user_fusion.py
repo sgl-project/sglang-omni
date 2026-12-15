@@ -45,10 +45,10 @@ def compute_layer_output_lengths(lookbacks: list[int], output_tokens: int) -> li
 class AudioProjector(nn.Module):
     """LayerNorm and two-layer GELU MLP from frozen encoder frames to Thinker embeddings."""
 
-    def __init__(self, input_dim: int, hidden_size: int) -> None:
+    def __init__(self, input_feature_size: int, hidden_size: int) -> None:
         super().__init__()
-        self.norm: nn.LayerNorm = nn.LayerNorm(input_dim)
-        self.fc1: nn.Linear = nn.Linear(input_dim, hidden_size)
+        self.norm: nn.LayerNorm = nn.LayerNorm(input_feature_size)
+        self.fc1: nn.Linear = nn.Linear(input_feature_size, hidden_size)
         self.fc2: nn.Linear = nn.Linear(hidden_size, hidden_size)
 
     def forward(self, encoder_frames: torch.Tensor) -> torch.Tensor:
@@ -61,26 +61,28 @@ class BandedWindowLayer(nn.Module):
 
     def __init__(
         self,
-        model_dim: int,
-        num_heads: int,
-        ffn_dim: int,
+        model_dimension: int,
+        attention_head_count: int,
+        feed_forward_width: int,
         lookback_frames: int,
     ) -> None:
         super().__init__()
-        if model_dim % num_heads != 0:
-            raise ValueError("model_dim must be divisible by num_heads")
+        if model_dimension % attention_head_count != 0:
+            raise ValueError(
+                "model_dimension must be divisible by attention_head_count"
+            )
         else:
             pass
-        self.num_heads: int = num_heads
+        self.attention_head_count: int = attention_head_count
         self.lookback: int = lookback_frames
-        self.norm1: nn.LayerNorm = nn.LayerNorm(model_dim)
-        self.qkv: nn.Linear = nn.Linear(model_dim, 3 * model_dim)
-        self.out_proj: nn.Linear = nn.Linear(model_dim, model_dim)
-        self.norm2: nn.LayerNorm = nn.LayerNorm(model_dim)
-        self.linear1: nn.Linear = nn.Linear(model_dim, ffn_dim)
-        self.linear2: nn.Linear = nn.Linear(ffn_dim, model_dim)
+        self.norm1: nn.LayerNorm = nn.LayerNorm(model_dimension)
+        self.qkv: nn.Linear = nn.Linear(model_dimension, 3 * model_dimension)
+        self.out_proj: nn.Linear = nn.Linear(model_dimension, model_dimension)
+        self.norm2: nn.LayerNorm = nn.LayerNorm(model_dimension)
+        self.linear1: nn.Linear = nn.Linear(model_dimension, feed_forward_width)
+        self.linear2: nn.Linear = nn.Linear(feed_forward_width, model_dimension)
         self.relative_bias: nn.Parameter = nn.Parameter(
-            torch.zeros(num_heads, lookback_frames + 1)
+            torch.zeros(attention_head_count, lookback_frames + 1)
         )
 
     def forward(
@@ -91,7 +93,7 @@ class BandedWindowLayer(nn.Module):
         valid_start: torch.Tensor | None = None,
     ) -> torch.Tensor:
         batch_size, sequence_length, model_dimension = sequence_features.shape
-        head_dimension = model_dimension // self.num_heads
+        head_dimension = model_dimension // self.attention_head_count
         if output_tokens is None or output_tokens >= sequence_length:
             query_length = sequence_length
             key_start = 0
@@ -104,7 +106,7 @@ class BandedWindowLayer(nn.Module):
         key_length = int(key_value_features.shape[1])
         projected_queries_keys_values = (
             self.qkv(self.norm1(key_value_features))
-            .view(batch_size, key_length, 3, self.num_heads, head_dimension)
+            .view(batch_size, key_length, 3, self.attention_head_count, head_dimension)
             .permute(2, 0, 3, 1, 4)
         )
         if query_length < key_length:
@@ -166,39 +168,47 @@ class UserChannelFusion(nn.Module):
         self,
         hidden_size: int,
         *,
-        dim: int = AmphionLiveSpec.fusion_dim,
+        fusion_hidden_size: int = AmphionLiveSpec.fusion_dim,
         window_frames: int = 38,
         num_layers: int = DEFAULT_FUSION_LAYERS,
         num_heads: int = DEFAULT_FUSION_HEADS,
-        ffn_mult: int = DEFAULT_FUSION_FFN_MULT,
+        feed_forward_multiplier: int = DEFAULT_FUSION_FFN_MULT,
         open_user_norm: bool = AmphionLiveSpec.open_user_norm,
     ) -> None:
         super().__init__()
-        self.hidden_size: int = int(hidden_size)
-        self.dim: int = int(dim)
-        self.window_frames: int = int(window_frames)
-        self.carrier_proj: nn.Linear = nn.Linear(self.hidden_size, self.dim, bias=False)
-        self.user_proj: nn.Linear = nn.Linear(self.hidden_size, self.dim, bias=False)
-        self.window_pad: nn.Parameter = nn.Parameter(torch.zeros(self.dim))
+        self.hidden_size: int = hidden_size
+        self.fusion_hidden_size: int = fusion_hidden_size
+        self.window_frames: int = window_frames
+        self.carrier_proj: nn.Linear = nn.Linear(
+            self.hidden_size, self.fusion_hidden_size, bias=False
+        )
+        self.user_proj: nn.Linear = nn.Linear(
+            self.hidden_size, self.fusion_hidden_size, bias=False
+        )
+        self.window_pad: nn.Parameter = nn.Parameter(
+            torch.zeros(self.fusion_hidden_size)
+        )
         self.lookbacks: list[int] = distribute_lookback_frames(
             self.window_frames - 1, num_layers
         )
         self.window_transformer: nn.ModuleList = nn.ModuleList(
             [
                 BandedWindowLayer(
-                    self.dim,
+                    self.fusion_hidden_size,
                     num_heads,
-                    ffn_mult * self.dim,
+                    feed_forward_multiplier * self.fusion_hidden_size,
                     layer_lookback,
                 )
                 for layer_lookback in self.lookbacks
             ]
         )
-        self.norm: nn.LayerNorm = nn.LayerNorm(self.dim)
-        self.up_proj: nn.Linear = nn.Linear(self.dim, self.hidden_size, bias=False)
+        self.norm: nn.LayerNorm = nn.LayerNorm(self.fusion_hidden_size)
+        self.up_proj: nn.Linear = nn.Linear(
+            self.fusion_hidden_size, self.hidden_size, bias=False
+        )
         self.residual_scale: nn.Parameter = nn.Parameter(torch.zeros(()))
         self.open_user_scale: nn.Parameter = nn.Parameter(torch.zeros(()))
-        self.open_user_norm: bool = bool(open_user_norm)
+        self.open_user_norm: bool = open_user_norm
         if self.open_user_norm:
             self.register_buffer("text_rms", torch.zeros(()))
         else:
@@ -231,16 +241,16 @@ class UserChannelFusion(nn.Module):
 
     def forward(
         self,
-        text_embeds: torch.Tensor,
-        user_embeds: torch.Tensor,
+        text_embeddings: torch.Tensor,
+        user_embeddings: torch.Tensor,
         is_closed_slot: torch.Tensor,
         history: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return fused Thinker embeddings and projected frames for the causal history."""
         closed_mask = is_closed_slot.unsqueeze(-1)
-        carrier_embeddings = torch.where(closed_mask, user_embeds, text_embeds)
+        carrier_embeddings = torch.where(closed_mask, user_embeddings, text_embeddings)
         projected_frames = self.carrier_proj(carrier_embeddings) + self.user_proj(
-            user_embeds
+            user_embeddings
         )
         step_count = int(projected_frames.shape[1])
         max_lookback = self.window_frames - 1
@@ -262,7 +272,7 @@ class UserChannelFusion(nn.Module):
                 left_pad_frames=max(0, max_lookback - history_length),
             )
         open_user_embeddings = torch.where(
-            closed_mask, torch.zeros_like(user_embeds), user_embeds
+            closed_mask, torch.zeros_like(user_embeddings), user_embeddings
         )
         if self.open_user_norm:
             rms_scale = (
@@ -274,7 +284,7 @@ class UserChannelFusion(nn.Module):
             )
             open_user_embeddings = (
                 open_user_embeddings.float() * (self.text_rms / rms_scale)
-            ).to(user_embeds.dtype)
+            ).to(user_embeddings.dtype)
         else:
             pass
         fused_embeddings = (
@@ -285,13 +295,13 @@ class UserChannelFusion(nn.Module):
         return fused_embeddings, projected_frames
 
     def fuse_open_text(
-        self, text_embeds: torch.Tensor, history: torch.Tensor
+        self, text_embeddings: torch.Tensor, history: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Fuse a known text burst with no user input, retaining single-token BF16 rounding."""
         fused_rows: list[torch.Tensor] = []
         projected_rows: list[torch.Tensor] = []
         # note (yutong): Batched GEMM and attention change BF16 rounding.
-        for text_row in text_embeds.split(1, dim=1):
+        for text_row in text_embeddings.split(1, dim=1):
             projected = self.carrier_proj(text_row.contiguous())
             projected_rows.append(projected)
             window = torch.cat([history, projected], dim=1)
@@ -304,22 +314,21 @@ class UserChannelFusion(nn.Module):
 
     def forward_batched_histories(
         self,
-        text_embeds: torch.Tensor,
-        user_embeds: torch.Tensor,
+        text_embeddings: torch.Tensor,
+        user_embeddings: torch.Tensor,
         is_closed_slot: torch.Tensor,
         histories: list[torch.Tensor | None],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run causal fusion for a batch of sessions with independent history lengths."""
-        batch_size = int(text_embeds.shape[0])
-        if len(histories) != batch_size:
-            raise ValueError(
-                f"fusion histories count {len(histories)} does not match batch_size {batch_size}"
-            )
-        else:
-            pass
+        batch_size = int(text_embeddings.shape[0])
+        assert (
+            len(histories) == batch_size
+        ), f"fusion histories count {len(histories)} does not match batch_size {batch_size}"
         max_lookback = self.window_frames - 1
         if max_lookback == 0 or all(history is None for history in histories):
-            return self.forward(text_embeds, user_embeds, is_closed_slot, history=None)
+            return self.forward(
+                text_embeddings, user_embeddings, is_closed_slot, history=None
+            )
         elif all(
             history is not None and int(history.shape[1]) >= max_lookback
             for history in histories
@@ -333,14 +342,19 @@ class UserChannelFusion(nn.Module):
                 dim=0,
             )
             return self.forward(
-                text_embeds, user_embeds, is_closed_slot, history=stacked_history
+                text_embeddings,
+                user_embeddings,
+                is_closed_slot,
+                history=stacked_history,
             )
         else:
             # note (yutong): Short histories need the same left padding as a single-session window.
             stacked_history = (
-                self.window_pad.to(device=text_embeds.device, dtype=text_embeds.dtype)
-                .view(1, 1, self.dim)
-                .expand(batch_size, max_lookback, self.dim)
+                self.window_pad.to(
+                    device=text_embeddings.device, dtype=text_embeddings.dtype
+                )
+                .view(1, 1, self.fusion_hidden_size)
+                .expand(batch_size, max_lookback, self.fusion_hidden_size)
                 .clone()
             )
             for row_index, history in enumerate(histories):
@@ -348,11 +362,14 @@ class UserChannelFusion(nn.Module):
                     take_frames = min(int(history.shape[1]), max_lookback)
                     stacked_history[row_index, max_lookback - take_frames :] = history[
                         0, -take_frames:
-                    ].to(device=text_embeds.device, dtype=text_embeds.dtype)
+                    ].to(device=text_embeddings.device, dtype=text_embeddings.dtype)
                 else:
                     pass
             return self.forward(
-                text_embeds, user_embeds, is_closed_slot, history=stacked_history
+                text_embeddings,
+                user_embeddings,
+                is_closed_slot,
+                history=stacked_history,
             )
 
 

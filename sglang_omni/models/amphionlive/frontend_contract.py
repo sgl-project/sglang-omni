@@ -6,10 +6,20 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Literal, TypedDict
 
 from pydantic import BaseModel, JsonValue
 
-from sglang_omni.models.amphionlive.json_fields import JsonObject
+
+class ToolFunction(TypedDict):
+    name: str
+    description: str
+    parameters: dict[str, JsonValue]
+
+
+class ToolDefinition(TypedDict):
+    type: Literal["function"]
+    function: ToolFunction
 
 
 class ToolSchemaSpec(BaseModel, frozen=True):
@@ -40,11 +50,11 @@ class FrontendContract(BaseModel, frozen=True):
     delegate_tool_override: DelegateToolOverride | None = None
     tool_text_rewrites: tuple[tuple[str, str], ...] = ()
 
-    def frontend_tools(self, *, for_context: bool = True) -> list[JsonObject]:
+    def frontend_tools(self, *, for_context: bool = True) -> list[ToolDefinition]:
         override = self.delegate_tool_override if for_context else None
-        rendered_tools: list[JsonObject] = []
+        rendered_tools: list[ToolDefinition] = []
         for schema in self.tool_schemas:
-            function = schema.model_dump()
+            function: ToolFunction = schema.model_dump()
             if override is not None and schema.name == "delegate":
                 function["description"] = override.description
                 function["parameters"]["required"] = list(override.required)

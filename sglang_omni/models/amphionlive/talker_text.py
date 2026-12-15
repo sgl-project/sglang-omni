@@ -14,14 +14,14 @@ from sglang_omni.models.amphionlive.talker_numerals import (
 )
 
 
-def is_cjk_char(char: str) -> bool:
-    return ("\u4e00" <= char <= "\u9fff") or ("\u3400" <= char <= "\u4dbf")
+def is_cjk_character(character: str) -> bool:
+    return ("\u4e00" <= character <= "\u9fff") or ("\u3400" <= character <= "\u4dbf")
 
 
 def is_word_boundary_after(text: str, end_offset: int) -> bool:
     """Return whether the token ending at end_offset is stable to feed into dots TTS."""
     remaining = text[end_offset:]
-    if any(not char.isalnum() for char in remaining):
+    if any(not character.isalnum() for character in remaining):
         return True
     else:
         pass
@@ -29,8 +29,8 @@ def is_word_boundary_after(text: str, end_offset: int) -> bool:
         end_offset > 0
         and not (text[end_offset - 1].isascii() and text[end_offset - 1].isalnum())
         and len(remaining) >= 2
-        and is_cjk_char(remaining[0])
-        and is_cjk_char(remaining[1])
+        and is_cjk_character(remaining[0])
+        and is_cjk_character(remaining[1])
     ):
         return True
     else:
@@ -51,19 +51,20 @@ class ReplyText:
     is_token_cache_dirty: bool = True
 
     def refresh_turn_tokens(
-        self, tokenizer: PreTrainedTokenizerBase, use_number_words: bool
+        self, tokenizer: PreTrainedTokenizerBase, should_spell_numbers: bool
     ) -> None:
         if not self.is_token_cache_dirty:
             return
         else:
             pass
         raw_text = self.text
-        if use_number_words:
-            stable_char_count = stable_text_length(
+        if should_spell_numbers:
+            stable_character_count = stable_text_length(
                 raw_text, finished=self.text_finished
             )
             suffix, source_ends = spoken_number_words(
-                raw_text[:stable_char_count], source_start=self.committed_source_end
+                raw_text[:stable_character_count],
+                source_start=self.committed_source_end,
             )
             spoken_text = self.cached_spoken_text + suffix
             if source_ends:

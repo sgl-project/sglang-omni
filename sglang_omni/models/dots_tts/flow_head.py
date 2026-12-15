@@ -280,13 +280,15 @@ class DotsTTSFlowHead(nn.Module):
         slot = self.tail.acquire_slot()
         try:
             self.tail.initialize_slot_rng(slot, rng)
-            g_cond = None
+            speaker_conditioning = None
             if speaker_embedding is not None:
                 speaker_embedding = speaker_embedding.to(device=device, dtype=dtype)
-                g_cond = self.xvec_proj(speaker_embedding * float(speaker_scale))
+                speaker_conditioning = self.xvec_proj(
+                    speaker_embedding * float(speaker_scale)
+                )
             else:
                 pass
-            all_mods = self.tail.build_slot_modulations(g_cond)
+            slot_modulations = self.tail.build_slot_modulations(speaker_conditioning)
             empty = parameter.new_empty(0)
             has_prompt = prompt_latents is not None
             if has_prompt:
@@ -307,7 +309,7 @@ class DotsTTSFlowHead(nn.Module):
                 self.tail.seed_fm_history(
                     slot,
                     fm_rows=empty.reshape(0, self.fm_hidden_size),
-                    all_mods=all_mods,
+                    all_mods=slot_modulations,
                 )
             return (
                 DotsFlowState(
@@ -315,12 +317,12 @@ class DotsTTSFlowHead(nn.Module):
                     fm_cfg_sequence=empty,
                     fm_null_g_cond=empty,
                     fm_capacity=0,
-                    g_cond=g_cond,
+                    g_cond=speaker_conditioning,
                     prompt_patches=prompt_patches,
                     drop_regenerated_prompt_patch=has_prompt,
                     suppress_first_eos_check=has_prompt,
                     slot=slot,
-                    all_mods=all_mods,
+                    all_mods=slot_modulations,
                 ),
                 prompt_embeddings,
             )
