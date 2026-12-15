@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -143,8 +144,8 @@ func TestSpeechFreeParts(t *testing.T) {
 		if err != nil || res.Text != "" || len(f.records("final")) != 0 {
 			t.Fatalf("%q, %v, %d Final requests, want none", res.Text, err, len(f.records("final")))
 		}
-		// Silero is asked with the lower threshold of this question.
-		if asked := f.records("vad-timestamps"); len(asked) != 1 || asked[0].Fields["threshold"] != "0.2" {
+		// Silero is asked with the lower threshold of this question, and no shortest speech.
+		if asked := f.records("vad-timestamps"); len(asked) != 1 || asked[0].Fields["threshold"] != "0.2" || asked[0].Fields["min_speech_duration_ms"] != "0" {
 			t.Errorf("voice activity requests %+v", asked)
 		}
 		// A live recording the preview wrote nothing for.
@@ -156,6 +157,44 @@ func TestSpeechFreeParts(t *testing.T) {
 		if last := final(t, st); last.Text != "" || len(f.records("final")) != 0 {
 			t.Errorf("live: %q, %d Final requests, want none", last.Text, len(f.records("final")))
 		}
+	})
+
+	t.Run("a word shorter than the detector's shortest speech", func(t *testing.T) {
+		f := newFake(t, omnitest.Opts{Text: "p{n}"}, nil)
+		a := qwenWithVAD(t, f)
+		word := slices.Concat(silence(time.Second), tone(150*time.Millisecond, 0.3), silence(2*time.Second))
+		if segs, err := a.vad.Speech(ctx, word, sampleRate); err != nil || len(segs) != 0 {
+			t.Fatalf("the detector's own tuning: %v, %v, want no speech (MinSpeech)", segs, err)
+		}
+		if res, err := a.Transcribe(ctx, file(word)); err != nil || res.Text != "p1" || len(f.records("final")) != 1 {
+			t.Errorf("%q, %v, %d Final requests, want the word recognised", res.Text, err, len(f.records("final")))
+		}
+	})
+
+	t.Run("when Silero does not answer", func(t *testing.T) {
+		gate := newPieceTestGate(t)
+		f := newFake(t, omnitest.Opts{Text: "p{n}", GateURL: gate.server.URL}, func(c *Config) { c.StallTimeout = 300 * time.Millisecond })
+		a := qwenWithVAD(t, f)
+		type result struct {
+			text string
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			res, err := a.Transcribe(ctx, file(silence(2*time.Second)))
+			done <- result{res.Text, err}
+		}()
+		// The voice activity request is never answered: once the runtime's
+		// StallTimeout is over, the recording is recognised as before.
+		if held := gate.next(t); held.eventKind != "vad" {
+			t.Fatalf("the first request is %q, want the voice activity one", held.eventKind)
+		}
+		gate.waitForCancellation(t, "vad")
+		gate.waitForFinal(t).allow()
+		if r := <-done; r.err != nil || r.text != "p1" {
+			t.Errorf("%q, %v, want the recording recognised", r.text, r.err)
+		}
+		f.waitLogged(t, "looking for speech before recognising")
 	})
 
 	t.Run("a dictation the preview heard", func(t *testing.T) {

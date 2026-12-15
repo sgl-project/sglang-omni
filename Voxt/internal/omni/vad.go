@@ -51,12 +51,11 @@ func (v *VAD) Hold(ctx context.Context) (func(), error) {
 // Speech finds the speech in a recording (/v1/vad/speech_timestamps, with
 // the tuned threshold, minimum speech and silence, and padding).
 func (v *VAD) Speech(ctx context.Context, pcm []byte, rate int) ([]vad.Segment, error) {
-	return v.speechTimed(ctx, 0, pcm, rate, v.spec.VAD.Threshold)
+	return v.speechTimed(ctx, 0, pcm, rate, *v.spec.VAD)
 }
 
-// speechTimed is Speech with threshold as the speech probability that
-// counts as speech.
-func (v *VAD) speechTimed(ctx context.Context, requestID uint64, pcm []byte, rate int, threshold float64) ([]vad.Segment, error) {
+// speechTimed is Speech with t as the tuning of the request.
+func (v *VAD) speechTimed(ctx context.Context, requestID uint64, pcm []byte, rate int, t VADTuning) ([]vad.Segment, error) {
 	if rate != 0 && rate != sampleRate {
 		return nil, fmt.Errorf("omni: the voice activity model takes 16 kHz, not %d Hz", rate)
 	}
@@ -67,11 +66,10 @@ func (v *VAD) speechTimed(ctx context.Context, requestID uint64, pcm []byte, rat
 		return nil, err
 	}
 	defer l.release()
-	t := v.spec.VAD
 	started = time.Now()
 	var b bytes.Buffer
 	w := multipart.NewWriter(&b)
-	_ = w.WriteField("threshold", strconv.FormatFloat(threshold, 'g', -1, 64))
+	_ = w.WriteField("threshold", strconv.FormatFloat(t.Threshold, 'g', -1, 64))
 	_ = w.WriteField("min_speech_duration_ms", itoa(int(t.MinSpeech/time.Millisecond)))
 	_ = w.WriteField("min_silence_duration_ms", itoa(int(t.MinSilence/time.Millisecond)))
 	_ = w.WriteField("speech_pad_ms", itoa(int(t.SpeechPad/time.Millisecond)))
