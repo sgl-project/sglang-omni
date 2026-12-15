@@ -1,0 +1,1391 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/moss_transcribe_diarize.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5286 at commit e1a4295073fd. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/moss_transcribe_diarize.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/moss_transcribe_diarize.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>8 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-moss-transcribe-diarize">
+<h1 data-eq="1">MOSS-Transcribe-Diarize</h1>
+<p data-eq="2"><a class="reference external" href="https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize">MOSS-Transcribe-Diarize</a> is a multi-speaker ASR and diarization model from the OpenMOSS team.</p>
+<p data-eq="3">MOSS-Transcribe-Diarize does not support <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>; that endpoint returns HTTP 400. Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>.</p>
+<p><img alt="Model Architecture" src="https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/resolve/main/Model_Architecture.png" /></p>
+<p data-eq="4">It transcribes speech, assigns speakers, and predicts timestamps in a single generation pass. With 128K context, it supports up to ~90-minute audio, handles meetings, interruptions, long conversations, and overlapping speech, and adds hotword boosting for names, companies, product terms, and domain vocabulary. MOSS-Transcribe-Diarize is served through the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint.
+Transcriptions support <code class="docutils literal notranslate"><span class="pre">response_format=srt</span></code> or <code class="docutils literal notranslate"><span class="pre">response_format=vtt</span></code> with real segment timestamps for this model.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="5"><th class="head"><p>Component</p></th>
+<th class="head"><p>Spec</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="6"><td><p>Architecture</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">MossTranscribeDiarizeForConditionalGeneration</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="7"><td><p>Audio encoder</p></td>
+<td><p>Whisper encoder (24 L, d_model=1024)</p></td>
+</tr>
+<tr class="row-even" data-eq="8"><td><p>Text decoder</p></td>
+<td><p>Qwen3 (28 L, hidden=1024, GQA 16/8)</p></td>
+</tr>
+<tr class="row-odd" data-eq="9"><td><p>Output</p></td>
+<td><p>Speaker-labelled transcript with start/end timestamps</p></td>
+</tr>
+<tr class="row-even" data-eq="10"><td><p>Endpoint</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="b-architecture-and-optimization">
+<h2 data-eq="11">Architecture and Optimization</h2>
+<p data-eq="12">MOSS-TD (short for MOSS-Transcribe-Diarize) is served through SGLang-Omni for two reasons. First, SGLang-Omni’s multi-stage pipeline is a natural fit — ASR follows the same encoder → prefill → decode pattern that the framework already orchestrates for TTS. Second, ASR is a category of multimodal-input models, and many of the optimizations we have built in SGLang-Omni (CUDA Graph capture, async decode, continuous batching, KV cache management) transfer directly to the ASR setting.</p>
+<section id="b-inference-pipeline">
+<h3 data-eq="13">Inference Pipeline</h3>
+<p><img alt="ASR Pipeline" src="../../../_images/moss-td-asr-pipeline.svg" /></p>
+<p data-eq="14">MOSS-TD follows the Audio LLM pattern: a Whisper encoder produces continuous embeddings, which are projected into a decoder-only LLM that autoregressively generates the transcript.</p>
+<ol class="arabic simple">
+<li><p data-eq="15"><strong>Encoder.</strong> Waveform → log-mel spectrogram (80 bins) → 24-layer Whisper Transformer → 4× Time Merge (concatenate every 4 frames) → VQAdaptor MLP (4096→1024). The output is a sequence of continuous float vectors in the LLM’s embedding space. (The “VQ” name is a misnomer — no vector quantization is involved.)</p></li>
+<li><p data-eq="16"><strong>LLM Prefill.</strong> The audio embeddings replace <code class="docutils literal notranslate"><span class="pre">&lt;|audio_pad|&gt;</span></code> tokens in the prompt. Qwen3 processes the full prompt in one parallel forward to build KV cache.</p></li>
+<li><p data-eq="17"><strong>AR Decode.</strong> Qwen3 generates text tokens (transcript with speaker labels and timestamps) one at a time until EOS.</p></li>
+</ol>
+<p data-eq="18">For long audio (up to ~90 min), the token sequence after encoding can reach tens of thousands of tokens. <strong>Chunked Prefill</strong> splits it into 4096-token chunks, processing one per scheduling step and interleaving decode steps for other requests between chunks. Stream output is suppressed during chunked prefill to avoid emitting intermediate states.</p>
+</section>
+<section id="b-asr-vs-tts">
+<h3 data-eq="19">ASR vs TTS</h3>
+<p data-eq="20">ASR and TTS share much of the same serving infrastructure in sglang-omni — both use <code class="docutils literal notranslate"><span class="pre">OmniScheduler</span></code> for scheduling, share CUDA Graph / KV Cache management / continuous batching, and are built on the same Qwen3 LLM backbone. The key differences lie in what they encode, what they generate, and how their pipelines are structured:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="21"><th class="head"><p>Dimension</p></th>
+<th class="head"><p>ASR (MOSS-TD)</p></th>
+<th class="head"><p>TTS (Higgs / MOSS-TTS)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="22"><td><p>Audio representation</p></td>
+<td><p>Continuous features (mel spectrogram → encoder states)</p></td>
+<td><p>Discrete codec tokens (RVQ multi-codebook encoding)</p></td>
+</tr>
+<tr class="row-odd" data-eq="23"><td><p>Data flow</p></td>
+<td><p>Audio → text</p></td>
+<td><p>Text → audio</p></td>
+</tr>
+<tr class="row-even" data-eq="24"><td><p>Decoder / Vocoder</p></td>
+<td><p>Not needed — output is plain text</p></td>
+<td><p>Vocoder required to reconstruct waveform from codec tokens</p></td>
+</tr>
+<tr class="row-odd" data-eq="25"><td><p>Typical input length</p></td>
+<td><p>Can be very long (MOSS-TD supports ~90 min)</p></td>
+<td><p>Usually short (reference voice: a few seconds)</p></td>
+</tr>
+<tr class="row-even" data-eq="26"><td><p>Pipeline stages</p></td>
+<td><p>Single stage (encoder + LLM)</p></td>
+<td><p>Multi-stage (preprocessing → AR engine → vocoder)</p></td>
+</tr>
+<tr class="row-odd" data-eq="27"><td><p>Streaming</p></td>
+<td><p>Stream output (incremental text); streaming input is possible via cumulative chunking but not yet optimized — a new encoder architecture with native streaming in/out support is in development</p></td>
+<td><p>Stream output (incremental audio) + streaming vocoder</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="28">These differences shape optimization priorities: ASR optimization focuses on the AR decode loop (which dominates latency) and long-sequence memory management, while TTS optimization additionally targets vocoder batching/streaming and multi-codebook generation strategies. For the full TTS optimization story, see <a class="reference external" href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/sglang/sglang-omni/tts-optimization.md">Optimizing TTS Inference</a>.</p>
+</section>
+<section id="b-where-time-is-spent">
+<h3 data-eq="29">Where Time Is Spent</h3>
+<p data-eq="30">AR Decode dominates at low concurrency, but at high concurrency decode gets amortized by batching and encoder share rises — especially for short audio.</p>
+<p data-eq="31">Profiling on a single H100 (CUDA Graph, bf16), showing the percentage breakdown across all three stages:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="32"><th class="head text-right"><p>Audio length</p></th>
+<th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Encoder</p></th>
+<th class="head text-right"><p>LLM Prefill</p></th>
+<th class="head text-right"><p>AR Decode</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="33"><td class="text-right"><p>5 s</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>8.9%</p></td>
+<td class="text-right"><p>14.7%</p></td>
+<td class="text-right"><p>76.4%</p></td>
+</tr>
+<tr class="row-odd" data-eq="34"><td class="text-right"><p>5 s</p></td>
+<td class="text-right"><p>4</p></td>
+<td class="text-right"><p>20.0%</p></td>
+<td class="text-right"><p>22.3%</p></td>
+<td class="text-right"><p>57.7%</p></td>
+</tr>
+<tr class="row-even" data-eq="35"><td class="text-right"><p>5 s</p></td>
+<td class="text-right"><p>16</p></td>
+<td class="text-right"><p>38.2%</p></td>
+<td class="text-right"><p>29.7%</p></td>
+<td class="text-right"><p>32.1%</p></td>
+</tr>
+<tr class="row-odd" data-eq="36"><td class="text-right"><p>60 s</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>4.0%</p></td>
+<td class="text-right"><p>2.1%</p></td>
+<td class="text-right"><p>94.0%</p></td>
+</tr>
+<tr class="row-even" data-eq="37"><td class="text-right"><p>60 s</p></td>
+<td class="text-right"><p>4</p></td>
+<td class="text-right"><p>5.0%</p></td>
+<td class="text-right"><p>4.6%</p></td>
+<td class="text-right"><p>90.4%</p></td>
+</tr>
+<tr class="row-odd" data-eq="38"><td class="text-right"><p>60 s</p></td>
+<td class="text-right"><p>16</p></td>
+<td class="text-right"><p>13.7%</p></td>
+<td class="text-right"><p>9.5%</p></td>
+<td class="text-right"><p>76.8%</p></td>
+</tr>
+<tr class="row-even" data-eq="39"><td class="text-right"><p>20 min</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>4.7%</p></td>
+<td class="text-right"><p>0.8%</p></td>
+<td class="text-right"><p>94.5%</p></td>
+</tr>
+<tr class="row-odd" data-eq="40"><td class="text-right"><p>20 min</p></td>
+<td class="text-right"><p>4</p></td>
+<td class="text-right"><p>9.2%</p></td>
+<td class="text-right"><p>1.9%</p></td>
+<td class="text-right"><p>88.9%</p></td>
+</tr>
+<tr class="row-even" data-eq="41"><td class="text-right"><p>20 min</p></td>
+<td class="text-right"><p>16</p></td>
+<td class="text-right"><p>11.6%</p></td>
+<td class="text-right"><p>2.6%</p></td>
+<td class="text-right"><p>85.7%</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><img alt="Profiling Breakdown" src="../../../_images/moss-td-profiling.svg" /></p>
+<p data-eq="42">At c=1 with longer audio, AR Decode takes 94%+ of total time — the leverage is almost entirely in the decode loop. At c=16 with short audio, encoder + prefill together account for 68%, making encoder-side optimizations (CUDA Graph capture, Torch Compile, caching) worthwhile.</p>
+</section>
+<section id="b-optimization-strategies">
+<h3 data-eq="43">Optimization Strategies</h3>
+<p><img alt="Optimization Overview" src="../../../_images/moss-td-optimization.svg" /></p>
+<p data-eq="44">The optimization stack mirrors <a class="reference external" href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/sglang/sglang-omni/tts-optimization.md">what we built for TTS</a>, sharing the same core infrastructure with ASR-specific adaptations.</p>
+<p data-eq="45"><strong>CUDA Graph.</strong> The LLM decode step pads batch size to predefined buckets (1, 2, 4, 8, …) and replays a captured CUDA graph, eliminating kernel launch overhead on every token. This is the single biggest optimization for AR Decode. Breakable prefill graphs bucket over token count instead, and the ladder starts at 1 and 2: a fully cached prefix still re-prefills its last token, and that 1-token extend would otherwise pad to the 4-token floor and exceed SGLang’s 2x padding guard, falling back to eager. The 2-token bucket sits exactly on that guard, so it replays either way and only saves the padding. The Whisper encoder gets the same treatment, bucketed over chunk count (<code class="docutils literal notranslate"><span class="pre">encoder_chunk_buckets</span></code>, default <code class="docutils literal notranslate"><span class="pre">1..8</span></code> ≈ 4 min of audio).</p>
+<p data-eq="46"><strong>Decoder Torch Compile.</strong> The default pipeline compiles Qwen3 decoder shapes through batch size 4 and uses the eager decoder above that cap. Override the cap with <code class="docutils literal notranslate"><span class="pre">--torch-compile-max-bs</span></code>, or disable decoder compilation with <code class="docutils literal notranslate"><span class="pre">--torch-compile</span> <span class="pre">off</span></code>. Compilation runs once per captured decode bucket at startup (<code class="docutils literal notranslate"><span class="pre">max-autotune-no-cudagraphs</span></code>), so cold start pays an autotuning cost before the server accepts traffic. This setting is independent of the encoder compile option below.</p>
+<p data-eq="47"><strong>Encoder Torch Compile (opt-in).</strong> <code class="docutils literal notranslate"><span class="pre">encoder_torch_compile=True</span></code> swaps the encoder CUDA graph for <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> (default mode) with kernel fusion. The two are mutually exclusive. Reduce-overhead mode must not be used: its cudagraph trees corrupt memory alongside the decode CUDA graphs that always run in this process (illegal memory access after ~60s of serving). The cost is a one-time per-bucket compile at startup; <code class="docutils literal notranslate"><span class="pre">dynamic=False</span></code> means only the warmed chunk counts are accelerated, anything else runs eager.</p>
+<p data-eq="48"><strong>Async Decode.</strong> Same one-step lookahead as TTS: launch the current decode step’s GPU work, then resolve the previous step’s host-side work (D2H copy, finish detection, result dispatch) in parallel. MOSS-TD enables lookahead starting at batch size 1 by default. Set <code class="docutils literal notranslate"><span class="pre">--async-lookahead-min-batch-size</span> <span class="pre">2</span></code> to keep batch-size-1 decode synchronous, or use <code class="docutils literal notranslate"><span class="pre">--decode-mode</span> <span class="pre">sync</span></code> to disable lookahead for the stage. Two alternating pinned host buffers prevent read/write races between the GPU’s async D2H write and the CPU’s read. For the full mechanism and code pointers, see <a class="reference external" href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/sglang/sglang-omni/tts-optimization.md#asynchronous-decode--lookahead">Asynchronous Decode + Lookahead</a> in the TTS optimization guide.</p>
+<p data-eq="49"><strong>LRU Encoder Cache.</strong> The Whisper encoder forward is deterministic for identical input audio — same waveform always produces the same embeddings. We exploit this with an LRU cache (max 64 entries, 4 GB budget) that stores encoder outputs on CPU, keyed by a content hash of the input waveform. On a cache hit the stored tensor is transferred back to GPU asynchronously, skipping the encoder entirely. On a miss the encoder runs normally and the result is moved to CPU for storage. The cache evicts by both entry count and total bytes, always dropping the least-recently-used entry first.</p>
+<p data-eq="50">Unlike TTS where the same reference voice is reused across many prompts (high hit rate), ASR inputs are typically unique in production. The cache is most useful for request retries, A/B testing with different decoding parameters, and development iteration.</p>
+<p data-eq="51"><strong>Stream Output.</strong> Emits transcript text incrementally during AR decode via SSE, so users see partial results as they are generated rather than waiting for the full sequence. Three mechanisms control when to emit:</p>
+<ol class="arabic simple">
+<li><p data-eq="52"><strong>Rate limiting</strong> (default 50 ms): tokens accumulate in a per-request buffer and are flushed only when enough time has elapsed since the last emit. The very first token goes out immediately; EOS always triggers a flush regardless of timing.</p></li>
+<li><p data-eq="53"><strong>Chunked prefill suppression</strong>: during chunked prefill (prompt chunks still being processed), all emission is suppressed to prevent intermediate states from being misinterpreted as transcript output.</p></li>
+<li><p data-eq="54"><strong>Incomplete UTF-8 handling</strong>: accumulated tokens are decoded together. If the result ends with the Unicode replacement character (indicating an incomplete multi-byte sequence split across token boundaries), emission is held until the next token completes the sequence.</p></li>
+</ol>
+</section>
+</section>
+<section id="b-model-usage">
+<h2 data-eq="55">Model Usage</h2>
+<section id="b-launching-commands">
+<h3 data-eq="56">Launching Commands</h3>
+<p data-eq="57">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> with <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> on CUDA or
+<a class="reference internal" href="../../../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a> on Intel GPUs, then download the model:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="58"><span></span>hf<span class="w"> </span>download<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize
+</pre></div>
+</div>
+<p data-eq="59">MOSS-TD briefly holds newly built LM requests to admit larger prefills. The
+default target is 4 requests with a 12 ms oldest-request deadline. While more
+request builds are pending, the scheduler waits for either limit; after build
+work drains, it releases immediately only when decode is idle. During active
+decode, it continues coalescing until the target or deadline. With a draft
+(DFlash or DFlash2), a ready prefill is released as soon as build work drains,
+whether or not decode is active; set
+<code class="docutils literal notranslate"><span class="pre">--asr.factory.prefill_coalesce_after_builds_during_decode</span> <span class="pre">true</span></code> to keep
+coalescing during decode. Override the two
+limits with <code class="docutils literal notranslate"><span class="pre">--prefill-coalesce-requests</span></code> and <code class="docutils literal notranslate"><span class="pre">--prefill-coalesce-wait-ms</span></code>, or
+set the request target to <code class="docutils literal notranslate"><span class="pre">0</span></code> to disable coalescing.</p>
+<p data-eq="60">Serve the model:</p>
+<p data-eq="61"><strong>CUDA GPU</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="62"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80
+</pre></div>
+</div>
+<p data-eq="63">On one CUDA GPU this serves the DFlash draft by default; see <a class="reference internal" href="#b-speculative-decoding"><span class="std std-ref">Speculative Decoding</span></a>.</p>
+<p data-eq="64"><strong>Intel GPU</strong></p>
+<p data-eq="65">MOSS-TD with LLM and Whisper encoder XPUGraph capture has been validated in
+BF16 on one Intel Arc Pro B60 with 24 GB of memory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="66"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.enable_torch_compile<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.70
+</pre></div>
+</div>
+<p data-eq="67">The graph configuration names retain <code class="docutils literal notranslate"><span class="pre">cuda_graph</span></code> for compatibility, but
+SGLang selects the XPUGraph backend on XPU. The B60 validation uses
+<code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.70</span></code> to leave enough memory for all eight encoder graph
+buckets; <code class="docutils literal notranslate"><span class="pre">0.80</span></code> leaves too little graph-capture headroom on a 24 GB card.</p>
+</section>
+<section id="b-ascend-npu">
+<h3 data-eq="68">Ascend NPU</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="69"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80
+</pre></div>
+</div>
+<p data-eq="70">SGLang selects the NPU graph backend on Ascend, so decode, breakable prefill, and all eight encoder buckets are captured. The engine turns <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> off on NPU because the fused QKV RMSNorm+RoPE path queries the triton driver while dynamo traces the decoder, which aborts decode graph capture; eager decode keeps graph replay. The engine also exports <code class="docutils literal notranslate"><span class="pre">PER_STREAM_QUEUE=1</span></code> before the stage process starts, because the shared host task queue lets a decode-graph replay overlap the update that rebinds KV lengths and the scheduler deadlocks. Keep that value: startup rejects any NPU decode graph without it, and also rejects <code class="docutils literal notranslate"><span class="pre">TASK_QUEUE_ENABLE</span></code> other than unset or <code class="docutils literal notranslate"><span class="pre">1</span></code> and launch blocking on. To serve without decode graphs, pass <code class="docutils literal notranslate"><span class="pre">--asr.engine.disable_cuda_graph</span> <span class="pre">true</span></code>.</p>
+<p data-eq="71">Supported software versions are listed in <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">Ascend NPU installation</span></a>.</p>
+<p data-eq="72">Before it reports ready, the server transcribes one second of audio, at most 8
+tokens. <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns 503 with status <code class="docutils literal notranslate"><span class="pre">starting</span></code> until that request has
+finished, so the one-time kernel builds of the transcription path happen before
+the first user request. The first concurrent batch can still build batch-size
+kernel variants. A failed warmup stops the server. <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_WARMUP_TIMEOUT</span></code>
+(seconds, default 600) bounds the request, and <code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code> reports
+ready without it.</p>
+</section>
+<section id="b-sending-requests">
+<h3 data-eq="73">Sending Requests</h3>
+<p data-eq="74">Use <code class="docutils literal notranslate"><span class="pre">response_format=verbose_json</span></code> when you need parsed speaker segments. <code class="docutils literal notranslate"><span class="pre">json</span></code> returns the raw transcript text only.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="75"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>verbose_json
+</pre></div>
+</div>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="76"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
+
+<span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s2">"tests/data/query_to_cars.wav"</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+    <span class="n">resp</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">post</span><span class="p">(</span>
+        <span class="s2">"http://localhost:8000/v1/audio/transcriptions"</span><span class="p">,</span>
+        <span class="n">data</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"model"</span><span class="p">:</span> <span class="s2">"OpenMOSS-Team/MOSS-Transcribe-Diarize"</span><span class="p">,</span>
+            <span class="s2">"response_format"</span><span class="p">:</span> <span class="s2">"verbose_json"</span><span class="p">,</span>
+        <span class="p">},</span>
+        <span class="n">files</span><span class="o">=</span><span class="p">{</span><span class="s2">"file"</span><span class="p">:</span> <span class="p">(</span><span class="s2">"query_to_cars.wav"</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="s2">"audio/wav"</span><span class="p">)},</span>
+        <span class="n">timeout</span><span class="o">=</span><span class="mi">300</span><span class="p">,</span>
+    <span class="p">)</span>
+
+<span class="n">resp</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+<span class="n">payload</span> <span class="o">=</span> <span class="n">resp</span><span class="o">.</span><span class="n">json</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">payload</span><span class="p">[</span><span class="s2">"text"</span><span class="p">])</span>
+<span class="k">for</span> <span class="n">segment</span> <span class="ow">in</span> <span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"segments"</span><span class="p">,</span> <span class="p">[]):</span>
+    <span class="nb">print</span><span class="p">(</span>
+        <span class="sa">f</span><span class="s2">"[</span><span class="si">{</span><span class="n">segment</span><span class="p">[</span><span class="s1">'start'</span><span class="p">]</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">-</span><span class="si">{</span><span class="n">segment</span><span class="p">[</span><span class="s1">'end'</span><span class="p">]</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">] </span><span class="si">{</span><span class="n">segment</span><span class="p">[</span><span class="s1">'text'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span>
+    <span class="p">)</span>
+</pre></div>
+</div>
+<p data-eq="77">When a request omits <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code>, the server sizes the output budget from the audio duration in both directions: <code class="docutils literal notranslate"><span class="pre">max(512,</span> <span class="pre">10</span> <span class="pre">tokens</span> <span class="pre">per</span> <span class="pre">audio</span> <span class="pre">second)</span></code> with the stock config, so a 60 minute recording gets a 36000 token budget without any client changes, while a 6 second clip is bounded at 512 tokens instead of inheriting the old fixed 5120 default — this keeps greedy decoding from looping for thousands of tokens on short non-speech audio (#975) without truncating dense, timestamped multi-speaker transcripts. A zero-duration input uses a tighter 128-token fallback because it has no legitimate transcript to preserve. Neither bound exceeds an operator-pinned smaller default. The form also accepts <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> (0 &lt; x &lt;= 2, default 1.0 = off) to damp repetition loops on noisy audio without touching the greedy default. Operators can pin a fixed <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> in the stage config, which disables duration scaling for requests that omit the field. An explicit <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> in the request always wins over both defaults. The scheduler clamps the final value to the context remaining after the audio prompt, so large explicit values are safe to send. Set the field explicitly when you want a hard cap or a larger budget than the default, as in this example with a clip from the repo that has two speakers:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="78"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@docs/_static/audio/gaokao-listening.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>verbose_json<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">max_new_tokens</span><span class="o">=</span><span class="m">65536</span>
+</pre></div>
+</div>
+</section>
+<section id="b-request-parameters">
+<h3 data-eq="79">Request Parameters</h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="80"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="81"><td><p><code class="docutils literal notranslate"><span class="pre">file</span></code></p></td>
+<td><p>file</p></td>
+<td><p>required</p></td>
+<td><p>Audio file uploaded as multipart form data</p></td>
+</tr>
+<tr class="row-odd" data-eq="82"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
+<td><p>string</p></td>
+<td><p>server default</p></td>
+<td><p>Model identifier</p></td>
+</tr>
+<tr class="row-even" data-eq="83"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Optional language hint</p></td>
+</tr>
+<tr class="row-odd" data-eq="84"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, or <code class="docutils literal notranslate"><span class="pre">text</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p>float</p></td>
+<td><p>model default (<code class="docutils literal notranslate"><span class="pre">0.0</span></code>)</p></td>
+<td><p>Sampling temperature. A negative value returns HTTP 422</p></td>
+</tr>
+<tr class="row-odd" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<td><p>int</p></td>
+<td><p>duration scaled</p></td>
+<td><p>Max generated tokens. With the stock config, omitted requests use <code class="docutils literal notranslate"><span class="pre">max(512,</span> <span class="pre">10</span> <span class="pre">*</span> <span class="pre">audio</span> <span class="pre">seconds)</span></code>; empty audio uses a 128-token fallback. A fixed stage value disables duration scaling. Explicit values always win and are clamped to the remaining model context</p></td>
+</tr>
+<tr class="row-even" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Optional instruction override; omit to use the built-in transcribe+diarize prompt</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="88"><code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> parses the model markup into OpenAI-style <code class="docutils literal notranslate"><span class="pre">segments</span></code> with
+<code class="docutils literal notranslate"><span class="pre">start</span></code>, <code class="docutils literal notranslate"><span class="pre">end</span></code>, and speaker-prefixed <code class="docutils literal notranslate"><span class="pre">text</span></code> (for example <code class="docutils literal notranslate"><span class="pre">[S01]...</span></code>).
+<code class="docutils literal notranslate"><span class="pre">json</span></code> / <code class="docutils literal notranslate"><span class="pre">text</span></code> return the full transcript string without segment parsing.</p>
+</section>
+<section id="b-speculative-decoding">
+<h3 data-eq="89">Speculative Decoding</h3>
+<p data-eq="90">On one CUDA GPU, MOSS-TD serves with its DFlash draft, <a class="reference external" href="https://huggingface.co/wilsonzheng0327/MOSS-Transcribe-Diarize-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/MOSS-Transcribe-Diarize-dflash</span></code></a>, by default, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins. This holds when the model path that launches, from <code class="docutils literal notranslate"><span class="pre">--model-path</span></code> or a config file, is <code class="docutils literal notranslate"><span class="pre">OpenMOSS-Team/MOSS-Transcribe-Diarize</span></code>, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin, or a Hugging Face cache snapshot of it. Intel GPUs and other platforms serve without the draft, and so do a stage with <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> above 1 and a copy outside the Hugging Face cache. The <a class="reference internal" href="../../../basic_usage/mps_dp.html"><span class="std std-doc">two-replica H100 MPS profile</span></a> turns it off, since it was validated without it. To serve without the draft, add <code class="docutils literal notranslate"><span class="pre">--asr.engine.disable_speculative_decoding</span> <span class="pre">true</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="91"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="92">The DFlash2 draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/MOSS-Transcribe-Diarize-dflash2"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/MOSS-Transcribe-Diarize-dflash2</span></code></a> continues that draft’s training with DFlash2’s two additions: small convolutions in each layer, and a candidate selector that picks each proposed token from the target head’s top 16, so the draft has no output head of its own. It is 1% to 6% faster than the DFlash draft synchronously, with the same CER and DER (table below). Serve it by its path:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="93"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/MOSS-Transcribe-Diarize-dflash2<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="94">The selector takes its top 16 with FlashInfer’s top-k kernel. The Docker image ships that kernel prebuilt. Without FlashInfer’s prebuilt kernels, the first start compiles it, which took about 13 minutes on an H200 host, and later starts reuse it. Install them with <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">flashinfer-jit-cache==0.7.4</span> <span class="pre">--index-url</span> <span class="pre">https://flashinfer.ai/whl/cu130</span></code> to skip the compile.</p>
+<p data-eq="95">The notes below apply to both drafts:</p>
+<ul class="simple">
+<li><p data-eq="96"><strong>Acceptance length.</strong> Send the form field <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> (<code class="docutils literal notranslate"><span class="pre">spec_accept_length</span></code>, <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code>, the draft counts and the per-verify histogram) on <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses and on the streamed <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event. Audio long enough to be transcribed in chunks returns none. <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code> and <code class="docutils literal notranslate"><span class="pre">spec_num_proposed_drafts</span></code> are left out when no drafts were proposed or the draft width is adaptive.</p></li>
+<li><p data-eq="97"><strong>Transcripts.</strong> The target verifies every proposed token, so accuracy stays at the target’s level, but the text is not byte-identical to a run without the draft: MOSS-TD has many near-tied decisions, mostly timestamp hundredths, which any numeric change, including batching, can flip.</p></li>
+<li><p data-eq="98"><strong>Context.</strong> Every output budget leaves room for the few tokens each speculative step reserves, 16 with the default settings: a <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> that would not leave them is lowered to the remaining context less that reserve, where the server without a draft would take up to the remaining context.</p></li>
+<li><p data-eq="99"><strong>Capacity.</strong> The draft’s KV shares the pool, one slot per token, and is kept in fp8 (<code class="docutils literal notranslate"><span class="pre">speculative_draft_kv_cache_dtype</span> <span class="pre">fp8_e4m3</span></code>), which halves the 5-layer draft’s share. With the memory of one H100 80GB at <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.80</span></code> (measured on an H200 at 0.454), the pool holds 524k tokens, against 573k without the draft and 484k with the draft’s KV in bf16. That decides whether 16 <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code> meetings of 37 to 40 minutes fit at once: with a bf16 draft KV at most 14 ran, and first output p95 was 48 to 51 s against 18 s without the draft; with fp8, 15 ran and first output p95 was 13 to 15 s, at the same throughput, acceptance, CER and DER. Given the same pool, the draft reaches first output sooner than the server without it (48 s against 148 s at 484k tokens), because it finishes meetings sooner. Long audio at high concurrency can still fill the pool; the scheduler then retracts requests and finishes them later, and every file completed.</p></li>
+<li><p data-eq="100"><strong>Compilation.</strong> Torch compile is turned off under the draft: on SGLang 0.5.23 the compiled path makes each verify step about four times slower. Without a draft it stays on.</p></li>
+<li><p data-eq="101"><strong>Sampling.</strong> <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> applies as ordinary decoding does: each verified position is penalized over the transcript so far and the drafted tokens before it. On one H200 with every <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> clip sent at 1.2, no request failed, and transcripts differed from a synchronous server without the draft about as often as they do with no penalty (79 and 35 of 400 at 1 and 16 concurrent requests, against 100 and 28), while the penalty itself changes 392 of 400. Throughput fell 4% at one request and 10% at 16, and the logged acceptance length 6%. Requests with <code class="docutils literal notranslate"><span class="pre">frequency_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> or <code class="docutils literal notranslate"><span class="pre">min_p</span></code> are rejected, because the draft worker applies those penalties once per verify block and drops <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. Logprobs come from the verify rows, computed as decoding without the draft computes them.</p></li>
+<li><p data-eq="102"><strong>Scheduling.</strong> By default each verify round overlaps with host work (speculative overlap), and the scheduler processes every prefill’s result before it chooses the next batch, so a new request’s first token does not wait for the verify round launched after its prefill. Decode rounds still overlap. Add <code class="docutils literal notranslate"><span class="pre">--asr.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the synchronous verify loop instead; plain fallback always runs it. <code class="docutils literal notranslate"><span class="pre">--asr.factory.prefill_drain_below_batch_size</span> <span class="pre">N</span></code> drains a prefill only while fewer than N requests are decoding, and 0 never drains. It applies only with the draft and overlap; otherwise the scheduler ignores it without a warning. On one H200 with the DFlash draft on streamed <code class="docutils literal notranslate"><span class="pre">movies800times</span></code>, the default ran at 1.10x to 1.17x the synchronous verify loop’s throughput from 1 to 32 requests, with first output p95 0.0 to 1.2 ms later than synchronous and 3.7 to 3.9 ms earlier than the server without a draft at 16 requests. Overlap without the drain (N = 0) had up to 4% more throughput, but its first output p95 was 2.8 to 3.0 ms later than the default at 16 requests. Async prefill stays off under the draft. Setting <code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk</span></code> is rejected.</p></li>
+</ul>
+<p data-eq="103">Gain over the same server without a draft, on one H200 with SGLang 0.5.23, the default server config and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks.eval.speculative_sweep</span></code>). Each draft ran on its own GPU of one node, against its own server without a draft. <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> is the mean of 3 passes per load and <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code> one pass over its first 8 recordings (<code class="docutils literal notranslate"><span class="pre">--max-samples</span> <span class="pre">8</span></code>):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="104"><th class="head"><p>Dataset</p></th>
+<th class="head"><p>Draft</p></th>
+<th class="head"><p>Scheduling</p></th>
+<th class="head text-right"><p>Concurrency 1</p></th>
+<th class="head text-right"><p>4</p></th>
+<th class="head text-right"><p>16</p></th>
+<th class="head text-right"><p>64</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code></p></td>
+<td><p>DFlash2</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>1.69x</p></td>
+<td class="text-right"><p>1.60x</p></td>
+<td class="text-right"><p>1.42x</p></td>
+<td class="text-right"><p>1.22x</p></td>
+</tr>
+<tr class="row-odd" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code></p></td>
+<td><p>DFlash</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>1.63x</p></td>
+<td class="text-right"><p>1.54x</p></td>
+<td class="text-right"><p>1.41x</p></td>
+<td class="text-right"><p>1.21x</p></td>
+</tr>
+<tr class="row-even" data-eq="107"><td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code></p></td>
+<td><p>DFlash2</p></td>
+<td><p>Overlapped</p></td>
+<td class="text-right"><p>1.93x</p></td>
+<td class="text-right"><p>1.74x</p></td>
+<td class="text-right"><p>1.57x</p></td>
+<td class="text-right"><p>1.41x</p></td>
+</tr>
+<tr class="row-odd" data-eq="108"><td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code></p></td>
+<td><p>DFlash</p></td>
+<td><p>Overlapped</p></td>
+<td class="text-right"><p>1.87x</p></td>
+<td class="text-right"><p>1.68x</p></td>
+<td class="text-right"><p>1.51x</p></td>
+<td class="text-right"><p>1.37x</p></td>
+</tr>
+<tr class="row-even" data-eq="109"><td><p><code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code></p></td>
+<td><p>DFlash2</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>2.57x</p></td>
+<td class="text-right"><p>3.31x</p></td>
+<td class="text-right"><p>3.70x</p></td>
+<td class="text-right"><p></p></td>
+</tr>
+<tr class="row-odd" data-eq="110"><td><p><code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code></p></td>
+<td><p>DFlash</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>2.50x</p></td>
+<td class="text-right"><p>3.15x</p></td>
+<td class="text-right"><p>3.51x</p></td>
+<td class="text-right"><p></p></td>
+</tr>
+<tr class="row-even" data-eq="111"><td><p><code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code></p></td>
+<td><p>DFlash2</p></td>
+<td><p>Overlapped</p></td>
+<td class="text-right"><p>3.29x</p></td>
+<td class="text-right"><p>3.82x</p></td>
+<td class="text-right"><p>4.15x</p></td>
+<td class="text-right"><p></p></td>
+</tr>
+<tr class="row-odd" data-eq="112"><td><p><code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code></p></td>
+<td><p>DFlash</p></td>
+<td><p>Overlapped</p></td>
+<td class="text-right"><p>3.13x</p></td>
+<td class="text-right"><p>3.58x</p></td>
+<td class="text-right"><p>3.85x</p></td>
+<td class="text-right"><p></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="113">In its own throughput DFlash2 is 1% to 6% faster than DFlash synchronously, 5% to 8% faster overlapped on <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code>, and within 1% overlapped on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> from 4 requests up, where the server without a draft ran 3% to 4% slower on the DFlash2 GPU. The logged acceptance length is 5.16 with DFlash2 and 4.82 with DFlash on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code>, and 5.80 and 5.28 on <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code>. Neither draft or mode is slower than the server without a draft at any load measured, and CER and DER do not change. On <code class="docutils literal notranslate"><span class="pre">googletime</span></code>, measured earlier with the DFlash draft only, the gain was 2.97x, 4.14x and 4.27x at 1, 4 and 16 concurrent requests synchronously, and 3.73x, 4.68x and 4.57x overlapped.</p>
+</section>
+<section id="b-per-request-plain-fallback">
+<h3 data-eq="114">Per-request plain fallback</h3>
+<p data-eq="115">Set <code class="docutils literal notranslate"><span class="pre">asr.factory.enable_plain_fallback</span></code> to route requests with unsupported sampling options through ordinary decoding. Requests that fit the target context but leave too little room for draft KV also use ordinary decoding.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="116"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/moss_td_plain_fallback.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="117">The <a class="reference internal" href="../../../cookbook/qwen3_asr.html#per-request-plain-fallback"><span class="std std-ref">Qwen3-ASR fallback restrictions</span></a> also apply to MOSS-TD.</p>
+<p data-eq="118">When both paths have work, the scheduler gives speculative batches one to two turns per plain turn, according to their live request counts. This reduces the cost of sparse fallback traffic on speculative requests, but increases latency for plain requests. The two-turn cap prevents plain requests from starving; it does not bound wall-clock waiting time because forward durations vary. Fallback requires synchronous decoding, while the default DFlash server overlaps draft execution, so even 0% fallback can cost throughput relative to it: the synchronous verify loop had 12% less throughput at 16 requests on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> on one H200. Benchmark both request cohorts before enabling this option.</p>
+</section>
+</section>
+<section id="b-benchmarking">
+<h2 data-eq="119">Benchmarking</h2>
+<p data-eq="120">Thanks to the Moss team for providing the benchmark datasets, we prepare movies800times, aishell4_long, and googletime as benchmark datasets for multi-speaker ASR. movies800times is a short-sequence dataset with 800 dialog clips, aishell4_long with googletime are long-sequence dataset of long-form meeting audio, and English podcasts. These datasets are right now under private license, and you can contact the Moss team for access.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="121"><span></span><span class="c1"># Start the server once; the benchmarks below run against it.</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80
+
+<span class="c1"># Short-sequence ASR / diarization</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_movies800times
+
+<span class="c1"># note (Xinyu): Add one dedicated request-event profiling pass after the measured</span>
+<span class="c1"># evaluation. This pass is excluded from reported accuracy and speed metrics.</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--profile-events<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--profile-dir<span class="w"> </span>/tmp/moss_td_bench_profile<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_movies800times_profile
+
+<span class="c1"># Long-sequence ASR / diarization (sends a 65536 token budget, with an 1800 s timeout)</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/aishell4-long<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_aishell4_long
+
+<span class="c1"># Long-sequence English podcast ASR / diarization (same budget and timeout)</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/googletime<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_googletime
+</pre></div>
+</div>
+<p data-eq="122"><code class="docutils literal notranslate"><span class="pre">--profile-events</span></code> starts request-level event recording through the serve
+profiler endpoints, runs one extra pass, and adds its <code class="docutils literal notranslate"><span class="pre">stage_breakdown</span></code>,
+<code class="docutils literal notranslate"><span class="pre">hop_breakdown</span></code>, and speed metrics under the load’s <code class="docutils literal notranslate"><span class="pre">profile</span></code> in <code class="docutils literal notranslate"><span class="pre">results.json</span></code>.
+The event directory is a server-side path, so report generation requires the
+benchmark process to see the same filesystem. For router or DP deployments,
+pass every worker serve URL with a comma-separated <code class="docutils literal notranslate"><span class="pre">--profile-urls</span></code> value.</p>
+</section>
+<section id="b-benchmark-results">
+<h2 data-eq="123">Benchmark Results</h2>
+<p data-eq="124">Here we provide the benchmark results of movies800times on a single H200 141GB GPU with SGLang 0.5.23, and of aishell4_long on a single H100 80GB GPU. Each row is the <strong>mean of 3 runs</strong> against a server without the draft, with <code class="docutils literal notranslate"><span class="pre">max_running_requests=16</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs=16</span></code>, and <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.80</span></code>; the draft’s gains are under <a class="reference internal" href="#b-speculative-decoding"><span class="std std-ref">Speculative Decoding</span></a>.</p>
+<section id="b-movies800times">
+<h3 data-eq="125">movies800times</h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="126"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Throughput (req/s)</p></th>
+<th class="head text-right"><p>Mean latency (s)</p></th>
+<th class="head text-right"><p>RTF mean</p></th>
+<th class="head text-right"><p>audio_s/s</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="127"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>7.75</p></td>
+<td class="text-right"><p>0.129</p></td>
+<td class="text-right"><p>0.0120</p></td>
+<td class="text-right"><p>89.73</p></td>
+</tr>
+<tr class="row-odd" data-eq="128"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>12.98</p></td>
+<td class="text-right"><p>0.154</p></td>
+<td class="text-right"><p>0.0149</p></td>
+<td class="text-right"><p>150.15</p></td>
+</tr>
+<tr class="row-even" data-eq="129"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>24.19</p></td>
+<td class="text-right"><p>0.165</p></td>
+<td class="text-right"><p>0.0160</p></td>
+<td class="text-right"><p>279.93</p></td>
+</tr>
+<tr class="row-odd" data-eq="130"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>43.79</p></td>
+<td class="text-right"><p>0.182</p></td>
+<td class="text-right"><p>0.0175</p></td>
+<td class="text-right"><p>506.76</p></td>
+</tr>
+<tr class="row-even" data-eq="131"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>73.78</p></td>
+<td class="text-right"><p>0.215</p></td>
+<td class="text-right"><p>0.0207</p></td>
+<td class="text-right"><p>853.73</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="b-aishell4-long">
+<span id="b-aishell4_long"></span><h3 data-eq="132">aishell4_long</h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="133"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Throughput (req/s)</p></th>
+<th class="head text-right"><p>Mean latency (s)</p></th>
+<th class="head text-right"><p>RTF mean</p></th>
+<th class="head text-right"><p>audio_s/s</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="134"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>0.022</p></td>
+<td class="text-right"><p>45.2</p></td>
+<td class="text-right"><p>0.0197</p></td>
+<td class="text-right"><p>50.64</p></td>
+</tr>
+<tr class="row-odd" data-eq="135"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>0.032</p></td>
+<td class="text-right"><p>60.7</p></td>
+<td class="text-right"><p>0.0265</p></td>
+<td class="text-right"><p>74.25</p></td>
+</tr>
+<tr class="row-even" data-eq="136"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>0.036</p></td>
+<td class="text-right"><p>105.6</p></td>
+<td class="text-right"><p>0.0461</p></td>
+<td class="text-right"><p>81.64</p></td>
+</tr>
+<tr class="row-odd" data-eq="137"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>0.040</p></td>
+<td class="text-right"><p>172.6</p></td>
+<td class="text-right"><p>0.0754</p></td>
+<td class="text-right"><p>90.62</p></td>
+</tr>
+<tr class="row-even" data-eq="138"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>0.043</p></td>
+<td class="text-right"><p>282.8</p></td>
+<td class="text-right"><p>0.1237</p></td>
+<td class="text-right"><p>98.83</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<ul class="simple">
+<li><p data-eq="139"><strong>Concurrency</strong> — Maximum number of in-flight client requests (<code class="docutils literal notranslate"><span class="pre">--concurrency</span></code>).</p></li>
+<li><p data-eq="140"><strong>Throughput (req/s)</strong> — Completed requests divided by total benchmark wall-clock time.</p></li>
+<li><p data-eq="141"><strong>Mean latency</strong> — Average end-to-end time per request (send to full response received).</p></li>
+<li><p data-eq="142"><strong>RTF mean</strong> — Average ratio of processing time to input audio duration per request. <code class="docutils literal notranslate"><span class="pre">&lt;1</span></code> is faster than real time.</p></li>
+<li><p data-eq="143"><strong>audio_s/s</strong> — Total seconds of input audio processed divided by total benchmark wall-clock time.</p></li>
+</ul>
+<p data-eq="144">To reproduce the results, follow the commands above. <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">list</span> <span class="pre">-v</span></code> shows each benchmark’s dataset and defaults.</p>
+</section>
+</section>
+<section id="b-acknowledgments">
+<h2 data-eq="145">Acknowledgments</h2>
+<p data-eq="146">Thanks for the joint effort of the OpenMOSS team and SGLang Omni team.</p>
+<p data-eq="147">MOSS Team: Donghua Yu, Zhengyuan Lin, Hanfu Chen, Yiyang Zhang, Yang Gao, Zhaoye Fei, Qinyuan Cheng, Shimin Li, Xipeng Qiu</p>
+<p data-eq="148">SGLang Omni Team: Yijiang Tian, Xinli Jing, Xiangrui Ke, Zhihao Guo, Ruoqi Zhang, Lifan Shen, Jintao Qu, Xuxiang Tian, Kaige Li, Ratish P, Haoguang Cai, Zijie Xia, Chenchen Hong, Xuesong Ye, Jingwen Gu,  Jiaxin Deng, Jiaxuan Luo, Xinyu Lu, Hao Jin, Chenyang Zhao, Yichi Zhang</p>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-moss-transcribe-diarize">
+<h1 data-eq="1">MOSS-Transcribe-Diarize</h1>
+<p data-eq="2"><a class="reference external" href="https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize">MOSS-Transcribe-Diarize</a> is a multi-speaker ASR and diarization model from the OpenMOSS team.</p>
+<p data-eq="3">MOSS-Transcribe-Diarize does not support <code class="docutils literal notranslate"><span class="pre">/v1/audio/translations</span></code>; that endpoint returns HTTP 400. Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>.</p>
+<p><img alt="Model Architecture" src="https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/resolve/main/Model_Architecture.png" /></p>
+<p data-eq="4">It transcribes speech, assigns speakers, and predicts timestamps in a single generation pass. With 128K context, it supports up to ~90-minute audio, handles meetings, interruptions, long conversations, and overlapping speech, and adds hotword boosting for names, companies, product terms, and domain vocabulary. MOSS-Transcribe-Diarize is served through the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code> endpoint.
+Transcriptions support <code class="docutils literal notranslate"><span class="pre">response_format=srt</span></code> or <code class="docutils literal notranslate"><span class="pre">response_format=vtt</span></code> with real segment timestamps for this model.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="5"><th class="head"><p>Component</p></th>
+<th class="head"><p>Spec</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="6"><td><p>Architecture</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">MossTranscribeDiarizeForConditionalGeneration</span></code></p></td>
+</tr>
+<tr class="row-odd" data-eq="7"><td><p>Audio encoder</p></td>
+<td><p>Whisper encoder (24 L, d_model=1024)</p></td>
+</tr>
+<tr class="row-even" data-eq="8"><td><p>Text decoder</p></td>
+<td><p>Qwen3 (28 L, hidden=1024, GQA 16/8)</p></td>
+</tr>
+<tr class="row-odd" data-eq="9"><td><p>Output</p></td>
+<td><p>Speaker-labelled transcript with start/end timestamps</p></td>
+</tr>
+<tr class="row-even" data-eq="10"><td><p>Endpoint</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="h-architecture-and-optimization">
+<h2 data-eq="11">Architecture and Optimization</h2>
+<p data-eq="12">MOSS-TD (short for MOSS-Transcribe-Diarize) is served through SGLang-Omni for two reasons. First, SGLang-Omni’s multi-stage pipeline is a natural fit — ASR follows the same encoder → prefill → decode pattern that the framework already orchestrates for TTS. Second, ASR is a category of multimodal-input models, and many of the optimizations we have built in SGLang-Omni (CUDA Graph capture, async decode, continuous batching, KV cache management) transfer directly to the ASR setting.</p>
+<section id="h-inference-pipeline">
+<h3 data-eq="13">Inference Pipeline</h3>
+<p><img alt="ASR Pipeline" src="../../../_images/moss-td-asr-pipeline.svg" /></p>
+<p data-eq="14">MOSS-TD follows the Audio LLM pattern: a Whisper encoder produces continuous embeddings, which are projected into a decoder-only LLM that autoregressively generates the transcript.</p>
+<ol class="arabic simple">
+<li><p data-eq="15"><strong>Encoder.</strong> Waveform → log-mel spectrogram (80 bins) → 24-layer Whisper Transformer → 4× Time Merge (concatenate every 4 frames) → VQAdaptor MLP (4096→1024). The output is a sequence of continuous float vectors in the LLM’s embedding space. (The “VQ” name is a misnomer — no vector quantization is involved.)</p></li>
+<li><p data-eq="16"><strong>LLM Prefill.</strong> The audio embeddings replace <code class="docutils literal notranslate"><span class="pre">&lt;|audio_pad|&gt;</span></code> tokens in the prompt. Qwen3 processes the full prompt in one parallel forward to build KV cache.</p></li>
+<li><p data-eq="17"><strong>AR Decode.</strong> Qwen3 generates text tokens (transcript with speaker labels and timestamps) one at a time until EOS.</p></li>
+</ol>
+<p data-eq="18">For long audio (up to ~90 min), the token sequence after encoding can reach tens of thousands of tokens. <strong>Chunked Prefill</strong> splits it into 4096-token chunks, processing one per scheduling step and interleaving decode steps for other requests between chunks. Stream output is suppressed during chunked prefill to avoid emitting intermediate states.</p>
+</section>
+<section id="h-asr-vs-tts">
+<h3 data-eq="19">ASR vs TTS</h3>
+<p data-eq="20">ASR and TTS share much of the same serving infrastructure in sglang-omni — both use <code class="docutils literal notranslate"><span class="pre">OmniScheduler</span></code> for scheduling, share CUDA Graph / KV Cache management / continuous batching, and are built on the same Qwen3 LLM backbone. The key differences lie in what they encode, what they generate, and how their pipelines are structured:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="21"><th class="head"><p>Dimension</p></th>
+<th class="head"><p>ASR (MOSS-TD)</p></th>
+<th class="head"><p>TTS (Higgs / MOSS-TTS)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="22"><td><p>Audio representation</p></td>
+<td><p>Continuous features (mel spectrogram → encoder states)</p></td>
+<td><p>Discrete codec tokens (RVQ multi-codebook encoding)</p></td>
+</tr>
+<tr class="row-odd" data-eq="23"><td><p>Data flow</p></td>
+<td><p>Audio → text</p></td>
+<td><p>Text → audio</p></td>
+</tr>
+<tr class="row-even" data-eq="24"><td><p>Decoder / Vocoder</p></td>
+<td><p>Not needed — output is plain text</p></td>
+<td><p>Vocoder required to reconstruct waveform from codec tokens</p></td>
+</tr>
+<tr class="row-odd" data-eq="25"><td><p>Typical input length</p></td>
+<td><p>Can be very long (MOSS-TD supports ~90 min)</p></td>
+<td><p>Usually short (reference voice: a few seconds)</p></td>
+</tr>
+<tr class="row-even" data-eq="26"><td><p>Pipeline stages</p></td>
+<td><p>Single stage (encoder + LLM)</p></td>
+<td><p>Multi-stage (preprocessing → AR engine → vocoder)</p></td>
+</tr>
+<tr class="row-odd" data-eq="27"><td><p>Streaming</p></td>
+<td><p>Stream output (incremental text); streaming input is possible via cumulative chunking but not yet optimized — a new encoder architecture with native streaming in/out support is in development</p></td>
+<td><p>Stream output (incremental audio) + streaming vocoder</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="28">These differences shape optimization priorities: ASR optimization focuses on the AR decode loop (which dominates latency) and long-sequence memory management, while TTS optimization additionally targets vocoder batching/streaming and multi-codebook generation strategies. For the full TTS optimization story, see <a class="reference external" href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/sglang/sglang-omni/tts-optimization.md">Optimizing TTS Inference</a>.</p>
+</section>
+<section id="h-where-time-is-spent">
+<h3 data-eq="29">Where Time Is Spent</h3>
+<p data-eq="30">AR Decode dominates at low concurrency, but at high concurrency decode gets amortized by batching and encoder share rises — especially for short audio.</p>
+<p data-eq="31">Profiling on a single H100 (CUDA Graph, bf16), showing the percentage breakdown across all three stages:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="32"><th class="head text-right"><p>Audio length</p></th>
+<th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Encoder</p></th>
+<th class="head text-right"><p>LLM Prefill</p></th>
+<th class="head text-right"><p>AR Decode</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="33"><td class="text-right"><p>5 s</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>8.9%</p></td>
+<td class="text-right"><p>14.7%</p></td>
+<td class="text-right"><p>76.4%</p></td>
+</tr>
+<tr class="row-odd" data-eq="34"><td class="text-right"><p>5 s</p></td>
+<td class="text-right"><p>4</p></td>
+<td class="text-right"><p>20.0%</p></td>
+<td class="text-right"><p>22.3%</p></td>
+<td class="text-right"><p>57.7%</p></td>
+</tr>
+<tr class="row-even" data-eq="35"><td class="text-right"><p>5 s</p></td>
+<td class="text-right"><p>16</p></td>
+<td class="text-right"><p>38.2%</p></td>
+<td class="text-right"><p>29.7%</p></td>
+<td class="text-right"><p>32.1%</p></td>
+</tr>
+<tr class="row-odd" data-eq="36"><td class="text-right"><p>60 s</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>4.0%</p></td>
+<td class="text-right"><p>2.1%</p></td>
+<td class="text-right"><p>94.0%</p></td>
+</tr>
+<tr class="row-even" data-eq="37"><td class="text-right"><p>60 s</p></td>
+<td class="text-right"><p>4</p></td>
+<td class="text-right"><p>5.0%</p></td>
+<td class="text-right"><p>4.6%</p></td>
+<td class="text-right"><p>90.4%</p></td>
+</tr>
+<tr class="row-odd" data-eq="38"><td class="text-right"><p>60 s</p></td>
+<td class="text-right"><p>16</p></td>
+<td class="text-right"><p>13.7%</p></td>
+<td class="text-right"><p>9.5%</p></td>
+<td class="text-right"><p>76.8%</p></td>
+</tr>
+<tr class="row-even" data-eq="39"><td class="text-right"><p>20 min</p></td>
+<td class="text-right"><p>1</p></td>
+<td class="text-right"><p>4.7%</p></td>
+<td class="text-right"><p>0.8%</p></td>
+<td class="text-right"><p>94.5%</p></td>
+</tr>
+<tr class="row-odd" data-eq="40"><td class="text-right"><p>20 min</p></td>
+<td class="text-right"><p>4</p></td>
+<td class="text-right"><p>9.2%</p></td>
+<td class="text-right"><p>1.9%</p></td>
+<td class="text-right"><p>88.9%</p></td>
+</tr>
+<tr class="row-even" data-eq="41"><td class="text-right"><p>20 min</p></td>
+<td class="text-right"><p>16</p></td>
+<td class="text-right"><p>11.6%</p></td>
+<td class="text-right"><p>2.6%</p></td>
+<td class="text-right"><p>85.7%</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><img alt="Profiling Breakdown" src="../../../_images/moss-td-profiling.svg" /></p>
+<p data-eq="42">At c=1 with longer audio, AR Decode takes 94%+ of total time — the leverage is almost entirely in the decode loop. At c=16 with short audio, encoder + prefill together account for 68%, making encoder-side optimizations (CUDA Graph capture, Torch Compile, caching) worthwhile.</p>
+</section>
+<section id="h-optimization-strategies">
+<h3 data-eq="43">Optimization Strategies</h3>
+<p><img alt="Optimization Overview" src="../../../_images/moss-td-optimization.svg" /></p>
+<p data-eq="44">The optimization stack mirrors <a class="reference external" href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/sglang/sglang-omni/tts-optimization.md">what we built for TTS</a>, sharing the same core infrastructure with ASR-specific adaptations.</p>
+<p data-eq="45"><strong>CUDA Graph.</strong> The LLM decode step pads batch size to predefined buckets (1, 2, 4, 8, …) and replays a captured CUDA graph, eliminating kernel launch overhead on every token. This is the single biggest optimization for AR Decode. Breakable prefill graphs bucket over token count instead, and the ladder starts at 1 and 2: a fully cached prefix still re-prefills its last token, and that 1-token extend would otherwise pad to the 4-token floor and exceed SGLang’s 2x padding guard, falling back to eager. The 2-token bucket sits exactly on that guard, so it replays either way and only saves the padding. The Whisper encoder gets the same treatment, bucketed over chunk count (<code class="docutils literal notranslate"><span class="pre">encoder_chunk_buckets</span></code>, default <code class="docutils literal notranslate"><span class="pre">1..8</span></code> ≈ 4 min of audio).</p>
+<p data-eq="46"><strong>Decoder Torch Compile.</strong> The default pipeline compiles Qwen3 decoder shapes through batch size 4 and uses the eager decoder above that cap. Override the cap with <code class="docutils literal notranslate"><span class="pre">--torch-compile-max-bs</span></code>, or disable decoder compilation with <code class="docutils literal notranslate"><span class="pre">--torch-compile</span> <span class="pre">off</span></code>. Compilation runs once per captured decode bucket at startup (<code class="docutils literal notranslate"><span class="pre">max-autotune-no-cudagraphs</span></code>), so cold start pays an autotuning cost before the server accepts traffic. This setting is independent of the encoder compile option below.</p>
+<p data-eq="47"><strong>Encoder Torch Compile (opt-in).</strong> <code class="docutils literal notranslate"><span class="pre">encoder_torch_compile=True</span></code> swaps the encoder CUDA graph for <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> (default mode) with kernel fusion. The two are mutually exclusive. Reduce-overhead mode must not be used: its cudagraph trees corrupt memory alongside the decode CUDA graphs that always run in this process (illegal memory access after ~60s of serving). The cost is a one-time per-bucket compile at startup; <code class="docutils literal notranslate"><span class="pre">dynamic=False</span></code> means only the warmed chunk counts are accelerated, anything else runs eager.</p>
+<p data-eq="48"><strong>Async Decode.</strong> Same one-step lookahead as TTS: launch the current decode step’s GPU work, then resolve the previous step’s host-side work (D2H copy, finish detection, result dispatch) in parallel. MOSS-TD enables lookahead starting at batch size 1 by default. Set <code class="docutils literal notranslate"><span class="pre">--async-lookahead-min-batch-size</span> <span class="pre">2</span></code> to keep batch-size-1 decode synchronous, or use <code class="docutils literal notranslate"><span class="pre">--decode-mode</span> <span class="pre">sync</span></code> to disable lookahead for the stage. Two alternating pinned host buffers prevent read/write races between the GPU’s async D2H write and the CPU’s read. For the full mechanism and code pointers, see <a class="reference external" href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/sglang/sglang-omni/tts-optimization.md#asynchronous-decode--lookahead">Asynchronous Decode + Lookahead</a> in the TTS optimization guide.</p>
+<p data-eq="49"><strong>LRU Encoder Cache.</strong> The Whisper encoder forward is deterministic for identical input audio — same waveform always produces the same embeddings. We exploit this with an LRU cache (max 64 entries, 4 GB budget) that stores encoder outputs on CPU, keyed by a content hash of the input waveform. On a cache hit the stored tensor is transferred back to GPU asynchronously, skipping the encoder entirely. On a miss the encoder runs normally and the result is moved to CPU for storage. The cache evicts by both entry count and total bytes, always dropping the least-recently-used entry first.</p>
+<p data-eq="50">Unlike TTS where the same reference voice is reused across many prompts (high hit rate), ASR inputs are typically unique in production. The cache is most useful for request retries, A/B testing with different decoding parameters, and development iteration.</p>
+<p data-eq="51"><strong>Stream Output.</strong> Emits transcript text incrementally during AR decode via SSE, so users see partial results as they are generated rather than waiting for the full sequence. Three mechanisms control when to emit:</p>
+<ol class="arabic simple">
+<li><p data-eq="52"><strong>Rate limiting</strong> (default 50 ms): tokens accumulate in a per-request buffer and are flushed only when enough time has elapsed since the last emit. The very first token goes out immediately; EOS always triggers a flush regardless of timing.</p></li>
+<li><p data-eq="53"><strong>Chunked prefill suppression</strong>: during chunked prefill (prompt chunks still being processed), all emission is suppressed to prevent intermediate states from being misinterpreted as transcript output.</p></li>
+<li><p data-eq="54"><strong>Incomplete UTF-8 handling</strong>: accumulated tokens are decoded together. If the result ends with the Unicode replacement character (indicating an incomplete multi-byte sequence split across token boundaries), emission is held until the next token completes the sequence.</p></li>
+</ol>
+</section>
+</section>
+<section id="h-model-usage">
+<h2 data-eq="55">Model Usage</h2>
+<section id="h-launching-commands">
+<h3 data-eq="56">Launching Commands</h3>
+<p data-eq="57">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> with <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> on CUDA or
+<a class="reference internal" href="../../../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a> on Intel GPUs, then download the model:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="58"><span></span>hf<span class="w"> </span>download<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize
+</pre></div>
+</div>
+<p data-eq="59">MOSS-TD briefly holds newly built LM requests to admit larger prefills. The
+default target is 4 requests with a 12 ms oldest-request deadline. While more
+request builds are pending, the scheduler waits for either limit; after build
+work drains, it releases immediately only when decode is idle. During active
+decode, it continues coalescing until the target or deadline. With a draft
+(DFlash or DFlash2), a ready prefill is released as soon as build work drains,
+whether or not decode is active; set
+<code class="docutils literal notranslate"><span class="pre">--asr.factory.prefill_coalesce_after_builds_during_decode</span> <span class="pre">true</span></code> to keep
+coalescing during decode. Override the two
+limits with <code class="docutils literal notranslate"><span class="pre">--prefill-coalesce-requests</span></code> and <code class="docutils literal notranslate"><span class="pre">--prefill-coalesce-wait-ms</span></code>, or
+set the request target to <code class="docutils literal notranslate"><span class="pre">0</span></code> to disable coalescing.</p>
+<p data-eq="60">Serve the model:</p>
+<p data-eq="61"><strong>CUDA GPU</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="62"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80
+</pre></div>
+</div>
+<p data-eq="63">On one CUDA GPU this serves the DFlash draft by default; see <a class="reference internal" href="#h-speculative-decoding"><span class="std std-ref">Speculative Decoding</span></a>.</p>
+<p data-eq="64"><strong>Intel GPU</strong></p>
+<p data-eq="65">MOSS-TD with LLM and Whisper encoder XPUGraph capture has been validated in
+BF16 on one Intel Arc Pro B60 with 24 GB of memory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="66"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.enable_torch_compile<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.70
+</pre></div>
+</div>
+<p data-eq="67">The graph configuration names retain <code class="docutils literal notranslate"><span class="pre">cuda_graph</span></code> for compatibility, but
+SGLang selects the XPUGraph backend on XPU. The B60 validation uses
+<code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.70</span></code> to leave enough memory for all eight encoder graph
+buckets; <code class="docutils literal notranslate"><span class="pre">0.80</span></code> leaves too little graph-capture headroom on a 24 GB card.</p>
+</section>
+<section id="h-intel-cpu">
+<h3 class="mk mk-add" data-mk="h-20530">Intel CPU</h3>
+<p class="mk mk-add" data-mk="h-20549">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> with the <a class="reference internal" href="../../../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>, then serve with the CPU engine:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-20900"><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-21373">On CPU the engine runs eager with no decode, prefill, or encoder graphs, decodes synchronously, serves no DFlash draft, and uses the <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> attention backend. The ASR stage defaults to 4 running requests, and the engine caps the KV pool at one full 131,072-token context for each: 524,288 tokens, or 56 GiB of host RAM, where the uncapped pool would be sized from free host RAM. <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_running_requests</span></code> resizes the pool with it, and <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--asr.engine.kv_cache_bytes</span></code> replaces the cap.</p>
+<p class="mk mk-add" data-mk="h-22205">This has been validated in BF16 on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0. Transcripts match the checkpoint’s own transformers implementation, every response format and streaming work unchanged, and a 10 minute four-speaker meeting excerpt transcribes in one request.</p>
+<p class="mk mk-add" data-mk="h-22502">That validation needed a workaround. Until <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/4733">#4733</a> lands, SGLang’s <code class="docutils literal notranslate"><span class="pre">init_cpu_threads_env</span></code> binds the calling stage thread to one core, and the encoder worker and request-build pool started after it inherit that mask, so the command above does not report ready within 10 minutes. The validation started the server in the background and widened every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine’s memory:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-23188"><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="p">&amp;</span>
+<span class="nv">SERVER_PID</span><span class="o">=</span><span class="nv">$!</span>
+<span class="nv">NODE0_CPUS</span><span class="o">=</span><span class="k">$(</span>cat<span class="w"> </span>/sys/devices/system/node/node0/cpulist<span class="k">)</span>
+<span class="k">while</span><span class="w"> </span><span class="nb">kill</span><span class="w"> </span>-0<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span><span class="k">for</span><span class="w"> </span>pid<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="k">$(</span>pgrep<span class="w"> </span>-P<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="k">)</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span>task<span class="w"> </span><span class="k">in</span><span class="w"> </span>/proc/<span class="s2">"</span><span class="nv">$pid</span><span class="s2">"</span>/task/*<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">      </span>grep<span class="w"> </span>-qx<span class="w"> </span><span class="s1">$'Cpus_allowed_list:\t0'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$task</span><span class="s2">/status"</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">        </span>taskset<span class="w"> </span>-cp<span class="w"> </span><span class="s2">"</span><span class="nv">$NODE0_CPUS</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">task</span><span class="p">##*/</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span>/dev/null
+<span class="w">    </span><span class="k">done</span>
+<span class="w">  </span><span class="k">done</span>
+<span class="w">  </span>sleep<span class="w"> </span><span class="m">2</span>
+<span class="k">done</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-26155">Widen only those threads: resetting every thread’s mask also moves the engine’s other threads onto node 0 and slows decode about tenfold.</p>
+</section>
+<section id="h-ascend-npu">
+<h3 data-eq="68">Ascend NPU</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="69"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80
+</pre></div>
+</div>
+<p data-eq="70">SGLang selects the NPU graph backend on Ascend, so decode, breakable prefill, and all eight encoder buckets are captured. The engine turns <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> off on NPU because the fused QKV RMSNorm+RoPE path queries the triton driver while dynamo traces the decoder, which aborts decode graph capture; eager decode keeps graph replay. The engine also exports <code class="docutils literal notranslate"><span class="pre">PER_STREAM_QUEUE=1</span></code> before the stage process starts, because the shared host task queue lets a decode-graph replay overlap the update that rebinds KV lengths and the scheduler deadlocks. Keep that value: startup rejects any NPU decode graph without it, and also rejects <code class="docutils literal notranslate"><span class="pre">TASK_QUEUE_ENABLE</span></code> other than unset or <code class="docutils literal notranslate"><span class="pre">1</span></code> and launch blocking on. To serve without decode graphs, pass <code class="docutils literal notranslate"><span class="pre">--asr.engine.disable_cuda_graph</span> <span class="pre">true</span></code>.</p>
+<p data-eq="71">Supported software versions are listed in <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">Ascend NPU installation</span></a>.</p>
+<p data-eq="72">Before it reports ready, the server transcribes one second of audio, at most 8
+tokens. <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns 503 with status <code class="docutils literal notranslate"><span class="pre">starting</span></code> until that request has
+finished, so the one-time kernel builds of the transcription path happen before
+the first user request. The first concurrent batch can still build batch-size
+kernel variants. A failed warmup stops the server. <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_WARMUP_TIMEOUT</span></code>
+(seconds, default 600) bounds the request, and <code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code> reports
+ready without it.</p>
+</section>
+<section id="h-sending-requests">
+<h3 data-eq="73">Sending Requests</h3>
+<p data-eq="74">Use <code class="docutils literal notranslate"><span class="pre">response_format=verbose_json</span></code> when you need parsed speaker segments. <code class="docutils literal notranslate"><span class="pre">json</span></code> returns the raw transcript text only.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="75"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@tests/data/query_to_cars.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>verbose_json
+</pre></div>
+</div>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="76"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
+
+<span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s2">"tests/data/query_to_cars.wav"</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+    <span class="n">resp</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">post</span><span class="p">(</span>
+        <span class="s2">"http://localhost:8000/v1/audio/transcriptions"</span><span class="p">,</span>
+        <span class="n">data</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"model"</span><span class="p">:</span> <span class="s2">"OpenMOSS-Team/MOSS-Transcribe-Diarize"</span><span class="p">,</span>
+            <span class="s2">"response_format"</span><span class="p">:</span> <span class="s2">"verbose_json"</span><span class="p">,</span>
+        <span class="p">},</span>
+        <span class="n">files</span><span class="o">=</span><span class="p">{</span><span class="s2">"file"</span><span class="p">:</span> <span class="p">(</span><span class="s2">"query_to_cars.wav"</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="s2">"audio/wav"</span><span class="p">)},</span>
+        <span class="n">timeout</span><span class="o">=</span><span class="mi">300</span><span class="p">,</span>
+    <span class="p">)</span>
+
+<span class="n">resp</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+<span class="n">payload</span> <span class="o">=</span> <span class="n">resp</span><span class="o">.</span><span class="n">json</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">payload</span><span class="p">[</span><span class="s2">"text"</span><span class="p">])</span>
+<span class="k">for</span> <span class="n">segment</span> <span class="ow">in</span> <span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"segments"</span><span class="p">,</span> <span class="p">[]):</span>
+    <span class="nb">print</span><span class="p">(</span>
+        <span class="sa">f</span><span class="s2">"[</span><span class="si">{</span><span class="n">segment</span><span class="p">[</span><span class="s1">'start'</span><span class="p">]</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">-</span><span class="si">{</span><span class="n">segment</span><span class="p">[</span><span class="s1">'end'</span><span class="p">]</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">] </span><span class="si">{</span><span class="n">segment</span><span class="p">[</span><span class="s1">'text'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span>
+    <span class="p">)</span>
+</pre></div>
+</div>
+<p data-eq="77">When a request omits <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code>, the server sizes the output budget from the audio duration in both directions: <code class="docutils literal notranslate"><span class="pre">max(512,</span> <span class="pre">10</span> <span class="pre">tokens</span> <span class="pre">per</span> <span class="pre">audio</span> <span class="pre">second)</span></code> with the stock config, so a 60 minute recording gets a 36000 token budget without any client changes, while a 6 second clip is bounded at 512 tokens instead of inheriting the old fixed 5120 default — this keeps greedy decoding from looping for thousands of tokens on short non-speech audio (#975) without truncating dense, timestamped multi-speaker transcripts. A zero-duration input uses a tighter 128-token fallback because it has no legitimate transcript to preserve. Neither bound exceeds an operator-pinned smaller default. The form also accepts <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> (0 &lt; x &lt;= 2, default 1.0 = off) to damp repetition loops on noisy audio without touching the greedy default. Operators can pin a fixed <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> in the stage config, which disables duration scaling for requests that omit the field. An explicit <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> in the request always wins over both defaults. The scheduler clamps the final value to the context remaining after the audio prompt, so large explicit values are safe to send. Set the field explicitly when you want a hard cap or a larger budget than the default, as in this example with a clip from the repo that has two speakers:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="78"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/transcriptions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">model</span><span class="o">=</span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">file</span><span class="o">=</span>@docs/_static/audio/gaokao-listening.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">response_format</span><span class="o">=</span>verbose_json<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-F<span class="w"> </span><span class="nv">max_new_tokens</span><span class="o">=</span><span class="m">65536</span>
+</pre></div>
+</div>
+</section>
+<section id="h-request-parameters">
+<h3 data-eq="79">Request Parameters</h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="80"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Description</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="81"><td><p><code class="docutils literal notranslate"><span class="pre">file</span></code></p></td>
+<td><p>file</p></td>
+<td><p>required</p></td>
+<td><p>Audio file uploaded as multipart form data</p></td>
+</tr>
+<tr class="row-odd" data-eq="82"><td><p><code class="docutils literal notranslate"><span class="pre">model</span></code></p></td>
+<td><p>string</p></td>
+<td><p>server default</p></td>
+<td><p>Model identifier</p></td>
+</tr>
+<tr class="row-even" data-eq="83"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Optional language hint</p></td>
+</tr>
+<tr class="row-odd" data-eq="84"><td><p><code class="docutils literal notranslate"><span class="pre">response_format</span></code></p></td>
+<td><p>string</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code>, or <code class="docutils literal notranslate"><span class="pre">text</span></code></p></td>
+</tr>
+<tr class="row-even" data-eq="85"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p>float</p></td>
+<td><p>model default (<code class="docutils literal notranslate"><span class="pre">0.0</span></code>)</p></td>
+<td><p>Sampling temperature. A negative value returns HTTP 422</p></td>
+</tr>
+<tr class="row-odd" data-eq="86"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<td><p>int</p></td>
+<td><p>duration scaled</p></td>
+<td><p>Max generated tokens. With the stock config, omitted requests use <code class="docutils literal notranslate"><span class="pre">max(512,</span> <span class="pre">10</span> <span class="pre">*</span> <span class="pre">audio</span> <span class="pre">seconds)</span></code>; empty audio uses a 128-token fallback. A fixed stage value disables duration scaling. Explicit values always win and are clamped to the remaining model context</p></td>
+</tr>
+<tr class="row-even" data-eq="87"><td><p><code class="docutils literal notranslate"><span class="pre">prompt</span></code></p></td>
+<td><p>string</p></td>
+<td><p>unset</p></td>
+<td><p>Optional instruction override; omit to use the built-in transcribe+diarize prompt</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="88"><code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> parses the model markup into OpenAI-style <code class="docutils literal notranslate"><span class="pre">segments</span></code> with
+<code class="docutils literal notranslate"><span class="pre">start</span></code>, <code class="docutils literal notranslate"><span class="pre">end</span></code>, and speaker-prefixed <code class="docutils literal notranslate"><span class="pre">text</span></code> (for example <code class="docutils literal notranslate"><span class="pre">[S01]...</span></code>).
+<code class="docutils literal notranslate"><span class="pre">json</span></code> / <code class="docutils literal notranslate"><span class="pre">text</span></code> return the full transcript string without segment parsing.</p>
+</section>
+<section id="h-speculative-decoding">
+<h3 data-eq="89">Speculative Decoding</h3>
+<p data-eq="90">On one CUDA GPU, MOSS-TD serves with its DFlash draft, <a class="reference external" href="https://huggingface.co/wilsonzheng0327/MOSS-Transcribe-Diarize-dflash"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/MOSS-Transcribe-Diarize-dflash</span></code></a>, by default, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins. This holds when the model path that launches, from <code class="docutils literal notranslate"><span class="pre">--model-path</span></code> or a config file, is <code class="docutils literal notranslate"><span class="pre">OpenMOSS-Team/MOSS-Transcribe-Diarize</span></code>, with or without an <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> pin, or a Hugging Face cache snapshot of it. Intel GPUs and other platforms serve without the draft, and so do a stage with <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> above 1 and a copy outside the Hugging Face cache. The <a class="reference internal" href="../../../basic_usage/mps_dp.html"><span class="std std-doc">two-replica H100 MPS profile</span></a> turns it off, since it was validated without it. To serve without the draft, add <code class="docutils literal notranslate"><span class="pre">--asr.engine.disable_speculative_decoding</span> <span class="pre">true</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="91"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="92">The DFlash2 draft <a class="reference external" href="https://huggingface.co/wilsonzheng0327/MOSS-Transcribe-Diarize-dflash2"><code class="docutils literal notranslate"><span class="pre">wilsonzheng0327/MOSS-Transcribe-Diarize-dflash2</span></code></a> continues that draft’s training with DFlash2’s two additions: small convolutions in each layer, and a candidate selector that picks each proposed token from the target head’s top 16, so the draft has no output head of its own. It is 1% to 6% faster than the DFlash draft synchronously, with the same CER and DER (table below). Serve it by its path:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="93"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_algorithm<span class="w"> </span>DFLASH<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.speculative_draft_model_path<span class="w"> </span>wilsonzheng0327/MOSS-Transcribe-Diarize-dflash2<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="94">The selector takes its top 16 with FlashInfer’s top-k kernel. The Docker image ships that kernel prebuilt. Without FlashInfer’s prebuilt kernels, the first start compiles it, which took about 13 minutes on an H200 host, and later starts reuse it. Install them with <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">flashinfer-jit-cache==0.7.4</span> <span class="pre">--index-url</span> <span class="pre">https://flashinfer.ai/whl/cu130</span></code> to skip the compile.</p>
+<p data-eq="95">The notes below apply to both drafts:</p>
+<ul class="simple">
+<li><p data-eq="96"><strong>Acceptance length.</strong> Send the form field <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details=true</span></code> to get <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code> (<code class="docutils literal notranslate"><span class="pre">spec_accept_length</span></code>, <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code>, the draft counts and the per-verify histogram) on <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> responses and on the streamed <code class="docutils literal notranslate"><span class="pre">transcript.text.done</span></code> event. Audio long enough to be transcribed in chunks returns none. <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code> and <code class="docutils literal notranslate"><span class="pre">spec_num_proposed_drafts</span></code> are left out when no drafts were proposed or the draft width is adaptive.</p></li>
+<li><p data-eq="97"><strong>Transcripts.</strong> The target verifies every proposed token, so accuracy stays at the target’s level, but the text is not byte-identical to a run without the draft: MOSS-TD has many near-tied decisions, mostly timestamp hundredths, which any numeric change, including batching, can flip.</p></li>
+<li><p data-eq="98"><strong>Context.</strong> Every output budget leaves room for the few tokens each speculative step reserves, 16 with the default settings: a <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> that would not leave them is lowered to the remaining context less that reserve, where the server without a draft would take up to the remaining context.</p></li>
+<li><p data-eq="99"><strong>Capacity.</strong> The draft’s KV shares the pool, one slot per token, and is kept in fp8 (<code class="docutils literal notranslate"><span class="pre">speculative_draft_kv_cache_dtype</span> <span class="pre">fp8_e4m3</span></code>), which halves the 5-layer draft’s share. With the memory of one H100 80GB at <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.80</span></code> (measured on an H200 at 0.454), the pool holds 524k tokens, against 573k without the draft and 484k with the draft’s KV in bf16. That decides whether 16 <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code> meetings of 37 to 40 minutes fit at once: with a bf16 draft KV at most 14 ran, and first output p95 was 48 to 51 s against 18 s without the draft; with fp8, 15 ran and first output p95 was 13 to 15 s, at the same throughput, acceptance, CER and DER. Given the same pool, the draft reaches first output sooner than the server without it (48 s against 148 s at 484k tokens), because it finishes meetings sooner. Long audio at high concurrency can still fill the pool; the scheduler then retracts requests and finishes them later, and every file completed.</p></li>
+<li><p data-eq="100"><strong>Compilation.</strong> Torch compile is turned off under the draft: on SGLang 0.5.23 the compiled path makes each verify step about four times slower. Without a draft it stays on.</p></li>
+<li><p data-eq="101"><strong>Sampling.</strong> <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> applies as ordinary decoding does: each verified position is penalized over the transcript so far and the drafted tokens before it. On one H200 with every <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> clip sent at 1.2, no request failed, and transcripts differed from a synchronous server without the draft about as often as they do with no penalty (79 and 35 of 400 at 1 and 16 concurrent requests, against 100 and 28), while the penalty itself changes 392 of 400. Throughput fell 4% at one request and 10% at 16, and the logged acceptance length 6%. Requests with <code class="docutils literal notranslate"><span class="pre">frequency_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> or <code class="docutils literal notranslate"><span class="pre">min_p</span></code> are rejected, because the draft worker applies those penalties once per verify block and drops <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. Logprobs come from the verify rows, computed as decoding without the draft computes them.</p></li>
+<li><p data-eq="102"><strong>Scheduling.</strong> By default each verify round overlaps with host work (speculative overlap), and the scheduler processes every prefill’s result before it chooses the next batch, so a new request’s first token does not wait for the verify round launched after its prefill. Decode rounds still overlap. Add <code class="docutils literal notranslate"><span class="pre">--asr.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the synchronous verify loop instead; plain fallback always runs it. <code class="docutils literal notranslate"><span class="pre">--asr.factory.prefill_drain_below_batch_size</span> <span class="pre">N</span></code> drains a prefill only while fewer than N requests are decoding, and 0 never drains. It applies only with the draft and overlap; otherwise the scheduler ignores it without a warning. On one H200 with the DFlash draft on streamed <code class="docutils literal notranslate"><span class="pre">movies800times</span></code>, the default ran at 1.10x to 1.17x the synchronous verify loop’s throughput from 1 to 32 requests, with first output p95 0.0 to 1.2 ms later than synchronous and 3.7 to 3.9 ms earlier than the server without a draft at 16 requests. Overlap without the drain (N = 0) had up to 4% more throughput, but its first output p95 was 2.8 to 3.0 ms later than the default at 16 requests. Async prefill stays off under the draft. Setting <code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk</span></code> is rejected.</p></li>
+</ul>
+<p data-eq="103">Gain over the same server without a draft, on one H200 with SGLang 0.5.23, the default server config and the prefix cache off (<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks.eval.speculative_sweep</span></code>). Each draft ran on its own GPU of one node, against its own server without a draft. <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> is the mean of 3 passes per load and <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code> one pass over its first 8 recordings (<code class="docutils literal notranslate"><span class="pre">--max-samples</span> <span class="pre">8</span></code>):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="104"><th class="head"><p>Dataset</p></th>
+<th class="head"><p>Draft</p></th>
+<th class="head"><p>Scheduling</p></th>
+<th class="head text-right"><p>Concurrency 1</p></th>
+<th class="head text-right"><p>4</p></th>
+<th class="head text-right"><p>16</p></th>
+<th class="head text-right"><p>64</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="105"><td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code></p></td>
+<td><p>DFlash2</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>1.69x</p></td>
+<td class="text-right"><p>1.60x</p></td>
+<td class="text-right"><p>1.42x</p></td>
+<td class="text-right"><p>1.22x</p></td>
+</tr>
+<tr class="row-odd" data-eq="106"><td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code></p></td>
+<td><p>DFlash</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>1.63x</p></td>
+<td class="text-right"><p>1.54x</p></td>
+<td class="text-right"><p>1.41x</p></td>
+<td class="text-right"><p>1.21x</p></td>
+</tr>
+<tr class="row-even" data-eq="107"><td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code></p></td>
+<td><p>DFlash2</p></td>
+<td><p>Overlapped</p></td>
+<td class="text-right"><p>1.93x</p></td>
+<td class="text-right"><p>1.74x</p></td>
+<td class="text-right"><p>1.57x</p></td>
+<td class="text-right"><p>1.41x</p></td>
+</tr>
+<tr class="row-odd" data-eq="108"><td><p><code class="docutils literal notranslate"><span class="pre">movies800times</span></code></p></td>
+<td><p>DFlash</p></td>
+<td><p>Overlapped</p></td>
+<td class="text-right"><p>1.87x</p></td>
+<td class="text-right"><p>1.68x</p></td>
+<td class="text-right"><p>1.51x</p></td>
+<td class="text-right"><p>1.37x</p></td>
+</tr>
+<tr class="row-even" data-eq="109"><td><p><code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code></p></td>
+<td><p>DFlash2</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>2.57x</p></td>
+<td class="text-right"><p>3.31x</p></td>
+<td class="text-right"><p>3.70x</p></td>
+<td class="text-right"><p></p></td>
+</tr>
+<tr class="row-odd" data-eq="110"><td><p><code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code></p></td>
+<td><p>DFlash</p></td>
+<td><p>Synchronous</p></td>
+<td class="text-right"><p>2.50x</p></td>
+<td class="text-right"><p>3.15x</p></td>
+<td class="text-right"><p>3.51x</p></td>
+<td class="text-right"><p></p></td>
+</tr>
+<tr class="row-even" data-eq="111"><td><p><code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code></p></td>
+<td><p>DFlash2</p></td>
+<td><p>Overlapped</p></td>
+<td class="text-right"><p>3.29x</p></td>
+<td class="text-right"><p>3.82x</p></td>
+<td class="text-right"><p>4.15x</p></td>
+<td class="text-right"><p></p></td>
+</tr>
+<tr class="row-odd" data-eq="112"><td><p><code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code></p></td>
+<td><p>DFlash</p></td>
+<td><p>Overlapped</p></td>
+<td class="text-right"><p>3.13x</p></td>
+<td class="text-right"><p>3.58x</p></td>
+<td class="text-right"><p>3.85x</p></td>
+<td class="text-right"><p></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="113">In its own throughput DFlash2 is 1% to 6% faster than DFlash synchronously, 5% to 8% faster overlapped on <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code>, and within 1% overlapped on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> from 4 requests up, where the server without a draft ran 3% to 4% slower on the DFlash2 GPU. The logged acceptance length is 5.16 with DFlash2 and 4.82 with DFlash on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code>, and 5.80 and 5.28 on <code class="docutils literal notranslate"><span class="pre">aishell4_long</span></code>. Neither draft or mode is slower than the server without a draft at any load measured, and CER and DER do not change. On <code class="docutils literal notranslate"><span class="pre">googletime</span></code>, measured earlier with the DFlash draft only, the gain was 2.97x, 4.14x and 4.27x at 1, 4 and 16 concurrent requests synchronously, and 3.73x, 4.68x and 4.57x overlapped.</p>
+</section>
+<section id="h-per-request-plain-fallback">
+<h3 data-eq="114">Per-request plain fallback</h3>
+<p data-eq="115">Set <code class="docutils literal notranslate"><span class="pre">asr.factory.enable_plain_fallback</span></code> to route requests with unsupported sampling options through ordinary decoding. Requests that fit the target context but leave too little room for draft KV also use ordinary decoding.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="116"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/moss_td_plain_fallback.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="117">The <a class="reference internal" href="../../../cookbook/qwen3_asr.html#per-request-plain-fallback"><span class="std std-ref">Qwen3-ASR fallback restrictions</span></a> also apply to MOSS-TD.</p>
+<p data-eq="118">When both paths have work, the scheduler gives speculative batches one to two turns per plain turn, according to their live request counts. This reduces the cost of sparse fallback traffic on speculative requests, but increases latency for plain requests. The two-turn cap prevents plain requests from starving; it does not bound wall-clock waiting time because forward durations vary. Fallback requires synchronous decoding, while the default DFlash server overlaps draft execution, so even 0% fallback can cost throughput relative to it: the synchronous verify loop had 12% less throughput at 16 requests on <code class="docutils literal notranslate"><span class="pre">movies800times</span></code> on one H200. Benchmark both request cohorts before enabling this option.</p>
+</section>
+</section>
+<section id="h-benchmarking">
+<h2 data-eq="119">Benchmarking</h2>
+<p data-eq="120">Thanks to the Moss team for providing the benchmark datasets, we prepare movies800times, aishell4_long, and googletime as benchmark datasets for multi-speaker ASR. movies800times is a short-sequence dataset with 800 dialog clips, aishell4_long with googletime are long-sequence dataset of long-form meeting audio, and English podcasts. These datasets are right now under private license, and you can contact the Moss team for access.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="121"><span></span><span class="c1"># Start the server once; the benchmarks below run against it.</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-Transcribe-Diarize<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.max_running_requests<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--asr.engine.cuda_graph_max_bs<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--mem-fraction-static<span class="w"> </span><span class="m">0</span>.80
+
+<span class="c1"># Short-sequence ASR / diarization</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_movies800times
+
+<span class="c1"># note (Xinyu): Add one dedicated request-event profiling pass after the measured</span>
+<span class="c1"># evaluation. This pass is excluded from reported accuracy and speed metrics.</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/movies800times<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--profile-events<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--profile-dir<span class="w"> </span>/tmp/moss_td_bench_profile<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_movies800times_profile
+
+<span class="c1"># Long-sequence ASR / diarization (sends a 65536 token budget, with an 1800 s timeout)</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/aishell4-long<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_aishell4_long
+
+<span class="c1"># Long-sequence English podcast ASR / diarization (same budget and timeout)</span>
+python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>asr/googletime<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--concurrency<span class="w"> </span><span class="m">16</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/moss_transcribe_diarize_googletime
+</pre></div>
+</div>
+<p data-eq="122"><code class="docutils literal notranslate"><span class="pre">--profile-events</span></code> starts request-level event recording through the serve
+profiler endpoints, runs one extra pass, and adds its <code class="docutils literal notranslate"><span class="pre">stage_breakdown</span></code>,
+<code class="docutils literal notranslate"><span class="pre">hop_breakdown</span></code>, and speed metrics under the load’s <code class="docutils literal notranslate"><span class="pre">profile</span></code> in <code class="docutils literal notranslate"><span class="pre">results.json</span></code>.
+The event directory is a server-side path, so report generation requires the
+benchmark process to see the same filesystem. For router or DP deployments,
+pass every worker serve URL with a comma-separated <code class="docutils literal notranslate"><span class="pre">--profile-urls</span></code> value.</p>
+</section>
+<section id="h-benchmark-results">
+<h2 data-eq="123">Benchmark Results</h2>
+<p data-eq="124">Here we provide the benchmark results of movies800times on a single H200 141GB GPU with SGLang 0.5.23, and of aishell4_long on a single H100 80GB GPU. Each row is the <strong>mean of 3 runs</strong> against a server without the draft, with <code class="docutils literal notranslate"><span class="pre">max_running_requests=16</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs=16</span></code>, and <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.80</span></code>; the draft’s gains are under <a class="reference internal" href="#h-speculative-decoding"><span class="std std-ref">Speculative Decoding</span></a>.</p>
+<section id="h-movies800times">
+<h3 data-eq="125">movies800times</h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="126"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Throughput (req/s)</p></th>
+<th class="head text-right"><p>Mean latency (s)</p></th>
+<th class="head text-right"><p>RTF mean</p></th>
+<th class="head text-right"><p>audio_s/s</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="127"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>7.75</p></td>
+<td class="text-right"><p>0.129</p></td>
+<td class="text-right"><p>0.0120</p></td>
+<td class="text-right"><p>89.73</p></td>
+</tr>
+<tr class="row-odd" data-eq="128"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>12.98</p></td>
+<td class="text-right"><p>0.154</p></td>
+<td class="text-right"><p>0.0149</p></td>
+<td class="text-right"><p>150.15</p></td>
+</tr>
+<tr class="row-even" data-eq="129"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>24.19</p></td>
+<td class="text-right"><p>0.165</p></td>
+<td class="text-right"><p>0.0160</p></td>
+<td class="text-right"><p>279.93</p></td>
+</tr>
+<tr class="row-odd" data-eq="130"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>43.79</p></td>
+<td class="text-right"><p>0.182</p></td>
+<td class="text-right"><p>0.0175</p></td>
+<td class="text-right"><p>506.76</p></td>
+</tr>
+<tr class="row-even" data-eq="131"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>73.78</p></td>
+<td class="text-right"><p>0.215</p></td>
+<td class="text-right"><p>0.0207</p></td>
+<td class="text-right"><p>853.73</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="h-aishell4-long">
+<span id="h-aishell4_long"></span><h3 data-eq="132">aishell4_long</h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="133"><th class="head text-right"><p>Concurrency</p></th>
+<th class="head text-right"><p>Throughput (req/s)</p></th>
+<th class="head text-right"><p>Mean latency (s)</p></th>
+<th class="head text-right"><p>RTF mean</p></th>
+<th class="head text-right"><p>audio_s/s</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="134"><td class="text-right"><p>1</p></td>
+<td class="text-right"><p>0.022</p></td>
+<td class="text-right"><p>45.2</p></td>
+<td class="text-right"><p>0.0197</p></td>
+<td class="text-right"><p>50.64</p></td>
+</tr>
+<tr class="row-odd" data-eq="135"><td class="text-right"><p>2</p></td>
+<td class="text-right"><p>0.032</p></td>
+<td class="text-right"><p>60.7</p></td>
+<td class="text-right"><p>0.0265</p></td>
+<td class="text-right"><p>74.25</p></td>
+</tr>
+<tr class="row-even" data-eq="136"><td class="text-right"><p>4</p></td>
+<td class="text-right"><p>0.036</p></td>
+<td class="text-right"><p>105.6</p></td>
+<td class="text-right"><p>0.0461</p></td>
+<td class="text-right"><p>81.64</p></td>
+</tr>
+<tr class="row-odd" data-eq="137"><td class="text-right"><p>8</p></td>
+<td class="text-right"><p>0.040</p></td>
+<td class="text-right"><p>172.6</p></td>
+<td class="text-right"><p>0.0754</p></td>
+<td class="text-right"><p>90.62</p></td>
+</tr>
+<tr class="row-even" data-eq="138"><td class="text-right"><p>16</p></td>
+<td class="text-right"><p>0.043</p></td>
+<td class="text-right"><p>282.8</p></td>
+<td class="text-right"><p>0.1237</p></td>
+<td class="text-right"><p>98.83</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<ul class="simple">
+<li><p data-eq="139"><strong>Concurrency</strong> — Maximum number of in-flight client requests (<code class="docutils literal notranslate"><span class="pre">--concurrency</span></code>).</p></li>
+<li><p data-eq="140"><strong>Throughput (req/s)</strong> — Completed requests divided by total benchmark wall-clock time.</p></li>
+<li><p data-eq="141"><strong>Mean latency</strong> — Average end-to-end time per request (send to full response received).</p></li>
+<li><p data-eq="142"><strong>RTF mean</strong> — Average ratio of processing time to input audio duration per request. <code class="docutils literal notranslate"><span class="pre">&lt;1</span></code> is faster than real time.</p></li>
+<li><p data-eq="143"><strong>audio_s/s</strong> — Total seconds of input audio processed divided by total benchmark wall-clock time.</p></li>
+</ul>
+<p data-eq="144">To reproduce the results, follow the commands above. <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">benchmarks</span> <span class="pre">list</span> <span class="pre">-v</span></code> shows each benchmark’s dataset and defaults.</p>
+</section>
+</section>
+<section id="h-acknowledgments">
+<h2 data-eq="145">Acknowledgments</h2>
+<p data-eq="146">Thanks for the joint effort of the OpenMOSS team and SGLang Omni team.</p>
+<p data-eq="147">MOSS Team: Donghua Yu, Zhengyuan Lin, Hanfu Chen, Yiyang Zhang, Yang Gao, Zhaoye Fei, Qinyuan Cheng, Shimin Li, Xipeng Qiu</p>
+<p data-eq="148">SGLang Omni Team: Yijiang Tian, Xinli Jing, Xiangrui Ke, Zhihao Guo, Ruoqi Zhang, Lifan Shen, Jintao Qu, Xuxiang Tian, Kaige Li, Ratish P, Haoguang Cai, Zijie Xia, Chenchen Hong, Xuesong Ye, Jingwen Gu,  Jiaxin Deng, Jiaxuan Luo, Xinyu Lu, Hao Jin, Chenyang Zhao, Yichi Zhang</p>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
