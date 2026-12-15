@@ -53,17 +53,16 @@ assert not missing, f"InklingOutputParser has no {missing}, which chat_service o
 print(f"Inkling venv checked: {found}")
 PY
 
-  local sampling_aot_available
-  sampling_aot_available="$("${INKLING_PYTHON}" - <<'PY'
+  if "${INKLING_PYTHON}" - <<'PY'
 from flashinfer.jit.env import get_aot_artifacts
 
-print(bool(get_aot_artifacts("sampling")))
+raise SystemExit(not get_aot_artifacts("sampling"))
 PY
-)"
-  if [[ "${sampling_aot_available}" == "True" ]]; then
+  then
     echo "Compatible FlashInfer sampling AOT artifact found"
   else
     echo "No compatible FlashInfer sampling AOT artifact found; trying the minimal provider installer"
+    # FlashInfer 0.7.4 uses pip to resolve the minimal provider wheels.
     if "${INKLING_PYTHON}" -m pip --version >/dev/null 2>&1 || uv pip install --python "${INKLING_PYTHON}" pip; then
       if ! "${INKLING_PYTHON}" -m flashinfer install-jit-cache-wheel --mode minimal; then
         echo "WARNING: FlashInfer sampling AOT installation failed; the existing warmup will use JIT fallback." >&2
