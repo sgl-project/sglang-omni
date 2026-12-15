@@ -2,26 +2,30 @@
 
 SGLang-Omni CI has two parts. A few fast checks run on GitHub-hosted runners for every pull request, though one that changes only the MLX path runs just Lint among them. Maintainers select additional checks with CI labels. These include H100, Intel CPU, Intel GPU, Mac and Mac Metal jobs.
 
-**A fork pull request needs both stage selection and maintainer CI approval before self-hosted tests run.** A maintainer uses `/approve-ci` once for the PR, or `/tag-and-rerun-ci unit-test` to approve it and select tests together. These commands add `ci-approved`, which authorizes the PR and its future commits until removed. `/approve-ci <sha>` also checks that the current head matches the supplied SHA prefix; the resulting approval still covers future commits. Draft pull requests remain blocked.
+**A fork pull request needs both stage selection and maintainer CI approval before self-hosted tests run.** A maintainer uses `/approve-ci` once for the PR, or `/tag-and-rerun-ci unit-test` to approve it and select tests together. These commands add `approved-to-run-ci`, which authorizes the PR and its future commits until removed. `/approve-ci <sha>` also checks that the current head matches the supplied SHA prefix; the resulting approval still covers future commits. Draft pull requests remain blocked.
 
 Two kinds of labels combine: a stage label runs a part of the self-hosted CI, and a model label picks the model it runs on. An ASR, TTS or Omni model label alone also runs the jobs that test its model. `.github/scripts/resolve_ci_labels.py` implements the [label rules](#label-rules), and every self-hosted workflow resolves its labels through that script.
 
 ## PR approval
 
-`ci-approved` controls authorization for Omni CI, CPU CI, XPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver granted `can_approve_ci` in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator—including one delegated only `can_tag_run_ci_label` for test selection—is rejected unless that account also has `can_approve_ci`.
+`approved-to-run-ci` controls authorization for Omni CI, CPU CI, XPU CI, Mac CI and Mac Metal CI. The `run-*` stage and model labels only select tests and never grant approval. The approval label must come from a maintainer with write, maintain or admin access, an approver granted `can_approve_ci` in `.github/CI_PERMISSIONS.json`, or the trusted slash-command workflow. A label applied by a triage-only collaborator—including one delegated only `can_tag_run_ci_label` for test selection—is rejected unless that account also has `can_approve_ci`.
 
 Repository variable `CI_APPROVAL_MODE` selects how commits on a fork pull request are gated:
 
-- `pr` (default when `CI_APPROVAL_MODE` is unset): an authorized `ci-approved` label on the open PR's current head authorizes the PR and future pushes until the label is removed. Setting `SECBOT_SHADOW=true` runs `.github/workflows/_secbot-gate.yml` in non-blocking shadow mode for observation.
-- `commit` (also used as fail-closed fallback if `CI_APPROVAL_MODE` has an unknown non-empty value): requires both the authorized `ci-approved` label on the open PR (human per-PR grant) and a passing per-commit check from `.github/workflows/_secbot-gate.yml` bound to the live `(repo, PR, base_sha, head_sha)`. Ordinary `/approve-ci` only grants the `ci-approved` label and never bypasses the commit gate; only explicit `/approve-ci <sha> --force` posts a human override (`ci/run-ci-approved/pr-<num>/<base_sha>`) bound strictly to `(repo, PR, base_sha, head_sha)`. When the commit gate blocks a commit, `_secbot-gate.yml` posts one deduplicated override hint comment on the PR.
+- `pr` (default when `CI_APPROVAL_MODE` is unset): an authorized `approved-to-run-ci` label on the open PR's current head authorizes the PR and future pushes until the label is removed. Setting `SECBOT_SHADOW=true` runs `.github/workflows/_secbot-gate.yml` in non-blocking shadow mode for observation.
+- `commit` (also used as fail-closed fallback if `CI_APPROVAL_MODE` has an unknown non-empty value): requires both the authorized `approved-to-run-ci` label on the open PR (human per-PR grant) and a passing per-commit check from `.github/workflows/_secbot-gate.yml` bound to the live `(repo, PR, base_sha, head_sha)`. Ordinary `/approve-ci` only grants the `approved-to-run-ci` label and never bypasses the commit gate; only explicit `/approve-ci <sha> --force` posts a human override (`ci/run-ci-approved/pr-<num>/<base_sha>`) bound strictly to `(repo, PR, base_sha, head_sha)`. When the commit gate blocks a commit, `_secbot-gate.yml` posts one deduplicated override hint comment on the PR.
 
-Removing `ci-approved` revokes authorization and cancels the five protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks approval again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
+Removing `approved-to-run-ci` revokes authorization and cancels the five protected workflows for that PR. `/rerun-failed-ci` refuses their reruns without authorization; authorized reruns restart the whole workflow so preflight checks approval again. Other workflows retain their existing failed-job rerun behavior. Same-repository PRs from authorized authors and manual workflow dispatches retain their existing automatic approval.
+
+### Authorization label rename
+
+`ci-approved` is retired in favor of `approved-to-run-ci`. The old label alone grants nothing, and the gates resolve only the new label; there is no fallback and no live migration. Do not rename the old repository label in place. Let in-flight runs drain first, because runs started before the rollout may still use the old workflow definition, then retire the old label from the repository. Reauthorize each affected fork pull request once on a fresh run with `/approve-ci` or `/tag-and-rerun-ci <targets>`; the resulting new label covers that PR and its future commits as usual.
 
 ## Automatic CI labels
 
 The PR labeler automatically applies classification labels such as `bug`, `enhancement`, `model support` and `documentation` for all authors. Maintainers choose every `run-*` label manually, including `run-lint-only`. The labeler clears `run-lint-only` only on a push to a PR already labeled `documentation` when the complete file list includes a path outside `docs/`, the root `README.md` and `CONTRIBUTING.md`. Both paths of a rename count.
 
-On an open, non-draft PR, the suggestion bot maintains one comment with exact label names and reasons. Review the changed files and select the relevant labels from the PR sidebar. A recommendation never grants `ci-approved`. When CI approval is already in place, adding a label can start the corresponding jobs.
+On an open, non-draft PR, the suggestion bot maintains one comment with exact label names and reasons. Review the changed files and select the relevant labels from the PR sidebar. A recommendation never grants `approved-to-run-ci`. When CI approval is already in place, adding a label can start the corresponding jobs.
 
 ## Choosing labels
 
@@ -46,7 +50,7 @@ Add the labels that match the change. They combine, and no label runs all of CI.
 | Lint | GitHub-hosted | pre-commit | Every pull request |
 | Test Layout | GitHub-hosted | Test file location check | Every pull request except MLX-only ones |
 | Docs Check | GitHub-hosted | Sphinx documentation build and the documentation style checker's tests | Every pull request except MLX-only ones |
-| Docs Preview | GitHub-hosted | Deploys the Docs Check build to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and comments on the pull request with the link and, for each changed page, the base and the pull request rendered side by side with the changed blocks highlighted; the run summary repeats the links; removes the preview when the pull request closes or stops qualifying | A successful Docs Check run that changed `docs/` on a pull request that carries `documentation` and comes from a repository owner, member or collaborator, or that carries an authorized `ci-approved` label; or `/preview-docs` from a maintainer |
+| Docs Preview | GitHub-hosted | Deploys the Docs Check build to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and comments on the pull request with the link and, for each changed page, the base and the pull request rendered side by side with the changed blocks highlighted; the run summary repeats the links; removes the preview when the pull request closes or stops qualifying | A successful Docs Check run that changed `docs/` on a pull request that carries `documentation` and comes from a repository owner, member or collaborator, or that carries an authorized `approved-to-run-ci` label; or `/preview-docs` from a maintainer |
 | Playground Test | GitHub-hosted | The playground frontend tests | Every pull request except MLX-only ones |
 | Rust Router | GitHub-hosted | Rust router format, lint, tests and release build | Every pull request except MLX-only ones |
 | Release Docker Images Nightly (NPU) | GitHub-hosted | NPU configuration checks and an ARM64 image build | Pull requests that change its Dockerfile, installer, pyproject files or workflows |
@@ -268,7 +272,7 @@ gh workflow run omni-ci.yaml --ref <branch> \
 
 Manual runs of CPU CI, XPU CI and Mac CI ignore labels and always run their tests, and so does the run of Mac CI that Voxt Nightly starts each night.
 
-Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more short targets. The command grants approval for the PR and future commits, adds the requested labels and re-runs the selected workflows. To select labels alone, use the PR sidebar or `/tag-run-ci-label`. Examples of combined approval and selection follow.
+Maintainers with CI permissions can comment `/tag-and-rerun-ci` with one or more short targets. Except for the `lint` target, the command grants approval for the PR and future commits, adds the requested labels and re-runs the selected workflows. To select labels alone, use the PR sidebar or `/tag-run-ci-label`. Examples of combined approval and selection follow.
 
 ```text
 /tag-and-rerun-ci unit-test
@@ -296,9 +300,13 @@ The command treats the labels already on the pull request as follows:
 
 It then re-runs all jobs of the newest completed run of each selected workflow on the current PR commit, unless GitHub requires workflow approval. If the newest run is still active, the command leaves it running and re-runs nothing older; run the command again once it finishes to apply the changed labels. Path filters and PR gates still apply.
 
+`/tag-and-rerun-ci unit-test` grants `approved-to-run-ci` and adds `run-unit-test-ci-only` in one step, then re-runs Omni CI through the existing Sec-Bot commit gate. Sidebar `run-*` labels alone only select tests; they never authorize a protected run.
+
+`/tag-and-rerun-ci lint` is the exception to combined approval and selection. It adds only `run-lint-only` and re-runs the existing Omni CI gate, which resolves no protected stage, so lint-only works on a fresh PR even though labels the bot applies raise no `labeled` event. It does not add `approved-to-run-ci`, re-run a hardware workflow, or authorize hardware targets already on the PR. A request that explicitly names hardware and lint together uses the normal approval path. If a lint-only request finds other `run-*` labels already present, it applies lint and stops without authorizing or rerunning those targets.
+
 `/tag-run-ci-label` accepts the same short targets but only updates labels; it also requires at least one target. Labels added by the bot do not start workflows; push a commit or use a tag-and-rerun command to start them. `/rerun-failed-ci` retries failed jobs without changing labels or stopping active runs. PR authors can use it on their own PRs.
 
-`/preview-docs` deploys the Docs Preview of the pull request's current head, for a pull request from an external contributor or one that mixes code and documentation. It needs the same permission as `/approve-ci` and a successful Docs Check run that changed `docs/`. It adds no label, so it cancels no running CI. A documentation-only pull request from a repository member, or a pull request with an authorized `ci-approved` label, gets its preview at each Docs Check run without the command.
+`/preview-docs` deploys the Docs Preview of the pull request's current head, for a pull request from an external contributor or one that mixes code and documentation. It needs the same permission as `/approve-ci` and a successful Docs Check run that changed `docs/`. It adds no label, so it cancels no running CI. A documentation-only pull request from a repository member, or a pull request with an authorized `approved-to-run-ci` label, gets its preview at each Docs Check run without the command.
 
 The suggestion bot uses the model mappings above and flags alternatives that need separate runs. Shared runtime changes prompt a choice of ASR, TTS or Omni. Platform-specific paths can also suggest Intel CPU, Intel XPU, Mac CI or optional real-model Mac Metal tests. When no model matches, the baseline unit suite includes H100 tests and does not establish model coverage. When the pull request changes `docs/` and has no preview comment yet, the bot also points to `/preview-docs`. The comment updates as commits and labels change.
 
