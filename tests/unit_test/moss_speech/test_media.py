@@ -126,12 +126,13 @@ def test_chat_stops_oversized_reference_download(
         else {}
     )
     response = httpx.Response(200, headers=headers, content=body())
+    connector = MultiModalResourceConnector(allowed_media_domains=["8.8.8.8"])
     with httpx.Client(
         transport=httpx.MockTransport(lambda request: response), trust_env=False
     ) as client:
         monkeypatch.setattr(global_http_connection, "get_sync_client", lambda: client)
         app = create_app(SpeechClient(make_codec()), model_name="moss-speech")
-        with TestClient(app) as http:
+        with resource_connector_scope(connector), TestClient(app) as http:
             result = http.post(
                 "/v1/chat/completions",
                 json={

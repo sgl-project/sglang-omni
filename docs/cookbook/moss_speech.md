@@ -39,7 +39,7 @@ The example uses one CUDA GPU with BF16 autoregressive weights, FlashInfer atten
 
 For each speech reply, send `audio.ref_audio` as a data URI, an HTTP(S) URL or a server-side file path allowed by the server's media policy. Reference URLs must resolve to public addresses. HTTP(S) reference downloads are limited to 10 MiB. Use a voice clip of at most 30 seconds. The server converts it to mono at 24 kHz for the vocoder.
 
-The offline decoder can process up to 3,750 audio tokens per request. For speech replies, the server reserves space for the reference tokens and caps generation at the remaining capacity. A 30-second reference uses 375 tokens, leaving up to 3,375 generation steps. Replies that reach the cap return `finish_reason="length"`. Text replies keep the model's context limit.
+The offline decoder's fixed noise buffer holds 15,000 mel frames, enough for 3,750 audio tokens across the reference and the reply. The server reserves space for the reference tokens and caps speech generation at the remaining capacity. A 30-second reference uses 375 tokens, leaving up to 3,375 generation steps. Replies that reach the cap return `finish_reason="length"`. Text replies keep the model's context limit.
 
 Save a spoken question as `question.wav` and a voice reference as `voice.wav` in your client directory. This example requests text and speech replies for each input. It prints text replies and saves speech replies as WAV files.
 
