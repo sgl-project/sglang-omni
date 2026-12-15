@@ -22,6 +22,8 @@ from sglang_omni.models.index_translate.media import (
     audio_source,
     decode_clip,
     read_clip,
+    recognition_windows,
+    trim_asr_tail,
 )
 from sglang_omni.models.index_translate.subtitles import (
     SubtitleWindows,
@@ -40,21 +42,22 @@ from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 AUDIO_PAD = "<|audio_pad|>"
-DENSE_EN_ASR = "Transcribe the complete recording in English on one line. Do not add timestamps or translations. <audio>"
-# The smaller decoder tends to complete a cut-off sentence. The same
-# truncation instruction makes the 9B decoder emit extra text.
+EN_ASR = "<audio>\n请准确转写整段英语语音，所有内容写成一行，只保留英语原文。"
+# The 2B and 35B decoders can complete a cut-off sentence or omit later
+# sentences. Mentioning truncation makes the 9B decoder emit extra text.
+ZH_ASR = "以下录音可能在句中结束，转写为中文，不要添加内容。<audio>"
 ASR_PROMPTS = {
     "2B": {
-        "zh": "以下录音可能在句中结束，转写为中文，不要添加内容。<audio>",
-        "en": DENSE_EN_ASR,
+        "zh": ZH_ASR,
+        "en": "Transcribe the complete recording in English on one line. Do not add timestamps or translations. <audio>",
     },
     "9B": {
         "zh": "请准确转写以下语音，只输出中文原文：<audio>",
-        "en": DENSE_EN_ASR,
+        "en": EN_ASR,
     },
     "35B": {
-        "zh": "请直接将以下语音转写为中文，只输出一行文字，不需要翻译和时间戳。<audio>",
-        "en": "<audio>\n请准确转写整段英语语音，所有内容写成一行，只保留英语原文。",
+        "zh": ZH_ASR,
+        "en": EN_ASR,
     },
 }
 
@@ -80,8 +83,27 @@ class TranslationOptions(BaseModel):
 
 
 @dataclass(kw_only=True)
+class SpeechTranscript:
+    text: str
+    target: str
+    duration_s: float
+    start_time: float
+    prompt_tokens: int
+    completion_tokens: int
+    truncated: bool
+    remaining_audio: list[torch.Tensor] = field(default_factory=list)
+
+    def instruction(self) -> str:
+        direction = (
+            "以下文本翻译为英文" if self.target == "en" else "以下英文文本翻译为中文"
+        )
+        return f"请将{direction}，直接输出翻译结果，不要进行任何解释。\n\n{self.text}"
+
+
+@dataclass(kw_only=True)
 class TranslationRequest(SGLangARRequestData):
     audio_features: list[torch.Tensor] = field(default_factory=list)
+    remaining_audio: list[torch.Tensor] = field(default_factory=list)
     audio_starts: list[int] = field(default_factory=list)
     audio_embeddings: list[torch.Tensor] = field(default_factory=list)
     image_pixels: torch.Tensor | None = None
@@ -92,7 +114,16 @@ class TranslationRequest(SGLangARRequestData):
     only_translation: bool = False
     stream_state: ExactTextStreamState | None = None
     is_default_asr: bool = False
+    timestamp_start_id: int | None = None
     start_time: float = field(default_factory=time.perf_counter)
+
+    @property
+    def guard_repetition(self) -> bool:
+        return self.is_default_asr or self.only_translation
+
+    @property
+    def transcribing_for_translation(self) -> bool:
+        return self.is_default_asr and self.only_translation
 
 
 def chat_inputs(payload: StagePayload) -> tuple[list[TemplateMessage], ContentMedia]:
@@ -146,7 +177,11 @@ class TranslationProcessor:
     audio_limit_seconds = AUDIO_LIMIT_SECONDS
 
     def __init__(self, language_dir: Path, context_length: int) -> None:
-        self.tokenizer = get_tokenizer(str(language_dir), trust_remote_code=False)
+        # The seven releases specify Qwen2 tokenization. Inferring it from
+        # the decoder class changes how combining marks are grouped.
+        self.tokenizer = get_tokenizer(
+            str(language_dir), trust_remote_code=False, tokenizer_type="qwen2"
+        )
         self.context_length = context_length
         self.audio_pad_id = self.tokenizer.convert_tokens_to_ids(AUDIO_PAD)
         self.stop_ids = [
@@ -159,6 +194,7 @@ class TranslationProcessor:
             chunk_length=AUDIO_LIMIT_SECONDS,
         )
         (self.newline_id,) = self.tokenizer.encode("\n", add_special_tokens=False)
+        (self.bracket_id,) = self.tokenizer.encode("[", add_special_tokens=False)
         if language_dir.name == "language":
             root = language_dir.parent
             self.scale = json.loads((root / "release.json").read_text())["scale"]
@@ -192,6 +228,13 @@ class TranslationProcessor:
                 raise IndexRequestError(
                     f"Audio clips must be nonempty and at most {self.audio_limit_seconds} seconds"
                 )
+            elif request.is_default_asr:
+                if not isinstance(audio, torch.Tensor):
+                    waveform, *rest = recognition_windows(waveform)
+                    request.remaining_audio = [torch.from_numpy(clip) for clip in rest]
+                else:
+                    pass
+                waveform = trim_asr_tail(waveform)
             else:
                 pass
             # Leave zeros after the final STFT window so the global log-mel maximum is unchanged.
@@ -318,11 +361,10 @@ class TranslationProcessor:
             else:
                 request.language = target
             if not custom:
-                name = "英文" if target == "en" else "中文"
-                prompt = (
-                    "<audio>\n翻译整段语音中的每一个句子。"
-                    f"每句先输出原文，换行输出{name}译文。请不要添加时间戳。"
-                )
+                # Use the same decoder for recognition and translation. Only
+                # the second pass emits user-visible tokens.
+                prompt = prompts[language]
+                request.is_default_asr = True
                 request.only_translation = True
             else:
                 pass
@@ -331,6 +373,11 @@ class TranslationProcessor:
             prompt = prompt if custom else prompts[language]
             # A global repetition penalty drops repeated words in English ASR.
             request.is_default_asr = not custom
+        if request.is_default_asr and self.scale == "9B" and language == "en":
+            # A leading bracket cues a timestamp even with the transcription instruction.
+            request.timestamp_start_id = self.bracket_id
+        else:
+            pass
         return prompt if "<audio>" in prompt else prompt + "<audio>"
 
     def __call__(self, payload: StagePayload) -> TranslationRequest:
@@ -338,7 +385,6 @@ class TranslationProcessor:
         options = TranslationOptions.from_payload(payload)
         request = TranslationRequest(stage_payload=payload)
         multimodal = None
-        penalty = float(params.get("repetition_penalty", 1.0))
         if isinstance(payload.data, SubtitleWindows):
             windows = payload.data
             source = options.language or params.get("language")
@@ -356,7 +402,21 @@ class TranslationProcessor:
             default_budget = 2000
         else:
             inputs = payload.request.inputs
-            if isinstance(inputs, dict) and "messages" not in inputs:
+            if isinstance(payload.data, SpeechTranscript):
+                transcript = payload.data
+                media = ContentMedia()
+                request.start_time = transcript.start_time
+                request.language = transcript.target
+                if transcript.remaining_audio:
+                    messages = []
+                    clips = [transcript.remaining_audio[0]]
+                    request.remaining_audio = transcript.remaining_audio[1:]
+                else:
+                    messages = [{"role": "user", "content": transcript.instruction()}]
+                    clips = []
+                    request.duration_s = transcript.duration_s
+                    request.only_translation = True
+            elif isinstance(inputs, dict) and "messages" not in inputs:
                 messages, media = [], ContentMedia()
                 clips = [audio_source(payload)]
             else:
@@ -382,16 +442,26 @@ class TranslationProcessor:
                     )
                 else:
                     input_ids = self.tokenizer.encode(prompt, add_special_tokens=False)
-        budget = int(
-            params.get(
-                "max_new_tokens",
-                min(default_budget, self.context_length - len(input_ids)),
-            )
-        )
-        if budget < 1:
+        available = self.context_length - len(input_ids)
+        budget = int(params.get("max_new_tokens", min(default_budget, available)))
+        if (
+            request.is_default_asr
+            and not request.only_translation
+            and isinstance(payload.data, SpeechTranscript)
+            and "max_new_tokens" in params
+        ):
+            budget -= payload.data.completion_tokens
+        else:
+            pass
+        if budget < 1 or available < 1:
             raise IndexRequestError(
                 "Index-Translate requires space for at least one output token"
             )
+        elif request.transcribing_for_translation:
+            # A short target limit must not cut off the source. A longer
+            # request can use its full budget in both passes.
+            budget = min(available, max(default_budget, budget))
+            params = {}
         else:
             pass
         sampling = SamplingParams(
@@ -399,13 +469,12 @@ class TranslationProcessor:
             temperature=float(params.get("temperature", 0.0)),
             top_p=float(params.get("top_p", 1.0)),
             top_k=int(params.get("top_k", -1)),
-            repetition_penalty=penalty,
-            # A newline can start a translation. The 35B English decoder also
+            repetition_penalty=float(params.get("repetition_penalty", 1.0)),
+            # A newline can start a translation. The 35B decoder also
             # uses it between sentences and can stop early when it is blocked.
             logit_bias=(
                 {str(self.newline_id): -10000.0}
-                if request.is_default_asr
-                and not (self.scale == "35B" and request.language == "en")
+                if request.is_default_asr and self.scale != "35B"
                 else None
             ),
             stop_token_ids=self.stop_ids,

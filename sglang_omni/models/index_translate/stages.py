@@ -12,9 +12,9 @@ from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.index_translate.cues import TIMESTAMP
 from sglang_omni.models.index_translate.frontend import IndexFrontend
 from sglang_omni.models.index_translate.requests import (
+    SpeechTranscript,
     TranslationProcessor,
     TranslationRequest,
 )
@@ -23,7 +23,10 @@ from sglang_omni.models.index_translate.sglang_model import (
     IndexTranslateDense,
     IndexTranslateMoe,
 )
-from sglang_omni.models.index_translate.subtitles import SubtitleWindows
+from sglang_omni.models.index_translate.subtitles import (
+    SubtitleWindows,
+    TextOutputScheduler,
+)
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
@@ -35,7 +38,20 @@ from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.serve.transcription_chunking import join_transcript_parts
 from sglang_omni.utils.checkpoint import resolve_checkpoint
+
+
+def next_stage(request_id: str, payload: StagePayload) -> str:
+    return "translate" if isinstance(payload.data, SpeechTranscript) else "text"
+
+
+def stream_done_targets(request_id: str, payload: StagePayload) -> list[str]:
+    return [] if isinstance(payload.data, SpeechTranscript) else ["text"]
+
+
+def create_text_output() -> TextOutputScheduler:
+    return TextOutputScheduler(lambda payload: payload)
 
 
 class ResultBuilder(Protocol):
@@ -48,7 +64,8 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
 
     def resolve_checkpoint(self, model_path: str) -> str:
         self.root = Path(resolve_checkpoint(model_path))
-        language = "language" if (self.root / "release.json").exists() else "llm"
+        self.is_omni = (self.root / "release.json").is_file()
+        language = "language" if self.is_omni else "llm"
         return str(self.root / language)
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
@@ -117,21 +134,18 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
             "async_prefill": True,
             "request_build_max_workers": 4,
             "prefill_coalesce_requests": 16,
-            "prefill_coalesce_wait_ms": 8.0,
+            # Omni sends a second prefill for translation. Group returning
+            # requests during decode without delaying Echo subtitle windows.
+            "prefill_coalesce_wait_ms": 24.0 if self.is_omni else 8.0,
             "prefill_coalesce_when_idle": True,
             "prefill_coalesce_requires_pending_builds": True,
+            "prefill_coalesce_after_builds_during_decode": self.is_omni,
         }
 
 
 class TranslationResult:
     def __init__(self, processor: TranslationProcessor) -> None:
         self.tokenizer = processor.tokenizer
-
-    def decode_translation(self, token_ids: list[int]) -> str:
-        # The decoder sometimes inserts a cue on its own line before a pair.
-        text = TIMESTAMP.sub("\n", self.decode(token_ids))
-        lines = [line.strip() for line in text.splitlines() if line.strip()]
-        return "\n".join(lines[1::2])
 
     def decode(self, token_ids: list[int]) -> str:
         return self.tokenizer.decode(
@@ -142,7 +156,9 @@ class TranslationResult:
         self, request_id: str, request: TranslationRequest, output: RequestOutput
     ) -> list[OutgoingMessage]:
         assert request.stage_payload is not None
-        if not request.stage_payload.request.params.get("stream"):
+        if request.transcribing_for_translation:
+            return []
+        elif not request.stage_payload.request.params.get("stream"):
             return []
         elif isinstance(request.stage_payload.data, SubtitleWindows):
             if output.data is not None:
@@ -153,19 +169,27 @@ class TranslationResult:
                 delta = ("\n" if windows.lines and lines else "") + "\n".join(lines)
         else:
             if request.stream_state is None:
-                decode = (
-                    self.decode_translation if request.only_translation else self.decode
-                )
                 request.stream_state = ExactTextStreamState(
-                    decoder=decode, interval_seconds=0
+                    decoder=self.decode, interval_seconds=0
                 )
             else:
                 pass
+            first = not request.stream_state.emitted_text
             delta = request.stream_state.step(
                 output.data,
                 terminal=output.finished,
                 now_seconds=time.perf_counter(),
             )
+            prior = request.stage_payload.data
+            if (
+                first
+                and delta
+                and request.is_default_asr
+                and isinstance(prior, SpeechTranscript)
+            ):
+                delta = join_transcript_parts((prior.text, delta))[len(prior.text) :]
+            else:
+                pass
         if not delta:
             return []
         else:
@@ -191,9 +215,43 @@ class TranslationResult:
     def complete(self, request: TranslationRequest) -> StagePayload:
         payload = request.stage_payload
         assert payload is not None and request.input_ids is not None
-        decode = self.decode_translation if request.only_translation else self.decode
-        text = decode(request.output_ids).strip()
-        if isinstance(payload.data, SubtitleWindows):
+        text = self.decode(request.output_ids).strip()
+        prompt_tokens = len(request.input_ids)
+        completion_tokens = len(request.output_ids)
+        prior = payload.data
+        if isinstance(prior, SpeechTranscript):
+            prompt_tokens += prior.prompt_tokens
+            completion_tokens += prior.completion_tokens
+            if request.is_default_asr:
+                text = join_transcript_parts((prior.text, text))
+                request.duration_s = prior.duration_s
+            else:
+                pass
+            if prior.truncated:
+                request.finish_reason = "length"
+            else:
+                pass
+        else:
+            pass
+        if request.transcribing_for_translation or (
+            request.remaining_audio and request.finish_reason != "length"
+        ):
+            assert request.language is not None
+            if not text and not request.remaining_audio:
+                raise ValueError("The recognizer did not produce a transcript")
+            else:
+                payload.data = SpeechTranscript(
+                    text=text,
+                    target=request.language,
+                    duration_s=request.duration_s,
+                    start_time=request.start_time,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    truncated=request.finish_reason == "length",
+                    remaining_audio=request.remaining_audio,
+                )
+                return payload
+        elif isinstance(payload.data, SubtitleWindows):
             windows = payload.data
             windows.append(text)
             windows.prompt_tokens += len(request.input_ids)
@@ -214,11 +272,15 @@ class TranslationResult:
                 "text": text,
                 "language": request.language,
                 "duration_s": request.duration_s,
-                "token_ids": request.output_ids,
+                "token_ids": (
+                    self.tokenizer.encode(text, add_special_tokens=False)
+                    if request.is_default_asr and isinstance(prior, SpeechTranscript)
+                    else request.output_ids
+                ),
                 "finish_reason": request.finish_reason,
                 "usage": {
-                    "prompt_tokens": len(request.input_ids),
-                    "completion_tokens": len(request.output_ids),
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
                     "engine_time_s": elapsed,
                 },
             },

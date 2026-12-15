@@ -53,7 +53,7 @@ print(chat("Translate into Chinese. The last train leaves at 8 pm.")["content"])
 
 Use `language` for the source language. On the Omni models, `en` selects English ASR or translation to Chinese and `zh` selects Chinese ASR or translation to English. The default source is Chinese. The default upload limit is 300 seconds.
 
-For non-streaming transcription, the service splits recordings longer than 60 seconds at low-energy boundaries, runs up to two chunks per file at once and joins them in order. The output budget applies to each chunk. For compressed files such as M4A, make the [FFmpeg shared libraries required by TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec) available to the server process. Streaming transcription and speech translation use a single 8192-token context. Check the output budget on long recordings, especially when requesting both the transcript and its translation.
+For non-streaming transcription, the service splits recordings longer than 60 seconds at low-energy boundaries, runs up to two chunks per file at once and joins them in order. The output budget applies to each chunk. For compressed files such as M4A, make the [FFmpeg shared libraries required by TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec) available to the server process. For streaming transcription and speech translation, the default recognizer processes long recordings in order, also using windows of up to 60 seconds. Each pass has an 8192-token context. For longer speech, check `finish_reason` with `response_format=verbose_json` and increase `max_new_tokens` if necessary.
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -62,9 +62,11 @@ curl --fail-with-body http://127.0.0.1:8000/v1/audio/translations \
   -F file=@Voxt/testdata/eval/zh-plain-1.wav -F language=zh
 ```
 
-The default transcription instruction asks for a single language. During decoding the server suppresses the standalone newline token that can start a translation. English ASR on 35B keeps this token to separate sentences. A custom prompt bypasses the line-break and repetition guards.
+During default transcription the 2B and 9B models suppress a standalone newline that can start a translation. The 9B model also suppresses a leading `[` in English to discourage timestamps. The 35B model uses newlines between sentences. The processor shortens trailing silence of at least one second to 250 ms before encoding. It preserves the reported input duration and leaves entirely quiet recordings intact.
 
-With the default translation instruction, the model writes source and target lines and the server returns the target lines. To see the original model response to a custom instruction, send one user message with `input_audio` and `text` parts. Each audio part supplies one `<audio>` placeholder.
+Default speech translation joins the transcript and translates it in a single text pass on the same decoder. This helps retain multiple sentences. It also delays the first translated token and can carry recognition mistakes into the translation. Streaming returns only the translation. Chat token counts include both passes. The audio endpoint reports the source language and audio duration. The decoder reserves at least 256 tokens per source window if space permits, and a higher requested limit applies to both recognition and translation. By default the text pass allows up to 4096 tokens. An explicit `max_new_tokens` limits the translation. A length stop in either pass marks the result as truncated.
+
+For direct audio generation, send a custom `prompt` or one chat message with `input_audio` and `text` parts. Each audio part supplies one `<audio>` placeholder. The server returns the original model output, bypassing the two passes, silence trimming and the default newline and repetition guards.
 
 ## Bilingual subtitles
 
@@ -106,7 +108,7 @@ print(subtitle["content"])
 
 Follow the [Fun-CosyVoice3 prerequisites](fun_cosyvoice3.md#prerequisites) for the CosyVoice and Matcha-TTS checkouts and their `PYTHONPATH` entries. Install both extras with `uv pip install --prerelease=allow -e ".[fun-cosyvoice3,index-echo-s2st]"`. The Echo package includes its own synthesis checkpoint and Open JTalk dictionary.
 
-Restart with `--model-path IndexTeam/Index-Echo-S2ST-2B`. Use a recording you have permission to dub, up to 30 seconds. The translator recognizes Chinese, English or Japanese speech. Choose a different target from `en`, `zh`, `es`, `ja` and `ko`. The example uses the two helpers above.
+Restart with `--model-path IndexTeam/Index-Echo-S2ST-2B`. Use a recording you have permission to dub, up to 30 seconds. The translator recognizes Chinese, English or Japanese speech. Choose a different target from `en`, `zh`, `es`, `ja` and `ko`. The source-language check uses the generated transcript. For Japanese targets the bridge skips the same-language rejection because a mixed transcript can contain kana. The example uses the two helpers above.
 
 ```python
 model = requests.get(base + "/models", timeout=10).json()["data"][0]["id"]
@@ -125,4 +127,8 @@ With `stream=True`, each `delta.audio.data` contains a base64-encoded WAV chunk.
 
 For streaming speech, the vocoder reuses previous Flow frames within each request. It caps the prefix cache at 12 GiB and reduces the allocation when there is less free memory. Capturing the CUDA graphs adds startup time. For a smaller working set, launch with `--vocoder.factory.flow_prefix_cache_gb 0 --vocoder.factory.enable_flow_prefix_cuda_graph false`.
 
-The service generates a transcript and translation, reuses the audio embeddings to extract the target hidden states, and projects them into the bundled CosyVoice3 language model. A target that exceeds the bridge's 512 positions cannot be synthesized. The native 2B distributed checkpoint loader checks the published metadata digest before loading tensor shards.
+Very quiet inputs receive the same gain for recognition and synthesis. For the speech token generator and vocoder, the server shortens quiet leading and trailing margins of at least one second to about 500 ms each. It compares the RMS level of each 40 ms frame with the loudest frame, using a threshold 25 dB below that level. Internal pauses are preserved. The translator still uses the entire recording.
+
+For English dubbing, the 2B model can repeat the source transcript on the translation line. After the transcript line, the decoder suppresses tokens containing Chinese characters, Japanese kana or Korean syllables. Check names and quoted words in the translation.
+
+The service generates a transcript and translation, reuses the audio embeddings to extract the target hidden states, and projects them into the bundled CosyVoice3 language model. A translation that hits the output limit is rejected before synthesis. Increase `max_tokens` or supply a shorter clip. A target that exceeds the bridge's 512 positions cannot be synthesized. The native 2B distributed checkpoint loader checks the published metadata digest before loading tensor shards.

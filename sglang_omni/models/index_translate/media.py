@@ -7,21 +7,25 @@ from itertools import chain
 from pathlib import Path
 
 import av
+import librosa
 import numpy as np
-import soundfile as sf
 import soxr
 from numpy.typing import NDArray
+from scipy.io import wavfile
 
-from sglang_omni.models.index_translate import IndexRequestError
+from sglang_omni.models.index_translate import ASR_WINDOW_SECONDS, IndexRequestError
+from sglang_omni.models.index_translate.config import IndexTranslatePipelineConfig
 from sglang_omni.preprocessing.audio import AudioTooLongError, decode_audio_bytes
 from sglang_omni.preprocessing.base import MediaIO, is_url
 from sglang_omni.preprocessing.resource_connector import get_global_resource_connector
 from sglang_omni.preprocessing.text import split_content_parts
 from sglang_omni.preprocessing.transcription import resolve_audio_source
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.serve.transcription_chunking import RMSSplitter
 from sglang_omni.utils.audio import AudioDecodeError, audio_request_timeout
 
 SAMPLE_RATE = 16000
+ASR_SILENCE_PEAK = 4 / 32768  # Four PCM16 levels, about -78 dBFS.
 
 
 class ClipBytes(MediaIO[bytes]):
@@ -105,6 +109,41 @@ def decode_clip(data: bytes, max_seconds: int | None = None) -> NDArray[np.float
     return resample_clip(*decode_samples(data, max_seconds))
 
 
+def recognition_windows(waveform: NDArray[np.float32]) -> list[NDArray[np.float32]]:
+    """Use the transcription endpoint's quiet cuts for long, unsegmented inputs."""
+    limit = ASR_WINDOW_SECONDS * SAMPLE_RATE
+    if len(waveform) <= limit:
+        return [waveform]
+    else:
+        splitter = RMSSplitter(
+            search_window_s=IndexTranslatePipelineConfig.split_search_window_s
+        )
+        spans = splitter.split(
+            waveform,
+            SAMPLE_RATE,
+            limit,
+            min_tail_s=IndexTranslatePipelineConfig.min_tail_s,
+        )
+        return [
+            waveform[start:end]
+            for start, end in spans
+            if np.max(np.abs(waveform[start:end])) > ASR_SILENCE_PEAK
+        ] or [waveform]
+
+
+def trim_asr_tail(waveform: NDArray[np.float32]) -> NDArray[np.float32]:
+    """Keep a quarter second of context after the last sound in a long quiet ending."""
+    if (
+        len(waveform) <= SAMPLE_RATE
+        or np.max(np.abs(waveform[-SAMPLE_RATE:])) > ASR_SILENCE_PEAK
+    ):
+        return waveform
+    else:
+        # For an entirely quiet recording argmax returns zero, preserving the clip.
+        tail = int(np.argmax(np.abs(waveform[::-1]) > ASR_SILENCE_PEAK))
+        return waveform[: len(waveform) - tail + SAMPLE_RATE // 4]
+
+
 def subtitle_clip(data: bytes) -> NDArray[np.float32]:
     """Echo runs VAD and transcription on the same mono FFmpeg PCM16 signal."""
     try:
@@ -134,12 +173,24 @@ def dubbing_clip(data: bytes, max_seconds: int) -> tuple[bytes, NDArray[np.float
     peak = float(np.max(np.abs(samples), initial=0))
     if not np.isfinite(peak) or peak == 0:
         raise IndexRequestError("Dubbing needs a non-silent speech recording")
-    elif peak < 0.01:
-        # Very quiet speech can send Echo into a translation loop. Keep the
-        # speaker reference at its native rate and give both paths the same gain.
+    else:
+        # The speech decoder can continue the reference's noise floor instead of speaking.
+        _, (start, end) = librosa.effects.trim(
+            samples,
+            top_db=25,
+            frame_length=max(2, rate // 25),
+            hop_length=max(1, rate // 50),
+        )
+        start = start - rate // 2 if start >= rate else 0
+        end = end + rate // 2 if len(samples) - end >= rate else len(samples)
+    if peak < 0.01:
         samples = samples * (0.05 / peak)
+    else:
+        pass
+    if peak < 0.01 or start > 0 or end < len(samples):
         buffer = io.BytesIO()
-        sf.write(buffer, samples, rate, format="WAV", subtype="FLOAT")
+        # Reference caching uses the WAV bytes, so the header must not contain a timestamp.
+        wavfile.write(buffer, rate, samples[start:end])
         data = buffer.getvalue()
     else:
         pass

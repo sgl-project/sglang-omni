@@ -185,9 +185,6 @@ def register_translations(app: FastAPI) -> None:
         except HTTPException as exc:
             return http_exception_response(exc, param=None)
 
-        adapter = speech_to_text.resolve_speech_to_text_adapter(
-            getattr(app.state, "architectures", None)
-        )
         try:
             # note (Junnan Li): verbose_json keeps transcription parity: with no
             # segment-timestamp channel, the shared adapter emits one placeholder

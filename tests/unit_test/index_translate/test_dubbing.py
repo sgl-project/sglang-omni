@@ -58,6 +58,82 @@ def test_bridge_character_alignment() -> None:
     assert projection.overlapping([(0, 2), (2, 3), (7, 9)], (5, 6)) == [2]
 
 
+def test_english_target_guard_waits_for_the_transcript_boundary() -> None:
+    vocabulary = {"Given": 0, "字": 1, "あ": 2, "한": 3, "。\n": 4, "É": 5, "\n": 6}
+    breaks, mask = dubbing.english_target_mask(vocabulary, "".join, "cpu")
+    assert breaks == {4, 6}
+    assert mask.tolist() == [False, True, True, True, False, False, False]
+
+    english = dubbing.DubbingRequest(line_breaks=breaks, source_script_mask=mask)
+    other = dubbing.DubbingRequest()
+    for row in (english, other):
+        row.req = Mock(
+            sampling_params=dubbing.SamplingParams(),
+            custom_logit_processor=None,
+            omni_data=row,
+            output_ids=[1, 2],
+        )
+    batch = Mock(reqs=[english.req, other.req])
+    requests = [Mock(data=other), Mock(data=english)]
+    runner = object.__new__(dubbing.DubbingRunner)
+    logits = Mock(next_token_logits=torch.ones(2, 8))
+    assert not runner.lookahead_eligible(batch)
+    runner.process_sampling_logits(logits, requests)
+    assert logits.next_token_logits.eq(1).all()
+
+    other.req.output_ids.append(6)
+    english.req.output_ids.append(4)
+    assert runner.lookahead_eligible(batch)
+    for _ in range(2):
+        logits.next_token_logits.fill_(1)
+        runner.process_sampling_logits(logits, requests)
+        assert logits.next_token_logits[0].eq(1).all()
+        assert torch.equal(torch.isneginf(logits.next_token_logits[1, :7]), mask)
+        assert logits.next_token_logits[1, 7] == 1
+        english.req.output_ids.append(0)
+
+
+def test_truncated_translation_never_reaches_synthesis() -> None:
+    processor = object.__new__(dubbing.DubbingProcessor)
+    processor.tokenizer = Mock()
+    processor.tokenizer.decode.return_value = "原文\nA translation that is"
+    request = dubbing.TranslationRequest(
+        stage_payload=dubbing.StagePayload(
+            "clip", dubbing.OmniRequest(inputs={}), b"audio"
+        ),
+        input_ids=torch.tensor([3]),
+        language="en",
+        finish_reason="length",
+    )
+    with pytest.raises(dubbing.IndexRequestError, match="token limit"):
+        processor.result(request)
+
+
+def test_mixed_transcript_is_not_a_japanese_source_label() -> None:
+    processor = object.__new__(dubbing.DubbingProcessor)
+    processor.tokenizer = Mock()
+    processor.projection = Mock()
+    transcript = "しかし、the document is not a treasure map."
+    processor.tokenizer.decode.return_value = transcript + "\n地図ではない。"
+    start = len(transcript) + 1
+    processor.tokenizer.return_value = Mock(
+        input_ids=[1, 2], offset_mapping=[(0, start), (start, start + 7)]
+    )
+    request = dubbing.TranslationRequest(
+        stage_payload=dubbing.StagePayload(
+            "clip", dubbing.OmniRequest(inputs={}), b"audio"
+        ),
+        input_ids=torch.tensor([3]),
+        audio_starts=[0],
+        audio_embeddings=[torch.zeros(1, 3)],
+        language="ja",
+    )
+    target = processor.result(request).data
+    assert isinstance(target, dubbing.DubTarget)
+    assert target.transcript == transcript and target.language == "ja"
+    assert target.spans == [(0, 7)]
+
+
 def test_dubbing_replay_routes_only_the_alignment_pass() -> None:
     target = dubbing.DubTarget(
         reference=b"audio",

@@ -16,19 +16,24 @@ from sglang_omni.models.index_translate.requests import TranslationRequest
 from sglang_omni.scheduling.types import SchedulerRequest
 
 
-def loop_continuation(generated: list[int]) -> int | None:
-    """Catch single-token stalls earlier than repeated multi-token phrases."""
-    if len(generated) >= 4 and generated[-4:] == generated[-1:] * 4:
+def loop_continuation(generated: list[int], *, pending: bool = False) -> int | None:
+    """Detect a periodic suffix, optionally allowing one unresolved final token."""
+    missing = int(pending)
+    size = len(generated)
+    stall = 4 - missing
+    if size >= stall and generated[-stall:] == generated[-1:] * stall:
         return generated[-1]
-    elif len(generated) < 12:
+    elif size + missing < 12 or generated[-1] not in generated[-17:-2]:
         return None
     else:
         pass
-    for width in range(2, min(len(generated) // 3, 16) + 1):
-        copies = max(3, (12 + width - 1) // width)
-        block = generated[-width:]
-        if generated[-width * copies :] == block * copies:
-            return block[0]
+    for width in range(2, min((size + missing) // 3, 16) + 1):
+        if generated[-1] != generated[-1 - width]:
+            continue
+        else:
+            length = width * max(3, (12 + width - 1) // width) - missing
+        if size >= length and generated[-length:-width] == generated[width - length :]:
+            return generated[-width]
         else:
             continue
     return None
@@ -91,6 +96,15 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
             forward_batch, OmniPrefillInputs(input_embeds=embeddings)
         )
 
+    def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
+        # Async sampling sees one fewer committed token. Drain only if that token can complete a loop.
+        return super().lookahead_eligible(batch) and not any(
+            isinstance(req.omni_data, TranslationRequest)
+            and req.omni_data.guard_repetition
+            and loop_continuation(req.output_ids, pending=True) is not None
+            for req in batch.reqs
+        )
+
     def process_sampling_logits(
         self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
     ) -> None:
@@ -98,12 +112,16 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
             translation = request.data
             if (
                 isinstance(translation, TranslationRequest)
-                and translation.is_default_asr
+                and translation.guard_repetition
             ):
                 assert translation.req is not None
-                token = loop_continuation(translation.req.output_ids)
+                generated = translation.req.output_ids
+                if generated:
+                    token = loop_continuation(generated)
+                else:
+                    token = translation.timestamp_start_id
+                    translation.timestamp_start_id = None
                 if token is not None:
-                    # Mask one continuation for this step, leaving every other word eligible.
                     logits_output.next_token_logits[index, token] = -torch.inf
                 else:
                     pass

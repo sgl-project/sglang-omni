@@ -162,8 +162,8 @@ def stream_done_targets(request_id: str, output: StagePayload) -> list[str]:
     return ["subtitles"] if next_window(request_id, output) == "subtitles" else []
 
 
-class SubtitleScheduler(StreamingSimpleScheduler):
-    """Forward each completed window while the translator decodes the next one."""
+class TextOutputScheduler(StreamingSimpleScheduler):
+    """Forward text from the translator while subsequent steps run."""
 
     def on_stream_chunk(
         self, request_id: str, item: StreamItem
@@ -178,7 +178,7 @@ class SubtitleScheduler(StreamingSimpleScheduler):
         ]
 
 
-def create_subtitles() -> SubtitleScheduler:
+def create_subtitles() -> TextOutputScheduler:
     def render(payload: StagePayload) -> StagePayload:
         windows = payload.data
         assert isinstance(windows, SubtitleWindows)
@@ -194,4 +194,4 @@ def create_subtitles() -> SubtitleScheduler:
         }
         return payload
 
-    return SubtitleScheduler(render)
+    return TextOutputScheduler(render)

@@ -3,11 +3,12 @@
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
@@ -50,7 +51,53 @@ def next_stage(request_id: str, output: StagePayload) -> str:
     return "translate" if isinstance(output.data, DubTarget) else "preprocessing"
 
 
+def english_target_mask(
+    vocabulary: Mapping[str, int], decode: Callable[[list[str]], str], device: str
+) -> tuple[frozenset[int], torch.Tensor]:
+    """Identify complete source-script characters and line breaks in the byte vocabulary."""
+    source = re.compile("[一-鿿ぁ-ヿ가-힣]")
+    line_breaks = set()
+    excluded = [False] * (max(vocabulary.values()) + 1)
+    for token, index in vocabulary.items():
+        text = decode([token])
+        excluded[index] = source.search(text) is not None
+        if "\n" in text:
+            line_breaks.add(index)
+        else:
+            pass
+    return frozenset(line_breaks), torch.tensor(excluded, device=device)
+
+
+@dataclass(kw_only=True)
+class DubbingRequest(TranslationRequest):
+    line_breaks: frozenset[int] = frozenset()
+    source_script_mask: torch.Tensor | None = None
+
+
 class DubbingRunner(TranslationRunner):
+    def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
+        # An uncommitted token could be the newline. After it the mask is constant.
+        return super().lookahead_eligible(batch) and not any(
+            isinstance(req.omni_data, DubbingRequest)
+            and req.omni_data.source_script_mask is not None
+            and req.omni_data.line_breaks.isdisjoint(req.output_ids)
+            for req in batch.reqs
+        )
+
+    def process_sampling_logits(
+        self, logits_output: LogitsProcessorOutput, requests: list[SchedulerRequest]
+    ) -> None:
+        for index, request in enumerate(requests):
+            row = request.data
+            assert isinstance(row, DubbingRequest) and row.req is not None
+            mask = row.source_script_mask
+            if mask is None or row.line_breaks.isdisjoint(row.req.output_ids):
+                continue
+            else:
+                scores = logits_output.next_token_logits[index]
+                size = min(len(scores), len(mask))
+                scores[:size].masked_fill_(mask[:size], -torch.inf)
+
     def requested_capture_hidden_mode_prefill(
         self, schedule_batch: ScheduleBatch, requests: list[SchedulerRequest]
     ) -> CaptureHiddenMode | None:
@@ -97,9 +144,19 @@ class DubbingProcessor(TranslationProcessor):
             (root / "config.json").read_text()
         )["instruction"]
         self.projection = SpeechProjection(root, device)
+        # The 2B decoder can repeat its source transcription on the English line.
+        self.english_target = (
+            english_target_mask(
+                self.tokenizer.get_vocab(),
+                self.tokenizer.backend_tokenizer.decoder.decode,
+                device,
+            )
+            if self.scale == "2B"
+            else None
+        )
 
     def __call__(self, payload: StagePayload) -> TranslationRequest:
-        request = TranslationRequest(stage_payload=payload)
+        request = DubbingRequest(stage_payload=payload)
         if isinstance(payload.data, DubTarget):
             target = payload.data
             request.audio_embeddings = [target.audio_embeddings]
@@ -116,6 +173,10 @@ class DubbingProcessor(TranslationProcessor):
                 )
             else:
                 request.language = language
+            if language == "en" and self.english_target is not None:
+                request.line_breaks, request.source_script_mask = self.english_target
+            else:
+                pass
             instruction = "<audio>\n" + self.instructions[language]
             payload.data, waveform = dubbing_clip(
                 audio_source(payload), self.audio_limit_seconds
@@ -166,6 +227,10 @@ class DubbingProcessor(TranslationProcessor):
                 request=synthesis,
                 data={"target_embeddings": embeddings},
             )
+        elif request.finish_reason == "length":
+            raise IndexRequestError(
+                "The dubbing translation reached the token limit before synthesis"
+            )
         else:
             assert request.language is not None and request.input_ids is not None
             text = self.tokenizer.decode(request.output_ids, skip_special_tokens=True)
@@ -181,7 +246,9 @@ class DubbingProcessor(TranslationProcessor):
                 if re.search(r"[ぁ-ヿ]", transcript)
                 else "zh" if re.search(r"[一-鿿]", transcript) else "en"
             )
-            if source == request.language:
+            # Like the released bridge, don't reject Japanese targets based
+            # on kana alone. A transcript can mix kana and the source text.
+            if source == request.language and source != "ja":
                 raise IndexRequestError(
                     "The dubbing language must differ from the source language"
                 )

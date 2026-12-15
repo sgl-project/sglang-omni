@@ -66,6 +66,7 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
             factory_path=f"{VOICE}.create_vocoder_executor",
             factory=FactoryArgs(
                 dtype="bfloat16",
+                max_batch_size=8,
                 load_vocoder_only=True,
                 enable_dit_torch_compile=False,
                 enable_flow_cuda_graph=False,
