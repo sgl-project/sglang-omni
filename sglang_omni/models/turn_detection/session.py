@@ -714,9 +714,11 @@ def create_scheduler(
     if eou_backend == "smart_turn":
         eou_model = SmartTurnEOU.load(model_path)
         mini_model = None
-    else:
+    elif eou_backend == "p99_mini":
         eou_model = None
         mini_model = P99MiniModel.load(model_path)
+    else:
+        raise ValueError(f"Unsupported semantic EOU backend: {eou_backend}")
     return SessionScheduler(
         TurnDetectionHooks(
             eou_model,

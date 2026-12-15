@@ -1683,6 +1683,7 @@ def test_mini_closes_open_turn_on_silence_after_manual_to_semantic_reenable() ->
     node, inference_session = mini_node(
         [[0.1] * 8 for _ in range(20)],
         vad_config=margin_vad_config(min_speech_duration_ms=96),
+        tentative_barge_in=True,
     )
     detector = node.session.detector_session.detector
     before = pcm_frames([True] * 5 + [False] * 5)
