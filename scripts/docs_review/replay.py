@@ -60,6 +60,21 @@ Split = Literal["calibration", "held_out"]
 SPLITS: tuple[Split, ...] = ("calibration", "held_out")
 DefectKind = Literal["defect", "nit", "skip", "unadjudicated"]
 ANY_RULE = "ANY"
+# The rule ids the review skill lets a finding cite; a labeled defect names
+# one of them so a finding can be matched by rule.
+RULE_IDS = frozenset(
+    {
+        "DOCS_MATCH_CODE",
+        "CLAIMS_HAVE_EVIDENCE",
+        "NO_DUPLICATED_SHARED_CONTENT",
+        "CONTRIBUTOR_CHECKLIST",
+        "PERFORMANCE_EVIDENCE",
+        "COOKBOOK_RECIPE",
+        "API_CONTRACT",
+        "ARCHITECTURE_CONSISTENCY",
+        "OTHER",
+    }
+)
 
 
 class ReplayMaterial(BaseModel):

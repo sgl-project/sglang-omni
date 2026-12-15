@@ -5,13 +5,14 @@ Run from the repository root:
 
     python -m scripts.review_docs review --repository . --base-commit BASE --head-commit HEAD
 
-The command reads git history and writes a bundle plus a report. The
-``replay`` command runs a list of historical cases the same way and
-scores the findings against the defects a human review found; ``mine``
-drafts those cases from the review history of merged pull requests, and
-``compare`` sets the figures of several replay runs side by side.
-It does not approve, merge, or close a pull request, and it does not run
-scripts from the pull request.
+The command reads git history, runs a bounded read-only tool loop on the
+head commit, and writes the review input plus a report. The ``replay``
+command runs a list of historical cases the same way and scores the
+findings against the defects a human review found; ``mine`` drafts those
+cases from the review history of merged pull requests, and ``compare``
+sets the figures of several replay runs side by side. It does not
+approve, merge, or close a pull request, and it does not run scripts
+from the pull request.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from scripts.docs_review.audit import CONTRIBUTOR_CHECKLIST
 from scripts.docs_review.evaluate import (
     EvaluationSample,
     EvaluationThresholds,
@@ -43,7 +45,6 @@ from scripts.docs_review.models import (
     ModelSettings,
     ReviewRequest,
 )
-from scripts.docs_review.policy import CONTRIBUTOR_CHECKLIST
 from scripts.docs_review.replay import compare_runs, load_cases, load_run, run_replay
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
@@ -104,14 +105,12 @@ def add_review_arguments(review_parser: argparse.ArgumentParser) -> None:
     review_parser.add_argument("--head-commit", required=True)
     review_parser.add_argument("--pull-request-number", required=True, type=int)
     review_parser.add_argument("--pull-request-text-file", type=Path)
-    review_parser.add_argument("--comments-file", type=Path)
-    review_parser.add_argument("--evidence-file", type=Path)
+    review_parser.add_argument("--pull-request-title", default="")
     review_parser.add_argument("--checks-file", type=Path)
     review_parser.add_argument("--budget-file", type=Path)
     review_parser.add_argument("--model-file", type=Path)
     review_parser.add_argument("--ledger", required=True, type=Path)
     review_parser.add_argument("--output-directory", required=True, type=Path)
-    review_parser.add_argument("--include-path", action="append", default=[])
     review_parser.add_argument("--follow-up", action="store_true")
     review_parser.add_argument("--retry-count", type=int, default=0)
 
@@ -144,21 +143,19 @@ def run_review_command(parsed: argparse.Namespace) -> int:
         head_commit_sha=parsed.head_commit,
         pull_request_number=parsed.pull_request_number,
         pull_request_text=read_optional_text(parsed.pull_request_text_file),
-        comment_text=read_optional_text(parsed.comments_file),
-        evidence_text=read_optional_text(parsed.evidence_file),
+        pull_request_title=parsed.pull_request_title,
         checks=read_checks(parsed.checks_file),
         model_settings=read_model(parsed.model_file),
         budget=read_budget(parsed.budget_file),
         ledger_path=parsed.ledger,
         follow_up_authorized=parsed.follow_up,
         retry_count=parsed.retry_count,
-        include_paths=list(parsed.include_path),
     )
     result = run_review(request, None, SystemClock())
     output_directory: Path = parsed.output_directory
     output_directory.mkdir(parents=True, exist_ok=True)
-    (output_directory / "input_bundle.json").write_text(
-        result.payload.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    (output_directory / "review_input.md").write_text(
+        result.review_input, encoding="utf-8"
     )
     (output_directory / "report.json").write_text(
         result.report.model_dump_json(indent=2) + "\n", encoding="utf-8"

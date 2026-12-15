@@ -6,12 +6,13 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from scripts.docs_review.audit import CONTRIBUTOR_CHECKLIST
 from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.mine import (
     PullRequestRecord,
@@ -25,14 +26,8 @@ from scripts.docs_review.mine import (
     write_cases,
 )
 from scripts.docs_review.models import BudgetConfig, Finding, ModelSettings
-from scripts.docs_review.policy import (
-    CLAIMS_HAVE_EVIDENCE,
-    CONTRIBUTOR_CHECKLIST,
-    COOKBOOK_RECIPE,
-    DOCS_MATCH_CODE,
-    KNOWN_RULE_IDS,
-)
 from scripts.docs_review.replay import (
+    RULE_IDS,
     ReplayCase,
     ReplayDefect,
     ReplayMaterial,
@@ -63,14 +58,22 @@ GUIDE_TEXT = (
 CUTOFF = datetime(2026, 11, 22, 15, 20, 39, tzinfo=timezone.utc)
 
 
+CLAIMS_HAVE_EVIDENCE = "CLAIMS_HAVE_EVIDENCE"
+COOKBOOK_RECIPE = "COOKBOOK_RECIPE"
+DOCS_MATCH_CODE = "DOCS_MATCH_CODE"
+
+
 class ScriptedReviewer:
     def __init__(self, responses: list[str]) -> None:
         self.responses = responses
-        self.bundle_texts: list[str] = []
+        self.max_tool_rounds = 1
+        self.request_count = 0
+        self.review_inputs: list[str] = []
 
-    def review(self, bundle_text: str) -> str:
-        self.bundle_texts.append(bundle_text)
-        response = self.responses[len(self.bundle_texts) - 1]
+    def review(self, review_input: str) -> str:
+        self.request_count += 1
+        self.review_inputs.append(review_input)
+        response = self.responses[self.request_count - 1]
         if response == "RAISE":
             raise ReviewerError("model failed")
         else:
@@ -246,7 +249,7 @@ def test_a_matching_finding_counts_as_the_labeled_defect(tmp_path: Path) -> None
     assert cases[0]["matched"] == ["wheel-lacks-yaml"]
     assert cases[0]["extra_count"] == 1
     assert cases[0]["latency_seconds"] >= 0
-    assert cases[0]["request_count"] is None
+    assert cases[0]["request_count"] == 1
 
 
 def test_figures_are_reported_per_split(tmp_path: Path) -> None:
@@ -365,34 +368,40 @@ def test_the_request_carries_what_the_reviewer_version_accepts(
         update={"title": "Refactor the guide"}
     )
 
+    # The tool-loop reviewer takes a title and one text: the comments fold
+    # into the pull request text under their own heading.
     current = build_request(case, tmp_path, tmp_path / "ledger", None, None)
 
-    assert current.pull_request_text == "DESCRIPTION"
-    assert current.comment_text == "EARLIER-COMMENT"
+    assert current.pull_request_title == "Refactor the guide"
+    assert current.pull_request_text == (
+        "DESCRIPTION\n\n## Comments before the review\n\nEARLIER-COMMENT"
+    )
     assert current.follow_up_authorized is True
 
+    # The bundle reviewer took the comments and evidence as separate texts.
     @dataclass(kw_only=True)
-    class TitledRequest:
+    class BundleRequest:
         repository: Path
         base_commit_sha: str
         head_commit_sha: str
         pull_request_number: int
         pull_request_text: str
-        pull_request_title: str = ""
+        comment_text: str = ""
+        evidence_text: str = ""
         model_settings: object = None
         budget: object = None
         ledger_path: Path
         follow_up_authorized: bool = False
+        include_paths: list[str] = field(default_factory=list)
 
-    monkeypatch.setattr("scripts.docs_review.replay.ReviewRequest", TitledRequest)
+    monkeypatch.setattr("scripts.docs_review.replay.ReviewRequest", BundleRequest)
 
-    titled = build_request(case, tmp_path, tmp_path / "ledger", None, None)
+    bundle = build_request(case, tmp_path, tmp_path / "ledger", None, None)
 
-    assert isinstance(titled, TitledRequest)
-    assert titled.pull_request_title == "Refactor the guide"
-    assert titled.pull_request_text == (
-        "DESCRIPTION\n\n## Comments before the review\n\nEARLIER-COMMENT"
-    )
+    assert isinstance(bundle, BundleRequest)
+    assert bundle.pull_request_text == "DESCRIPTION"
+    assert bundle.comment_text == "EARLIER-COMMENT"
+    assert bundle.include_paths == []
 
 
 def test_the_summary_names_the_model_and_prompt_as_the_baseline(
@@ -423,8 +432,10 @@ def test_the_summary_names_the_model_and_prompt_as_the_baseline(
     assert "## Baseline" in summary
     assert (
         "Model `reviewer-model` at `https://models.example/v1/chat/completions`, "
-        "4096 output tokens at most, reasoning effort `high`." in summary
+        "4096 output tokens at most, reasoning effort `high`" in summary
     )
+    assert "max_tool_rounds `20`" in summary
+    assert "REVIEWER_API_KEY" not in summary
     assert f"Prompt: `{result.report.prompt_version}`" in summary
 
 
@@ -469,7 +480,7 @@ def test_the_reviewer_sees_only_materials_before_the_cutoff(tmp_path: Path) -> N
 
     _, run = replay(tmp_path, [make_case(base, head, materials=materials)], reviewer)
 
-    (bundle_text,) = reviewer.bundle_texts
+    (bundle_text,) = reviewer.review_inputs
     assert "VISIBLE-DESCRIPTION" in bundle_text
     assert "VISIBLE-COMMENT" in bundle_text
     assert "LATER-REVIEW-ANSWER" not in bundle_text
@@ -614,8 +625,8 @@ def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
             assert material.available_at <= case.review_cutoff_time, case.sample_id
         for defect in case.labeled_defects:
             assert defect.kind != "unadjudicated", (case.sample_id, defect.defect_id)
-            assert defect.rule_id is None or defect.rule_id in KNOWN_RULE_IDS
-            assert set(defect.accepted_rule_ids) <= KNOWN_RULE_IDS
+            assert defect.rule_id is None or defect.rule_id in RULE_IDS
+            assert set(defect.accepted_rule_ids) <= RULE_IDS
             assert defect.file_path.endswith((".md", ".rst", ".mdx"))
             if defect.kind == "defect":
                 assert defect.rule_id is not None, (case.sample_id, defect.defect_id)
