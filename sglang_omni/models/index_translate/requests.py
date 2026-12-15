@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build native Index-Translate prompts and SGLang prefill requests."""
 
-import json
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -25,6 +24,7 @@ from sglang_omni.models.index_translate.media import (
     read_clip,
     recognition_windows,
 )
+from sglang_omni.models.index_translate.package import OmniPackage
 from sglang_omni.models.index_translate.subtitles import (
     SubtitleWindows,
     subtitle_prompt,
@@ -180,7 +180,9 @@ def audio_instruction(messages: list[TemplateMessage]) -> str:
 class TranslationProcessor:
     audio_limit_seconds = AUDIO_LIMIT_SECONDS
 
-    def __init__(self, language_dir: Path, context_length: int) -> None:
+    def __init__(
+        self, language_dir: Path, context_length: int, package: OmniPackage | None
+    ) -> None:
         # The seven releases specify Qwen2 tokenization. Inferring it from
         # the decoder class changes how combining marks are grouped.
         self.tokenizer = get_tokenizer(
@@ -202,13 +204,11 @@ class TranslationProcessor:
         self.digit_ids = frozenset(
             self.tokenizer.encode("0123456789", add_special_tokens=False)
         )
-        if language_dir.name == "language":
-            root = language_dir.parent
-            self.scale = json.loads((root / "release.json").read_text())["scale"]
-            image_dir = root / "assets" / self.scale / "image_processor"
-            self.vision_config = AutoConfig.from_pretrained(image_dir)
+        if package is not None:
+            self.scale = package.scale
+            self.vision_config = AutoConfig.from_pretrained(package.image_processor)
             self.image_processor = AutoImageProcessor.from_pretrained(
-                image_dir, min_pixels=65536, max_pixels=1048576
+                package.image_processor, min_pixels=65536, max_pixels=1048576
             )
         else:
             config = AutoConfig.from_pretrained(language_dir).get_text_config()

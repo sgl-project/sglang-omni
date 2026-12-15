@@ -7,6 +7,7 @@ from pathlib import Path
 
 import torch
 import torch.distributed.checkpoint as checkpoint
+from safetensors import safe_open
 from safetensors.torch import load_file
 from torch import nn
 from transformers import AutoConfig
@@ -20,14 +21,10 @@ from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
 from transformers.vision_utils import get_vision_cu_seqlens
 
 from sglang_omni.models.index_translate import AUDIO_LIMIT_SECONDS
+from sglang_omni.models.index_translate.package import OmniPackage
 from sglang_omni.models.qwen3_asr.audio_lengths import qwen3_asr_num_audio_tokens
 from sglang_omni.models.qwen3_omni.components.audio_encoder import PackedAudioEncoder
 
-AUDIO_FILES = {
-    "2B": "audio529.safetensors",
-    "9B": "audio526.safetensors",
-    "35B": "audio-shared529.safetensors",
-}
 ECHO_2B_METADATA_SHA256 = (
     "7b701734cae2b7e0d340af9366fc710bfd59c7a283f9a562cf99399f9d3a3550"
 )
@@ -54,6 +51,20 @@ def load_dubbing_audio(directory: Path) -> dict[str, torch.Tensor]:
     return weights
 
 
+def load_visual_weights(files: list[Path]) -> dict[str, torch.Tensor]:
+    weights = {}
+    for file in files:
+        with safe_open(file, framework="pt") as reader:
+            for name in reader.keys():
+                if name.startswith("model.visual."):
+                    weights[name.removeprefix("model.visual.")] = reader.get_tensor(
+                        name
+                    )
+                else:
+                    continue
+    return weights
+
+
 class AudioConnector(nn.Module):
     def __init__(self, hidden_size: int) -> None:
         super().__init__()
@@ -72,31 +83,23 @@ class IndexFrontend(nn.Module):
         super().__init__()
         self.visual: Qwen3_5VisionModel | Qwen3_5MoeVisionModel | None = None
         self.audio_rows: torch.Tensor | None = None
-        if (root / "release.json").is_file():
-            scale = json.loads((root / "release.json").read_text())["scale"]
-            assets = root / "assets" / scale
-            runtime = json.loads((assets / "runtime-config.json").read_text())
-            modules = root / "modules"
+        package = OmniPackage.read(root)
+        if package is not None:
             vision_config = AutoConfig.from_pretrained(
-                assets / "image_processor"
+                package.image_processor
             ).vision_config
             vision_model = (
-                Qwen3_5MoeVisionModel if scale == "35B" else Qwen3_5VisionModel
+                Qwen3_5MoeVisionModel if package.scale == "35B" else Qwen3_5VisionModel
             )
             with no_init_weights():
                 self.visual = vision_model(vision_config)
-            visual_weights = load_file(modules / runtime["visual_file"])
             self.visual.load_state_dict(
-                {
-                    name.removeprefix("model.visual."): weight
-                    for name, weight in visual_weights.items()
-                },
-                assign=True,
+                load_visual_weights(package.visual_files), assign=True
             )
-            config_path = assets / "native-omni-config.json"
-            weights = load_file(modules / AUDIO_FILES[scale])
-            if scale == "9B":
-                rows = load_file(modules / "audio-input-rows3.safetensors")
+            config_path = package.audio_config
+            weights = load_file(package.audio_weights)
+            if package.audio_rows is not None:
+                rows = load_file(package.audio_rows)
                 self.audio_rows = rows["source_audio_input_rows"].to(device)
             else:
                 pass

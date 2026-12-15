@@ -139,7 +139,7 @@ class DubbingProcessor(TranslationProcessor):
     audio_limit_seconds = 30
 
     def __init__(self, root: Path, context_length: int, device: str) -> None:
-        super().__init__(root / "stlm_llm", context_length)
+        super().__init__(root / "stlm_llm", context_length, None)
         self.instructions: dict[str, str] = json.loads(
             (root / "config.json").read_text()
         )["instruction"]

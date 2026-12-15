@@ -13,6 +13,7 @@ from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.index_translate.frontend import IndexFrontend
+from sglang_omni.models.index_translate.package import OmniPackage
 from sglang_omni.models.index_translate.requests import (
     SpeechTranscript,
     TranslationProcessor,
@@ -64,16 +65,15 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
 
     def resolve_checkpoint(self, model_path: str) -> str:
         self.root = Path(resolve_checkpoint(model_path))
-        self.is_omni = (self.root / "release.json").is_file()
-        language = "language" if self.is_omni else "llm"
-        return str(self.root / language)
+        self.package = OmniPackage.read(self.root)
+        return str(self.package.language if self.package else self.root / "llm")
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         config = json.loads((Path(checkpoint_dir) / "config.json").read_text())
         if config["model_type"] == "qwen3_5":
             self.model_arch_override = "IndexTranslateDense"
             ModelRegistry.models[self.model_arch_override] = IndexTranslateDense
-        elif config["model_type"] == "qwen3_5_moe_text":
+        elif config["model_type"] in ("qwen3_5_moe_text", "qwen3_5_moe"):
             self.model_arch_override = "IndexTranslateMoe"
             ModelRegistry.models[self.model_arch_override] = IndexTranslateMoe
         else:
@@ -123,7 +123,9 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
     def make_adapters(
         self, model: torch.nn.Module
     ) -> tuple[TranslationProcessor, ResultBuilder]:
-        processor = TranslationProcessor(Path(self.checkpoint_dir), self.context_length)
+        processor = TranslationProcessor(
+            Path(self.checkpoint_dir), self.context_length, self.package
+        )
         self.result = TranslationResult(processor)
         return processor, self.result.complete
 
@@ -136,10 +138,10 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
             "prefill_coalesce_requests": 16,
             # Omni sends a second prefill for translation. Group returning
             # requests during decode without delaying Echo subtitle windows.
-            "prefill_coalesce_wait_ms": 24.0 if self.is_omni else 8.0,
+            "prefill_coalesce_wait_ms": 24.0 if self.package else 8.0,
             "prefill_coalesce_when_idle": True,
             "prefill_coalesce_requires_pending_builds": True,
-            "prefill_coalesce_after_builds_during_decode": self.is_omni,
+            "prefill_coalesce_after_builds_during_decode": self.package is not None,
         }
 
 

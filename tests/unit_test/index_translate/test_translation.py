@@ -40,6 +40,7 @@ from sglang_omni.models.index_translate.media import (
     recognition_windows,
     subtitle_clip,
 )
+from sglang_omni.models.index_translate.package import OmniPackage
 from sglang_omni.models.index_translate.requests import (
     SpeechTranscript,
     TranslationOptions,
@@ -50,7 +51,10 @@ from sglang_omni.models.index_translate.runner import (
     TranslationRunner,
     loop_continuation,
 )
-from sglang_omni.models.index_translate.sglang_model import language_weights
+from sglang_omni.models.index_translate.sglang_model import (
+    dequantize_shared_expert_gates,
+    language_weights,
+)
 from sglang_omni.models.index_translate.stages import (
     TranslationEngine,
     TranslationResult,
@@ -95,6 +99,66 @@ def test_native_release_is_distinct_from_audio_tower(tmp_path: Path) -> None:
     assert (
         resolve_config_cls_for_model_path(str(tmp_path)) is IndexTranslatePipelineConfig
     )
+
+
+@pytest.mark.parametrize(
+    ("architecture", "name"),
+    [
+        ("Qwen3_5ForConditionalGeneration", "Index-Translate-omni-9B-FP8"),
+        ("Qwen3_5MoeForConditionalGeneration", "Index-Translate-omni-35B-FP8"),
+    ],
+)
+def test_fp8_release_is_recognized_by_its_manifest(
+    tmp_path: Path, architecture: str, name: str
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps({"architectures": [architecture]}))
+    (tmp_path / "package-manifest.json").write_text(json.dumps({"name": name}))
+    assert (
+        resolve_config_cls_for_model_path(str(tmp_path)) is IndexTranslatePipelineConfig
+    )
+
+
+def test_fp8_package_finds_visual_shards_next_to_the_language_weights(
+    tmp_path: Path,
+) -> None:
+    manifest = {"model": "35BA3BOMNI", "format": "FP8"}
+    (tmp_path / "package-manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "model.language_model.norm.weight": "model-00002-of-00002.safetensors",
+                    "model.visual.pos_embed.weight": "model-00001-of-00002.safetensors",
+                }
+            }
+        )
+    )
+    package = OmniPackage.read(tmp_path)
+    assert package is not None
+    assert (package.scale, package.language) == ("35B", tmp_path)
+    assert package.visual_files == [tmp_path / "model-00001-of-00002.safetensors"]
+    (tmp_path / "package-manifest.json").write_text(
+        json.dumps({**manifest, "format": "FP4"})
+    )
+    with pytest.raises(ValueError, match="not FP4"):
+        OmniPackage.read(tmp_path)
+
+
+def test_fp8_shared_expert_gate_applies_its_scale() -> None:
+    gate = "model.layers.3.mlp.shared_expert_gate"
+    stored = torch.tensor([[0.5, -1.5, 2.0]], dtype=torch.float8_e4m3fn)
+    loaded = dict(
+        dequantize_shared_expert_gates(
+            [
+                (f"{gate}.weight", stored),
+                (f"{gate}.weight_scale", torch.tensor([[0.25]])),
+                ("model.layers.4.mlp.shared_expert_gate.weight", torch.ones(1, 3)),
+            ]
+        )
+    )
+    assert loaded[f"{gate}.weight"].tolist() == [[0.125, -0.375, 0.5]]
+    assert f"{gate}.weight_scale" not in loaded
+    assert loaded["model.layers.4.mlp.shared_expert_gate.weight"].tolist() == [[1] * 3]
 
 
 @pytest.mark.parametrize(
@@ -204,7 +268,7 @@ def processor(tmp_path: Path) -> TranslationProcessor:
     (directory / "config.json").write_text(
         json.dumps({"model_type": "qwen3_5_text", "hidden_size": 4096})
     )
-    return TranslationProcessor(directory, 4096)
+    return TranslationProcessor(directory, 4096, None)
 
 
 def test_only_omni_coalesces_returning_prefills_during_decode(
@@ -216,7 +280,11 @@ def test_only_omni_coalesces_returning_prefills_during_decode(
     subtitles = engine.extra_scheduler_kwargs()
     assert not subtitles["prefill_coalesce_after_builds_during_decode"]
 
-    (tmp_path / "release.json").write_text("{}")
+    (tmp_path / "release.json").write_text(json.dumps({"scale": "2B"}))
+    (tmp_path / "assets/2B").mkdir(parents=True)
+    (tmp_path / "assets/2B/runtime-config.json").write_text(
+        json.dumps({"visual_file": "visual297.safetensors"})
+    )
     assert engine.resolve_checkpoint(str(tmp_path)) == str(tmp_path / "language")
     omni = engine.extra_scheduler_kwargs()
     assert omni["prefill_coalesce_after_builds_during_decode"]

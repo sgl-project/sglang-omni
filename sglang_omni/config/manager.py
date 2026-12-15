@@ -94,9 +94,11 @@ def resolve_config_cls_for_model_path(model_path: str):
         )
     else:
         pass
-    if arch == "Qwen3OmniMoeForConditionalGeneration" and is_index_translate_omni(
-        repo_id, revision
-    ):
+    if arch in (
+        "Qwen3OmniMoeForConditionalGeneration",
+        "Qwen3_5ForConditionalGeneration",
+        "Qwen3_5MoeForConditionalGeneration",
+    ) and is_index_translate_omni(repo_id, revision):
         return PIPELINE_CONFIG_REGISTRY.get_config("IndexTranslateOmni")
     else:
         pass

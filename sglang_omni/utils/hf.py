@@ -213,21 +213,23 @@ def try_resolve_ming3_dense_tts(
 
 
 def is_index_translate_omni(model_path: str, revision: str | None) -> bool:
-    """The package root describes its audio tower, so check the release manifest."""
-    release = cached_file(
-        model_path,
-        "release.json",
-        revision=revision,
-        _raise_exceptions_for_missing_entries=False,
-    )
-    if release is None:
-        return False
-    else:
-        with open(release) as stream:
-            return (
-                json.load(stream).get("schema")
-                == "INDEX_TRANSLATE_OMNI_BYTE_PRESERVING_CHECKPOINT_V1"
-            )
+    """The root config names the audio tower or the decoder, so check the release manifests."""
+    for filename, field, prefix in (
+        ("release.json", "schema", "INDEX_TRANSLATE_OMNI_"),
+        ("package-manifest.json", "name", "Index-Translate-omni-"),
+    ):
+        manifest = cached_file(
+            model_path,
+            filename,
+            revision=revision,
+            _raise_exceptions_for_missing_entries=False,
+        )
+        if manifest is None:
+            continue
+        else:
+            with open(manifest) as stream:
+                return str(json.load(stream).get(field)).startswith(prefix)
+    return False
 
 
 def try_resolve_arch_from_raw_config(
