@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-# AmphionLive-1.0 1.7B (Qwen3-1.7B) native 80 ms full-duplex serving config.
-# Override model_path on the CLI with --model-path /path/to/exported-amphionlive-1.7b.
-# Set SGLANG_CACHE_DIR, HF_HOME, and TRITON_CACHE_DIR (or per-stage env) to place caches on shared storage.
 config_cls: AmphionLive17BPipelineConfig
 name: amphionlive-1.0-1.7b
 model_path: ./exported-amphionlive-1.7b
-# Single-GPU default for the 80 ms realtime SLO. Raise via YAML or --max_sessions; set stages.talker.gpu: 1 for a second GPU.
+# note (yutong): The three stages share one GPU and an 80 ms frame budget.
 max_sessions: 1
 ode_steps: 10
 quantization: null

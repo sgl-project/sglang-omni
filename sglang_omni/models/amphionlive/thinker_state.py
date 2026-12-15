@@ -88,15 +88,18 @@ def checked_tool_call(
             raise ValueError("Invalid generated tool call: malformed parameters")
         else:
             pass
-        param_name = parameter_match.group(1).strip()
-        param_value = parameter_match.group(2)
-        if IDENTIFIER_PATTERN.fullmatch(param_name) is None or param_name in arguments:
+        parameter_name = parameter_match.group(1).strip()
+        parameter_value = parameter_match.group(2)
+        if (
+            IDENTIFIER_PATTERN.fullmatch(parameter_name) is None
+            or parameter_name in arguments
+        ):
             raise ValueError(
                 "Invalid generated tool call: malformed or duplicate parameter"
             )
         else:
             pass
-        arguments[param_name] = param_value
+        arguments[parameter_name] = parameter_value
         previous_end = parameter_match.end()
     if parameter_payload[previous_end:].strip():
         raise ValueError("Invalid generated tool call: malformed parameters")
@@ -405,8 +408,8 @@ class AmphionLiveSessionState:
             return None
         else:
             frames = [
-                user_embed
-                for recorded_frame, user_embed, was_closed in self.recent_users
+                user_embedding
+                for recorded_frame, user_embedding, was_closed in self.recent_users
                 if onset_frame <= recorded_frame <= frame_index and not was_closed
             ]
             if not frames:
@@ -422,7 +425,7 @@ class AmphionLiveSessionState:
         consumed: bool,
         user_run: int,
     ) -> tuple[bool, float]:
-        """Windowed yield score and speech-confirmation gate matching deferred_listening.py."""
+        """Return the speech-gated yield decision and its window score."""
         window_size = max(1, int(self.decode_preset.yield_window))
         if not consumed and speaking:
             self.recent_yield_probs = (self.recent_yield_probs + [float(yield_prob)])[
@@ -603,10 +606,10 @@ def fuse_system_prefix(
         ),
     ):
         system_tensor = torch.tensor([system_ids], dtype=torch.long, device=device)
-        system_embeds = embed_layer(system_tensor)
+        system_embeddings = embed_layer(system_tensor)
         fused_system, projected_system = heads.fusion(
-            system_embeds,
-            torch.zeros_like(system_embeds),
+            system_embeddings,
+            torch.zeros_like(system_embeddings),
             torch.zeros((1, len(system_ids)), dtype=torch.bool, device=device),
             history=None,
         )
@@ -635,7 +638,7 @@ def materialize_prefill_fusion_batch(
     else:
         pass
     device = embed_layer.weight.device
-    embed_dtype = embed_layer.weight.dtype
+    embedding_dtype = embed_layer.weight.dtype
     prefix_blocks_per_unit: list[list[torch.Tensor]] = [[] for _ in pending_units]
     with torch.autocast(
         device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
@@ -671,7 +674,7 @@ def materialize_prefill_fusion_batch(
                 )
                 fused_replay, projected_replay = heads.fusion(
                     replay_pads,
-                    replay_users.to(device=device, dtype=embed_dtype),
+                    replay_users.to(device=device, dtype=embedding_dtype),
                     torch.ones((1, replay_length), dtype=torch.bool, device=device),
                     history=state.fusion_history,
                 )
@@ -679,18 +682,18 @@ def materialize_prefill_fusion_batch(
                 unit_data.fusion_window_ms += (
                     time.perf_counter() - fusion_start
                 ) * 1000.0
-                unit_blocks.append(fused_replay[0].to(dtype=embed_dtype))
+                unit_blocks.append(fused_replay[0].to(dtype=embedding_dtype))
             else:
                 pass
 
             if plan.insert_ids:
                 fusion_start = time.perf_counter()
-                insert_embeds = embed_layer(
+                insert_embeddings = embed_layer(
                     torch.tensor([plan.insert_ids], dtype=torch.long, device=device)
                 )
                 fused_inserts, projected_inserts = heads.fusion(
-                    insert_embeds,
-                    torch.zeros_like(insert_embeds),
+                    insert_embeddings,
+                    torch.zeros_like(insert_embeddings),
                     torch.zeros(
                         (1, len(plan.insert_ids)), dtype=torch.bool, device=device
                     ),
@@ -700,11 +703,11 @@ def materialize_prefill_fusion_batch(
                 unit_data.fusion_window_ms += (
                     time.perf_counter() - fusion_start
                 ) * 1000.0
-                unit_blocks.append(fused_inserts[0].to(dtype=embed_dtype))
+                unit_blocks.append(fused_inserts[0].to(dtype=embedding_dtype))
             else:
                 pass
 
-        proj_start = time.perf_counter()
+        projection_start_seconds = time.perf_counter()
         raw_encoder_frames: list[torch.Tensor] = []
         for unit_data in pending_units:
             assert unit_data.encoder_frame is not None
@@ -712,12 +715,14 @@ def materialize_prefill_fusion_batch(
         stacked_encoder_frames = torch.stack(raw_encoder_frames, dim=0).to(
             device=device, dtype=torch.float32
         )
-        projected_user_embeds = (
+        projected_user_embeddings = (
             heads.project_user(stacked_encoder_frames)
-            .to(dtype=embed_dtype)
+            .to(dtype=embedding_dtype)
             .unsqueeze(1)
         )
-        batch_audio_proj_ms = (time.perf_counter() - proj_start) * 1000.0
+        batch_audio_projection_ms = (
+            time.perf_counter() - projection_start_seconds
+        ) * 1000.0
 
         fusion_start = time.perf_counter()
         token_in_values: list[list[int]] = []
@@ -732,29 +737,31 @@ def materialize_prefill_fusion_batch(
             consumed_flags.append(plan.yield_consumed)
             closed_flags.append([plan.is_closed_slot])
             fusion_histories.append(state.fusion_history)
-        slot_text_embeds = embed_layer(
+        slot_text_embeddings = embed_layer(
             torch.tensor(token_in_values, dtype=torch.long, device=device)
         )
         if any(consumed_flags):
             consumed_mask = torch.tensor(
                 consumed_flags, dtype=torch.bool, device=device
             )[:, None, None]
-            yield_control = heads.yield_control_embedding(embed_dtype).view(1, 1, -1)
-            slot_text_embeds = torch.where(
-                consumed_mask, yield_control, slot_text_embeds
+            yield_control = heads.yield_control_embedding(embedding_dtype).view(
+                1, 1, -1
+            )
+            slot_text_embeddings = torch.where(
+                consumed_mask, yield_control, slot_text_embeddings
             )
         else:
             pass
         closed_mask_tensor = torch.tensor(closed_flags, dtype=torch.bool, device=device)
         fused_slots, projected_slots = heads.fusion.forward_batched_histories(
-            slot_text_embeds,
-            projected_user_embeds,
+            slot_text_embeddings,
+            projected_user_embeddings,
             closed_mask_tensor,
             fusion_histories,
         )
-        fused_slots_embed = fused_slots.to(dtype=embed_dtype).detach()
+        fused_slot_embeddings = fused_slots.to(dtype=embedding_dtype).detach()
         projected_slots_detached = projected_slots.detach()
-        projected_users_detached = projected_user_embeds.detach()
+        projected_users_detached = projected_user_embeddings.detach()
         batch_fusion_ms = (time.perf_counter() - fusion_start) * 1000.0
 
     for unit_index, unit_data in enumerate(pending_units):
@@ -762,14 +769,14 @@ def materialize_prefill_fusion_batch(
         state = unit_data.session_state
         assert plan is not None and state is not None
         unit_data.encoder_frame = stacked_encoder_frames[unit_index].detach().clone()
-        unit_data.audio_proj_ms += batch_audio_proj_ms
+        unit_data.audio_proj_ms += batch_audio_projection_ms
         unit_data.fusion_window_ms += batch_fusion_ms
         append_fusion_history(
             state,
             projected_slots_detached[unit_index : unit_index + 1].clone(),
             fusion_history_frames,
         )
-        slot_row = fused_slots_embed[unit_index].clone()
+        slot_row = fused_slot_embeddings[unit_index].clone()
         unit_blocks = prefix_blocks_per_unit[unit_index]
         if unit_blocks:
             unit_blocks.append(slot_row)
@@ -780,16 +787,16 @@ def materialize_prefill_fusion_batch(
         state.fusion_rows.append(new_fusion_rows)
         state.position_count += plan.expected_new_positions
         if state.replay_barge_in:
-            slot_user_embed = projected_users_detached[
+            slot_user_embedding = projected_users_detached[
                 unit_index : unit_index + 1
             ].clone()
             state.recent_users.append(
-                (unit_data.frame_index, slot_user_embed, plan.is_closed_slot)
+                (unit_data.frame_index, slot_user_embedding, plan.is_closed_slot)
             )
             if plan.yield_consumed and plan.pending_barge_frames is not None:
                 state.pending_replay_users = [
                     *plan.pending_barge_frames,
-                    slot_user_embed,
+                    slot_user_embedding,
                 ]
             else:
                 pass

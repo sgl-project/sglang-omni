@@ -103,7 +103,7 @@ class CoordinatorAdapter(InteractionAdapter):
         self.unit_output_events: list[OutputEvent] = []
         self.unit_output_bytes = 0
         self.unit_output_count = 0
-        self.stream_eos_outputs = stream_eos_outputs
+        self.stream_eos_outputs: bool = stream_eos_outputs
         self.deliver_partial_audio = deliver_partial_audio
         self.defer_output_conversion = defer_output_conversion
         self.deferred_outputs: list[OutputChunk] = []

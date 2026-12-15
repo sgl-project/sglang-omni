@@ -111,31 +111,32 @@ class DecodeEmbeddingBufferMixin:
                 else:
                     yield name, weight
 
-        loaded_params = super().load_weights(backbone_weights())
+        loaded_parameter_names = super().load_weights(backbone_weights())
         if self.hybrid_backbone and (
-            loaded_params is None or "model.embed_tokens.weight" not in loaded_params
+            loaded_parameter_names is None
+            or "model.embed_tokens.weight" not in loaded_parameter_names
         ):
             raise RuntimeError(
                 f"{type(self).__name__} failed to load model.embed_tokens.weight"
             )
         else:
             self.ensure_decode_embeds_buffer(HYBRID_DECODE_GRAPH_BUFFER_SLOTS)
-            return loaded_params if self.hybrid_backbone else None
+            return loaded_parameter_names if self.hybrid_backbone else None
 
     def ensure_decode_embeds_buffer(self, max_batch_size: int) -> torch.Tensor:
         """Allocate or reuse the static GPU decode embedding buffer for CUDA graphs."""
-        embed_weight = self.get_input_embeddings().weight
+        embedding_weight = self.get_input_embeddings().weight
         target_slots = max(1, int(max_batch_size))
         if (
             self.decode_embeds_buffer is None
             or self.decode_embeds_buffer.shape[0] < target_slots
-            or self.decode_embeds_buffer.device != embed_weight.device
-            or self.decode_embeds_buffer.dtype != embed_weight.dtype
+            or self.decode_embeds_buffer.device != embedding_weight.device
+            or self.decode_embeds_buffer.dtype != embedding_weight.dtype
         ):
             self.decode_embeds_buffer = torch.zeros(
-                (target_slots, int(embed_weight.shape[1])),
-                dtype=embed_weight.dtype,
-                device=embed_weight.device,
+                (target_slots, int(embedding_weight.shape[1])),
+                dtype=embedding_weight.dtype,
+                device=embedding_weight.device,
             )
         else:
             pass
@@ -402,16 +403,16 @@ class AmphionLiveThinkerRunner(ModelRunner):
                     unit_data.session_state, cached_positions, uncached_positions
                 )
             )
-        prefill_embeds = (
+        prefill_embeddings = (
             fusion_suffixes[0]
             if len(fusion_suffixes) == 1
             else torch.cat(fusion_suffixes, dim=0)
         )
-        self.last_prefill_input_embeds = prefill_embeds
+        self.last_prefill_input_embeds = prefill_embeddings
         attach_omni_prefill_inputs(
             forward_batch,
             OmniPrefillInputs(
-                input_embeds=prefill_embeds,
+                input_embeds=prefill_embeddings,
                 input_embeds_are_projected=True,
             ),
         )
@@ -523,14 +524,14 @@ class AmphionLiveThinkerRunner(ModelRunner):
 
     @torch.inference_mode()
     def capture_header_fusion(self) -> None:
-        embed_layer = self.embedding_layer()
-        device = embed_layer.weight.device
+        token_embedding_layer = self.embedding_layer()
+        device = token_embedding_layer.weight.device
         if not self.header_tail or not self.decision_with_word or device.type != "cuda":
             return
         else:
             pass
         fusion = self.heads.fusion
-        text_embeds = embed_layer(
+        text_embeddings = token_embedding_layer(
             torch.tensor(
                 [[self.spec.im_start_token_id, *self.header_tail]], device=device
             )
@@ -542,13 +543,15 @@ class AmphionLiveThinkerRunner(ModelRunner):
         )
         graph = torch.cuda.CUDAGraph()
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            fusion.fuse_open_text(text_embeds, history)
+            fusion.fuse_open_text(text_embeddings, history)
             with torch.cuda.graph(graph):
-                fused_rows, projected_rows = fusion.fuse_open_text(text_embeds, history)
+                fused_rows, projected_rows = fusion.fuse_open_text(
+                    text_embeddings, history
+                )
         self.header_graph = HeaderFusionGraph(
             graph=graph,
             history=history,
-            text_embeds=text_embeds,
+            text_embeds=text_embeddings,
             fused_rows=fused_rows,
             projected_rows=projected_rows,
         )
@@ -557,8 +560,8 @@ class AmphionLiveThinkerRunner(ModelRunner):
     def prepare_decode_rows(
         self, units: list[AmphionLiveUnitRequestData], *, header: bool
     ) -> None:
-        embed_layer = self.embedding_layer()
-        device = embed_layer.weight.device
+        token_embedding_layer = self.embedding_layer()
+        device = token_embedding_layer.weight.device
         fusion = self.heads.fusion
         start = time.perf_counter()
         histories: list[torch.Tensor] = []
@@ -573,7 +576,7 @@ class AmphionLiveThinkerRunner(ModelRunner):
                 dtype = (
                     torch.bfloat16
                     if device.type == "cuda"
-                    else embed_layer.weight.dtype
+                    else token_embedding_layer.weight.dtype
                 )
                 padding = fusion.window_pad.to(dtype).expand(1, missing, -1)
                 history = (
@@ -597,9 +600,11 @@ class AmphionLiveThinkerRunner(ModelRunner):
             with torch.autocast(
                 device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
             ):
-                text_embeds = embed_layer(torch.tensor(token_ids, device=device))
+                text_embeddings = token_embedding_layer(
+                    torch.tensor(token_ids, device=device)
+                )
                 fused_rows, projected_rows = fusion.fuse_open_text(
-                    text_embeds, torch.cat(histories)
+                    text_embeddings, torch.cat(histories)
                 )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         for index, unit in enumerate(units):
@@ -611,7 +616,7 @@ class AmphionLiveThinkerRunner(ModelRunner):
                 self.fusion_history_frames,
             )
             unit.header_embeds = fused_rows[index].to(
-                embed_layer.weight.dtype, copy=True
+                token_embedding_layer.weight.dtype, copy=True
             )
             unit.fusion_window_ms += elapsed_ms
 
@@ -1082,21 +1087,23 @@ class AmphionLiveThinkerRunner(ModelRunner):
                     readouts=readouts,
                     null_logit_penalties=null_penalties,
                 )
-                yield_probs_tensor = batched_yield.selected_logits.sigmoid()
+                yield_probability_tensor = batched_yield.selected_logits.sigmoid()
             frame_argmax_ids: list[int] = frame_argmax_tensor.tolist()
-            yield_probs: list[float] = yield_probs_tensor.tolist()
+            yield_probabilities: list[float] = yield_probability_tensor.tolist()
             batch_yield_ms = (time.perf_counter() - yield_start) * 1000.0
-            for frame_pos, row_index in enumerate(frame_row_indices):
+            for frame_position, row_index in enumerate(frame_row_indices):
                 unit_data = units[row_index]
                 state = unit_data.session_state
                 assert state is not None
                 unit_data.yield_head_ms += batch_yield_ms
-                state.yield_audio_history = batched_yield.audio_histories[frame_pos]
+                state.yield_audio_history = batched_yield.audio_histories[
+                    frame_position
+                ]
                 sampled_token_ids[row_index] = self.step_frame_phase(
                     unit_data,
                     state,
-                    frame_argmax_ids[frame_pos],
-                    yield_probs[frame_pos],
+                    frame_argmax_ids[frame_position],
+                    yield_probabilities[frame_position],
                 )
         else:
             pass
