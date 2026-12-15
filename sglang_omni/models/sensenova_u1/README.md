@@ -30,7 +30,7 @@ sgl-omni serve --model-path "$MODEL_PATH" \
   --generation.factory.server_args_overrides.tp_size 2
 ```
 
-A single request for multiple images generates them in sequence. Startup refuses `--use-fsdp-inference`.
+With `tp_size > 1`, `batching_max_size` must be `1`. A single request can still generate multiple images in sequence. Startup refuses `--use-fsdp-inference`.
 
 Cancellation does not stop generation early when the stage uses more than one device. An aborted request keeps the stage busy until its generation finishes.
 
@@ -125,7 +125,7 @@ With Cache-DiT on, a request is rejected with status 400 when its settings use a
 
 The cache stays mounted between requests. A request with the same settings and guidance branches refreshes it, a request with different ones mounts it again, and a request with Cache-DiT off removes it.
 
-With `batching_max_size` above 1, text-to-image requests with the same Cache-DiT switch and settings can share a batch, as in SGLang's other image pipelines. The cache then decides for the whole batch at each step whether to reuse the middle layers, so a request's output can depend on the requests batched with it.
+With `tp_size=1` and `batching_max_size` above 1, text-to-image requests with the same Cache-DiT switch and settings can share a batch. The cache then decides for the whole batch at each step whether to reuse the middle layers, so a request's output can depend on the requests batched with it.
 
 ## Devices smaller than the checkpoint
 

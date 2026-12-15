@@ -326,6 +326,7 @@ def startup_server_args(
     ("num_gpus", "overrides", "error"),
     [
         (1, {"batching_max_size": 2}, None),
+        (2, {"batching_max_size": 2}, "batching_max_size=1"),
         (2, {"use_fsdp_inference": False}, None),
         (
             2,

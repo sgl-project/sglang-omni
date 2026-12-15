@@ -185,6 +185,8 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
             )
         elif tp_size > 1 and current_platform.is_xpu():
             raise ValueError("SenseNova on Intel XPU requires tp_size=1.")
+        elif tp_size > 1 and server_args.batching_max_size > 1:
+            raise ValueError("SenseNova TP requires batching_max_size=1.")
         elif tp_size > 1:
             checkpoint_config = AutoConfig.from_pretrained(
                 server_args.model_path,

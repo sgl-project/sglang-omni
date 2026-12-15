@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the native SenseNova worker on CPU tensor-parallel ranks."""
 from copy import deepcopy
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,7 +20,6 @@ from sglang.multimodal_gen.runtime.distributed import (
     initialize_model_parallel,
 )
 from sglang.multimodal_gen.runtime.loader import fsdp_load
-from sglang.multimodal_gen.runtime.managers.scheduler import Scheduler
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.server_args import ServerArgs, set_global_server_args
 from transformers import AutoTokenizer
@@ -131,7 +129,6 @@ def check_tp_generation(
             pipeline_config=SenseNovaU1PipelineConfig(model_precision="fp32"),
             num_gpus=tp_size,
             tp_size=tp_size,
-            batching_max_size=2,
             pin_cpu_memory=False,
         )
         set_global_server_args(args)
@@ -242,26 +239,6 @@ def check_tp_generation(
             torch.testing.assert_close(
                 second.output[0], next_image.output[0], rtol=2e-4, atol=2e-4
             )
-            requests = []
-            for prompt, seed in (("a red apple", 7), ("word7", 8)):
-                options = replace(
-                    sampling, prompt=prompt, seed=seed, num_outputs_per_prompt=1
-                )
-                item = Req(sampling_params=options)
-                options.apply_request_extra(item)
-                requests.append(item)
-            scheduler = Scheduler.__new__(Scheduler)
-            scheduler.server_args = args
-            merge_requests = (
-                scheduler._try_merge_generation_reqs  # noqa: leading-underscore -- the scheduler has no public merge.
-            )
-            merged = merge_requests(requests)
-            assert merged is not None
-            assert merged.prompt == [item.prompt for item in requests]
-            images = stage.forward(merged, args).output
-            for image, item in zip(images, requests, strict=True):
-                expected_image = reference.forward(item, args).output[0]
-                torch.testing.assert_close(image, expected_image, rtol=2e-4, atol=2e-4)
 
             think_result, _ = generate(
                 stage, args, edit=False, cache=True, seed=7, think_mode=True
