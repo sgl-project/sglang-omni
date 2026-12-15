@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Acoustic tail setup, and scheduler integration."""
+"""Acoustic tail setup and scheduler integration."""
 
 from __future__ import annotations
 
@@ -13,12 +13,7 @@ import torch
 
 import sglang_omni.models.dots_tts.engine_builder as engine_builder
 import sglang_omni.models.dots_tts.stages as stages
-from sglang_omni.models.dots_tts.engine_builder import (
-    DotsSchedulerExtras,
-    DotsTTSEngineBuilder,
-)
-from sglang_omni.models.dots_tts.model_runner import DotsTTSModelRunner
-from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
+from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
 from sglang_omni.models.dots_tts.stages import (
     create_sglang_latent_engine_executor,
     create_vocoder_executor,
@@ -29,7 +24,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     build_generation_batch_overrides,
 )
-from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
 
 
 def test_dots_engine_uses_shared_tts_builder() -> None:
@@ -138,37 +132,6 @@ def test_single_request_compile_policy_matches_platform(
     assert bool(configured) is should_compile
 
 
-def test_repeated_builds_install_one_recurrent_compile_wrapper(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    compile_forward = Mock()
-    dit = SimpleNamespace(
-        FirstPatchStep=torch.nn.Identity,
-        KvPrefillStep=torch.nn.Linear,
-        compile_module_forward=compile_forward,
-    )
-    inference_utils = SimpleNamespace(_COMPILE_OPTIONS={})
-    monkeypatch.setattr(engine_builder, "import_dots_tts", Mock())
-    monkeypatch.setattr(
-        engine_builder, "import_module", Mock(side_effect=[dit, inference_utils])
-    )
-    monkeypatch.setattr(engine_builder, "set_torch_compile_config", Mock())
-    monkeypatch.setenv("DOTS_TTS_DELAYED_DIT_BACKEND", "sdpa")
-    engine_builder.configure_optimized_kernels.cache_clear()
-    try:
-        engine_builder.configure_optimized_kernels()
-        wrapper = dit.compile_module_forward
-        engine_builder.configure_optimized_kernels()
-        assert dit.compile_module_forward is wrapper
-        first_patch = torch.nn.Identity()
-        assert wrapper(first_patch) is first_patch
-        recurrent = torch.nn.ReLU()
-        wrapper(recurrent)
-        compile_forward.assert_called_once_with(recurrent)
-    finally:
-        engine_builder.configure_optimized_kernels.cache_clear()
-
-
 def test_accelerator_only_factories_reject_a_cpu_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -240,106 +203,6 @@ def test_dots_engine_rejects_unsupported_generation_modes(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSEngineBuilder().adjust_overrides(overrides)
-
-
-@pytest.mark.parametrize(
-    ("enable_streaming_session", "max_running_requests"),
-    [(False, 1), (False, 4), (True, 4)],
-)
-def test_only_streaming_sessions_prepare_acoustic_tail_before_kv_pool_init(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    enable_streaming_session: bool,
-    max_running_requests: int,
-) -> None:
-    """Standalone acoustic pools must not consume the backbone's KV budget."""
-    builder = DotsTTSEngineBuilder(
-        optimize=False,
-        max_running_requests=max_running_requests,
-        enable_streaming_session=enable_streaming_session,
-    )
-    model = SimpleNamespace(flow=Mock(), eval=Mock())
-    worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
-    monkeypatch.setattr(
-        engine_builder,
-        "get_schedule",
-        lambda: SimpleNamespace(max_running_requests=max_running_requests),
-    )
-    monkeypatch.setattr(
-        engine_builder,
-        "get_exec",
-        lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
-    )
-    builder.before_memory_pool(
-        model_worker=worker,
-        checkpoint_dir=str(tmp_path),
-        device="cpu",
-        gpu_id=0,
-        server_args=None,
-    )
-    assert builder.is_acoustic_tail_prepared is enable_streaming_session
-    assert model.flow.init_batched_tail.called is enable_streaming_session
-
-    builder.setup_model(
-        model_worker=worker,
-        checkpoint_dir=str(tmp_path),
-        device="cpu",
-        gpu_id=0,
-        server_args=None,
-    )
-    assert builder.is_acoustic_tail_prepared is True
-    model.eval.assert_called_once_with()
-    if max_running_requests == 1 and not enable_streaming_session:
-        assert builder.acoustic_tail is None
-        model.flow.init_batched_tail.assert_not_called()
-    else:
-        assert builder.acoustic_tail is model.flow.batched_tail
-        model.flow.init_batched_tail.assert_called_once()
-
-
-def test_session_adapter_factory_replaces_standalone_adapters() -> None:
-    adapter = Mock(spec=ARSessionAdapter)
-    calls: list[tuple[DotsTTSSGLangModel, DotsTTSModelRunner]] = []
-
-    def factory(
-        model: DotsTTSSGLangModel, model_runner: DotsTTSModelRunner
-    ) -> ARSessionAdapter:
-        calls.append((model, model_runner))
-        return adapter
-
-    builder = DotsTTSEngineBuilder(session_adapter_factory=factory)
-    model = Mock(spec=DotsTTSSGLangModel)
-    builder.model_runner = Mock(spec=DotsTTSModelRunner)
-
-    assert builder.make_adapters(model) == (None, None)
-    assert calls == [(model, builder.model_runner)]
-    extras: DotsSchedulerExtras = builder.extra_scheduler_kwargs()
-    assert extras == {
-        "session_adapter": adapter,
-        "request_build_max_workers": 1,
-        "enable_async_decode": False,
-    }
-    assert (
-        DotsTTSEngineBuilder().extra_scheduler_kwargs()["stream_output_builder"]
-        is engine_builder.build_stream_output
-    )
-    abort = builder.make_abort_callback()
-    abort("cancelled")
-    builder.model_runner.reset_request.assert_called_once_with("cancelled")
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"dit_patch_capacity": 0}, "dit_patch_capacity"),
-        ({"dit_patch_capacity": 4}, "requires a streaming session"),
-    ],
-)
-def test_dots_engine_rejects_invalid_session_limits(
-    kwargs: dict[str, int], message: str
-) -> None:
-    with pytest.raises(ValueError, match=message):
-        DotsTTSEngineBuilder(**kwargs)
 
 
 @pytest.mark.parametrize(

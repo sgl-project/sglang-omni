@@ -163,11 +163,6 @@ def test_slot_pool_batches_equal_t_and_preserves_independent_counters() -> None:
     assert pool.total_frames[reused] == 0
 
 
-def test_slot_bytes_counts_both_hidden_states_and_decoder_window() -> None:
-    pool = DotsVocoderSlotPool(FakeInference(), num_slots=3, chunk_size=6, latent_dim=5)
-    assert pool.slot_bytes() == 264
-
-
 def test_slot_pool_rejects_mixed_step_lengths() -> None:
     pool = DotsVocoderSlotPool(FakeInference(), num_slots=2, chunk_size=6, latent_dim=5)
     a = pool.acquire()

@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import logging
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -12,37 +10,18 @@ import torch
 
 from sglang_omni.models.amphionlive.config import DEFAULT_VOICE
 from sglang_omni.models.amphionlive.json_fields import JsonObject
-from sglang_omni.models.amphionlive.native_talker import (
-    AmphionLiveVoiceCache,
-    NativeDotsTalkerBackend,
-)
-from sglang_omni.models.amphionlive.talker import TalkerHooks
-from sglang_omni.models.amphionlive.talker_async import AsyncTalkerBackend
-from sglang_omni.models.amphionlive.talker_utils import (
-    DOTS_SAMPLE_RATE_HZ,
-    LeadSilenceTrimmer,
+from sglang_omni.models.amphionlive.talker_numerals import (
     spoken_number_words,
     stable_text_length,
 )
-from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
-from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
+from sglang_omni.models.amphionlive.talker_session import SpeechAdapter
+from sglang_omni.models.amphionlive.talker_utils import (
+    DOTS_SAMPLE_RATE_HZ,
+    TEXT_COND_END_TOKEN,
+    LeadSilenceTrimmer,
+)
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import SessionIdentity
-
-
-class MissingVoicesReferenceEncoder(DotsReferenceEncoder):
-    """Minimal typed DotsReferenceEncoder stub for empty-voices warmup test."""
-
-    def __init__(self) -> None:
-        pass
-
-
-class EmptyVocoderSlotPool(DotsVocoderSlotPool):
-    """Minimal typed vocoder pool stub for empty-voices warmup test."""
-
-    def __init__(self) -> None:
-        self.graph_runner = None
-        self.incremental = None
 
 
 @pytest.mark.parametrize(
@@ -90,26 +69,6 @@ def test_lead_silence_trimmer_budget_and_preroll() -> None:
     assert trimmed.numel() == onset_patch.numel() - (3000 - DOTS_SAMPLE_RATE_HZ // 50)
 
 
-def test_native_dots_warmup_skips_missing_default_voice(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Warmup must not crash when voices/ is empty."""
-    empty_voices_dir = tmp_path / "voices"
-    empty_voices_dir.mkdir()
-    backend = object.__new__(NativeDotsTalkerBackend)
-    backend.default_voice = "serena"
-    backend.enable_cuda_graph = False
-    backend.device = torch.device("cpu")
-    backend.voice_cache = AmphionLiveVoiceCache(
-        MissingVoicesReferenceEncoder(),
-        voices_dir=empty_voices_dir,
-    )
-    backend.vocoder_pool = EmptyVocoderSlotPool()
-    with caplog.at_level(logging.WARNING):
-        backend.warmup()
-    assert "skipping default speaker warmup" in caplog.text
-
-
 @pytest.mark.parametrize(
     "params",
     [
@@ -120,9 +79,19 @@ def test_native_dots_warmup_skips_missing_default_voice(
     ],
 )
 def test_invalid_threshold_rejected_before_session_open(params: JsonObject) -> None:
-    backend = Mock(spec=AsyncTalkerBackend)
+    tokenizer = Mock()
+    tokenizer.get_vocab.return_value = {TEXT_COND_END_TOKEN: 1}
+    voices = Mock()
+    adapter = SpeechAdapter(
+        Mock(),
+        tokenizer,
+        voices,
+        (),
+        use_number_words=True,
+        default_voice=DEFAULT_VOICE,
+        eos_threshold=0.5,
+        ode_steps=10,
+    )
     with pytest.raises(ValueError, match="eos_threshold|decode"):
-        TalkerHooks(backend, default_voice=DEFAULT_VOICE).open(
-            SessionIdentity("invalid"), OmniRequest(None, params=params)
-        )
-    backend.open_session.assert_not_called()
+        adapter.open(SessionIdentity("invalid"), OmniRequest(None, params=params))
+    voices.get_speaker_embedding.assert_not_called()

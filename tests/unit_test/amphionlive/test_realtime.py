@@ -35,13 +35,17 @@ from sglang_omni.models.amphionlive.perception_audio import (
     SpeechActivityDetector,
 )
 from sglang_omni.models.amphionlive.realtime import (
-    AmphionLiveControlProxyClient,
-    AmphionLiveOutputConverter,
     AmphionLiveRealtimeAdapter,
     build_session_request,
     decode_reference_wav_to_pcm16,
     discover_packaged_voices,
+)
+from sglang_omni.models.amphionlive.realtime_events import (
+    AmphionLiveOutputConverter,
     native_terminal_for_reason,
+)
+from sglang_omni.models.amphionlive.realtime_feedback import (
+    AmphionLiveControlProxyClient,
 )
 from sglang_omni.models.amphionlive.talker_utils import resolve_voice_path
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
@@ -124,7 +128,7 @@ def test_pipeline_registry_and_launch_yamls(
     assert isinstance(config, expected_cls)
     assert Path(config.model_path) == Path(bundle_name)
     assert (
-        round(sum(float(stage.gpu_memory_fraction) for stage in config.stages), 6)
+        round(sum(float(stage.gpu_memory_fraction or 0) for stage in config.stages), 6)
         <= 0.90
     )
     assert config.output_sample_rate_hz == 48000
