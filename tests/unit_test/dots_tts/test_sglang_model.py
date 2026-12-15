@@ -113,13 +113,16 @@ def forward_model(hidden: torch.Tensor | None) -> DotsTTSSGLangModel:
     return model
 
 
-def test_forward_prefill_skips_lm_head_and_keeps_full_hidden_rows() -> None:
+@pytest.mark.parametrize("explicit", [False, True])
+def test_forward_prefill_skips_lm_head_and_keeps_full_hidden_rows(
+    explicit: bool,
+) -> None:
     hidden = torch.arange(12.0).reshape(6, 2)
     model = forward_model(hidden)
     embeds = torch.zeros(6, 2)
     batch = SimpleNamespace(
         forward_mode=SimpleNamespace(is_extend=lambda: True),
-        input_embeds=embeds,
+        input_embeds=None if explicit else embeds,
         extend_seq_lens=torch.tensor([4, 2]),
     )
 
@@ -129,7 +132,9 @@ def test_forward_prefill_skips_lm_head_and_keeps_full_hidden_rows() -> None:
         input_ids=torch.zeros(6, dtype=torch.long),
         positions=torch.arange(6),
         forward_batch=batch,
+        input_embeds=embeds if explicit else None,
     )
+    assert model.language_model is model.qwen2
 
     assert isinstance(output, LogitsProcessorOutput)
     torch.testing.assert_close(output.hidden_states, hidden)

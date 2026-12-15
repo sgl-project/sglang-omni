@@ -12,6 +12,7 @@ import torch
 from einops import rearrange
 from torch import nn
 
+from sglang_omni.models.dots_tts.codec import LatentNormalizer
 from sglang_omni.models.dots_tts.compat import import_dots_tts
 
 if TYPE_CHECKING:
@@ -71,8 +72,6 @@ class DotsTTSFlowHead(nn.Module):
         from dots_tts.models.dots_tts.config import ModelConfig
         from dots_tts.modules.backbone.dit import DiT
         from dots_tts.modules.backbone.encoder import VAESemanticEncoder
-
-        from sglang_omni.models.dots_tts.codec import LatentNormalizer
 
         config = ModelConfig.model_validate(config_dict)
         self.config = config
@@ -568,11 +567,9 @@ class DotsTTSFlowHead(nn.Module):
             if eos_hit.device.type == "cuda":
                 if self.eos_pinned is None:
                     self.eos_pinned = torch.zeros((), dtype=torch.bool, pin_memory=True)
-                    self.eos_event = torch.cuda.Event()
                 else:
                     pass
                 self.eos_pinned.copy_(eos_hit, non_blocking=True)
-                self.eos_event.record()
             else:
                 pass
         else:
@@ -609,6 +606,18 @@ class DotsTTSFlowHead(nn.Module):
                 guidance_scale=float(guidance_scale),
             )
         self.append_history(state, normalized_patch)
+        latent_patch = self.io.denormalize(normalized_patch)
+        emit = not state.drop_regenerated_prompt_patch
+        # note (0xtoward): The vocoder can read the patch on another stream as soon as the EOS check returns.
+        if latent_patch.device.type == "cuda" and (emit or should_check_eos):
+            if self.eos_event is None:
+                self.eos_event = torch.cuda.Event()
+            else:
+                pass
+            self.eos_event.record()
+            ready = self.eos_event
+        else:
+            ready = None
         (
             feedback,
             state.patch_encoder_state,
@@ -619,18 +628,20 @@ class DotsTTSFlowHead(nn.Module):
             bucket_resolver=self.bucket,
             dtype=state.fm_sequence.dtype,
         )
+        if ready is not None:
+            ready.synchronize()
+        else:
+            pass
         if eos_hit is None:
             finished = False
         elif eos_hit.device.type == "cuda":
-            self.eos_event.synchronize()
             finished = bool(self.eos_pinned.item())
         else:
             finished = bool(eos_hit.item())
-        emit = not state.drop_regenerated_prompt_patch
         state.drop_regenerated_prompt_patch = False
         state.decoded_patches += 1
         return DotsFlowStep(
-            latent_patch=self.io.denormalize(normalized_patch),
+            latent_patch=latent_patch,
             feedback_embedding=feedback,
             finished=finished,
             emit=emit,

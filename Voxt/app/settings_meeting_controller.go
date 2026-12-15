@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -49,7 +51,14 @@ func (a *app) meetingSettingsModel() settingsMeetingViewState {
 	readyASR := a.installed(local.ASR)
 	shownASR := slices.DeleteFunc(slices.Clone(readyASR), func(model local.Model) bool { return a.modelHidden(model.ID) })
 	automaticASR, _ := local.Choose(a.meetingAutomaticASR(readyASR), "")
+	speakerStatus := a.modelStatus[models.SpeakerDiarization]
+	percent := 0
+	if speakerStatus.Total > 0 {
+		percent = int(min(speakerStatus.Done*100/speakerStatus.Total, 100))
+	}
 	return buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
+		VoiceMatching: a.voiceModel.Load() != nil,
+		SpeakerReady:  speakerStatus.Installed, SpeakerOnDisk: speakerStatus.OnDisk, SpeakerDownloading: speakerStatus.Downloading, SpeakerProgress: percent, SpeakerFailed: speakerStatus.Err != nil,
 		Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
 		AutomaticTranslate: session.TranslateTarget(a.prefs, i18n.Locale(), ""),
 	})
@@ -99,10 +108,13 @@ func (a *app) setMeetingLanguage(languageCode string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Lang = languageCode })
 }
 
-// setMeetingSpeakers turns Speaker 1–4 labels on or off. A meeting that
+// setMeetingSpeakers turns speaker labels on or off. A meeting that
 // is recording reads it again when it ends: turned on midway, its system
 // track is recognised again after the end.
 func (a *app) setMeetingSpeakers(on bool) {
+	if !on {
+		a.setVoiceMatching(false)
+	}
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Speakers = on })
 }
 
@@ -150,4 +162,54 @@ func b2s(value bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+func (a *app) setMeetingLiveSpeakers(enabled bool) {
+	a.speakerSetupGeneration++
+	a.enableSpeakersOnInstall = false
+	if enabled && a.models != nil && !a.models.Installed(models.SpeakerDiarization) {
+		if a.models.Status(models.SpeakerDiarization).OnDisk {
+			a.reuseMeetingSpeakerModel()
+			return
+		}
+		// Download registers the job synchronously and runs the transfer on
+		// its own goroutine. Only the meeting button opts into activation.
+		if err := a.models.Download(models.SpeakerDiarization); err != nil {
+			a.toast(i18n.T("Could not download the speaker model: %v", err))
+			return
+		}
+		a.enableSpeakersOnInstall = true
+		a.modelsChanged()
+		return
+	}
+	a.applyMeetingLiveSpeakers(enabled)
+}
+
+func (a *app) applyMeetingLiveSpeakers(enabled bool) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.LiveSpeakers = enabled })
+	if a.meetMgr != nil {
+		a.meetMgr.RefreshLiveSpeakers()
+	}
+}
+
+// Download skips files installed by another app. Claim them off the UI thread.
+func (a *app) reuseMeetingSpeakerModel() {
+	m, generation := a.models, a.speakerSetupGeneration
+	a.async(func() {
+		err := m.Use(context.Background(), models.SpeakerDiarization)
+		a.post(func() {
+			if a.speakerSetupGeneration != generation || a.models != m {
+				return
+			}
+			if err != nil {
+				a.toast(i18n.T("Could not use the model: %v", err))
+			} else if !m.Installed(models.SpeakerDiarization) {
+				// Use skips a model if its owner removed it since the click.
+				a.toast(i18n.T("The speaker model is no longer available."))
+			} else {
+				a.applyMeetingLiveSpeakers(true)
+			}
+			a.modelsChanged()
+		})
+	})
 }

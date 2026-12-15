@@ -9,6 +9,7 @@ import (
 	"context"
 	"net/url"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -27,11 +28,15 @@ import (
 const meetingLogSource = "meeting"
 
 type meetingState struct {
-	meetMgr            *meeting.Manager
-	meetSnap           meeting.Snapshot
-	meetSummarizing    func(id string) (time.Time, bool) // meetMgr.Summarizing; tests set their own
-	meetingUI          *meetingSettingsUI                // settings_meeting.go
-	meetingDetectState                                   // meeting_detect.go
+	voiceModel              atomic.Pointer[meeting.VoiceModel]
+	voiceSetup              int
+	enableSpeakersOnInstall bool
+	speakerSetupGeneration  int
+	meetMgr                 *meeting.Manager
+	meetSnap                meeting.Snapshot
+	meetSummarizing         func(id string) (time.Time, bool) // meetMgr.Summarizing; tests set their own
+	meetingUI               *meetingSettingsUI                // settings_meeting.go
+	meetingDetectState                                        // meeting_detect.go
 	// savedNotice is the meeting "Meeting saved" was last shown for: a
 	// meeting kept from its question says it once, after its final pass.
 	savedNotice string
@@ -66,9 +71,12 @@ func (a *app) openMeetings() {
 		},
 		Diarizer:      a.meetingDiarizer,
 		DiarizerReady: a.meetingMTDReady,
+		VoiceModel:    a.voiceModel.Load,
 		VAD:           a.meetingVAD(),
 		Compress:      macx.EncodeAAC,
 		Decode:        macx.ReadAudioFile,
+		SpeakerModel:  meetingSpeakerModel{services: a.local},
+		SpeakerReady:  a.meetingSpeakerReady,
 		LLM: func(ctx context.Context, id string) (meeting.SummaryChat, error) {
 			chat, _, err := a.local.LLM(ctx, id)
 			return chat, err
