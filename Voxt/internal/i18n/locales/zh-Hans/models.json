@@ -16,7 +16,6 @@
   "Built-in": "内置",
   "Cancel downloading %s": "取消下载 %s",
   "Could not delete the model: %v": "无法删除模型：%v",
-  "Could not use the model: %v": "无法使用这个模型：%v",
   "Custom servers: %s": "自定义服务器：%s",
   "Delete \"%s\" for all apps?": "为所有 App 删除“%s”？",
   "Delete %s for all apps": "为所有 App 删除 %s",

@@ -267,9 +267,33 @@ And their own fields:
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
-| `features.meeting.speakers` | bool | `false` | `true` labels the system audio Speaker 1–4 with MOSS-Transcribe-Diarize; a document from before version 8 gets `true` | Speaker labels |
+| `features.meeting.liveSpeakers` | bool | `false` | `true` uses a local model to number remote voices while recording a meeting. This works independently of the MOSS setting below. | Live speaker labels |
+| `features.meeting.speakers` | bool | `false` | `true` numbers remote speakers after the meeting with MOSS-Transcribe-Diarize, independently of live labels; a document from before version 8 gets `true` | Speaker labels |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | (no settings row) |
+
+**Match voiceprints after meetings** is off each time Voxt starts. Voxt never
+imports this permission from settings. Without it, the usual speaker labels,
+overlap matching and manual names still work.
+
+Voiceprints may count as biometric data. Check local requirements and get
+permission from participants before each meeting and before reprocessing a
+recording. For Chinese or English meetings, turn on MOSS speaker labels and
+the final pass. In Meeting settings, turn on voiceprint matching, confirm
+permission and select the local [3D-Speaker CAM++ ONNX model](https://huggingface.co/csukuangfj/speaker-embedding-models/blob/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx).
+Voxt checks the file and does not download it for you.
+
+Voxt compares remote voices on this Mac across sections of one recording.
+It skips transcripts with saved names and preserves confirmed live labels
+when a meeting ends. It does not save or upload voiceprints. The transcript
+keeps the resulting numbers, which can be wrong. Turning off matching or
+quitting Voxt stops matching without undoing saved labels. The recording's
+retention settings are separate.
+
+When retranscription combines a named turn with an unlabeled one, Voxt may
+leave the new line anonymous. For example, if Pat spoke for four seconds
+and the next second had no label, Voxt won't attribute the full five seconds
+to Pat. The saved name stays in the meeting.
 
 ### Dictionary (Dictionary page)
 

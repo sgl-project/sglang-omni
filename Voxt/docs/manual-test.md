@@ -1456,3 +1456,18 @@ Before release, verify on the exact built head and record the result:
 - Press End from the overlay, menu and detected-end card while tracks stop and while the final pass runs. There must be one final pass, and a pending Keep/Discard question must stay open.
 
 These platform interactions are not covered by the injected-AX unit tests alone. The production-source `5c87b585d` Chrome render measurements and enabled native-window checks are recorded in [Chrome accessibility validation](chrome-accessibility-validation.md). Title-bar dragging, freehand resize, VoiceOver and third-party window managers remain unverified; no new installed-app recording result is claimed. The linked manual runner covers future accessibility changes.
+## 实时说话人、颜色和姓名
+
+在设置 → 会议点击“下载并启用”（约 199 MB）。如果其他应用已安装模型，点“使用已有模型并启用”，确认没有重复下载。下载失败、取消或中途关闭后不应自动开启。只从模型库下载也不应开启。
+实时文字继续使用所选语音识别模型，分人使用本机 CPU 上的独立进程。
+系统声道最多八个声音编号；本机麦克风仍为“我”。会议录音本身的权限要求不变。
+只录音、字幕模式保持原来的行为。已有实时声音编号时，会后保留这份转录稿，继续文字校对和摘要，不以无时间对齐的转录或四人 MOSS 覆盖它；显式“重新转录”仍走原来的流程。
+
+1. 两位远端参会者在 Zoom 中交替发言，确认录制中出现不同编号和颜色。模型有约 1.04 秒的输入缓冲，计算和转录另计；首启还包含加载。
+2. 单独检查相近声线、短句、多人重叠和八人以上的会议。四种合成声音中的两种女声仍曾合并，不能把三声音烟雾测试当成质量验收。
+3. 活动监视器记录 Voxt、helper、语音识别、Silero 与 speaker 进程的合计和峰值，并检查持续会议时的延迟、队列和按钮响应。下载大小不是运行内存；单独分人或无 UI 的管线数据也不能代替整套 App。
+4. 静音、风扇声和键盘声各保持至少一分钟，实时预览和保存的转录稿都不应出现字幕套话；再实际说出同一句字幕文字，确认不会因文字黑名单被误删。`TestTrackOpensSpeechDetectorAndGuardsPreview` 和 `TestFileTrackRejectsNoiseBeforeRecognition` 检查神经网络检测接入、预览以及文件片段的拦截。
+5. `TestCaptureFeedsSpeakersWhileASRSendIsBlocked` 检查声音分人绕过阻塞的 ASR；`TestSpeakerQueueIsBoundedWhileModelLoads` 检查加载或推理落后时有界退出；`TestManagerSpeakersWhileRecording` 检查迟到编号与保存的文字和翻译；`TestClientFramesAndCancellation` 检查独立进程的时间和内存预算。
+
+真实模型、不读取麦克风的三人交替验证：`TestEvalMeetingLiveSpeakers`，按 docs/eval.md 设置
+`VOXTNEW_EVAL=1`、`VOXTNEW_SPEAKER_RUNTIME` 和输出目录后运行。

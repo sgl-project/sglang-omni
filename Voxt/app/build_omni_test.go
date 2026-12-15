@@ -35,7 +35,8 @@ func TestBuildOmniStagesSileroCopy(t *testing.T) {
 	write(filepath.Join(root, "scripts/build-omni.sh"), string(script))
 	// The native build makes the servers, of which qwen3_asr_server
 	// refuses an unknown kind as the real one does, and MLX beside them.
-	var others []string
+	// The meeting encoder is a local helper, not a model server.
+	others := []string{"meeting_voice_encoder"}
 	for _, s := range omni.Models() {
 		if s.Binary != "" && s.Binary != "silero_vad_server" {
 			others = append(others, s.Binary)
@@ -72,7 +73,7 @@ echo metal > "$1/bin/mlx.metallib"
 	if fi, err := os.Stat(silero); err != nil || fi.Mode()&0o111 == 0 {
 		t.Fatalf("silero_vad_server is not executable: %v", fi.Mode())
 	}
-	if len(others) < 6 {
+	if len(others) < 7 {
 		t.Fatalf("the specs name %v", others)
 	}
 	for _, s := range others {

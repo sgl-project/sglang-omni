@@ -121,7 +121,7 @@ func TestLivePiecesLeaveTheRestToTheFinalPass(t *testing.T) {
 		t.Fatalf("the final pass scanned the pieces' audio for speech: %+v", ts.speech)
 	}
 	head, after := l.take(SourceMic, ts.speech)
-	segs, err := finalizeTrack(ctx, m.cfg, dir, SourceMic, ts, false, head, after, nil)
+	segs, err := finalizeTrack(ctx, m.cfg, dir, SourceMic, ts, false, head, after, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

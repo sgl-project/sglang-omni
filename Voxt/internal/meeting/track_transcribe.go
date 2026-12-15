@@ -139,7 +139,7 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 		if tr.silero && tr.live.spoke() != was {
 			tr.mgr.noteSpeech()
 		}
-		tr.mgr.updateLive(tr.src, inScript(tr.live.LiveText(), "", tr.script), tr.owner)
+		tr.updateLive(inScript(tr.live.LiveText(), "", tr.script))
 		return nil
 	}
 	for _, u := range tr.cutter.Push(pcm) {
@@ -165,7 +165,7 @@ func (tr *trackTranscriber) closeVADStream() {
 func (tr *trackTranscriber) finish(ctx context.Context) error {
 	defer tr.closeVADStream()
 	if tr.live != nil {
-		tr.mgr.updateLive(tr.src, "", tr.owner)
+		tr.updateLive("")
 		return tr.live.Finish(ctx)
 	}
 	for _, u := range tr.cutter.Flush() {
@@ -290,11 +290,16 @@ func (tr *trackTranscriber) transcribeFile(ctx context.Context, u Utterance) {
 	tr.mgr.commitSegment(seg, tr.owner)
 }
 
-func (m *Manager) updateLive(src Source, text string, expected *track) {
+func (tr *trackTranscriber) updateLive(text string) {
+	m, src := tr.mgr, tr.src
 	m.mu.Lock()
-	if expected != nil && m.tracks[src] != expected {
+	if tr.owner != nil && m.tracks[src] != tr.owner {
 		m.mu.Unlock()
 		return
+	}
+	if src == SourceSystem {
+		m.snap.LiveSystemStart = tr.timeBase + tr.live.committer.phraseStart
+		m.snap.LiveSystemEnd = tr.timeBase + tr.live.timeline
 	}
 	live := map[Source]string{} // a new map: snapshots handed out keep theirs
 	for k, v := range m.snap.Live {
@@ -330,6 +335,9 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		m.noteMicText() // the microphone works; it heard the speakers
 		return
 	}
+	if seg.Source == SourceSystem && seg.Speaker == "" && !m.snap.SpeakerFailed {
+		seg.Speaker, _ = m.acoustic.labelFor(seg.Start, seg.End)
+	}
 	idx := m.segIdx
 	m.segIdx++
 	seg.StoreIdx = idx // before the snapshot's copy: translations find lines by it
@@ -357,10 +365,30 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		defer m.segWrites.Done()
 		ctx := context.Background()
 		_ = m.cfg.Store.AppendSegments(ctx, seq, []store.MeetingSegment{seg.Row()})
+		// Audio classification can finish while the first insert is in
+		// flight. Recheck after it so an earlier UPDATE cannot be lost.
+		m.mu.Lock()
+		labels := map[int]string{}
+		if m.seq == seq {
+			for _, current := range m.snap.Segments {
+				if current.StoreIdx == seg.StoreIdx && current.confirmedSpeaker() != "" {
+					labels[current.StoreIdx] = current.Speaker
+				}
+			}
+		}
+		m.mu.Unlock()
+		m.writeSpeakerLabels(seq, labels)
 		if tr != nil && strings.TrimSpace(target) != "" {
 			tr.Enqueue([]Segment{seg})
 		}
 	}()
+}
+
+func (s Segment) confirmedSpeaker() string {
+	if strings.HasPrefix(s.Speaker, "~") {
+		return "" // A preview belongs to the snapshot, never the transcript.
+	}
+	return s.Speaker
 }
 
 // Row is the line as the store keeps it.
@@ -368,7 +396,7 @@ func (s Segment) Row() store.MeetingSegment {
 	return store.MeetingSegment{
 		Idx:     s.StoreIdx,
 		Source:  toSegmentSource(s.Source),
-		Speaker: s.Speaker,
+		Speaker: s.confirmedSpeaker(),
 		StartMS: s.Start.Milliseconds(),
 		EndMS:   s.End.Milliseconds(),
 		Text:    s.Text,

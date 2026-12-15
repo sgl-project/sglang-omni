@@ -3,6 +3,7 @@ package meeting_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,9 +23,12 @@ func TestAnswerMeetingFollowUpPersists(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	meet := store.Meeting{ID: "mf1", CreatedAt: time.Now(), Status: store.MeetingDone, Mode: store.MeetingModeMeeting}
 	created, _ := s.Meetings().CreateMeeting(ctx, meet)
-	_ = s.Meetings().AppendSegments(ctx, created.Seq, []store.MeetingSegment{
-		{Source: store.SegmentMic, Text: "We approved the budget."},
-	})
+	if err := s.Meetings().AppendSegments(ctx, created.Seq, []store.MeetingSegment{
+		{Source: store.SegmentMic, StartMS: 2000, Text: "We approved the budget."},
+		{Idx: 1, Source: store.SegmentSystem, StartMS: 1000, Text: "Finance reviewed it."},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	chat := &followUpChat{text: "Finance led the approval."}
 	m := meeting.NewManager(meeting.Config{
 		Store: s.Meetings(),
@@ -52,5 +56,9 @@ func TestAnswerMeetingFollowUpPersists(t *testing.T) {
 	}
 	if len(chat.reqs) != 2 || len(chat.reqs[1].Messages) != 4 {
 		t.Fatalf("second request should include prior history: %d msgs", len(chat.reqs[1].Messages))
+	}
+	prompt := chat.reqs[1].Messages[0].Content
+	if i := strings.Index(prompt, "Finance reviewed it."); i < 0 || i >= strings.Index(prompt, "We approved the budget.") {
+		t.Fatalf("recovered turn out of order: %s", prompt)
 	}
 }

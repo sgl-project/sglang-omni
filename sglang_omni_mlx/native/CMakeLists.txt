@@ -63,6 +63,7 @@ add_library(common STATIC
   src/common/audio.cpp
   src/common/audio_chunks.cpp
   src/common/campplus.cpp
+  src/common/campplus_weights.cpp
   src/common/dflash_draft.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
@@ -246,13 +247,15 @@ add_executable(moss_transcribe_diarize_server src/moss/moss_transcribe_diarize_s
 target_link_libraries(moss_transcribe_diarize_server PRIVATE moss_asr asr_service)
 add_executable(moss_transcribe tools/moss_transcribe.cpp)
 target_link_libraries(moss_transcribe PRIVATE moss_asr)
+add_executable(meeting_voice_encoder tools/meeting_voice_encoder.cpp)
+target_link_libraries(meeting_voice_encoder PRIVATE common)
 add_executable(moss_model_test EXCLUDE_FROM_ALL tests/moss_model_test.cpp)
 target_link_libraries(moss_model_test PRIVATE moss_asr)
 target_compile_options(moss_model_test PRIVATE -Wall -Wextra)
-set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_test PROPERTIES
+set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_test meeting_voice_encoder PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
-install(TARGETS moss_transcribe_diarize_server moss_transcribe RUNTIME DESTINATION bin)
+install(TARGETS moss_transcribe_diarize_server moss_transcribe meeting_voice_encoder RUNTIME DESTINATION bin)
 # Note (Dayuxiaoshui): Nemotron 3.5 ASR streaming on Sortformer's NeMo front end
 # and Qwen3-ASR's checkpoint loading, with its own server and parity tool.
 add_library(nemotron_asr STATIC src/nemotron/nemotron_model.cpp src/nemotron/nemotron_transcriber.cpp

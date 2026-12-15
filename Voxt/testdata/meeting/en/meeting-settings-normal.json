@@ -2,6 +2,11 @@
   "name": "meeting-settings-normal",
   "kind": "meeting-settings",
   "meeting_settings": {
+    "live_speakers": false,
+    "speaker_ready": true,
+    "speaker_downloading": false,
+    "speaker_progress": 0,
+    "speaker_failed": false,
     "capture_mode_options": [
       {
         "code": "",
@@ -223,19 +228,19 @@
           "label": "Off: the fastest summary",
           "value": "off",
           "custom": false,
-          "note": "Speaker labels need MOSS-Transcribe-Diarize. Install it in Speech models to turn them on.",
-          "short": "No labels",
+          "note": "Post-meeting labels need MOSS-Transcribe-Diarize. Install it in Speech models.",
+          "short": "MOSS off",
           "effects": [
             "After it ends: the summary in about 20 s (19–27 s in the test).",
             "Fewer recognition errors than with labels in the test.",
-            "The system audio's lines have no Speaker 1–4 labels."
+            "Live speaker labels work independently."
           ]
         },
         {
-          "label": "On: Speaker 1–4 labels",
+          "label": "On: label speakers",
           "value": "on",
           "custom": false,
-          "note": "MOSS-Transcribe-Diarize recognises the system audio only after the meeting ends, so the summary comes about a minute later.",
+          "note": "MOSS-Transcribe-Diarize numbers remote speakers after the meeting.",
           "short": "Speaker labels",
           "effects": [
             "After it ends: about 85 s before the summary.",

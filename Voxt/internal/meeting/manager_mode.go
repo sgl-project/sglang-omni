@@ -3,6 +3,8 @@ package meeting
 import (
 	"context"
 	"fmt"
+	"slices"
+	"time"
 )
 
 // SetMode switches the meeting to mode without resetting the timeline:
@@ -66,8 +68,12 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not active")
 	}
+	changeSpeakers := m.mode.Diarize() != mode.Diarize()
 	m.mode = mode
 	m.snap.Mode = mode
+	if changeSpeakers {
+		m.switchSpeakerModeLocked()
+	}
 	m.dropTracksLocked(dropped)
 	s := m.snap
 	m.mu.Unlock()
@@ -82,6 +88,14 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 // they stop.
 func (m *Manager) dropTracksLocked(sources []Source) {
 	m.stopTracksLocked(sources)
+	if voice := m.voice; voice != nil && slices.Contains(sources, SourceSystem) {
+		// A pause keeps the worker alive: queued frames can still arrive after the wait.
+		m.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = voice.drain(ctx)
+		cancel()
+		m.mu.Lock()
+	}
 	for _, src := range sources {
 		if tr := m.tracks[src]; tr != nil && tr.stopping { // not one reopened meanwhile
 			delete(m.tracks, src)

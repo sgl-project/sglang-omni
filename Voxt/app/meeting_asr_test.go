@@ -166,8 +166,7 @@ func TestMeetingTrackASRUsesDictionary(t *testing.T) {
 
 // MTD knows only zh and en: a meeting in another language keeps the
 // selected model's transcription instead of a forced wrong-language one.
-// An unknown language (English UI, no main language: no hint, #3398) is
-// not zh or en either.
+// An unknown language keeps the selected model's transcription.
 func TestMeetingDiarizerLanguageGate(t *testing.T) {
 	provider := &meetingDiarizerFake{}
 	for _, tc := range []struct {
@@ -234,6 +233,7 @@ type meetingGateLocal struct {
 	local.NotInstalled
 	opened     string
 	withSystem bool
+	stream     bool
 }
 
 func (l *meetingGateLocal) Installed(kind local.Kind) []local.Model {
@@ -256,6 +256,9 @@ func (l *meetingGateLocal) ASR(_ context.Context, id string) (asr.Provider, loca
 		return nil, local.Model{}, local.NotInstalledError(local.ASR, id)
 	}
 	l.opened = m.ID
+	if l.stream {
+		return fakeStreamer{}, m, nil
+	}
 	return &fakeTranscriptions{}, m, nil
 }
 
@@ -358,5 +361,39 @@ func TestMeetingTrackASRWiresVADModel(t *testing.T) {
 	}
 	if ta.VADModel != model {
 		t.Fatalf("TrackASR.VADModel = %v, want %v", ta.VADModel, model)
+	}
+}
+
+func TestMeetingLiveSpeakersKeepSelectedASR(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	backend := &meetingGateLocal{stream: true}
+	a.local = backend
+	a.prefs.Features.Meeting.LiveSpeakers = true
+	a.prefs.Features.Meeting.ASR = models.ASRAccurate
+	checkDefault := func() {
+		t.Helper()
+		track, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem)
+		if err != nil || track.StreamReq.LiveResult {
+			t.Errorf("inactive speaker model changed stream finalization: %+v %v", track.StreamReq, err)
+		}
+	}
+	checkDefault()
+	seedModels(t, a, models.SpeakerDiarization)
+	a.local = backend
+	a.prefs.Features.Meeting.Mode = "subtitles"
+	checkDefault()
+	a.prefs.Features.Meeting.Mode = ""
+	for _, source := range []meeting.Source{meeting.SourceMic, meeting.SourceSystem} {
+		track, err := a.meetingTrackASR(context.Background(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if backend.opened != models.ASRAccurate || !track.StreamReq.LiveResult {
+			t.Fatalf("%s replaced ASR or reran the full stream: %s %+v", source, backend.opened, track.StreamReq)
+		}
+	}
+	a.setMeetingLiveSpeakers(false)
+	if a.prefs.Features.Meeting.LiveSpeakers || a.prefs.Features.Meeting.ASR != models.ASRAccurate {
+		t.Fatal("speaker toggle changed ASR")
 	}
 }
