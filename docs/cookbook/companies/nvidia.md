@@ -1,6 +1,6 @@
 # NVIDIA
 
-Nemotron and Parakeet ASR, diarization, NemotronLabs VoiceChat, PersonaPlex, and Cosmos models from NVIDIA.
+Nemotron ASR / diarization, NemotronLabs VoiceChat, PersonaPlex, and Cosmos models from NVIDIA.
 
 ```{toctree}
 ---
