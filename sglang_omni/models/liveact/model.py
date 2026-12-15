@@ -291,9 +291,10 @@ class LiveActModel:
         if image is None:
             clip = pixels = None
         else:
-            pixels = portrait_pixels(
-                Image.open(io.BytesIO(image)), self.width, self.height
-            ).to(torch.bfloat16)
+            with Image.open(io.BytesIO(image)) as picture:
+                pixels = portrait_pixels(picture, self.width, self.height).to(
+                    torch.bfloat16
+                )
             clip = self.portrait_encoder.encode(pixels.to(self.device)).cpu()
         return AvatarEncoding(
             text=None if prompt is None else self.encode_prompt(prompt),

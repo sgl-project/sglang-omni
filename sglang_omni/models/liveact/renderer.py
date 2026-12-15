@@ -260,11 +260,8 @@ class LiveActRenderer(ChunkRenderer):
         if settings.image is None:
             return self.idle_picture
         else:
-            pixels = portrait_pixels(
-                Image.open(io.BytesIO(settings.image)),
-                self.model.width,
-                self.model.height,
-            )
+            with Image.open(io.BytesIO(settings.image)) as image:
+                pixels = portrait_pixels(image, self.model.width, self.model.height)
             picture = ((pixels[0, :, 0] + 1) * 127.5).round().to(torch.uint8)
             return encode_jpeg(picture, quality=JPEG_QUALITY).numpy().tobytes()
 
