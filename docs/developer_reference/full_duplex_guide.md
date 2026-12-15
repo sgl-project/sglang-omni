@@ -578,6 +578,70 @@ An empty field falls back to the deployment's default, which lives here:
 | Qwen3-Omni | `QwenSessionSampling` in `sglang_omni/models/qwen3_omni/session_preprocessing.py`; the deployment has no override, only a session changes them | `silence_duration_ms` 800 from the standalone `vad` stage in `sglang_omni/models/vad/node.py`; `--vad.factory.silence_duration_ms` changes it |
 | Streaming cascade | The profile's node options; `--session_nodes.llm.<option>` changes one. `max_tokens` is 512 in the bundled profiles, and a `temperature` the profile leaves unset is not sent, so the chat service applies its own | The standalone `vad` stage as above unless the profile uses fused `turn_detection`: `qwen3-asr-qwen3-tts-base-clone` runs candidate boundaries at 160 ms, including when a client selects server VAD. `eagerness` `medium` from `sglang_omni/models/turn_detection/node.py`; `--turn_detection.factory.eagerness` changes it |
 
+(tasks-on-the-users-computer)=
+
+### Tasks on the User's Computer
+
+Ask for a task by voice and keep talking while [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (dsh) works on your Mac. The browser shows progress and results. You can copy code and stop a task from its card.
+
+Use one server per user. The Mac connects to the server over SSH. The conversation and files dsh reads are sent to DeepSeek. Use a dedicated work folder. By default, dsh can change or delete files in that folder without asking.
+
+**On the server**, install the chat service as for {ref}`Inkling-2-Mini <inkling-2-mini-the-default-chat-model>`, start the alignment worker on port 8010, then start the cascade:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tasks/launch.yaml --enable-realtime --host 127.0.0.1 --port 8765
+```
+
+**On the Mac**, run these commands from the repository root in three terminals. Keep each process running.
+
+**Terminal 1** — Forward the voice and task ports. Replace `USER@SERVER` with your SSH destination.
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 -L 30082:127.0.0.1:30082 USER@SERVER
+```
+
+**Terminal 2** — Use DeepSeek Harness 0.3.0-rc.2 in /Applications or ~/Applications. Voxt can install it for you on Apple silicon. Build the bridge with Go. Keep credentials and task files outside the repository.
+
+```bash
+task_dir="$(mktemp -d "$HOME/dsh-test.XXXXXXXX")"
+mkdir "$task_dir/home" "$task_dir/work"
+echo http://127.0.0.1:30082 > "$task_dir/server-address"
+(cd Voxt && go build -o "$task_dir/harness-bridge" ./cmd/harness-bridge)
+touch "$task_dir/home/.credentials.yaml"
+chmod 600 "$task_dir/home/.credentials.yaml"
+echo "$task_dir"
+```
+
+In the printed directory, edit `home/.credentials.yaml` and replace the placeholder with a dedicated test API key. The sandbox allows dsh to read its own home directory, including this file.
+
+```yaml
+version: 1
+refs:
+  DEEPSEEK_API_KEY: YOUR_KEY
+```
+
+Start the bridge in the same terminal. Keep `-confine` enabled. It restricts access to your home directory. The bridge can still write its own data and temporary files.
+
+```bash
+"$task_dir/harness-bridge" -confine -address "$task_dir/server-address" -dir "$task_dir/work" -home "$task_dir/home"
+```
+
+For parallel tasks, add `-review` to the bridge command and keep `-confine`. Use the same revision of the server, bridge and local page.
+
+**Terminal 3** — Once the bridge prints `connected`, start the local page.
+
+```bash
+python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090 --tasks http://127.0.0.1:8801
+```
+
+Open <http://localhost:8090>. With `--tasks`, the page accepts requests only on `localhost` or `127.0.0.1`. Save any results you need from the temporary `work` directory before removing the test directory and its credentials.
+
+Try asking for three travel tips in a file and have the assistant ask you for the city first. When it asks, add “Write in English” and then answer “Hangzhou.” Check that one task produces a single file with three English tips for Hangzhou.
+
+With `-review`, check the request on the card after the readback and click **Start**. Click **New task** to leave it running while you give another request. **Talk to this task** directs follow-ups to that task. Both tasks share the work folder. Avoid editing the same file concurrently.
+
+In review mode, the card asks before a shell command or a deletion. **Allow once** covers the entire displayed action. **Deny** cannot undo work already running. Ordinary writes inside the work folder can proceed without another prompt.
+
 (full-duplex-protocol)=
 
 ### Native Full-Duplex Protocol

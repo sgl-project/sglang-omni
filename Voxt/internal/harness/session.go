@@ -172,13 +172,25 @@ func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error
 	}
 	s.dropLocked(i)
 	s.doLocked(func() {
-		if choice, permissionAsk := result.(permission); permissionAsk && choice == allowed(true) && s.cfg.Approve {
+		if choice, permissionAsk := result.(permission); permissionAsk && s.cfg.Approve {
 			if _, open := s.asks[id]; !open || s.Snapshot().State == Stopping {
 				return
 			}
-			if err := backupApproved(s.cfg.Dir, a.Step); err != nil {
-				s.backupErr = fmt.Errorf("could not back up the file: %w", err)
-				result = allowed(false)
+			if choice == allowed(true) {
+				if err := backupApproved(s.cfg.Dir, a.Step); err != nil {
+					s.backupErr = fmt.Errorf("could not back up the file: %w", err)
+					result = allowed(false)
+				}
+			}
+			// Freeze writes before replying. Otherwise the model can immediately
+			// retry the refused change as a different tool in this same turn.
+			if s.cfg.Aloud && result == allowed(false) {
+				reply, err := s.p.plugin(2*time.Second, "declined", s.Snapshot().ID, "")
+				if err != nil || !reply.OK {
+					s.giveUp()
+					s.fail(errors.New("could not confirm that file changes were blocked"))
+					return
+				}
 			}
 			if s.Snapshot().State == Stopping {
 				return
@@ -340,6 +352,19 @@ func (s *Session) begin(text, backupDir string) {
 	if err := s.open(); err != nil {
 		s.fail(err)
 		return
+	}
+	// Only a new reviewed turn can lift a refusal. Never silently downgrade.
+	if s.cfg.Aloud && s.cfg.Approve {
+		mode := ""
+		if s.cfg.Bare {
+			mode = "confined"
+		}
+		reply, err := s.p.plugin(2*time.Second, "review-turn", s.Snapshot().ID, mode)
+		if err != nil || !reply.OK {
+			s.giveUp()
+			s.fail(errors.New("could not enable command and deletion approvals"))
+			return
+		}
 	}
 	before, err := s.p.children()
 	if err != nil {

@@ -81,7 +81,7 @@ def smplx_body_asset(path: Path) -> bytes:
     )
 
 
-def create_app(api_base: str) -> web.Application:
+def create_app(api_base: str, tasks: str | None = None) -> web.Application:
     app = web.Application()
 
     async def capabilities(request: web.Request) -> web.Response:
@@ -98,7 +98,16 @@ def create_app(api_base: str) -> web.Application:
         except (ClientError, TimeoutError) as error:
             return web.json_response({"error": str(error)}, status=502)
 
+    def check_is_own_page(request: web.Request) -> None:
+        # Any web page can reach a port of this machine; only ours may see, stop and, by talking, start its tasks.
+        is_local = request.url.host in ("127.0.0.1", "localhost")
+        origin = request.headers.get("Origin")
+        if not is_local or origin not in (None, f"http://{request.host}"):
+            raise web.HTTPForbidden()
+
     async def realtime(request: web.Request) -> web.WebSocketResponse:
+        if tasks:
+            check_is_own_page(request)
         browser = web.WebSocketResponse(max_msg_size=16 * 1024 * 1024)
         await browser.prepare(request)
         try:
@@ -121,16 +130,16 @@ def create_app(api_base: str) -> web.Application:
                             else:
                                 break
 
-                    tasks = [
+                    relays = [
                         asyncio.create_task(send_input()),
                         asyncio.create_task(receive_output()),
                     ]
                     try:
-                        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                        await asyncio.wait(relays, return_when=asyncio.FIRST_COMPLETED)
                     finally:
-                        for task in tasks:
-                            task.cancel()
-                        results = await asyncio.gather(*tasks, return_exceptions=True)
+                        for relay in relays:
+                            relay.cancel()
+                        results = await asyncio.gather(*relays, return_exceptions=True)
                     for result in results:
                         if isinstance(result, Exception):
                             raise result
@@ -164,6 +173,33 @@ def create_app(api_base: str) -> web.Application:
                 headers={"Cache-Control": "max-age=86400"},
             )
 
+    async def config_with_tasks(request: web.Request) -> web.Response:
+        config = (FRONTEND / "orb" / "config.js").read_text()
+        return web.Response(
+            text=f"{config}window.DEMO_TASKS = true;\n",
+            content_type="application/javascript",
+        )
+
+    async def forward_tasks(request: web.Request) -> web.StreamResponse:
+        check_is_own_page(request)
+        action = request.headers.get("X-Task-Action")
+        headers = {"X-Task-Action": action} if action else {}
+        url = f"{tasks.rstrip('/')}{request.rel_url.raw_path}"
+        try:
+            # The states of the tasks are a stream that does not end.
+            async with ClientSession(timeout=ClientTimeout(total=None)) as client:
+                async with client.request(
+                    request.method, url, headers=headers, allow_redirects=False
+                ) as upstream:
+                    response = web.StreamResponse(status=upstream.status)
+                    response.content_type = upstream.content_type
+                    await response.prepare(request)
+                    async for piece in upstream.content.iter_any():
+                        await response.write(piece)
+                    return response
+        except ClientError as error:
+            raise web.HTTPBadGateway(text=str(error))
+
     app.router.add_get("/v1/realtime/capabilities", capabilities)
     app.router.add_get("/api/smplx_body", smplx_body)
     app.router.add_get("/v1/realtime", realtime)
@@ -172,6 +208,14 @@ def create_app(api_base: str) -> web.Application:
     app.router.add_get("/orb", index)
     # Note (ruoyu): aiohttp matches routes in the order they are added, so this must come before the static mount.
     app.router.add_get(r"/static/orb/{name:settings\.js|camera\.js}", shared_module)
+    if tasks:
+        app.router.add_get("/static/orb/config.js", config_with_tasks)
+        app.router.add_get("/tasks/events", forward_tasks)
+        app.router.add_post("/tasks/{id}/stop", forward_tasks)
+        app.router.add_post(
+            "/tasks/{id}/decide/{action:start|repeat|allow|deny}", forward_tasks
+        )
+        app.router.add_post("/tasks/{id}/voice/{action:detach|focus}", forward_tasks)
     app.router.add_static("/static/", FRONTEND)
     return app
 
@@ -182,5 +226,9 @@ if __name__ == "__main__":
     parser.add_argument("--api-base", default="http://127.0.0.1:8000")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--tasks", help="harness bridge, e.g. http://127.0.0.1:8801")
     args = parser.parse_args()
-    web.run_app(create_app(args.api_base.rstrip("/")), host=args.host, port=args.port)
+    app = create_app(args.api_base.rstrip("/"), args.tasks)
+    # An open page keeps its stream of tasks open; quitting does not wait a minute for it.
+    patience = 1 if args.tasks else 60
+    web.run_app(app, host=args.host, port=args.port, shutdown_timeout=patience)

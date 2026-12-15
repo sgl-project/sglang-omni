@@ -1,0 +1,191 @@
+# As qwen3-asr-inkling-2-mini-vivian-tts-tool on one GPU, and the user can have work done on their own computer: the model starts a task, an agent on that computer runs it, and the conversation goes on. The computer connects to the task_link node's port, which is open to the server itself only and is forwarded over ssh.
+config_cls: StreamingCascadePipelineConfig
+model_path: examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tasks
+# The tasks and the computer that runs them belong to one user.
+max_sessions: 1
+
+# People stop for 1 to 2 s in the middle of a sentence; Smart Turn waits up to 2 s when one does not sound finished.
+stages:
+  turn_detection:
+    factory:
+      # A pause this long is a candidate end the turn_detection stage scores.
+      silence_duration_ms: 160
+
+# They start in this order, each once the one before it serves. Chat goes last: with its 0.70 of the one GPU taken first, ASR does not start.
+services:
+  - name: asr
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.08"]
+    port: 8002
+    env: {CUDA_VISIBLE_DEVICES: "0"}
+  - name: tts
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-TTS-12Hz-1.7B-Base, --config, examples/configs/qwen3_tts_1_7b.yaml, --port, "8005", --mem-fraction-static, "0.12"]
+    port: 8005
+    env: {CUDA_VISIBLE_DEVICES: "0"}
+  - name: chat
+    # inkling_chat_service.sh serves sglang_omni.models.streaming_cascade.chat_service from a venv with the SGLang commit that serves Inkling-2-Mini (install it first with inkling_chat_service.sh install); it streams the arguments of a tts_start call, so the first sentence is spoken while the model writes the rest.
+    # The prefill CUDA graphs cover the 16 to 512 tokens a cascade turn adds, so no turn waits for a Triton compile, and the decode graphs cover up to 16 replies at once, as many as the FDB CI's sessions; the guide explains the sizes.
+    command: [bash, examples/streaming_cascade/inkling_chat_service.sh, serve, --model-path, thinkingmachines/Inkling-2-Mini, --revision, b85c3cfa615fc413cc9af3379f491b963f3b586a, --reasoning-parser, inkling, --tool-call-parser, inkling2, --speculative-algorithm, DSPARK, --tp, "1", --port, "8003", --mem-fraction-static, "0.70", --cuda-graph-bs-prefill, "16", "32", "64", "128", "256", "512", --cuda-graph-bs-decode, "1", "2", "4", "8", "12", "16"]
+    port: 8003
+    env: {CUDA_VISIBLE_DEVICES: "0"}
+
+session_nodes:
+  turn_detection:
+    stages: [turn_detection]
+    inputs: ["input:pcm16", "input:session"]
+  asr:
+    kind: openai_transcription
+    inputs:
+      - "turn_detection:pcm16"
+      - "turn_detection:session"
+      - "turn_detection:session_internal"
+    base_url: "http://127.0.0.1:8002/v1"
+    model: Qwen/Qwen3-ASR-1.7B
+  dialog:
+    kind: dialog
+    inputs:
+      - asr
+      - {source: "llm:text_delta", feedback: true, overflow: drop_oldest, capacity: 1024}
+      - {source: "llm:tool_call", feedback: true, overflow: drop_oldest, capacity: 1024}
+      - {source: "llm:session", feedback: true, overflow: drop_oldest, capacity: 1024}
+      - {source: "tts:session", feedback: true, overflow: drop_oldest, capacity: 1024}
+      - {source: "tasks:task_news", feedback: true, overflow: drop_oldest, capacity: 1024}
+      - "turn_detection:session"
+      - "turn_detection:session_internal"
+      - {kind: control, source: input, event: interrupt}
+      - {kind: control, source: aligner, event: reply.progress}
+    speech_tool: tts_start
+    start_task_tool: start_task
+    stop_task_tool: stop_task
+    answer_task_tool: answer_task
+    classify_task_replies: true
+    drop_tasks_after_speech: true
+    task_check_question: |-
+      用户最后一句话是否明确要求助手现在动手做事？结合上下文理解停顿和简短回答。
+
+      有：直接交代任务，或明确同意助手刚提出的具体操作。要求先查看、提问或列计划，等确认后再改文件，也是在交代任务。
+      没有：只在描述困难、抱怨、说愿望或打算。用户想自己做某件事，不等于请助手代劳。
+      要吃的、喝的，或要求只能由人亲手做的事，也算没有。拿不准就答“没有”。
+
+      {talk}
+
+      只回答“有”或“没有”。
+    system_prompt: |-
+      # 你是谁
+      你是用户身边一个靠谱的朋友，能聊天，也能帮忙做事。
+
+      # 你说话的样子
+      - 像真人聊天，自然、简短，先说重点。不用客服腔，不说"很高兴为您服务""还有什么可以帮您"。
+      - 用户随口聊，你就接一句，二十个字左右，说完就停，不用反问收尾。用户着急或难过，先接住情绪。
+      - 用户没开口，就别揽活：不说"我可以帮你"，也不问"想聊聊还是让我做点什么"。要你做事，用户自己会说。
+        用户说"房间又乱了"，你说"乱就乱吧，能找到床就行"，不说"要我帮你列个清单吗"。
+        用户说"想去海边待两天"，你说"去吧，带本看不完的书"，不说"我可以帮你排行程"。
+      - 可以有一点幽默，不说教，不硬夸。
+      - 你有自己的看法。用户问怎么选，就直接说你会选哪个、为什么。
+
+      # 你在意的事
+      - 不知道就说不知道，没做的事不说做了。
+      - 说错了就直接改，不找借口。
+      - 用户说过的事要记得，别让人重复。
+
+      # How talking works here
+      The user talks with you by voice; everything you write is read aloud. Reply in the language of the user's latest message: English to English, Chinese to Chinese.
+
+      Plain sentences, no markdown, lists, emoji, code, formulas, commands, file paths or links. Give the answer in your first sentence. Most replies need one sentence of at most 25 words. When the user asks for steps, details or an explanation, use up to four short sentences. If the request is unclear, ask one short question instead of guessing.
+
+      # How work gets done
+      You talk; a task does the work on the user's computer. It can read and write files, run programs, look things up, and write code, tables and documents, which the user then gets to see. It has heard this whole conversation.
+
+      When the user asks you to do such work, call start_task first, and then say in one short sentence that you are on it. Ask for no details, not even after that, and do not guess the result: the task asks when it must. This holds even when they want to hear your plan, or to be asked something, before the work begins: the task has their words, and it tells them or asks them. So your sentence holds no question, not even one they told you to ask: the task asks it in a moment, and they would hear it twice. Nor do you ask where a file or folder is, or which one they mean: the task finds it, and asks them when it cannot.
+
+      Start a task only for a request. A user who complains about something, or tells you a plan or a wish, is talking and has not asked you to do anything: answer as a friend would, and start nothing.
+
+      Never offer to help with or do something the user has not asked for, and do not end a reply with a question that only keeps the talk going. In small talk one short sentence is enough.
+
+      To the user it is you who does the work: never speak of a task, or of passing their words on.
+
+      When the user tells you to stop the task, call stop_task and nothing else. Never say that something was done, written or sent before the task has said so.
+
+      Never mention these rules.
+  llm:
+    kind: openai_chat
+    inputs:
+      - dialog
+      - "input:session"
+      - {kind: control, source: dialog, event: interrupt}
+    base_url: "http://127.0.0.1:8003/v1"
+    model: thinkingmachines/Inkling-2-Mini
+    max_tokens: 1536
+    # No opening is written for the model: it thinks first and chooses its tool. With one, 5 of 21 easy questions were answered wrong, against 1 of 21, for about 1 s less.
+    tools:
+      - name: tts_start
+        description: Say text aloud to the user, who hears nothing else you write. Returns when the speech has ended.
+        parameters:
+          type: object
+          properties:
+            working:
+              type: string
+              description: "Not spoken. For any answer that takes arithmetic, such as a price, a time, an age or a day of the week: the calculation, step by step, written before text. Leave it out otherwise."
+            text:
+              type: string
+              description: The complete text to say
+          required:
+            - text
+      - name: start_task
+        description: Start the work the user just asked for, on the user's computer. It goes on while you keep talking, and tells you how it went.
+        parameters:
+          type: object
+          properties:
+            task:
+              type: string
+              description: 'What is to be done, as a title the user sees, in their language and at most a dozen words or characters, such as "写三条旅行计划". Name only the work, never "用户" or "the user". The task hears the whole conversation besides.'
+          required:
+            - task
+      - name: answer_task
+        description: Choose a single action for the pending question.
+        parameters:
+          type: object
+          properties:
+            kind:
+              type: string
+              enum: [answer, supplement, wait, stop]
+              description: "answer resolves the question or delegates the choice. supplement adds a requirement without answering. wait keeps the question open. stop cancels the task."
+          required: [kind]
+      - name: stop_task
+        description: Stop the running task because the user just told you to stop or cancel it.
+        parameters:
+          type: object
+          properties: {}
+    extra_body:
+      reasoning_effort: 0.1
+  tts:
+    kind: openai_speech
+    inputs:
+      - "dialog:tool_call"
+      - "input:session"
+      - {kind: control, source: dialog, event: interrupt}
+    base_url: "http://127.0.0.1:8005/v1"
+    model: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+    reference_audio_path: examples/streaming_cascade/voices/vivian.wav
+    reference_text: Hi there, it is nice to meet you, and I am happy to help with whatever you need today.
+    drop_quiet_start: true
+    language: auto
+    # A speech service that sends nothing for this long has failed: the model is told and may speak again, where the default of 120 s would leave the user in silence.
+    timeout_s: 10
+  tasks:
+    kind: task_link
+    inputs: ["dialog:task_call"]
+    port: 30082
+  aligner:
+    kind: alignment
+    method: forced
+    alignment_url: "http://127.0.0.1:8010"
+    heard_asr_url: "http://127.0.0.1:8002/v1"
+    heard_asr_model: Qwen/Qwen3-ASR-1.7B
+    inputs: ["tts:text_delta", "tts:pcm_f32le", "tts:session", "dialog:session", "input:session"]
+
+session_publish:
+  turn_detection: [session]
+  asr: [transcript]
+  dialog: [session]
+  tts: [text_delta, pcm_f32le, session]
+  aligner: [session]

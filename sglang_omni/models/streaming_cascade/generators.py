@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Annotated, Literal
 
 import httpx
@@ -53,6 +53,10 @@ if TYPE_CHECKING:
 else:
     pass
 
+logger = logging.getLogger(__name__)
+TASK_CHECK_WAIT_S = 2.0
+NOT_ASKED_NOTE = "[You were about to start a task, but the user has not asked for work you can do on their computer, so nothing was started. Do not mention this, do not offer to do anything and do not say that you will. Just answer what the user said.]"
+UNSURE_NOTE = "[You were about to start a task, but it could not be made sure that the user wants one, so nothing was started. Ask the user in one short sentence whether you should do it now, and do not say that you are on it.]"
 # The request fields this kind sets itself; `extra_body` adds others.
 CHAT_REQUEST_FIELDS = frozenset(
     {
@@ -234,22 +238,25 @@ class OpenAIChatGenerator(Replier):
             if control_type(chunk) == PREFETCH:
                 await self.drop_prefetch()
                 messages = messages_of(chunk)
+                without_tools = chunk.payload.get("without_tools", ())
                 tool_choice = chunk.payload.get("tool_choice")
                 self.prefetched = Prefetch(
-                    self.request_body(messages, tool_choice),
-                    self.complete(messages, tool_choice),
+                    self.request_body(messages, tool_choice, without_tools),
+                    self.complete(messages, tool_choice, without_tools),
                 )
             elif control_type(chunk) == EARLY_TRANSCRIPT_WITHDRAWN:
                 await self.drop_prefetch()
             elif chunk.format == MESSAGES:
                 await replies.finish()
                 messages = messages_of(chunk)
+                without_tools = chunk.payload.get("without_tools", ())
                 tool_choice = chunk.payload.get("tool_choice")
                 prefetched = self.prefetched
                 if (
                     prefetched is not None
                     and prefetched.error is None
-                    and prefetched.body == self.request_body(messages, tool_choice)
+                    and prefetched.body
+                    == self.request_body(messages, tool_choice, without_tools)
                 ):
                     self.prefetched = None
                 else:
@@ -263,6 +270,8 @@ class OpenAIChatGenerator(Replier):
                         chunk_language(chunk),
                         emit,
                         tool_choice,
+                        without_tools,
+                        chunk.payload.get("task_check"),
                         None if prefetched is None else prefetched.stream(),
                     ),
                 )
@@ -294,6 +303,8 @@ class OpenAIChatGenerator(Replier):
         language: str | None,
         emit: ChunkEmitter,
         tool_choice: str | None = None,
+        without_tools: Sequence[str] = (),
+        task_check: dict[str, str] | None = None,
         choices: AsyncIterator[ChatChoice] | None = None,
     ) -> None:
         """Stream the reply's text deltas, each carrying the user's language and the style the last tag named for the synthesizer; a completion that called tools ends in their tool_call chunk and leaves the turn to the node that reads it, any other in turn.done. Either end carries REPLY_TRUNCATED when the completion stopped at max_tokens."""
@@ -309,7 +320,9 @@ class OpenAIChatGenerator(Replier):
         names: dict[int, str] = {}
         arguments: dict[int, list[str]] = {}
         is_truncated = False
-        async for choice in choices or self.complete(messages, tool_choice):
+        async for choice in choices or self.complete(
+            messages, tool_choice, without_tools
+        ):
             delta = choice.delta
             if choice.finish_reason == "length":
                 is_truncated = True
@@ -375,6 +388,8 @@ class OpenAIChatGenerator(Replier):
             emit(text_chunk(partial_tag, turn, language, style))
         else:
             pass
+        # Only a leading start can be checked. Ignore late or explicitly disabled starts.
+        start_tool = task_check["tool"] if task_check else None
         calls = [
             ToolCall(
                 id=ids.get(index, f"call_{turn}_{index}"),
@@ -382,16 +397,51 @@ class OpenAIChatGenerator(Replier):
                 arguments=parse_arguments("".join(arguments.get(index, []))),
             )
             for index, name in sorted(names.items())
+            if name != start_tool or (index == 0 and name not in without_tools)
         ]
-        if calls:
+        is_start = bool(calls) and calls[0].name == start_tool
+        is_asked = not is_start or await self.is_work_asked(task_check["question"])
+        if not is_asked:
+            # What else the model wrote goes too: it may have said that it is on it.
+            note = UNSURE_NOTE if is_asked is None else NOT_ASKED_NOTE
+            messages = [*messages, ChatMessage(role="user", content=note)]
+            without_tools = [*without_tools, calls[0].name]
+            await self.reply(
+                messages, turn, language, emit, tool_choice, without_tools, task_check
+            )
+        elif calls:
             emit(tool_call_chunk(calls, turn, is_truncated=is_truncated))
         elif is_truncated:
             emit(control_chunk(TURN_DONE, turn=turn, **{REPLY_TRUNCATED: True}))
         else:
             emit(control_chunk(TURN_DONE, turn=turn))
 
+    async def is_work_asked(self, question: str) -> bool | None:
+        """The model's yes or no to the question; None when neither came in time."""
+        tools = [tool.name for tool in self.config.tools]
+        messages = [ChatMessage(role="user", content=question)]
+        answer = ""
+        try:
+            async with asyncio.timeout(TASK_CHECK_WAIT_S):
+                async for choice in self.complete(messages, None, tools):
+                    if (
+                        choice.finish_reason not in (None, "stop")
+                        or choice.delta.tool_calls
+                    ):
+                        return None
+                    else:
+                        answer += choice.delta.content or ""
+        except (TimeoutError, httpx.HTTPError, RuntimeError) as error:
+            logger.warning(f"no task is started, its check failed: {error!r}")
+            return None
+        else:
+            return {"有": True, "没有": False}.get(answer.strip(" \n。."))
+
     def request_body(
-        self, messages: list[ChatMessage], tool_choice: str | None = None
+        self,
+        messages: list[ChatMessage],
+        tool_choice: str | None = None,
+        without_tools: Sequence[str] = (),
     ) -> dict[str, object]:
         message_dicts = []
         for message in messages:
@@ -424,13 +474,14 @@ class OpenAIChatGenerator(Replier):
             )
         else:
             pass
-        if self.config.tools:
+        if any(tool.name not in without_tools for tool in self.config.tools):
             body["tools"] = [
                 {
                     "type": "function",
                     "function": tool.model_dump(exclude_none=True),
                 }
                 for tool in self.config.tools
+                if tool.name not in without_tools
             ]
         else:
             pass
@@ -449,13 +500,16 @@ class OpenAIChatGenerator(Replier):
         return {**body, **self.config.extra_body}
 
     async def complete(
-        self, messages: list[ChatMessage], tool_choice: str | None = None
+        self,
+        messages: list[ChatMessage],
+        tool_choice: str | None = None,
+        without_tools: Sequence[str] = (),
     ) -> AsyncIterator[ChatChoice]:
         finished = False
         async with self.client.stream(
             "POST",
             f"{self.config.base_url.rstrip('/')}/chat/completions",
-            json=self.request_body(messages, tool_choice),
+            json=self.request_body(messages, tool_choice, without_tools),
         ) as response:
             response.raise_for_status()
             async for line in response.aiter_lines():

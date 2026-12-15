@@ -3625,6 +3625,7 @@ async def test_the_dialog_keeps_the_heard_sentences_and_the_heard_prefix_of_the_
         "qwen3-asr-qwen3-tts-vivian",
         "qwen3-asr-qwen3-tts-vivian-dflash",
         "qwen3-asr-inkling-2-mini-vivian-tts-tool",
+        "qwen3-asr-inkling-2-mini-vivian-tasks",
         "qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu",
         "qwen3-asr-qwen3.8-27b-vivian-screen",
         "qwen3-asr-qwen3.8-27b-vivian-styles",
@@ -4457,7 +4458,7 @@ async def test_an_untagged_short_utterance_asks_for_the_configured_language(
 async def test_chat_deltas_carry_the_language_of_their_messages():
     generator = build({"kind": "openai_chat", **HTTP_SERVICE})
 
-    async def complete(messages, tool_choice):
+    async def complete(*_):
         for content in ("1, ", "2."):
             yield ChatChoice(delta=ChatDelta(content=content))
 
@@ -4509,7 +4510,7 @@ async def test_a_style_tag_leaves_the_reply_text_and_picks_the_recording_of_the_
     generator = build(graph.node("llm").component.model_dump())
     generator.place(graph, "llm")
 
-    async def complete(messages, tool_choice):
+    async def complete(*_):
         for content in (
             "[Che",
             "erful]",
@@ -4656,7 +4657,7 @@ async def test_a_clear_utterance_uses_its_recognized_language_for_speech():
 
     async def complete(
         prompt_messages: list[ChatMessage],
-        tool_choice: object,
+        *_: object,
     ) -> AsyncIterator[ChatChoice]:
         assert prompt_messages[-1].content == "Quel temps fait-il aujourd'hui ?"
         yield ChatChoice(delta=ChatDelta(content="Il fait 25 degrés aujourd’hui."))

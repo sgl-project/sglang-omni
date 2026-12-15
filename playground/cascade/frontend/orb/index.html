@@ -67,7 +67,7 @@
     .icon-btn svg { width: 19px; height: 19px; }
 
     /* Stage */
-    .stage { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 8px 16px; min-height: 0; }
+    .stage { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; --gap: 28px; gap: var(--gap); padding: 8px 16px; min-height: 0; }
     .orb { position: relative; flex: none; width: min(58vw, 38dvh, 280px); aspect-ratio: 1; border: 0; padding: 0; background: none; cursor: pointer; border-radius: 50%; }
     .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .motion-view { flex: none; width: min(92vw, 640px, 60dvh); aspect-ratio: 1; pointer-events: none; }
@@ -87,6 +87,32 @@
     .caption[data-below="true"] { --below: 1.2em; }
     .caption[data-fade="true"] { opacity: .3; }
     .caption .pending { color: var(--faint); }
+    /* Tasks: a card when one starts, asks or has ended, and a strip with its time and Stop in between. The empty list takes no room, not even a gap. */
+    .tasks { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; margin-top: calc(-1 * var(--gap)); width: min(440px, 100%); max-height: 38dvh; overflow-y: auto; }
+    .tasks[data-live="false"] { opacity: .45; }
+    .task-row { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; margin-top: 14px; padding: 4px 10px 4px 18px; overflow: hidden; border-radius: 22px; background: var(--btn); font-size: .9rem; line-height: 1.5; }
+    .task-row > div { padding-block: 8px; }
+    .task-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: .8rem; }
+    .task-more { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: all 450ms ease; animation: unfold 450ms ease; }
+    .task-more > div { min-height: 0; overflow: hidden; }
+    .task-row:is([data-card], :not([data-state="working"])) .task-more { grid-template-rows: 1fr; opacity: 1; visibility: visible; }
+    @keyframes unfold { from { grid-template-rows: 0fr; opacity: 0; } }
+    .task-row[data-state="ended"] :is(time, button) { display: none; }
+    /* In a low window the list scrolls: the task with the Stop button stays in sight. */
+    .task-row[data-state="ended"] { order: 1; }
+    .task-line, .task-progress { overflow-wrap: anywhere; }
+    .task-options { margin: 4px 0 0; padding-inline-start: 1.4em; }
+    .task-options:empty { display: none; }
+    .task-options li::marker { color: var(--accent); }
+    .task-row time { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+    .task-request { grid-column: 1 / -1; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.5 ui-monospace, monospace; }
+    .task-controls { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .task-controls:empty, .task-request:empty { display: none; }
+    .task-controls button { padding: 6px 12px; border-radius: 16px; border: 1px solid var(--border); background: var(--btn); cursor: pointer; }
+    .task-controls button:hover { background: var(--btn-hover); }
+    .task-controls .confirm { background: var(--primary); color: var(--primary-text); }
+    .task-controls .confirm:hover { background: var(--accent); }
+    .task-row button:disabled { opacity: .3; cursor: default; }
     .screen {
       width: min(560px, 100%); margin: -12px 0 0; padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 4px;
       border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); text-align: left;
@@ -101,6 +127,10 @@
       font: .95rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
     }
     .screen[data-earlier="true"] .screen-text { opacity: .4; }
+    /* With tasks above it the card gives way, so that it never covers the call's buttons. */
+    .tasks:is([data-live="true"], [data-live="false"]) ~ .screen { flex: 0 9 auto; min-height: 88px; }
+    .tasks:is([data-live="true"], [data-live="false"]) ~ .screen .screen-text { min-height: 0; }
+    @media (prefers-reduced-motion: reduce) { .task-more { transition: none; animation: none; } }
     .warning {
       position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: min(520px, calc(100% - 32px));
       padding: 10px 14px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); border: 1px solid var(--border);
@@ -205,6 +235,22 @@
     </button>
     <div id="statusLine" class="status-line" aria-live="polite"></div>
     <p id="caption" class="caption" aria-live="polite"></p>
+    <div id="taskList" class="tasks" aria-live="polite"></div>
+    <template id="taskRow">
+      <div class="task-row">
+        <div>
+          <div class="task-title"></div>
+          <div class="task-progress"></div>
+          <div class="task-more"><div><div class="task-line"></div><ol class="task-options"></ol></div></div>
+        </div>
+        <time aria-live="off"></time>
+        <button class="icon-btn" type="button" title="Stop" aria-label="Stop">
+          <svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+        </button>
+        <pre class="task-request"></pre>
+        <div class="task-controls"></div>
+      </div>
+    </template>
     <section id="screen" class="screen" aria-label="On screen" hidden>
       <div class="screen-bar">
         <span class="screen-earlier">From an earlier reply</span>

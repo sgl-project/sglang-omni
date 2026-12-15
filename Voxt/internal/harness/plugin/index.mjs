@@ -12,13 +12,75 @@
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { relative } from 'node:path';
 
 export const name = 'voxt-host';
-export const inject = ['agents', 'permissionPresets'];
+export const inject = ['agents', 'permissionPresets', 'fs', 'tools'];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The SDK already confines ordinary file edits to the workspace and asks
+// before widening access. Its workspace policy still permits shell commands
+// and file removal. Route these through the same one-call approval channel.
+const direct = new Set([
+  'read', 'read_image', 'glob', 'grep', 'edit', 'write', 'web_search', 'web_fetch',
+  'todo_write', 'ask_user_question', 'present', 'skill', 'get_goal', 'create_goal', 'update_goal',
+  'subagent', 'subagent_fork', 'list_agents', 'list_subagent_models', 'send_message', 'wait_agent',
+  'job_list', 'job_output', 'job_kill', 'schedule_list', 'schedule_view',
+]);
+
+export function requiresApproval({ name, arguments: args }) {
+  if (name === 'apply_patch') {
+    if (typeof args?.input !== 'string') return true;
+    return args.input.split('\n').some((line) => /^\p{White_Space}*\*\*\* (Delete File|Move to):/u.test(line));
+  }
+  // Newly introduced tools must not inherit permission to run commands.
+  return !direct.has(name);
+}
+
 export function apply(ctx, { socket: path }) {
+  const cwd = process.cwd();
+  const approvals = process.env.DSH_PERMISSION_MODE === 'workspace-write';
+  let reviewing = false;
+  let confined = false;
+  // Each process serves one conversation, including all of its subagents.
+  let readOnly = false;
+  const refused = 'The user declined or a backup failed. Do not make changes. Explain what stopped.';
+  if (approvals) {
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      const decision = await next();
+      if (!reviewing) return decision;
+      const { name, agent, arguments: args } = exec;
+      if (readOnly && (!direct.has(name) || name === 'write' || name === 'edit')) return { kind: 'deny', reason: refused };
+      if (decision.kind !== 'allow') return decision;
+      if (confined && (name === 'write' || name === 'edit') && typeof args?.file_path === 'string') {
+        const file = relative(cwd, args.file_path);
+        if (file === '..' || file.startsWith('../')) return { kind: 'deny', reason: 'Choose a file inside the task folder.' };
+      }
+      if (!requiresApproval(exec)) return decision;
+      // The pinned SDK prompts for this exact escalation in the tool body.
+      if ((name === 'bash' || name === 'apply_patch') && args?.sandbox_permissions === 'danger-full-access'
+        && ctx.get('sandboxPolicy')?.resolve({ session: agent?.session }).mode === 'workspace-write') return decision;
+      if (name === 'bash' && confined) {
+        // macOS refuses to nest another sandbox inside the host's sandbox.
+        return { kind: 'deny', reason: 'Nested sandbox unavailable. Request approval for this command with sandbox_permissions: danger-full-access and a justification. The outer sandbox remains active.' };
+      }
+      return { kind: 'ask' };
+    }, { prepend: true });
+    for (const operation of ['write', 'edit', 'delete']) {
+      ctx.on('fs/' + operation + '-intent', async (target, actor, next) => {
+        const intent = await next();
+        if (!reviewing) return intent;
+        if (readOnly) throw Error(refused);
+        if (confined || actor?.name === 'apply_patch') {
+          const file = relative(cwd, ctx.fs.processPath(target));
+          if (file === '..' || file.startsWith('../')) throw Error('Choose a file inside the task folder.');
+        }
+        return intent;
+      }, { prepend: true });
+    }
+  }
+
   // An agent, its subagents, and theirs: a session names the one that started it.
   const family = (agent) => {
     const all = [agent];
@@ -56,6 +118,16 @@ export function apply(ctx, { socket: path }) {
   };
 
   const answer = async ({ method, sessionId, text }) => {
+    if (method === 'review-turn') {
+      reviewing = approvals;
+      confined = text === 'confined';
+      readOnly = false;
+      return { ok: reviewing };
+    }
+    if (method === 'declined') {
+      readOnly = true;
+      return { ok: reviewing };
+    }
     const agent = ctx.agents.get(sessionId);
     if (!agent) return { ok: false, error: 'no such session' };
     const was = agent.status;

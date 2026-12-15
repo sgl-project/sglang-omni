@@ -101,7 +101,7 @@ class AssistantToolCall(BaseModel):
 
 
 class ChatMessage(BaseModel):
-    """One history entry; uncertain marks an assistant reply cut where the listener may have heard part of the next sentence, is_cut an assistant reply the listener cut before its end, and style_starts the offsets in an assistant reply where a style the model named begins. None of these fields goes into the request; is_cut and style_starts change how the prompt shows the reply. An assistant entry that called tools carries them in tool_calls, and a tool entry answers the call named by tool_call_id. A user entry may carry the camera frame of its utterance as a data URL in image_url."""
+    """One history entry; uncertain marks an assistant reply cut where the listener may have heard part of the next sentence, is_cut an assistant reply the listener cut before its end, and style_starts the offsets in an assistant reply where a style the model named begins. said holds what the user said in a user entry, one text per utterance; an entry that only shows the model a task's news has none. None of these fields goes into the request; is_cut and style_starts change how the prompt shows the reply. An assistant entry that called tools carries them in tool_calls, and a tool entry answers the call named by tool_call_id. A user entry may carry the camera frame of its utterance as a data URL in image_url."""
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str = ""
@@ -111,6 +111,7 @@ class ChatMessage(BaseModel):
     uncertain: bool = False
     is_cut: bool = False
     style_starts: list[tuple[int, str]] = Field(default_factory=list)
+    said: list[str] = Field(default_factory=list)
 
 
 def control_chunk(
@@ -240,13 +241,24 @@ def messages_chunk(
     turn: int,
     language: str | None = None,
     tool_choice: str | None = None,
+    without_tools: list[str] | None = None,
+    task_check: dict[str, str] | None = None,
     origin_group_id: int | None = None,
 ) -> TimedChunk:
+    """A prompt for a generator; without_tools names those of its tools this prompt does not offer, and task_check the tool it calls only once the model has said yes to a question."""
     payload = with_language(
         {"messages": [message_dict(message) for message in messages]}, language
     )
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
+    else:
+        pass
+    if without_tools:
+        payload["without_tools"] = without_tools
+    else:
+        pass
+    if task_check is not None:
+        payload["task_check"] = task_check
     else:
         pass
     if origin_group_id is not None:
@@ -266,7 +278,7 @@ def messages_chunk(
 
 def message_dict(message: ChatMessage) -> dict[str, object]:
     return message.model_dump(
-        exclude_none=True, exclude={"uncertain", "is_cut", "style_starts"}
+        exclude_none=True, exclude={"uncertain", "is_cut", "style_starts", "said"}
     )
 
 

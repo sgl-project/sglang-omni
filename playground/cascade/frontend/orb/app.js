@@ -6,6 +6,7 @@ import { SMPLH_FLAME_MOTION, MotionView, smplhFlameMotionRenderer } from "./smpl
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
+import { Tasks, clock } from "./tasks.js";
 
 const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
@@ -26,7 +27,7 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "screen", "screenText", "screenCopy", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "motionView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "taskList", "taskRow", "screen", "screenText", "screenCopy", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "motionView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -77,6 +78,9 @@ let serverUp = null;
 let sessionStart = null;
 let muted = false;
 let mutedResponse = false;
+// The card keeps what a task showed until a reply shows something new.
+let taskScreen = null;
+let replyScreen = "";
 // Quiet output heard since a local interrupt; enough of it ends the mute.
 let mutedQuietMs = 0;
 // A response is open but has not produced audio yet.
@@ -93,6 +97,9 @@ const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "
 // replies: the captions and conversation.item.truncate follow audio playback, so without audio the caption stays faint
 // and a barge-in truncates at 0 ms.
 const settings = new Settings(ui, { capabilitiesUrl, defaultInstructions: window.DEMO_INSTRUCTIONS || "", offersTextOnly: false });
+const tasks = new Tasks({ list: ui.taskList, template: ui.taskRow, show: showTaskScreen, markEarlier: markTaskEarlier, warn });
+// Only a page whose server passes /tasks on to a harness bridge has tasks.
+if (window.DEMO_TASKS) tasks.open();
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 
 // Deployment-specific text comes from config.js, so one page serves any duplex model.
@@ -210,7 +217,7 @@ function tick() {
   if (isOpen() && sessionStart !== null) {
     const elapsedSeconds = Math.floor((performance.now() - sessionStart) / 1000);
     const shownSeconds = SESSION_CAP_S === null ? elapsedSeconds : Math.max(0, SESSION_CAP_S - elapsedSeconds);
-    label = `${Math.floor(shownSeconds / 60)}:${String(shownSeconds % 60).padStart(2, "0")}`;
+    label = clock(shownSeconds);
     pill = "live";
     if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
@@ -235,7 +242,8 @@ function tick() {
   }
   ui.statusText.textContent = label;
   ui.statusPill.dataset.state = pill;
-  ui.hint.textContent = isOpen() && sessionStart !== null ? "Just talk. Interrupt it any time by speaking." : "";
+  ui.hint.textContent = tasks.notice || (isOpen() && sessionStart !== null ? "Just talk. Interrupt it any time by speaking." : "");
+  tasks.tick();
 }
 
 async function pollStatus() {
@@ -265,8 +273,7 @@ function renderTranscript() {
     ui.transcript.innerHTML = '<p class="empty">What the model says will appear here.</p>';
     ui.caption.textContent = "";
     delete ui.caption.dataset.key;
-    ui.screen.hidden = true;
-    ui.screenText.textContent = "";
+    renderHeard();
     return;
   }
   ui.transcript.replaceChildren(...paragraphs.map((line) => {
@@ -278,10 +285,29 @@ function renderTranscript() {
   renderHeard();
 }
 
+function showTaskScreen(text) {
+  // Display and copy the same code. Leave prose and multiple blocks intact.
+  const block = /^```[^`\r\n]*\r?\n([\s\S]*?)\r?\n```[ \t]*(?:\r?\n)?$/.exec(text);
+  if (block && !/^[ \t]*```/m.test(block[1])) text = block[1];
+  taskScreen = { text, earlier: false };
+  renderHeard();
+}
+
+function markTaskEarlier() {
+  if (!taskScreen || taskScreen.earlier) return;
+  taskScreen.earlier = true;
+  renderHeard();
+}
+
 // The caption shows the latest reply, the part already heard set apart from the rest; a cut reply keeps only the heard part.
 // The screen shows the blocks a played progress point has passed, so it follows playback too. An earlier reply's blocks stay for follow-up questions, dimmed so that a newer reply without blocks never seems to own them.
 function renderHeard() {
-  const screen = session ? session.screen : { text: "", earlier: false };
+  let screen = session ? session.screen : { text: "", earlier: false };
+  if (screen.text && !screen.earlier && screen.text !== replyScreen) {
+    replyScreen = screen.text;
+    taskScreen = null;
+  }
+  if (taskScreen) screen = taskScreen;
   ui.screen.hidden = !screen.text;
   ui.screen.dataset.earlier = String(screen.earlier);
   if (ui.screenText.textContent !== screen.text) ui.screenText.textContent = screen.text;
@@ -447,6 +473,9 @@ async function connect() {
   stopCamera();
   sessionStart = null;
   muted = false;
+  taskScreen = null;
+  replyScreen = "";
+  tasks.startOver();
   session = null;
   renderTranscript();
   warn("");
@@ -487,7 +516,9 @@ async function connect() {
     activeSocket.addEventListener("message", (message) => {
       eventChain = eventChain.then(async () => {
         if (socket !== activeSocket) return;
-        activeSession.handle(JSON.parse(message.data));
+        const event = JSON.parse(message.data);
+        activeSession.handle(event);
+        if (event.type === "input_audio_buffer.speech_started") tasks.moveOn();
       }).catch((error) => warn(`Server event: ${error.message}`));
     });
     activeSocket.addEventListener("error", () => {

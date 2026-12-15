@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { CameraControl } from "../../../realtime/frontend/orb/camera.js";
+import { clock as formatClock } from "./tasks.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
 import { MotionView, PLAYOUT_DELAY_MS, SMPLH_FLAME_MOTION, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
@@ -27,6 +28,8 @@ function createApp(sessionOptions, capabilities = null, pageConfig = {}) {
   const documentListeners = {};
   const context = vm.createContext({
     DuplexSession,
+    clock: formatClock,
+    Tasks: class { notice = ""; tick() {} startOver() {} moveOn() { this.moved = true; } },
     drawsPluginFormat,
     registerPluginRenderer,
     ReplyMediaGate,
@@ -133,6 +136,7 @@ function createApp(sessionOptions, capabilities = null, pageConfig = {}) {
     },
     connect: () => vm.runInContext("connect()", context),
     settled: () => vm.runInContext("eventChain", context),
+    element: (id) => elements.get(id),
   };
 }
 
@@ -201,6 +205,19 @@ test("the card's copy button copies the blocks alone, not the card's label or th
   assert.equal(app.run("ui.screenCopy.textContent"), "Copied");
 });
 
+test("task output copies a single fenced block without its delimiters and preserves mixed results", () => {
+  const app = createApp({});
+  const code = "  print('你好')  \n\n  pass";
+  const block = "```python\n" + code + "\n```";
+  const copy = (result) => app.run(`showTaskScreen(${JSON.stringify(result)}); ui.screenCopy.listeners.click()`);
+  copy(block);
+  assert.equal(app.element("screenText").textContent, code);
+  copy("```\r\n  echo hi\r\n```\r\n");
+  const mixed = ["Before\n" + block, block + "\nAfter", block + "\n\n" + block, "```py\nx"];
+  mixed.forEach(copy);
+  assert.deepEqual(app.copied, [code, "  echo hi", ...mixed]);
+});
+
 test("the mute button shows the slashed microphone only while muted", () => {
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
   const micIcons = () => [...app.run('[ui.micOn.attributes.has("hidden"), ui.micOff.attributes.has("hidden")]')];
@@ -236,6 +253,32 @@ test("the page sends only output_modalities while the panel is empty and the cho
     audio: { input: { turn_detection: { type: "semantic_vad", eagerness: "high" } } },
     sglang: { sampling: { temperature: 0.2, max_new_tokens_per_unit: 128 } },
   });
+});
+
+test("the card keeps what came last, from a reply or a task, until a reply shows something new", () => {
+  const app = createApp({});
+  const card = () => [app.element("screenText").textContent, app.element("screen").hidden, app.element("screen").dataset.earlier];
+  app.run('session = { screen: { text: "a reply", earlier: false } }; renderHeard(); showTaskScreen("a script"); renderHeard()');
+  assert.deepEqual(card(), ["a script", false, "false"]);
+  app.run('session.screen = { text: "a reply", earlier: true }; renderHeard()');
+  assert.deepEqual(card(), ["a script", false, "false"], "an earlier reply's blocks do not take the place of a later result");
+  app.run('markTaskEarlier()');
+  assert.deepEqual(card(), ["a script", false, "true"]);
+  app.run('showTaskScreen("new code")');
+  assert.deepEqual(card(), ["new code", false, "false"]);
+  app.run('session.screen = { text: "a newer reply", earlier: false }; renderHeard()');
+  assert.deepEqual(card(), ["a newer reply", false, "false"]);
+});
+
+test("a new conversation starts without the last one's task result, and speaking moves the tasks on", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  app.run('showTaskScreen("from the conversation before")');
+  const { socket } = await firstSessionUpdate(app);
+  assert.equal(app.element("screen").hidden, true);
+  assert.equal(app.run("tasks.moved"), undefined);
+  socket.receive({ type: "input_audio_buffer.speech_started" });
+  await app.settled();
+  assert.equal(app.run("tasks.moved"), true);
 });
 
 test("a page whose server offers the ELLSA 2 motion port requests the body when it opens, and a page without the port requests none", async (t) => {

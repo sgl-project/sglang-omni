@@ -7,8 +7,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from sglang_omni.admission import QueueFullError
+from sglang_omni.client.client import Client
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.qwen3_omni.session_node import SESSION_PORTS as QWEN3_OMNI_PORTS
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
@@ -46,6 +49,7 @@ from sglang_omni.proto.streams import (
     ImagePort,
     SessionPorts,
 )
+from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
@@ -65,6 +69,7 @@ from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.session_bridge import SessionBridge, capabilities_of
 from sglang_omni.serve.realtime.session_deployment import build_realtime_deployment
 from sglang_omni.serve.realtime.types import ProtocolError, RuntimeLimits, Unit
+from tests.unit_test.fixtures.realtime_fakes import HealthCoordinator
 from tests.unit_test.fixtures.session_client import PORTS, FakeSessionClient
 
 BRIDGE_LOGGER_NAME = "sglang_omni.serve.realtime.session_bridge"
@@ -160,6 +165,30 @@ def cascade_profile(profile_name: str) -> StreamingCascadePipelineConfig:
     ).config
     assert isinstance(config, StreamingCascadePipelineConfig)
     return config
+
+
+@pytest.mark.parametrize(
+    ("profile", "origin", "allowed"),
+    [
+        ("qwen3-asr-inkling-2-mini-vivian-tasks", "https://example.org", False),
+        ("qwen3-asr-inkling-2-mini-vivian-tasks", None, True),
+        ("qwen3-asr-inkling-2-mini-vivian-tts-tool", "https://example.org", True),
+    ],
+)
+def test_only_task_profiles_require_a_proxy_for_browser_audio(profile, origin, allowed):
+    deployment = build_realtime_deployment(
+        FakeSessionClient(), cascade_profile(profile)
+    )
+    app = create_app(Client(HealthCoordinator(True)), realtime_deployment=deployment)
+    headers = {"Origin": origin} if origin else {}
+    connection = TestClient(app).websocket_connect("/v1/realtime", headers=headers)
+    if allowed:
+        with connection as websocket:
+            assert websocket.receive_json()["type"] == "session.created"
+    else:
+        with pytest.raises(WebSocketDisconnect) as rejected, connection:
+            pytest.fail("accepted direct browser audio")
+        assert rejected.value.code == 1008
 
 
 def test_deployment_capability_requires_an_audio_reply_without_plugin_streams() -> None:

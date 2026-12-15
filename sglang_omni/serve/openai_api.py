@@ -1886,7 +1886,8 @@ def register_realtime(app: FastAPI) -> None:
                 realtime_unavailable_response("connection capacity exhausted")
             )
         elif deployment is not None and (
-            "session_id" in websocket.query_params
+            (not deployment.allow_browser_connections and "origin" in websocket.headers)
+            or "session_id" in websocket.query_params
             or websocket.query_params.get("model", model_name) != model_name
         ):
             await websocket.close(code=1008)

@@ -146,7 +146,11 @@ def backends(request, backend_requests, tentative_tts_gate):
             else:
                 received_messages.append(request["messages"])
             if scenario.startswith("speech_tool"):
-                self.call_speech_tool(request["messages"])
+                names = [tool["function"]["name"] for tool in request["tools"]]
+                if "start_task" in names and request["messages"][-1]["role"] == "user":
+                    self.call_start_task()
+                else:
+                    self.call_speech_tool(request["messages"])
                 return
             else:
                 pass
@@ -184,6 +188,15 @@ def backends(request, backend_requests, tentative_tts_gate):
             ):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
             self.event({"delta": {}, "finish_reason": "tool_calls"})
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        def call_start_task(self) -> None:
+            call = {
+                "index": 0,
+                "id": f"call_{len(received_messages)}",
+                "function": {"name": "start_task", "arguments": '{"task": "notes"}'},
+            }
+            self.event({"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"})
             self.wfile.write(b"data: [DONE]\n\n")
 
         def event(self, choice: dict) -> None:
