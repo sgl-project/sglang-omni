@@ -82,7 +82,7 @@ func TestMeetingSpeakersChoiceFollowsMTD(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	mtd := []local.Model{{ID: models.ASRMoss, Name: "MOSS-Transcribe-Diarize"}}
 	on := settingsMeetingStateInput{Meeting: settings.Meeting{Speakers: true}, ReadyASR: mtd}
-	if got := buildSettingsMeetingViewState(translator, on).Speakers.Value; got != "On: Speaker 1–4 labels" {
+	if got := buildSettingsMeetingViewState(translator, on).Speakers.Value; got != "On: label speakers" {
 		t.Fatalf("MTD installed, on: %q", got)
 	}
 	on.ReadyASR = nil

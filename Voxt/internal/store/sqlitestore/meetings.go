@@ -76,7 +76,9 @@ func (r *meetingsRepo) UpdateMeeting(ctx context.Context, m store.Meeting) error
 	}
 	res, err := r.db.Execute(ctx,
 		`UPDATE meetings SET id = ?, created_at = ?, ended_at = ?, status = ?, mode = ?, title = ?, duration_ms = ?,
-asr_model = ?, diar_model = ?, llm_model = ?, speakers = ?, summary = ?, chat = ?, audio = ?, audio_until = ?
+asr_model = ?, diar_model = ?, llm_model = ?,
+speakers = CASE WHEN status = 'recording' THEN json_patch(?, speakers) ELSE speakers END,
+summary = ?, chat = ?, audio = ?, audio_until = ?
 WHERE seq = ?`,
 		m.ID, m.CreatedAt.UnixMilli(), ms(m.EndedAt), string(m.Status), string(m.Mode), m.Title, m.DurationMS,
 		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.Seq)
