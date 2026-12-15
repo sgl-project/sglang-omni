@@ -65,3 +65,19 @@ func TestCleanWhen(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskApprovalDefaultAndOptOut(t *testing.T) {
+	s, err := Migrate([]byte(`{"features":{"tasksOn":false}}`))
+	if err != nil || !s.Features.TaskAsk || s.Features.TasksOn || s.Features.TaskTold {
+		t.Fatalf("missing approval preference: %v, %v", s.Features, err)
+	}
+	s.Features.TaskAsk = false
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Migrate(b)
+	if err != nil || got.Features.TaskAsk {
+		t.Fatalf("explicit opt-out lost: %v", err)
+	}
+}

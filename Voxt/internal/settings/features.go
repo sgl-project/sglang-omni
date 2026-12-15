@@ -34,7 +34,7 @@ type Features struct {
 	// TaskAsk: a task asks before it writes outside TaskDir. Off, the
 	// default: it asks for nothing and can change or delete anything the
 	// user's account can.
-	TaskAsk    bool `json:"taskAsk,omitempty"`
+	TaskAsk    bool `json:"taskAsk"`
 	TaskBackup bool `json:"taskBackup,omitempty"`
 	// TaskTold: the user was told what a task may do, and that what it
 	// reads goes to DeepSeek (Got it, once). No task is sent before. A

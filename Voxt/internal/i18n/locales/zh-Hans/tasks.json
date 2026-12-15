@@ -130,6 +130,7 @@
   "%d command still runs.": "还有 %d 条命令在跑。",
   "%d commands still run.": "还有 %d 条命令在跑。",
   "%d tasks": "%d 个任务",
+  "Tasks can read files, use the web and send what they read to DeepSeek. They can change or delete files in the task and temporary folders without asking. Other changes need your approval.": "任务能读取文件、访问网络，并把读到的内容发给 DeepSeek。任务可以直接修改或删除任务文件夹和临时文件夹中的文件，其他改动需要你批准。",
   "A task can read, change and delete your files and use the web, without asking. In Settings you can have it ask before changing other files. What it reads is sent to DeepSeek.": "任务能读、改、删你的文件，也能上网，不会先问你。在设置里可以让它改其他文件前先问你。它读到的内容会发给 DeepSeek。",
   "A task still needs you.": "有个任务还在等你。",
   "Asks before changing other files": "改其他文件前先问你",

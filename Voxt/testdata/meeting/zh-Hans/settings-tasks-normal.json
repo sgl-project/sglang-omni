@@ -117,7 +117,7 @@
       ],
       "problems": null,
       "folder": "~/Voxt Tasks",
-      "ask": false
+      "ask": true
     }
   }
 }

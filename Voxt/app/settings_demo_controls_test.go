@@ -93,7 +93,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "return finishes", fixture: "en/settings-shortcuts-normal", scroll: "Return finishes a recording", steps: historySteps("Return finishes a recording"), want: []string{"setReturnFinishes false"}},
 		{name: "tasks backup", fixture: "en/settings-tasks-normal", steps: historySteps("Back up the task folder"), want: []string{"setTaskBackup true"}},
 		{name: "show backups", fixture: "en/settings-tasks-normal", steps: historySteps("Show backups"), want: []string{"showTaskBackups"}},
-		{name: "tasks ask", fixture: "en/settings-tasks-normal", steps: historySteps("Ask before changing other files"), want: []string{"setTaskAsk true"}},
+		{name: "tasks ask", fixture: "en/settings-tasks-normal", steps: historySteps("Ask before changing other files"), want: []string{"setTaskAsk false"}},
 		{name: "tasks folder", fixture: "en/settings-tasks-normal", steps: historySteps("Choose…"), want: []string{"chooseTasksFolder"}},
 		{name: "experimental sessions", fixture: "en/settings-experimental-normal", steps: historySteps("Sessions (experimental)"), want: []string{"setSessionsOn true"}},
 		{name: "transcribe shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Transcribe Right ⌥", steps: historySteps("Transcribe Right ⌥"), want: []string{"openShortcutFeature /transcribe"}},

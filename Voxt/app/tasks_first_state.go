@@ -87,7 +87,11 @@ func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFi
 		blocks = append(blocks, taskFixViewState{Text: translator.T("Tasks need a DeepSeek API key."), Button: translator.T("Add the key"), Action: taskFixKey, Progress: -1})
 	}
 	if !input.Told {
-		blocks = append(blocks, taskFixViewState{Text: translator.T("A task can read, change and delete your files and use the web, without asking. In Settings you can have it ask before changing other files. What it reads is sent to DeepSeek."),
+		notice := translator.T("A task can read, change and delete your files and use the web, without asking. In Settings you can have it ask before changing other files. What it reads is sent to DeepSeek.")
+		if input.Ask {
+			notice = translator.T("Tasks can read files, use the web and send what they read to DeepSeek. They can change or delete files in the task and temporary folders without asking. Other changes need your approval.")
+		}
+		blocks = append(blocks, taskFixViewState{Text: notice,
 			Button: translator.T("Got it"), Action: taskFixTold, Progress: -1})
 	}
 	return blocks

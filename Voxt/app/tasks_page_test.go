@@ -182,7 +182,7 @@ func TestTasksPageSendsWhatTheUserChecked(t *testing.T) {
 	if len(*runs) != 1 || !slices.Equal((*runs)[0].said, []fakeWords{{"make notes.txt", ""}}) {
 		t.Fatalf("sent %+v", *runs)
 	}
-	if cfg := (*runs)[0].cfg; cfg.Dir != own || cfg.Home != home || cfg.Approve || cfg.Aloud || !slices.Equal(cfg.Command, []string{"/dsh"}) || !slices.Equal(cfg.Env, []string{"DEEPSEEK_API_KEY=sk-test"}) {
+	if cfg := (*runs)[0].cfg; cfg.Dir != own || cfg.Home != home || !cfg.Approve || !cfg.Bare || cfg.Aloud || !slices.Equal(cfg.Command, []string{"/dsh"}) || !slices.Equal(cfg.Env, []string{"DEEPSEEK_API_KEY=sk-test"}) {
 		t.Errorf("ran as %+v", cfg)
 	}
 	if st, err := os.Stat(own); err != nil || !st.IsDir() {
@@ -320,14 +320,21 @@ func TestTasksPageBackup(t *testing.T) {
 }
 
 // TestTasksPageAsksFirst: the page's line leads to Settings → Tasks, the
-// one place of its switch. Off, as it is at first, a task runs without
+// one place of its switch. Off, a task runs without
 // asking; on, the line says so, the next one asks, and its request is
 // shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Change…")
-	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskAsk || !has(tt, "~/Voxt Tasks") {
+	if a.shownPath() != tasksSettingsPath || !a.prefs.Features.TaskAsk || !has(tt, "~/Voxt Tasks") {
 		t.Fatalf("Change… shows %s, %q", a.shownPath(), tt.Texts())
+	}
+	if err := tt.ClickControl("Ask before changing other files"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if a.prefs.Features.TaskAsk {
+		t.Fatal("could not turn off approval")
 	}
 	if err := tt.ClickControl("Ask before changing other files"); err != nil {
 		t.Fatal(err)
@@ -521,8 +528,12 @@ func TestTasksAtWorkAreKept(t *testing.T) {
 // words of a conversation that is there, which goes on.
 func TestTasksAskMeFirstReachesATaskAtRest(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
+	a.setTaskAsk(false)
 	item := send(t, a, tt, "first")
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = true })
+	if (*runs)[0].cfg.Approve || (*runs)[0].cfg.Bare {
+		t.Fatal("explicit opt-out lost")
+	}
+	a.setTaskAsk(true)
 	a.talkToTask(item.id)
 	send(t, a, tt, "also this")
 	if len(*runs) != 1 {

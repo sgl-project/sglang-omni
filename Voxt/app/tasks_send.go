@@ -60,7 +60,7 @@ var errTaskBlocked = errors.New("the task cannot start")
 // error says why none can start, and what of it the user solves is told
 // on the page.
 func (a *app) taskConfig(dir string, ask bool) (harness.Config, error) {
-	cfg := harness.Config{Dir: dir, Home: filepath.Join(a.harnessDir(), "home"), Approve: ask}
+	cfg := harness.Config{Dir: dir, Home: filepath.Join(a.harnessDir(), "home"), Approve: ask, Bare: ask}
 	own, home := a.ownTasksDir(), a.homeDir
 	bin, err := a.harnessBinary()
 	var key string
@@ -98,7 +98,7 @@ func taskNotStarted(err error) *taskFixViewState {
 // sendTask sends the draft: to the task it is for, or as a new one.
 func (a *app) sendTask() {
 	words := strings.TrimSpace(a.tasksUI.draft)
-	if words == "" || a.tasks.sending || !a.prefs.Features.TaskTold {
+	if words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
 	item := a.task(a.tasks.to)

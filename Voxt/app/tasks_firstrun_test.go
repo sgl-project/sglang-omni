@@ -80,10 +80,10 @@ func TestTasksFirstRun(t *testing.T) {
 	a, r := newFirstRunApp(t)
 	view := a.tasksPageModel(time.Now())
 	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]",
-		"A task can read, change and delete your files and use the web, without asking. In Settings you can have it ask before changing other files. What it reads is sent to DeepSeek. [Got it]"}; !slices.Equal(blockTexts(view), want) {
+		"Tasks can read files, use the web and send what they read to DeepSeek. They can change or delete files in the task and temporary folders without asking. Other changes need your approval. [Got it]"}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
-	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "No shortcut · ~/Voxt Tasks" {
+	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "No shortcut · ~/Voxt Tasks · Asks before changing other files" {
 		t.Errorf("examples %q, no keys %v, hint %q, settings %q", view.Examples, view.NoKeys, view.Hint, view.Settings)
 	}
 
