@@ -119,10 +119,10 @@ Scroll sideways for more updates.
        </a>
      </li>
      <li>
-       <a href="https://github.com/sgl-project/sglang-omni/releases/tag/v0.2.0">
+       <a href="https://github.com/sgl-project/sglang-omni/releases/tag/v0.3.0">
          <img class="omni-news-logo" src="_static/image/sgl-omni-logo.svg" alt="" loading="lazy">
-         <strong>SGLang-Omni v0.2.0</strong>
-         <time datetime="2026-10-27">October 27, 2026</time>
+         <strong>SGLang-Omni v0.3.0</strong>
+         <time datetime="2026-12-15">December 15, 2026</time>
        </a>
      </li>
      <li>

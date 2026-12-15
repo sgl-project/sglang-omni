@@ -327,7 +327,7 @@ def test_classification_never_selects_ci_for_any_author(
     association: str | None,
 ) -> None:
     result = run_labeler(
-        title="[Fix][run-mac-ci][run-asr-ci][ci-approved] Typo",
+        title="[Fix][run-mac-ci][run-asr-ci][approved-to-run-ci] Typo",
         branch="feature",
         files=[{"filename": "README.md"}],
         association=association,
