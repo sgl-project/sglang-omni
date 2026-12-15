@@ -5,6 +5,10 @@ model_path: examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-
 service_startup_policy: gpu_aware
 
 stages:
+  vad:
+    factory:
+      # Note (wenyao): At 300 ms the median transcript came 3 ms after the 800 ms stop instead of 39 ms and the first reply text 15 ms after response.created instead of 77 ms, and the first audio came 138 ms sooner, paired median.
+      pause_duration_ms: 300
   speech_video:
     gpu: 1
     factory:
@@ -37,13 +41,25 @@ session_nodes:
   vad:
     stages: [vad]
     # The voice detector reads the audio and the client's controls; a camera frame would fail it.
-    inputs: ["input:pcm16", "input:session"]
+    inputs:
+      - "input:pcm16"
+      - "input:session"
+      - {kind: control, source: asr, event: speech.pause.complete}
   asr:
     kind: openai_transcription
     # The page's camera frames: the newest one of each utterance goes with its transcript, so Inkling-2-Mini sees it beside the words.
-    inputs: [input, "input:image_frame", "vad:session"]
+    inputs: [input, "input:image_frame", "vad:session", "vad:session_internal"]
     base_url: "http://127.0.0.1:8002/v1"
     model: Qwen/Qwen3-ASR-1.7B
+    turn_end_judge:
+      base_url: "http://127.0.0.1:8003/v1"
+      model: thinkingmachines/Inkling-2-Mini
+      # Note (wenyao): At 600 ms a turn the judge calls finished got its first audio 187 ms sooner, paired median; premature replies rose from 6 to 8 of 64 turns, and from 0 to 11 of 18 on three questions that pause 672 ms mid-turn, two of them after a sentence that reads complete.
+      silence_duration_ms: 600
+      # A one-line thought and the start of a turn_state call up to its answer, as Inkling writes them, so the model's first token is the yes or no.
+      answer_opening: '<|message_model|><|content_thinking|>I check whether the user''s words so far are a finished thought.<|end_message|><|message_model|>turn_state<|content_invoke_tool_json|>{"name":"turn_state","args":{"finished":"'
+      extra_body:
+        reasoning_effort: 0.1
   dialog:
     kind: dialog
     inputs:

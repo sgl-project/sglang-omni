@@ -243,6 +243,9 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             defaults["cuda_graph_config"] = {
                 "prefill": {"full_prefill_max_req": QWEN3_ASR_FULL_PREFILL_MAX_REQUESTS}
             }
+        elif current_platform.is_xpu() and not self.uses_cpu():
+            # note (jagdish): on B60 the intel_xpu flash-decode kernel takes 6-12 us per layer against 21-35 us for triton; SGLang raises page_size to 128 for it.
+            defaults["attention_backend"] = "intel_xpu"
         else:
             pass
         # ROCm 7.2's AITER batch-prefill specialization is inaccurate for the
@@ -594,6 +597,8 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             # NPU DFlash verification uses argmax and cannot preserve sampling.
             greedy_only=self.uses_torch_mps()
             or (current_platform.is_npu() and self.draft_checkpoint is not None),
+            # The Torch MPS runner takes one audio item per request.
+            split_refresh_windows=not self.uses_torch_mps(),
         )
 
     def make_abort_callback(self) -> Callable[[str], None] | None:
