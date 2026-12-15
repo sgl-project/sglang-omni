@@ -160,6 +160,7 @@ func (a *app) currentPillOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.pill.mode, a.pill.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay)
 	model.Palette = a.prefs.Appearance.Palette
+	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
@@ -189,6 +190,7 @@ func (a *app) pillOverlaySize(mode overlayMode) (width, height int, exact bool) 
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
 			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, Dark: overlay.Dark,
+			ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		},
 		Memory:   sessionOverlayLayoutMemory{LiveID: a.pill.live.id, LiveWidth: a.pill.live.w},
 		Measured: a.pill.textW,

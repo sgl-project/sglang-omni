@@ -18,16 +18,14 @@ func overlayModel(snapshot meeting.Snapshot, collapsed bool, size int, menu meet
 
 func (a *app) meetingOverlayView(c *ui.Context) {
 	model := a.meetingOverlayModel()
-	mode, faceHeight := meetingOverlayFace(model)
-	style := meetingOverlayFaceStyle{radius: faceRadius(a.prefs.Overlay, mode, faceHeight), alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
+	style := a.meetingOverlayStyle(model)
 	animation := meetingOverlayAnimation{motion: a.overlayMotion(), phase: a.overlayPhase()}
 	meetingOverlayView(c, a.meetOvView, model, a, &a.meetOvUI, animation, style)
 }
 
 func (a *app) meetingOverlayBenchmarkView(c *ui.Context) {
 	model := a.meetOvModel
-	mode, faceHeight := meetingOverlayFace(model)
-	style := meetingOverlayFaceStyle{radius: faceRadius(a.prefs.Overlay, mode, faceHeight), alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
+	style := a.meetingOverlayStyle(model)
 	animation := meetingOverlayAnimation{motion: a.overlayMotion(), phase: a.overlayPhase()}
 	meetingOverlayView(c, a.meetOvView, model, a, &a.meetOvUI, animation, style)
 }
@@ -77,6 +75,7 @@ func TestMeetingProblemMessageKeys(t *testing.T) {
 	}{
 		{meeting.ProblemKeySystemSilent, "If you see no text when others speak, allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording."},
 		{meeting.ProblemKeyLiveBacklog, "Live captions are falling behind. The final transcript will catch up after you end the meeting."},
+		{meeting.ProblemKeySpeakerStopped, "Live speaker labels are unavailable. Recording continues. Check the speaker model in Meeting settings before your next meeting."},
 		{meeting.ProblemKeyDiskLow, "Disk space is running low. End the meeting soon or free space on this Mac."},
 		{meeting.ProblemKeyHelperOld, "Recording system audio needs a newer Voxt helper. Update Voxt, or record the microphone only."},
 		{"meeting.track.degraded.system", "One audio track stopped. Voxt switched to a simpler capture mode."},

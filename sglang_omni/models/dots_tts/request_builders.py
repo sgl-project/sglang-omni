@@ -15,9 +15,9 @@ from sglang_omni.models.dots_tts.payload_types import (
     load_dots_tts_state,
     store_dots_tts_state,
 )
-from sglang_omni.proto import StagePayload
+from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
-from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.types import RequestOutput
 
 if TYPE_CHECKING:
@@ -159,7 +159,6 @@ def build_stream_output(
     data: DotsTTSSGLangRequestData,
     req_output: RequestOutput,
 ) -> Iterator[OutgoingMessage]:
-    del req_output
     latent = data.latest_latent_patch
     data.latest_latent_patch = None
     if latent is None or not data.state.stream:
@@ -184,7 +183,18 @@ def apply_latent_result(data: DotsTTSSGLangRequestData) -> StagePayload:
         raise RuntimeError("dots.tts generated no payload latent patches")
     else:
         pass
-    state.generated_latents = torch.cat(data.latent_patches, dim=1)
+    if len(data.latent_patches) == 1:
+        state.generated_latents = data.latent_patches[0]
+    else:
+        generated = torch.cat(data.latent_patches, dim=1)
+        # note (0xtoward): EOS orders the patches, but the concatenation runs after it.
+        if generated.device.type == "cuda":
+            ready = torch.cuda.Event()
+            ready.record(torch.cuda.current_stream(generated.device))
+            ready.synchronize()
+        else:
+            pass
+        state.generated_latents = generated
     state.prompt_tokens = int(data.input_ids.numel())
     state.completion_tokens = len(data.latent_patches)
     state.engine_time_s = time.perf_counter() - data.engine_start_s

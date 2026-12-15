@@ -21,6 +21,9 @@ type settingsAppearanceViewState struct {
 	Scale          int       `json:"scale"`
 	ScaleOptions   []string  `json:"scale_options"`
 	ScaleValues    []float64 `json:"scale_values"`
+	Font           int       `json:"font"`
+	FontOptions    []string  `json:"font_options"`
+	FontValues     []string  `json:"font_values"`
 	Sidebar        int       `json:"sidebar"`
 	SidebarOptions []string  `json:"sidebar_options"`
 	SidebarValues  []string  `json:"sidebar_values"`
@@ -66,7 +69,11 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		ThemeOptions: []string{translator.T("System"), translator.T("Dark"), translator.T("Light"), translator.T("Transparent")},
 		ThemeValues:  slices.Clone(settings.Themes),
 		Scale:        max(0, slices.Index(settings.Scales, appearance.Scale)), ScaleOptions: slices.Clone(scaleLabels),
-		ScaleValues: slices.Clone(settings.Scales), Sidebar: sidebarChoice(appearance),
+		ScaleValues:          slices.Clone(settings.Scales),
+		Font:                 max(0, slices.Index(settings.FontPresets, appearance.Font)),
+		FontOptions:          []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},
+		FontValues:           slices.Clone(settings.FontPresets),
+		Sidebar:              sidebarChoice(appearance),
 		SidebarOptions:       []string{translator.T("Automatic"), translator.T("Names and icons"), translator.T("Icons only")},
 		SidebarValues:        []string{settingsSidebarAutomatic, settingsSidebarNames, settingsSidebarIcons},
 		ReduceMotion:         appearance.ReduceMotion,

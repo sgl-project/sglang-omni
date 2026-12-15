@@ -49,8 +49,24 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
 
 jobs:
+  secbot-gate:
+    if: github.event_name == 'pull_request_target'
+    uses: ./.github/workflows/_secbot-gate.yml
+    secrets:
+      CI_GATE_REPO: ${{ secrets.CI_GATE_REPO }}
+      CI_GATE_TOKEN: ${{ secrets.CI_GATE_TOKEN }}
+      CI_GATE_KEY_1: ${{ secrets.CI_GATE_KEY_1 }}
+      CI_GATE_KEY_2: ${{ secrets.CI_GATE_KEY_2 }}
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+      statuses: read
+
   preflight:
     name: mac-ci-gate
+    needs: [secbot-gate]
+    if: always() && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -139,14 +155,19 @@ jobs:
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac == 'true' && (steps.pr.outputs.has_native_runtime_changes == 'true' || steps.pr.outputs.has_voxt_helper_changes == 'true' || github.workflow != 'Mac CI') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_APPROVAL_MODE: ${{ vars.CI_APPROVAL_MODE }}
+          SECBOT_VERDICT_STATE: ${{ needs.secbot-gate.outputs.verdict_state }}
+          SECBOT_AUDITED_BASE_SHA: ${{ needs.secbot-gate.outputs.base_sha }}
+          SECBOT_AUDITED_HEAD_SHA: ${{ needs.secbot-gate.outputs.head_sha }}
         run: python .github/scripts/pr_ci_approval.py check-approval --github-output "${GITHUB_OUTPUT}"
 
       - name: Skip unapproved PR
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.plan.outputs.run_mac == 'true' && (steps.pr.outputs.has_native_runtime_changes == 'true' || steps.pr.outputs.has_voxt_helper_changes == 'true' || github.workflow != 'Mac CI') && steps.approval.outputs.approved != 'true' }}
         env:
           HEAD_SHA: ${{ steps.approval.outputs.head_sha }}
+          BLOCK_REASON: ${{ steps.approval.outputs.reason }}
         run: |
-          echo "::error::This PR requires maintainer CI approval (head ${HEAD_SHA}). Comment '/approve-ci ${HEAD_SHA:0:12}' (or '/approve-ci' / '/tag-and-rerun-ci') once to authorize this PR and future commits before running Mac CI."
+          printf '::error::Mac CI approval gate blocked head %s (%s). Comment /approve-ci for initial PR approval, or /approve-ci %s --force to override a sec-bot failure.\n' "${HEAD_SHA}" "${BLOCK_REASON}" "${HEAD_SHA:0:12}"
           exit 1
 
       - name: Check PR lint and mergeability

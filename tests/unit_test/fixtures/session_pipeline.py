@@ -47,6 +47,7 @@ from sglang_omni.proto.session import (
     SessionOperationKind,
     TimedChunk,
 )
+from sglang_omni.proto.streams import SPEECH_STARTED, SPEECH_STOPPED
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.session import (
     ChunkEmitter,
@@ -325,9 +326,10 @@ class LoudnessDetector:
         self.last_speech_offset = 0
         self.samples_consumed = 0
 
-    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]:
+    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[str, int]]:
         loud = any(pcm)
-        found = [] if loud == self.is_speech else [(loud, self.samples_consumed)]
+        event = SPEECH_STARTED if loud else SPEECH_STOPPED
+        found = [] if loud == self.is_speech else [(event, self.samples_consumed)]
         self.is_speech = loud
         self.samples_consumed += len(pcm) // 2
         if loud:

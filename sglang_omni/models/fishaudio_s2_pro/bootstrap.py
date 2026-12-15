@@ -148,7 +148,7 @@ def load_audio_decoder(
     codebook_size = int(config.audio_decoder_config.vocab_size)
 
     device_type = str(device).split(":")[0]
-    if device_type in ("cuda", "npu"):
+    if device_type in ("cuda", "npu", "xpu"):
         try:
             torch.get_device_module(device).empty_cache()
         except (AttributeError, ModuleNotFoundError, RuntimeError) as exc:

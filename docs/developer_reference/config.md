@@ -244,6 +244,21 @@ Scrape the same `/metrics` endpoint for the worker's `sglang:diffusion_*` series
 
 Without `enable_metrics` on any stage, `/metrics` is not served.
 
+The same stage switch also enables Omni HTTP-process speech playback metrics on that `/metrics` scrape for `POST /v1/audio/speech`.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `sglang_omni:audio_ttfp_seconds` | Histogram | Request arrival to the first successful streamed audio payload send, in seconds. |
+| `sglang_omni:audio_rtf` | Histogram | Request arrival to final successful response send, divided by output audio duration after speed conversion and resampling. |
+| `sglang_omni:audio_e2e_latency_seconds` | Histogram | Request arrival to the final successful audio response send, excluding subsequent cleanup, in seconds. |
+| `sglang_omni:audio_duration_seconds` | Histogram | Generated audio duration after speed conversion and resampling, for responses the server finishes sending. |
+| `sglang_omni:audio_chunk_interval_seconds` | Histogram | Wall-clock interval between successful streamed audio payload sends, in seconds. |
+| `sglang_omni:audio_playback_underrun_seconds` | Histogram | Largest estimated playback-buffer underrun per completed stream with at least two non-empty audio chunks, in seconds. |
+| `sglang_omni:audio_continuity_ok_total{threshold_ms}` | Counter | Completed streams with at least two non-empty audio chunks and a maximum underrun no larger than 50, 100, or 200 milliseconds. |
+
+The RTF and E2E latency histograms carry a `stream="true|false"` label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.
+
+
 ## `StageConfig` Reference
 
 | Field | Type | Default | Description |
