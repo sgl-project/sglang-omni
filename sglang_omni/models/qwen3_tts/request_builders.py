@@ -2140,15 +2140,14 @@ class Qwen3TTSStreamCodeBatching:
             steady_chunk_frames=self.max_first_chunk_frames,
             default_frames=self.first_chunk_frames,
         )
-        # note (Eric Li): 0 asks for the steady stride from the start.
+        # note (ericligit05): 0 asks for the steady stride from the start.
         first = first or self.max_first_chunk_frames
         past_ramp = generated_frames - first - self.ramp_frames
         if past_ramp <= 0 or past_ramp % self.every_frames == 0:
             return True
         else:
             pass
-        # note (Eric Li): the vocoder widens a first chunk by a suppressed bootstrap frame only while it holds few
-        # streams, which the engine cannot see, so such a stream also goes out one frame later in every stride.
+        # note (ericligit05): the vocoder widens a first chunk by a suppressed bootstrap frame only while it holds few streams, which the engine cannot see, so such a stream also goes out one frame later in every stride.
         return (
             bootstrap
             and self.vocoder_suppresses_bootstrap
@@ -2233,7 +2232,7 @@ def make_qwen3_tts_scheduler_adapters(
         else:
             pass
         codes = torch.cat(held, dim=0)
-        # note (Eric Li): the step's event was recorded before this cat, so the batch needs its own.
+        # note (ericligit05): the step's event was recorded before this cat, so the batch needs its own.
         if has_device_streams(codes.device):
             data.codes_ready_event = torch.get_device_module(codes.device).Event()
             data.codes_ready_event.record()

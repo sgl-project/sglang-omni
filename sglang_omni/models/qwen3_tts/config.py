@@ -187,9 +187,7 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             and stage_process_name(self.stage_named("vocoder"))
             != stage_process_name(self.stage_named("tts_engine"))
         ):
-            # note (Eric Li): each code row a stream sends crosses processes when the vocoder runs in its own, so the
-            # engine sends rows in the vocoder's steady stride once its first chunk and ramp have gone out. Deterministic
-            # decode takes every frame that has arrived, so batches there would move its chunk boundaries.
+            # note (ericligit05): every row sent to a vocoder in its own process is a cross-process message, so rows go in its steady stride after the first chunk and ramp, and deterministic inference keeps main's one send per row.
             vocoder_settings = resolve_stage_typed_kwargs(self.stage_named("vocoder"))
             kwargs["vocoder_stream_chunks"] = {
                 name: vocoder_settings[name]
