@@ -8,6 +8,8 @@ The [Index-Translate family](https://github.com/bilibili/Index-Translate) ships 
 | `Index-Echo-S2TT-` | `2B`, `9B` | Bilingual subtitles with model-generated timestamps |
 | `Index-Echo-S2ST-` | `2B`, `9B` | Speech translation with source-speaker conditioning and 24 kHz output |
 
+Each package also has an `-FP8` release, such as `Index-Translate-omni-35B-FP8`. FP8 needs an Ada, Hopper or newer GPU. The `-FP4` (NVFP4) and `-GGUF` releases are not supported.
+
 ## Launch
 
 Follow [Installation](../get_started/installation.md). Pass the package root, including its manifest, processor assets and weights. The nested language directory alone omits the audio connector and other modality-specific parameters.
@@ -18,7 +20,9 @@ sgl-omni serve \
   --host 127.0.0.1 --port 8000
 ```
 
-The default configuration uses BF16 and one GPU. Each multimodal prompt runs in a single prefill. The same audio placeholder IDs can correspond to different recordings, so the translation engine disables prefix caching.
+The default configuration uses one GPU and keeps the weights in the format of the package. Each multimodal prompt runs in a single prefill. The same audio placeholder IDs can correspond to different recordings, so the translation engine disables prefix caching.
+
+For the Omni and subtitle packages, the KV pool holds a full 8192-token context for each of 16 running requests. A request is admitted only when the pool has room for its whole output limit. On a small GPU, lower the pool with `--translate.engine.max_total_tokens`.
 
 On startup the translation engine captures CUDA graphs for prefills of up to 2048 tokens. Longer prefills still work, without a graph. Add `--translate.engine.cuda_graph_backend_prefill disabled` to start faster and save up to about 1 GB of GPU memory.
 
