@@ -714,6 +714,17 @@
 </pre></div>
 </div>
 <p>The <a class="reference internal" href="../other_platforms/installation_npu.html#minicpm-o"><span class="std std-ref">MiniCPM-o installation notes</span></a> list the tested software versions and explain how the encoders use NPU streams.</p>
+<p>For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured <code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code>. The example uses the default of five steps to match the performance measurements.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>env<span class="w"> </span>-u<span class="w"> </span>TASK_QUEUE_ENABLE<span class="w"> </span>-u<span class="w"> </span>PER_STREAM_QUEUE<span class="w"> </span>-u<span class="w"> </span>ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.dtype<span class="w"> </span>float32<span class="w"> </span>--speech.n_timesteps<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.enable_chunk_npu_graph<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.env.PER_STREAM_QUEUE<span class="w"> </span><span class="m">1</span><span class="w"> </span>--speech.env.TASK_QUEUE_ENABLE<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.env.ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="m">0</span>
+</pre></div>
+</div>
+<p>Speech records graphs at startup for a single stream with a history no longer than the default voice’s prompt plus the bounded streaming tail. Longer histories and wider batches run eagerly. The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, omit the flag or set it to false and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.</p>
 </section>
 <section id="send-a-chat-request">
 <h3>Send a chat request<a class="headerlink" href="#send-a-chat-request" title="Link to this heading">#</a></h3>
