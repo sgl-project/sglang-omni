@@ -35,6 +35,95 @@ from tests.unit_test.pipeline.helpers import make_stage, stage
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", ["clean", "failed", "stuck", "forced", "during_pause"]
+)
+async def test_prefill_cleanup_requires_confirmed_decode_exit(outcome: str) -> None:
+    runner = MultiProcessPipelineRunner(
+        PipelineConfig(model_path="dummy", stages=[stage("model", terminal=True)])
+    )
+    coordinator = Coordinator(
+        "inproc://complete", "inproc://abort", entry_stage="p", pd_pair=("p", "d")
+    )
+    runner._coordinator = coordinator  # noqa: leading-underscore  # worker-free runner
+    runner._prep = SimpleNamespace(
+        pd_pair=coordinator.pd_pair
+    )  # noqa: leading-underscore  # worker-free runner
+    coordinator.running = True
+    coordinator.admin = AsyncMock(return_value={"success": True})
+    coordinator.stop = AsyncMock()
+    order = []
+    permit = threading.Event()
+
+    async def shutdown(stage_names: list[str]) -> None:
+        assert coordinator.draining
+        assert permit.is_set() == (stage_names == ["p"])
+        order.extend(stage_names)
+
+    coordinator.shutdown_stages = shutdown
+    for name in ("p", "d"):
+        spec = StageWorkerProcessSpec(name, [StageLaunchConfig(name)])
+        group = StageGroup(name, [spec])
+        runner.groups.append(group)
+        process = Mock(exitcode=None)
+        process.is_alive.side_effect = lambda process=process: process.exitcode is None
+        group._processes.append(
+            process
+        )  # noqa: leading-underscore  # substitute an OS process
+        group.failure_events.append(threading.Event())
+        if name == "p":
+            spec.prefill_exit = permit
+            runner.prefill_group = group
+        elif outcome == "failed":
+            group.failure_events[0].set()
+        if name == "d" and outcome == "forced":
+            process.terminate.side_effect = lambda: setattr(process, "exitcode", 0)
+        elif name == "p" or outcome != "stuck":
+            process.join.side_effect = lambda timeout, process=process: setattr(
+                process, "exitcode", 0
+            )
+
+    if outcome == "during_pause":
+
+        async def blocked(*args, **kwargs):
+            runner.prefill_group.failure_events[0].set()
+            await asyncio.Event().wait()
+
+        coordinator.admin.side_effect = blocked
+    runner.started = True
+    if outcome == "clean":
+        await runner.stop()
+        coordinator.admin.assert_awaited_once()
+    else:
+        with pytest.raises(RuntimeError, match="process exit|Unclean PD"):
+            await asyncio.wait_for(runner.stop(), 4)
+    if outcome == "failed":
+        coordinator.admin.assert_not_awaited()
+    assert order == (["d"] if outcome == "stuck" else ["d", "p"])
+    assert permit.is_set() == (outcome != "stuck")
+
+
+@pytest.mark.asyncio
+async def test_prefill_worker_waits_before_resource_cleanup() -> None:
+    permit, failure = threading.Event(), threading.Event()
+    spec = StageWorkerProcessSpec(
+        "p", [StageLaunchConfig("p")], prefill_exit=permit, failure_event=failure
+    )
+    stage = make_stage()
+    stage.wait_for_decode_exit = spec.wait_for_decode_exit
+    released = threading.Event()
+    stage.scheduler.stop = released.set
+    closing = asyncio.create_task(stage.stop())
+    try:
+        assert await asyncio.to_thread(failure.wait, 2)
+        assert not released.is_set()
+    finally:
+        permit.set()
+        await closing
+    assert released.is_set()
+
+
+@pytest.mark.asyncio
 async def test_receive_failure_is_reported_before_blocked_stage_stop() -> None:
     """A receive failure used to stay invisible while Stage.stop was blocked."""
     failure_event = threading.Event()

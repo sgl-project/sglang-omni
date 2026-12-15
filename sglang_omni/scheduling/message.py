@@ -23,7 +23,7 @@ class IncomingMessage:
 @dataclass
 class OutgoingMessage:
     request_id: str
-    type: Literal["result", "stream", "error", "kv_transfer", "admitted", "wakeup"]
+    type: Literal["result", "stream", "error", "admitted", "wakeup"]
     data: object = None
     target: str | None = None
     metadata: dict[str, object] | None = None

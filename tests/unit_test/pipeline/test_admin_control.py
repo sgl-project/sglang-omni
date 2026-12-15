@@ -630,6 +630,34 @@ def test_omni_scheduler_distributed_update_failure_keeps_engine_paused() -> None
     assert scheduler.pause_state.paused is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action",
+    [
+        "update_weights_from_disk",
+        "update_weights_from_tensor",
+        "update_weights_from_distributed",
+        "pause_generation",
+    ],
+)
+async def test_pd_admin_rejects_mixed_targets_before_dispatch(action: str) -> None:
+    coordinator = Coordinator(
+        "inproc://complete",
+        "inproc://abort",
+        entry_stage="pre",
+        pd_pair=("pre", "decode"),
+    )
+    coordinator.control_plane = RecordingCoordinatorControlPlane()
+    coordinator.running = True
+    for name in ("ordinary", "pre", "decode"):
+        coordinator.register_stage(name, f"inproc://{name}")
+    result = await coordinator.admin(
+        action, {"mode": "retract"}, stages=["ordinary", "decode"]
+    )
+    assert not result["success"]
+    assert not coordinator.control_plane.submitted
+
+
 def test_coordinator_admin_waits_for_all_stage_results() -> None:
     async def run() -> None:
         coordinator = Coordinator(

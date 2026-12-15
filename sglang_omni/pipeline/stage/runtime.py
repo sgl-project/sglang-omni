@@ -16,6 +16,7 @@ import logging
 import os
 import queue as _queue_mod
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -32,6 +33,7 @@ from typing import (
 
 import torch
 
+from sglang_omni.admission import AdminDroppedRequestError
 from sglang_omni.comm import stage_io
 from sglang_omni.comm.data_ref import DataKind, DataRef
 from sglang_omni.comm.engine import CommEngine, KVTransferCancelled, KVTransferRejected
@@ -191,11 +193,14 @@ class Stage:
         process_failure_callback: ProcessFailureCallback | None = None,
         torch_profiler_owner: bool = False,
         torch_profiler_process_has_owner: bool = False,
+        pd_role: Literal["prefill", "decode"] | None = None,
     ) -> None:
         self.process_failure_callback: ProcessFailureCallback | None = (
             process_failure_callback
         )
         self.name = name
+        self.pd_role = pd_role
+        self.wait_for_decode_exit: ProcessFailureCallback | None = None
         self.role = role
         self.get_next = get_next
         self.gpu_id = gpu_id
@@ -422,6 +427,10 @@ class Stage:
         logger.info("Stage %s serves its HTTP routes", self.name)
 
     async def stop(self) -> None:
+        if self.wait_for_decode_exit is not None:
+            await asyncio.to_thread(self.wait_for_decode_exit)
+        else:
+            pass
         self.running = False
         cleanup_error: Exception | None = None
 
@@ -449,6 +458,10 @@ class Stage:
                 )
             except Exception as exc:
                 _record_cleanup_error("HTTP routes", exc)
+        else:
+            pass
+        if self.pd_role == "decode":
+            await self.comm.drain_kv()
         else:
             pass
         receive_tasks = list(self.receive_tasks)
@@ -485,6 +498,12 @@ class Stage:
                     _record_cleanup_error("scheduler thread", exc)
                 else:
                     if scheduler_thread.is_alive():
+                        if self.pd_role is not None:
+                            raise RuntimeError(
+                                f"PD scheduler {self.name} failed to stop"
+                            )
+                        else:
+                            pass
                         logger.warning(
                             f"Stage {self.name} scheduler thread did not stop within "
                             f"{_SCHEDULER_THREAD_JOIN_TIMEOUT_S:g}s"
@@ -1595,33 +1614,11 @@ class Stage:
                             self.active_requests.add(out.request_id)
                         else:
                             pass
-                    elif out.type == "kv_transfer":
-                        if out.request_id in self.active_requests:
-                            self.launch_kv_transfer(out.data)
-                        else:
-                            self.discard_kv_transfer(out.data)
                     elif out.request_id in self.active_requests:
                         if out.type == "result":
                             await self.route_result(out.request_id, out.data)
                         elif out.type == "stream":
-                            if self.stream_targets:
-                                await asyncio.gather(
-                                    *(
-                                        self.send_stream_to_target(
-                                            out.request_id,
-                                            out.data,
-                                            target,
-                                            out.metadata,
-                                        )
-                                        for target in self.stream_targets
-                                    )
-                                )
-                            else:
-                                await self.send_stream_to_coordinator(
-                                    out.request_id,
-                                    out.data,
-                                    out.metadata,
-                                )
+                            await self.route_stream_message(out)
                         elif out.type == "error":
                             await self.send_failure(out.request_id, str(out.data))
                         elif out.type == "wakeup":
@@ -1655,6 +1652,25 @@ class Stage:
                     else:
                         pass
                     break
+
+    async def route_stream_message(self, out: OutgoingMessage) -> None:
+        if out.target is not None:
+            await self.send_stream_to_target(
+                out.request_id, out.data, out.target, out.metadata
+            )
+        elif self.stream_targets:
+            await asyncio.gather(
+                *(
+                    self.send_stream_to_target(
+                        out.request_id, out.data, target, out.metadata
+                    )
+                    for target in self.stream_targets
+                )
+            )
+        else:
+            await self.send_stream_to_coordinator(
+                out.request_id, out.data, out.metadata
+            )
 
     async def route_stream_run(self, messages: list[OutgoingMessage]) -> None:
         """Route targeted stream messages in order, one dispatch per same-process run and one packed batch per remote target."""
@@ -1715,10 +1731,6 @@ class Stage:
                 continue
             elif out.type == "admitted":
                 self.active_requests.add(out.request_id)
-            elif out.type == "kv_transfer":
-                raise RuntimeError(
-                    f"TP follower stage {self.name} cannot publish a KV transfer"
-                )
             elif out.type == "error":
                 raise RuntimeError(
                     f"TP follower stage {self.name} received scheduler error: {out.data}"
@@ -1726,13 +1738,25 @@ class Stage:
             else:
                 pass
 
-    def launch_kv_transfer(self, transfer: KVPageTransfer) -> None:
+    def submit_kv_transfer(
+        self, transfer: KVPageTransfer, streams: list[OutgoingMessage] | None = None
+    ) -> None:
+        self.loop.call_soon_threadsafe(self.launch_kv_transfer, transfer, streams)
+
+    def launch_kv_transfer(
+        self, transfer: KVPageTransfer, streams: list[OutgoingMessage] | None = None
+    ) -> None:
+        if not self.running or transfer.request_id not in self.active_requests:
+            self.discard_kv_transfer(transfer)
+            return
+        else:
+            pass
         started = False
 
         async def send() -> None:
             nonlocal started
             started = True
-            await self.send_kv_transfer(transfer)
+            await self.send_kv_transfer(transfer, streams)
 
         def done(task: asyncio.Task[None]) -> None:
             if not started:
@@ -1746,28 +1770,44 @@ class Stage:
         self.receive_tasks.add(task)
         task.add_done_callback(done)
 
-    async def send_kv_transfer(self, transfer: KVPageTransfer) -> None:
-        if not isinstance(transfer, KVPageTransfer):
-            raise TypeError(
-                "kv_transfer outbox messages require KVPageTransfer data, got "
-                f"{type(transfer).__name__}"
-            )
-        else:
-            pass
+    async def send_kv_transfer(
+        self, transfer: KVPageTransfer, streams: list[OutgoingMessage] | None = None
+    ) -> None:
         lease = transfer.lease
+        published = False
+
+        def before_publish(request_id: str) -> None:
+            nonlocal published
+            if request_id not in self.active_requests:
+                raise KVTransferCancelled("Prefill request is no longer active")
+            else:
+                pass
+            self.clear_request_state(request_id)
+            published = True
+
         try:
-            if transfer.request_id in self.aborted:
+            if (
+                transfer.request_id in self.aborted
+                or transfer.request_id not in self.active_requests
+            ):
                 return
             else:
                 pass
-            to_stage = self.resolve_target_instance(
-                transfer.request_id, transfer.to_stage
-            )
-            target_pool_id = (
-                transfer.target_pool_id
-                if to_stage == transfer.to_stage
-                else f"{to_stage}:kv"
-            )
+            if streams:
+                remaining = transfer.metadata["prepare_deadline"] - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("KV preparation timed out")
+                else:
+                    pass
+                async with asyncio.timeout(remaining):
+                    for message in streams:
+                        if transfer.request_id not in self.active_requests:
+                            return
+                        else:
+                            pass
+                        await self.route_stream_message(message)
+            else:
+                pass
             metadata = {
                 **transfer.metadata,
                 "replica_bindings": self.replica_bindings.get(transfer.request_id),
@@ -1779,34 +1819,43 @@ class Stage:
                 request_id=transfer.request_id,
                 source_pool_id=transfer.source_pool_id,
                 source_page_indices=transfer.source_page_indices,
-                target_pool_id=target_pool_id,
-                to_stage=to_stage,
+                target_pool_id=transfer.target_pool_id,
+                to_stage=transfer.to_stage,
                 metadata=metadata,
                 transfer_id=transfer.transfer_id,
                 lease=transfer.lease,
+                before_publish=before_publish,
             )
         except KVTransferCancelled:
-            # Request cleanup is terminal for this transfer, but not for the
-            # stage's long-lived outbox drain.
             return
         except Exception as exc:
-            logger.exception(
-                "Stage %s KV transfer failed for %s",
-                self.name,
-                transfer.request_id,
-            )
-            await self.send_failure(transfer.request_id, error_text(exc))
-            return
+            if published and not isinstance(exc, KVTransferRejected):
+                raise
+            else:
+                pass
+            if isinstance(exc, KVTransferRejected) and AdminDroppedRequestError.matches(
+                exc
+            ):
+                return
+            else:
+                pass
+            if published or transfer.request_id in self.active_requests:
+                await self.send_failure(transfer.request_id, error_text(exc))
+            else:
+                pass
         finally:
             if lease is not None:
                 lease.release()
             else:
                 pass
-            self.clear_request_state(transfer.request_id)
+            if not published:
+                self.clear_request_state(transfer.request_id)
+            else:
+                pass
 
     @staticmethod
-    def discard_kv_transfer(transfer: object) -> None:
-        if isinstance(transfer, KVPageTransfer) and transfer.lease is not None:
+    def discard_kv_transfer(transfer: KVPageTransfer) -> None:
+        if transfer.lease is not None:
             transfer.lease.release()
         else:
             pass

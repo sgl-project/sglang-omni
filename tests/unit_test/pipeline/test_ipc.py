@@ -415,7 +415,9 @@ async def test_mp_runner_stop_cleans_runtime_dir(
             session_graph=None,
             max_output_lead_ms=None,
             tentative_barge_in_sources_resolver=None,
+            pd_pair=None,
         ) -> None:
+            assert pd_pair is None
             del (
                 abort_endpoint,
                 entry_stage,

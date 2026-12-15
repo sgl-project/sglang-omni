@@ -426,6 +426,7 @@ class StageConfig(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+    pd_role: ClassVar[Literal["prefill", "decode"] | None] = None
     engine_stage: ClassVar[bool] = False
     "Whether this stage type drives an SGLang engine.\n\n    Declared per stage *type* so path compilation can refuse ``engine.*``\n    writes on stages that would silently ignore them.\n    "
     name: str

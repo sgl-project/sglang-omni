@@ -38,7 +38,13 @@ from sglang_omni.proto import (
     SubmitMessage,
     is_update_action,
 )
-from sglang_omni.proto.admin import AdminResponse
+from sglang_omni.proto.admin import (
+    ADMIN_PAUSE_GENERATION,
+    ADMIN_UPDATE_WEIGHTS_FROM_DISK,
+    ADMIN_UPDATE_WEIGHTS_FROM_DISTRIBUTED,
+    ADMIN_UPDATE_WEIGHTS_FROM_TENSOR,
+    AdminResponse,
+)
 from sglang_omni.proto.session import (
     DEFAULT_MAX_OUTPUT_LEAD_MS,
     SessionGraph,
@@ -143,6 +149,7 @@ class Coordinator(SessionGraphRunner):
         ) = None,
         replica_topology: ReplicaTopology | None = None,
         logical_process_plan: LogicalProcessPlan | None = None,
+        pd_pair: tuple[str, str] | None = None,
         binding_policy: BindingPolicy | None = None,
         max_in_flight: int | None = None,
         max_total_backlog_bytes: int | None = None,
@@ -238,6 +245,8 @@ class Coordinator(SessionGraphRunner):
         self.admin_lock = asyncio.Lock()
 
         # State
+        self.pd_pair = pd_pair
+        self.draining = False
         self.running = False
         self.fatal_error: str | None = None
 
@@ -296,6 +305,7 @@ class Coordinator(SessionGraphRunner):
         """Send shutdown to registered stages, or only to *stage_names*."""
         selected = None if stage_names is None else set(stage_names)
         await self.shutdown_stage_sessions(selected)
+        errors = []
         for name, info in self.stages.items():
             if selected is not None and name not in selected:
                 continue
@@ -306,6 +316,11 @@ class Coordinator(SessionGraphRunner):
                 logger.info("Sent shutdown to stage: %s", name)
             except Exception as e:
                 logger.warning("Failed to send shutdown to stage %s: %s", name, e)
+                errors.append(e)
+        if self.pd_pair and errors:
+            raise RuntimeError("Could not send stage shutdown") from errors[0]
+        else:
+            pass
 
     async def admin(
         self,
@@ -328,6 +343,33 @@ class Coordinator(SessionGraphRunner):
             pass
 
         op_id = str(uuid.uuid4())
+        if self.pd_pair and set(self.pd_pair).intersection(target_stages):
+            if action in (
+                ADMIN_UPDATE_WEIGHTS_FROM_DISK,
+                ADMIN_UPDATE_WEIGHTS_FROM_TENSOR,
+                ADMIN_UPDATE_WEIGHTS_FROM_DISTRIBUTED,
+            ):
+                rejection = "PD stages require a paired restart to change weights"
+            elif (
+                action == ADMIN_PAUSE_GENERATION
+                and self.pd_pair[1] in target_stages
+                and (payload or {}).get("mode") == "retract"
+            ):
+                rejection = "PD Decode cannot retract transferred KV"
+            else:
+                rejection = None
+            if rejection:
+                return AdminResponse(
+                    op_id=op_id,
+                    action=action,
+                    success=False,
+                    message=rejection,
+                    results=[],
+                )
+            else:
+                pass
+        else:
+            pass
         loop = asyncio.get_running_loop()
         pending = AdminPendingOperation(
             expected_stages=set(target_stages),
@@ -343,6 +385,14 @@ class Coordinator(SessionGraphRunner):
         )
 
         async with self.admin_lock:
+            if self.draining and not (
+                action == ADMIN_PAUSE_GENERATION
+                and payload
+                and "pd_drain_deadline" in payload
+            ):
+                raise RuntimeError("PD pipeline is stopping")
+            else:
+                pass
             self.admin_ops[op_id] = pending
             try:
                 for stage_name in target_stages:
@@ -579,6 +629,10 @@ class Coordinator(SessionGraphRunner):
         should_bypass_admission: bool = False,
     ) -> None:
         """Submit a request without waiting for completion."""
+        if self.draining:
+            raise RuntimeError("PD pipeline is stopping")
+        else:
+            pass
         if self.fatal_error is not None:
             raise RuntimeError(self.fatal_error)
         else:

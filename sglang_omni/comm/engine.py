@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+import math
+import time
+from collections.abc import Coroutine, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import count
@@ -15,6 +17,7 @@ from uuid import uuid4
 import msgspec
 import torch
 
+from sglang_omni.admission import AdminDroppedRequestError
 from sglang_omni.comm import stage_io
 from sglang_omni.comm.data_ref import (
     BackendRef,
@@ -27,7 +30,10 @@ from sglang_omni.comm.kv_transfer import (
     KVPageDestination,
     KVPageLease,
     KVPool,
+    KVReadUnconfirmed,
     KVReceiver,
+    KVReceiveResult,
+    KVReservation,
 )
 from sglang_omni.comm.router import CommRouter
 from sglang_omni.pipeline.control_plane import PullSocket, PushSocket, send_to_endpoint
@@ -60,7 +66,9 @@ class KVTransferRejected(RuntimeError):
 class InboundKVTransfer:
     request: KVTransferPrepareMessage
     receiver: KVReceiver
-    destination: KVPageDestination
+    deadline: float
+    timer: asyncio.TimerHandle | None = None
+    destination: KVPageDestination | None = None
     copy_started: bool = False
     abort_error: BaseException | None = None
 
@@ -157,6 +165,9 @@ class CommEngine:
         self.kv_ready: dict[str, asyncio.Future[KVTransferReadyMessage]] = {}
         self.outbound_kv_requests: dict[str, str] = {}
         self.inbound_kv: dict[str, InboundKVTransfer] = {}
+        self.revoked_kv_transfers: dict[str, str] = {}
+        self.finished_kv_transfers: dict[str, None] = {}
+        self.accepting_kv = True
         self.aborted_kv_requests: set[str] = set()
         self.rank_recv_socket: PullSocket | None = None
         self.rank_send_sockets: dict[str, PushSocket] = {}
@@ -409,6 +420,7 @@ class CommEngine:
         metadata: Mapping[str, object] | None = None,
         transfer_id: str | None = None,
         lease: KVPageLease | None = None,
+        before_publish: Callable[[str], None] | None = None,
     ) -> DataRef:
         """Transfer this rank's pages to the same rank of ``to_stage``."""
         from_stage = self.router.stage_name
@@ -429,6 +441,7 @@ class CommEngine:
             tp_rank=self.tp_rank,
             tp_size=self.tp_size,
         )
+        ready_future = asyncio.get_running_loop().create_future()
         try:
             if request_id in self.aborted_kv_requests:
                 raise KVTransferCancelled(
@@ -467,29 +480,43 @@ class CommEngine:
             relay = self.relay(transport)
             relay.register_kv_pool(pool)
 
-            ready_future = asyncio.get_running_loop().create_future()
             prepare_start = _comm_now_ns()
             self.kv_ready[transfer_id] = ready_future
             self.outbound_kv_requests[transfer_id] = request_id
-            await send_to_endpoint(
-                self.rank_send_sockets,
-                self.rank_endpoints[to_stage][self.tp_rank],
-                KVTransferPrepareMessage(
-                    request_id=request_id,
-                    transfer_id=transfer_id,
-                    from_stage=from_stage,
-                    to_stage=to_stage,
-                    source_pool_id=source_pool_id,
-                    target_pool_id=target_pool_id,
-                    source_page_indices=source_page_indices,
-                    source_layout=pool.layout,
-                    metadata=dict(metadata or {}),
-                ),
+            details = dict(metadata or {})
+            deadline = details.setdefault(
+                "prepare_deadline", time.monotonic() + self.ack_timeout_s
             )
-            ready = await asyncio.wait_for(
-                ready_future,
-                timeout=self.ack_timeout_s,
-            )
+            if (
+                not isinstance(deadline, float)
+                or not math.isfinite(deadline)
+                or time.monotonic() >= deadline
+            ):
+                raise TimeoutError("KV preparation timed out")
+            else:
+                pass
+            details["retain_until"] = deadline + 2 * self.ack_timeout_s
+            async with asyncio.timeout(deadline - time.monotonic()):
+                await send_to_endpoint(
+                    self.rank_send_sockets,
+                    self.rank_endpoints[to_stage][self.tp_rank],
+                    KVTransferPrepareMessage(
+                        request_id=request_id,
+                        transfer_id=transfer_id,
+                        from_stage=from_stage,
+                        to_stage=to_stage,
+                        source_pool_id=source_pool_id,
+                        target_pool_id=target_pool_id,
+                        source_page_indices=source_page_indices,
+                        source_layout=pool.layout,
+                        metadata=details,
+                    ),
+                )
+                ready = await ready_future
+            if time.monotonic() >= deadline:
+                raise TimeoutError("KV preparation timed out")
+            else:
+                pass
             _comm_trace(
                 "comm_kv_ready",
                 transfer_id=transfer_id,
@@ -498,7 +525,7 @@ class CommEngine:
                 wait_ms=round(_comm_elapsed_ms(prepare_start), 6),
             )
             if not ready.success:
-                raise RuntimeError(ready.error)
+                raise KVTransferRejected(ready.error)
             else:
                 pass
             if request_id in self.aborted_kv_requests:
@@ -530,6 +557,15 @@ class CommEngine:
                     relay_info=op.metadata,
                 ),
             )
+            send_deadline = deadline + self.ack_timeout_s
+            if time.monotonic() >= send_deadline:
+                raise TimeoutError("KV publication timed out")
+            else:
+                pass
+            if before_publish is not None:
+                before_publish(request_id)
+            else:
+                pass
             self.register_pending(
                 data_ref.object_id,
                 [op],
@@ -539,23 +575,28 @@ class CommEngine:
             # DataReady may expose the source from this point onward. Pending
             # now owns the lease even if publication or its caller is cancelled.
             lease = None
+            pending = self.pending[transfer_id]
             try:
-                await send_to_endpoint(
-                    self.rank_send_sockets,
-                    self.rank_endpoints[to_stage][self.tp_rank],
-                    DataReadyMessage(
-                        request_id=request_id,
-                        from_stage=from_stage,
-                        to_stage=to_stage,
-                        data_ref=data_ref.to_dict(),
-                    ),
-                )
+                async with asyncio.timeout(send_deadline - time.monotonic()):
+                    await send_to_endpoint(
+                        self.rank_send_sockets,
+                        self.rank_endpoints[to_stage][self.tp_rank],
+                        DataReadyMessage(
+                            request_id=request_id,
+                            from_stage=from_stage,
+                            to_stage=to_stage,
+                            data_ref=data_ref.to_dict(),
+                        ),
+                    )
             except BaseException as exc:
-                self.fail_pending(data_ref.object_id, exc)
-                raise
-            pending_task = self.arm_pending(data_ref.object_id)
+                if not pending.receiver_terminal:
+                    self.retain_pending_kv_transfer(transfer_id, pending, exc)
+                    raise
+                else:
+                    pass
+            pending_task = self.arm_pending(transfer_id)
             cleanup_requested = await asyncio.shield(pending_task)
-            if cleanup_requested or request_id in self.aborted_kv_requests:
+            if cleanup_requested:
                 raise KVTransferCancelled(
                     f"KV transfer request {request_id!r} was cleaned up"
                 )
@@ -580,8 +621,15 @@ class CommEngine:
             )
             raise
         finally:
-            self.kv_ready.pop(transfer_id, None)
-            self.outbound_kv_requests.pop(transfer_id, None)
+            if self.kv_ready.get(transfer_id) is ready_future:
+                self.kv_ready.pop(transfer_id)
+                self.outbound_kv_requests.pop(transfer_id, None)
+            else:
+                pass
+            if not ready_future.cancelled() and ready_future.done():
+                ready_future.exception()
+            else:
+                pass
             if lease is not None:
                 lease.release()
             else:
@@ -592,18 +640,7 @@ class CommEngine:
             while not self.closed:
                 message = await recv_socket.recv()
                 if isinstance(message, KVTransferPrepareMessage):
-                    if message.request_id in self.aborted_kv_requests:
-                        ready = self.kv_ready_failure(
-                            message,
-                            f"request {message.request_id!r} was aborted",
-                        )
-                    else:
-                        ready = self.prepare_kv_receive(message)
-                    await send_to_endpoint(
-                        self.rank_send_sockets,
-                        self.rank_endpoints[message.from_stage][self.tp_rank],
-                        ready,
-                    )
+                    self.prepare_kv_receive(message)
                     continue
                 else:
                     pass
@@ -624,12 +661,8 @@ class CommEngine:
                     pass
 
                 if isinstance(message, DataReadyMessage):
-                    task = asyncio.create_task(self.receive_rank_kv(message))
-                    self.rank_receive_tasks.add(task)
-                    task.add_done_callback(self.rank_receive_tasks.discard)
-                    self.track_task(
-                        task,
-                        f"KV receive {message.request_id}:{message.from_stage}",
+                    self.start_rank_task(
+                        self.receive_rank_kv(message), message.request_id
                     )
                     continue
                 else:
@@ -639,10 +672,27 @@ class CommEngine:
         except asyncio.CancelledError:
             pass
 
+    def start_rank_task(
+        self, action: Coroutine[None, None, None], request_id: str
+    ) -> None:
+        task = asyncio.create_task(action)
+        self.rank_receive_tasks.add(task)
+        task.add_done_callback(self.rank_receive_tasks.discard)
+        self.track_task(task, f"KV receive {request_id}")
+
     async def receive_rank_kv(self, message: DataReadyMessage) -> None:
         data_ref = DataRef.from_dict(message.data_ref)
+        transfer_id = data_ref.object_id
+        revoked = self.revoked_kv_transfers.get(transfer_id) == message.request_id
         error: Exception | None = None
-        if message.request_id in self.aborted_kv_requests:
+        state = self.inbound_kv.get(transfer_id)
+        if state is not None and state.copy_started:
+            raise RuntimeError("duplicate KV data notification during copy")
+        else:
+            pass
+        if revoked:
+            error = AdminDroppedRequestError()
+        elif message.request_id in self.aborted_kv_requests:
             error = RuntimeError(f"request {message.request_id!r} was aborted")
         else:
             try:
@@ -652,15 +702,13 @@ class CommEngine:
                     data_ref=data_ref,
                 )
             except Exception as exc:
-                logger.exception(
-                    "KV relay read failed for %s on %s rank %d",
-                    message.request_id,
-                    self.router.stage_name,
-                    self.tp_rank,
-                )
+                state = self.inbound_kv.get(transfer_id)
+                if state is not None and state.copy_started:
+                    raise
+                else:
+                    pass
+                logger.exception(f"KV relay read failed for {message.request_id}")
                 error = exc
-                self.cleanup(message.request_id)
-
         await send_to_endpoint(
             self.rank_send_sockets,
             self.rank_endpoints[message.from_stage][self.tp_rank],
@@ -668,90 +716,206 @@ class CommEngine:
                 request_id=message.request_id,
                 from_stage=self.router.stage_name,
                 to_stage=message.from_stage,
-                object_id=data_ref.object_id,
+                object_id=transfer_id,
                 success=error is None,
                 error=None if error is None else (str(error) or type(error).__name__),
             ),
         )
-
-    def prepare_kv_receive(
-        self,
-        message: KVTransferPrepareMessage,
-    ) -> KVTransferReadyMessage:
-        if message.transfer_id in self.inbound_kv:
-            raise RuntimeError(f"duplicate inbound KV transfer {message.transfer_id!r}")
-        else:
-            pass
-        transport = self.router.inbound(message.from_stage)
-        if transport is not TransportKind.CUDA_IPC:
-            return self.kv_ready_failure(
-                message,
-                "paged KV transfer currently supports only cuda_ipc; topology "
-                f"selected {transport.value}",
-            )
-        else:
-            pass
-        relay = self.relay(transport)
-        receiver = self.kv_receivers.get(message.target_pool_id)
-        if receiver is None:
-            return self.kv_ready_failure(
-                message,
-                f"unknown target KV pool {message.target_pool_id!r}",
-            )
+        if revoked:
+            self.revoked_kv_transfers.pop(transfer_id, None)
         else:
             pass
 
-        destination: KVPageDestination | None = None
+    def prepare_kv_receive(self, message: KVTransferPrepareMessage) -> None:
+        transfer_id = message.transfer_id
+        if (
+            transfer_id in self.inbound_kv
+            or transfer_id in self.finished_kv_transfers
+            or transfer_id in self.revoked_kv_transfers
+        ):
+            raise RuntimeError(f"duplicate inbound KV transfer {transfer_id!r}")
+        else:
+            pass
+        loop = asyncio.get_running_loop()
         try:
-            destination = receiver.reserve(message)
-            if len(destination.page_indices) != len(message.source_page_indices):
+            if not self.accepting_kv or message.request_id in self.aborted_kv_requests:
+                raise KVTransferCancelled("KV request aborted or receiver closing")
+            else:
+                pass
+            if self.router.inbound(message.from_stage) is not TransportKind.CUDA_IPC:
+                raise ValueError("paged KV transfer currently supports only cuda_ipc")
+            else:
+                pass
+            receiver = self.kv_receivers.get(message.target_pool_id)
+            pool = self.kv_pools.get(message.target_pool_id)
+            if receiver is None or pool is None:
+                raise ValueError(f"unknown target KV pool {message.target_pool_id!r}")
+            else:
+                pass
+            if not message.source_layout.compatible_with(pool.layout):
+                raise ValueError("source and destination KV pool layouts do not match")
+            else:
+                pass
+            deadline = message.metadata.get("prepare_deadline")
+            retain_until = message.metadata.get("retain_until")
+            if (
+                not isinstance(deadline, float)
+                or not math.isfinite(deadline)
+                or not isinstance(retain_until, float)
+                or not math.isfinite(retain_until)
+                or retain_until < deadline
+                or time.monotonic() >= deadline
+            ):
+                raise ValueError("invalid or expired KV prepare deadline")
+            else:
+                pass
+        except (ValueError, KVTransferCancelled) as exc:
+            self.start_rank_task(
+                self.send_kv_ready(self.kv_ready_failure(message, str(exc))),
+                message.request_id,
+            )
+            return
+        state = InboundKVTransfer(message, receiver, deadline)
+        self.inbound_kv[transfer_id] = state
+        state.timer = loop.call_later(
+            deadline - time.monotonic(),
+            self.resolve_kv,
+            state,
+            TimeoutError("KV preparation timed out"),
+        )
+
+        def reply(result: KVPageDestination | Exception) -> None:
+            loop.call_soon_threadsafe(self.resolve_kv, state, result)
+
+        try:
+            receiver.reserve(KVReservation(message, deadline, reply))
+        except Exception as exc:
+            self.resolve_kv(state, exc)
+
+    def finish_kv(self, state: InboundKVTransfer, *, committed: bool) -> None:
+        transfer_id = state.request.transfer_id
+        state.receiver.finish(KVReceiveResult(transfer_id, committed))
+        self.inbound_kv.pop(transfer_id)
+        self.finished_kv_transfers[transfer_id] = None
+        if len(self.finished_kv_transfers) > 10000:
+            self.finished_kv_transfers.pop(next(iter(self.finished_kv_transfers)))
+        else:
+            pass
+
+    def resolve_kv(
+        self, state: InboundKVTransfer, result: KVPageDestination | Exception
+    ) -> None:
+        message = state.request
+        if self.inbound_kv.get(message.transfer_id) is not state:
+            return
+        else:
+            pass
+        if state.copy_started:
+            if isinstance(result, Exception) and state.abort_error is None:
+                state.abort_error = result
+            else:
+                pass
+            return
+        else:
+            pass
+        if state.timer is not None:
+            state.timer.cancel()
+        else:
+            pass
+        if isinstance(result, Exception):
+            if state.destination is None:
+                ready = self.kv_ready_failure(
+                    message, str(result) or type(result).__name__
+                )
+                self.start_rank_task(self.send_kv_ready(ready), message.request_id)
+            elif isinstance(result, AdminDroppedRequestError):
+                self.revoked_kv_transfers[message.transfer_id] = message.request_id
+                asyncio.get_running_loop().call_later(
+                    message.metadata["retain_until"] - time.monotonic(),
+                    self.revoked_kv_transfers.pop,
+                    message.transfer_id,
+                    None,
+                )
+            else:
+                pass
+            self.finish_kv(state, committed=False)
+        elif state.destination is None:
+            self.start_rank_task(self.approve_kv(state, result), message.request_id)
+        else:
+            pass
+
+    async def approve_kv(
+        self, state: InboundKVTransfer, destination: KVPageDestination
+    ) -> None:
+        message = state.request
+        if (
+            self.inbound_kv.get(message.transfer_id) is not state
+            or state.destination is not None
+        ):
+            return
+        else:
+            pass
+        try:
+            if destination.pool_id != message.target_pool_id or len(
+                destination.page_indices
+            ) != len(message.source_page_indices):
                 raise ValueError(
                     "KV receiver must reserve one destination page per source page"
                 )
             else:
                 pass
-            pool = self.kv_pools.get(destination.pool_id)
-            if pool is None:
-                raise KeyError(
-                    f"destination KV pool {destination.pool_id!r} is not registered"
-                )
-            else:
-                pass
+            pool = self.kv_pools[destination.pool_id]
             pool.validate_page_indices(destination.page_indices)
-            if not message.source_layout.compatible_with(pool.layout):
-                raise ValueError("source and destination KV pool layouts do not match")
-            else:
-                pass
+            relay = self.relay(TransportKind.CUDA_IPC)
             relay.register_kv_pool(pool)
             relay_info = relay.prepare_kv_destination(destination.pool_id)
-            self.inbound_kv[message.transfer_id] = InboundKVTransfer(
-                request=message,
-                receiver=receiver,
-                destination=destination,
-            )
-            _comm_trace(
-                "comm_kv_prepare_ready",
-                request_id=message.request_id,
-                transfer_id=message.transfer_id,
-                from_stage=message.from_stage,
-                to_stage=message.to_stage,
-                destination_pool_id=destination.pool_id,
-                num_pages=len(destination.page_indices),
-            )
-            return KVTransferReadyMessage(
+            ready = KVTransferReadyMessage(
                 request_id=message.request_id,
                 transfer_id=message.transfer_id,
                 from_stage=message.to_stage,
                 to_stage=message.from_stage,
                 success=True,
                 destination_pool_id=destination.pool_id,
-                destination_page_indices=destination.page_indices,
                 destination_ref=relay_info,
             )
+            now = time.monotonic()
+            if now >= state.deadline:
+                raise TimeoutError("KV preparation timed out")
+            else:
+                pass
         except Exception as exc:
-            with suppress(Exception):
-                receiver.abort(message, destination, exc)
-            return self.kv_ready_failure(message, str(exc) or type(exc).__name__)
+            self.resolve_kv(state, exc)
+            return
+        _comm_trace(
+            "comm_kv_prepare_ready",
+            request_id=message.request_id,
+            transfer_id=message.transfer_id,
+            from_stage=message.from_stage,
+            to_stage=message.to_stage,
+            destination_pool_id=destination.pool_id,
+            num_pages=len(destination.page_indices),
+        )
+        state.deadline = now + self.ack_timeout_s
+        state.timer = asyncio.get_running_loop().call_later(
+            self.ack_timeout_s,
+            self.resolve_kv,
+            state,
+            TimeoutError("KV copy did not start"),
+        )
+        # A suspended send can already be visible to the peer.
+        state.destination = destination
+        try:
+            await self.send_kv_ready(ready)
+        except BaseException as exc:
+            self.resolve_kv(state, RuntimeError(str(exc)))
+            raise
+
+    async def send_kv_ready(self, ready: KVTransferReadyMessage) -> None:
+        await send_to_endpoint(
+            self.rank_send_sockets,
+            self.rank_endpoints[ready.to_stage][self.tp_rank],
+            ready,
+        )
 
     async def read_kv_pages(
         self,
@@ -773,9 +937,24 @@ class CommEngine:
         else:
             pass
 
+        if (
+            state.request.request_id != request_id
+            or state.destination is None
+            or state.copy_started
+        ):
+            raise ValueError("invalid or duplicate KV data notification")
+        else:
+            pass
+        if time.monotonic() >= state.deadline:
+            error = TimeoutError("KV copy did not start")
+            self.resolve_kv(state, error)
+            raise error
+        else:
+            pass
+        state.copy_started = True
+        state.timer.cancel()
         read_start = _comm_now_ns()
         try:
-            state.copy_started = True
             op = await relay.get_kv_pages(
                 data_ref.buffer.info,
                 destination_pool_id=state.destination.pool_id,
@@ -789,7 +968,6 @@ class CommEngine:
                 raise state.abort_error
             else:
                 pass
-            state.receiver.commit(state.request, state.destination)
             _comm_trace(
                 "comm_kv_read_complete",
                 transfer_id=data_ref.object_id,
@@ -797,6 +975,9 @@ class CommEngine:
                 num_pages=len(state.destination.page_indices),
                 elapsed_ms=round(_comm_elapsed_ms(read_start), 6),
             )
+        except KVReadUnconfirmed as exc:
+            state.abort_error = exc
+            raise
         except (asyncio.CancelledError, Exception) as exc:
             _comm_trace(
                 "comm_kv_read_failed",
@@ -806,11 +987,10 @@ class CommEngine:
                 detail=exc,
                 elapsed_ms=round(_comm_elapsed_ms(read_start), 6),
             )
-            with suppress(Exception):
-                state.receiver.abort(state.request, state.destination, exc)
+            self.finish_kv(state, committed=False)
             raise
-        finally:
-            self.inbound_kv.pop(data_ref.object_id, None)
+        else:
+            self.finish_kv(state, committed=True)
 
     @staticmethod
     def kv_ready_failure(
@@ -850,14 +1030,7 @@ class CommEngine:
                 continue
             else:
                 pass
-            if state.copy_started:
-                state.abort_error = error
-                continue
-            else:
-                pass
-            with suppress(Exception):
-                state.receiver.abort(state.request, state.destination, error)
-            self.inbound_kv.pop(transfer_id, None)
+            self.resolve_kv(state, error)
         for transfer_id, outbound_request_id in list(self.outbound_kv_requests.items()):
             if outbound_request_id != request_id:
                 continue
@@ -880,6 +1053,20 @@ class CommEngine:
                 pass
         self.router.cleanup(request_id)
 
+    async def drain_kv(self) -> None:
+        self.accepting_kv = False
+        for state in list(self.inbound_kv.values()):
+            self.resolve_kv(state, KVTransferCancelled("comm engine closed"))
+        if self.rank_receive_tasks:
+            await asyncio.gather(*tuple(self.rank_receive_tasks))
+        else:
+            pass
+        for state in self.inbound_kv.values():
+            if isinstance(state.abort_error, KVReadUnconfirmed):
+                raise state.abort_error
+            else:
+                pass
+
     async def close(self) -> None:
         if self.closed:
             return
@@ -893,11 +1080,7 @@ class CommEngine:
             await asyncio.gather(rank_control_task, return_exceptions=True)
         else:
             pass
-        rank_receive_tasks = tuple(self.rank_receive_tasks)
-        for task in rank_receive_tasks:
-            task.cancel()
-        await asyncio.gather(*rank_receive_tasks, return_exceptions=True)
-        self.rank_receive_tasks.clear()
+        await self.drain_kv()
         if self.rank_recv_socket is not None:
             self.rank_recv_socket.close()
             self.rank_recv_socket = None
@@ -913,10 +1096,6 @@ class CommEngine:
         for object_id in list(self.pending):
             self.fail_pending(object_id, RuntimeError("comm engine closed"))
         close_error = RuntimeError("comm engine closed")
-        for state in self.inbound_kv.values():
-            with suppress(Exception):
-                state.receiver.abort(state.request, state.destination, close_error)
-        self.inbound_kv.clear()
         for future in self.kv_ready.values():
             if not future.done():
                 future.set_exception(close_error)
@@ -925,7 +1104,7 @@ class CommEngine:
         self.kv_ready.clear()
         self.outbound_kv_requests.clear()
         self.aborted_kv_requests.clear()
-        self.router.close()
+        self.router.close(strict=bool(self.kv_pools))
 
     def ack_transfer(self, ack: DataAckMessage) -> None:
         if ack.to_stage != self.router.stage_name:
@@ -1061,6 +1240,10 @@ class CommEngine:
                 pass
 
     async def run_stream_send(self, job: StreamSendJob, queue_key: str) -> None:
+        if job.ready.cancelled():
+            return
+        else:
+            pass
         object_id: str | None = None
         stream_object_id = (
             f"{job.request_id}:stream:{job.from_stage}:{job.target_stage}:"
@@ -1111,7 +1294,12 @@ class CommEngine:
                 control_send_ms=round(control_ms, 6),
                 elapsed_ms=round(_comm_elapsed_ms(send_start), 6),
             )
-            job.ready.set_result(data_ref)
+            # The caller may have timed out during publication. The ACK still
+            # owns completion of the published relay operation.
+            if not job.ready.done():
+                job.ready.set_result(data_ref)
+            else:
+                pass
         except Exception as exc:
             if object_id is not None:
                 self.fail_pending(object_id, exc)

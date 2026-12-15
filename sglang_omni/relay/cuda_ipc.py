@@ -9,13 +9,12 @@ import os
 import uuid
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
 from typing import Literal, NamedTuple, TypedDict
 
 import torch
 from torch.multiprocessing.reductions import rebuild_cuda_tensor
 
-from sglang_omni.comm.kv_transfer import KVPool
+from sglang_omni.comm.kv_transfer import KVPool, KVReadUnconfirmed
 from sglang_omni.profiler.comm_trace import elapsed_ms as _comm_elapsed_ms
 from sglang_omni.profiler.comm_trace import emit as _comm_trace
 from sglang_omni.profiler.comm_trace import enabled as _comm_trace_enabled
@@ -170,6 +169,7 @@ async def wait_for_cuda_event(
                 await asyncio.shield(wait_future)
             except asyncio.CancelledError as exc:
                 cancelled = cancelled or exc
+        wait_future.result()
         if cancelled is None:
             raise
         else:
@@ -538,6 +538,15 @@ class CudaIpcGetOperation(RelayOperation):
                 finish_on_interrupt=self.finish_on_interrupt,
             )
         except BaseException:
+            if self.finish_on_interrupt and self.held_references:
+                try:
+                    self.event.synchronize()
+                except Exception as sync_error:
+                    raise KVReadUnconfirmed(
+                        "Could not confirm KV event completion"
+                    ) from sync_error
+            else:
+                pass
             self.release_references()
             raise
 
@@ -1490,8 +1499,12 @@ class CudaIpcRelay(Relay):
                     )
                 done_event.record(stream)
             except Exception:
-                with suppress(Exception):
+                try:
                     stream.synchronize()
+                except Exception as sync_error:
+                    raise KVReadUnconfirmed(
+                        "Could not synchronize KV copy stream"
+                    ) from sync_error
                 raise
         transfer_size = sum(
             buffer.bytes_per_page * len(source_page_indices)
