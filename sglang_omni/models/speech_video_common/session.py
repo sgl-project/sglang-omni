@@ -134,7 +134,7 @@ class ChunkRenderer:
     idle_picture: bytes
     # note (ratish): False for a model that keeps its own memory of the chunks before, which a state handed back cannot restore.
     can_render_again: bool = True
-    avatar_settings: tuple[AvatarSetting, ...]
+    avatar_settings: tuple[AvatarSetting, ...] = ()
 
     def create_state(self) -> RendererState:
         """The state a Session's first chunk renders from."""

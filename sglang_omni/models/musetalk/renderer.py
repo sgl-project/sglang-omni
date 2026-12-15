@@ -22,7 +22,6 @@ from sglang_omni.models.musetalk.model import (
     MuseTalkModel,
 )
 from sglang_omni.models.musetalk.node import (
-    AVATAR_SETTINGS,
     DEFAULT_CHUNK_MS,
     DEFAULT_VIDEO_SIZE,
     FPS,
@@ -54,8 +53,6 @@ class MuseTalkState(RendererState):
 
 
 class MuseTalkRenderer(ChunkRenderer):
-    avatar_settings = AVATAR_SETTINGS
-
     def __init__(
         self, model: MuseTalkModel, avatar: PreparedAvatar, geometry: ChunkGeometry
     ) -> None:

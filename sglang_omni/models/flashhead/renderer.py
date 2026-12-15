@@ -21,7 +21,6 @@ from sglang_omni.models.flashhead.model import (
     lab_statistics,
 )
 from sglang_omni.models.flashhead.node import (
-    AVATAR_SETTINGS,
     CHUNK_FRAMES,
     CHUNK_MS,
     FPS,
@@ -56,8 +55,6 @@ class FlashHeadState(RendererState):
 
 
 class FlashHeadRenderer(ChunkRenderer):
-    avatar_settings = AVATAR_SETTINGS
-
     def __init__(
         self, model: FlashHeadModel, portrait: Image.Image, geometry: ChunkGeometry
     ) -> None:

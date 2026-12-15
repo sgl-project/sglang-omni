@@ -7,7 +7,6 @@ from pydantic import Field
 from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.models.speech_video_common.formats import jpeg_frame_port
 from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
-from sglang_omni.proto.avatar import AvatarSetting
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -26,8 +25,6 @@ CHUNK_FRAMES = GENERATED_FRAMES - MOTION_FRAMES
 CHUNK_MS = CHUNK_FRAMES * 1000 / FPS
 # Note (Junnan Li): FlashHead's streaming mode reads no speech past a chunk's last frame.
 LOOKAHEAD_MS = 0.0
-# note (ratish): FlashHead renders every Session from the stage's portrait and seed.
-AVATAR_SETTINGS: tuple[AvatarSetting, ...] = ()
 
 
 def render_lead_or_chunk_ms(render_lead_ms: float | None) -> float:
@@ -74,7 +71,6 @@ class FlashHeadStageConfig(ChunkRendererStageConfig):
                     chunk_ms=CHUNK_MS,
                     lookahead_ms=LOOKAHEAD_MS,
                     render_lead_ms=render_lead_or_chunk_ms(self.factory.render_lead_ms),
-                    avatar_settings=AVATAR_SETTINGS,
                 ),
             ),
         )
@@ -91,7 +87,6 @@ def flashhead_stage() -> FlashHeadStageConfig:
 
 
 __all__ = [
-    "AVATAR_SETTINGS",
     "FLASHHEAD_STAGE",
     "FlashHeadFactoryArgs",
     "FlashHeadStageConfig",

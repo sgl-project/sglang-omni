@@ -7,7 +7,6 @@ from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.models.musetalk.avatar import check_avatar_size
 from sglang_omni.models.speech_video_common.formats import jpeg_frame_port
 from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
-from sglang_omni.proto.avatar import AvatarSetting
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -23,8 +22,6 @@ LOOKAHEAD_FRAMES = 2
 LOOKAHEAD_MS = LOOKAHEAD_FRAMES * 1000 / FPS
 DEFAULT_VIDEO_SIZE = 512
 DEFAULT_CHUNK_MS = 200.0
-# note (ratish): MuseTalk renders every Session from the prepared avatar directory.
-AVATAR_SETTINGS: tuple[AvatarSetting, ...] = ()
 
 
 def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> float:
@@ -77,7 +74,6 @@ class SpeechVideoStageConfig(ChunkRendererStageConfig):
                     render_lead_ms=render_lead_or_chunk_ms(
                         chunk_ms, factory.render_lead_ms
                     ),
-                    avatar_settings=AVATAR_SETTINGS,
                 ),
             ),
         )
@@ -94,7 +90,6 @@ def speech_video_stage() -> SpeechVideoStageConfig:
 
 
 __all__ = [
-    "AVATAR_SETTINGS",
     "SPEECH_VIDEO_STAGE",
     "SpeechVideoFactoryArgs",
     "SpeechVideoStageConfig",
