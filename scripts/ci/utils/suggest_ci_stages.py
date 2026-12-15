@@ -309,7 +309,7 @@ def build_comment_body(
         lines.extend(
             [
                 "",
-                f"**Approval pending.** After reviewing the PR, a maintainer can use `/approve-ci` for the currently selected CI labels. This grants `{APPROVAL_LABEL}` for this PR and future commits.",
+                f"**Approval pending.** After reviewing the PR, a maintainer can use `/approve-ci` for the currently selected CI labels, or `/tag-and-rerun-ci <targets>` to select targets and grant `{APPROVAL_LABEL}` for this PR and future commits.",
             ]
         )
     elif has_hardware_recommendations:
