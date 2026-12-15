@@ -48,6 +48,14 @@ func TestPresentationShortcut(t *testing.T) {
 	// Changing the spoken language mid-meeting reaches the stream under way (the 12-14 trial stayed on "en").
 	s.setMeetingLanguage("zh")
 	s.pump("the stream to reopen in Chinese", func() bool { return s.meetSnap.SpeechLang == "zh" })
+	// Captions go on after a pause: the resumed track's speech is captioned too.
+	s.meetingPauseResume()
+	s.pump("the pause", func() bool { return s.meetSnap.State == meeting.StatePaused && s.meetOvPending == "" })
+	before := len(s.meetSnap.Captions)
+	s.meetingPauseResume()
+	s.pump("a caption after resuming", func() bool {
+		return s.meetSnap.State == meeting.StateRecording && len(s.meetSnap.Captions) > before
+	})
 	s.hotkeyFired(key)
 	s.pump("presentation to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
