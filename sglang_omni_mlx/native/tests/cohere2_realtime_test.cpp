@@ -50,6 +50,18 @@ template <typename Cond> void WaitFor(Cond &&condition, std::string_view what) {
   }
 }
 
+// Note (luwux): a no-op through the worker is the barrier: the worker runs
+// jobs in order and a job's session callback finishes before the next starts.
+// RequestStates cannot be one: the worker clears its running count before
+// invoking the callback.
+void WaitForDrain(omni_server::TranscriptionWorker &worker) {
+  worker.Transcribe(
+      [](const std::atomic<bool> &) {
+        return omni_common::TranscriptionResult{};
+      },
+      omni_server::NewCancelFlag());
+}
+
 // base64 of samples as PCM16, the append event's audio.
 std::string Base64Pcm(const std::vector<float> &samples) {
   static constexpr char kAlphabet[] =
@@ -110,7 +122,7 @@ struct Harness {
           return result;
         },
         Cohere2Options{},
-        // Qwen3-ASR's cadence, which Voxt passes.
+        // The server's defaults.
         cohere2_transcribe::MakeRealtimeSettings(100, 1000, 30.0),
         [this](const std::string &event) {
           std::lock_guard<std::mutex> lock(mutex);
@@ -135,14 +147,7 @@ struct Harness {
   void Append(int start, int end) {
     for (int at = start; at < end; at += kTenth) {
       AppendOne(at, std::min(end, at + kTenth));
-      WaitFor(
-          [&] {
-            return worker.RequestStates().empty() &&
-                   calls.load() == SegmentCount();
-          },
-          "a decode");
-      // The completion clears the session's decode right after publishing.
-      std::this_thread::sleep_for(2ms);
+      WaitForDrain(worker);
     }
   }
 
@@ -151,15 +156,6 @@ struct Harness {
     for (int at = start; at < end; at += kTenth) {
       AppendOne(at, std::min(end, at + kTenth));
     }
-  }
-
-  int SegmentCount() {
-    std::lock_guard<std::mutex> lock(mutex);
-    int count = 0;
-    for (const nlohmann::json &event : events) {
-      count += event.value("type", "") == "transcription.segment" ? 1 : 0;
-    }
-    return count;
   }
 
   std::vector<nlohmann::json> Segments(bool final) {
@@ -307,8 +303,10 @@ void CloseStartsNothing() {
   WaitFor([&] { return h.started.load() == 1; }, "the first preview");
   h.SendAudio(kSecond / 2, 2 * kSecond);
   h.session->Close();
-  WaitFor([&] { return h.worker.RequestStates().empty(); }, "the worker");
-  std::this_thread::sleep_for(20ms);
+  // The first drain passes the cancelled preview's callback; a decode that
+  // callback started would have run by the end of the second.
+  WaitForDrain(h.worker);
+  WaitForDrain(h.worker);
   Require(h.started.load() == 1, "no decode starts after Close()");
 }
 

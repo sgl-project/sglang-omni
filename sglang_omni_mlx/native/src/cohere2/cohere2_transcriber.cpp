@@ -329,8 +329,8 @@ Cohere2Transcriber::Transcribe(const std::vector<float> &samples,
                    static_cast<size_t>(omni_common::kSampleRate)));
   const size_t min_chunk_samples = static_cast<size_t>(
       std::max(0.0f, options.min_chunk_duration_seconds) * sample_rate);
-  // Note (luwux): as on Qwen3-ASR, a chunk with no sample above the silence
-  // peak is not decoded: Cohere Transcribe 2 Nano writes a phrase for silence.
+  // Note (luwux): a chunk with no sample above the silence peak is not
+  // decoded, since Cohere Transcribe 2 Nano writes a phrase for silence.
   std::vector<std::pair<size_t, size_t>> audible;
   for (const auto &[start, end] : chunks) {
     if (!omni_common::PeakIsSilent(samples.data() + start, end - start,
