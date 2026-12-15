@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the native SenseNova worker on CPU tensor-parallel ranks."""
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,8 +22,8 @@ from sglang.multimodal_gen.runtime.distributed import (
 )
 from sglang.multimodal_gen.runtime.loader import fsdp_load
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
+from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
 from sglang.multimodal_gen.runtime.server_args import ServerArgs, set_global_server_args
-from transformers import AutoTokenizer
 
 from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1GenerationStage
 from sglang_omni.models.sensenova_u1.native.pipeline import SenseNovaU1Pipeline
@@ -41,6 +42,16 @@ from tests.unit_test.fixtures.sensenova import (
     tiny_sensenova_tokenizer,
     torch_fused_op_backend,
 )
+
+
+@dataclass(kw_only=True)
+class SingleRankReference:
+    outputs: dict[tuple[bool, bool], tuple[torch.Tensor, int]]
+    next_image: torch.Tensor
+    think_image: torch.Tensor
+    think_text: str
+    embedding_weight: torch.Tensor
+    mlp_weights: dict[str, torch.Tensor]
 
 
 def generate(
@@ -86,43 +97,15 @@ def generate(
 
 
 def check_tp_generation(
-    rank: int, tp_size: int, checkpoint: Path, rank_budget_bytes: int
+    rank: int,
+    tp_size: int,
+    checkpoint: Path,
+    rank_budget_bytes: int,
+    reference: SingleRankReference,
 ) -> None:
     torch.set_num_threads(1)
-    args = SimpleNamespace(
-        model_path=str(checkpoint),
-        pipeline_class_name="SenseNovaU1Pipeline",
-        pipeline_config=SenseNovaU1PipelineConfig(model_precision="fp32"),
-        num_gpus=1,
-        tp_size=1,
-        revision=None,
-        trust_remote_code=False,
-        pin_cpu_memory=False,
-        comfyui_mode=False,
-        output_path=None,
-    )
-    set_global_server_args(args)
     with pytest.MonkeyPatch.context() as monkeypatch, torch_fused_op_backend():
         mock_cpu_device_memory(monkeypatch)
-        reference = SenseNovaU1GenerationStage(
-            NEOChatModel.from_pretrained(checkpoint),
-            AutoTokenizer.from_pretrained(checkpoint),
-        )
-        expected_think, _ = generate(
-            reference, args, edit=False, cache=True, seed=7, think_mode=True
-        )
-        expected_think_text = expected_think.usage["think_text"]
-        assert expected_think_text.endswith("</think>")
-        assert expected_think_text.removesuffix("</think>").strip()
-        expected = {}
-        for edit in (False, True):
-            for cache in (True, False):
-                expected[edit, cache] = generate(
-                    reference, args, edit=edit, cache=cache, seed=7
-                )
-            assert expected[edit, True][1] < expected[edit, False][1]
-
-        next_image, _ = generate(reference, args, edit=False, cache=False, seed=8)
         args = ServerArgs(
             model_path=str(checkpoint),
             pipeline_class_name="SenseNovaU1Pipeline",
@@ -155,19 +138,16 @@ def check_tp_generation(
                 pipeline = SenseNovaU1Pipeline(str(checkpoint), args)
             full_checkpoint_iterator.assert_not_called()
             stage = pipeline.get_stage("sensenova_u1_generation_stage")
-            full_embedding = reference.model.language_model.model.embed_tokens.weight
             torch.testing.assert_close(
                 stage.model.language_model.model.embed_tokens.weight,
-                full_embedding.chunk(tp_size)[rank],
+                reference.embedding_weight.chunk(tp_size)[rank],
                 rtol=0,
                 atol=0,
             )
             mlp = stage.model.language_model.model.layers[0].mlp_mot_gen
-            reference_mlp = reference.model.language_model.model.layers[0].mlp_mot_gen
             mlp._pack_npu_gate_up_weights()  # noqa: leading-underscore -- exercise Ascend weight packing on a real shard.
-            for name in ("gate_proj", "up_proj"):
+            for name, full in reference.mlp_weights.items():
                 local = getattr(mlp, name).weight
-                full = getattr(reference_mlp, name).weight
                 torch.testing.assert_close(
                     local, full.chunk(tp_size)[rank], rtol=0, atol=0
                 )
@@ -209,10 +189,10 @@ def check_tp_generation(
                         and call.kwargs.get("group") is get_tp_group().device_group
                         for call in reductions.call_args_list
                     )
-                expected_result, expected_calls = expected[edit, cache]
+                expected_image, expected_calls = reference.outputs[edit, cache]
                 assert calls == expected_calls
                 torch.testing.assert_close(
-                    result.output[0], expected_result.output[0], rtol=2e-4, atol=2e-4
+                    result.output[0], expected_image, rtol=2e-4, atol=2e-4
                 )
             sampling = SenseNovaU1SamplingParams.from_user_sampling_params_args(
                 str(checkpoint),
@@ -232,20 +212,20 @@ def check_tp_generation(
             first, second = pipeline.forward_batch_sequentially([request], args)
             torch.testing.assert_close(
                 first.output[0],
-                expected[False, False][0].output[0],
+                reference.outputs[False, False][0],
                 rtol=2e-4,
                 atol=2e-4,
             )
             torch.testing.assert_close(
-                second.output[0], next_image.output[0], rtol=2e-4, atol=2e-4
+                second.output[0], reference.next_image, rtol=2e-4, atol=2e-4
             )
 
             think_result, _ = generate(
                 stage, args, edit=False, cache=True, seed=7, think_mode=True
             )
-            assert think_result.usage["think_text"] == expected_think_text
+            assert think_result.usage["think_text"] == reference.think_text
             torch.testing.assert_close(
-                think_result.output[0], expected_think.output[0], rtol=2e-4, atol=2e-4
+                think_result.output[0], reference.think_image, rtol=2e-4, atol=2e-4
             )
         finally:
             cleanup_dist_env_and_memory()
@@ -257,6 +237,7 @@ def test_tensor_parallel_generation_and_editing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tp_size: int
 ) -> None:
     monkeypatch.setenv("SGLANG_DIFFUSION_PLATFORM_OVERRIDE", "cpu")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     config = tiny_sensenova_config(num_hidden_layers=2)
     config.llm_config.num_attention_heads = 16
     config.llm_config.num_key_value_heads = 8
@@ -286,6 +267,52 @@ def test_tensor_parallel_generation_and_editing(
     assert rank_budget_bytes < estimate_it2i_prefix_memory_bytes(
         model, token_lengths, (64, 64), reference_sizes
     )
+
+    args = SimpleNamespace(
+        model_path=str(tmp_path),
+        pipeline_class_name="SenseNovaU1Pipeline",
+        pipeline_config=SenseNovaU1PipelineConfig(model_precision="fp32"),
+        num_gpus=1,
+        tp_size=1,
+        revision=None,
+        trust_remote_code=False,
+        pin_cpu_memory=False,
+        comfyui_mode=False,
+        output_path=None,
+    )
+    monkeypatch.setattr(stage_base, "get_global_server_args", lambda: args)
+    mock_cpu_device_memory(monkeypatch)
+    with torch_fused_op_backend():
+        stage = SenseNovaU1GenerationStage(model, tokenizer)
+        think_result, _ = generate(
+            stage, args, edit=False, cache=True, seed=7, think_mode=True
+        )
+        think_text = think_result.usage["think_text"]
+        assert think_text.endswith("</think>")
+        assert think_text.removesuffix("</think>").strip()
+        outputs = {}
+        for edit in (False, True):
+            for cache in (True, False):
+                result, calls = generate(stage, args, edit=edit, cache=cache, seed=7)
+                outputs[edit, cache] = result.output[0], calls
+            assert outputs[edit, True][1] < outputs[edit, False][1]
+        next_image, _ = generate(stage, args, edit=False, cache=False, seed=8)
+
+    decoder = model.language_model.model
+    mlp = decoder.layers[0].mlp_mot_gen
+    reference = SingleRankReference(
+        outputs=outputs,
+        next_image=next_image.output[0],
+        think_image=think_result.output[0],
+        think_text=think_text,
+        embedding_weight=decoder.embed_tokens.weight.detach(),
+        mlp_weights={
+            "gate_proj": mlp.gate_proj.weight.detach(),
+            "up_proj": mlp.up_proj.weight.detach(),
+        },
+    )
     mp.spawn(
-        check_tp_generation, args=(tp_size, tmp_path, rank_budget_bytes), nprocs=tp_size
+        check_tp_generation,
+        args=(tp_size, tmp_path, rank_budget_bytes, reference),
+        nprocs=tp_size,
     )
