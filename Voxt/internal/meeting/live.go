@@ -102,9 +102,13 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 		}
 	}
 	if err := l.stream.Send(pcm); err != nil {
-		// An ended stream refuses every later Send; without a new one the
-		// track hears nothing for the rest of the meeting.
-		return errors.Join(err, l.rotate(ctx, true, true))
+		// An ended stream (its events closed) refuses every later Send;
+		// without a new one the track hears nothing for the rest of the
+		// meeting. A Send that only failed this time keeps its stream.
+		if l.drainEvents() {
+			return errors.Join(err, l.rotate(ctx, true, true))
+		}
+		return err
 	}
 	if l.LangNow != nil {
 		if lang := l.LangNow(); lang != l.Req.Lang {
@@ -215,12 +219,13 @@ func (l *Live) rotate(ctx context.Context, immediate, commitFinal bool) error {
 	return nil
 }
 
-func (l *Live) drainEvents() {
+// drainEvents takes the stream's pending events; true when they have ended.
+func (l *Live) drainEvents() bool {
 	for {
 		select {
 		case ev, ok := <-l.stream.Events():
 			if !ok {
-				return
+				return true
 			}
 			switch ev.Kind {
 			case asr.EventPartial:
@@ -230,10 +235,10 @@ func (l *Live) drainEvents() {
 			case asr.EventPiece:
 				l.piece(ev.Text, l.streamAt+ev.Result.Duration)
 			case asr.EventFinal, asr.EventError:
-				return
+				return false
 			}
 		default:
-			return
+			return false
 		}
 	}
 }

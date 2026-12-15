@@ -19,7 +19,8 @@ func TestLiveReopensAnEndedStream(t *testing.T) {
 	}
 	ended := fs.streams[0]
 	ended.mu.Lock()
-	ended.closed = true // what the omni stream does once its socket ends
+	ended.done = true // what the omni stream does once its socket ends: refuse Sends, close its events
+	close(ended.events)
 	ended.mu.Unlock()
 	frame := speechPCM(100*time.Millisecond, 16000)
 	if err := live.Push(ctx, frame); err == nil {
@@ -28,9 +29,22 @@ func TestLiveReopensAnEndedStream(t *testing.T) {
 	if err := live.Push(ctx, frame); err != nil {
 		t.Fatalf("still failing after the stream ended: %v", err)
 	}
+	// A Send that fails once, its stream still open, keeps the stream.
+	fs.streams[1].mu.Lock()
+	fs.streams[1].closed = true
+	fs.streams[1].mu.Unlock()
+	if err := live.Push(ctx, frame); err == nil || len(fs.streams) != 2 {
+		t.Fatalf("a failed Send on an open stream: %v, %d streams", err, len(fs.streams))
+	}
+	fs.streams[1].mu.Lock()
+	fs.streams[1].closed = false
+	fs.streams[1].mu.Unlock()
+	if err := live.Push(ctx, frame); err != nil {
+		t.Fatalf("still failing after the stream ended: %v", err)
+	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	if len(fs.streams) != 2 || len(fs.streams[1].data) != len(frame) {
+	if len(fs.streams) != 2 || len(fs.streams[1].data) != 2*len(frame) {
 		t.Fatalf("no new stream took the audio: %d streams", len(fs.streams))
 	}
 }
