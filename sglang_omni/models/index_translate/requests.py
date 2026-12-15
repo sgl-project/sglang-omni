@@ -46,6 +46,7 @@ EN_ASR = "<audio>\n请准确转写整段英语语音，所有内容写成一行�
 # The 2B and 35B decoders can complete a cut-off sentence or omit later
 # sentences. Mentioning truncation makes the 9B decoder emit extra text.
 ZH_ASR = "以下录音可能在句中结束，转写为中文，不要添加内容。<audio>"
+CHINESE_ASR_PENALTY = {"9B": 1.02, "35B": 1.01}
 ASR_PROMPTS = {
     "2B": {
         "zh": ZH_ASR,
@@ -115,7 +116,7 @@ class TranslationRequest(SGLangARRequestData):
     stream_state: ExactTextStreamState | None = None
     is_default_asr: bool = False
     timestamp_start_id: int | None = None
-    scale_asr_repeats: bool = False
+    asr_penalty: float | None = None
     asr_factors: torch.Tensor | None = None
     digit_ids: frozenset[int] = frozenset()
     start_time: float = field(default_factory=time.perf_counter)
@@ -384,11 +385,12 @@ class TranslationProcessor:
             # A leading bracket cues a timestamp even with the transcription instruction.
             request.timestamp_start_id = self.bracket_id
             # In a translation the user's sampling controls apply to the second pass.
-            request.scale_asr_repeats = (
-                self.scale == "35B"
-                and language == "zh"
-                and (request.only_translation or "repetition_penalty" not in params)
-            )
+            if language == "zh" and (
+                request.only_translation or "repetition_penalty" not in params
+            ):
+                request.asr_penalty = CHINESE_ASR_PENALTY.get(self.scale)
+            else:
+                pass
         else:
             pass
         return prompt if "<audio>" in prompt else prompt + "<audio>"

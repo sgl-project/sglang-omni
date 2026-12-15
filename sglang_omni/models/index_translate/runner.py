@@ -129,7 +129,13 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
     ) -> torch.Tensor:
         # Keep output history on the sampling stream. The last token may
         # still be in flight when the CPU launches the next decode step.
-        if not any(r.data.scale_asr_repeats for r in requests):
+        # A runner serves one checkpoint. Only its default Chinese ASR
+        # requests carry an automatic penalty, including in a mixed batch.
+        penalty = next(
+            (r.data.asr_penalty for r in requests if r.data.asr_penalty is not None),
+            None,
+        )
+        if penalty is None:
             return super().sample_next_token_ids(
                 logits_output, forward_batch, schedule_batch, requests
             )
@@ -147,9 +153,9 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
         ids = super().sample_next_token_ids(
             logits_output, forward_batch, schedule_batch, requests
         )
-        factors.scatter_(1, ids.long().view(-1, 1), 1.02)
+        factors.scatter_(1, ids.long().view(-1, 1), penalty)
         for r, history in zip(rows, factors.unbind(), strict=True):
-            if r.scale_asr_repeats:
+            if r.asr_penalty is not None:
                 r.asr_factors = history
             else:
                 pass

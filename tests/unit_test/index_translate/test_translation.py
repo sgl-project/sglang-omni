@@ -656,6 +656,7 @@ def test_asr_guard_is_task_local(processor: TranslationProcessor) -> None:
     assert not custom.is_default_asr
 
 
+@pytest.mark.parametrize(("scale", "factor"), [("9B", 1.02), ("35B", 1.01)])
 @pytest.mark.parametrize(
     "language,penalty,automatic",
     [
@@ -666,13 +667,15 @@ def test_asr_guard_is_task_local(processor: TranslationProcessor) -> None:
         ("zh", 1.1, False),
     ],
 )
-def test_moe_asr_respects_explicit_repetition_penalty(
+def test_asr_respects_explicit_repetition_penalty(
     processor: TranslationProcessor,
+    scale: str,
+    factor: float,
     language: str,
     penalty: float | None,
     automatic: bool,
 ) -> None:
-    processor.scale = "35B"
+    processor.scale = scale
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as output:
         output.setparams((1, 2, 16000, 0, "NONE", ""))
@@ -687,14 +690,15 @@ def test_moe_asr_respects_explicit_repetition_penalty(
     built = processor(StagePayload("utterance", request, {}))
     assert built.req.tokenizer is processor.tokenizer
     assert built.req.sampling_params.repetition_penalty == (penalty or 1.0)
-    assert built.scale_asr_repeats is automatic
+    assert built.asr_penalty == (factor if automatic else None)
 
 
-def test_asr_penalty_follows_the_request_before_host_commit() -> None:
+@pytest.mark.parametrize("factor", [1.02, 1.01])
+def test_asr_penalty_follows_the_request_before_host_commit(factor: float) -> None:
     runner = object.__new__(TranslationRunner)
-    chinese = SchedulerRequest("zh", data=TranslationRequest(scale_asr_repeats=True))
+    chinese = SchedulerRequest("zh", data=TranslationRequest(asr_penalty=factor))
     english = SchedulerRequest("en", data=TranslationRequest())
-    fresh = SchedulerRequest("new", data=TranslationRequest(scale_asr_repeats=True))
+    fresh = SchedulerRequest("new", data=TranslationRequest(asr_penalty=factor))
 
     def sample(rows: list[SchedulerRequest], ids: list[int]) -> torch.Tensor:
         logits = torch.tensor([[1.0, -2.0, 3.0]] * len(rows))
@@ -712,10 +716,10 @@ def test_asr_penalty_follows_the_request_before_host_commit() -> None:
     torch.testing.assert_close(sample([chinese, english], [1, 1]), raw.repeat(2, 1))
     batch = sample([english, fresh, chinese], [1, 0, 2])
     torch.testing.assert_close(batch[:2], raw.repeat(2, 1))
-    torch.testing.assert_close(batch[2], torch.tensor([1.0, -2.04, 3.0]))
+    torch.testing.assert_close(batch[2], torch.tensor([1.0, -2 * factor, 3.0]))
     batch = sample([chinese, fresh], [1, 2])
     torch.testing.assert_close(
-        batch, torch.tensor([[1.0, -2.04, 3 / 1.02], [1 / 1.02, -2.0, 3.0]])
+        batch, torch.tensor([[1.0, -2 * factor, 3 / factor], [1 / factor, -2.0, 3.0]])
     )
 
 
@@ -741,6 +745,8 @@ def test_long_transcriptions_use_the_shared_chunk_planner() -> None:
     [
         ("transcribe", "", "zh", "2B", True),
         ("transcribe", "", "zh", "9B", True),
+        ("translate", "", "zh", "9B", True),
+        ("transcribe", "Transcribe verbatim.", "zh", "9B", False),
         ("transcribe", "", "en", "2B", True),
         ("transcribe", "", "en", "9B", True),
         ("transcribe", "", "zh", "35B", False),
@@ -769,8 +775,8 @@ def test_only_default_asr_restricts_line_breaks(
     )
     translation = processor(StagePayload("sample", req, {}))
     bias = translation.req.sampling_params.logit_bias
-    assert translation.scale_asr_repeats == (
-        scale == "35B" and language == "zh" and not prompt
+    assert (translation.asr_penalty is not None) == (
+        scale in ("9B", "35B") and language == "zh" and not prompt
     )
     if constrained:
         assert list(bias) == [str(processor.newline_id)]
