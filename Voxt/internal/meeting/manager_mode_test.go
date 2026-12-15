@@ -62,6 +62,8 @@ func TestSetModeKeepsSharedTracks(t *testing.T) {
 		{"recording to meeting", meeting.ModeRecording, meeting.ModeMeeting, 1, 1, 1, 1, true, false},
 		{"subtitles to meeting", meeting.ModeSubtitles, meeting.ModeMeeting, 1, 1, 1, 1, false, true},
 		{"subtitles to recording", meeting.ModeSubtitles, meeting.ModeRecording, 1, 1, 1, 0, false, false},
+		// 12-14: a presenter picked Subtitles in the overlay; the microphone stopped.
+		{"recording to subtitles", meeting.ModeRecording, meeting.ModeSubtitles, 1, 1, 0, 1, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

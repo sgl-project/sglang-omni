@@ -174,7 +174,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	mt := store.Meeting{
 		ID: id, CreatedAt: started, Status: store.MeetingRecording,
-		Mode: toStoreMode(req.Mode), Audio: folder,
+		Mode: StoreMode(req.Mode), Audio: folder,
 	}
 	row, err := m.cfg.Store.CreateMeeting(ctx, mt)
 	if err != nil {
@@ -347,7 +347,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	}
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
-		Status: store.MeetingDone, Mode: toStoreMode(m.mode),
+		Status: store.MeetingDone, Mode: StoreMode(m.mode),
 		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
 	mistake := m.cfg.ASR != nil && elapsed < MistakeWithin && heardWords(m.snap.Segments, m.snap.Live) < MistakeWords

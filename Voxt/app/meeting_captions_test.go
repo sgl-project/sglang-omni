@@ -11,6 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 func TestPresentationShortcut(t *testing.T) {
@@ -116,5 +117,22 @@ func TestPresentationOverlayNamesSourceAndLanguages(t *testing.T) {
 	s.SpeechLang = ""
 	if got := buildMeetingOverlayViewState(translator, s, false, 0).ModeTitle; got != "Microphone only · Automatic → English" {
 		t.Fatalf("detected language reads %q", got)
+	}
+}
+
+// 12-14: the overlay said Subtitles (system audio only) while the list said
+// Microphone only, because the stored row keeps the mode a meeting starts in.
+func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
+	stored := store.Meeting{ID: "a", Status: store.MeetingRecording, Mode: store.MeetingModeRecording}
+	input := meetingsViewStateInput{List: []store.Meeting{stored},
+		Live: meeting.Snapshot{ID: "a", State: meeting.StateRecording, Mode: meeting.ModeSubtitles}}
+	var row *meetingRowViewState
+	for _, item := range buildMeetingsViewState(i18n.NewTranslator("en"), input).Items {
+		if item.Meeting != nil {
+			row = item.Meeting
+		}
+	}
+	if row == nil || row.ModeCode != string(store.MeetingModeSubtitles) || row.Snippet != "System audio only" {
+		t.Fatalf("list row: %+v", row)
 	}
 }
