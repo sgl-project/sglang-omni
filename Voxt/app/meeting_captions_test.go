@@ -44,6 +44,9 @@ func TestPresentationShortcut(t *testing.T) {
 	if got := s.meetSnap.Segments[0].Text; got != raw {
 		t.Fatalf("presentation changed the transcript to %q", got)
 	}
+	// Changing the spoken language mid-meeting reaches the stream under way (the 12-14 trial stayed on "en").
+	s.setMeetingLanguage("zh")
+	s.pump("the stream to reopen in Chinese", func() bool { return s.meetSnap.SpeechLang == "zh" })
 	s.hotkeyFired(key)
 	s.pump("presentation to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }

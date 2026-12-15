@@ -94,6 +94,12 @@ func TestCaptionQueue(t *testing.T) {
 			t.Fatalf("missing step %d", i)
 		}
 	}
+	m.mu.Lock()
+	d := m.diag
+	m.mu.Unlock()
+	if d.queued != 4 || d.published != 2 || d.returned != 4 || d.failed != 2 || d.timeouts != 0 || d.dropped != 0 || d.lastPublished.IsZero() {
+		t.Fatalf("diagnostics counted %+v", d)
+	}
 }
 
 func TestCaptionUnavailable(t *testing.T) {
@@ -106,5 +112,8 @@ func TestCaptionUnavailable(t *testing.T) {
 	m.queueCaption(Segment{ID: "b"})
 	if !m.snap.CaptionMissed || (<-m.captions).id != "a" {
 		t.Fatal("overload lost the pending caption without warning")
+	}
+	if m.diag.queued != 1 || m.diag.dropped != 1 {
+		t.Fatalf("diagnostics counted %+v", m.diag)
 	}
 }
