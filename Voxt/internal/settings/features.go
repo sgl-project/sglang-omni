@@ -31,15 +31,14 @@ type Features struct {
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
 	TaskDir string `json:"taskDir,omitempty"`
-	// TaskAsk: a task asks before it writes outside TaskDir. Off, the
-	// default: it asks for nothing and can change or delete anything the
+	// TaskAsk: a task asks before it writes outside TaskDir. On by
+	// default. When off, it asks for nothing and can change or delete anything the
 	// user's account can.
 	TaskAsk    bool `json:"taskAsk"`
 	TaskBackup bool `json:"taskBackup,omitempty"`
 	// TaskTold: the user was told what a task may do, and that what it
-	// reads goes to DeepSeek (Got it, once). No task is sent before. A
-	// field of its own since tasks stopped asking by default: who was told
-	// the old words is told these.
+	// reads goes to DeepSeek (Got it, once). No task is sent before. Keep the
+	// existing consent field independent of the approval preference.
 	TaskTold bool `json:"taskToldAll,omitempty"`
 	// Sessions switch the session (#4005): the first three go to session
 	// 1, 2 and 3 when it exists (empty keys, the default: off), the
