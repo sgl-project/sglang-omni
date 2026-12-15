@@ -43,7 +43,7 @@
   <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9" />
 <link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9" />
 
-    <script src="../_static/documentation_options.js?v=7f7c277e"></script>
+    <script src="../_static/documentation_options.js?v=83a61292"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
@@ -63,7 +63,7 @@
     <link rel="prev" title="Quickstart" href="quickstart.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.2.0" />
+  <meta name="docsearch:version" content="0.3.0" />
     <meta name="docbuild:last-update" content="Dec 15, 2026"/>
   
     
@@ -654,7 +654,7 @@
   <section class="tex2jax_ignore mathjax_ignore" id="installation-cuda">
 <span id="installation--cuda"></span><h1>Installation — CUDA<a class="headerlink" href="#installation-cuda" title="Link to this heading">#</a></h1>
 <p>Install SGLang-Omni on Linux with an NVIDIA GPU. Docker is recommended.
-The current stable release is <a class="reference external" href="https://pypi.org/project/sglang-omni/">v0.2.0 on PyPI</a>.</p>
+The current stable release is <a class="reference external" href="https://pypi.org/project/sglang-omni/">v0.3.0 on PyPI</a>.</p>
 <section id="other-platforms">
 <h2>Other platforms<a class="headerlink" href="#other-platforms" title="Link to this heading">#</a></h2>
 <p>Using a different device? Choose the installation guide for your hardware:
@@ -704,7 +704,7 @@ pip<span class="w"> </span>install<span class="w"> </span>uv
 uv<span class="w"> </span>venv<span class="w"> </span>.venv<span class="w"> </span>-p<span class="w"> </span><span class="m">3</span>.12
 <span class="nb">source</span><span class="w"> </span>.venv/bin/activate
 
-uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span><span class="s2">"sglang-omni==0.2.0"</span>
+uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span><span class="s2">"sglang-omni==0.3.0"</span>
 </pre></div>
 </div>
 <p><strong>FlashInfer kernels.</strong> The image’s provided <code class="docutils literal notranslate"><span class="pre">/opt/sglang</span></code> Python environment already includes compatible precompiled FlashInfer kernels, so it does not need a separate JIT-cache installation. The <code class="docutils literal notranslate"><span class="pre">.venv</span></code> created above is isolated and may not inherit those packages; if you use it, you can install the optional cache there after installing SGLang-Omni.</p>
@@ -725,7 +725,7 @@ uv<span class="w"> </span>venv<span class="w"> </span>.venv<span class="w"> </sp
 </pre></div>
 </div>
 <p><strong>Install SGLang-Omni.</strong></p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span><span class="s2">"sglang-omni==0.2.0"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span><span class="s2">"sglang-omni==0.3.0"</span>
 </pre></div>
 </div>
 <p>To install the latest version on the index, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">sglang-omni</span></code>.</p>
