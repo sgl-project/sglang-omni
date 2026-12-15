@@ -55,6 +55,17 @@ func (m *Manager) startCaptions(ctx context.Context) error {
 					return
 				}
 				m.snap.CaptionMissed = !ok
+				switch {
+				case ok:
+					m.diag.returned++
+					m.diag.published++
+					m.diag.lastPublished = m.cfg.Now()
+				case !time.Now().Before(job.deadline):
+					m.diag.timeouts++
+				default: // an answer in time that was not a caption, or an error
+					m.diag.returned++
+					m.diag.failed++
+				}
 				if ok {
 					lines := append(m.snap.Captions, pair)
 					m.snap.Captions = lines[max(0, len(lines)-maxSnapshotSegments):]
@@ -78,7 +89,9 @@ func (m *Manager) queueCaption(seg Segment) {
 	job := captionJob{seg.ID, seg.Text, target, time.Now().Add(maximumLiveSegment)}
 	select {
 	case m.captions <- job:
+		m.diag.queued++
 	default:
+		m.diag.dropped++
 		m.snap.CaptionMissed = true
 	}
 }

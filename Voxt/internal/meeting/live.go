@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -28,6 +29,11 @@ type Live struct {
 	// the audio it covers, then the rest when the stream ends. A stream
 	// that ends without its rest (it looped) leaves a gap.
 	OnPiece func(Segment)
+	// LangNow, when set, is the meeting's spoken language now: a change
+	// mid-meeting reopens the stream with it at the next commit point.
+	LangNow func() string
+	// OnOpen gets the language hint of each stream opened ("" detects).
+	OnOpen func(lang string)
 
 	committer   Committer
 	stream      asr.Stream
@@ -77,6 +83,9 @@ func (l *Live) open(ctx context.Context) error {
 		return err
 	}
 	l.stream, l.streamOpen = st, l.Clock()
+	if l.OnOpen != nil {
+		l.OnOpen(req.Lang)
+	}
 	l.streamAt, l.pieceText, l.pieceEnd = l.timeline, "", l.timeline
 	l.gotPartial, l.lastPartial, l.rotateDue = false, time.Time{}, false
 	return nil
@@ -93,7 +102,15 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 		}
 	}
 	if err := l.stream.Send(pcm); err != nil {
-		return err
+		// An ended stream refuses every later Send; without a new one the
+		// track hears nothing for the rest of the meeting.
+		return errors.Join(err, l.rotate(ctx, true, true))
+	}
+	if l.LangNow != nil {
+		if lang := l.LangNow(); lang != l.Req.Lang {
+			l.Req.Lang = lang
+			l.rotateDue = true
+		}
 	}
 	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)

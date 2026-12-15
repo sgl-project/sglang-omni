@@ -107,6 +107,15 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			Speech:    NewSpeech(asr.SampleRate, vadStream),
 			OnCommit:  tr.emit,
 			OnPiece:   tr.piece,
+			OnOpen:    func(lang string) { m.noteTrackLang(src, lang) },
+			LangNow: func() string {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if m.speechLangSet {
+					return m.speechLang
+				}
+				return ta.StreamReq.Lang
+			},
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()
@@ -142,7 +151,7 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 			return err
 		}
 		if tr.silero && tr.live.spoke() != was {
-			tr.mgr.noteSpeech()
+			tr.mgr.noteSpeech(tr.src)
 		}
 		tr.updateLive(inScript(tr.live.LiveText(), "", tr.script))
 		return nil
@@ -314,6 +323,9 @@ func (tr *trackTranscriber) updateLive(text string) {
 	}
 	if text != "" {
 		live[src] = text
+		if text != m.snap.Live[src] {
+			m.diag.track(src).partial = m.cfg.Now()
+		}
 	}
 	m.snap.Live = live
 	s := m.snap
@@ -350,6 +362,7 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		m.snap.Segments = []Segment{}
 	}
 	m.snap.Segments = append(m.snap.Segments, seg)
+	m.diag.track(seg.Source).commit = m.cfg.Now()
 	if len(m.snap.Segments) > maxSnapshotSegments {
 		m.snap.Segments = m.snap.Segments[len(m.snap.Segments)-maxSnapshotSegments:]
 	}

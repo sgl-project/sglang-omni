@@ -80,10 +80,13 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				if tx != nil {
 					tx.noteArchive(len(chunk.data), m.archive.End(src))
 				}
+				m.diag.track(src).pcm = m.cfg.Now()
 			}
 			m.mu.Unlock()
 			if tx != nil {
-				_ = tx.onPCM(ctx, chunk.data)
+				if err := tx.onPCM(ctx, chunk.data); err != nil {
+					m.noteTrackError(src, err)
+				}
 			}
 		}
 	}()

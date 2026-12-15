@@ -113,9 +113,21 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		state.ProblemText = translator.T("A caption was skipped. Check the meeting language model and connection.")
 	}
 	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeRecording} {
-		state.Modes = append(state.Modes, meetingModeOptionState{
+		option := meetingModeOptionState{
 			ID: string(mode), Title: meetingOverlayModeTitle(translator, mode), Hint: meetingOverlayModeHint(translator, mode), Selected: snapshot.Mode == mode,
-		})
+		}
+		if snapshot.Presenting {
+			// A presenter picks a source: the capture mode "Subtitles" read as the captions switch.
+			option.Title, option.Hint = option.Hint, ""
+		}
+		state.Modes = append(state.Modes, option)
+	}
+	if snapshot.Presenting {
+		heard := translator.T("Automatic")
+		if snapshot.SpeechLang != "" {
+			heard = compose.LanguageName(snapshot.SpeechLang, translator.Locale())
+		}
+		state.ModeTitle = state.ModeHint + " · " + heard + " → " + compose.LanguageName(snapshot.Translate, translator.Locale())
 	}
 	translationLabel := translator.T("Live translation")
 	if snapshot.Translate != "" {

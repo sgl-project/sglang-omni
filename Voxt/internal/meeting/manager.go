@@ -48,6 +48,10 @@ type Manager struct {
 	translator   *LiveTranslator
 	captions     chan captionJob
 	captionLimit time.Duration
+	diag         captionDiag
+	// speechLang is SetSpeechLang's language, once speechLangSet.
+	speechLang    string
+	speechLangSet bool
 	// translateMain is SetTranslate's main ("" for a target the user picked).
 	translateMain string
 	subs          []func(Snapshot)
@@ -127,6 +131,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.voice = nil
 	m.acoustic = acousticSpeakers{}
 	m.translateMain = req.CaptionMain
+	m.diag, m.speechLang, m.speechLangSet = captionDiag{}, "", false
 	m.snap.Presenting = req.CaptionTarget != ""
 	m.snap.Translate = req.CaptionTarget
 	if !m.snap.Presenting {
@@ -162,6 +167,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		if err := m.startCaptions(runCtx); err != nil {
 			return fail(err)
 		}
+		go m.logCaptionDiag(runCtx, id)
 	}
 	if err := os.MkdirAll(audioDir, 0o755); err != nil {
 		return fail(err)
@@ -575,8 +581,9 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 }
 
 // noteSpeech is a track's Silero hearing someone now (Snapshot.Quiet).
-func (m *Manager) noteSpeech() {
+func (m *Manager) noteSpeech(src Source) {
 	m.mu.Lock()
+	m.diag.track(src).speech = m.cfg.Now()
 	if m.timeline != nil {
 		m.heard = m.timeline.Elapsed()
 	}

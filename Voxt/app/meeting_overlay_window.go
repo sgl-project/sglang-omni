@@ -154,6 +154,9 @@ func (a *app) syncMeetingOverlay() {
 	}
 	a.meetOvWin.SetVibrancyStyle(blur)
 	a.meetOvWin.Invalidate()
+	if rows := a.meetOvView.Rows; a.meetSnap.Presenting && len(rows) > 0 && a.meetMgr != nil {
+		a.meetMgr.NoteRendered(rows[len(rows)-1].Key)
+	}
 	a.applyMeetingOverlayProtection()
 	if !a.meetOvShown {
 		showFloating(a.meetOvWin, x, y)

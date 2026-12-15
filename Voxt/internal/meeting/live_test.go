@@ -14,18 +14,20 @@ import (
 type liveFakeStreamer struct {
 	mu      sync.Mutex
 	streams []*liveFakeStream
+	reqs    []asr.StreamRequest
 	partial string // partial text each Send reports; "" means "line"
 }
 
 func (f *liveFakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true} }
 
-func (f *liveFakeStreamer) Open(context.Context, asr.StreamRequest) (asr.Stream, error) {
+func (f *liveFakeStreamer) Open(_ context.Context, req asr.StreamRequest) (asr.Stream, error) {
 	s := &liveFakeStream{events: make(chan asr.Event, 8), partial: f.partial}
 	if s.partial == "" {
 		s.partial = "line"
 	}
 	f.mu.Lock()
 	f.streams = append(f.streams, s)
+	f.reqs = append(f.reqs, req)
 	f.mu.Unlock()
 	return s, nil
 }

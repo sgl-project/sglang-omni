@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -91,5 +92,26 @@ func TestPresentationFollowsNewestPair(t *testing.T) {
 		if _, visible := tt.Find("raw draft"); visible {
 			t.Fatal("raw draft visible beside the captions")
 		}
+	}
+}
+
+// The 12-14 trial's overlay read "Subtitles" (system audio only) while the
+// presenter wanted captions: presenting, the bar names the source and the
+// languages, and no option is called "Subtitles".
+func TestPresentationOverlayNamesSourceAndLanguages(t *testing.T) {
+	translator := i18n.NewTranslator("en")
+	s := meeting.Snapshot{State: meeting.StateRecording, Presenting: true, Mode: meeting.ModeRecording, SpeechLang: "zh", Translate: "en"}
+	state := buildMeetingOverlayViewState(translator, s, false, 0)
+	if want := "Microphone only · Chinese → English"; state.ModeTitle != want {
+		t.Fatalf("bar reads %q, want %q", state.ModeTitle, want)
+	}
+	for _, option := range state.Modes {
+		if option.Title == "Subtitles" {
+			t.Fatalf("the source menu still offers %+v", option)
+		}
+	}
+	s.SpeechLang = ""
+	if got := buildMeetingOverlayViewState(translator, s, false, 0).ModeTitle; got != "Microphone only · Automatic → English" {
+		t.Fatalf("detected language reads %q", got)
 	}
 }

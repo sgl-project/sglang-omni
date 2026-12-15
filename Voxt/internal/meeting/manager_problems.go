@@ -5,6 +5,9 @@ import "time"
 func (m *Manager) noteLevel(src Source, level float64) {
 	m.mu.Lock()
 	m.problems.noteLevel(src, level)
+	if level > loudDBFS {
+		m.diag.track(src).loud = m.cfg.Now()
+	}
 	m.mu.Unlock()
 	m.refreshProblem(nil)
 }

@@ -114,7 +114,9 @@ type Snapshot struct {
 	Presenting      bool
 	Captions        []Caption
 	CaptionMissed   bool
-	Problem         *Problem
+	// SpeechLang is the language hint of the last recognition stream opened ("": detected).
+	SpeechLang string
+	Problem    *Problem
 	// Mistake: it asks (StateAsking) because it ended with hardly anything
 	// heard, not because history is off (mistake.go).
 	Mistake bool
