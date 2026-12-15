@@ -8,6 +8,6 @@ maxdepth: 1
 titlesonly: true
 ---
 
-../fun_cosyvoice3.md
 ../fun_asr.md
+../fun_cosyvoice3.md
 ```

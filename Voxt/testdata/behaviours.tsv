@@ -148,6 +148,7 @@ Opening at each start of the app	L	TestOpeningPlaysAtEachStart	A real quit and r
 Opening at each start of the app	L	TestOpeningOff	none
 Opening at each start of the app	L	TestOpeningLength	none
 Settings and appearance	L	TestWindowTransparencySettings	none
+Settings and appearance	L	TestAppearanceFont	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestFeaturePagesInSidebar	none
@@ -196,3 +197,27 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryT
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryDropsRepeatedTodos	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLengthFollowsTheMeeting	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsWriteShort	none
+Live meeting speaker labels	L	TestManagerSpeakersWhileRecording	none
+Live meeting speaker labels	E	TestEvalMeetingLiveSpeakers	Short similar female voices can merge; more real meetings needed
+Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
+Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
+Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
+Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
+Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
+Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none
+Meeting preview restarts after pause	L	TestLivePreviewCannotSpanPause	none
+Meeting speaker labels on unsure first lines	L	TestUnsureFramesDoNotHideAVoice	A voice the model splits in two keeps two numbers
+Meeting speaker names by hand	L	TestRenameSpeakersDuringAndAfter	none
+Meeting speaker names by hand	L	TestMeetingDemoActionControls	Not yet tried in a real meeting
+Meeting summary names in speaker colours	L	TestMeetingNamePartsColourSpeakers	A name the summary spells differently stays plain
+Meeting live previews require speech evidence	L	TestTrackOpensSpeechDetectorAndGuardsPreview	none
+Meeting file utterances require speech evidence	L	TestFileTrackRejectsNoiseBeforeRecognition	none
+Meeting speaker setup respects download and reuse intent	L	TestMeetingSpeakerDownloadIntent	none
+Meeting audio speakers bypass blocked ASR	L	TestCaptureFeedsSpeakersWhileASRSendIsBlocked	none
+Meeting speaker queue bounds	L	TestSpeakerQueueIsBoundedWhileModelLoads	none
+Meeting speaker process budgets	L	TestClientFramesAndCancellation	none
+Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSRestartsNumbering	A matching number alone cannot establish identity
+Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
+Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
+Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
