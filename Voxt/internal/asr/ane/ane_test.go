@@ -318,17 +318,28 @@ func TestArgs(t *testing.T) {
 // TestPieceSpeakers: a stereo piece names its speaker by arrival from 1, "me" for the microphone's.
 func TestPieceSpeakers(t *testing.T) {
 	k, me, other := 1, true, false
-	if got := (message{Speaker: &k, Me: &me}).speakers(nil); len(got) != 1 || got[0].Speaker != "me" {
+	if got := (message{Speaker: &k, Me: &me}).speakers(nil, true); len(got) != 1 || got[0].Speaker != "me" {
 		t.Errorf("my piece: %+v", got)
 	}
-	if got := (message{Speaker: &k, Me: &other, Start: 1, End: 2}).speakers(nil); len(got) != 1 || got[0].Speaker != "s2" || got[0].End != 2*time.Second {
+	if got := (message{Speaker: &k, Me: &other, Start: 1, End: 2}).speakers(nil, true); len(got) != 1 || got[0].Speaker != "s2" || got[0].End != 2*time.Second {
 		t.Errorf("speaker 1's piece: %+v", got)
 	}
 	spk := &speakers{}
-	if (message{Speaker: &k, Me: &me}).speakers(spk); spk.seen != 0 {
+	if (message{Speaker: &k, Me: &me}).speakers(spk, true); spk.seen != 0 {
 		t.Errorf("my piece took number %d: a new process would skip it", spk.seen)
 	}
-	if got := (message{}).speakers(nil); got != nil {
+	// A partial's new speaker is a preview until a piece names it (main's ~N).
+	theirs := message{Speaker: &k, Me: &other}
+	if got := theirs.speakers(spk, false); got[0].Speaker != "~2" || spk.seen != 0 {
+		t.Errorf("a new speaker's partial: %+v, seen %d", got, spk.seen)
+	}
+	if got := theirs.speakers(spk, true); got[0].Speaker != "s2" || spk.seen != 2 {
+		t.Errorf("its piece: %+v, seen %d", got, spk.seen)
+	}
+	if got := theirs.speakers(spk, false); got[0].Speaker != "s2" {
+		t.Errorf("a named speaker's partial: %+v", got)
+	}
+	if got := (message{}).speakers(nil, true); got != nil {
 		t.Errorf("a mono piece: %+v", got)
 	}
 }

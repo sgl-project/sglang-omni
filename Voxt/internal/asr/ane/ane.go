@@ -54,19 +54,30 @@ type speakers struct {
 	key  string
 	mu   sync.Mutex
 	p    *proc
-	base int // the speakers numbered on earlier processes
-	seen int // the highest number given so far
+	base int          // the speakers numbered on earlier processes
+	seen int          // the highest number a piece gave so far
+	said map[int]bool // the numbers pieces gave
 }
 
-// label is the name of speaker k (0-based, as the process numbers them).
-func (s *speakers) label(k int) string {
+// label is the name of speaker k (0-based, as the process numbers them). A
+// partial's speaker no piece has named yet is a preview, "~2" for s2.
+func (s *speakers) label(k int, piece bool) string {
 	if s == nil {
 		return fmt.Sprintf("s%d", k+1)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.seen = max(s.seen, s.base+k+1)
-	return fmt.Sprintf("s%d", s.base+k+1)
+	n := s.base + k + 1
+	if piece {
+		s.seen = max(s.seen, n)
+		if s.said == nil {
+			s.said = map[int]bool{}
+		}
+		s.said[n] = true
+	} else if !s.said[n] {
+		return fmt.Sprintf("~%d", n)
+	}
+	return fmt.Sprintf("s%d", n)
 }
 
 // meetingSpeakers is key's numbering on p (e.mu held).
@@ -409,15 +420,15 @@ type message struct {
 	Me      *bool `json:"me"`
 }
 
-// speakers returns the piece speaker as Result.Segments, numbered by spk;
-// nil when unknown.
-func (m message) speakers(spk *speakers) []asr.SpeakerSegment {
+// speakers returns the speaker of a piece or a partial as Result.Segments,
+// numbered by spk; nil when unknown.
+func (m message) speakers(spk *speakers, piece bool) []asr.SpeakerSegment {
 	if m.Speaker == nil {
 		return nil
 	}
 	label := "me"
 	if m.Me == nil || !*m.Me {
-		label = spk.label(*m.Speaker)
+		label = spk.label(*m.Speaker, piece)
 	}
 	return []asr.SpeakerSegment{{Start: seconds(m.Start), End: seconds(m.End), Speaker: label}}
 }
@@ -446,9 +457,9 @@ func (p *proc) read(lines *bufio.Scanner) {
 		}
 		switch m.Ev {
 		case "partial":
-			st.send(asr.Event{Kind: asr.EventPartial, Text: m.Text, Result: asr.Result{Segments: m.speakers(st.spk)}})
+			st.send(asr.Event{Kind: asr.EventPartial, Text: m.Text, Result: asr.Result{Segments: m.speakers(st.spk, false)}})
 		case "piece":
-			st.send(asr.Event{Kind: asr.EventPiece, Text: m.Text, Result: asr.Result{Text: m.Text, Duration: seconds(m.End), Segments: m.speakers(st.spk)}})
+			st.send(asr.Event{Kind: asr.EventPiece, Text: m.Text, Result: asr.Result{Text: m.Text, Duration: seconds(m.End), Segments: m.speakers(st.spk, true)}})
 		case "final":
 			st.end(asr.Event{Kind: asr.EventFinal, Text: m.Text, Result: asr.Result{Text: m.Text, Lang: m.Lang, Duration: st.sent()}}, false)
 		case "error":
