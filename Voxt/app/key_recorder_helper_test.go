@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -210,5 +211,29 @@ func TestKeyRecorderRefusesAKeyAlone(t *testing.T) {
 	frames(tt)
 	if len(saved) != 2 || !helperRow.refused {
 		t.Fatalf("the helper's Delete: saved %q, refused %v", saved, helperRow.refused)
+	}
+}
+
+// Typed shortcuts must follow the same policy as recorded shortcuts.
+func TestTypedKeysRefuseBareKeys(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	for _, keys := range []string{"Delete", "Space", "A", "Return", "ForwardDelete", "Option+Delete", "Fn", "F5", "Mouse4"} {
+		for _, allowBare := range []bool{false, true} {
+			row := keyRow{text: keys, edited: true, allowBare: allowBare}
+			chord, err := hotkey.Parse(keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := allowBare || !hotkey.Refused(chord)
+			saved := false
+			state := a.saveTypedShortcutKeys(&row, func(string) { saved = true })
+			feature := buildFeatureCustomKeysViewState(i18n.CurrentTranslator(), keyRow{text: keys, allowBare: allowBare})
+			if saved != want || state.Valid != want || feature.Parsed != want {
+				t.Errorf("%s, cancel=%v: saved=%v valid=%v feature=%v, want %v", keys, allowBare, saved, state.Valid, feature.Parsed, want)
+			}
+			if !want && (state.ErrorText == "" || feature.ErrorText == "" || !row.edited) {
+				t.Errorf("refused %s must remain editable and explain why", keys)
+			}
+		}
 	}
 }

@@ -79,18 +79,15 @@ func refuseKeys(r *keyRow, keys string) bool {
 	return r.refused
 }
 
-func (a *app) customShortcutKeysState(keys string) customKeysViewState {
-	return buildCustomKeysViewState(i18n.CurrentTranslator(), keys)
-}
-
 func (a *app) typeShortcutKeys(r *keyRow) customKeysViewState {
 	r.edited = true
-	return a.customShortcutKeysState(r.text)
+	return buildCustomKeysViewState(i18n.CurrentTranslator(), r.text, r.allowBare)
 }
 
 func (a *app) saveTypedShortcutKeys(r *keyRow, save func(keys string)) customKeysViewState {
-	state := a.customShortcutKeysState(r.text)
+	state := buildCustomKeysViewState(i18n.CurrentTranslator(), r.text, r.allowBare)
 	if state.Valid {
+		r.refused = false
 		r.edited = false
 		r.text = state.CanonicalKeys
 		save(r.text)
