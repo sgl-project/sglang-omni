@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 import torch
+from sglang.srt.model_executor.runner.base_cuda_graph_runner import freeze_gc
 
 from sglang_omni.models.qwen3_tts.codec_state_arena import Qwen3TTSCodecStateArena
 from sglang_omni.models.qwen3_tts.incremental_codec import (
@@ -225,8 +226,11 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
         pool: DeviceGraphPool | None = None
         capture_stream: torch.Stream | None = None
         try:
-            with device_guard(self.device):
-                gc.collect()
+            # note (swsqy): a graph finalizer can invalidate CUDA capture, so freeze GC across all shapes.
+            with (
+                device_guard(self.device),
+                freeze_gc(enable_cudagraph_gc=not current_platform.is_cuda()),
+            ):
                 before = self.memory_snapshot()
                 self.memory_stats["before"] = before
                 self.require_headroom(before["free_bytes"])
@@ -349,12 +353,14 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                 pass
             capture_stream.wait_stream(current_stream)
             try:
+                # note (swsqy): CUDA warmup already synchronized this stream and the caller clears the cache after capture.
                 with (
                     torch.inference_mode(),
                     self.graph_backend.capture(
                         pool=pool,
                         stream=capture_stream,
                         thread_local_errors=True,
+                        reclaim_memory=not current_platform.is_cuda(),
                     ) as graph,
                 ):
                     resources.keepalives.append(graph)

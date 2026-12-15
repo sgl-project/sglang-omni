@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import gc
 import threading
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import NoReturn, Protocol
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -354,6 +357,60 @@ def test_incremental_codec_replay_failure_stops_every_runner_on_its_pool(
     assert failing_graph.resets == expected_resets
     assert sibling_graph.resets == expected_resets
     assert other_pool_runner.decode_slots(codes, [0]) is not None
+
+
+@pytest.mark.parametrize(
+    ("cuda", "low_memory"), [(True, False), (True, True), (False, False)]
+)
+def test_incremental_codec_capture_preserves_gc_and_headroom(
+    monkeypatch: pytest.MonkeyPatch, cuda: bool, low_memory: bool
+) -> None:
+    """CUDA capture must keep finalizers out and restore GC even on a post-capture memory failure."""
+    runner = make_runner(batch_sizes=(1, 2))
+    runner.configured = True
+    runner.enabled = False
+    stub_device_runtime(monkeypatch, runner)
+    monkeypatch.setattr(
+        incremental_codec_cuda_graph,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: cuda),
+    )
+    runner.device_module.Stream = Mock
+    runner.device_module.current_stream = Mock()
+    runner.device_module.set_stream = Mock()
+    runner.device_module.stream = nullcontext
+    runner.arena = Mock(scratch_slot=64)
+    runner.decoder.decode = Mock(return_value=torch.zeros(1))
+    if low_memory:
+        runner.device_module.mem_get_info = Mock(
+            side_effect=[(4 << 30, 8 << 30), (2 << 30, 8 << 30)]
+        )
+
+    captures: list[tuple[bool, bool]] = []
+
+    def capture(
+        *,
+        pool: DeviceGraphPool,
+        stream: torch.Stream,
+        thread_local_errors: bool,
+        reclaim_memory: bool = True,
+    ) -> nullcontext[FakeGraph]:
+        captures.append((gc.isenabled(), reclaim_memory))
+        return nullcontext(FakeGraph())
+
+    runner.graph_backend.capture = capture
+    was_enabled = gc.isenabled()
+    runner.capture()
+    assert gc.isenabled() == was_enabled
+    expected = (False, False) if cuda else (was_enabled, True)
+    if low_memory:
+        assert captures == [expected]
+        assert not runner.enabled
+        assert "headroom" in runner.disable_reason
+        assert not runner.graphs
+    else:
+        assert captures == [expected, expected]
+        assert set(runner.available_batch_sizes(8)) == {1, 2}
 
 
 def test_incremental_codec_capture_failure_stops_every_runner_on_its_pool(
