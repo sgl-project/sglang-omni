@@ -36,7 +36,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		}
 	})
 	backup := i18n.T("Back up the task folder")
-	settingRowNoteTip(c, "tasks-backup-row", backup, i18n.T("Use a folder with up to 10,000 entries, 256 MiB and no links or special files. Move older backups out when they reach 1 GiB."), i18n.T("Save a local ZIP before each turn, excluding .trash. If the backup fails, the request stays here."), func() {
+	settingRowNoteTip(c, "tasks-backup-row", backup, i18n.T("Limit the folder to 10,000 entries and 256 MiB. Special files like pipes block backups. Move older backups out at 1 GiB."), i18n.T("Save a local ZIP before each turn. Voxt skips .trash and saves symbolic links without following them. A failed backup stops the request."), func() {
 		if ghostButton(c.Key("tasks-show-backups"), i18n.T("Show backups")).Clicked() {
 			actions.showTaskBackups()
 		}

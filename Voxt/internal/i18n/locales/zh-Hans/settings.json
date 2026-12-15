@@ -1,8 +1,8 @@
 {
   "Finish setup and stop tasks and background services before resetting settings.": "请先完成安装，并停止任务和后台服务，再重置设置。",
   "Back up the task folder": "备份任务文件夹",
-  "Save a local ZIP before each turn, excluding .trash. If the backup fails, the request stays here.": "每轮任务开始前，Voxt 会在本机保存一份 ZIP 备份，跳过 .trash。备份失败时不会发送请求。",
-  "Use a folder with up to 10,000 entries, 256 MiB and no links or special files. Move older backups out when they reach 1 GiB.": "文件和文件夹总数不能超过 10,000 个，总大小不能超过 256 MiB，不能包含符号链接或特殊文件。备份占用达到 1 GiB 时，请移走旧备份。",
+  "Save a local ZIP before each turn. Voxt skips .trash and saves symbolic links without following them. A failed backup stops the request.": "每轮开始前在本机保存 ZIP 备份，跳过 .trash。符号链接只保存链接本身。备份失败时不会发送请求。",
+  "Limit the folder to 10,000 entries and 256 MiB. Special files like pipes block backups. Move older backups out at 1 GiB.": "文件夹最多包含 10,000 项，总大小不超过 256 MiB。管道等特殊文件会阻止备份。备份占用达到 1 GiB 时，请移走旧备份。",
   "Could not open the backup folder.": "无法打开备份文件夹。",
   "Show backups": "查看备份",
   "%d GB": "%d GB",

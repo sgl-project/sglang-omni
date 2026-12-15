@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func archives(t *testing.T, dir string, want int) []string {
@@ -79,11 +81,51 @@ func TestTaskFolderBackup(t *testing.T) {
 	}
 }
 
+func TestBackupPreservesLinks(t *testing.T) {
+	dest := t.TempDir()
+	s := fake(t, func(cfg *Config) { cfg.BackupDir = dest })
+	other := t.TempDir()
+	external := filepath.Join(other, "report.txt")
+	if err := os.WriteFile(external, []byte("outside the task"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	links := map[string]string{"external": external, "dir": other, "relative": "../missing", "cycle": "cycle"}
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(s.cfg.Dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(t, s, "hello")
+	if n := until(t, s, "completed", rested); n.State != Waiting || n.Result != "did: hello" {
+		t.Fatalf("unexpected turn: %+v", n)
+	}
+	z, err := zip.OpenReader(archives(t, dest, 1)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	if len(z.File) != len(links) {
+		t.Fatalf("unexpected entries: %v", z.File)
+	}
+	for _, file := range z.File {
+		src, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(src)
+		src.Close()
+		if err != nil || file.Mode()&os.ModeSymlink == 0 || string(data) != links[file.Name] {
+			t.Fatalf("link %s: %v %q %v", file.Name, file.Mode(), data, err)
+		}
+		delete(links, file.Name)
+	}
+}
+
 func TestBackupFailsBeforePrompt(t *testing.T) {
 	dest := t.TempDir()
 	s := fake(t, func(cfg *Config) { cfg.BackupDir = dest })
-	link := filepath.Join(s.cfg.Dir, "link")
-	if err := os.Symlink(t.TempDir(), link); err != nil {
+	pipe := filepath.Join(s.cfg.Dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0600); err != nil {
 		t.Fatal(err)
 	}
 	say(t, s, "work")
@@ -91,7 +133,7 @@ func TestBackupFailsBeforePrompt(t *testing.T) {
 		t.Fatalf("started without backup: %+v", n)
 	}
 	archives(t, dest, 0)
-	if err := os.Remove(link); err != nil {
+	if err := os.Remove(pipe); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.saveFolder(filepath.Join(s.cfg.Dir, "inside")); err == nil {
@@ -142,4 +184,67 @@ func TestBackupLimits(t *testing.T) {
 		}
 	}
 	archives(t, dest, 1)
+}
+
+func TestBackupCleansOldPartials(t *testing.T) {
+	s := fake(t)
+	if err := os.WriteFile(filepath.Join(s.cfg.Dir, "a"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	old := time.Now().Add(-48 * time.Hour)
+	makeFile := func(name, data string, age time.Time) string {
+		t.Helper()
+		path := filepath.Join(dest, name)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, age, age); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const header = "PK\x03\x04"
+	stale := makeFile(".partial-123", header, old)
+	if err := os.Truncate(stale, 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	active := makeFile(".partial-456", header, old)
+	f, err := os.Open(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dest, ".partial-789")
+	if err := os.Symlink(active, link); err != nil {
+		t.Fatal(err)
+	}
+	previous := makeFile("prior.zip", header, old)
+	hard := filepath.Join(dest, ".partial-333")
+	if err := os.Link(previous, hard); err != nil {
+		t.Fatal(err)
+	}
+	keep := []string{
+		active, link, previous, hard,
+		makeFile(".partial-111", header, time.Now()),
+		makeFile(".partial-222", "notes", old),
+		makeFile(".partial-notes", header, old),
+	}
+	if err := s.saveFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old partial not removed: %v", err)
+	}
+	for _, path := range keep {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("lost %s: %v", path, err)
+		}
+	}
 }
