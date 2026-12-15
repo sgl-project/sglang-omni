@@ -158,7 +158,7 @@ def supports_fp8(device: torch.device) -> bool:
 def quantize_linears(module: torch.nn.Module) -> None:
     for name, child in list(module.named_children()):
         if isinstance(child, torch.nn.Linear):
-            setattr(module, name, FP8Linear(child))
+            module.register_module(name, FP8Linear(child))
         else:
             quantize_linears(child)
 

@@ -48,7 +48,7 @@ class FrameStackedConv(torch.nn.Module):
 def stack_frames(module: torch.nn.Module) -> None:
     for name, child in list(module.named_children()):
         if isinstance(child, WanCausalConv3d) and child.kernel_size == (3, 3, 3):
-            setattr(module, name, FrameStackedConv(child))
+            module.register_module(name, FrameStackedConv(child))
         else:
             stack_frames(child)
 
