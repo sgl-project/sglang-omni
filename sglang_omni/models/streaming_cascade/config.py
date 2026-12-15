@@ -30,6 +30,11 @@ from sglang_omni.models.flashhead.node import (
     FlashHeadStageConfig,
     flashhead_stage,
 )
+from sglang_omni.models.liveact.node import (
+    LIVEACT_STAGE,
+    LiveActStageConfig,
+    liveact_stage,
+)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
@@ -96,7 +101,10 @@ SAMPLING_FIELDS = {
     "max_new_tokens_per_unit": "max_tokens",
 }
 # `turn_detection` belongs to the VAD node of the Session; the cascade takes the key and changes nothing.
-UPDATE_KEYS = frozenset({"nodes", "instructions", "sampling", "turn_detection"})
+# note (ratish): avatar belongs to the Session's talking-head node, which reads it at open; the cascade takes the key and changes nothing.
+UPDATE_KEYS = frozenset(
+    {"nodes", "instructions", "sampling", "turn_detection", "avatar"}
+)
 
 
 def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[str]:
@@ -737,12 +745,14 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         ),
         StageGroup(lambda: [speech_video_stage()], None, None),
         StageGroup(lambda: [flashhead_stage()], None, None),
+        StageGroup(lambda: [liveact_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
         **Nemotron3_5ASRPipelineConfig.stage_config_types,
         SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
         FLASHHEAD_STAGE: FlashHeadStageConfig,
+        LIVEACT_STAGE: LiveActStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
