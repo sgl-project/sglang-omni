@@ -56,6 +56,11 @@
               "selected": false
             },
             {
+              "path": "/tasks",
+              "title": "任务",
+              "selected": false
+            },
+            {
               "path": "/meetings",
               "title": "会议",
               "selected": false

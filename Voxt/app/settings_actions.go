@@ -88,12 +88,21 @@ type settingsShortcutsActions interface {
 	setReturnFinishes(on bool)
 }
 
+type settingsTasksActions interface {
+	setTaskKeys(keys string)
+	chooseTasksFolder()
+	setTaskAsk(on bool)
+	setTaskBackup(on bool)
+	showTaskBackups()
+}
+
 type settingsExperimentalActions interface {
 	keyRecorderActions
 	tuningActions
 	openShortcutFeature(path string)
 	setSessionKeys(slot int, keys string)
 	setSessionsOn(on bool)
+	setTasksOn(on bool)
 }
 
 type keyRecorderActions interface {

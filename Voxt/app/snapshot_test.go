@@ -74,6 +74,7 @@ func snapshotsMain(t *testing.T, out string) {
 				t.Fatal(err)
 			}
 		}
+		a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 		// Every page of the sidebar.
 		for _, p := range pages {
 			a.navigate(p.path)
@@ -147,7 +148,7 @@ func snapshotsMain(t *testing.T, out string) {
 			s.Audio.Devices = []string{"AirPodsPro:input", "USB-Mic-1234"}
 			s.Audio.DeviceNames = map[string]string{"USB-Mic-1234": "Blue Yeti"}
 		})
-		for _, s := range settingsSections() {
+		for _, s := range settingsSections(true) {
 			a.navigate("/settings/" + s.id)
 			if s.id == "storage" {
 				frames(tt)    // the section measures the folders when it first builds

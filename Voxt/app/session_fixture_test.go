@@ -15,6 +15,8 @@ func driveSessionFixture(t *testing.T, scenario sessionFixtureScenario, locale s
 	a, _, _ := newTestApp(t)
 	i18n.SetLocale(locale)
 	a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines = false, false
+	a.prefs.Features.TasksOn = true
+	a.tasks.found = true // the cards as they are with DeepSeek Harness
 	switch scenario.source {
 	case sessionFixtureBenchmark:
 		recipe := sessionOverlayBenchmarkStates(a, meetingFixtureNow)[scenario.benchmarkIndex]

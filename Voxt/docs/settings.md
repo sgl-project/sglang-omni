@@ -200,6 +200,11 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Transcribe → Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Transcribe → Cancel recording |
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Notes |
+| `features.task` | shortcut | absent (tap only; off) | Tasks |
+| `features.taskDir` | string | absent (`~/Voxt Tasks`) | Settings → Tasks → Task folder |
+| `features.taskBackup` | bool | absent (`false`) | Settings → Tasks → Back up the task folder. Before each turn, save the existing files except .trash to a local ZIP in `harness/Backups`. A failed backup prevents the request. Limits are 10,000 entries, 256 MiB per turn and 1 GiB of archives. Move old archives out manually. Files outside the task folder are excluded. |
+| `features.taskAsk` | bool | absent (`false`) | Settings → Tasks → Ask before changing other files: dsh requests approval to write or edit a file outside the task folder (except temporary folders). For an outside move, rename or deletion, review the exact command before approving it. A shell approval covers the entire command. This setting does not block reading or network access. Off, it asks for nothing: it can change or delete anything the account can |
+| `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and that what it reads is sent to DeepSeek. No task is sent before |
 | `features.strictShortcuts` | bool | `false` | Settings → Shortcuts → Strict shortcuts: only the starting feature's shortcut stops a recording |
 | `features.returnFinishes` | bool | `true` | Settings → Shortcuts → Return finishes a recording: Return stops a Transcribe, Translate or Rewrite recording (not a note's); off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
 
@@ -209,6 +214,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 
 | Path | Type | Default | On the page |
 |---|---|---|---|
+| `features.tasksOn` | boolean | `false` until enabled under Settings → Experimental → Tasks with DeepSeek Harness. Finish or cancel installation and stop any active tasks and background services first. Turning it off hides Tasks and disables its shortcut without deleting history or preferences. |
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experimental → Sessions (experimental) |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | Settings → Experimental → Sessions |
 | `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | Settings → Experimental → Speech pieces |

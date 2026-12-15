@@ -37,6 +37,11 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "tasks",
+        "title": "任务",
+        "english": "Tasks DeepSeek Harness shortcut task folder ask before changing other files permission"
+      },
+      {
         "id": "appearance",
         "title": "外观",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
@@ -63,6 +68,7 @@
       }
     ],
     "experimental": {
+      "tasks_on": true,
       "sessions": [
         {
           "slot": 3,

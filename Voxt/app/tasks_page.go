@@ -1,0 +1,252 @@
+package main
+
+// The Tasks page (/tasks): the draft of a new task, the settings in a
+// line, and the tasks: those at work whole, the others by day as rows.
+
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+)
+
+// tasksActions is what the page and the task panel can do.
+type tasksActions interface {
+	// The draft.
+	sendTask()
+	talkToTask(id string)
+	dropTaskSelection()
+	chooseTaskExample(text string)
+	fixTask(id, action string)
+	// A task.
+	stopTask(id string)
+	continueTask(id string)
+	replyTask(id, ask string, allow bool)
+	chooseTaskOption(id, ask, question, label string)
+	sendTaskAnswers(id, ask string)
+	declineTask(id, ask string)
+	insertTaskAnswer(id string)
+	copyTaskAnswer(id string)
+	removeTask(id string)
+	openTaskRow(id string, open bool)
+	showTaskFolder(id string)
+	showTaskFile(id, path string)
+	checkTaskServices(id string, stop *taskServiceViewState)
+	navigate(path string)
+}
+
+// tasksLocalUI is the drawing's own state, the page's and the panel's.
+type tasksLocalUI struct {
+	draft string
+	// focusDraft: the draft takes the focus and comes into sight, once;
+	// draftSel is what of it to select then (an example's words to
+	// change), in runes.
+	focusDraft bool
+	draftSel   *[2]int
+	// query searches the tasks, and shown is how many rows show (0: the
+	// first batch).
+	query string
+	shown int
+	// seen is when the user last left the page; opened are the tasks they
+	// opened whole (true) or closed to a row (false) since.
+	seen   time.Time
+	opened map[string]bool
+	// typed are the answers typed to a request's questions, by
+	// "task/request/question", and choices the options chosen, by
+	// "task/request" and question, until they are sent.
+	typed   map[string]*string
+	choices map[string]map[string]string
+	// open are the lines that show what is under them (disclosure).
+	open   map[string]bool
+	copied string // the task whose answer was just copied
+	// panelScroll is the panel's card's, and panelAt what it was last
+	// brought to the turn of now for.
+	panelScroll ui.ScrollState
+	panelAt     taskPanelAt
+}
+
+// typedFor is the text typed as the answer of key, to bind a field to.
+func (l *tasksLocalUI) typedFor(key string) *string {
+	if l.typed == nil {
+		l.typed = map[string]*string{}
+	}
+	if l.typed[key] == nil {
+		l.typed[key] = new(string)
+	}
+	return l.typed[key]
+}
+
+func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local *tasksLocalUI) {
+	t := c.Theme()
+	columnPageHeader(c, i18n.T("Tasks"), nil)
+	if state.Ticking {
+		c.After(time.Second) // the times of the tasks at work, the download's bar
+	}
+	ui.Scroll(c.Key("tasks-scroll")).Grow(1).MinHeight(0).Children(func() {
+		pageColumn(c).Gap(px(t, sp4)).Children(func() {
+			ui.Column(c.Key("tasks-top")).Gap(px(t, sp2)).Children(func() {
+				if state.To == "" { // else it is in that task's card
+					card(c.Key("task-composer")).Children(func() {
+						taskDraftField(c, &state.taskDraftViewState, i18n.T("What should it do?"), actions, local, func() {
+							if state.NoKeys {
+								if linkButton(c.Key("task-choose-keys"), i18n.T("Choose a shortcut to speak tasks from any app.")).Clicked() {
+									actions.navigate(tasksSettingsPath)
+								}
+							} else {
+								caption(c, state.Hint)
+							}
+						})
+					})
+				}
+				tasksSettingsLine(c, state, actions)
+			})
+			tasksExamples(c, state, actions)
+			if state.Total > 0 {
+				ui.Row(c.Key("tasks-search-row")).Children(func() {
+					searchField(c, "tasks-search", &local.query, i18n.T("Search tasks"), px(t, 260))
+				})
+			}
+			for i := range state.Tasks {
+				taskCard(c, state, &state.Tasks[i], actions, local)
+			}
+			for _, day := range state.Days {
+				ui.Column(c.Key("day-" + day.Title)).Gap(px(t, sp2)).Children(func() {
+					caption(c, day.Title).FontWeight(600)
+					for i := range day.Tasks {
+						if task := &day.Tasks[i]; task.Open {
+							taskCard(c, state, task, actions, local)
+						} else {
+							taskRow(c, task, actions)
+						}
+					}
+				})
+			}
+			if state.NoMatch != "" {
+				caption(c, state.NoMatch)
+			}
+			if state.More != "" && ghostButton(c.Key("tasks-more"), state.More).Clicked() {
+				local.shown = state.Shown + tasksBatch
+			}
+		})
+	})
+}
+
+// taskCard is a task whole, with the page's own actions at its corner.
+func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions tasksActions, local *tasksLocalUI) {
+	t := c.Theme()
+	card(c.Key("task-" + task.ID)).Children(func() {
+		ui.Row(c.Key("head")).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
+			ui.Column(c).Gap(px(t, 4)).Grow(1).MinWidth(0).Children(func() { taskCardHead(c, task) })
+			if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {
+				actions.showTaskFolder(task.ID)
+			}
+			if task.Running {
+				return
+			}
+			if iconButton(c.Key("remove"), icons.TrashBinMinimalistic, i18n.T("Delete the task (its files stay)")).Clicked() {
+				actions.removeTask(task.ID)
+			}
+			if iconButton(c.Key("fold"), icons.AltArrowUp, i18n.T("Show less")).Clicked() {
+				actions.openTaskRow(task.ID, false)
+			}
+		})
+		taskTurns(c, task)
+		taskCardBody(c, task, actions, local, false, 0)
+		taskCardFoot(c, task, &state.taskDraftViewState, actions, local, false)
+	})
+}
+
+// taskRow is a task in a line: what was asked, its answer, and when. A click shows it whole.
+func taskRow(c *ui.Context, task *taskViewState, actions tasksActions) {
+	t := c.Theme()
+	k := tok(t)
+	row := ghostBase(c.Key("row-"+task.ID)).Padding(px(t, 6), px(t, sp2)).Label(task.Title)
+	row.Children(func() {
+		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+			if task.Tone != toneWait {
+				statusDot(c, toneColor(k, task.Tone))
+			}
+			ui.Text(c, task.Title).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+			ui.Text(c, task.Line).TextColor(k.Text2).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
+			caption(c, task.Clock).SingleLine().Shrink(0)
+		})
+	})
+	if row.Clicked() {
+		actions.openTaskRow(task.ID, true)
+	}
+}
+
+// tasksSettingsLine says the settings under the draft: the shortcut, the
+// folder, and that tasks ask, when they do. Settings → Tasks changes them.
+func tasksSettingsLine(c *ui.Context, state *tasksViewState, actions tasksActions) {
+	ui.Row(c.Key("tasks-settings-line")).Gap(px(c.Theme(), 6)).AlignItems(ui.Center).Wrap().Children(func() {
+		caption(c, state.Settings).MinWidth(0)
+		if linkButton(c.Key("tasks-settings-open"), i18n.T("Change…")).Clicked() {
+			actions.navigate(tasksSettingsPath)
+		}
+	})
+	for _, problem := range state.KeyProblems {
+		warnLine(c, problem)
+	}
+}
+
+// tasksExamples are tasks to try on a page without any: a click puts one
+// in the draft, which the user sends or changes.
+func tasksExamples(c *ui.Context, state *tasksViewState, actions tasksActions) {
+	if len(state.Examples) == 0 {
+		return
+	}
+	t := c.Theme()
+	ui.Column(c.Key("tasks-examples")).Gap(px(t, sp2)).Children(func() {
+		ui.Text(c, i18n.T("Try one")).FontWeight(600)
+		ui.Row(c).Gap(px(t, sp2)).Wrap().Children(func() {
+			for _, example := range state.Examples {
+				if ui.Button(c.Key(example), example).Clicked() {
+					actions.chooseTaskExample(example)
+				}
+			}
+		})
+	})
+}
+
+// taskFixLine is a problem, or a step still to take, in one sentence with
+// the button that solves it; a bar while it is being solved.
+func taskFixLine(c *ui.Context, key, task string, fix *taskFixViewState, actions tasksActions) {
+	if fix == nil {
+		return
+	}
+	t := c.Theme()
+	k := tok(t)
+	ic, col := icons.InfoCircle, k.Text2
+	if fix.Warn {
+		ic, col = icons.DangerTriangle, k.Warning
+	}
+	trailing := func() {
+		if fix.Detail != "" {
+			infoTip(c.Key("detail"), fix.Detail)
+		}
+		button := ui.Button
+		if task != "" && fix.Action != taskFixContinue {
+			button = primaryButton // until it is solved, to continue fails again
+		}
+		if fix.Button != "" && fix.Action != "" && button(c.Key("fix"), fix.Button).Clicked() {
+			actions.fixTask(task, fix.Action)
+		}
+	}
+	ui.Column(c.Key(key)).Gap(px(t, 4)).Children(func() {
+		banner(c, ic, col, fix.Text, trailing).Shrink(0)
+		if fix.Progress >= 0 {
+			ui.Progress(c, float64(fix.Progress)).Label(fix.Text)
+		}
+	})
+}
+
+// linkButton is an action that reads as a link in a line of text.
+func linkButton(c *ui.Context, label string) ui.Element {
+	t := c.Theme()
+	k := tok(t)
+	b := ghostBase(c).Padding(px(t, 1), px(t, 4))
+	b.Children(func() { ui.Text(c, label).FontSize(px(t, fsCaption)).TextColor(k.Accent).SingleLine() })
+	return b
+}

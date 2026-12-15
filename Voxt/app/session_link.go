@@ -143,6 +143,7 @@ type answerCard struct {
 	highlights []dict.Span
 	title      string // Rewrite's answer title ("" for none)
 	target     proto.App
+	taskField  string
 	inserting  bool   // Insert pastes: the card is hidden meanwhile (Voxt's)
 	msg        string // a line under the text: why Insert, or another language, did not work
 	// why says why the result is in the card and not in place (Insert's
@@ -398,6 +399,9 @@ func (a *app) sessionEnded(s session.Snapshot) {
 	}
 	if s.Note && s.State == session.Done && s.Result != "" {
 		a.loadNotes() // notes_page.go: the page shows it
+	}
+	if s.Task && s.State == session.Done && s.Result != "" {
+		a.taskSpoken(s.Result, s.Selection, s.Target, s.TaskField, a.tasks.heardFor) // tasks_controller.go: the user checks it first
 	}
 	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) {
 		text, more, action := sessionProblemText(p)

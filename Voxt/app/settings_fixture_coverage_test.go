@@ -76,7 +76,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
 		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
-		"experimental": state.Experimental != nil, "about": state.About != nil,
+		"tasks": state.Tasks != nil, "experimental": state.Experimental != nil, "about": state.About != nil,
 	}
 	for id, present := range sectionStates {
 		if want := id == sectionID; present != want {

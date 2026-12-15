@@ -52,6 +52,8 @@ func (a *app) strictFeature() string {
 		return ""
 	case a.sess.Note:
 		return hotkey.Note
+	case a.sess.Task:
+		return hotkey.Task
 	case a.sess.Kind == store.KindTranslate:
 		return hotkey.Translate
 	case a.sess.Kind == store.KindRewrite:
@@ -74,6 +76,9 @@ func (a *app) cardHotkeyGeneration() uint64 {
 		if a.answer.open {
 			identity = a.answer.id + "/open"
 		}
+	}
+	if identity == "" && a.panelLetterKeys() { // tasks_panel_window.go: the task panel's r and c
+		identity = "task/" + a.panel.current
 	}
 	if identity == "" {
 		a.hotkeyCardIdentity = ""
@@ -141,6 +146,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	}
 	if action, generation, ok := hotkey.CardAction(e.Binding); ok {
 		if generation != a.cardHotkeyGeneration() {
+			return
+		}
+		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && a.ov.cardHover) {
+			a.panelLetter(action)
 			return
 		}
 		switch action {
@@ -212,6 +221,15 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.startSession(req)
 			return
 		}
+		if d.Feature == hotkey.Task { // as a note
+			if !a.prefs.Features.TasksOn || a.panelTaskKey() { // tasks_panel.go: first to the task that waits
+				return
+			}
+			a.taskKeyPressed() // tasks_controller.go: whom the words are for
+			req.Task = true
+			a.startSession(req)
+			return
+		}
 		// VoxtNew in front, on a page with a Try area for it: a try there.
 		switch place := a.tryPlace(kind, target); place {
 		case placeNone:
@@ -278,7 +296,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 // switch on. The plan binds Finish then, and routing reads it for a
 // paste-last tap on the same key.
 func (a *app) returnFinishes() bool {
-	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes
+	return a.sess.State == session.Recording && !a.sess.Note && !a.sess.Task && a.prefs.Features.ReturnFinishes
 }
 
 // hotkeyPlan is what the settings' shortcuts become.

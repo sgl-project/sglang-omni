@@ -363,6 +363,8 @@ func overlayNotice(c *ui.Context, notice *sessionNoticeViewState, radius, alpha 
 				icon, color = icons.CheckCircle, tok(t).Success
 			case sessionNoticeWarning:
 				icon, color = icons.DangerTriangle, tok(t).Warning
+			case sessionNoticeInfo:
+				icon, color = icons.InfoCircle, tok(t).Accent
 			}
 			ui.Box(c).Size(layout.IconSlot, layout.RowH).Shrink(0).Center().Children(func() {
 				ui.Icon(c, icon.Bold).Size(layout.IconSize, layout.IconSize).TextColor(color).Shrink(0)

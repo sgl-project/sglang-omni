@@ -407,6 +407,7 @@ public struct FocusResult: Codable, Sendable {
 }
 
 public struct SelectionParams: Codable, Sendable {
+    public var bindTaskField: Bool?
     public var allowCopy: Bool?
     public var copyTimeoutMs: Int?
     /// A caret-only reading waits out a settle for a selection made with
@@ -428,6 +429,7 @@ public enum SelectionVia {
 }
 
 public struct SelectionResult: Codable, Sendable {
+    public var taskField: String?
     public var text: String?
     /// The JPEG from the image the copy fallback captured before restoring the old clipboard.
     public var image: Data?
@@ -455,6 +457,8 @@ public struct PasteParams: Codable, Sendable {
     public var keepClipboard: Bool?
     public var restoreDelayMs: Int?
     public var targetPid: Int?
+    public var targetOnly: Bool?
+    public var taskField: String?
     public var press: [KeyPress]?
     public var pressDelayMs: Int?
     /// Check that the text went in, for up to this long (PasteCheck).

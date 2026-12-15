@@ -18,7 +18,7 @@
 {"to":"app","msg":{"id":"c25","result":{"posted":true,"restored":true,"clipboardTaken":false,"ms":624.8}}}
 {"to":"helper","msg":{"id":"c26","method":"textio.paste","params":{"text":"Hi","keepClipboard":true,"press":[{"key":36,"modifiers":["command"]}]}}}
 {"to":"app","msg":{"id":"c26","result":{"posted":true,"restored":false,"clipboardTaken":false,"ms":130.2}}}
-{"to":"helper","msg":{"id":"c27","method":"textio.paste","params":{"text":"Hi","restoreDelayMs":800,"targetPid":812}}}
+{"to":"helper","msg":{"id":"c27","method":"textio.paste","params":{"text":"Hi","restoreDelayMs":800,"targetPid":812,"targetOnly":true}}}
 {"to":"app","msg":{"id":"c27","result":{"posted":false,"restored":false,"clipboardTaken":false,"ms":0.3,"front":{"pid":530,"bundleId":"com.apple.finder","name":"Finder"}}}}
 {"to":"helper","msg":{"id":"c28","method":"textio.paste","params":{"text":"Hi"}}}
 {"to":"app","msg":{"id":"c28","result":{"posted":true,"restored":false,"clipboardTaken":true,"ms":512.6}}}

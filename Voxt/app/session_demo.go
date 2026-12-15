@@ -145,6 +145,8 @@ func (host *meetingDemoHost) followUpAnswer(hold string) bool {
 	return true
 }
 
+func (host *meetingDemoHost) answerToTask() { host.record("answerToTask") }
+
 func (host *meetingDemoHost) retryAnswer(language string) {
 	host.closeSessionMenu()
 	host.record("retryAnswer %q", language)

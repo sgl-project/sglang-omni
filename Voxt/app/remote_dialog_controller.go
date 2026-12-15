@@ -41,7 +41,8 @@ type providerDialog struct {
 	served []string // the models the server says it has (listModels); nil: the preset's list
 	// was is the setup the dialog opened with: a click beside the dialog,
 	// or Escape, does not close it while the form differs (unsaved).
-	was settings.Provider
+	was        settings.Provider
+	onKeySaved func()
 }
 
 // unsaved says whether the form holds what Save has not kept: a key typed
@@ -271,7 +272,11 @@ func (a *app) saveProviderDialog() {
 				}
 			})
 			a.syncRemote() // a new key: the settings may not have changed
+			onKeySaved := a.provDlg.onKeySaved
 			a.provDlg = providerDialog{}
+			if key != "" && onKeySaved != nil && a.shownPath() == remotePath {
+				onKeySaved()
+			}
 			a.toast(i18n.T("%s saved", setupName(kind, p)))
 		})
 	})

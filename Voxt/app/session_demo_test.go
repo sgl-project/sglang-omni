@@ -103,6 +103,7 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		{name: "stop answer", fixture: "en/card-follow-up-writing", methods: []string{"stopLLM"}, steps: steps("Stop"), want: []string{"stopLLM"}},
 		{name: "follow up", fixture: "en/card-short", methods: []string{"followUpAnswer"}, steps: steps("Continue"), want: []string{`followUpAnswer ""`}},
 		{name: "retry", fixture: "en/card-failed", methods: []string{"retryAnswer"}, steps: steps("Try again"), want: []string{`retryAnswer ""`}},
+		{name: "task", fixture: "en/card-rewrite", methods: []string{"answerToTask"}, steps: steps("Hand to DeepSeek Harness"), want: []string{"answerToTask"}},
 		{name: "insert", fixture: "en/card-short", methods: []string{"insertAnswer"}, steps: steps("Insert"), want: []string{"insertAnswer"}},
 		{name: "copy", fixture: "en/card-short", methods: []string{"copyAnswer"}, steps: steps("Copy"), want: []string{"copyAnswer"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			if !host.sessionState.Card.Copied {

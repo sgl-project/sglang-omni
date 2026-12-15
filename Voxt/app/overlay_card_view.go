@@ -185,6 +185,9 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 			actions.retryAnswer("")
 		}
 	}
+	if card.CanTask && cardIconButton(context.Key("ov-card-task"), i18n.T("Hand to DeepSeek Harness"), i18n.T("Do this as a task in DeepSeek Harness"), tasksIcon, true) {
+		actions.answerToTask()
+	}
 	if card.ShowThinking && cardIconButton(context.Key("ov-card-think"), i18n.T("Thinking level"), card.ThinkingLabel, icons.Tuning2, card.CanThink) {
 		actions.toggleThinkMenu()
 	}

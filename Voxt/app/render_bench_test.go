@@ -89,17 +89,19 @@ func BenchmarkW0Pages(b *testing.B) {
 		b.Run(strings.TrimPrefix(page.path, "/"), func(b *testing.B) {
 			a, _, tt := newRenderBenchmarkApp(b)
 			seedRenderBenchmarkFixtures(b, a)
+			a.prefs.Features.TasksOn = true
 			a.navigate(page.path)
 			benchmarkRenderFrames(b, tt, sentinels[page.path])
 		})
 	}
-	for _, section := range settingsSections() {
+	for _, section := range settingsSections(true) {
 		b.Run("settings-"+section.id, func(b *testing.B) {
 			a, _, tt := newRenderBenchmarkApp(b)
+			a.prefs.Features.TasksOn = true
 			a.navigate("/settings/" + section.id)
 			sentinel := map[string]string{
 				"general": "Languages", "permissions": "Microphone", "audio": "Recognition",
-				"shortcuts": "Transcribe", "appearance": "Sidebar",
+				"shortcuts": "Transcribe", "tasks": "Task folder", "appearance": "Sidebar",
 				"privacy": "What leaves this Mac", "storage": "Data folder", "experimental": "Sessions (experimental)", "about": "Self-check",
 			}[section.id]
 			benchmarkRenderFrames(b, tt, sentinel)

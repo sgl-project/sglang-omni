@@ -33,6 +33,8 @@ type TextRange struct {
 // then put back. The app decides AllowCopy (not where ⌘C copies a whole
 // line on an empty selection: VS Code, Cursor…).
 type SelectionParams struct {
+	// BindTaskField asks the helper to remember the original field and selection for Insert.
+	BindTaskField bool `json:"bindTaskField,omitempty"`
 	AllowCopy     bool `json:"allowCopy,omitempty"`
 	CopyTimeoutMS int  `json:"copyTimeoutMs,omitempty"`
 	// CaretSettleMS (default 600) and CaretPollMS (default 60): a
@@ -56,11 +58,12 @@ type SelectionParams struct {
 // is the JPEG from the image the copy fallback captured before restoring
 // the old clipboard, so a selected image is not an earlier copied one.
 type SelectionResult struct {
-	Text  string   `json:"text,omitempty"`
-	Image []byte   `json:"image,omitempty"`
-	Via   string   `json:"via"` // Via*
-	MS    float64  `json:"ms"`
-	Steps []string `json:"steps,omitempty"` // what was tried, for the log
+	TaskField string   `json:"taskField,omitempty"` // Opaque, valid only in this helper process.
+	Text      string   `json:"text,omitempty"`
+	Image     []byte   `json:"image,omitempty"`
+	Via       string   `json:"via"` // Via*
+	MS        float64  `json:"ms"`
+	Steps     []string `json:"steps,omitempty"` // what was tried, for the log
 }
 
 // How a selection was read.
@@ -88,6 +91,9 @@ type PasteParams struct {
 	// is pasted (Posted false, Front says who is in front). The app activates
 	// the target itself (macx.Activate) when it has to.
 	TargetPID int `json:"targetPid,omitempty"`
+	// TargetOnly sends the paste directly to TargetPID, never to the global keyboard.
+	TargetOnly bool   `json:"targetOnly,omitempty"`
+	TaskField  string `json:"taskField,omitempty"`
 	// Press are keys posted after ⌘V (app enhancement's auto key: Return,
 	// ⌘Return…), PressDelayMS (default 120) after it.
 	Press        []KeyPress `json:"press,omitempty"`
