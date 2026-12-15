@@ -1,12 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rows outside a step are untouched, and a stream's output does not depend on the streams beside it."""
 
+import copy
 from dataclasses import fields
 
+import pytest
 import torch
 
+from sglang_omni.models.magenta_rt3.architecture import MRT3_BASE
+from sglang_omni.models.magenta_rt3.components.spectrostream import CODEBOOK_SIZE
 from sglang_omni.models.magenta_rt3.controls import MagentaRT3Controls
 from sglang_omni.models.magenta_rt3.engine import STEP_ROWS
+from sglang_omni.models.magenta_rt3.stages import use_reference_kernels
+from sglang_omni.platforms import current_platform
+from tests.unit_test.fixtures.accelerator import require_device_streams
 from tests.unit_test.magenta_rt3.conftest import create_engine, music_like_input
 
 FRAMES = 6
@@ -120,3 +127,26 @@ def test_more_streams_than_one_step_holds_step_in_groups():
         [0] * (STEP_ROWS + 1),
     )
     assert torch.equal(together[-1], alone[0])
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not current_platform.is_xpu(), reason="Requires an XPU")
+def test_a_codec_decode_step_repeats_exactly_on_xpu(random_codec, monkeypatch):
+    device = require_device_streams()
+    monkeypatch.setattr(torch.backends.mkldnn, "deterministic", False)
+    use_reference_kernels(device)
+    codec = copy.deepcopy(random_codec).to(device)
+    codes = torch.randint(
+        0,
+        CODEBOOK_SIZE,
+        (STEP_ROWS, MRT3_BASE.output_codebooks),
+        generator=torch.Generator().manual_seed(0),
+    ).to(device)
+    samples = []
+    with torch.inference_mode():
+        for _ in range(2):
+            state = codec.init_decode_state(STEP_ROWS)
+            state.is_first_step.zero_()
+            samples.append(codec.decode_step(codes, state))
+    assert samples[0].ne(0).any()
+    assert torch.equal(samples[0], samples[1])

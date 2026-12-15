@@ -6,6 +6,8 @@
 
 Follow [Installation](../get_started/installation.md), then launch from the repository root.
 
+For Intel GPUs, follow the [Magenta RealTime 3 XPU recipe](../other_platforms/installation_xpu.md#magenta-realtime-3-live-music-accompaniment-single-xpu).
+
 Start the realtime session server:
 
 ```bash
