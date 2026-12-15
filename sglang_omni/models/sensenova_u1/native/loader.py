@@ -227,6 +227,12 @@ def build_spanning_device_map(
 
 
 class ColumnParallelProjection(ColumnParallelLinear):
+    @property
+    def out_features(self) -> int:
+        return (
+            self.output_size if self.gather_output else self.output_size_per_partition
+        )
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         output, _ = super().forward(x)
         return output

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the native SenseNova worker on CPU tensor-parallel ranks."""
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -85,14 +86,9 @@ def generate(
     return result, forwards.call_count
 
 
-def edit_budget(stage: SenseNovaU1GenerationStage) -> int:
-    sizes = [(32, 32), (32, 32)]
-    queries = build_it2i_queries(stage.model, "edit", sizes, 4, 1)
-    lengths = [len(stage.tokenizer(query).input_ids) for query in queries]
-    return estimate_it2i_prefix_memory_bytes(stage.model, lengths, (64, 64), sizes)
-
-
-def check_tp_generation(rank: int, tp_size: int, checkpoint: Path) -> None:
+def check_tp_generation(
+    rank: int, tp_size: int, checkpoint: Path, rank_budget_bytes: int
+) -> None:
     torch.set_num_threads(1)
     args = SimpleNamespace(
         model_path=str(checkpoint),
@@ -119,7 +115,6 @@ def check_tp_generation(rank: int, tp_size: int, checkpoint: Path) -> None:
         expected_think_text = expected_think.usage["think_text"]
         assert expected_think_text.endswith("</think>")
         assert expected_think_text.removesuffix("</think>").strip()
-        single_rank_budget = edit_budget(reference)
         expected = {}
         for edit in (False, True):
             for cache in (True, False):
@@ -166,17 +161,15 @@ def check_tp_generation(rank: int, tp_size: int, checkpoint: Path) -> None:
                     local, full.chunk(tp_size)[rank], rtol=0, atol=0
                 )
 
-            budget = edit_budget(stage)
-            assert budget < single_rank_budget
-            free_bytes = 4 * 1024**3 if rank == 0 else budget - 1
+            free_bytes = 4 * 1024**3 if rank == 0 else rank_budget_bytes - 1
             monkeypatch.setattr(
                 torch.cpu, "mem_get_info", lambda device: (free_bytes, 0)
             )
             with pytest.raises(
-                ValueError, match=f"available budget of {budget - 1} bytes"
+                ValueError, match=f"available budget of {rank_budget_bytes - 1} bytes"
             ):
                 generate(stage, args, edit=True, cache=False, seed=7)
-            free_bytes = 4 * 1024**3 if rank == 0 else budget
+            free_bytes = 4 * 1024**3 if rank == 0 else rank_budget_bytes
 
             for edit, cache in (
                 (False, False),
@@ -288,4 +281,20 @@ def test_tensor_parallel_generation_and_editing(
     tokenizer.add_tokens([f"word{i}" for i in range(len(tokenizer), vocab_size - 1)])
     tokenizer.add_tokens(["</think>"])
     tokenizer.save_pretrained(tmp_path)
-    mp.spawn(check_tp_generation, args=(tp_size, tmp_path), nprocs=tp_size)
+
+    # note (Wes): Each rank needs the same prefix memory as a dense model with just its query and KV heads.
+    rank_config = deepcopy(config)
+    rank_config.llm_config.num_attention_heads //= tp_size
+    rank_config.llm_config.num_key_value_heads //= tp_size
+    reference_sizes = [(32, 32), (32, 32)]
+    queries = build_it2i_queries(model, "edit", reference_sizes, 4, 1)
+    token_lengths = [len(tokenizer(query).input_ids) for query in queries]
+    rank_budget_bytes = estimate_it2i_prefix_memory_bytes(
+        NEOChatModel(rank_config), token_lengths, (64, 64), reference_sizes
+    )
+    assert rank_budget_bytes < estimate_it2i_prefix_memory_bytes(
+        model, token_lengths, (64, 64), reference_sizes
+    )
+    mp.spawn(
+        check_tp_generation, args=(tp_size, tmp_path, rank_budget_bytes), nprocs=tp_size
+    )
