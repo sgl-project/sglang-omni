@@ -22,7 +22,7 @@ Run the host block on the host before Step 1, and again in every new host shell.
 ```bash
 export GPU=0
 export HF_TOKEN=hf_your_token_here
-export IMAGE=hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+export IMAGE=zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
 export CPUSET=$(cat /sys/bus/pci/devices/$(nvidia-smi -i $GPU --query-gpu=pci.bus_id --format=csv,noheader | tail -c 13 | tr A-F a-f)/local_cpulist)
 echo $CPUSET
 ```
@@ -154,7 +154,7 @@ git rev-parse HEAD > $OUT/commit.txt
 python -m pip freeze --exclude-editable > $OUT/freeze.txt
 ```
 
-CI sets `SGLANG_OMNI_TORCH_COMPILE_DEFAULT=0`. Without it, every model that does not set compile itself (Qwen3-ASR, Whisper, Fun-ASR) runs `torch.compile`. MOSS-Transcribe-Diarize turns compile on itself. `TORCHINDUCTOR_CACHE_DIR` keeps its compile cache on the `/work` mount, so it survives a new container. Delete that directory to measure a cold start. `SGLANG_OMNI_STARTUP_TIMEOUT=1800` raises the server's own startup limit from 600 s. On a host with few CPU cores, a cold Whisper start can spend more than 600 s capturing CUDA graphs.
+CI sets `SGLANG_OMNI_TORCH_COMPILE_DEFAULT=0`. Without it, every model that does not set compile itself (Fun-ASR) runs `torch.compile`. Qwen3-ASR and MOSS-Transcribe-Diarize turn compile on themselves, and Whisper disables `torch.compile` by default itself. `TORCHINDUCTOR_CACHE_DIR` keeps its compile cache on the `/work` mount, so it survives a new container. Delete that directory to measure a cold start. `SGLANG_OMNI_STARTUP_TIMEOUT=1800` raises the server's own startup limit from 600 s for slow cold starts on models that compile.
 
 The `find` line stops every server left over from an earlier run. The block must print `GPU_FREE`. If it does not, run `docker restart asr-bench` on the host, reattach as in Step 1, and run this step again. The block deletes earlier results of the same run, so a run is always redone whole.
 
@@ -223,9 +223,9 @@ timeout 600 bash -c 'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,n
 
 ## Step 6: Run MOSS-Transcribe-Diarize
 
-The server arguments and request settings match the CI test (`tests/test_model/test_asr_ci_multi_speaker.py`). Like CI, one server serves all four datasets. The checks are the same as in Step 5. Each client line must also print `CLIENT_OK`. The client exits with code 0, and so prints `CLIENT_OK`, only when every request succeeded. Otherwise it prints an error or an `Evaluation failed` line.
+The server arguments and request settings match the CI test (`tests/test_model/test_asr_ci_multi_speaker.py`). Like CI, one server serves all four datasets. The checks are the same as in Step 5. Each client line must also print `CLIENT_OK`. The client exits with code 0, and so prints `CLIENT_OK`, only when every request succeeded. Otherwise it exits 1 after writing `results.json`, whose `failed`, `rejected` and `scored` counts say what went wrong.
 
-For `movies800times` CI sends no `max_new_tokens`, so the server picks a budget scaled to the audio length, and the request timeout is 300 s. The client's dataset presets match CI: no budget for `movies800times`, and 65536 tokens with an 1800 s timeout for `aishell4_long` and `googletime`.
+For `movies800times` CI sends no `max_new_tokens`, so the server picks a budget scaled to the audio length, and the request timeout is 300 s. The benchmarks' own defaults match CI: no budget for `asr/movies800times`, and 65536 tokens with an 1800 s timeout for `asr/aishell4-long` and `asr/googletime`.
 
 ```bash
 mkdir -p $OUT/moss_td
@@ -235,21 +235,19 @@ setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ $OUT/moss_td/server.pid \
     --asr.engine.max_running_requests 16 --asr.engine.cuda_graph_max_bs 16 --mem-fraction-static 0.8 \
     > $OUT/moss_td/server.log 2>&1 &
 timeout 1800 bash -c 'until curl -sf localhost:8000/health > /dev/null; do sleep 5; grep -q "^State:[[:space:]]*[A-Y]" /proc/$(cat "$1")/status 2>/dev/null || exit 1; done' _ $OUT/moss_td/server.pid && echo SERVER_READY || tail -n 20 $OUT/moss_td/server.log
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-    --use-existing-server --port 8000 --dataset movies800times --max-concurrency 16 --request-timeout-s 300 \
+python -m benchmarks run asr/movies800times --base-url http://127.0.0.1:8000 --concurrency 16 --timeout 300 --no-monitor \
     --output-dir $OUT/moss_td/movies800times && echo CLIENT_OK
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize \
-    --use-existing-server --port 8000 --dataset movies800times --stream --max-concurrency 16 --request-timeout-s 300 \
+python -m benchmarks run asr/movies800times --base-url http://127.0.0.1:8000 --stream --concurrency 16 --timeout 300 --no-monitor \
     --output-dir $OUT/moss_td/movies800times_stream && echo CLIENT_OK
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize --use-existing-server --port 8000 \
-    --dataset aishell4_long --max-concurrency 16 --output-dir $OUT/moss_td/aishell4_long && echo CLIENT_OK
-python -m benchmarks.eval.benchmark_asr_transcribe_diarize --use-existing-server --port 8000 \
-    --dataset googletime --max-concurrency 16 --output-dir $OUT/moss_td/googletime && echo CLIENT_OK
+python -m benchmarks run asr/aishell4-long --base-url http://127.0.0.1:8000 --concurrency 16 --no-monitor \
+    --output-dir $OUT/moss_td/aishell4_long && echo CLIENT_OK
+python -m benchmarks run asr/googletime --base-url http://127.0.0.1:8000 --concurrency 16 --no-monitor \
+    --output-dir $OUT/moss_td/googletime && echo CLIENT_OK
 kill -- -$(cat $OUT/moss_td/server.pid)
 timeout 600 bash -c 'until [ $(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits) -lt 1024 ]; do sleep 5; done' && echo GPU_FREE
 ```
 
-The `config.max_new_tokens` stored in each `transcribe_diarize_speed_results.json` shows what was sent. It must be `null` for both `movies800times` directories.
+`options.max_tokens` in each `results.json` shows what was sent. It must be `null` for both `movies800times` directories.
 
 Then go back to Step 4 with the next `RUN` (`warm`, `1`, `2`, `3`). To measure only one model, run Step 4 and only that model's block, the same way in every run.
 
@@ -277,9 +275,9 @@ for run in runs:
         error_rate = "accuracy.cer" if name == "asr_zh" else "accuracy.wer"
         ok = r["scored"] == r["requests"] == EXPECTED[name] and r["failed"] == 0 and r["rejected"] == 0 and r["skipped"] == 0
         rows.setdefault(os.path.relpath(key, run), []).append((ok, {k: r["aggregate"].get(k, {}).get("mean") for k in (error_rate, *SEED)}))
-    for path in glob.glob(f"{run}/moss_td/*/transcribe_diarize_results.json"):
-        p = json.load(open(path))
-        s = json.load(open(path.replace("_results.json", "_speed_results.json")))["speed"]
+    for path in glob.glob(f"{run}/moss_td/*/results.json"):
+        p = json.load(open(path))["loads"][0]["repeats"][0]["details"]
+        s = p["speed"]
         name = os.path.basename(os.path.dirname(path))
         ok = p["summary"]["evaluated"] == p["summary"]["total_samples"] == EXPECTED[name] and s.get("failed_requests") == 0
         d = p["diarization_metrics"]
@@ -313,21 +311,21 @@ SeedTTS, in `$OUT/<model>/asr_en/results.json` and `$OUT/<model>/asr_zh/results.
 | RTF mean | `loads[0].aggregate["speed.rtf.mean"].mean` | ratio |
 | Coverage | `loads[0].scored`, `loads[0].requests`, `loads[0].failed`, `loads[0].rejected`, `loads[0].skipped` | sample counts |
 
-MOSS-Transcribe-Diarize, in `$OUT/moss_td/<dataset>/`. The first five rows are in `transcribe_diarize_results.json`, the rest in `transcribe_diarize_speed_results.json`:
+MOSS-Transcribe-Diarize, in `$OUT/moss_td/<dataset>/results.json`, under `loads[0].repeats[0].details`:
 
 | Metric | Field | Unit |
 |---|---|---|
 | Coverage | `summary.evaluated`, `summary.total_samples` | sample counts |
 | CER, cpCER | `diarization_metrics.cer`, `diarization_metrics.cp_cer` | fraction |
 | Valid sample counts | `diarization_metrics.cer_valid_samples`, `diarization_metrics.cp_cer_valid_samples` | sample counts |
-| Valid samples | `per_sample[].id` with `per_sample[].cer_valid` and `per_sample[].cp_cer_valid` | IDs |
+| Valid samples | `id` with `cer_valid` and `cp_cer_valid` on each line of `requests.jsonl` | IDs |
 | Speaker timestamp DER | `diarization_metrics.speaker_timestamp_der`, `diarization_metrics.speaker_timestamp_der_skipped_parse_error` | fraction, count |
 | Failed requests | `speed.failed_requests` | request count |
 | Throughput | `speed.throughput_qps` | requests per second |
 | Latency mean, p95 | `speed.latency_mean_s`, `speed.latency_p95_s` | seconds |
 | RTF mean | `speed.rtf_mean` | ratio |
 
-The printed client output uses `diarization_metrics_percent`, the same values times 100. The `speed` values are stored rounded: throughput and latency to 3 decimals, RTF to 4. When every request of a run fails, `speed` has no throughput, latency or RTF fields.
+`details.diarization_metrics_percent` holds the same values times 100, and the load's `aggregate` has the unrounded `speed.throughput_rps`. The `speed` values are stored rounded: throughput and latency to 3 decimals, RTF to 4. When every request of a run fails, `speed` has no throughput, latency or RTF fields.
 
 ## Coverage
 
@@ -394,7 +392,7 @@ python -m pytest tests/test_model/test_asr_ci_multi_speaker.py -v -s -x
 
 - **Private datasets.** `movies800time`, `AISHELL4` and `googletime` are private and cannot be pinned by the client. Compare the loaded fingerprints and remote heads in `moss_dataset_revisions.txt` before comparing MOSS-Transcribe-Diarize numbers from different machines or dates.
 - **Known flaky job.** On 2026-10-09, 5 sampled MOSS-TD multi-speaker CI jobs reached only 43.2 to 44.7 req/s on `movies800times` in their first pytest attempt. After the server restarted for the second attempt, they reached 57.0 to 59.1 req/s. The cause is not known. A compile or file cache on disk is the likely suspect. CI sets `TORCHINDUCTOR_CACHE_DIR` to `$OMNI_CI_HOME/.torchinductor`. Outside CI, SGLang-Omni uses `~/.cache/sglang-omni/torchinductor` unless `TORCHINDUCTOR_CACHE_DIR` is set, as Step 4 does.
-- **Token budget on movies800times.** Sending a fixed 65536 token budget instead of none lets a clip that loops run far past the duration scaled budget. That changes throughput and latency a lot. Check `config.max_new_tokens` in `transcribe_diarize_speed_results.json` before comparing with CI.
+- **Token budget on movies800times.** Sending a fixed 65536 token budget instead of none lets a clip that loops run far past the duration scaled budget. That changes throughput and latency a lot. Check `options.max_tokens` in `results.json` before comparing with CI.
 - **Warmup sees the scored audio.** `--cache warm` sends the same audio as the timed pass. Any cache keyed on audio content, file path or sample ID would hit on every timed request and make throughput meaningless.
 - **SeedTTS ASR is one model per CI run.** A CI run measures only the model it picked. Run all three blocks of Step 5 here to see all of them.
 

@@ -2,6 +2,11 @@
   "name": "meeting-settings-custom-style",
   "kind": "meeting-settings",
   "meeting_settings": {
+    "live_speakers": false,
+    "speaker_ready": true,
+    "speaker_downloading": false,
+    "speaker_progress": 0,
+    "speaker_failed": false,
     "capture_mode_options": [
       {
         "code": "",
@@ -215,6 +220,36 @@
     "translate_selected": "Automatic (now: Simplified Chinese)",
     "no_llm": false,
     "correction_style": "Keep the conversation's tone. 保留英文产品名。",
-    "correction_style_reset_disabled": false
+    "correction_style_reset_disabled": false,
+    "speakers": {
+      "value": "Off: the fastest summary",
+      "options": [
+        {
+          "label": "Off: the fastest summary",
+          "value": "off",
+          "custom": false,
+          "note": "Post-meeting labels need MOSS-Transcribe-Diarize. Install it in Speech models.",
+          "short": "MOSS off",
+          "effects": [
+            "After it ends: the summary in about 20 s (19–27 s in the test).",
+            "Fewer recognition errors than with labels in the test.",
+            "Live speaker labels work independently."
+          ]
+        },
+        {
+          "label": "On: label speakers",
+          "value": "on",
+          "custom": false,
+          "note": "MOSS-Transcribe-Diarize numbers remote speakers after the meeting.",
+          "short": "Speaker labels",
+          "effects": [
+            "After it ends: about 85 s before the summary.",
+            "More recognition errors in the test, and fewer names and terms right.",
+            "Needs MOSS-Transcribe-Diarize, and Chinese or English as the spoken language."
+          ]
+        }
+      ],
+      "disabled": false
+    }
   }
 }

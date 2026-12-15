@@ -2,8 +2,9 @@
 """Native client-input errors survive shared serving and stage transport."""
 
 import json
+from collections.abc import Iterator
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +12,7 @@ from sglang.srt.entrypoints.openai.protocol import (
     ChatCompletionRequest as NativeChatRequest,
 )
 from sglang.srt.entrypoints.openai.serving_chat import OpenAIServingChat
+from sglang.srt.runtime_context import get_context
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client import Client
@@ -20,19 +22,48 @@ from sglang_omni.scheduling.native_chat_scheduler import NativeChatScheduler
 from sglang_omni.serve import create_app
 
 
+@pytest.fixture(autouse=True)
+def published_config() -> Iterator[None]:
+    with get_context().override_server_args():
+        yield
+
+
+def make_engine() -> SimpleNamespace:
+    tokenizer = Mock(chat_template=None)
+    tokenizer.encode.return_value = []
+    return SimpleNamespace(
+        tokenizer_manager=SimpleNamespace(
+            served_model_name="native-model",
+            abort_request=lambda rid: None,
+            server_args=None,
+            config_value=lambda name: None,
+            tokenizer=tokenizer,
+            model_config=SimpleNamespace(
+                hf_config=SimpleNamespace(
+                    architectures=["Qwen3ForCausalLM"], model_type="qwen3"
+                ),
+                get_default_sampling_params=lambda: None,
+            ),
+        ),
+        template_manager=SimpleNamespace(
+            chat_template_name=None, python_chat_template=None
+        ),
+    )
+
+
 class NativeValidationClient:
     def __init__(self):
         self.closed = 0
         self.scheduler = object.__new__(NativeChatScheduler)
         self.scheduler.stage_name = "reasoner"
-        self.scheduler.engine = SimpleNamespace(
-            tokenizer_manager=SimpleNamespace(
-                served_model_name="native-model", abort_request=lambda rid: None
-            )
-        )
+        self.scheduler.engine = make_engine()
         self.scheduler.request_type = NativeChatRequest
         self.scheduler.max_media_bytes = None
         self.scheduler.serving_chat = SimpleNamespace(handle_request=AsyncMock())
+
+    def native_serving_chat(self) -> OpenAIServingChat:
+        engine = self.scheduler.engine
+        return OpenAIServingChat(engine.tokenizer_manager, engine.template_manager)
 
     def health(self):
         return {"running": True}
@@ -69,7 +100,7 @@ def test_native_chat_rejections_survive_http_and_stage_transport(stream, option)
     backend = NativeValidationClient()
     native_validation = "return_sampling_mask" in option
     if native_validation:
-        native = object.__new__(OpenAIServingChat)
+        native = backend.native_serving_chat()
         backend.scheduler.serving_chat.handle_request = AsyncMock(
             wraps=native.handle_request
         )
@@ -104,7 +135,7 @@ def test_native_chat_rejections_survive_http_and_stage_transport(stream, option)
 def test_native_internal_errors_remain_server_errors(stream, structured):
     backend = NativeValidationClient()
     if structured:
-        native = object.__new__(OpenAIServingChat)
+        native = backend.native_serving_chat()
         backend.scheduler.serving_chat.handle_request.return_value = (
             native.create_error_response("internal shape mismatch", status_code=500)
         )

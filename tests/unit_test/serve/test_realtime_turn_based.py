@@ -22,6 +22,7 @@ from sglang_omni.serve.realtime.control import ImageAccepted, UnitCompleted
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     InputTranscription,
+    PlaybackControl,
     ResponseHeard,
     ResponseProgress,
     SpeechStarted,
@@ -174,7 +175,7 @@ def test_the_ports_hot_settings_decide_which_fields_a_later_update_may_change():
             negotiate(frozen, patch, current=current, state="OPEN")
 
 
-def test_speech_and_transcription_events_project_to_openai_names():
+def test_realtime_events_project_to_openai_and_extension_names():
     assert project_output(SpeechStarted("item_user_0", 10.0)) == {
         "type": "input_audio_buffer.speech_started",
         "item_id": "item_user_0",
@@ -197,9 +198,15 @@ def test_speech_and_transcription_events_project_to_openai_names():
         "content_index": 0,
         "transcript": "hi there",
     }
-
-
-def test_reply_progress_projects_to_a_response_event():
+    for command, event_type in (
+        ("yield_output", "sglang.output.pause"),
+        ("resume_output", "sglang.output.resume"),
+        ("interrupt", "sglang.output.stop"),
+    ):
+        assert project_output(PlaybackControl("resp_4", command)) == {
+            "type": event_type,
+            "response_id": "resp_4",
+        }
     assert project_output(ResponseProgress("resp_0", "item_0", 4, 500.0)) == {
         "type": "sglang.response.progress",
         "response_id": "resp_0",
@@ -209,9 +216,6 @@ def test_reply_progress_projects_to_a_response_event():
         "text_end": 4,
         "audio_ms": 500.0,
     }
-
-
-def test_reply_heard_projects_to_a_response_event():
     assert project_output(ResponseHeard("resp_0", "item_0", 3)) == {
         "type": "sglang.response.heard",
         "response_id": "resp_0",

@@ -27,11 +27,12 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 		return err
 	}
 	names := speakerNames(mt.Speakers)
-	live := make([]Segment, 0, len(segs))
-	for _, row := range segs {
-		live = append(live, storeSegmentToMeeting(row))
+	live := chronologicalTranscript(segs)
+	md := ParseMedia(mt.Media)
+	record := mediaRecord(live, names, md)
+	if len(md.Zones) > 0 {
+		record = videoRule + "\n\n" + record
 	}
-	record := mediaRecord(live, names, ParseMedia(mt.Media))
 	if strings.TrimSpace(record) == "" {
 		return fmt.Errorf("meeting: no transcript")
 	}
@@ -43,7 +44,7 @@ func (m *Manager) AnswerMeetingFollowUp(ctx context.Context, meetingID, question
 	if s, ok := ParseStoredSummary(mt.Summary); ok {
 		sumPtr = &s
 	}
-	mainLang := m.mainLanguage()
+	mainLang := m.mainLanguage(live)
 	answer, err := AnswerFollowUp(ctx, chat, mainLang, record, sumPtr, history, question)
 	if err != nil {
 		return err

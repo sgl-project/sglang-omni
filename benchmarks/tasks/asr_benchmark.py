@@ -88,6 +88,8 @@ def request_status(record: dict[str, JsonValue], result: RequestResult | None) -
 class AsrTask:
     """Transcribe one clip per request through /v1/audio/transcriptions and score the corpus error rate."""
 
+    accepts = frozenset({"inputs", "asr"})
+
     def check(self, benchmark: Benchmark, options: RunOptions) -> None:
         language = options.language or benchmark.dataset.language
         if language is None:

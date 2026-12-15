@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,13 +13,11 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// Media is a meeting's video zones as stored (store.Meeting.Media): the
-// stretches where other apps' sound filled the system track (media.go),
-// and inside them the lines the language model took for advertisements.
-// Times are the meeting's, so a new final pass keeps them right.
+// Media stores suggested intervals, user-confirmed video zones, and advertisements inside confirmed zones.
 type Media struct {
-	Zones []MediaRange `json:"zones,omitempty"`
-	Ads   []MediaRange `json:"ads,omitempty"`
+	Candidates []MediaRange `json:"candidates,omitempty"`
+	Zones      []MediaRange `json:"zones,omitempty"`
+	Ads        []MediaRange `json:"ads,omitempty"`
 }
 
 // MediaRange is a stretch of the meeting, in ms.
@@ -79,53 +79,105 @@ func rangesOf(spans []span) []MediaRange {
 	return out
 }
 
-// writeZones files the zones measured during meeting id, if any, then has
-// the language model pick the advertisements among their lines. Best
-// effort: a failure leaves the zones without ads, or no zones.
+// writeZones stores suggestions only: mixed system audio cannot identify a speaker's source.
 func (m *Manager) writeZones(ctx context.Context, id string) {
 	spans := m.zones.take(id)
 	if len(spans) == 0 {
 		return
 	}
+	m.mediaEditMu.Lock()
+	mt, _, err := m.cfg.Store.Meeting(ctx, id)
+	if err != nil {
+		m.mediaEditMu.Unlock()
+		m.warn("video candidates: " + err.Error())
+		return
+	}
+	md := ParseMedia(mt.Media)
+	md.Candidates = rangesOf(spans)
+	err = m.saveMedia(ctx, mt.Seq, md)
+	m.mediaEditMu.Unlock()
+	if err != nil {
+		m.warn("video candidates: " + err.Error())
+	} else if m.cfg.Updated != nil {
+		m.cfg.Updated(id)
+	}
+}
+
+func (m *Manager) saveMedia(ctx context.Context, seq int64, md Media) error {
+	raw, err := json.Marshal(md)
+	if err != nil {
+		return err
+	}
+	return m.cfg.Store.SetMeetingMedia(ctx, seq, string(raw))
+}
+
+// ConfirmZone applies a suggestion only after the user reviews its system-track lines.
+func (m *Manager) ConfirmZone(ctx context.Context, id string, startMS int64) error {
+	m.mediaEditMu.Lock()
 	mt, segs, err := m.cfg.Store.Meeting(ctx, id)
 	if err != nil {
-		return
+		m.mediaEditMu.Unlock()
+		return err
 	}
-	md := Media{Zones: rangesOf(spans)}
-	save := func() {
-		if b, err := json.Marshal(md); err == nil {
-			if err := m.cfg.Store.SetMeetingMedia(ctx, mt.Seq, string(b)); err != nil {
-				m.warn("video zones: " + err.Error())
-			}
-		}
+	md := ParseMedia(mt.Media)
+	index := slices.IndexFunc(md.Candidates, func(zone MediaRange) bool { return zone.StartMS == startMS })
+	if index < 0 {
+		m.mediaEditMu.Unlock()
+		return nil
 	}
-	save()
+	zone := md.Candidates[index]
+	md.Candidates = slices.Delete(md.Candidates, index, index+1)
+	md.Zones = append(md.Zones, zone)
+	sort.Slice(md.Zones, func(i, j int) bool { return md.Zones[i].StartMS < md.Zones[j].StartMS })
+	err = m.saveMedia(ctx, mt.Seq, md)
+	m.mediaEditMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if m.cfg.Updated != nil {
+		m.cfg.Updated(id)
+	}
 	var lines []store.MeetingSegment
-	for _, s := range segs {
-		if strings.TrimSpace(s.Text) != "" && md.Video(s.Source, s.StartMS, s.EndMS) {
-			lines = append(lines, s)
+	confirmed := Media{Zones: []MediaRange{zone}}
+	for _, segment := range segs {
+		if strings.TrimSpace(segment.Text) != "" && confirmed.Video(segment.Source, segment.StartMS, segment.EndMS) {
+			lines = append(lines, segment)
 		}
 	}
-	if len(lines) == 0 || m.cfg.LLM == nil {
-		return
-	}
-	chat, err := m.cfg.LLM(ctx, m.cfg.Settings().LLM)
-	if err != nil {
-		return
-	}
-	ads, err := pickAds(ctx, chat, lines)
-	if err != nil {
-		m.warn("video zones: " + err.Error())
-		return
-	}
-	for _, s := range lines {
-		if ads[s.Idx] {
-			md.Ads = append(md.Ads, MediaRange{s.StartMS, s.EndMS})
+	if len(lines) > 0 && m.cfg.LLM != nil {
+		chat, chatErr := m.cfg.LLM(ctx, m.cfg.Settings().LLM)
+		if chatErr == nil {
+			ads, adsErr := pickAds(ctx, chat, lines)
+			if adsErr == nil {
+				// Re-read under the edit lock; a late response must not restore a dismissed zone.
+				m.mediaEditMu.Lock()
+				current, _, readErr := m.cfg.Store.Meeting(ctx, id)
+				if readErr == nil {
+					currentMedia := ParseMedia(current.Media)
+					if slices.Contains(currentMedia.Zones, zone) {
+						for _, segment := range lines {
+							if ads[segment.Idx] {
+								currentMedia.Ads = append(currentMedia.Ads, MediaRange{segment.StartMS, segment.EndMS})
+							}
+						}
+						readErr = m.saveMedia(ctx, current.Seq, currentMedia)
+					}
+				}
+				m.mediaEditMu.Unlock()
+				if readErr != nil {
+					return readErr
+				}
+			} else {
+				m.warn("video ads: " + adsErr.Error())
+			}
+		} else {
+			m.warn("video ads: " + chatErr.Error())
 		}
 	}
-	if len(md.Ads) > 0 {
-		save()
+	if m.cfg.LLM != nil {
+		return m.GenerateMeetingSummary(ctx, id)
 	}
+	return nil
 }
 
 const adsPrompt = `During a meeting the participants played a video. The user message is a JSON array of the lines speech recognition heard from it: [{"i": number, "text": "..."}].
@@ -212,41 +264,40 @@ func mediaRecord(segs []Segment, names map[string]string, md Media) string {
 // ("Not a video"): its lines are the meeting's again, as recognised, and
 // the summary is written again without it.
 func (m *Manager) DismissZone(ctx context.Context, id string, startMS int64) error {
+	m.mediaEditMu.Lock()
 	mt, _, err := m.cfg.Store.Meeting(ctx, id)
 	if err != nil {
+		m.mediaEditMu.Unlock()
 		return err
 	}
 	md := ParseMedia(mt.Media)
-	var kept Media
-	for _, z := range md.Zones {
-		if z.StartMS == startMS {
-			for _, a := range md.Ads {
-				if a.EndMS <= z.StartMS || a.StartMS >= z.EndMS {
-					kept.Ads = append(kept.Ads, a)
-				}
-			}
-			continue
+	changed := false
+	confirmedChanged := false
+	md.Candidates = slices.DeleteFunc(md.Candidates, func(zone MediaRange) bool {
+		match := zone.StartMS == startMS
+		changed = changed || match
+		return match
+	})
+	md.Zones = slices.DeleteFunc(md.Zones, func(zone MediaRange) bool {
+		if zone.StartMS != startMS {
+			return false
 		}
-		kept.Zones = append(kept.Zones, z)
+		changed = true
+		confirmedChanged = true
+		md.Ads = slices.DeleteFunc(md.Ads, func(ad MediaRange) bool { return ad.EndMS > zone.StartMS && ad.StartMS < zone.EndMS })
+		return true
+	})
+	if changed {
+		err = m.saveMedia(ctx, mt.Seq, md)
 	}
-	if len(kept.Zones) == len(md.Zones) {
-		return nil
-	}
-	if len(kept.Zones) == 0 {
-		kept.Ads = nil
-	}
-	raw := ""
-	if len(kept.Zones) > 0 {
-		b, err := json.Marshal(kept)
-		if err != nil {
-			return err
-		}
-		raw = string(b)
-	}
-	if err := m.cfg.Store.SetMeetingMedia(ctx, mt.Seq, raw); err != nil {
+	m.mediaEditMu.Unlock()
+	if err != nil || !changed {
 		return err
 	}
-	if strings.TrimSpace(mt.Summary) != "" && m.cfg.LLM != nil {
+	if m.cfg.Updated != nil {
+		m.cfg.Updated(id)
+	}
+	if confirmedChanged && m.cfg.LLM != nil {
 		return m.GenerateMeetingSummary(ctx, id)
 	}
 	return nil

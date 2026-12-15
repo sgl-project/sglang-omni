@@ -19,25 +19,23 @@ from benchmarks.benchmarker.data import RequestResult
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.results import (
+    Distribution,
     InputCounts,
+    RepeatResult,
     Results,
+    Speed,
     aggregate_repeats,
     write_results,
 )
 from benchmarks.benchmarker.task import LoadedSamples
 from benchmarks.dataset.seedtts import SampleInput
-from benchmarks.eval import speculative_omni, speculative_sweep, speculative_workloads
-from benchmarks.eval.benchmark_asr_transcribe_diarize import (
-    RESULTS_FILE,
-    SPEED_RESULTS_FILE,
-)
+from benchmarks.eval import speculative_sweep, speculative_workloads
 from benchmarks.eval.speculative_sweep import parse_args, write_side_configs
 from benchmarks.eval.speculative_workloads import (
     WORKLOADS,
     LoadSettings,
-    TranscribeDiarizeWorkload,
     measure_asr,
-    measure_transcribe_diarize,
+    measure_each_concurrency,
 )
 from benchmarks.metrics.speculative import (
     AccuracyMetric,
@@ -672,48 +670,49 @@ def test_missing_results_and_request_errors_are_not_scoring_skips() -> None:
     assert report["speed"]["failed_requests"] == 2
 
 
-def test_meeting_throughput_comes_from_the_wall_clock_not_the_rounded_rate(
+def test_meeting_sweep_reads_each_load_from_the_new_results(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The client rounds throughput_qps to 3 decimals, so two aishell4_long runs 0.4% apart both read 0.028 requests/s."""
-    wall_clocks_s = iter([716.0, 719.0])
+    """One run per concurrency, warmed up at its own size; throughput, CER and DER are the mean over its repeats."""
+    commands: list[list[str]] = []
 
     def write_client_files(command: list[str], log_path: Path, *, check: bool) -> None:
-        run_dir = Path(command[command.index("--output-dir") + 1])
-        run_dir.mkdir()
-        (run_dir / SPEED_RESULTS_FILE).write_text(
-            json.dumps(
-                {
-                    "config": {"wall_clock_s": next(wall_clocks_s)},
-                    "speed": {
-                        "total_requests": 20,
-                        "completed_requests": 20,
-                        "failed_requests": 0,
-                        "throughput_qps": 0.028,
-                        "latency_p95_s": 43.5,
-                    },
-                }
+        commands.append(command)
+        repeats = [
+            RepeatResult(
+                repeat=index,
+                wall_s=wall_s,
+                requests=20,
+                failed=0,
+                rejected=0,
+                scored=20,
+                skipped=0,
+                max_token_hits=0,
+                finish_reason_observed=None,
+                speed=Speed(throughput_rps=20 / wall_s),
+                accuracy={"cer": 0.1395, "der": 0.0999},
             )
-        )
-        (run_dir / RESULTS_FILE).write_text(
-            json.dumps(
-                {
-                    "diarization_metrics": {
-                        "cer": 0.1395,
-                        "speaker_timestamp_der": 0.0999,
-                    }
-                }
-            )
+            for index, wall_s in enumerate([716.0, 719.0], start=1)
+        ]
+        write_results(
+            Results(
+                benchmark="asr/aishell4-long",
+                provenance={},
+                options={},
+                inputs=InputCounts(sent=20, unique=20),
+                loads=[aggregate_repeats(4, repeats)],
+            ),
+            Path(command[command.index("--output-dir") + 1]),
         )
 
     monkeypatch.setattr(speculative_workloads, "run_client", write_client_files)
 
-    [measurement] = measure_transcribe_diarize(
-        TranscribeDiarizeWorkload(dataset="aishell4_long"),
+    [measurement] = measure_each_concurrency(
+        WORKLOADS["aishell4-long"],
         LoadSettings(
-            concurrencies=[1],
+            concurrencies=[4],
             repeats=2,
-            warmup=False,
+            warmup=True,
             max_samples=None,
             client_arguments=[],
         ),
@@ -722,6 +721,11 @@ def test_meeting_throughput_comes_from_the_wall_clock_not_the_rounded_rate(
         leg_dir=tmp_path,
     )
 
+    [command] = commands
+    assert command[:3] == ["benchmarks", "run", "asr/aishell4-long"]
+    assert command[command.index("--concurrency") + 1] == "4"
+    assert command[command.index("--repeats") + 1] == "2"
+    assert command[command.index("--warmup") + 1] == "4"
     assert measurement.throughput_requests_per_s == pytest.approx(
         (20 / 716.0 + 20 / 719.0) / 2
     )
@@ -776,16 +780,16 @@ def test_only_tts_workloads_accept_evaluator_options(
         pytest.param("0", [*REQUIRED, "--", "--repeats", "1"], id="client-repeats"),
         pytest.param(
             "0",
-            [*REQUIRED, "--", "--max-concurrency", "16"],
+            [*REQUIRED, "--", "--concurrency", "16"],
             id="client-concurrency-alias",
         ),
         pytest.param(
             "0",
-            [*REQUIRED, "--", "--max-concurrency=16"],
+            [*REQUIRED, "--", "--concurrency=16"],
             id="client-concurrency-alias-equals",
         ),
         pytest.param(
-            "0", [*REQUIRED, "--", "--max-conc", "16"], id="client-flag-abbreviation"
+            "0", [*REQUIRED, "--", "--concurr", "16"], id="client-flag-abbreviation"
         ),
         pytest.param(
             "0",
@@ -796,16 +800,6 @@ def test_only_tts_workloads_accept_evaluator_options(
             "0",
             [*REQUIRED, "--", "--base-url=http://127.0.0.1:8000"],
             id="client-base-url-equals",
-        ),
-        pytest.param(
-            "0",
-            [*REQUIRED, "--", "--reuse-asr-results", "/tmp/old-asr.json"],
-            id="client-reused-results",
-        ),
-        pytest.param(
-            "0",
-            [*REQUIRED, "--", "--reuse", "/tmp/old-asr.json"],
-            id="client-reused-results-abbreviation",
         ),
         pytest.param("0", [*REQUIRED, "--concurrencies", "0"], id="zero-concurrency"),
         pytest.param("0", [*REQUIRED, "--concurrencies", "1,1"], id="duplicate-load"),
@@ -828,54 +822,63 @@ def test_the_sweep_refuses_to_start_on_a_bad_setup(
         parse_args(argv)
 
 
-@pytest.mark.parametrize(
-    "workload_name,speed_field",
-    [("omni-mmmu", "speed"), ("omni-mmsu", "speed_metrics")],
-)
 @pytest.mark.parametrize("first_output", [0.02, None])
-def test_omni_sweep_preserves_scoring_denominator_and_missing_first_output(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    workload_name: str,
-    speed_field: str,
-    first_output: float | None,
+def test_omni_sweep_reads_accuracy_over_every_request_and_flags_missing_first_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first_output: float | None
 ) -> None:
-    """HTTP failures and unparseable answers must stay in the accuracy denominator."""
-    workload = WORKLOADS[workload_name]
+    """HTTP failures and unparseable answers stay in the accuracy denominator, and a load without first-text timing is incomplete."""
 
     def run_client(command: list[str], log_path: Path, *, check: bool) -> None:
-        directory = Path(command[command.index("--output-dir") + 1])
-        directory.mkdir()
+        assert command[:3] == ["benchmarks", "run", "omni/mmmu"]
         assert command[command.index("--model") + 1] == "target-model"
-        assert command[command.index("--port") + 1] == "18700"
-        assert "--stream" in command
-        payload = {
-            "summary": {"total_samples": 4, "correct": 1},
-            "config": {"wall_clock_s": 7.3},
-            speed_field: {
-                "total_requests": 4,
-                "completed_requests": 2,
-                "failed_requests": 2,
-                "throughput_qps": 0.274,
-                "latency_p95_s": 0.2,
-                "text_ttft_p95_s": first_output,
-            },
-        }
-        (directory / workload.results_file).write_text(json.dumps(payload))
+        assert command[command.index("--base-url") + 1] == "http://127.0.0.1:18700"
+        assert command[command.index("--warmup") + 1] == "1"
+        assert "--stream" in command and "--monitor" in command
+        repeat = RepeatResult(
+            repeat=1,
+            wall_s=7.3,
+            requests=4,
+            failed=2,
+            rejected=0,
+            scored=2,
+            skipped=0,
+            max_token_hits=0,
+            finish_reason_observed=2,
+            speed=Speed(
+                throughput_rps=2 / 7.3,
+                latency_s=Distribution(p95=0.2),
+                first_output_s=(
+                    None if first_output is None else Distribution(p95=first_output)
+                ),
+            ),
+            accuracy={"accuracy": 0.25, "unparseable": 0},
+        )
+        write_results(
+            Results(
+                benchmark="omni/mmmu",
+                provenance={},
+                options={},
+                inputs=InputCounts(sent=4, unique=4),
+                loads=[aggregate_repeats(1, [repeat, repeat])],
+            ),
+            Path(command[command.index("--output-dir") + 1]),
+        )
 
-    monkeypatch.setattr(speculative_omni, "run_client", run_client)
+    monkeypatch.setattr(speculative_workloads, "run_client", run_client)
     settings = LoadSettings(
         concurrencies=[1], repeats=2, warmup=True, max_samples=4, client_arguments=[]
     )
-    loads = speculative_omni.measure_omni(
-        workload, settings, port=18700, model_path="target-model", leg_dir=tmp_path
+    [load] = measure_each_concurrency(
+        WORKLOADS["omni-mmmu"],
+        settings,
+        port=18700,
+        model_path="target-model",
+        leg_dir=tmp_path,
     )
-    assert len(loads) == 1
-    assert loads[0].total_requests == 8
-    assert loads[0].failed_requests == 4
-    assert loads[0].throughput_requests_per_s == pytest.approx(2 / 7.3)
-    assert loads[0].accuracy == {"Accuracy": 0.25}
-    assert bool(loads[0].incomplete_reasons) is (first_output is None)
+    assert (load.total_requests, load.failed_requests) == (8, 4)
+    assert load.throughput_requests_per_s == pytest.approx(2 / 7.3)
+    assert load.accuracy == {"Accuracy": 0.25}
+    assert bool(load.incomplete_reasons) is (first_output is None)
 
 
 def test_omni_sweep_keeps_shared_gpu_processes_out_of_cleanup(
@@ -888,7 +891,7 @@ def test_omni_sweep_keeps_shared_gpu_processes_out_of_cleanup(
     )
     with (
         patch.object(speculative_sweep, "managed_omni_server") as server,
-        patch.object(speculative_sweep, "measure_omni", return_value=[]),
+        patch.object(speculative_sweep, "measure_each_concurrency", return_value=[]),
     ):
         server.return_value.__enter__.side_effect = lambda: (
             tmp_path / "draft/server.log"

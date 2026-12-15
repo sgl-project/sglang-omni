@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -23,10 +24,12 @@ from sglang_omni.cli import app
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import (
     apply_typed_stage_kwargs,
+    resolve_stage_factory_args,
     resolve_stage_typed_kwargs,
 )
-from sglang_omni.models.minicpm_o import native_stages, stages
+from sglang_omni.models.minicpm_o import engine_builder, native_stages, stages
 from sglang_omni.models.minicpm_o.components import audio_encoder, image_encoder
+from sglang_omni.models.minicpm_o.components.tts_runtime import CHUNK_GRAPH_MAX_STREAMS
 from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.models.minicpm_o.engine_builder import MiniCPMOThinkerEngineBuilder
 from sglang_omni.models.minicpm_o.hf_config import (
@@ -35,6 +38,7 @@ from sglang_omni.models.minicpm_o.hf_config import (
 )
 from sglang_omni.models.minicpm_o.native_config import (
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
+    SILENCE_HYPOTHESIS_ALGORITHM,
     TALKER_CONTEXT_LENGTH,
     THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexPipelineConfig,
@@ -56,6 +60,27 @@ from sglang_omni.utils.gpu_memory import GpuDeviceInfo
 
 class ConfigLoaded(Exception):
     """Stop at the configuration boundary before allocating any model or GPU."""
+
+
+def test_duplex_thinker_rejects_chunked_prefill_before_loading_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With drafts on, a split prefill is refused at the configuration boundary, before any weights load; with drafts off, it is not."""
+    monkeypatch.setattr(
+        engine_builder,
+        "resolved_view",
+        Mock(return_value=Mock(chunked_prefill_size=4096)),
+    )
+    monkeypatch.setattr(engine_builder, "validate_generation_batch_policy", Mock())
+
+    builder = MiniCPMOThinkerEngineBuilder()
+    builder.adjust_overrides({"speculative_algorithm": SILENCE_HYPOTHESIS_ALGORITHM})
+
+    with pytest.raises(ValueError, match="chunked_prefill_size=-1"):
+        builder.validate_before_infrastructure(Mock())
+
+    builder.adjust_overrides({})
+    builder.validate_before_infrastructure(Mock())
 
 
 @pytest.fixture
@@ -573,8 +598,9 @@ def test_variant_session_requires_enable_realtime(
 
 
 @pytest.mark.parametrize("use_cli", [False, True])
+@pytest.mark.parametrize("enable_fused_qkv", [False, True])
 def test_duplex_speech_settings_reach_the_vocoder(
-    tmp_path: Path, stub_stage_models: None, use_cli: bool
+    tmp_path: Path, stub_stage_models: None, use_cli: bool, enable_fused_qkv: bool
 ) -> None:
     reference_path = tmp_path / "reference.wav"
     reference_path.write_bytes(b"reference")
@@ -583,6 +609,7 @@ def test_duplex_speech_settings_reach_the_vocoder(
         "config_cls: MiniCPMODuplexPipelineConfig\nmodel_path: unused\n"
         "speech:\n  dtype: float16\n  enable_dit_torch_compile: true\n"
         "  enable_hift_torch_compile: true\n  n_timesteps: 6\n"
+        f"  enable_fused_qkv: {str(enable_fused_qkv).lower()}\n"
     )
     manager = ConfigManager.from_file(str(config_path))
     if use_cli:
@@ -593,11 +620,21 @@ def test_duplex_speech_settings_reach_the_vocoder(
                 "speech.enable_dit_torch_compile": "true",
                 "speech.enable_hift_torch_compile": "true",
                 "speech.n_timesteps": "6",
+                "speech.enable_fused_qkv": str(enable_fused_qkv).lower(),
             }
         )
     else:
         config = manager.config
-    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference_path)
+    codec = native_stages.MiniCPMOCode2Wav.return_value
+    codec.default_prompt_wav = str(reference_path)
+    blocks = [Mock(), Mock()]
+    codec.token2wav.flow.decoder.estimator.blocks = blocks
+    calls = Mock()
+    for index, block in enumerate(blocks):
+        calls.attach_mock(block.attn.enable_fused_qkv, f"fuse_block_{index}")
+    calls.attach_mock(
+        native_stages.MiniCPMOVocoderRuntime.return_value.warm_up, "warm_up"
+    )
     native_stages.create_speech_scheduler(
         config.model_path, device="cpu", **config.stage_factory_kwargs("speech")
     )
@@ -607,7 +644,15 @@ def test_duplex_speech_settings_reach_the_vocoder(
     assert codec_kwargs["enable_hift_torch_compile"] is True
     assert codec_kwargs["n_timesteps"] == 6
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
-        b"reference", capture_chunk_graphs=True
+        b"reference", chunk_graph_max_streams=CHUNK_GRAPH_MAX_STREAMS
+    )
+    for block in blocks:
+        if enable_fused_qkv:
+            block.attn.enable_fused_qkv.assert_called_once_with()
+        else:
+            block.attn.enable_fused_qkv.assert_not_called()
+    assert [mock_call[0] for mock_call in calls.mock_calls] == (
+        ["fuse_block_0", "fuse_block_1", "warm_up"] if enable_fused_qkv else ["warm_up"]
     )
     runtime_kwargs = native_stages.MiniCPMOVocoderRuntime.call_args.kwargs
     assert runtime_kwargs["max_open_sessions"] == config.max_sessions
@@ -674,5 +719,172 @@ def test_each_duplex_session_optimization_turns_off_alone(
     assert perception.gather_window_seconds == 0
     assert speech.gather_window_seconds == pytest.approx(gather_window_seconds)
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
-        b"reference", capture_chunk_graphs=captures_chunk_graphs
+        b"reference",
+        chunk_graph_max_streams=CHUNK_GRAPH_MAX_STREAMS if captures_chunk_graphs else 0,
     )
+
+
+def test_speech_fused_qkv_is_opt_in() -> None:
+    default = MiniCPMODuplexPipelineConfig(model_path="local")
+    enabled = MiniCPMODuplexPipelineConfig(
+        model_path="local", speech={"enable_fused_qkv": True}
+    )
+    assert default.stage_factory_kwargs("speech")["enable_fused_qkv"] is False
+    assert enabled.stage_factory_kwargs("speech")["enable_fused_qkv"] is True
+
+
+def test_speech_talker_graph_fill_fast_path_default_is_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = MiniCPMOSpeechPipelineConfig(model_path="unused")
+
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    assert (
+        config.resolved_stage_env_defaults("talker")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "1"
+    )
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("thinker")
+    )
+
+    config.stage_named("talker").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "0"
+    assert (
+        config.resolved_stage_env_defaults("talker")[
+            "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+        ]
+        == "0"
+    )
+
+    del config.stage_named("talker").env["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"]
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: False)
+    assert "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH" not in (
+        config.resolved_stage_env_defaults("talker")
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "enabled",
+        "device_type",
+        "dtype",
+        "steps",
+        "queue",
+        "per_stream",
+        "blocking",
+        "raises",
+    ),
+    [
+        (False, "npu", "float32", 5, "2", "1", "0", False),
+        (True, "npu", "float32", 5, "1", "1", "0", False),
+        (True, "npu", "float32", 5, None, "1", "0", False),
+        (True, "npu", "float32", 5, "2", "1", "0", True),
+        (True, "npu", "float32", 5, "0", "1", "0", True),
+        (True, "npu", "float32", 5, "1", "0", "0", True),
+        (True, "npu", "float32", 5, "1", None, "0", True),
+        (True, "npu", "float32", 5, "1", "1", "1", True),
+        (True, "npu", "float16", 5, "1", "1", "0", True),
+        (True, "npu", "float32", 3, "1", "1", "0", False),
+        (True, "npu", "float32", 6, "1", "1", "0", False),
+        (True, "cpu", "float32", 5, "1", "1", "0", True),
+    ],
+)
+def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
+    enabled: bool,
+    device_type: str,
+    dtype: str,
+    steps: int,
+    queue: str | None,
+    per_stream: str | None,
+    blocking: str,
+    raises: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stub_stage_models: None,
+) -> None:
+    for variable, value in (
+        ("TASK_QUEUE_ENABLE", queue),
+        ("PER_STREAM_QUEUE", per_stream),
+        ("ASCEND_LAUNCH_BLOCKING", blocking),
+    ):
+        if value is None:
+            monkeypatch.delenv(variable, raising=False)
+        else:
+            monkeypatch.setenv(variable, value)
+    fake_device = Mock(type=device_type)
+    monkeypatch.setattr(
+        native_stages, "resolve_concrete_device", lambda *_: fake_device
+    )
+    npu_config = SimpleNamespace(allow_internal_format=True)
+    monkeypatch.setattr(
+        native_stages.torch, "npu", SimpleNamespace(config=npu_config), raising=False
+    )
+    reference_path = tmp_path / "reference.wav"
+    reference_path.write_bytes(b"reference")
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    config = manager.merge_config(
+        manager.parse_extra_args(
+            [
+                "--speech.enable_chunk_npu_graph",
+                str(enabled).lower(),
+                "--speech.dtype",
+                dtype,
+                "--speech.n_timesteps",
+                str(steps),
+            ]
+        )
+    )
+    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference_path)
+    if raises:
+        with pytest.raises(ValueError, match="NPU graphs require"):
+            native_stages.create_speech_scheduler(
+                config.model_path, **config.stage_factory_kwargs("speech")
+            )
+        native_stages.MiniCPMOCode2Wav.assert_not_called()
+        assert npu_config.allow_internal_format
+    else:
+        native_stages.create_speech_scheduler(
+            config.model_path, **config.stage_factory_kwargs("speech")
+        )
+        native_stages.MiniCPMOCode2Wav.assert_called_once()
+        assert native_stages.MiniCPMOCode2Wav.call_args.kwargs["n_timesteps"] == steps
+        native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
+            b"reference", chunk_graph_max_streams=1 if enabled else 0
+        )
+        assert npu_config.allow_internal_format is not enabled
+
+
+@pytest.mark.parametrize(
+    ("setting", "is_drafting", "served_algorithm"),
+    [
+        ([], False, None),
+        (["--thinker.engine.disable_speculative_decoding", "false"], True, None),
+        (
+            [
+                "--thinker.engine.disable_speculative_decoding",
+                "false",
+                "--thinker.engine.speculative_algorithm",
+                "DSPARK",
+            ],
+            False,
+            "DSPARK",
+        ),
+    ],
+    ids=["default", "speculative-on", "another-algorithm"],
+)
+def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting(
+    setting: list[str], is_drafting: bool, served_algorithm: str | None
+) -> None:
+    """SGLang never receives the thinker's own algorithm, and an algorithm a launch names replaces it."""
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    config = manager.merge_config(manager.parse_extra_args(setting))
+    overrides = resolve_stage_factory_args(config.stage_named("thinker"), config)[
+        "server_args_overrides"
+    ]
+    builder = MiniCPMOThinkerEngineBuilder()
+
+    builder.adjust_overrides(overrides)
+
+    assert builder.is_draft_enabled == is_drafting
+    assert overrides.get("speculative_algorithm") == served_algorithm

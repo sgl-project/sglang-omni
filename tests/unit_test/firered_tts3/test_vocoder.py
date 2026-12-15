@@ -17,6 +17,7 @@ from sglang_omni.models.firered_tts3.redae_decoder import (
 )
 from sglang_omni.models.firered_tts3.vocoder_batch import FireRedTTS3BatchVocoder
 from sglang_omni.models.firered_tts3.vocoder_graph import RedAEVocoderGraphRunner
+from sglang_omni.models.firered_tts3.weights import drop_embedding_tables
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto.request import StagePayload
 from tests.unit_test.fixtures.firered_tts3_vocoder import (
@@ -399,3 +400,54 @@ def test_istft_streaming_preserves_samples_across_chunk_boundaries(
     else:
         pass
     assert torch.equal(torch.cat(chunks, dim=-1), expected)
+
+
+@pytest.mark.accelerator
+def test_chunk_event_waits_on_the_current_stream_without_cuda(
+    device: torch.device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if device.type == "cuda":
+        pytest.skip("CUDA waits on its own decode stream")
+    else:
+        pass
+    torch.manual_seed(1234)
+    decoder_module = RedAEAudioDecoder(
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+    )
+    drop_embedding_tables(decoder_module)
+    vocoder = make_streaming_vocoder(
+        decoder_module.to(device=device).eval(),
+        redae_scale=1.0,
+        sample_rate=24000,
+        separate_decode_stream=True,
+        stream_batching=False,
+    )
+    device_module = torch.get_device_module(device)
+    chunk = torch.randn(1, 16, 64, generator=torch.Generator().manual_seed(23)).to(
+        device=device, dtype=torch.bfloat16
+    )
+    ready_event = device_module.Event()
+    ready_event.record()
+    waits: list[torch.Event] = []
+    original_wait = device_module.Stream.wait_event
+
+    def record_wait(stream: torch.Stream, waited_event: torch.Event) -> None:
+        waits.append(waited_event)
+        original_wait(stream, waited_event)
+
+    monkeypatch.setattr(device_module.Stream, "wait_event", record_wait)
+    state = vocoder.create_stream_state("request")
+    vocoder.latch_stream_contract(
+        "request",
+        state,
+        {"stream": True, "codes_ready_event": ready_event},
+        origin="stream metadata",
+    )
+    vocoder.ingest("request", state, vocoder.validate_chunk("request", state, chunk))
+    vocoder.decode_delta("request", state, is_final=True)
+
+    assert waits == [ready_event, ready_event]

@@ -29,12 +29,13 @@ func (m *Manager) fileLocked(ctx context.Context, mt store.Meeting, elapsed time
 		s := m.snap
 		m.mu.Unlock()
 		m.notify(s)
-		go func() {
-			m.writeZones(context.Background(), meetingID)
-			if auto {
+		go m.writeZones(context.Background(), meetingID)
+		if auto {
+			go func() {
 				_ = m.GenerateMeetingSummary(context.Background(), meetingID)
-			}
-		}()
+			}()
+		}
+		m.compressLater(mt)
 		return nil
 	}
 	m.state = StateFinishing
@@ -42,8 +43,16 @@ func (m *Manager) fileLocked(ctx context.Context, mt store.Meeting, elapsed time
 	m.snap.Stage = StageTranscribing
 	m.snap.Progress = 0
 	mt.Status = store.MeetingFinishing
+	m.finalizing[mt.ID] = true
 	m.mu.Unlock()
 	if err := m.cfg.Store.UpdateMeeting(ctx, mt); err != nil {
+		m.mu.Lock()
+		delete(m.finalizing, mt.ID)
+		if m.id == mt.ID {
+			m.state, m.snap.State = StateInterrupted, StateInterrupted
+		}
+		m.mu.Unlock()
+		m.notify(m.Current())
 		return err
 	}
 	m.notify(m.Current())
@@ -72,7 +81,7 @@ func (m *Manager) Save(ctx context.Context, id string) error {
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: m.cfg.Now(),
 		Status: store.MeetingDone, Mode: toStoreMode(m.mode),
-		DurationMS: elapsed.Milliseconds(), Audio: m.id,
+		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
 	if m.snap.Mistake && m.cfg.Privacy().KeepHistory {
 		// It asked only because little was heard: kept, it is filed as
@@ -97,5 +106,6 @@ func (m *Manager) Save(ctx context.Context, id string) error {
 			_ = m.GenerateMeetingSummary(context.Background(), meetingID)
 		}()
 	}
+	m.compressLater(mt)
 	return nil
 }

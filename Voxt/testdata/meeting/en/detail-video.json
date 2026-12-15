@@ -55,7 +55,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-interrupted",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "System audio only",
           "status_code": "interrupted",
           "status_label": "Interrupted",
@@ -89,7 +89,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-finishing",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone and system audio",
           "status_code": "finishing",
           "status_label": "Finishing",
@@ -119,7 +119,7 @@
         "heading": "",
         "meeting": {
           "id": "meeting-failed",
-          "title": "Untitled meeting",
+          "title": "Meeting at 15:04",
           "snippet": "Microphone only",
           "status_code": "failed",
           "status_label": "Failed",
@@ -171,6 +171,7 @@
           "start_ms": 1000,
           "time_text": "00:01",
           "speaker": "You",
+          "speaker_id": "me",
           "me": true,
           "text": "Microphone text",
           "translation": "麦克风文本",
@@ -182,6 +183,7 @@
           "start_ms": 3000,
           "time_text": "00:03",
           "speaker": "Alice",
+          "speaker_id": "s1",
           "me": false,
           "text": "System text",
           "translation": "",
@@ -193,6 +195,7 @@
           "start_ms": 12000,
           "time_text": "00:12",
           "speaker": "Video",
+          "speaker_id": "s2",
           "me": false,
           "text": "Children who skip school are not always unwell.",
           "translation": "",
@@ -206,6 +209,7 @@
           "start_ms": 30000,
           "time_text": "00:30",
           "speaker": "You",
+          "speaker_id": "me",
           "me": true,
           "text": "Pause it for a second?",
           "translation": "",
@@ -218,6 +222,7 @@
           "start_ms": 40000,
           "time_text": "00:40",
           "speaker": "Ad",
+          "speaker_id": "s4",
           "me": false,
           "text": "Chase. Make more of what's yours.",
           "translation": "",
@@ -232,6 +237,7 @@
           "start_ms": 50000,
           "time_text": "00:50",
           "speaker": "Video",
+          "speaker_id": "s3",
           "me": false,
           "text": "Some take medicine, some go running.",
           "translation": "",
@@ -245,6 +251,7 @@
           "start_ms": 75000,
           "time_text": "01:15",
           "speaker": "Alice",
+          "speaker_id": "s1",
           "me": false,
           "text": "So, what do we take from it?",
           "translation": "",
@@ -253,6 +260,7 @@
       ],
       "zones": [
         {
+          "confirmed": true,
           "number": 1,
           "title": "Video 00:10–01:10",
           "lines": 3,
@@ -264,7 +272,33 @@
         "playing": false,
         "position_text": "",
         "highlight": -1
-      }
+      },
+      "voices": [
+        {
+          "id": "s1",
+          "label": "Speaker 1",
+          "name": "Alice",
+          "sample": "System text"
+        },
+        {
+          "id": "s2",
+          "label": "Speaker 2",
+          "name": "",
+          "sample": "Children who skip school are not always unwell."
+        },
+        {
+          "id": "s3",
+          "label": "Speaker 3",
+          "name": "",
+          "sample": "Some take medicine, some go running."
+        },
+        {
+          "id": "s4",
+          "label": "Speaker 4",
+          "name": "",
+          "sample": "Chase. Make more of what's yours."
+        }
+      ]
     }
   }
 }

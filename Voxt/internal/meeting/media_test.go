@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -160,7 +161,17 @@ func TestWriteZones(t *testing.T) {
 	}
 	m.zones.put("m", []span{{10 * time.Second, 60 * time.Second}})
 	m.writeZones(ctx, "m")
-	if len(chat.asked) != 1 || strings.Contains(chat.asked[0], "Let us watch") || strings.Contains(chat.asked[0], "Pause it") {
+	candidate, _, err := repo.Meeting(ctx, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md := ParseMedia(candidate.Media); len(md.Candidates) != 1 || len(md.Zones) != 0 || len(chat.asked) != 0 {
+		t.Fatalf("unconfirmed media must not change speakers or call the model: %s", candidate.Media)
+	}
+	if err := m.ConfirmZone(ctx, "m", 10000); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.asked) != 2 || strings.Contains(chat.asked[0], "Let us watch") || strings.Contains(chat.asked[0], "Pause it") {
 		t.Fatalf("asked %q, want only the zone's system lines", chat.asked)
 	}
 	mt, _, err := repo.Meeting(ctx, "m")
@@ -183,5 +194,152 @@ func TestWriteZones(t *testing.T) {
 	prompt := chat.asked[len(chat.asked)-1]
 	if !strings.Contains(prompt, videoRule) || !strings.Contains(prompt, "[Video]：Children who skip school") || strings.Contains(prompt, "Chase") {
 		t.Errorf("summary prompt:\n%s", prompt)
+	}
+}
+
+// A user's dismissal wins over an advertisement response already in flight.
+type pendingAdsChat struct{ entered, release chan struct{} }
+
+func (c *pendingAdsChat) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if req.Messages[0].Content != adsPrompt {
+		return llm.Response{Text: `{"transcript_summary":{"title":"T","content":"S"},"todo_list":[]}`}, nil
+	}
+	close(c.entered)
+	select {
+	case <-c.release:
+		return llm.Response{Text: "[0]"}, nil
+	case <-ctx.Done():
+		return llm.Response{}, ctx.Err()
+	}
+}
+
+func TestDismissZoneSurvivesPendingAds(t *testing.T) {
+	m, repo, _ := correctFixture(t, store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, StartMS: 12000, EndMS: 15000, Text: "Buy this product"})
+	chat := &pendingAdsChat{make(chan struct{}), make(chan struct{})}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	m.zones.put("m", []span{{10 * time.Second, 60 * time.Second}})
+	m.writeZones(ctx, "m")
+	done := make(chan error, 1)
+	go func() { done <- m.ConfirmZone(ctx, "m", 10000) }()
+	select {
+	case <-chat.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := m.DismissZone(ctx, "m", 10000); err != nil {
+		t.Fatal(err)
+	}
+	close(chat.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	mt, _, err := repo.Meeting(ctx, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := ParseMedia(mt.Media)
+	if len(md.Zones) != 0 || len(md.Ads) != 0 || len(md.Candidates) != 0 {
+		t.Fatalf("dismissed zone restored by late ads: %s", mt.Media)
+	}
+	if err := m.ConfirmZone(ctx, "m", 10000); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A loud video cannot prove that remote participants stopped speaking.
+func TestMixedAudioStaysUnconfirmed(t *testing.T) {
+	m, repo, chat := correctFixture(t, store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, Speaker: "s1", StartMS: 20000, EndMS: 22000, Text: "I will send the report tomorrow"})
+	videoDB, callDB := -20.0, -25.0
+	systemDB := 10 * math.Log10(math.Pow(10, videoDB/10)+math.Pow(10, callDB/10))
+	sys := levels(60*time.Second, 20, func(time.Duration) float64 { return systemDB })
+	other := levels(60*time.Second, 10, func(time.Duration) float64 { return videoDB })
+	m.zones.put("m", mediaSpans(sys, other))
+	ctx := context.Background()
+	m.writeZones(ctx, "m")
+	mt, segs, err := repo.Meeting(ctx, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := ParseMedia(mt.Media)
+	if len(md.Candidates) != 1 || md.Video(store.SegmentSystem, 20000, 22000) {
+		t.Fatalf("mixed audio applied automatically: %s", mt.Media)
+	}
+	record := mediaRecord(chronologicalTranscript(segs), nil, md)
+	if strings.Contains(record, videoLabel) || !strings.Contains(record, "Speaker 1") {
+		t.Fatalf("lost remote speaker: %s", record)
+	}
+	if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.reqs) == 0 {
+		t.Fatal("no summary request")
+	}
+	for _, msg := range chat.reqs[len(chat.reqs)-1].Messages {
+		if strings.Contains(msg.Content, videoRule) {
+			t.Fatal("unconfirmed video changed the summary rules")
+		}
+	}
+}
+
+type pendingVideoSummary struct{ entered, release chan struct{} }
+
+func (c *pendingVideoSummary) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if strings.Contains(req.Messages[len(req.Messages)-1].Content, videoRule) {
+		close(c.entered)
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return llm.Response{}, ctx.Err()
+		}
+		return llm.Response{Text: `{"transcript_summary":{"title":"Old","content":"Stale video summary"},"todo_list":[]}`}, nil
+	}
+	return llm.Response{Text: `{"transcript_summary":{"title":"New","content":"Participant discussion"},"todo_list":[]}`}, nil
+}
+
+func TestDismissZoneRejectsPendingSummary(t *testing.T) {
+	m, repo, _ := correctFixture(t, store.MeetingSegment{Idx: -1, Source: store.SegmentSystem, Speaker: "s1", StartMS: 12000, EndMS: 15000, Text: "Send the report tomorrow"})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	mt, _, err := repo.Meeting(ctx, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.saveMedia(ctx, mt.Seq, Media{Zones: []MediaRange{{10000, 60000}}}); err != nil {
+		t.Fatal(err)
+	}
+	chat := &pendingVideoSummary{make(chan struct{}), make(chan struct{})}
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return chat, nil }
+	done := make(chan error, 1)
+	go func() { done <- m.GenerateMeetingSummary(ctx, "m") }()
+	select {
+	case <-chat.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := m.DismissZone(ctx, "m", 10000); err != nil {
+		t.Fatal(err)
+	}
+	close(chat.release)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("stale summary was accepted")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	after, _, err := repo.Meeting(ctx, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(after.Summary, "Stale") || !strings.Contains(after.Summary, "Participant discussion") {
+		t.Fatalf("old summary overwrote dismissal: %s", after.Summary)
 	}
 }

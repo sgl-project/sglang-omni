@@ -8,10 +8,7 @@ import (
 // span is a stretch of the meeting's timeline.
 type span struct{ Start, End time.Duration }
 
-// The rules that turn the system track's level and capture.others' level
-// into video stretches. They err toward finding none: a call's voices
-// marked as a video would lose their speakers and leave the summary's
-// discussion.
+// These levels identify candidates, not sources: meeting voices may overlap a video.
 const (
 	mediaBin      = 500 * time.Millisecond
 	mediaQuietDB  = -50.0            // a bin under it is silence: neither side

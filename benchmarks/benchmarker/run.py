@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import os
 import socket
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import requests
+import yaml
 from pydantic import JsonValue
 
 from benchmarks.benchmarker.asr_profiling import (
@@ -30,6 +32,7 @@ from benchmarks.benchmarker.fingerprint import (
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.results import (
+    RAW_OUTPUTS_FILE,
     REQUESTS_FILE,
     Distribution,
     InputCounts,
@@ -40,7 +43,13 @@ from benchmarks.benchmarker.results import (
     append_request_records,
     write_results,
 )
-from benchmarks.benchmarker.task import Benchmark, LoadedSamples
+from benchmarks.benchmarker.runner import resolve_warmup
+from benchmarks.benchmarker.task import (
+    Benchmark,
+    LadderTask,
+    LoadedSamples,
+    refuse_unaccepted_options,
+)
 from benchmarks.benchmarker.utils import managed_omni_server
 from benchmarks.runtime_metrics import ResourceMonitor, collect_benchmark_provenance
 from benchmarks.tasks.asr import QWEN3_ASR_REQUEST_TIMEOUT_S
@@ -109,8 +118,28 @@ def served_model(options: RunOptions) -> str:
             return models[0]
 
 
+def config_sets(serve_config: str, key: str) -> bool:
+    """Whether the serve config sets key at any depth."""
+
+    def holds(node: object) -> bool:
+        if isinstance(node, dict):
+            return key in node or any(holds(child) for child in node.values())
+        elif isinstance(node, list):
+            return any(holds(child) for child in node)
+        else:
+            return False
+
+    return holds(yaml.safe_load(Path(serve_config).read_text()))
+
+
 @contextmanager
-def managed_server(options: RunOptions, model: str, output_dir: Path) -> Iterator[None]:
+def managed_server(
+    options: RunOptions,
+    model: str,
+    output_dir: Path,
+    *,
+    slots: int | None = None,
+) -> Iterator[None]:
     """Serve the model from --serve-config for the duration."""
     address = urlsplit(options.base_url)
     # note (wilsonzheng0327): a server stopped for a cold restart can hold its port for a few seconds.
@@ -129,6 +158,15 @@ def managed_server(options: RunOptions, model: str, output_dir: Path) -> Iterato
         host=address.hostname,
         log_file=output_dir / f"server_{log_index}.log",
         server_config=options.serve_config,
+        # note (wilsonzheng0327): None keeps the config's own limits, and a limit the config sets itself wins over the load's size.
+        **{
+            limit: (
+                None
+                if slots is None or config_sets(options.serve_config, limit)
+                else slots
+            )
+            for limit in ("max_running_requests", "cuda_graph_max_bs")
+        },
         timeout=options.server_timeout_s,
         # note (wilsonzheng0327): waiting for the release also ends every other process on the GPU.
         wait_for_gpu_release=False,
@@ -137,13 +175,18 @@ def managed_server(options: RunOptions, model: str, output_dir: Path) -> Iterato
 
 
 def warmup_count(benchmark: Benchmark, options: RunOptions, concurrency: int) -> int:
-    """Untimed copies of one request before each repeat: --warmup, else one per concurrent request under cold, else the benchmark's."""
+    """Untimed copies of one request before each repeat: --warmup, else one per concurrent request under cold or where the benchmark sets none, else the benchmark's."""
     if options.warmup is not None:
         return options.warmup
-    elif options.cache == "cold":
+    elif options.cache == "cold" or benchmark.warmup is None:
         return concurrency
     else:
         return benchmark.warmup
+
+
+def server_slots(benchmark: Benchmark, concurrencies: list[int]) -> int | None:
+    """The running limit and CUDA graph batch of a server this run starts, where the benchmark sizes it to the load."""
+    return max(concurrencies) if benchmark.sizes_server_to_load else None
 
 
 async def measure_repeat(
@@ -156,6 +199,7 @@ async def measure_repeat(
     warmup: int,
     repeat: int,
     session: aiohttp.ClientSession | None = None,
+    output_dir: Path | None = None,
 ) -> tuple[RepeatResult, list[dict[str, JsonValue]]]:
     """One timed pass at one concurrency, scored by the benchmark's task, with what was measured around it."""
     monitor = (
@@ -164,7 +208,7 @@ async def measure_repeat(
             interval_s=options.monitor_interval_s,
             gpu_process_pids=options.monitor_pids or None,
         ).start()
-        if options.monitor
+        if (benchmark.monitor if options.monitor is None else options.monitor)
         else None
     )
     sampler = None
@@ -196,6 +240,24 @@ async def measure_repeat(
             else {"available": False, "error": "resource monitoring disabled"}
         )
         utilization = sampler.stop().to_dict() if sampler is not None else None
+    if output_dir is not None and repeat > 0:
+        # note (wilsonzheng0327): replies are saved before they are scored, so a scoring failure after an hour of long audio loses none of them.
+        with open(output_dir / RAW_OUTPUTS_FILE, "a", encoding="utf-8") as raw_file:
+            for output in outputs:
+                raw_file.write(
+                    json.dumps(
+                        {
+                            "concurrency": concurrency,
+                            "repeat": repeat,
+                            **dataclasses.asdict(output),
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                    + "\n"
+                )
+    else:
+        pass
     result, records = benchmark.task.score(
         loaded,
         outputs,
@@ -254,7 +316,12 @@ async def measure_loads(
             repeats: list[RepeatResult] = []
             for repeat in range(1, repeat_count + 1):
                 with (
-                    managed_server(options, model, output_dir)
+                    managed_server(
+                        options,
+                        model,
+                        output_dir,
+                        slots=server_slots(benchmark, [concurrency]),
+                    )
                     if is_cold
                     else nullcontext()
                 ):
@@ -281,6 +348,7 @@ async def measure_loads(
                         warmup=0 if is_cold else warmup,
                         repeat=repeat,
                         session=session,
+                        output_dir=output_dir,
                     )
                     if options.fingerprint and not server_identity:
                         # note (wilsonzheng0327): read while the server is up; a managed one is stopped by the time results are summarized.
@@ -317,7 +385,12 @@ async def measure_loads(
 
                 # note (wilsonzheng0327): under cold the server is down between passes, and profiling is switched on over HTTP, so it must be up before the lifecycle starts.
                 with (
-                    managed_server(options, model, output_dir)
+                    managed_server(
+                        options,
+                        model,
+                        output_dir,
+                        slots=server_slots(benchmark, [concurrency]),
+                    )
                     if is_cold
                     else nullcontext()
                 ):
@@ -373,7 +446,7 @@ def print_table(loads: list[LoadResult]) -> None:
     is_streamed = any("speed.first_output_s.mean" in load.aggregate for load in loads)
     error_rate = next(iter(loads[0].repeats[0].accuracy))
     header = (
-        "| conc | scored/requests | failed | rejected | wall(s) mean | req/s mean | req/s best | RTFx mean | "
+        "| load | scored/requests | failed | rejected | wall(s) mean | req/s mean | req/s best | RTFx mean | "
         "lat mean(s) | lat p50(s) | lat p95(s) | RTF mean | RTF p95 | "
     )
     if is_streamed:
@@ -385,7 +458,7 @@ def print_table(loads: list[LoadResult]) -> None:
     print("|---:" * header.count("|", 1) + "|")
     for load in loads:
         row = (
-            f"| {load.concurrency} | {load.scored}/{load.requests} | {load.failed} | {load.rejected} "
+            f"| {load.name or load.concurrency} | {load.scored}/{load.requests} | {load.failed} | {load.rejected} "
             f"| {metric(mean(load, 'wall_s'), 3)} "
             f"| {metric(mean(load, 'speed.throughput_rps'), 3)} "
             f"| {metric(peak(load, 'speed.throughput_rps'), 3)} "
@@ -404,8 +477,10 @@ def print_table(loads: list[LoadResult]) -> None:
             )
         else:
             pass
+        # note (wilsonzheng0327): the worst repeat of an error rate, and the mean of an accuracy.
+        primary = mean if error_rate == "accuracy" else peak
         row += (
-            f"| {metric(peak(load, f'accuracy.{error_rate}'), 4)} "
+            f"| {metric(primary(load, f'accuracy.{error_rate}'), 4)} "
             f"| {metric(peak(load, 'accuracy.per_sample_max'), 4)} |"
         )
         print(row)
@@ -444,15 +519,36 @@ def summarize(
         }
     else:
         pass
-    planned = dataclasses.replace(
-        options,
-        model=model,
-        language=loaded.language,
-        concurrency=concurrencies,
-        repeats=repeat_count,
-        warmup=warmup,
-        output_dir=None,
-    )
+    planned_fields = {
+        "model": model,
+        "language": loaded.language,
+        "concurrency": concurrencies,
+        "repeats": repeat_count,
+        # note (wilsonzheng0327): None is one warmup request per concurrent slot, which differs by load.
+        "warmup": (
+            resolve_warmup(warmup, concurrencies[0])
+            if len(concurrencies) == 1
+            else warmup
+        ),
+        "temperature": (
+            benchmark.temperature
+            if options.temperature is None
+            else options.temperature
+        ),
+        # note (wilsonzheng0327): what a request carried, the benchmark's own default included.
+        "max_tokens": options.max_tokens or benchmark.max_tokens,
+        "timeout_s": options.timeout_s or benchmark.timeout_s,
+        "output_dir": None,
+    }
+    if isinstance(benchmark.task, LadderTask):
+        planned_fields.update(
+            benchmark.task.planned(
+                benchmark, options, model=model, concurrencies=concurrencies
+            )
+        )
+    else:
+        pass
+    planned = dataclasses.replace(options, **planned_fields)
     finished = sum(len(load.repeats) for load in loads)
     return Results(
         benchmark=benchmark.id,
@@ -476,7 +572,10 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     elif options.cache == "cold" and options.serve_config is None:
         raise ValueError("--cache cold restarts the server, so it needs --serve-config")
     else:
+        refuse_unaccepted_options(benchmark, options)
         benchmark.task.check(benchmark, options)
+    # note (wilsonzheng0327): the server is asked for its model before a dataset of several gigabytes loads.
+    model = served_model(options)
     loaded = benchmark.task.load(benchmark, options)
     # note (wilsonzheng0327): None under cold without --warmup, which warms up with one copy per concurrent request.
     warmup = (
@@ -492,13 +591,19 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
         )
     else:
         pass
-    model = served_model(options)
-    concurrencies = options.concurrency or list(benchmark.concurrency)
+    # note (wilsonzheng0327): a ladder task plans and measures its own loads; every other task gets one timed pass per concurrency from measure_loads.
+    if isinstance(benchmark.task, LadderTask):
+        concurrencies = benchmark.task.concurrencies(benchmark, options, model=model)
+        ladder = benchmark.task.measure_loads
+    else:
+        concurrencies = options.concurrency or list(benchmark.concurrency)
+        ladder = measure_loads
     repeat_count = options.repeats or benchmark.repeats
     output_dir = options.output_dir or Path("results") / benchmark_id / time.strftime(
         "%Y%m%d-%H%M%S"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / RAW_OUTPUTS_FILE).unlink(missing_ok=True)
     counts = InputCounts(sent=len(loaded.samples), unique=loaded.unique_count)
     print(
         f"{benchmark_id}: {counts.sent} requests per pass over {counts.unique} distinct inputs "
@@ -506,7 +611,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     )
     if counts.unique < counts.sent:
         logger.warning(
-            f"{counts.sent - counts.unique} requests repeat an input already sent; --inputs unique sends each once"
+            f"{counts.sent - counts.unique} requests repeat an input already sent"
+            + (
+                "; --inputs unique sends each once"
+                if "inputs" in benchmark.task.accepts
+                else ""
+            )
         )
     else:
         pass
@@ -519,11 +629,16 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
     async def measure() -> None:
         is_one_server = options.serve_config is not None and options.cache != "cold"
         with (
-            managed_server(options, model, output_dir)
+            managed_server(
+                options,
+                model,
+                output_dir,
+                slots=server_slots(benchmark, concurrencies),
+            )
             if is_one_server
             else nullcontext()
         ):
-            await measure_loads(
+            await ladder(
                 benchmark,
                 loaded,
                 options,
@@ -544,8 +659,12 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             asyncio.run(measure())
         finally:
             # note (wilsonzheng0327): a run that is interrupted or fails still writes every repeat it finished, marked partial.
-            if loads:
+            # note (wilsonzheng0327): a speech pass has no accuracy until `score` rates it, and prints its own line per pass.
+            if loads and loads[0].repeats[0].accuracy:
                 print_table(loads)
+            else:
+                pass
+            if loads:
                 results = summarize(
                     benchmark,
                     loaded,

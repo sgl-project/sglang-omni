@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from benchmarks.benchmarker.data import RequestResult, is_capacity_rejection
 from benchmarks.benchmarker.options import RunOptions
 from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.results import (
+    RAW_OUTPUTS_FILE,
     REQUESTS_FILE,
     Distribution,
     InputCounts,
@@ -25,9 +27,31 @@ from benchmarks.benchmarker.results import (
     aggregate_repeats,
     read_results,
 )
-from benchmarks.benchmarker.task import LoadedSamples
+from benchmarks.benchmarker.task import (
+    Benchmark,
+    LoadedSamples,
+    refuse_unaccepted_options,
+)
+from benchmarks.dataset.mmsu import MmsuSample
 from benchmarks.dataset.seedtts import SampleInput
+from benchmarks.tasks import (
+    omni_benchmark,
+    omni_understanding,
+    transcribe_diarize_benchmark,
+)
 from benchmarks.tasks.asr_benchmark import AsrTask, request_status
+from benchmarks.tasks.omni_benchmark import OmniUnderstandingTask
+from benchmarks.tasks.omni_understanding import (
+    OmniOptions,
+    check_omni_options,
+    parse_subset,
+)
+from benchmarks.tasks.transcribe_diarize import Movies800Sample
+from benchmarks.tasks.transcribe_diarize_benchmark import (
+    TRANSCRIBE_DIARIZE_TASK,
+    TranscribeDiarizeTask,
+)
+from benchmarks.tasks.tts_seedtts import TtsOptions
 
 
 def make_repeat_result(repeat: int, median: float | None) -> RepeatResult:
@@ -81,7 +105,16 @@ def test_profiled_pass_is_an_extra_repeat_outside_the_aggregate(
     measured_repeats: list[int] = []
 
     async def fake_measure_repeat(
-        benchmark, loaded, options, *, model, concurrency, warmup, repeat, session=None
+        benchmark,
+        loaded,
+        options,
+        *,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         measured_repeats.append(repeat)
         return make_repeat_result(repeat, 0.4), []
@@ -141,7 +174,16 @@ def test_a_cold_profiled_pass_has_a_server_to_switch_profiling_on(
     events: list[str] = []
 
     async def fake_measure_repeat(
-        benchmark, loaded, options, *, model, concurrency, warmup, repeat, session=None
+        benchmark,
+        loaded,
+        options,
+        *,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         events.append(f"repeat {repeat}")
         return make_repeat_result(repeat, 0.4), []
@@ -153,7 +195,7 @@ def test_a_cold_profiled_pass_has_a_server_to_switch_profiling_on(
         return {}
 
     @contextmanager
-    def fake_managed_server(options, model, output_dir):
+    def fake_managed_server(options, model, output_dir, *, slots=None):
         events.append("start")
         yield
         events.append("stop")
@@ -261,14 +303,23 @@ def test_cache_state_decides_what_the_server_sees_before_a_timed_pass(
         return [], 1.0
 
     async def fake_measure_repeat(
-        benchmark, loaded, options, *, model, concurrency, warmup, repeat, session=None
+        benchmark,
+        loaded,
+        options,
+        *,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         sessions.setdefault(concurrency, set()).add(session)
         events.append(f"c{concurrency} timed warmup={warmup}")
         return make_repeat_result(repeat, 0.4), []
 
     @contextmanager
-    def fake_managed_server(options, model, output_dir):
+    def fake_managed_server(options, model, output_dir, *, slots=None):
         events.append("start")
         yield
         events.append("stop")
@@ -325,13 +376,22 @@ def test_a_cold_run_warms_up_by_default_and_fingerprints_the_server_while_it_is_
         return [], 1.0
 
     async def fake_measure_repeat(
-        benchmark, loaded, options, *, model, concurrency, warmup, repeat, session=None
+        benchmark,
+        loaded,
+        options,
+        *,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         events.append(f"c{concurrency} timed")
         return make_repeat_result(repeat, 0.4), []
 
     @contextmanager
-    def fake_managed_server(options, model, output_dir):
+    def fake_managed_server(options, model, output_dir, *, slots=None):
         events.append("start")
         yield
         events.append("stop")
@@ -393,7 +453,16 @@ def test_a_run_that_stops_early_keeps_its_finished_repeats_marked_partial(
     sample = SampleInput("clip", "text", "clip.wav", "text")
 
     async def fake_measure_repeat(
-        benchmark, loaded, options, *, model, concurrency, warmup, repeat, session=None
+        benchmark,
+        loaded,
+        options,
+        *,
+        model,
+        concurrency,
+        warmup,
+        repeat,
+        session=None,
+        output_dir=None,
     ):
         if (concurrency, repeat) == (4, 2):
             raise RuntimeError("server went away")
@@ -572,6 +641,8 @@ def test_run_hands_every_family_step_to_the_benchmarks_task(
     sample = SampleInput("clip", "text", "clip.wav", "text")
 
     class RecordingTask:
+        accepts: frozenset[str] = frozenset()
+
         def check(self, benchmark, options) -> None:
             calls.append("check")
 
@@ -622,3 +693,557 @@ def test_run_hands_every_family_step_to_the_benchmarks_task(
     ]
     assert results.loads[0].requests == 20
     assert results.provenance["artifacts"]["evaluation_input_sha256"] == "0" * 64
+
+
+def test_run_leaves_the_loads_to_a_task_that_plans_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A speech load can be a mixture or a soak and every pass saves audio, so such a task names and measures its loads itself; run() still refuses, loads, fingerprints and writes the results."""
+    calls: list[str] = []
+
+    class RecordingLadderTask:
+        accepts: frozenset[str] = frozenset()
+
+        def check(self, benchmark, options) -> None:
+            calls.append("check")
+
+        def load(self, benchmark, options) -> LoadedSamples:
+            calls.append("load")
+            return LoadedSamples(
+                samples=[SampleInput("clip", "text", "clip.wav", "text")],
+                unique_count=1,
+                dataset_id="example",
+                revision=None,
+                language="en",
+            )
+
+        def input_sha256(self, benchmark, loaded) -> str:
+            return "0" * 64
+
+        def concurrencies(self, benchmark, options, *, model) -> list[int]:
+            return [0]
+
+        def planned(self, benchmark, options, *, model, concurrencies):
+            return {"seed": 7}
+
+        async def measure_loads(
+            self,
+            benchmark,
+            loaded,
+            options,
+            *,
+            model,
+            output_dir,
+            loads,
+            keep_records,
+            server_identity,
+        ) -> None:
+            calls.append("measure_loads")
+            loads.append(aggregate_repeats(0, [make_repeat_result(1, 0.4)]))
+            keep_records([{"id": "clip"}])
+
+    benchmark = dataclasses.replace(
+        BENCHMARKS["asr/seedtts-en"], task=RecordingLadderTask()
+    )
+    monkeypatch.setitem(BENCHMARKS, "asr/seedtts-en", benchmark)
+    results = benchmark_run.run(
+        "asr/seedtts-en",
+        RunOptions(model="model", concurrency=[0], output_dir=tmp_path),
+    )
+    assert calls == ["check", "load", "measure_loads"]
+    assert (results.options["concurrency"], results.options["seed"]) == ([0], 7)
+    assert [load.concurrency for load in results.loads] == [0]
+    assert (tmp_path / "requests.jsonl").read_text().count("clip") == 1
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (RunOptions(concurrency=[0]), "needs a --concurrency above 0"),
+        (RunOptions(duration_s=5.0), "takes no --duration"),
+        (RunOptions(sample_offset=4, top_p=0.9), "takes no --sample-offset, --top-p"),
+        (RunOptions(tts=TtsOptions(voice="alloy")), "takes no tts options"),
+    ],
+)
+def test_speech_only_options_are_refused_on_other_benchmarks(
+    options: RunOptions, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        benchmark_run.run("asr/seedtts-en", options)
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "max_tokens", "expected_sample_count"),
+    [
+        ("asr/movies800times", None, 800),
+        ("asr/aishell4-long", 65536, 20),
+        ("asr/googletime", 65536, 25),
+    ],
+)
+def test_transcribe_diarize_presets(
+    monkeypatch: pytest.MonkeyPatch,
+    benchmark_id: str,
+    max_tokens: int | None,
+    expected_sample_count: int,
+) -> None:
+    """A 65536-token budget on movies800times let short clips loop for over a minute, so only the long-meeting sets send one; a full load checks its row count and a subset does not."""
+    benchmark = BENCHMARKS[benchmark_id]
+    assert benchmark.max_tokens == max_tokens
+    assert benchmark.timeout_s == 1800
+    assert (benchmark.concurrency, benchmark.repeats, benchmark.warmup) == ((16,), 1, 0)
+    loads: list[dict[str, object]] = []
+
+    def fake_load_movies800_samples(**settings: object) -> list[object]:
+        loads.append(settings)
+        return []
+
+    monkeypatch.setattr(
+        transcribe_diarize_benchmark,
+        "load_movies800_samples",
+        fake_load_movies800_samples,
+    )
+    benchmark.task.load(benchmark, RunOptions())
+    benchmark.task.load(benchmark, RunOptions(max_samples=4))
+    assert [load["expected_sample_count"] for load in loads] == [
+        expected_sample_count,
+        None,
+    ]
+    assert loads[0]["repo_id"] == benchmark.dataset.source
+
+
+def test_transcribe_diarize_score_counts_add_up_and_keeps_unrounded_throughput() -> (
+    None
+):
+    """Every request lands under exactly one count, and throughput is completed over wall clock, not the 3-decimal rate of the speed block."""
+    samples = [
+        Movies800Sample(f"clip-{index}", f"clip-{index}.wav", "[0.00][S01]hello[1.00]")
+        for index in range(3)
+    ]
+    outputs = [
+        RequestResult(
+            request_id="clip-0",
+            text="[0.00][S01]hello[1.00]",
+            is_success=True,
+            latency_s=40.0,
+            audio_duration_s=60.0,
+            rtf=40.0 / 60.0,
+            http_status=200,
+        ),
+        RequestResult(request_id="clip-1", error="HTTP 500: boom", http_status=500),
+        RequestResult(
+            request_id="clip-2",
+            error="HTTP 429: busy",
+            http_status=429,
+            is_rejected=True,
+        ),
+    ]
+    result, records = TRANSCRIBE_DIARIZE_TASK.score(
+        LoadedSamples(
+            samples=samples,
+            unique_count=3,
+            dataset_id="zhaochenyang20/AISHELL4",
+            revision=None,
+            language=None,
+            extra_sample=None,
+        ),
+        outputs,
+        716.0,
+        benchmark=BENCHMARKS["asr/aishell4-long"],
+        model="model",
+        concurrency=1,
+        repeat=1,
+    )
+    assert (result.requests, result.scored, result.failed, result.rejected) == (
+        3,
+        1,
+        1,
+        1,
+    )
+    assert result.skipped == 0
+    assert result.speed.throughput_rps == pytest.approx(1 / 716.0)
+    assert result.details["speed"]["throughput_qps"] == 0.001
+    assert result.accuracy["cer"] == 0.0
+    assert set(result.accuracy) == {"cer", "cp_cer", "cer_no_spk", "delta_cer", "der"}
+    assert [record["status"] for record in records] == ["ok", "failed", "rejected"]
+
+
+def test_replies_are_saved_before_they_are_scored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A scoring failure after a long pass must not lose the replies."""
+
+    async def fake_send(task, samples, loaded, options, **settings):
+        return [RequestResult(request_id="clip-0", text="hello", is_success=True)], 1.0
+
+    def failing_score(task, *arguments, **settings):
+        raise RuntimeError("scoring failed")
+
+    monkeypatch.setattr(TranscribeDiarizeTask, "send", fake_send)
+    monkeypatch.setattr(TranscribeDiarizeTask, "score", failing_score)
+    monkeypatch.setattr(benchmark_run, "fetch_worker_snapshot", lambda base_url: None)
+    with pytest.raises(RuntimeError, match="scoring failed"):
+        asyncio.run(
+            benchmark_run.measure_repeat(
+                BENCHMARKS["asr/movies800times"],
+                LoadedSamples(
+                    samples=[Movies800Sample("clip-0", "clip-0.wav", "hello")],
+                    unique_count=1,
+                    dataset_id="example",
+                    revision=None,
+                    language=None,
+                    extra_sample=None,
+                ),
+                RunOptions(monitor=False),
+                model="model",
+                concurrency=2,
+                warmup=0,
+                repeat=1,
+                output_dir=tmp_path,
+            )
+        )
+    [saved] = [
+        json.loads(line)
+        for line in (tmp_path / RAW_OUTPUTS_FILE).read_text().splitlines()
+    ]
+    assert (
+        saved["request_id"],
+        saved["text"],
+        saved["concurrency"],
+        saved["repeat"],
+    ) == (
+        "clip-0",
+        "hello",
+        2,
+        1,
+    )
+
+
+def test_a_pass_with_no_success_is_still_reported() -> None:
+    """A dead server fails every request; the run must reach its results file instead of crashing on a missing speed figure."""
+    result, records = TRANSCRIBE_DIARIZE_TASK.score(
+        LoadedSamples(
+            samples=[Movies800Sample("clip-0", "clip-0.wav", "[0.00][S01]hi[1.00]")],
+            unique_count=1,
+            dataset_id="example",
+            revision=None,
+            language=None,
+            extra_sample=None,
+        ),
+        [RequestResult(request_id="clip-0", error="refused")],
+        1.0,
+        benchmark=BENCHMARKS["asr/movies800times"],
+        model="model",
+        concurrency=1,
+        repeat=1,
+    )
+    assert (result.failed, result.scored, result.speed.rtfx) == (1, 0, None)
+    assert "rtfx=n/a" in benchmark_run.repeat_line(1, result)
+    assert [record["status"] for record in records] == ["failed"]
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "options", "max_new_tokens", "request_rate"),
+    [
+        ("asr/movies800times", RunOptions(), None, float("inf")),
+        ("asr/googletime", RunOptions(), 65536, float("inf")),
+        ("asr/googletime", RunOptions(max_tokens=100, request_rate=2.0), 100, 2.0),
+    ],
+)
+def test_transcribe_diarize_request_carries_the_benchmark_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    benchmark_id: str,
+    options: RunOptions,
+    max_new_tokens: int | None,
+    request_rate: float,
+) -> None:
+    """The token budget, timeout and arrival rate that reach the client: the benchmark's own unless the run names one."""
+    sent: dict[str, object] = {}
+
+    async def fake_run_eval(samples, **settings):
+        sent.update(settings)
+        return [], 0.0
+
+    monkeypatch.setattr(transcribe_diarize_benchmark, "run_eval", fake_run_eval)
+    asyncio.run(
+        TRANSCRIBE_DIARIZE_TASK.send(
+            [],
+            LoadedSamples(
+                samples=[],
+                unique_count=0,
+                dataset_id="example",
+                revision=None,
+                language=None,
+                extra_sample=None,
+            ),
+            options,
+            benchmark=BENCHMARKS[benchmark_id],
+            model="model",
+            concurrency=4,
+            warmup=0,
+            session=None,
+        )
+    )
+    assert (
+        sent["max_new_tokens"],
+        sent["request_timeout_s"],
+        sent["request_rate"],
+    ) == (max_new_tokens, 1800, request_rate)
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "options"),
+    [
+        ("asr/seedtts-en", RunOptions(max_tokens=64)),
+        ("asr/seedtts-en", RunOptions(request_rate=2.0)),
+        ("asr/movies800times", RunOptions(inputs="unique")),
+    ],
+)
+def test_an_option_the_benchmark_cannot_honor_is_refused_before_loading(
+    monkeypatch: pytest.MonkeyPatch, benchmark_id: str, options: RunOptions
+) -> None:
+    def must_not_load(task, benchmark, options):
+        raise AssertionError("loaded samples before refusing the option")
+
+    monkeypatch.setattr(AsrTask, "load", must_not_load)
+    monkeypatch.setattr(TranscribeDiarizeTask, "load", must_not_load)
+    with pytest.raises(ValueError, match="takes no"):
+        benchmark_run.run(benchmark_id, options)
+
+
+def test_a_limit_the_serve_config_sets_wins_over_the_load_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Sizing the server to the load must not shrink a max_running_requests the config chose."""
+    serve_config = tmp_path / "server.yaml"
+    serve_config.write_text(
+        "stages:\n  asr:\n    engine:\n      max_running_requests: 64\n"
+    )
+    launched: dict[str, object] = {}
+
+    @contextmanager
+    def fake_managed_omni_server(**settings):
+        launched.update(settings)
+        yield
+
+    monkeypatch.setattr(benchmark_run, "managed_omni_server", fake_managed_omni_server)
+    options = RunOptions(base_url="http://127.0.0.1:0", serve_config=str(serve_config))
+
+    with benchmark_run.managed_server(options, "model", tmp_path, slots=16):
+        pass
+
+    assert launched["max_running_requests"] is None
+    assert launched["cuda_graph_max_bs"] == 16
+
+
+def load_checked(benchmark: Benchmark, options: RunOptions) -> LoadedSamples:
+    """What run() does before it sends: refuse what the benchmark cannot honor, then load."""
+    refuse_unaccepted_options(benchmark, options)
+    benchmark.task.check(benchmark, options)
+    return benchmark.task.load(benchmark, options)
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "options", "expected"),
+    [
+        ("omni/mmsu", RunOptions(), (32, 0.0, 300, None, "Reply with only A, B, C")),
+        ("omni/mmar", RunOptions(), (32, 0.0, 300, None, "only the option letter")),
+        ("omni/mmmu", RunOptions(), (2048, 0.0, 300, None, None)),
+        (
+            "omni/videomme",
+            RunOptions(max_tokens=64, temperature=0.7, timeout_s=500, warmup=2),
+            (64, 0.7, 500, 2, None),
+        ),
+    ],
+)
+def test_omni_request_carries_the_benchmark_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    benchmark_id: str,
+    options: RunOptions,
+    expected: tuple[int, float, int, int | None, str | None],
+) -> None:
+    """Each omni set keeps the token budget, temperature, timeout, warmup and instruction its script sent, unless the run names another."""
+    sent: dict[str, object] = {}
+
+    class FakeRunner:
+        wall_clock_s = 1.0
+
+        def __init__(self, config) -> None:
+            sent.update(timeout_s=config.timeout_s, warmup=config.warmup)
+
+        async def run(self, samples, send_fn):
+            return []
+
+    def fake_make_omni_send_fn(loader, model, api_url, **settings):
+        sent.update(settings, api_url=api_url)
+        return None
+
+    monkeypatch.setattr(omni_benchmark, "BenchmarkRunner", FakeRunner)
+    monkeypatch.setattr(omni_benchmark, "make_omni_send_fn", fake_make_omni_send_fn)
+    benchmark = BENCHMARKS[benchmark_id]
+    asyncio.run(
+        benchmark.task.send(
+            [],
+            LoadedSamples(
+                samples=[],
+                unique_count=0,
+                dataset_id="example",
+                revision=None,
+                language=None,
+            ),
+            options,
+            benchmark=benchmark,
+            model="model",
+            concurrency=4,
+            warmup=benchmark.warmup if options.warmup is None else options.warmup,
+            session=None,
+        )
+    )
+    max_tokens, temperature, timeout_s, warmup, prompt = expected
+    assert (
+        sent["max_tokens"],
+        sent["temperature"],
+        sent["timeout_s"],
+        sent["warmup"],
+    ) == (max_tokens, temperature, timeout_s, warmup)
+    assert sent["api_url"] == "http://127.0.0.1:8000/v1/chat/completions"
+    if prompt is None:
+        assert sent["prompt"] is None
+    else:
+        assert prompt in sent["prompt"]
+
+
+def test_omni_accuracy_is_over_every_request_sent() -> None:
+    """A failed, rejected or unparseable answer counts as wrong, and each request lands under exactly one status."""
+    samples = [
+        MmsuSample(
+            f"q{index}", "clip.wav", "?", ["a", "b", "c", "d"], "a", 0, *[""] * 5
+        )
+        for index in range(4)
+    ]
+    outputs = [
+        RequestResult(request_id="q0", text="A", is_success=True, latency_s=1.0),
+        RequestResult(request_id="q1", text="no idea", is_success=True, latency_s=3.0),
+        RequestResult(request_id="q2", error="500", http_status=500),
+        RequestResult(request_id="q3", error="429", http_status=429, is_rejected=True),
+    ]
+    result, records = BENCHMARKS["omni/mmsu"].task.score(
+        LoadedSamples(
+            samples=samples,
+            unique_count=4,
+            dataset_id="example",
+            revision=None,
+            language=None,
+        ),
+        outputs,
+        4.0,
+        benchmark=BENCHMARKS["omni/mmsu"],
+        model="model",
+        concurrency=2,
+        repeat=1,
+    )
+    assert (result.requests, result.scored, result.failed, result.rejected) == (
+        4,
+        2,
+        1,
+        1,
+    )
+    assert result.accuracy == {"accuracy": 0.25, "unparseable": 3}
+    assert result.speed.throughput_rps == pytest.approx(0.5)
+    assert result.details["summary"]["correct"] == 1
+    assert [record["status"] for record in records] == [
+        "ok",
+        "ok",
+        "failed",
+        "rejected",
+    ]
+    assert "corpus_accuracy=0.2500" in benchmark_run.repeat_line(2, result)
+
+
+def test_subset_filters_are_named_fields_of_the_dataset() -> None:
+    assert parse_subset("category=a,category=b,task=c", "mmsu") == {
+        "category": ["a", "b"],
+        "task": ["c"],
+    }
+    assert parse_subset(None, "mmmu") == {}
+    for subset, loader in (
+        ("modality=x", "mmsu"),
+        ("reasoning", "mmar"),
+        ("category=a", "mmmu"),
+    ):
+        with pytest.raises(ValueError, match="--subset"):
+            parse_subset(subset, loader)
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "options"),
+    [
+        ("asr/seedtts-en", RunOptions(temperature=0.5)),
+        ("asr/seedtts-en", RunOptions(omni=OmniOptions(prompt="x"))),
+        ("omni/mmsu", RunOptions(profile_events=True)),
+    ],
+)
+def test_an_option_of_another_family_is_refused_before_loading(
+    monkeypatch: pytest.MonkeyPatch, benchmark_id: str, options: RunOptions
+) -> None:
+    def must_not_load(task, benchmark, options):
+        raise AssertionError("loaded samples before refusing the option")
+
+    monkeypatch.setattr(AsrTask, "load", must_not_load)
+    monkeypatch.setattr(OmniUnderstandingTask, "load", must_not_load)
+    with pytest.raises(ValueError, match="takes no"):
+        benchmark_run.run(benchmark_id, options)
+
+
+def test_an_option_the_omni_request_cannot_carry_is_refused() -> None:
+    with pytest.raises(ValueError, match="video benchmarks take no"):
+        check_omni_options("videomme", OmniOptions(), stream=True)
+    with pytest.raises(ValueError, match="only the video benchmarks"):
+        check_omni_options("mmsu", OmniOptions(video_fps=2.0), stream=False)
+    check_omni_options("videoamme", OmniOptions(video_fps=2.0), stream=False)
+
+
+def test_omni_loader_gets_the_source_split_and_filters(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A directory is MMAR audio beside the registered questions, the full MMMU set is its loader's default, and MMAU is the split that has answers."""
+    calls: dict[str, dict[str, object]] = {}
+
+    def record(name: str):
+        def load(*arguments: object, **settings: object) -> list[object]:
+            calls[name] = settings
+            return []
+
+        return load
+
+    for name in ("mmar", "mmmu", "mmau"):
+        monkeypatch.setattr(omni_understanding, f"load_{name}_samples", record(name))
+    load_checked(
+        BENCHMARKS["omni/mmar"],
+        RunOptions(dataset_source=str(tmp_path), subset="modality=speech", seed=3),
+    )
+    assert calls["mmar"]["audio_root"] == str(tmp_path)
+    assert "repo_id" not in calls["mmar"]
+    assert (calls["mmar"]["modalities"], calls["mmar"]["seed"]) == (["speech"], 3)
+    load_checked(BENCHMARKS["omni/mmmu"], RunOptions())
+    assert calls["mmmu"]["repo_id"] is None
+    load_checked(BENCHMARKS["omni/mmmu-ci-50"], RunOptions())
+    assert calls["mmmu"]["repo_id"] == "zhaochenyang20/mmmu-ci-50"
+    loaded = load_checked(BENCHMARKS["omni/mmau"], RunOptions())
+    assert calls["mmau"]["split"] == "test_mini"
+    assert loaded.dataset_id == "lmms-lab/mmau"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        RunOptions(revision="abc"),
+        RunOptions(language="en"),
+        RunOptions(inputs="unique"),
+        RunOptions(cache="cold"),
+        RunOptions(split="test"),
+        RunOptions(subset="category=x"),
+    ],
+)
+def test_omni_refuses_a_selection_it_cannot_apply(options: RunOptions) -> None:
+    with pytest.raises(ValueError):
+        load_checked(BENCHMARKS["omni/mmmu"], options)

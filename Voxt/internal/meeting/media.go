@@ -1,13 +1,6 @@
 package meeting
 
-// Video zones: a meeting held in a native app (Zoom, Teams, Lark…) also
-// measures the level of the sound the Mac plays without that app
-// (capture.others). Where that level carries nearly all of the system
-// track's, for half a minute or more, the sound came from another app, a
-// video someone plays: the lines there form a zone, shown apart and
-// summarized apart, never given to a speaker. A browser meeting, or one
-// whose app is unknown, measures nothing and gets no zones, so a call's own
-// voices are never taken for a video.
+// Other-app audio levels suggest intervals for review; only user-confirmed intervals change attribution.
 
 import (
 	"context"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -224,20 +225,17 @@ func TestMeetingCorrectionOverlapStartsDuringSystemTrack(t *testing.T) {
 // again, one request is in flight at a time, and at least 95% of the
 // recognised characters went through a correction request.
 func TestMeetingCorrectionOverlapCoversBothTracks(t *testing.T) {
-	// The line counts below are sized for 30-line, 3000-rune batches: 31
-	// mic lines make two batches, like a long meeting's mic track (#4539
-	// raised the real limits).
-	lines, runes := correctBatchLines, correctBatchRunes
-	correctBatchLines, correctBatchRunes = 30, 3000
-	t.Cleanup(func() { correctBatchLines, correctBatchRunes = lines, runes })
+	// The lines below are sized for parts of 120 words: the 31 mic lines
+	// (124 words) and the 30 system lines (240) make two parts each, like a
+	// long meeting's tracks.
 	var micTexts, sysTexts []string
 	for i := 0; i < 31; i++ {
 		micTexts = append(micTexts, fmt.Sprintf("mic Box line %02d", i))
 	}
-	// 80 different characters: a repeated one is a recognition loop the
+	// Different characters: a repeated one is a recognition loop the
 	// final pass collapses, and the stored line would no longer match.
 	var filler []rune
-	for r := '一'; len(filler) < 80; r++ {
+	for r := '一'; len(filler) < 4; r++ {
 		filler = append(filler, r)
 	}
 	for i := 0; i < 30; i++ {
@@ -246,6 +244,7 @@ func TestMeetingCorrectionOverlapCoversBothTracks(t *testing.T) {
 		sysTexts = append(sysTexts, fmt.Sprintf("system Box utterance %02d %s", i, string(filler)))
 	}
 	ctx, cfg, repo, mt, chat := overlapFixture(t, 32, 31, micTexts, sysTexts)
+	cfg.Clean = func() settings.CleanTuning { return settings.CleanTuning{PartWords: 120} }
 	cfg.correctOverlap = &correctionOverlap{meeting: mt.ID, fixed: map[string]string{}}
 	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
 		t.Fatal(err)
@@ -266,9 +265,8 @@ func TestMeetingCorrectionOverlapCoversBothTracks(t *testing.T) {
 			t.Fatalf("line %d not corrected: %q", s.Idx, s.Text)
 		}
 	}
-	// Two speculative mic batches hid under the system track; the one
-	// batch made only of finished lines was not asked again: 2 + 2, not
-	// the sequential 3 plus 2.
+	// Two speculative mic batches hid under the system track, and their
+	// lines are not asked again: only the system lines' two batches follow.
 	if got := len(chat.batches); got != 4 {
 		t.Fatalf("%d requests, want 4 (2 overlapped mic + 2 after)", got)
 	}
@@ -359,5 +357,36 @@ func TestStartCorrectOverlapGates(t *testing.T) {
 	m.cfg.LLM = nil
 	if o := m.startCorrectOverlap("m"); o != nil {
 		t.Fatal("no language model, no overlap")
+	}
+}
+
+// A system track recognised while the meeting recorded is finished
+// without MTD, even when MTD became ready during the meeting.
+func TestLiveSystemTrackSkipsMTD(t *testing.T) {
+	ctx, cfg, _, mt, _ := overlapFixture(t, 3, 3, []string{"mic one", "mic two"}, []string{"system one", "system two"})
+	d := &seqDiarizer{}
+	cfg.Diarizer = func(context.Context) (asr.Diarizer, error) { return d, nil }
+	cfg.livePieces = &livePieces{meeting: mt.ID, tracks: map[Source]*pieceTrack{SourceMic: {}, SourceSystem: {}}}
+	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.requests) != 0 {
+		t.Errorf("%d MTD requests for a track recognised while recording", len(d.requests))
+	}
+}
+
+// The final pass logs how long each of its steps took, so the wait after
+// a meeting stops can be split without guessing (behavior.md 5.31c).
+func TestFinalPassLogsItsSteps(t *testing.T) {
+	ctx, cfg, _, mt, _ := overlapFixture(t, 3, 3, []string{"mic one", "mic two"}, []string{"system one", "system two"})
+	var lines []string
+	cfg.Log = func(msg string) { lines = append(lines, msg) }
+	if err := FinalizePass(ctx, cfg, mt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasPrefix(l, "final pass: speech regions ") && strings.Contains(l, ", recognition ") && strings.Contains(l, ", echoes and save ")
+	}) {
+		t.Errorf("log %q, want the final pass's steps", lines)
 	}
 }

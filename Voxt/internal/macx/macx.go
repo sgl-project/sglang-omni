@@ -5,8 +5,9 @@
 // mygo.WindowOptions.NonActivating). macOS 14 activates cooperatively:
 // only the active app can hand activation over, so this runs in the app,
 // not in the helper. It also reads the system's proxies for the model
-// downloads. (The recording's cues are actnowkit's sounds package's,
-// settings_sounds.go.) Off macOS it does nothing.
+// downloads, and encodes and decodes AAC audio files. (The recording's
+// cues are actnowkit's sounds package's, settings_sounds.go.) Off macOS it
+// does nothing.
 //
 // Imports: nothing internal.
 package macx
@@ -40,6 +41,11 @@ func MouseButtonDown() bool { return mouseButtonDown() }
 // (mygo.Window.NativeHandle), as screencapture -l takes it; 0 off macOS.
 // Main thread.
 func WindowNumber(handle uintptr) int { return windowNumber(handle) }
+
+// WindowAt is the window server's number of the frontmost visible window,
+// of any app, at a point on the screen (origin at the primary display's
+// top left); 0 off macOS.
+func WindowAt(x, y int) int { return windowAt(x, y) }
 
 // WindowFrame is a window's frame in screen coordinates, with the origin at
 // the primary display's top left.

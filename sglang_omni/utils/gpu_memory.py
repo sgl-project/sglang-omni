@@ -83,7 +83,7 @@ def narrow_visible_devices(
         return ",".join(str(gpu_id) for gpu_id in gpu_ids)
     else:
         pass
-    devices = [item.strip() for item in visible.split(",")]
+    devices = [item.strip() for item in visible.split(",") if item.strip()]
     if max(gpu_ids) >= len(devices):
         raise ValueError(
             f"GPUs {list(gpu_ids)} need {max(gpu_ids) + 1} visible devices, "
