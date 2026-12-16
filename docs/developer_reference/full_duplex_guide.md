@@ -336,6 +336,7 @@ The cascade composes independent speech recognition, language model and speech s
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu` (avatar demo) | As above | As above | As above | 1: every model and the `speech_video` stage on GPU 0, the speech models started before the language model | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-flashhead` | As above | As above | As above, with a `speech_video` node running the [`flashhead` stage](#stage-flashhead), FlashHead Lite in process, and publishing `jpeg_frame` | 2, as above, the `flashhead` stage on GPU 1 | Alignment worker on 8010 |
+| `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar` | As above | As above | As above, with a `liveavatar` node running the [`liveavatar` stage](#stage-liveavatar), Live Avatar in process, and publishing `jpeg_frame` | 7: the `liveavatar` stage on GPUs 0–4, the language model on GPU 5, both speech models on GPU 6 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool` | Qwen3-ASR-1.7B on 8002 | As `qwen3-asr-inkling-2-mini-vivian-tts-tool` | Fish Audio Drama 3 on 8005, cloning `voices/vivian.wav` with its transcript ({ref}`Drama 3 as the speech model <fish-audio-drama-3-as-the-speech-model>`) | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool-musetalk` | As above | As above | As above, with the `speech_video` node of `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` | As above | As above | As above, with a `speech_video` node running the [`liveact` stage](#stage-liveact), SoulX-LiveAct in process, and publishing `jpeg_frame` | 4: as above, the `liveact` stage on GPUs 2 and 3 | Alignment worker on 8010 |
@@ -2170,6 +2171,33 @@ The stage runs SoulX-LiveAct (`Soul-AILab/LiveAct`, Apache-2.0) in its own proce
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact/launch.yaml \
   --liveact.factory.image /path/to/portrait.png --enable-realtime
+```
+
+(stage-liveavatar)=
+
+**Stage `liveavatar`**
+
+Declared as `liveavatar: {stages: [liveavatar], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {liveavatar: [jpeg_frame]}`; the node places, renders ahead, interrupts and publishes as the [`speech_video` stage](#stage-speech_video) does, on the same port, from one reference picture instead of a prepared avatar. A chunk starts rendering `render_lead_ms` before its first frame is due, so the node renders up to `chunk_ms + render_lead_ms` ahead of the user's audio where the Session's `max_output_lead_ms` is less. The DiT GPUs denoise a block while the decoding GPU decodes the block before it, so two blocks are in flight. A block takes longer than its 480 ms to come back, so a reply's first block starts on the reply's first frame, and the held frames before it go out at once; a block started earlier would hold silence and leave the reply's second block late.
+
+The stage runs Live Avatar (`Alibaba-Quark/LiveAvatar`, Apache 2.0): Wan2.2-S2V-14B (`Wan-AI/Wan2.2-S2V-14B`) with the `Quark-Vision/Live-Avatar` LoRA merged and its linear layers in FP8, the Wan2.1 VAE through SGLang's `AutoencoderKLWan`, wav2vec2 audio features and the UMT5 prompt encoding. Each 480 ms chunk is one causal block of three latent frames, denoised in four steps against the KV cache of the blocks before it and an attention sink of the reference picture, then decoded to 12 frames. The stage process starts one child process per GPU of `runtime_gpu_ids`: the last decodes and encodes the JPEGs, and the others split the DiT's attention heads (Ulysses sequence parallelism), so their number divides 40. The first clip's sink depends only on the picture and the prompt, so the stage's is filled once at start; the first block of the second clip refills the sink from the first block's clean first frame, so five silent blocks render when a Session opens. A Session that brings its own `avatar` picture or prompt has them encoded and the sink filled from them when it opens, and its `seed` seeds its noise and reference distances. The KV cache, the sink and the decoder's causal cache stay on the GPUs, so no block renders again: an interrupted reply ends where the user heard it end, and the next block renders from the first frame that can still arrive in time. The stage process ends when one GPU's process fails a step or exits. The DiT and the decoder are compiled with `torch.compile` while the stage starts. The picture is turned upright by its EXIF orientation. The stage serves one Session at a time. [Live Avatar](../cookbook/liveavatar.md) covers launching the profile.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `image` | string | required | The reference picture, scaled by its short side and cropped at its center. |
+| `prompt` | string | required | What the video shows. |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `width`, `height` | multiples of 64 | from the picture | The frame size, given together; without them the picture's shape is fitted into the authors' 720 × 400 area in multiples of 64. |
+| `render_lead_ms` | number ≥ 0 | `1600` | How far past the frame the node has reached a reply starts. |
+| `tail_ms` | number ≥ 0 | `0` | Blocks keep rendering this long past a reply. |
+| `fp8` | boolean | `true` | The DiT's linear layers in FP8, as the authors' real-time scripts run them; `false` keeps bf16. |
+| `prime_session` | boolean | `true` | Five silent blocks render when a Session opens, so the block that refills the sink is past before the first reply. |
+| `seed` | integer from 0 to 2^64 - 1 | `420` | Seeds each clip's noise and the reference distances, as the authors' `--base_seed`. |
+
+`qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar` is the bundled profile:
+
+```bash
+sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar/launch.yaml \
+  --liveavatar.factory.image /path/to/portrait.jpg --liveavatar.factory.prompt "<what the video shows>" --enable-realtime
 ```
 
 (compatibility-and-constraints)=

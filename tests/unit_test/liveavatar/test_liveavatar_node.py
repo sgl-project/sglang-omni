@@ -39,6 +39,10 @@ INKLING_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
 )
+LIVEAVATAR_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveavatar/launch.yaml"
+)
 SPEECH_RATE_HZ = 24000
 SEED = 420
 EXIF_ORIENTATION = 0x0112
@@ -120,6 +124,24 @@ def test_a_landscape_reference_publishes_landscape_frames(tmp_path):
     ).config
     (port,) = config.session_ports().plugin_output
     assert (port.params["width"], port.params["height"]) == (704, 384)
+
+
+def test_the_liveavatar_profile_is_the_inkling_profile_with_a_liveavatar_node_on_its_speech():
+    liveavatar = yaml.safe_load(LIVEAVATAR_PROFILE.read_text())
+    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
+    liveavatar["stages"].pop(LIVEAVATAR_STAGE)
+    assert liveavatar["session_nodes"].pop("liveavatar") == LIVEAVATAR_NODE
+    assert liveavatar["session_publish"].pop("liveavatar") == [JPEG_FRAME]
+    for profile in (liveavatar, inkling):
+        profile.pop("model_path")
+        for service in profile["services"]:
+            service.pop("env")
+    assert liveavatar == inkling
+
+
+def test_the_liveavatar_profiles_component_nodes_open_a_session_that_sets_an_avatar():
+    settings = ConfigManager.from_file(str(LIVEAVATAR_PROFILE)).config.component_graph()
+    assert settings.apply({"avatar": {"prompt": "smile", "seed": 7}}) == settings
 
 
 def test_only_the_streaming_cascade_offers_the_liveavatar_stage():

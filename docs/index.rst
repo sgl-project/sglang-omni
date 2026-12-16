@@ -194,6 +194,7 @@ Community & Resources
    :maxdepth: 2
    :caption: Cookbook
 
+   cookbook/companies/alibaba_quark.md
    cookbook/companies/autoark_ai.md
    cookbook/companies/boson_ai.md
    cookbook/companies/cohere.md
