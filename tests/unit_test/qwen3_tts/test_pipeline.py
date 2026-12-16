@@ -7188,7 +7188,7 @@ def stream_rows_sent(
 def vocoder_decode_frames(
     vocoder_kwargs: dict, metadata: dict, frames: int, few_streams: bool
 ) -> list[int]:
-    """Generated-frame counts at which the real vocoder decodes a stream, up to ``frames``."""
+    """Generated-frame counts at which the real vocoder decodes a stream, up to frames."""
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         FakeQwen3TTSSpeechTokenizer(),
         device="cpu",

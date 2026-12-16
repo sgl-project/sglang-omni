@@ -448,7 +448,7 @@ def stream_code_batching_for(
     vocoder_stream_chunks: Mapping[str, object],
 ) -> Qwen3TTSStreamCodeBatching:
     """The engine's batching of code rows for a vocoder in another process, from the
-    chunk settings that vocoder was given (``create_vocoder_executor`` defaults for
+    chunk settings that vocoder was given (create_vocoder_executor defaults for
     the rest)."""
     stream_stride = int(
         vocoder_stream_chunks.get("stream_stride", DEFAULT_QWEN3_TTS_STREAM_STRIDE)

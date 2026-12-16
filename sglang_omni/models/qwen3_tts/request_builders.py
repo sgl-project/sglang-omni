@@ -2120,7 +2120,7 @@ class Qwen3TTSStreamCodeBatching:
     """How the engine sends a request's code rows to a vocoder in another process.
 
     Rows go one by one until the vocoder's first chunk and its ramp are covered,
-    then in batches of ``every_frames`` (the vocoder's steady stride), and the rest
+    then in batches of every_frames (the vocoder's steady stride), and the rest
     when the request finishes. Every send crosses processes through the relay.
     """
 
@@ -2133,7 +2133,7 @@ class Qwen3TTSStreamCodeBatching:
     def sends_at(
         self, params: Mapping[str, object], bootstrap: bool, generated_frames: int
     ) -> bool:
-        """Whether the row that brings a stream to ``generated_frames`` goes out now:
+        """Whether the row that brings a stream to generated_frames goes out now:
         at every frame count where the vocoder may decode, and nowhere else."""
         # note (ericligit05): as in the vocoder's latch, only a request's own width is clamped to the stride.
         first = (
