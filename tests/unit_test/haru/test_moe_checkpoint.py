@@ -31,7 +31,12 @@ from sglang.srt.layers.quantization.unquant import (
 from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from sglang.srt.model_loader.weight_utils import get_quant_config
 from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
-from sglang.srt.runtime_context import get_context, get_flags, get_parallel
+from sglang.srt.runtime_context import (
+    get_context,
+    get_flags,
+    get_parallel,
+    override_platform,
+)
 
 from sglang_omni.models.haru.engine import NVFP4_GROUP_SIZE, HaruEngineBuilder
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
@@ -39,7 +44,8 @@ from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 HIDDEN = 64
 EXPERTS = 8
 EXPERTS_PER_TOKEN = 2
-EXPERT_WIDTH = 32
+# note (YzXiao101): Keep expert matrices non-square and aligned to 64 rows for TRT-LLM.
+EXPERT_WIDTH = 128
 VOCABULARY = 128
 PAD, EOP = 100, 101
 RUNNING_REQUESTS = 3
@@ -112,6 +118,16 @@ HARU = {
     "lm": LM,
     "codec": CODEC,
     "head": HEAD,
+}
+HARU_NVFP4 = {
+    **HARU,
+    "quantization_config": {
+        "quant_method": "modelopt",
+        "quant_algo": "NVFP4",
+        "group_size": NVFP4_GROUP_SIZE,
+        "kv_cache_quant_algo": None,
+        "quantized_modules": ["lm.layers.*.mlp.experts.*.{gate,up,down}_proj"],
+    },
 }
 
 
@@ -319,18 +335,24 @@ def nvfp4_checkpoint() -> dict[str, torch.Tensor]:
     return weights
 
 
-def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(tmp_path: Path) -> None:
-    haru_config = {
-        **HARU,
-        "quantization_config": {
-            "quant_method": "modelopt",
-            "quant_algo": "NVFP4",
-            "group_size": NVFP4_GROUP_SIZE,
-            "kv_cache_quant_algo": None,
-            "quantized_modules": ["lm.layers.*.mlp.experts.*.{gate,up,down}_proj"],
-        },
-    }
-    (tmp_path / "config.json").write_text(json.dumps(haru_config))
+@pytest.mark.parametrize("device_sm", [100, 120])
+def test_blackwell_rejects_unresolved_nvfp4_auto(device_sm: int) -> None:
+    with (
+        override_platform(device_sm=device_sm),
+        get_flags().moe.override(runner_backend=MoeRunnerBackend.AUTO),
+        pytest.raises(ValueError, match="--haru.engine.moe_runner_backend marlin"),
+    ):
+        HaruSGLangModel(Qwen3_5MoeTextConfig(**LM, haru_config=HARU_NVFP4))
+
+
+@pytest.mark.parametrize(
+    ("device_sm", "backend"),
+    [(100, MoeRunnerBackend.FLASHINFER_TRTLLM), (120, MoeRunnerBackend.MARLIN)],
+)
+def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(
+    tmp_path: Path, device_sm: int, backend: MoeRunnerBackend
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps(HARU_NVFP4))
     (tmp_path / "model.safetensors").write_bytes(b"")
     (tmp_path / "tokenizer.json").write_text("{}")
 
@@ -349,9 +371,12 @@ def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(tmp_path: Path) -
             Qwen3_5MoeForCausalLM.packed_modules_mapping,
         )
         assert isinstance(quant_config, ModelOptMixedPrecisionConfig)
-        with get_flags().moe.override(
-            runner_backend=MoeRunnerBackend.MARLIN,
-            a2a_backend=MoeA2ABackend.NONE,
+        with (
+            override_platform(device_sm=device_sm, is_blackwell=True),
+            get_flags().moe.override(
+                runner_backend=backend,
+                a2a_backend=MoeA2ABackend.NONE,
+            ),
         ):
             model = HaruSGLangModel(
                 model_config.hf_config,
@@ -366,6 +391,10 @@ def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(tmp_path: Path) -
                     assert isinstance(
                         module.quant_method, ModelOptNvFp4FusedMoEMethod
                     ), name
+                    assert module.runner_backend == backend
+                    assert module.quant_method.enable_flashinfer_trtllm_moe == (
+                        backend == MoeRunnerBackend.FLASHINFER_TRTLLM
+                    )
                 elif isinstance(module, LinearBase):
                     linear_names.append(name)
                     assert isinstance(
@@ -390,6 +419,13 @@ def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(tmp_path: Path) -
         shutil.rmtree(shim_directory, ignore_errors=True)
 
     assert "lm_head.weight" in loaded
+    # note (YzXiao101): TRT-LLM stores weights and block scales up-first. Global scales stay gate-first.
+    gate_rows = slice(None, EXPERT_WIDTH)
+    up_rows = slice(EXPERT_WIDTH, None)
+    if backend == MoeRunnerBackend.FLASHINFER_TRTLLM:
+        gate_rows, up_rows = up_rows, gate_rows
+    else:
+        pass
     for layer_index, layer in enumerate(model.lm.layers):
         experts = layer.mlp.experts
         prefix = f"lm.layers.{layer_index}.mlp.experts"
@@ -400,8 +436,8 @@ def test_nvfp4_experts_dispatch_and_unfused_weights_load_whole(tmp_path: Path) -
         for expert_id in range(EXPERTS):
             expert = f"{prefix}.{expert_id}"
             for slot, rows, projection in (
-                (0, slice(None, EXPERT_WIDTH), "gate_proj"),
-                (1, slice(EXPERT_WIDTH, None), "up_proj"),
+                (0, gate_rows, "gate_proj"),
+                (1, up_rows, "up_proj"),
             ):
                 assert torch.equal(
                     experts.w13_weight[expert_id, rows],

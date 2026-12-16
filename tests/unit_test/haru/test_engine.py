@@ -14,6 +14,7 @@ from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.layers.quantization.modelopt_quant import ModelOptMixedPrecisionConfig
 from sglang.srt.model_loader.weight_utils import get_quant_config
 from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
+from sglang.srt.runtime_context import override_platform
 
 from sglang_omni.models.haru.engine import (
     NVFP4_GROUP_SIZE,
@@ -101,11 +102,36 @@ def test_other_devices_are_refused(device: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("has_nvfp4_experts", "is_sm100", "requested", "expected"),
+    [
+        pytest.param(True, True, None, "flashinfer_trtllm", id="sm100-default"),
+        pytest.param(True, True, "auto", "flashinfer_trtllm", id="sm100-auto"),
+        pytest.param(True, True, "marlin", "marlin", id="sm100-explicit"),
+        pytest.param(True, False, "auto", "auto", id="leave-to-worker"),
+        pytest.param(False, True, None, None, id="sm100-bf16"),
+    ],
+)
+def test_haru_moe_backend_selection(
+    has_nvfp4_experts: bool,
+    is_sm100: bool,
+    requested: str | None,
+    expected: str | None,
+) -> None:
+    engine_builder = builder()
+    engine_builder.has_nvfp4_experts = has_nvfp4_experts
+    overrides = {"moe_runner_backend": requested} if requested is not None else {}
+    with override_platform(is_sm100=is_sm100):
+        engine_builder.adjust_overrides(overrides)
+    assert overrides.get("moe_runner_backend") == expected
+
+
+@pytest.mark.parametrize(
     ("moe_runner_backend", "capability"),
     [
         pytest.param("auto", (8, 0), id="ampere-auto"),
         pytest.param("auto", (9, 0), id="hopper-auto"),
         pytest.param("marlin", (10, 0), id="blackwell-explicit-marlin"),
+        pytest.param("auto", (12, 0), id="sm120-before-worker-policy"),
     ],
 )
 def test_nvfp4_gate_allows_supported_configurations(
@@ -125,13 +151,6 @@ def test_nvfp4_gate_allows_supported_configurations(
     [
         pytest.param("xpu", "auto", None, "require NVIDIA CUDA", id="xpu"),
         pytest.param("cuda", "marlin", (7, 5), "sm_80 or higher", id="pre-ampere"),
-        pytest.param(
-            "cuda",
-            "auto",
-            (10, 0),
-            "--haru.engine.moe_runner_backend marlin",
-            id="blackwell-auto",
-        ),
     ],
 )
 def test_nvfp4_gate_rejects_unsupported_configurations(

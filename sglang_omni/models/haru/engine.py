@@ -17,6 +17,7 @@ from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.models.registry import ModelRegistry
+from sglang.srt.runtime_context import get_platform
 from sglang.srt.server_args import ServerArgs
 from torch import nn
 
@@ -43,7 +44,6 @@ PROMPT_CUDA_GRAPH_MAX_POSITIONS = 2048
 XPU_MEM_FRACTION_STATIC = 0.85
 NVFP4_GROUP_SIZE = 16
 NVFP4_MIN_CUDA_MAJOR = 8
-BLACKWELL_CUDA_MAJOR = 10
 
 
 class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
@@ -171,6 +171,15 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         overrides.setdefault("tp_size", self.tp_size)
+        # note (YzXiao101): SGLang 1.0.0 needs the TRT-LLM backend before it prepares NVFP4 expert weights and scales.
+        if (
+            self.has_nvfp4_experts
+            and overrides.get("moe_runner_backend", "auto") == "auto"
+            and get_platform().is_sm100
+        ):
+            overrides["moe_runner_backend"] = "flashinfer_trtllm"
+        else:
+            pass
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
@@ -243,14 +252,6 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 raise ValueError(
                     "Haru NVFP4 checkpoints require CUDA compute capability sm_80 or "
                     f"higher; got sm_{major}{minor}"
-                )
-            elif config.moe_runner_backend == "auto" and major >= BLACKWELL_CUDA_MAJOR:
-                # note (YzXiao101): modelopt_mixed auto routes Blackwell to flashinfer_trtllm without preparing g1_scale_c, failing on first forward.
-                raise ValueError(
-                    "Haru NVFP4 checkpoints cannot use moe_runner_backend='auto' on "
-                    f"Blackwell (sm_{major}{minor}); pass "
-                    "--haru.engine.moe_runner_backend marlin (or set "
-                    "stages.haru.engine.moe_runner_backend: marlin in YAML)"
                 )
             else:
                 pass
