@@ -3,7 +3,20 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
+import torch
+from sglang.srt.disaggregation.mode import DisaggregationMode
+from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.schedule_policy import PrefillAdder
+from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
+from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
+from sglang.srt.mem_cache.cache_init_params import CacheInitParams
+from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
+from sglang.srt.mem_cache.radix_cache import RadixCache
+from sglang.srt.runtime_context import get_context
+from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fun_asr import engine_builder, stages
 from sglang_omni.models.fun_asr.engine_builder import FunASREngineBuilder
@@ -11,6 +24,7 @@ from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
 CONTEXT_LENGTH = 286
 PLATFORMS = [CPUOmniPlatform(), CUDAOmniPlatform(), XPUOmniPlatform()]
@@ -88,14 +102,88 @@ def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
 
     builder.adjust_overrides(overrides)
 
-    token_capacity = overrides["max_total_tokens"] // page_size * page_size
+    max_total_tokens = overrides["max_total_tokens"]
     input_tokens = CONTEXT_LENGTH - builder.max_new_tokens
-    paged_input = -(-input_tokens // page_size) * page_size
-    assert token_capacity - paged_input - page_size - 1 >= builder.max_new_tokens
-    remaining_tokens = token_capacity
-    for _ in range(max_running_requests):
-        assert CONTEXT_LENGTH + page_size < remaining_tokens
-        remaining_tokens -= paged_input + page_size + builder.max_new_tokens
+    with get_context().override_server_args(page_size=page_size):
+        kv_pool = MHATokenToKVPool(
+            size=max_total_tokens,
+            page_size=page_size,
+            dtype=torch.float16,
+            head_num=1,
+            head_dim=8,
+            layer_num=1,
+            device="cpu",
+            enable_memory_saver=False,
+        )
+        allocator = (
+            TokenToKVPoolAllocator(
+                size=max_total_tokens,
+                dtype=torch.float16,
+                device="cpu",
+                kvcache=kv_pool,
+                need_sort=False,
+            )
+            if page_size == 1
+            else PagedTokenToKVPoolAllocator(
+                size=max_total_tokens,
+                page_size=page_size,
+                dtype=torch.float16,
+                device="cpu",
+                kvcache=kv_pool,
+                need_sort=False,
+            )
+        )
+        req_to_token_pool = ReqToTokenPool(
+            size=max_running_requests,
+            max_context_len=CONTEXT_LENGTH,
+            device="cpu",
+            enable_memory_saver=False,
+        )
+        cache = RadixCache(
+            CacheInitParams(
+                disable=False,
+                req_to_token_pool=req_to_token_pool,
+                token_to_kv_pool_allocator=allocator,
+                page_size=page_size,
+            )
+        )
+        scheduler = object.__new__(OmniScheduler)
+        scheduler.disaggregation_mode = DisaggregationMode.NULL
+        scheduler.max_new_tokens_limit = None
+        scheduler.max_req_len = CONTEXT_LENGTH - 1
+        scheduler.max_req_input_len = CONTEXT_LENGTH - 2
+        scheduler.max_total_num_tokens = max_total_tokens
+        scheduler.kv_shard_widening = 1
+        scheduler.page_size = page_size
+        scheduler.token_to_kv_pool_allocator = allocator
+        scheduler.tree_cache = cache
+        scheduler.sliding_window_size = None
+        scheduler.chunked_prefill_size = None
+        scheduler.truncation_align_size = None
+        adder = PrefillAdder(
+            page_size=page_size,
+            tree_cache=cache,
+            token_to_kv_pool_allocator=allocator,
+            running_batch=ScheduleBatch(reqs=[], batch_is_full=False),
+            new_token_ratio=1.0,
+            rem_input_tokens=max_running_requests * CONTEXT_LENGTH,
+            rem_chunk_tokens=None,
+        )
+        for index in range(max_running_requests):
+            first_token = index * CONTEXT_LENGTH
+            req = Req(
+                f"full-context-{index}",
+                "",
+                list(range(first_token, first_token + input_tokens)),
+                SamplingParams(max_new_tokens=builder.max_new_tokens),
+            )
+            OmniScheduler.normalize_req_token_arrays(req)
+            assert scheduler.prepare_request_limits(SimpleNamespace(req=req)) is None
+            assert req.sampling_params.max_new_tokens == builder.max_new_tokens
+            req.init_next_round_input(cache)
+            adder.add_one_req(req, has_chunked_req=False, truncation_align_size=None)
+
+    assert len(adder.can_run_list) == max_running_requests
 
 
 @pytest.mark.parametrize("requested_max_total_tokens", [4096, 1 << 20])
