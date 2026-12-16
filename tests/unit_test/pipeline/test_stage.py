@@ -12,11 +12,18 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+import zmq.asyncio
 
 import sglang_omni.platforms as platforms
 from sglang_omni.comm import stage_io
 from sglang_omni.comm.data_ref import DataRef, TransportKind
-from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
+from sglang_omni.pipeline.control_plane import (
+    ControlPlaneContext,
+    PullSocket,
+    PushSocket,
+    deserialize_message,
+    serialize_message,
+)
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
 from sglang_omni.pipeline.stage import runtime as stage_runtime_module
 from sglang_omni.pipeline.stage.input import AggregatedInput
@@ -24,12 +31,13 @@ from sglang_omni.pipeline.stage.runtime import Stage
 from sglang_omni.pipeline.stage.stream_queue import StreamQueue
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, construct_stage
 from sglang_omni.proto import (
+    CompleteMessage,
     DataReadyMessage,
     ShutdownMessage,
     StagePayload,
     SubmitMessage,
 )
-from sglang_omni.proto.messages import StreamChunkBatchMessage
+from sglang_omni.proto.messages import StreamChunkBatchMessage, StreamMessage
 from sglang_omni.proto.session import (
     SESSION_METADATA_KEY,
     SessionIdentity,
@@ -659,6 +667,89 @@ def test_relay_payload_and_cross_gpu_stream_contracts() -> None:
         stream_ref = DataRef.from_dict(msg.data_ref)
         assert stream_ref.metadata["token_id"] == 1
         assert [ref.path for ref in stream_ref.metadata_tensors] == ["hidden"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_audio_messages_survive_queued_sends(monkeypatch, stream: bool) -> None:
+    async def run() -> None:
+        context = zmq.asyncio.Context()
+        monkeypatch.setattr(ControlPlaneContext, "context", context)
+        receiver = PullSocket("inproc://audio")
+        sender = PushSocket(receiver.endpoint)
+        await receiver.start()
+        await sender.connect()
+        accepted = Mock()
+        sizes = (zmq.COPY_THRESHOLD - 1, zmq.COPY_THRESHOLD, 2**20, 2, 2**21)
+        try:
+            for index, size in enumerate(sizes):
+                audio = bytes([index]) * size
+                payload = {"audio_data": memoryview(audio) if index % 2 else audio}
+                if stream:
+                    message = StreamMessage(
+                        request_id=str(index), from_stage="vocoder", chunk=payload
+                    )
+                else:
+                    message = CompleteMessage(
+                        request_id=str(index),
+                        from_stage="vocoder",
+                        success=True,
+                        result=payload,
+                    )
+                await sender.send(message, on_submitted=accepted)
+            assert accepted.call_count == len(sizes)
+            for index, size in enumerate(sizes):
+                if index == 0:
+                    received = await asyncio.wait_for(receiver.recv(), timeout=2)
+                else:
+                    received = await receiver.recv_nowait()
+                assert received.request_id == str(index)
+                expected = {"audio_data": bytes([index]) * size}
+                if stream:
+                    assert isinstance(received, StreamMessage)
+                    assert received.chunk == expected
+                else:
+                    assert isinstance(received, CompleteMessage)
+                    assert received.result == expected
+            assert await receiver.recv_nowait() is None
+        finally:
+            sender.close()
+            receiver.close()
+            context.destroy(linger=0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_audio_send_cancellation_reports_transport_acceptance(accepted) -> None:
+    async def run() -> None:
+        message = CompleteMessage(
+            request_id="audio",
+            from_stage="vocoder",
+            success=True,
+            result={"audio_data": bytes(zmq.COPY_THRESHOLD)},
+        )
+        raw = asyncio.get_running_loop().create_future()
+        sender = PushSocket("unused")
+        sender.socket = Mock()
+        sender.socket.send_multipart.return_value = raw
+        submitted = Mock()
+        pending = asyncio.create_task(sender.send(message, on_submitted=submitted))
+        await asyncio.sleep(0)
+        sender.socket.send_multipart.assert_called_once()
+        header, audio = sender.socket.send_multipart.call_args.args[0]
+        assert deserialize_message(header).result == {"audio_data": None}
+        assert audio is message.result["audio_data"]
+        assert sender.socket.send_multipart.call_args.kwargs == {"copy": False}
+        if accepted:
+            raw.set_result(None)
+        else:
+            pass
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert submitted.call_count == int(accepted)
 
     asyncio.run(run())
 

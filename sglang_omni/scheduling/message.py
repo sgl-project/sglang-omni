@@ -20,6 +20,12 @@ class IncomingMessage:
     data: object = None
 
 
+class StreamSentCallback(Protocol):
+    """Runs on the stage event loop once a stream chunk is handed to the transport."""
+
+    def __call__(self) -> None: ...
+
+
 @dataclass
 class OutgoingMessage:
     request_id: str
@@ -27,6 +33,7 @@ class OutgoingMessage:
     data: object = None
     target: str | None = None
     metadata: dict[str, object] | None = None
+    on_sent: StreamSentCallback | None = None
 
 
 def put_messages(

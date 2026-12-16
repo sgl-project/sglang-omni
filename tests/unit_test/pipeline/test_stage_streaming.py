@@ -1496,3 +1496,57 @@ def test_stream_run_keeps_the_order_across_alternating_targets() -> None:
         assert receivers["vocoder"].scheduler.inbox.qsize() == 2
 
     asyncio.run(run())
+
+
+def test_stream_on_sent_runs_after_send_and_skips_aborted_requests() -> None:
+    """Stream on_sent fires strictly after transport submission and never for aborted requests."""
+
+    async def run() -> None:
+        events: list[str] = []
+
+        class RecordingControlPlane(FakeControlPlane):
+            async def send_stream(self, msg) -> None:
+                events.append(f"send:{msg.request_id}")
+                await super().send_stream(msg)
+
+        control_plane = RecordingControlPlane()
+        stage = make_stage(
+            name="vocoder",
+            endpoints={},
+            control_plane=control_plane,
+            relay=FakeRelay(),
+            is_terminal=True,
+        )
+        stage.active_requests.update({"req-live", "req-aborted"})
+        stage.aborted.add("req-aborted")
+        put_messages(
+            stage.scheduler.outbox,
+            [
+                OutgoingMessage(
+                    "req-live",
+                    "stream",
+                    {"chunk": 0},
+                    on_sent=lambda: events.append("sent:req-live"),
+                ),
+                OutgoingMessage(
+                    "req-aborted",
+                    "stream",
+                    {"chunk": 0},
+                    on_sent=lambda: events.append("sent:req-aborted"),
+                ),
+                OutgoingMessage(
+                    "req-inactive",
+                    "stream",
+                    {"chunk": 0},
+                    on_sent=lambda: events.append("sent:req-inactive"),
+                ),
+            ],
+        )
+
+        stage.end_outbox_drain()
+        await stage.drain_outbox_external()
+
+        assert events == ["send:req-live", "sent:req-live"]
+        assert [msg.request_id for msg in control_plane.streams] == ["req-live"]
+
+    asyncio.run(run())
