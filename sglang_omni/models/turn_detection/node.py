@@ -36,7 +36,7 @@ SESSION_PORTS = SessionPorts(
 
 
 class TurnDetectionFactoryArgs(FactoryArgs):
-    """The end-of-turn model and the eagerness of every session of the stage; a session's `turn_detection` overrides the eagerness."""
+    """The end-of-turn model and the eagerness of every session of the stage; a session's turn_detection overrides the eagerness."""
 
     model_path: str = SMART_TURN_MODEL_REPO
     "The Smart Turn ONNX file, its directory, or the Hugging Face repository holding it."

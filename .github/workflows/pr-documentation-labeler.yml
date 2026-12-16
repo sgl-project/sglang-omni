@@ -99,7 +99,7 @@ jobs:
 
             const labelsToAdd = new Set();
             const classify = (label, matched) => {
-              if (label.startsWith('run-') || label === 'ci-approved') {
+              if (label.startsWith('run-') || label === 'approved-to-run-ci') {
                 throw new Error('CI labels require manual selection');
               }
               if (matched && !existingLabels.has(label)) {

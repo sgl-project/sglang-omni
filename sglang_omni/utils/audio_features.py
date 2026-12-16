@@ -19,7 +19,7 @@ def mel_banks(
     """Mel filterbank padded to the rfft bin count.
 
     Note (Jiaxin Deng): torchaudio rebuilds this table inside every
-    ``kaldi.fbank`` call; under load it is about a fifth of an ASR process.
+    kaldi.fbank call; under load it is about a fifth of an ASR process.
     """
     import torchaudio.compliance.kaldi as kaldi
 
@@ -46,7 +46,7 @@ def cached_fbank(
     window_type: str = "povey",
     sample_frequency: float = 16000.0,
 ) -> torch.Tensor:
-    """``kaldi.fbank`` with a cached mel table, for callers that keep the
+    """kaldi.fbank with a cached mel table, for callers that keep the
     remaining options at their Kaldi defaults (no dither, no energy column,
     snip_edges, log fbank over the power spectrum).
 

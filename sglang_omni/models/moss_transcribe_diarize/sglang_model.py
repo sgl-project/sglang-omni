@@ -170,7 +170,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
         """torch.compile the Whisper encoder, warming one specialization per
         chunk-count bucket.
 
-        Mutually exclusive with ``init_encoder_graphs``. ``dynamic=False``
+        Mutually exclusive with init_encoder_graphs. dynamic=False
         matches shape exactly, so an off-bucket chunk count or frame length --
         or a bucket whose warmup fails -- falls back to eager. Default mode
         only: reduce-overhead's cudagraph trees corrupt memory alongside the

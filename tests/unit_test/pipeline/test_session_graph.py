@@ -150,7 +150,7 @@ def test_graph_declaration_names_its_sources_and_readers():
 def voicechat_tool(
     *responses: str | DataEdge, controls: tuple[ControlEdge, ...] = ()
 ) -> dict[str, SessionNode]:
-    """A chat node and the tool node it calls, answered on `responses` or `controls`."""
+    """A chat node and the tool node it calls, answered on responses or controls."""
     return {
         "voicechat": SessionNode(
             ("voicechat",), ("input", *responses), controls=controls
@@ -629,7 +629,7 @@ class NodeOutputsRunner(SessionGraphRunner):
 
 
 def reply_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
-    """A graph of one `reply` node interrupted by the client, with its node session registered."""
+    """A graph of one reply node interrupted by the client, with its node session registered."""
     node = SessionIdentity("graph:reply")
     sessions.sessions[node.id] = Session(
         session_identity=node,
@@ -766,7 +766,7 @@ def timeline_runtime(
     publish: tuple[str, ...],
     plugin_streams: frozenset[tuple[str, str]],
 ) -> SessionGraphRuntime:
-    """The `reply` graph with a shared timeline, publishing `publish`, after 600 ms of input."""
+    """The reply graph with a shared timeline, publishing publish, after 600 ms of input."""
     graph = reply_runtime(sessions)
     graph.graph = replace(
         graph.graph,
@@ -892,7 +892,7 @@ async def test_an_interrupt_drops_the_interrupted_turn_of_a_stream_on_the_input_
 
 
 def report_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
-    """A `tts` node whose session output the `aligner` reads, and a `dialog` that takes the aligner's progress on a control edge; both publish `session`."""
+    """A tts node whose session output the aligner reads, and a dialog that takes the aligner's progress on a control edge; both publish session."""
     nodes = {
         "tts": SessionNode(("tts",), ("input",)),
         "aligner": SessionNode(("aligner",), ("tts:session",)),
@@ -973,7 +973,7 @@ async def test_the_synthesizer_language_of_a_sentence_reaches_its_readers_but_ne
 def input_runtime(
     nodes: dict[str, SessionNode], limits: SessionLimits
 ) -> SessionGraphRuntime:
-    """An open graph of `nodes` whose tasks are not started, so client input stays in their inboxes."""
+    """An open graph of nodes whose tasks are not started, so client input stays in their inboxes."""
     return SessionGraphRuntime(
         session_identity=SessionIdentity("graph"),
         graph=SessionGraph(nodes=nodes, publish={}),
@@ -3118,7 +3118,7 @@ async def test_a_preempting_interrupt_drops_its_turn_at_every_owner_of_the_targe
 def fragment_runtime(
     sessions: SessionGraphRunner, limits: SessionLimits
 ) -> tuple[SessionGraphRuntime, Session]:
-    """A graph whose `reader` node takes `writer` units, with the reader's node session registered and not pumped."""
+    """A graph whose reader node takes writer units, with the reader's node session registered and not pumped."""
     node = SessionIdentity("graph:reader")
     session = Session(
         session_identity=node,
