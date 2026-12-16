@@ -21,6 +21,8 @@ The Thinker loads its BF16 text backbone from the original checkpoint in memory.
 
 In BF16 the services need roughly: Thinker ~70 GB, S2-Pro ~27 GB (its smallest KV pool) and the ATD session ~10 GB, about 107 GB together. Two layouts fit this budget. `mem_fraction_static` is a fraction of each card's total memory; if the engine reports that the weights leave no room for the KV cache, raise it, and if a co-located service cannot start, lower it.
 
+For Intel GPUs, follow the [Realtime1-Mini XPU recipe](../other_platforms/installation_xpu.md#fish-audio-realtime1-mini-turn-based-voice-agent-six-xpus): 24 GB cards need six of them.
+
 The session sends each sentence to S2-Pro separately. To keep the same voice across sentences and turns, every request includes the bundled synthetic Vivian recording and its transcript. Start S2-Pro from the repository root so it can read `examples/streaming_cascade/voices/vivian.wav`. To change the voice, set `reference_audio_path` and `reference_text` under `session_nodes.tts` in `examples/fish_realtime/session.yaml`; use a recording you have permission to use and its exact transcript. Without a reference, `voice: default` can drift between speakers.
 
 Run each service in its own terminal. Wait for both model lists to return HTTP 200 before starting the session; S2-Pro can take a minute to load on its first start.

@@ -280,6 +280,34 @@ See the [ARK-ASR cookbook](../cookbook/arkasr.md) for request parameters.
 
 **Expected result:** The JSON response contains the transcription in `text`.
 
+### Cohere Transcribe 2 Nano (speech-to-text, single XPU)
+
+Serves on the stock defaults and holds about 12.5 GB of a 24 GB card. The decoder uses the `torch_native` attention backend on XPU, so SGLang's decoder prefill and decode graphs are off; the encoder still captures one graph per batch size and audio-length bucket the first time it sees that shape, as on CUDA. Resampling and log-mel features run on the request build threads.
+
+Download the checkpoint as in the [cookbook](../cookbook/cohere_asr_v2.md#prerequisites), then:
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path "${MODEL_PATH}" \
+  --model-name CohereLabs/cohere-transcribe-2.0-nano \
+  --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F "file=@tests/data/query_to_cars.wav" \
+  -F "model=CohereLabs/cohere-transcribe-2.0-nano" \
+  -F "language=en" -F "response_format=json"
+```
+
+See the [Cohere Transcribe 2 Nano cookbook](../cookbook/cohere_asr_v2.md) for request parameters.
+
+**Expected result:** The JSON response contains `How many cars are there in the picture?` under `text`.
+
 ### Hy-SimulMT (speech translation, multi-XPU tensor parallel)
 
 The 57 GiB of bf16 weights do not fit one 24 GB card, so the single-card configuration in the [cookbook](../cookbook/hy_simulmt.md) needs tensor parallelism here. Four cards are the minimum: each rank then holds 14.37 GiB of weights and `--mem-fraction-static 0.75` leaves room for a 3.56 GiB KV cache (155321 tokens), measured on Arc Pro B60.
@@ -895,6 +923,42 @@ Voice cloning through `references` and streaming with `"stream": true` and `"res
 
 **Expected result:** `out.wav` holds 44.1 kHz mono speech of the requested text.
 
+### Fish Audio Realtime1-Mini (turn-based voice agent, six XPUs)
+
+Install the [S2-Pro packages](#fish-audio-s2-pro-text-to-speech-single-xpu) and `aiohttp`, then download the three checkpoints as the [cookbook](../cookbook/fishaudio_realtime1_mini.md#install-and-download-checkpoints) shows and run the commands below from the repository root.
+
+The three services need six 24 GB cards. The BF16 Thinker does not fit one card, so its native SGLang engine runs tensor parallel over four: `--thinker.runtime_gpu_ids` lists the cards and `--thinker.gpu` names the first. `--thinker.tp_size` does not apply, because the stage starts the engine ranks itself. On Arc Pro B60 the stock memory fraction left 1.05 GiB free on the first card, which also holds the audio encoder, and 5.7 GiB on each of the other three. S2-Pro takes one card at the memory fraction from its own section. The ATD engine in the checkpoint loads in FP32 on any device other than CUDA, 18.2 GiB on Arc Pro B60, so the session takes its own card instead of sharing S2-Pro's.
+
+**Launch**
+
+```bash
+# Thinker on cards 0-3
+HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/thinker.yaml \
+  --thinker.factory.trust_checkpoint_code true \
+  --thinker.gpu 0 --thinker.runtime_gpu_ids "[0, 1, 2, 3]" \
+  --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
+
+# S2-Pro on card 4
+sgl-omni serve --config examples/configs/s2pro_tts.yaml \
+  --model-path checkpoints/s2-pro --model-name fishaudio/s2-pro \
+  --tts_engine.engine.mem_fraction_static 0.55 \
+  --preprocessing.gpu 4 --tts_engine.gpu 4 --vocoder.gpu 4 \
+  --host 127.0.0.1 --port 8005
+
+# Session with ATD on card 5
+HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/session.yaml \
+  --model-path "$PWD/checkpoints/realtime1-mini-thinker" \
+  --fish_atd.factory.checkpoint_dir "$PWD/checkpoints/realtime1-mini-atd" \
+  --fish_atd.factory.trust_checkpoint_code true --fish_atd.gpu 5 \
+  --enable-realtime --host 127.0.0.1 --port 8000
+```
+
+Talk to the session as the cookbook describes; `semantic_vad`, `server_vad` and manual commits all work.
+
+**Expected result:** `curl -fsS http://127.0.0.1:8000/v1/realtime/capabilities` reports `"interaction":"turn_based"`. On Arc Pro B60 a warm session played its first reply audio 4.2-5.5 s after the last speech sample: ATD ended the turn after 1.1-1.5 s, and the first audio followed 3.0-4.3 s later, about 1.1 s of it for the Thinker's reply and the rest for S2-Pro, whose graphs are off on XPU. The reply then streamed in 40 ms deltas. Each 320 ms ATD step took about 140 ms. The first Thinker request took about two minutes while Triton compiled its kernels, and about 25 s after a restart with the kernel cache warm.
+
 ### PersonaPlex (speech-to-speech, single XPU)
 
 Follow the [PersonaPlex prerequisites](../cookbook/personaplex.md#prerequisites)
@@ -1276,6 +1340,28 @@ curl -X POST http://localhost:8000/v1/audio/speech \
 
 A seed repeats a take byte for byte on one server here, over 12 repeats at the regression suite's parameters and 14 at a 256-token budget, where one repeat returned a different take of the same length and did not reproduce in 13 further attempts across three cards ([#4576](https://github.com/sgl-project/sglang-omni/issues/4576)).
 
+### Magenta RealTime 3 (live music accompaniment, single XPU)
+
+Both pipelines run on one card as on CUDA: the language model in bfloat16 replays its frame graph, which captures on XPU, and the SpectroStream codec and MusicCoCa run in float32. The codec steps stay eager, because an XPU graph cannot capture its FFT. On XPU the stages turn on oneDNN's deterministic mode, as they pin cuDNN on CUDA; without it a float32 matmul in the codec decoder gives a different result each run, which moved decoded samples by up to 3e-5, so a replayed, concurrent or mono session no longer matched its reference byte for byte. The mode is process-wide, so in the generate stage it also covers the language model's bfloat16 matmuls. Serving reads 10.0 GiB of `google/magenta-realtime-3`. See [docs/cookbook/magenta_rt3.md](../cookbook/magenta_rt3.md).
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path google/magenta-realtime-3 --variant session --enable-realtime --port 8000
+```
+
+Drop `--variant session --enable-realtime` for the offline file-to-file server. Send the cookbook's realtime example or offline `curl` request unchanged.
+
+**Real-time limit.** One card does not keep up with the 25 Hz frame rate. The model step takes about 43 ms against the 40 ms frame: 29 ms for the language-model graph, 17 ms of it the matmuls that read its 4.3 GiB of weights, and 12 ms for the eager codec. A live session also spends about 12 ms in its stage between steps, so a live frame costs about 56 ms and the output falls 16 ms further behind its input with every frame: over a 30 s session on a quiet host the unit round trip reached p50 6.1 s and p99 12.0 s, though every frame arrived and matched the offline output. Offline steps run back to back at 43 ms, so a 10 s recording takes 10.8 s; requests queued while a batch runs step together as the next batch, so four sent at once finished in 21.6 s, the first alone and the other three as one batch.
+
+Measured on one Arc Pro B60 23.91 GiB with torch 2.14.0+xpu and SGLang 1.0.0: the server was ready about 26 s after start, and the generate stage peaked at 4.80 GiB with the default four sessions.
+
+**Verified**
+
+```bash
+MAGENTA_RT3_MODEL_PATH=<local copy> pytest tests/test_model/test_magenta_rt3_serving.py tests/test_model/test_magenta_rt3_offline.py -v
+```
+
 ### Ming-Omni (omni chat and speech, one or two XPUs)
 
 Ming-flash-omni-2.0's thinker holds 194 GiB of bf16 weights, so on 24 GB cards it runs TP=1 with
@@ -1392,9 +1478,9 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
-> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
+> Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
 > Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;
