@@ -26,16 +26,19 @@ from sglang_omni.models.amphionlive.frame_payloads import (
     INPUT_SAMPLE_RATE_HZ,
     PCM16_AMPLITUDE_SCALE,
     PCM16_BYTES_PER_SAMPLE,
+    InsertPayload,
 )
 from sglang_omni.models.amphionlive.realtime_events import AmphionLiveOutputConverter
 from sglang_omni.models.amphionlive.realtime_feedback import (
     AmphionLiveControlProxyClient,
 )
+from sglang_omni.models.amphionlive.spec import AmphionLiveSpec
 from sglang_omni.models.amphionlive.talker_utils import (
     VOICE_FILENAME_SUFFIXES,
     decode_voice_clone_pcm16,
     waveform_to_pcm16_bytes,
 )
+from sglang_omni.models.amphionlive.thinker_state import DEFAULT_REPLAY_MAX_FRAMES
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
@@ -223,6 +226,20 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
             self.input_ended = unit.eos
             return consumed
 
+    async def insert_message(self, message: InsertPayload) -> None:
+        """Insert a text message that the next audio unit carries into the Thinker."""
+        await self.process_chunk(
+            TimedChunk(
+                modality="text",
+                t_start_ms=self.audio_end_ms,
+                duration_ms=0.0,
+                seq=self.next_input_sequence,
+                payload=message,
+                format=AMPHIONLIVE_INSERT_FORMAT,
+            ),
+        )
+        self.next_input_sequence += 1
+
     async def answer_call(self, call_id: str, output: str) -> None:
         assert self.session_identity is not None
         async with self.input_lock:
@@ -246,17 +263,9 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
                 )
             else:
                 self.output_converter.tool_output_rejected = False
-                await self.process_chunk(
-                    TimedChunk(
-                        modality="text",
-                        t_start_ms=self.audio_end_ms,
-                        duration_ms=0.0,
-                        seq=self.next_input_sequence,
-                        payload={"role": "tool", "text": output, "spoken": None},
-                        format=AMPHIONLIVE_INSERT_FORMAT,
-                    ),
+                await self.insert_message(
+                    {"role": "tool", "text": output, "spoken": None}
                 )
-                self.next_input_sequence += 1
                 if self.output_converter.tool_output_rejected:
                     raise ProtocolError(
                         "invalid_request",
@@ -272,7 +281,7 @@ async def warm_up(
     pipeline_config: AmphionLivePipelineConfig,
     timeout_seconds: float,
 ) -> None:
-    """Open and step 1 to max_sessions silent sessions together before admission."""
+    """Open and step 1 to max_sessions silent sessions together, and extend the 9B Thinker by every barge-in replay width, before admission."""
 
     async def discard_output(event: OutputEvent, unit: Unit | None = None) -> None:
         if isinstance(event, TurnFailure):
@@ -291,6 +300,20 @@ async def warm_up(
         operation_timeout_s=timeout_seconds,
     )
     pcm = bytes(FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE)
+    is_hybrid_backbone = AmphionLiveSpec.from_model_dir(
+        pipeline_config.model_path
+    ).is_hybrid_backbone
+
+    async def step_unit(adapter: AmphionLiveRealtimeAdapter, unit_index: int) -> None:
+        await adapter.process(
+            Unit(
+                index=unit_index,
+                start_sample=unit_index * FRAME_SAMPLES,
+                pcm=pcm,
+                real_samples=FRAME_SAMPLES,
+            )
+        )
+
     for batch_size in range(1, pipeline_config.max_sessions + 1):
         adapters = [
             AmphionLiveRealtimeAdapter(client, pipeline_config, limits)
@@ -309,18 +332,19 @@ async def warm_up(
             )
             for unit_index in range(WARMUP_UNITS_PER_SESSION):
                 await asyncio.gather(
-                    *(
-                        adapter.process(
-                            Unit(
-                                index=unit_index,
-                                start_sample=unit_index * FRAME_SAMPLES,
-                                pcm=pcm,
-                                real_samples=FRAME_SAMPLES,
-                            )
-                        )
-                        for adapter in adapters
-                    )
+                    *(step_unit(adapter, unit_index) for adapter in adapters)
                 )
+            if batch_size == 1 and is_hybrid_backbone:
+                # note (bianyutong): The 9B Thinker pays a cold cost the first time it extends by a new number of positions; growing user inserts reach every barge-in replay width that silence cannot.
+                for word_count in range(1, DEFAULT_REPLAY_MAX_FRAMES):
+                    await adapters[0].insert_message(
+                        {"role": "user", "text": " a" * word_count, "spoken": None}
+                    )
+                    await step_unit(
+                        adapters[0], WARMUP_UNITS_PER_SESSION + word_count - 1
+                    )
+            else:
+                pass
         finally:
             for adapter in adapters:
                 await adapter.close()
