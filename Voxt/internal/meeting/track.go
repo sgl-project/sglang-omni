@@ -20,6 +20,7 @@ type track struct {
 	done     chan struct{}            // closed once Record returned, its PCM is handled and its transcriber finished
 	settled  chan struct{}            // closed after the track's reconnect decision has settled
 	silero   bool                     // its live recognition has Silero, which decides Quiet (noteSpeech)
+	mixed    bool                     // its audio goes to the meeting's merged stream (mixer), under Manager.mu
 	floor    roomFloor                // Quiet without Silero (quiet.go), under Manager.mu
 	voice    atomic.Pointer[voiceRun] // the system capture can outlive a change of mode
 }
@@ -44,10 +45,12 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	m.tracks[src] = tr
 	m.mu.Unlock()
 
-	tx, err := m.newTrackTranscriber(ctx, src, job)
+	tx, err := m.newTrackTranscriber(ctx, src, job, tr)
 	if err != nil { // the speech model, not the capture
 		m.mu.Lock()
-		delete(m.tracks, src)
+		if m.tracks[src] == tr { // not one a resume started meanwhile
+			delete(m.tracks, src)
+		}
 		m.mu.Unlock()
 		return &StartError{Source: src, Err: err, Guidance: GuidanceModel}
 	}
@@ -57,7 +60,6 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 			tr.voice.Store(m.speakerRunLocked())
 		}
 		tr.silero = tx.silero
-		tx.owner = tr
 		m.mu.Unlock()
 	}
 
@@ -75,15 +77,21 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				return
 			}
 			m.mu.Lock()
+			var mix *mixer
+			var end int64
 			if m.tracks[src] == tr && m.archive != nil {
 				_ = m.archive.WriteAt(src, chunk.data, chunk.hostMS)
-				if tx != nil {
-					tx.noteArchive(len(chunk.data), m.archive.End(src))
+				end = m.archive.End(src)
+				if mix = m.mix; mix == nil && tx != nil {
+					tx.noteArchive(len(chunk.data), end)
 				}
 				m.diag.track(src).pcm = m.cfg.Now()
 			}
 			m.mu.Unlock()
-			if tx != nil {
+			switch {
+			case mix != nil:
+				mix.add(src, chunk.data, end)
+			case tx != nil && tx.mix == nil:
 				if err := tx.onPCM(ctx, chunk.data); err != nil {
 					m.noteTrackError(src, err)
 				}
@@ -152,6 +160,9 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 		m.mu.Lock()
 		lost := m.tracks[src] == tr && !tr.stopping
 		m.mu.Unlock()
+		if lost {
+			m.loseMixed(tr) // mix.go
+		}
 		if tx != nil {
 			finished := make(chan struct{})
 			go func() {

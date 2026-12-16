@@ -373,7 +373,7 @@ class AttentionStreamingState(MossAudioTokenizerStreamingState):
     offset: torch.Tensor
 
     def reset_slots(self, state_slot_ids: torch.Tensor) -> None:
-        """Reset only the persistent rows addressed by ``state_slot_ids``."""
+        """Reset only the persistent rows addressed by state_slot_ids."""
         if state_slot_ids.numel() == 0:
             return
         else:
@@ -692,8 +692,8 @@ def apply_cached_streaming_rope(
     The regular codec implementation creates frequencies, phases, and two
     rotation graphs for every transformer layer and every decode step.  The
     packed cache already contains the exact FP32 table used by the reference
-    implementation, so flattening ``[B, H, T, D]`` into token-major rows lets
-    us reuse the one-kernel CUDA path.  ``offset`` remains a device tensor, which
+    implementation, so flattening [B, H, T, D] into token-major rows lets
+    us reuse the one-kernel CUDA path.  offset remains a device tensor, which
     keeps this helper capture-safe.
     """
     if q.shape != k.shape:

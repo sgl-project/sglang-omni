@@ -17,7 +17,7 @@ def make_model_config(
     architecture: str | None,
     quantization_config: object,
 ) -> SimpleNamespace:
-    """Build a minimal ``model_config`` stub for normalization tests."""
+    """Build a minimal model_config stub for normalization tests."""
     hf_config = SimpleNamespace(
         architectures=[architecture] if architecture is not None else [],
         quantization_config=quantization_config,
@@ -26,7 +26,7 @@ def make_model_config(
 
 
 class TestNeedsStageLocalNormalization:
-    """Tests for the ``needs_quant_config_normalization`` dispatch."""
+    """Tests for the needs_quant_config_normalization dispatch."""
 
     def test_true_for_underscore_variant(self) -> None:
         assert needs_quant_config_normalization({"quant_method": "auto_round"})

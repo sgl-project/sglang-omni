@@ -95,28 +95,29 @@ type meetingPlaybackViewState struct {
 const meetingLiveSegmentCap = 200
 
 type meetingDetailViewState struct {
-	ID             string                    `json:"id"`
-	Title          string                    `json:"title"`
-	Meta           string                    `json:"meta"`
-	Loading        bool                      `json:"loading"`
-	Error          string                    `json:"error"`
-	Correcting     bool                      `json:"correcting"`
-	Working        *meetingWork              `json:"working,omitempty"`
-	Answering      bool                      `json:"answering"`
-	CanUseLLM      bool                      `json:"can_use_llm"`
-	ShowMore       bool                      `json:"show_more"`
-	CanReprocess   bool                      `json:"can_reprocess"`
-	CanCorrect     bool                      `json:"can_correct"`
-	CanRevealAudio bool                      `json:"can_reveal_audio"`
-	CanContinue    bool                      `json:"can_continue"`
-	DeleteDisabled bool                      `json:"delete_disabled"`
-	HasTranscript  bool                      `json:"has_transcript"`
-	SpeakerHelp    bool                      `json:"speaker_help,omitempty"`
-	ReadingFont    string                    `json:"reading_font,omitempty"`
-	Summary        meetingSummaryViewState   `json:"summary"`
-	Chat           []meetingChatViewState    `json:"chat"`
-	Segments       []meetingSegmentViewState `json:"segments"`
-	Playback       meetingPlaybackViewState  `json:"playback"`
+	ID                 string                    `json:"id"`
+	Title              string                    `json:"title"`
+	Meta               string                    `json:"meta"`
+	Loading            bool                      `json:"loading"`
+	Error              string                    `json:"error"`
+	Correcting         bool                      `json:"correcting"`
+	Working            *meetingWork              `json:"working,omitempty"`
+	Answering          bool                      `json:"answering"`
+	CanUseLLM          bool                      `json:"can_use_llm"`
+	ShowMore           bool                      `json:"show_more"`
+	CanReprocess       bool                      `json:"can_reprocess"`
+	CanReprocessSpeech bool                      `json:"can_reprocess_speech,omitempty"`
+	CanCorrect         bool                      `json:"can_correct"`
+	CanRevealAudio     bool                      `json:"can_reveal_audio"`
+	CanContinue        bool                      `json:"can_continue"`
+	DeleteDisabled     bool                      `json:"delete_disabled"`
+	HasTranscript      bool                      `json:"has_transcript"`
+	SpeakerHelp        bool                      `json:"speaker_help,omitempty"`
+	ReadingFont        string                    `json:"reading_font,omitempty"`
+	Summary            meetingSummaryViewState   `json:"summary"`
+	Chat               []meetingChatViewState    `json:"chat"`
+	Segments           []meetingSegmentViewState `json:"segments"`
+	Playback           meetingPlaybackViewState  `json:"playback"`
 	// Voices are the numbered voices of the other side, for naming them.
 	Voices []meetingVoiceViewState `json:"voices,omitempty"`
 }
@@ -164,6 +165,9 @@ type meetingDetailStateInput struct {
 	AudioReady     bool
 	MTDInstalled   bool // MOSS labels remote speakers after the meeting.
 	ReadingFont    string
+	// OnNeuralEngine: meetings use the Neural Engine. Reprocess uses it too,
+	// and Reprocess with the speech model is offered (meeting_ane.go).
+	OnNeuralEngine bool
 	Playback       meetingPlaybackStateInput
 }
 
@@ -245,6 +249,7 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 			Available: input.AudioReady, Playing: input.Playback.Playing, Highlight: input.Playback.Highlight,
 		},
 	}
+	state.CanReprocessSpeech = state.CanReprocess && input.OnNeuralEngine
 	// The menu shows only with something in it.
 	state.ShowMore = state.CanReprocess || state.CanCorrect || state.CanRevealAudio
 	if !input.FinishingSince.IsZero() {

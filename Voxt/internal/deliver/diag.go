@@ -70,6 +70,8 @@ func (r Result) Diag() string {
 	switch {
 	case p.Kept:
 		b.WriteString(", the clipboard keeps the text")
+	case p.RestorePending:
+		b.WriteString(", clipboard restore pending")
 	case p.Restored:
 		b.WriteString(", clipboard restored")
 	case p.ClipboardTaken:

@@ -223,3 +223,23 @@ Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSR
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
+Power-saving meeting mode on the Neural Engine	L	TestMeetingANESetup	none
+Power-saving meeting mode on the Neural Engine	L	TestPowerSavingRow	none
+Power-saving meeting mode on the Neural Engine	L	TestMeetingDetailOffersSpeechModel	none
+Power-saving meeting mode on the Neural Engine	M	TestEvalANE	The download, Core ML's first compile and a real meeting's captions are checked by hand on a Mac
+Power-saving meeting mode on the Neural Engine	L	TestLiveCaptionsFollowSentencePieces	none
+Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingRunsOneSpeakerLabeller	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestSetModeKeepsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestLostSystemAudioKeepsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestReconnectedSystemAudioRejoinsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestMixerGoesOnAtOnceWithoutALostTrack	none
+Power-saving meeting mode ends the merged stream once when a pause and the end overlap	L	TestPauseAndFinishEndTheMergedStreamOnce	none
+Power-saving meeting mode reopens the merged stream after voxtnew-ane exits	L	TestLiveReopensAKeptStreamThatEnded	The open sentence when it exits is lost; the final pass has it unless Keep the live transcript is on
+Power-saving meeting mode keeps the merged stream across modes	L	TestMixerOnlyWaitsForTheModesTracks	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestMixerDropsATrackTheModeStops	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestLiveTellsAReopenedStreamItsChannels	none
+Power-saving meeting mode skips a channel without audio	L	TestChannels	none
+Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingSwitchWaitsForModel	none
+Power-saving meeting live text ends with its stream	L	TestMergedStreamEndClearsLiveText	none
+Power-saving meeting Keep the live transcript retries a refused save	L	TestKeepLiveRetriesAfterAConcurrentEdit	none
+Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none

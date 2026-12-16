@@ -74,9 +74,9 @@ def parse_cuda_visible_devices(value: str | None = None) -> list[int | str]:
 def narrow_visible_devices(
     visible: str | None, gpu_ids: Sequence[int], variable: str
 ) -> str:
-    """The ``variable`` value that exposes only ``gpu_ids``, in their order.
+    """The variable value that exposes only gpu_ids, in their order.
 
-    The ids index the devices that ``visible`` lists, or the physical
+    The ids index the devices that visible lists, or the physical
     devices when it is unset.
     """
     if not visible:

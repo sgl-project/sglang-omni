@@ -78,7 +78,7 @@ logger = logging.getLogger(__name__)
 def heard_prefix(
     progress: list[tuple[int, float]], heard_ms: float, text: str
 ) -> tuple[int, bool]:
-    """The characters of `text` up to the last sentence boundary whose audio ends at or before heard_ms, and whether the listener heard past it into text the cut drops."""
+    """The characters of text up to the last sentence boundary whose audio ends at or before heard_ms, and whether the listener heard past it into text the cut drops."""
     text_end, audio_ms = max(
         (
             (boundary, boundary_ms)
@@ -336,12 +336,12 @@ class Dialog(StreamComponent):
     Each final transcript opens the next turn with turn.queued. An utterance
     that arrives while a reply is running waits for the turn.done of that
     reply's turn, so history always alternates user and assistant. Speech
-    over a reply, or an `interrupt` control, ends the reply: the dialog
-    emits `interrupt` for the reply's turn to the nodes that take it as a
-    control and publishes `turn.interrupted`; `reply.progress` controls from
+    over a reply, or an interrupt control, ends the reply: the dialog
+    emits interrupt for the reply's turn to the nodes that take it as a
+    control and publishes turn.interrupted; reply.progress controls from
     the synthesizer tell it how much of the reply was spoken. The interrupted
     reply stays in the history only up to the last sentence whose audio the
-    graph delivered (`reply.delivered`), and a client `truncate` of that
+    graph delivered (reply.delivered), and a client truncate of that
     reply's turn moves the cut back to what the listener heard; from then on
     each cut is published as reply.heard. In a graph that sends audio, the
     next reply after an interrupted one begins once the delivered audio or a

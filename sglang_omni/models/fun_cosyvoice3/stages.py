@@ -28,7 +28,7 @@ from sglang.srt.utils import async_d2h, is_pin_memory_available
 from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 from x_transformers.x_transformers import apply_rotary_pos_emb
 
-# The libdevice pinning in `set_dit_compile_config` needs a private inductor
+# The libdevice pinning in set_dit_compile_config needs a private inductor
 # helper that only exists in torch builds linked against CUDA's libdevice.
 try:
     from torch._inductor.runtime.compile_tasks import _set_triton_libdevice_path
@@ -2608,7 +2608,7 @@ def create_vocoder_executor(
         # The model that compiles on NPU lets dynamo infer its dynamic dims.
         # This backbone marks batch and length itself, where inductor's
         # value-range analysis folds inf * 0 into nan and raises
-        # `Invalid NaN comparison`.
+        # Invalid NaN comparison.
         enable_dit_torch_compile = False
         logger.info(
             f"Fun-CosyVoice3 DiT stays eager on {device_obj}: the compiled "

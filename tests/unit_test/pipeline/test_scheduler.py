@@ -1801,7 +1801,7 @@ def test_upstream_abort_translation_emits_only_on_entry_rank() -> None:
 def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     """OmniScheduler overrides upstream run_batch, so it must count forwards
     itself; otherwise forward_ct stays 0 and the SGLANG_TEST_RETRACT_INTERVAL
-    gate (``forward_ct % INTERVAL == 0``) fires every step. One forward per
+    gate (forward_ct % INTERVAL == 0) fires every step. One forward per
     sync run_batch and per async launch; resolve does no forward.
     """
 

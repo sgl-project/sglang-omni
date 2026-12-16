@@ -60,7 +60,7 @@ def pack_padded_audio_features(
     feature_attention_mask: torch.Tensor,
     audio_feature_lengths: torch.Tensor,
 ) -> torch.Tensor:
-    """Concatenate each row's valid frames along time, giving ``[mel, sum(len)]``.
+    """Concatenate each row's valid frames along time, giving [mel, sum(len)].
 
     Note (wenyao): both mask sources here are prefix masks, which is what makes
     the slice path valid; an interior hole would need the gather instead.
