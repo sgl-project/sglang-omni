@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
@@ -15,8 +17,12 @@ type track struct {
 	job      string
 	audio    session.Audio
 	stopping bool
-	done     chan struct{} // closed once Record returned, its PCM is handled and its transcriber finished
-	settled  chan struct{} // closed after the track's reconnect decision has settled
+	done     chan struct{}            // closed once Record returned, its PCM is handled and its transcriber finished
+	settled  chan struct{}            // closed after the track's reconnect decision has settled
+	silero   bool                     // its live recognition has Silero, which decides Quiet (noteSpeech)
+	mixed    bool                     // its audio goes to the meeting's merged stream (mixer), under Manager.mu
+	floor    roomFloor                // Quiet without Silero (quiet.go), under Manager.mu
+	voice    atomic.Pointer[voiceRun] // the system capture can outlive a change of mode
 }
 
 func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio) *StartError {
@@ -39,16 +45,21 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	m.tracks[src] = tr
 	m.mu.Unlock()
 
-	tx, err := m.newTrackTranscriber(ctx, src, job)
+	tx, err := m.newTrackTranscriber(ctx, src, job, tr)
 	if err != nil { // the speech model, not the capture
 		m.mu.Lock()
-		delete(m.tracks, src)
+		if m.tracks[src] == tr { // not one a resume started meanwhile
+			delete(m.tracks, src)
+		}
 		m.mu.Unlock()
 		return &StartError{Source: src, Err: err, Guidance: GuidanceModel}
 	}
 	if tx != nil {
 		m.mu.Lock()
-		tx.owner = tr
+		if src == SourceSystem {
+			tr.voice.Store(m.speakerRunLocked())
+		}
+		tr.silero = tx.silero
 		m.mu.Unlock()
 	}
 
@@ -61,21 +72,32 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	go func() {
 		defer close(pumped)
 		for {
-			data, ok := pcm.pop()
+			chunk, ok := pcm.pop()
 			if !ok {
 				return
 			}
 			m.mu.Lock()
+			var mix *mixer
+			var end int64
 			if m.tracks[src] == tr && m.archive != nil {
-				_ = m.archive.Write(src, data)
+				_ = m.archive.WriteAt(src, chunk.data, chunk.hostMS)
+				end = m.archive.End(src)
+				if mix = m.mix; mix == nil && tx != nil {
+					tx.noteArchive(len(chunk.data), end)
+				}
 			}
 			m.mu.Unlock()
-			if tx != nil {
-				_ = tx.onPCM(ctx, data)
+			switch {
+			case mix != nil:
+				mix.add(src, chunk.data, end)
+			case tx != nil && tx.mix == nil:
+				_ = tx.onPCM(ctx, chunk.data)
 			}
 		}
 	}()
 	go func() {
+		var voiceMu sync.Mutex
+		var voiceBytes int64
 		_, err := audio.Record(ctx, job, proto.CaptureParams{}, func(ev session.AudioEvent) {
 			if ev.Started != nil {
 				select {
@@ -87,7 +109,17 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				if !m.timeline.acceptJob(src, ev.PCM.Job) {
 					return
 				}
-				pcm.push(ev.PCM.Data)
+				// Speaker input bypasses the ASR pump. Even a blocked Send
+				// cannot stop independent acoustic identity updates.
+				if src == SourceSystem && tx != nil {
+					voiceMu.Lock()
+					if voice := tr.voice.Load(); voice != nil {
+						voice.offer(tx.timeBase+time.Duration(voiceBytes)*time.Second/asr.BytesPerSecond, ev.PCM.Data)
+					}
+					voiceBytes += int64(len(ev.PCM.Data))
+					voiceMu.Unlock()
+				}
+				pcm.push(pcmChunk{data: ev.PCM.Data, hostMS: ev.PCM.HostMS})
 			}
 			if ev.Level != nil {
 				if !m.timeline.acceptJob(src, ev.Level.Job) {
@@ -103,6 +135,10 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				levels[src] = h[max(len(h)-session.Bars, 0):]
 				m.snap.Levels = levels
 				m.snap.Elapsed = m.timeline.Elapsed()
+				if tr := m.tracks[src]; tr != nil && !tr.silero && tr.floor.heard(m.snap.Elapsed, ev.Level.RMS) {
+					m.heard = m.snap.Elapsed // no Silero on this track: its level over the room's floor
+				}
+				m.snap.Quiet = max(m.snap.Elapsed-m.heard, 0)
 				m.mu.Unlock()
 				m.noteLevel(src, ev.Level.RMS)
 			}
@@ -121,6 +157,9 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 		m.mu.Lock()
 		lost := m.tracks[src] == tr && !tr.stopping
 		m.mu.Unlock()
+		if lost {
+			m.loseMixed(tr) // mix.go
+		}
 		if tx != nil {
 			finished := make(chan struct{})
 			go func() {
@@ -185,14 +224,20 @@ func (t *track) stop() {
 // goroutine; it never blocks push, as a dropped chunk is lost audio.
 type pcmQueue struct {
 	mu     sync.Mutex
-	chunks [][]byte
+	chunks []pcmChunk
 	closed bool
 	ready  chan struct{}
 }
 
 func newPCMQueue() *pcmQueue { return &pcmQueue{ready: make(chan struct{}, 1)} }
 
-func (q *pcmQueue) push(b []byte) {
+// pcmChunk is a capture.pcm frame's audio and capture time.
+type pcmChunk struct {
+	data   []byte
+	hostMS float64
+}
+
+func (q *pcmQueue) push(b pcmChunk) {
 	q.mu.Lock()
 	q.chunks = append(q.chunks, b)
 	q.mu.Unlock()
@@ -214,7 +259,7 @@ func (q *pcmQueue) wake() {
 }
 
 // pop waits for the next chunk; false once closed and drained.
-func (q *pcmQueue) pop() ([]byte, bool) {
+func (q *pcmQueue) pop() (pcmChunk, bool) {
 	for {
 		q.mu.Lock()
 		if len(q.chunks) > 0 {
@@ -226,7 +271,7 @@ func (q *pcmQueue) pop() ([]byte, bool) {
 		closed := q.closed
 		q.mu.Unlock()
 		if closed {
-			return nil, false
+			return pcmChunk{}, false
 		}
 		<-q.ready
 	}

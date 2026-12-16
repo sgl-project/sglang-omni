@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Generation budgets and streamed output."""
 
 import pytest
 import torch
@@ -9,7 +10,9 @@ from sglang_omni.models.dots_tts.request_builders import (
     build_sglang_dots_tts_request,
     build_stream_output,
 )
-from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.streaming_vocoder import vocoder_decode_stream_priority
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 
 def make_payload(state: DotsTTSState) -> StagePayload:
@@ -66,7 +69,7 @@ def test_prompt_schedule_requires_a_patch_after_regeneration() -> None:
         build_sglang_dots_tts_request(make_payload(state))
 
 
-def test_result_and_stream_use_pipeline_state(monkeypatch) -> None:
+def test_result_and_stream_use_pipeline_state(monkeypatch: pytest.MonkeyPatch) -> None:
     state = DotsTTSState(
         stream=True,
         generation_schedule=torch.tensor([[1, 99]]),
@@ -92,7 +95,41 @@ def test_result_and_stream_use_pipeline_state(monkeypatch) -> None:
         "chunk_id": 0,
     }
     restored = DotsTTSState.from_dict(payload.data)
+    assert data.state.generated_latents is patch
     assert restored.generated_latents.shape == (1, 4, 3)
     assert restored.prompt_tokens == 1
     assert restored.completion_tokens == 1
     assert restored.engine_time_s == 2.5
+
+
+@pytest.mark.accelerator
+def test_concatenated_latents_are_ready_before_serialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_cuda()
+    delay_cycles = 100_000_000
+    state = DotsTTSState(
+        generation_schedule=torch.tensor([[1, 99, 99]]),
+        audio_span_token_ids=[99],
+        vocab_size=128,
+    )
+    data = build_sglang_dots_tts_request(make_payload(state))
+    producer = torch.cuda.Stream()
+    decode_stream = torch.cuda.Stream(
+        priority=vocoder_decode_stream_priority(torch.cuda)
+    )
+    expected = torch.arange(24, dtype=torch.float32).reshape(1, 8, 3)
+    data.latent_patches = list(expected.cuda().chunk(2, dim=1))
+    producer.wait_stream(torch.cuda.current_stream())
+    monkeypatch.setattr(
+        "sglang_omni.models.dots_tts.request_builders.store_dots_tts_state",
+        lambda payload, state: payload,
+    )
+
+    with torch.cuda.stream(producer):
+        torch.cuda._sleep(delay_cycles)  # noqa: leading-underscore  # upstream name
+        apply_latent_result(data)
+    with torch.cuda.stream(decode_stream):
+        actual = data.state.generated_latents.cpu()
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

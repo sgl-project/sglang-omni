@@ -107,14 +107,14 @@ class SpeechReference(BaseModel):
 
 
 class OpenAISpeechSynthesizerConfig(ComponentConfig):
-    """Sentence-chunked `/v1/audio/speech` streaming PCM, one request per sentence.
+    """Sentence-chunked /v1/audio/speech streaming PCM, one request per sentence.
 
-    `language` is the service's language tag: empty leaves it to the
-    service, `auto` follows the language the recognizer heard from the
+    language is the service's language tag: empty leaves it to the
+    service, auto follows the language the recognizer heard from the
     user except in a sentence whose script contradicts it and carries most of
     it, which is tagged by its script, and any other name tags every sentence
-    without Chinese characters. Without a known user language `auto` tags by
-    script like `English`. A sentence tagged English reaches the service with
+    without Chinese characters. Without a known user language auto tags by
+    script like English. A sentence tagged English reaches the service with
     its numbers read out as words. supported_languages are the tags the
     service takes, Qwen3-TTS's by default; under language="auto" a dialog's
     language must be one of them. sentence_pause_ms of silence goes before
@@ -149,7 +149,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
 class TurnSpeaker(Replier):
     """Speaks each reply's text deltas as they stream and ends the turn after its audio.
 
-    `speak_reply` turns one reply's deltas into emitted audio; an `interrupt`
+    speak_reply turns one reply's deltas into emitted audio; an interrupt
     control of that turn cancels it and the rest of the reply's text is dropped.
     A tool_call chunk holds one speech of its own turn as a whole: its text is
     emitted as a text delta for the nodes that follow the spoken words, and a
@@ -378,6 +378,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             "voice": self.config.voice,
             "input": sentence,
             "response_format": "pcm",
+            "sample_rate": self.sample_rate_hz,
             "stream": True,
         }
         if language is not None:

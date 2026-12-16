@@ -3,20 +3,20 @@
 
 Factory kwargs for a stage come from exactly two sources:
 
-* :meth:`PipelineConfig.stage_factory_kwargs` — wiring the pipeline author
+* PipelineConfig.stage_factory_kwargs — wiring the pipeline author
   passes to the factory in code. Not a configuration path.
-* the stage's typed consumer groups — ``factory.*`` fields pass through
-  under their own names, and the set keys of ``engine.*`` travel together
-  as one ``server_args_overrides`` mapping. Every set value
+* the stage's typed consumer groups — factory.* fields pass through
+  under their own names, and the set keys of engine.* travel together
+  as one server_args_overrides mapping. Every set value
   is passed to the factory; a factory that does not declare the parameter is
   an error, because the value the user set would otherwise be dropped on the
   floor.
 
 The parent process resolves both without importing the factory; the stage
 worker overlays them against the factory's signature just before calling it
-(:func:`apply_typed_stage_kwargs`), and injects the standard placement
+(apply_typed_stage_kwargs), and injects the standard placement
 kwargs only when the factory declares them
-(:func:`resolve_factory_signature_args`).
+(resolve_factory_signature_args).
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Mapping
 
+from sglang_omni.config.path import ConfigPath
 from sglang_omni.config.schema import (
     PLACEMENT_OWNED_FACTORY_KWARGS,
     PipelineConfig,
@@ -34,8 +35,8 @@ from sglang_omni.config.schema import (
 from sglang_omni.utils.imports import import_string
 
 # Kwargs owned by placement and process construction. They are injected from
-# ``factory_arg_defaults`` (and only when the factory declares them), so a
-# pipeline author returning them from ``stage_factory_kwargs`` would fight
+# factory_arg_defaults (and only when the factory declares them), so a
+# pipeline author returning them from stage_factory_kwargs would fight
 # the launch planner. Config-file writes are rejected earlier, at
 # PipelineConfig validation.
 _PLACEMENT_OWNED_KWARGS = PLACEMENT_OWNED_FACTORY_KWARGS
@@ -64,10 +65,10 @@ def resolve_stage_factory_kwargs(
 def resolve_stage_typed_kwargs(stage_cfg: StageConfig) -> dict[str, object]:
     """Return the stage's set group values, keyed by factory kwarg.
 
-    ``factory.*`` entries pass through under their own names -- declared
+    factory.* entries pass through under their own names -- declared
     fields when set, and free-form keys always, because writing one is
-    itself the intent. The set keys of ``engine.*`` travel together as one
-    ``server_args_overrides`` mapping.
+    itself the intent. The set keys of engine.* travel together as one
+    server_args_overrides mapping.
     """
 
     out: dict[str, object] = {}
@@ -81,6 +82,14 @@ def resolve_stage_typed_kwargs(stage_cfg: StageConfig) -> dict[str, object]:
     out.update(group.model_extra or {})
     if stage_cfg.engine is not None:
         server_args_overrides = stage_cfg.engine.overrides()
+        _, replica_id = parse_replica_instance_name(stage_cfg.name)
+        if replica_id is not None and server_args_overrides.get("enable_metrics"):
+            server_args_overrides["extra_metric_labels"] = {
+                **(server_args_overrides.get("extra_metric_labels") or {}),
+                "stage_replica": str(replica_id),
+            }
+        else:
+            pass
         if server_args_overrides:
             out["server_args_overrides"] = server_args_overrides
         else:
@@ -98,6 +107,20 @@ def typed_stage_kwarg_path(name: str) -> str:
     else:
         pass
     return f"factory.{name}"
+
+
+def merge_stage_factory_kwargs(
+    kwargs: Mapping[str, object], typed_kwargs: Mapping[str, object]
+) -> dict[str, object]:
+    """Overlay stage settings on author defaults, merging server overrides by key."""
+    merged = {**kwargs, **typed_kwargs}
+    defaults = kwargs.get("server_args_overrides")
+    overrides = typed_kwargs.get("server_args_overrides")
+    if isinstance(defaults, Mapping) and isinstance(overrides, Mapping):
+        merged["server_args_overrides"] = {**defaults, **overrides}
+    else:
+        pass
+    return merged
 
 
 def apply_typed_stage_kwargs(
@@ -120,8 +143,7 @@ def apply_typed_stage_kwargs(
         for parameter in parameters.values()
     )
 
-    out = dict(kwargs)
-    for name, value in typed_kwargs.items():
+    for name in typed_kwargs:
         if name not in parameters and not accepts_any_kwarg:
             raise ValueError(
                 f"Stage {stage_name!r} sets {typed_stage_kwarg_path(name)} "
@@ -131,19 +153,7 @@ def apply_typed_stage_kwargs(
             )
         else:
             pass
-        if (
-            name == "server_args_overrides"
-            and isinstance(value, Mapping)
-            and isinstance(current := out.get(name), Mapping)
-        ):
-            merged = dict(current)
-            merged.update(value)
-            out[name] = merged
-            continue
-        else:
-            pass
-        out[name] = value
-    return out
+    return merge_stage_factory_kwargs(kwargs, typed_kwargs)
 
 
 def resolve_stage_factory_arg_defaults(
@@ -273,3 +283,33 @@ def resolve_primary_gpu_id(
     else:
         pass
     return int(placement)
+
+
+def apply_engine_writes(
+    pipeline_config: PipelineConfig, writes: dict[str, object]
+) -> PipelineConfig:
+    """Apply derived dotted-path writes through ConfigPath and re-validate."""
+    if not writes:
+        return pipeline_config
+    else:
+        pass
+    config_cls = type(pipeline_config)
+    data = pipeline_config.model_dump()
+    for path_text, value in writes.items():
+        ConfigPath.parse(path_text, config_cls).write(data, value)
+    return config_cls(**data)
+
+
+def metrics_label_engine_writes(pipeline_config: PipelineConfig) -> dict[str, object]:
+    """Label each engine stage that exports metrics with its stage name, as dotted-path writes."""
+    # note (wilsonzheng0327): SGLang labels a scheduler's series by model path and rank, so
+    # two stages of one model (a thinker and its talker) would overwrite each other. The
+    # stage name is written last, so a shared custom label cannot merge them again.
+    return {
+        f"stages.{stage.name}.engine.extra_metric_labels": {
+            **(stage.engine.overrides().get("extra_metric_labels") or {}),
+            "stage": stage.name,
+        }
+        for stage in pipeline_config.stages
+        if stage.engine is not None and stage.engine.overrides().get("enable_metrics")
+    }

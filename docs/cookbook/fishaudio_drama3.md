@@ -176,6 +176,8 @@ Add `"stream": true` and `"response_format": "pcm"` to either request above to r
 
 For many streams at once, see [High Concurrency](fishaudio_drama3/tuning.md#high-concurrency); under sustained load, the opt-in [incremental streaming codec](fishaudio_drama3/tuning.md#incremental-streaming-codec) reuses each stream's decoder state.
 
+In a voice conversation, the streaming cascade profile `qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool` speaks each reply with Drama 3; see {ref}`Fish Audio Drama 3 as the speech model <fish-audio-drama-3-as-the-speech-model>`.
+
 ## Common options
 
 Shared fields such as `input`, `response_format`, `stream` and the sampling controls are described in [Request Parameters](../basic_usage/tts.md#request-parameters). Drama 3 applies these defaults and model-specific fields:
@@ -200,7 +202,7 @@ Engine-side defaults, such as CUDA graphs, Triton sampling and vocoder placement
 - **Attention backend.** Only `triton`; any other `--tts_engine.engine.attention_backend` stops startup.
 - **Reference audio length.** Each reference given as audio may be at most 60 seconds long; a longer one fails the request with HTTP 400 before it is encoded. Raise the limit with `--preprocessing.factory.max_reference_audio_seconds` and the preprocessing reserve with it; see [Reference Audio Length](fishaudio_drama3/reference.md#reference-audio-length).
 - **Prompt length.** A prompt may have at most 8192 rows, counting the text tokens and about 21.5 rows per second of reference audio. A longer one fails with HTTP 400. Change the cap with `--tts_engine.factory.max_prompt_rows`; see [Prompt Length](fishaudio_drama3/reference.md#prompt-length).
-- **Hopper-only kernels.** The fastest sampling and decoder kernels run only on H100 and H200 class GPUs (compute capability 9.0). Other GPUs use the standard PyTorch sampler and decoder layers instead, and the startup log says which path is in use. See [Kernel fallbacks](fishaudio_drama3/tuning.md#kernel-fallbacks).
+- **Validated kernel architectures.** The fastest sampling and decoder kernels run on Hopper (compute capability 9.0) and RTX Blackwell (compute capability 12.0) GPUs. Other GPUs use the standard PyTorch sampler and decoder layers instead, and the startup log says which path is in use. See [Kernel fallbacks](fishaudio_drama3/tuning.md#kernel-fallbacks).
 - **Request `seed`.** Not supported; the server refuses a request that sets it.
 - **Native MLX server.** Reference audio only as base64 WAV, at most 4 references of 30 s together, one request at a time. See [Platform deployment](fishaudio_drama3/platforms.md).
 

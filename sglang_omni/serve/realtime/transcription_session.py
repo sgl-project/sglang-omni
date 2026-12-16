@@ -575,7 +575,7 @@ class RealtimeTranscriptionSession:
         """Bound the buffer while server VAD holds no active speech turn.
 
         Audio that arrives between turns is silence the model never decodes
-        and that :meth:`_queue_final` never drains. Retaining only the VAD
+        and that _queue_final never drains. Retaining only the VAD
         prefix padding (plus a frame of slack for audio the VAD has not
         consumed yet) keeps a long silent stretch from growing the buffer
         into BufferOverflow.

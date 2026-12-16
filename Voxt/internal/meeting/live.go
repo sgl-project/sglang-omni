@@ -11,6 +11,7 @@ import (
 const (
 	maxStreamLiveAge  = 10 * time.Minute
 	stalePartialLive  = 30 * time.Second
+	phraseStartHold   = 2 * time.Second
 	defaultLiveRateHz = 16000
 )
 
@@ -22,6 +23,19 @@ type Live struct {
 	Speech   *Speech
 	Source   Source
 	OnCommit func(Segment)
+	// OnPiece gets the stream's final text as lines, the way dictation
+	// gets a long recording's (asr.EventPiece): each piece's new text over
+	// the audio it covers, then the rest when the stream ends. A stream
+	// that ends without its rest (it looped) leaves a gap.
+	OnPiece func(Segment)
+	// PieceCommits: captions commit at stream pieces, not at pauses
+	// (TrackASR.SentencePieces). Partials re-recognise the whole open
+	// sentence and may reword it, so committing at pauses could repeat text.
+	PieceCommits bool
+	// KeepStream: never reopen the stream for age or stale partials (a
+	// merged stream, which voxtnew-ane cuts into sentences itself), only
+	// once it ended by itself (voxtnew-ane exited).
+	KeepStream bool
 
 	committer   Committer
 	stream      asr.Stream
@@ -30,11 +44,39 @@ type Live struct {
 	lastPartial time.Time
 	gotPartial  bool
 	rotateDue   bool
+	wasSpeaking bool
 	// lang is the language the last Final heard, for the next stream when
 	// Req has no hint: its live text then stays in the meeting's language (#3981).
 	lang string
-	// reopen: a rotation's Open failed; the next Push tries again.
-	reopen bool
+	// reopen: a rotation's Open failed, or a kept stream ended; a Push from
+	// reopenAt on tries again. ended counts kept streams that ended in a row
+	// without saying anything.
+	reopen   bool
+	reopenAt time.Time
+	ended    int
+	// streamAt is where the stream starts on the track; pieceText and
+	// pieceEnd are its pieces' text so far and where they end.
+	streamAt  time.Duration
+	pieceText string
+	pieceEnd  time.Duration
+	// liveSpeaker is the speaker of the open sentence, from the latest
+	// stereo partial ("": unknown).
+	liveSpeaker string
+	// channels: which channels of a stereo stream carry audio (SetChannels); nil: both.
+	channels *[2]bool
+}
+
+// SetChannels tells the stereo stream which channels carry audio
+// (asr.ChannelSetter); a reopened stream is told again.
+func (l *Live) SetChannels(mic, system bool) {
+	l.channels = &[2]bool{mic, system}
+	l.tellChannels()
+}
+
+func (l *Live) tellChannels() {
+	if cs, ok := l.stream.(asr.ChannelSetter); ok && l.channels != nil {
+		_ = cs.SetChannels(l.channels[0], l.channels[1])
+	}
 }
 
 // Open starts the first recognition stream.
@@ -65,32 +107,64 @@ func (l *Live) open(ctx context.Context) error {
 		return err
 	}
 	l.stream, l.streamOpen = st, l.Clock()
+	l.streamAt, l.pieceText, l.pieceEnd = l.timeline, "", l.timeline
 	l.gotPartial, l.lastPartial, l.rotateDue = false, time.Time{}, false
+	l.tellChannels()
 	return nil
 }
 
 // Push sends PCM, drains ASR events, and may commit segments or rotate the stream.
-func (l *Live) Push(ctx context.Context, pcm []byte) error {
+func (l *Live) Push(ctx context.Context, pcm []byte) error { return l.push(ctx, pcm, pcm) }
+
+// PushStereo sends stereo audio to a stereo stream (asr Stereo). mono is
+// the mix; the speech detector and the timeline use it.
+func (l *Live) PushStereo(ctx context.Context, stereo, mono []byte) error {
+	return l.push(ctx, stereo, mono)
+}
+
+func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 	if l.stream == nil {
 		if !l.reopen {
 			return nil
 		}
-		if err := l.open(ctx); err != nil {
+		if l.KeepStream {
+			if !l.reopenKept(ctx, pcm) { // live_keep.go
+				return nil
+			}
+		} else if err := l.open(ctx); err != nil {
 			return err
 		}
 	}
-	if err := l.stream.Send(pcm); err != nil {
+	if err := l.stream.Send(send); err != nil {
+		if l.KeepStream { // its process is gone
+			l.lose()
+			l.pass(pcm)
+			return nil
+		}
 		return err
 	}
+	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)
-	l.drainEvents()
-	speaking, silence := l.Speech.Push(pcm)
-	if !speaking && l.committer.Live() == "" {
-		// Nothing said since the last commit: the next phrase starts after
-		// this silence, not at that commit (11-15: a reply that came 20 s
-		// later sorted before the line it answered).
-		l.committer.BeginPhrase(l.timeline)
+	if l.drainEvents() && l.KeepStream {
+		l.lose()
 	}
+	speaking, silence := l.Speech.Push(pcm)
+	if l.committer.Live() == "" {
+		if speaking && !l.wasSpeaking {
+			// Follow the onset of the latest speech run so repeated no-text
+			// VAD blips (typing, music) do not pin phraseStart at the first one.
+			l.committer.BeginPhrase(max(prevTimeline, l.committer.phraseStart))
+		} else if !speaking && (!l.Speech.SpokeSince(l.committer.phraseStart) || silence >= phraseStartHold) {
+			// Nothing said since the last commit, or a VAD-positive blip (cough,
+			// laugh, click) produced no partial within phraseStartHold: advance
+			// phraseStart past the silence so a later reply keeps its real start
+			// time (11-15) instead of pinning at the blip or triggering an early
+			// 8 s cut. Keep phraseStart briefly while a slower model's partial is
+			// still in flight.
+			l.committer.BeginPhrase(l.timeline)
+		}
+	}
+	l.wasSpeaking = speaking
 	if tail := l.committer.Live(); collapseLoops(tail) != tail {
 		// The model loops (#3981): commit the text once and restart it, so the
 		// loop does not run on into the next segments.
@@ -99,15 +173,16 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 		}
 		return l.rotate(ctx, true, false)
 	}
-	if l.stalePartial(speaking) {
+	if !l.KeepStream && l.stalePartial(speaking) {
 		return l.rotate(ctx, true, true)
 	}
-	if l.Clock().Sub(l.streamOpen) >= maxStreamLiveAge {
+	if !l.KeepStream && l.Clock().Sub(l.streamOpen) >= maxStreamLiveAge {
 		l.rotateDue = true
 	}
-	seg, ok := l.committer.Tick(l.timeline, silence)
-	if ok {
-		l.emit(seg)
+	if !l.PieceCommits {
+		if seg, ok := l.committer.Tick(l.timeline, silence); ok {
+			l.emit(seg)
+		}
 	}
 	if l.rotateDue {
 		return l.rotate(ctx, false, true)
@@ -133,6 +208,8 @@ func (l *Live) finishStream(st asr.Stream, commit bool) error {
 		switch ev.Kind {
 		case asr.EventPartial:
 			l.committer.Partial(ev.Text)
+		case asr.EventPiece:
+			l.piece(ev.Text, l.streamAt+ev.Result.Duration, ev.Result.Segments)
 		case asr.EventFinal:
 			if ev.Result.Lang != "" {
 				l.lang = ev.Result.Lang
@@ -140,6 +217,7 @@ func (l *Live) finishStream(st asr.Stream, commit bool) error {
 			if !commit {
 				continue
 			}
+			l.piece(ev.Text, l.timeline, nil)
 			if seg, ok := l.committer.Final(ev.Text, l.timeline); ok {
 				l.emit(seg)
 			}
@@ -171,23 +249,32 @@ func (l *Live) rotate(ctx context.Context, immediate, commitFinal bool) error {
 	return nil
 }
 
-func (l *Live) drainEvents() {
+// drainEvents handles the stream's events so far; true when it ended by
+// itself (an error, or the process exited).
+func (l *Live) drainEvents() bool {
 	for {
 		select {
 		case ev, ok := <-l.stream.Events():
 			if !ok {
-				return
+				return true
 			}
 			switch ev.Kind {
 			case asr.EventPartial:
 				l.committer.Partial(ev.Text)
+				if len(ev.Result.Segments) > 0 {
+					l.liveSpeaker = ev.Result.Segments[0].Speaker
+				}
 				l.lastPartial = l.Clock()
 				l.gotPartial = true
+				l.ended = 0
+			case asr.EventPiece:
+				l.piece(ev.Text, l.streamAt+ev.Result.Duration, ev.Result.Segments)
+				l.ended = 0
 			case asr.EventFinal, asr.EventError:
-				return
+				return true
 			}
 		default:
-			return
+			return false
 		}
 	}
 }
@@ -208,26 +295,79 @@ func (l *Live) stalePartial(speaking bool) bool {
 // silenceWordsMax is the longest text taken for the model's words for silence.
 const silenceWordsMax = 12
 
+// unsaid says whether seg's words are the model's for silence ("在" on a
+// quiet system track, 11-15, or fabricated credits/gibberish on noise,
+// #4683): no speech since the phrase began, nothing was said. With
+// energy-only fallback, longer text stays so a missed quiet speaker is not
+// dropped.
+func (l *Live) unsaid(seg Segment) bool {
+	return l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax)
+}
+
 func (l *Live) emit(seg Segment) {
-	if l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax {
-		// The model's words for silence ("在" on a quiet system track,
-		// 11-15): no speech since the phrase began, nothing was said.
-		// shortcut: longer text is kept, since the VAD may have missed a quiet speaker.
+	if l.unsaid(seg) {
 		return
 	}
-	seg.Source = l.Source
+	if seg.Source == "" {
+		seg.Source = l.Source
+	}
 	if l.OnCommit != nil {
 		l.OnCommit(seg)
 	}
 }
 
+// piece hands OnPiece the text after the pieces so far, from where they
+// end to end; nothing when the text no longer starts with theirs. Words
+// over silence (unsaid) go as an empty piece: the audio is done, no line.
+// A stereo piece carries its speaker; a "me" piece gets Source SourceMic.
+func (l *Live) piece(text string, end time.Duration, speakers []asr.SpeakerSegment) {
+	rest, ok := strings.CutPrefix(text, l.pieceText)
+	if !ok || end < l.pieceEnd {
+		return
+	}
+	seg := Segment{Source: l.Source, Start: l.pieceEnd, End: end, Text: strings.TrimSpace(rest), Final: true}
+	if len(speakers) > 0 {
+		seg.Speaker = speakers[0].Speaker
+		if seg.Speaker == "me" {
+			seg.Source = SourceMic
+		}
+	}
+	if l.unsaid(seg) {
+		seg.Text = ""
+	}
+	l.pieceText, l.pieceEnd = text, end
+	if l.PieceCommits {
+		if line, ok := l.committer.Piece(text, seg.Start, end); ok {
+			line.Source, line.Speaker = seg.Source, seg.Speaker
+			l.emit(line)
+		}
+	}
+	if l.OnPiece != nil {
+		l.OnPiece(seg)
+	}
+}
+
 func (l *Live) LiveText() string {
+	if l.Speech != nil && !l.Speech.SpokeSince(l.committer.phraseStart) {
+		return ""
+	}
 	return l.committer.Live()
 }
+
+// LiveSpeaker is the speaker of the live text ("me", "s1"…; "": unknown).
+func (l *Live) LiveSpeaker() string { return l.liveSpeaker }
 
 func (l *Live) sampleRate() int {
 	if l.Req.SampleRate > 0 {
 		return l.Req.SampleRate
 	}
 	return defaultLiveRateHz
+}
+
+// spoke is when its speech detector last heard speech (-1: never).
+func (l *Live) spoke() time.Duration {
+	if l.Speech == nil || !l.Speech.hasSpeech {
+		return -1
+	}
+	return l.Speech.lastSpeech
 }

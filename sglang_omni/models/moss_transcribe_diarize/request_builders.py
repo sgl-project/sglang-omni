@@ -34,6 +34,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.utils.audio import audio_item_identity
 
 logger = logging.getLogger(__name__)
 
@@ -100,8 +101,8 @@ def only_audio(value: object) -> object:
 
 def audio_source_from_payload(payload: StagePayload) -> object:
     """Extended source resolver: MOSS accepts more sources than the shared
-    default (``audio_data``, single-item ``audios`` lists, metadata fallbacks,
-    and ``{"data"|"path"|"url": ...}`` dict entries)."""
+    default (audio_data, single-item audios lists, metadata fallbacks,
+    and {"data"|"path"|"url": ...} dict entries)."""
     inputs = payload.request.inputs
     if isinstance(inputs, dict):
         for key in ("audio_bytes", "bytes", "file", "audio_data"):
@@ -413,7 +414,6 @@ def make_moss_transcribe_diarize_scheduler_adapters(
     duration_scaled_default: bool = True,
     audio_encoder_service: BatchedAudioEncoderService | None = None,
     enable_trimmed_fbank: bool = True,
-    speculative_reserve_tokens: int = 0,
 ) -> tuple[
     Callable[[StagePayload], MossTranscribeDiarizeRequestData],
     Callable[[MossTranscribeDiarizeRequestData], StagePayload],
@@ -517,7 +517,6 @@ def make_moss_transcribe_diarize_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "audio_feature_lengths": audio_feature_lengths,
@@ -525,7 +524,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 "audio_fingerprint": fingerprint,
             },
         )
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         audio_item.offsets = offsets
 
         if audio_encoder_service is not None:
@@ -606,20 +605,6 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 )
         else:
             request_max_new_tokens = max_new_tokens
-        if speculative_reserve_tokens > 0:
-            # note (wilsonzheng0327): without a draft the scheduler clamps a budget past the context; with one it would refuse it for leaving no reserve, so every budget leaves that reserve here.
-            request_max_new_tokens = max(
-                1,
-                min(
-                    request_max_new_tokens,
-                    context_length
-                    - 1
-                    - len(padded_input_ids)
-                    - speculative_reserve_tokens,
-                ),
-            )
-        else:
-            pass
         sampling_params = SamplingParams(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,

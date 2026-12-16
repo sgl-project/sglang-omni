@@ -2,10 +2,10 @@
 """Higgs TTS multi-codebook sampler — two parallel implementations of
 the same delay/EOC state machine:
 
-- ``step`` / ``HiggsSamplerState``: per-row, Python control flow.
+- step / HiggsSamplerState: per-row, Python control flow.
   Reference / test oracle.
-- ``batched_step`` / ``batched_step_direct`` / ``HiggsBatchedSamplerState``:
-  batched, ``torch.where``-vectorised, CUDA-Graph-friendly. Production.
+- batched_step / batched_step_direct / HiggsBatchedSamplerState:
+  batched, torch.where-vectorised, CUDA-Graph-friendly. Production.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from sglang_omni.platforms import current_platform
 # torch.multinomial path, so unseeded decode is byte-identical to before.
 NO_SEED = -1
 
-# Sentinel returned by ``step`` after ``generation_done``; engine treats as stop.
+# Sentinel returned by step after generation_done; engine treats as stop.
 STOP_CODE = -1
 
 # CG-baked top-k upper bound = full codec vocab, so the default value is a no-op filter.
@@ -31,12 +31,12 @@ K_MAX = 1026
 
 
 def resolve_renorm_kernels():
-    """Return ``(top_k_renorm, top_p_renorm)`` callables for this platform.
+    """Return (top_k_renorm, top_p_renorm) callables for this platform.
 
-    CUDA uses the fused ``sgl_kernel`` kernels to avoid a full-vocab
-    ``torch.sort`` in decode. Ascend NPU has no fused renorm kernels so it
-    falls back to the pure-torch implementations in ``npu_fallback.py``;
-    the same fallback serves any other platform without ``sgl_kernel``.
+    CUDA uses the fused sgl_kernel kernels to avoid a full-vocab
+    torch.sort in decode. Ascend NPU has no fused renorm kernels so it
+    falls back to the pure-torch implementations in npu_fallback.py;
+    the same fallback serves any other platform without sgl_kernel.
     """
     if current_platform.device_type == "cuda":
         from sgl_kernel import top_k_renorm_prob, top_p_renorm_prob
@@ -65,18 +65,18 @@ class HiggsSamplerState:
 
 
 class HiggsBatchedSamplerState:
-    """Per-request sampler state stored as ``[max_bs, ...]`` GPU tensors.
+    """Per-request sampler state stored as [max_bs, ...] GPU tensors.
 
-    Per-row meaning (matches :class:`HiggsSamplerState`):
+    Per-row meaning (matches HiggsSamplerState):
 
-    - ``delay_count[i]``: how many AR steps row ``i`` has produced so far.
-      While ``delay_count < num_codebooks`` we're in the delay window.
-    - ``eoc_countdown[i]``: ``-1`` when cb0 hasn't emitted EOC yet, else
-      remaining wind-down steps. Once it hits ``0`` we set
-      ``generation_done[i] = True``.
-    - ``generation_done[i]``: terminal flag; the model runner reads this
-      back each step and sets ``Req.finished_reason``.
-    - ``last_codes[i]``: last sampled multi-codebook row, used by the
+    - delay_count[i]: how many AR steps row i has produced so far.
+      While delay_count < num_codebooks we're in the delay window.
+    - eoc_countdown[i]: -1 when cb0 hasn't emitted EOC yet, else
+      remaining wind-down steps. Once it hits 0 we set
+      generation_done[i] = True.
+    - generation_done[i]: terminal flag; the model runner reads this
+      back each step and sets Req.finished_reason.
+    - last_codes[i]: last sampled multi-codebook row, used by the
       model's decode-step input overlay.
     """
 
@@ -108,8 +108,8 @@ class HiggsBatchedSamplerState:
             dtype=torch.long,
             device=self.device,
         )
-        # Per-request seed (``NO_SEED`` = unseeded) and monotonic AR step, used
-        # to seed each ``(step, codebook)`` draw reproducibly.
+        # Per-request seed (NO_SEED = unseeded) and monotonic AR step, used
+        # to seed each (step, codebook) draw reproducibly.
         self.seeds = torch.full(
             (self.max_batch_size,), NO_SEED, dtype=torch.long, device=self.device
         )
@@ -122,7 +122,7 @@ class HiggsBatchedSamplerState:
         self.reset_row(0)
 
     def reset_row(self, row: int) -> None:
-        """Wipe row ``row`` so the next owner can't read stale state."""
+        """Wipe row row so the next owner can't read stale state."""
         if reset_sampler_row(
             self.delay_count,
             self.eoc_countdown,
@@ -144,8 +144,8 @@ class HiggsBatchedSamplerState:
         self.step_count[row] = 0
 
     def view_row(self, row: int) -> HiggsSamplerState:
-        """Materialise row ``row`` as a per-request :class:`HiggsSamplerState`.
-        ``last_codes`` is ``None`` while ``delay_count == 0`` (never sampled).
+        """Materialise row row as a per-request HiggsSamplerState.
+        last_codes is None while delay_count == 0 (never sampled).
         """
         delay = int(self.delay_count[row].item())
         eoc = int(self.eoc_countdown[row].item())
@@ -158,7 +158,7 @@ class HiggsBatchedSamplerState:
         )
 
     def write_row(self, row: int, state: HiggsSamplerState) -> None:
-        """Commit a per-row :class:`HiggsSamplerState` back to the pool."""
+        """Commit a per-row HiggsSamplerState back to the pool."""
         self.delay_count[row] = state.delay_count
         self.eoc_countdown[row] = (
             -1 if state.eoc_countdown is None else state.eoc_countdown
@@ -224,16 +224,16 @@ def step(
 ) -> torch.Tensor:
     """Run one AR step of the multi-codebook sampler.
 
-    Mutates ``state`` in place.
+    Mutates state in place.
 
     Args:
-        logits_NV: Model logits for this step, shape ``[N, V_codebook]``.
-        state: Per-request :class:`HiggsSamplerState`. Must have
-            ``state.num_codebooks == N``.
+        logits_NV: Model logits for this step, shape [N, V_codebook].
+        state: Per-request HiggsSamplerState. Must have
+            state.num_codebooks == N.
 
     Returns:
-        Sampled codes of shape ``[N]``. If the request has already finished,
-        returns a tensor of :data:`STOP_CODE` (``-1``) sentinels.
+        Sampled codes of shape [N]. If the request has already finished,
+        returns a tensor of STOP_CODE (-1) sentinels.
     """
     N = state.num_codebooks
     if logits_NV.ndim != 2 or logits_NV.shape[0] != N:
@@ -293,15 +293,15 @@ def sample_independent_batched(
     seeds_B: torch.Tensor | None = None,
     step_B: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Batched ``[B, N, V] → [B, N]`` sampler.
+    """Batched [B, N, V] → [B, N] sampler.
 
-    Greedy rows short-circuit to ``argmax`` over the raw logits — mirroring the
-    per-row :func:`_sample_independent` — so they are RNG-free and reproducible.
-    A row is greedy when ``temperature <= _GREEDY_TEMP_THRESHOLD`` (or
-    ``top_k == 1``). Without this, multinomial on the near-one-hot distribution
-    that ``temperature≈0`` produces breaks near-ties differently run-to-run,
-    making ``temperature=0`` decode non-deterministic. The selection is
-    branchless (compute both, then ``torch.where``) because this runs inside the
+    Greedy rows short-circuit to argmax over the raw logits — mirroring the
+    per-row _sample_independent — so they are RNG-free and reproducible.
+    A row is greedy when temperature <= _GREEDY_TEMP_THRESHOLD (or
+    top_k == 1). Without this, multinomial on the near-one-hot distribution
+    that temperature≈0 produces breaks near-ties differently run-to-run,
+    making temperature=0 decode non-deterministic. The selection is
+    branchless (compute both, then torch.where) because this runs inside the
     captured CUDA graph, where data-dependent host control flow is illegal.
     """
     B, N, V = logits_BNV.shape
@@ -368,7 +368,7 @@ def selected_token_logprobs(
     temperature: torch.Tensor,
     top_k_buf: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Selected-action log-prob ``[B, N]`` of the sampled codes"""
+    """Selected-action log-prob [B, N] of the sampled codes"""
     B = logits_BNV.shape[0]
     logits = logits_BNV.float()
 
@@ -397,11 +397,11 @@ def batched_step(
     boc_id: int = BOC_ID,
     eoc_id: int = EOC_ID,
 ) -> torch.Tensor:
-    """Eager-path wrapper: gather pool state by ``row_indices``, call
-    :func:`batched_step_direct`, scatter the new state back. Done rows
-    return :data:`STOP_CODE` with state untouched.
+    """Eager-path wrapper: gather pool state by row_indices, call
+    batched_step_direct, scatter the new state back. Done rows
+    return STOP_CODE with state untouched.
 
-    Returns ``out_codes``.
+    Returns out_codes.
     """
     delay_count = state.delay_count[row_indices]
     eoc_countdown = state.eoc_countdown[row_indices]
@@ -463,12 +463,12 @@ def batched_step_direct(
     torch.Tensor,
     torch.Tensor,
 ]:
-    """CG-friendly state machine: state in/out as direct ``[B, ...]`` tensors,
-    no ``state``/``row_indices`` indirection. Caller persists the returned
-    new state. See :func:`batched_step` for arg semantics.
+    """CG-friendly state machine: state in/out as direct [B, ...] tensors,
+    no state/row_indices indirection. Caller persists the returned
+    new state. See batched_step for arg semantics.
 
-    ``seeds``/``step_count`` (both ``[B]``) make seeded rows reproducible; the
-    returned ``new_step_count`` advances active rows for the next step.
+    seeds/step_count (both [B]) make seeded rows reproducible; the
+    returned new_step_count advances active rows for the next step.
     """
     B, N, _ = logits_BNV.shape
     device = logits_BNV.device

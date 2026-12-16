@@ -34,7 +34,7 @@ from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
 from sglang_omni.proto.session import SessionLimits
 from sglang_omni.serve.launcher import PipelineUvicornServer, launch_server, run_server
-from sglang_omni.serve.openai_api import create_app
+from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
@@ -187,6 +187,7 @@ def test_timeout_configuration_reaches_served_capabilities(
     assert result.exit_code == 0, result.output
 
     async def check_capabilities(server: PipelineUvicornServer) -> None:
+        server.config.app.state.server_status = ServerStatus.UP
         with TestClient(server.config.app) as client:
             response = client.get("/v1/realtime/capabilities")
         assert response.status_code == 200

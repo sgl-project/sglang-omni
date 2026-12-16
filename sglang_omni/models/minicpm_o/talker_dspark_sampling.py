@@ -13,12 +13,60 @@ as history, then corrects proposals against that distribution by rejection sampl
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import prod
 
 import torch
 
 from sglang_omni.models.minicpm_o.talker_model_runner import REP_PENALTY_WINDOW
+from sglang_omni.sampling.speculative_noise import (
+    DRAFT_NOISE_SEED_SALT,
+    seeded_exponential_noise,
+    seeded_verify_noise,
+)
+from sglang_omni.speculative.dspark_sampling import verify_draft_block
 
 PROPOSAL_LOG_PROBABILITY_GAP = 3.0
+
+
+@dataclass(kw_only=True)
+class TalkerSeededRows:
+    """Batch indices and request seeds for the rows that need reproducible draws."""
+
+    indices: torch.Tensor
+    seeds: torch.Tensor
+
+    def write_noise(
+        self,
+        generated: torch.Tensor,
+        exponential_noise: torch.Tensor,
+        acceptance_noise: torch.Tensor | None = None,
+    ) -> None:
+        """Replace only these rows' draws, keyed by the committed codec count."""
+        positions = generated.index_select(0, self.indices)
+        # note (LUOseu): the native CPU MurmurHash operator takes unsigned 64-bit seeds.
+        seeds = (
+            self.seeds
+            if self.seeds.device.type == "cuda"
+            else self.seeds.to(torch.uint64)
+        )
+        if acceptance_noise is None:
+            exponentials = seeded_exponential_noise(
+                seeds,
+                positions,
+                salt=DRAFT_NOISE_SEED_SALT,
+                column_count=prod(exponential_noise.shape[1:]),
+            )
+        else:
+            uniforms, exponentials = seeded_verify_noise(
+                seeds,
+                positions,
+                draft_count=acceptance_noise.shape[1],
+                vocab_size=exponential_noise.shape[1],
+            )
+            acceptance_noise.index_copy_(0, self.indices, uniforms)
+        exponential_noise.index_copy_(
+            0, self.indices, exponentials.view(-1, *exponential_noise.shape[1:])
+        )
 
 
 @dataclass(kw_only=True)
@@ -45,6 +93,7 @@ class TalkerSamplingState:
     max_top_k: int | None
     need_top_filtering: bool
     eos_id: int
+    seeded_rows: TalkerSeededRows | None = None
 
 
 def window_counts(windows: torch.Tensor, vocab: int) -> torch.Tensor:
@@ -84,9 +133,11 @@ def nucleus(
     greedy: torch.Tensor,
     max_top_k: int | None = None,
     need_top_filtering: bool = True,
+    seeded_unfiltered: bool = False,
 ) -> torch.Tensor:
     """The distribution SGLang's sampler draws from: tempered softmax, top-k, top-p."""
-    # note (0xtoward): the plain sampler writes scaled logits and probabilities in the head dtype.
+    # note (ratish): equals the plain sampler for fp32 logits only; a half-precision input is
+    # rounded here after the division.
     tempered = torch.softmax(
         (logits / temperatures.unsqueeze(1)).to(logits.dtype), dim=-1
     )
@@ -108,6 +159,9 @@ def nucleus(
         sampled = torch.zeros_like(logits, dtype=torch.float32).scatter(
             1, sorted_ids, kept_probabilities / kept_probabilities.sum(-1, keepdim=True)
         )
+    elif seeded_unfiltered:
+        # note (LUOseu): the native unfiltered seeded sampler rounds log weights in the head dtype before the Gumbel draw.
+        sampled = torch.softmax(tempered.log().float(), dim=-1)
     else:
         probabilities = tempered.float()
         sampled = probabilities / probabilities.sum(-1, keepdim=True)
@@ -188,7 +242,7 @@ def target_probabilities(
         eos_masked=eos_masked.reshape(-1),
         eos_id=state.eos_id,
     )
-    # note (0xtoward): keep the head dtype through the plain sampler's temperature and probability rounding.
+    # note (ratish): shaping can promote; the sampler's arithmetic runs in the dtype of the target logits.
     shaped = shaped.to(target_logits.dtype)
     return nucleus(
         shaped,
@@ -198,55 +252,9 @@ def target_probabilities(
         greedy=state.is_all_greedy,
         max_top_k=state.max_top_k,
         need_top_filtering=state.need_top_filtering,
+        seeded_unfiltered=not state.need_top_filtering
+        and state.seeded_rows is not None,
     ).view(batch, rows, vocab)
-
-
-# note (0xtoward): kept eager like the Fun-CosyVoice3 verify; inductor can miscompile the
-# residual draw fused with the gathers.
-@torch.compiler.disable
-def rejection_sample(
-    *,
-    target: torch.Tensor,
-    draft_logits: torch.Tensor,
-    draft_tokens: torch.Tensor,
-    temperatures: torch.Tensor,
-    greedy: torch.Tensor,
-    uniform_noise: torch.Tensor,
-    exponential_noise: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Accept a prefix of the drafts and sample the token that follows it.
-
-    The drafts were drawn from softmax(draft_logits / temperature). A draft is kept with
-    probability min(1, p / q); the first rejection draws from max(0, p - q), and a fully
-    accepted block draws its bonus token from the next row's p.
-    """
-    drafts = draft_tokens.shape[1]
-    draft_probabilities = torch.softmax(
-        draft_logits.float() / temperatures.view(-1, 1, 1), dim=-1
-    )
-    draft_probabilities = torch.where(
-        greedy.view(-1, 1, 1),
-        torch.zeros_like(draft_probabilities).scatter(
-            2, draft_tokens.unsqueeze(2), 1.0
-        ),
-        draft_probabilities,
-    )
-    index = draft_tokens.long().unsqueeze(2)
-    target_at_draft = target[:, :drafts].gather(2, index).squeeze(2)
-    draft_at_draft = draft_probabilities.gather(2, index).squeeze(2)
-    accepted = uniform_noise * draft_at_draft < target_at_draft
-    accepted_count = accepted.long().cumprod(dim=1).sum(dim=1)
-    row = accepted_count.view(-1, 1, 1).expand(-1, 1, target.shape[2])
-    target_row = target.gather(1, row).squeeze(1)
-    # The row after the last draft has no proposal, so its residual is the target.
-    padded = torch.cat(
-        [draft_probabilities, torch.zeros_like(draft_probabilities[:, :1])], dim=1
-    )
-    residual = (target_row - padded.gather(1, row).squeeze(1)).clamp_min(0)
-    residual = torch.where(residual.sum(-1, keepdim=True) > 0, residual, target_row)
-    # An exponential race picks a token with probability proportional to its weight.
-    next_tokens = torch.argmax(residual / exponential_noise, dim=1)
-    return accepted_count, next_tokens
 
 
 def exact_accept(
@@ -259,12 +267,12 @@ def exact_accept(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Verify one block per request against the talker's exact sampling."""
     draft_tokens = draft_tokens.long()
-    return rejection_sample(
-        target=target_probabilities(target_logits, draft_tokens, state),
-        draft_logits=shaped_draft_logits,
-        draft_tokens=draft_tokens,
-        temperatures=state.temperatures,
-        greedy=state.greedy,
-        uniform_noise=uniform_noise,
-        exponential_noise=exponential_noise,
+    # A greedy row's target is one-hot, so verifying it at temperature 0 keeps its tokens.
+    return verify_draft_block(
+        target_probabilities(target_logits, draft_tokens, state),
+        shaped_draft_logits,
+        draft_tokens,
+        torch.where(state.greedy, 0.0, state.temperatures),
+        uniform_noise,
+        exponential_noise,
     )

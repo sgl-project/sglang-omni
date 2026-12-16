@@ -32,7 +32,7 @@ func (r *run) watchPauses() *pauseWatch {
 	if r.silent == nil {
 		return nil
 	}
-	return &pauseWatch{r: r, detector: vad.NewDetector(asr.SampleRate, vad.Params{HangoverMS: headHangover})}
+	return &pauseWatch{r: r, detector: vad.NewDetector(asr.SampleRate, vad.Params{HangoverMS: r.clean().headPauseMS})}
 }
 
 // hear takes the recording's next PCM.

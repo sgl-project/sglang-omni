@@ -10,8 +10,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
 const rate = 16000
@@ -27,11 +25,7 @@ func loadSample(t testing.TB) []int16 {
 	if err != nil {
 		t.Skipf("no sample: %v", err)
 	}
-	pcm, r, ch, err := asr.ReadWAV(b)
-	if err != nil || r != rate || ch != 1 {
-		t.Fatalf("sample: rate %d channels %d err %v", r, ch, err)
-	}
-	return toSamples(pcm)
+	return toSamples(b[44:]) // a plain 44-byte header: mono PCM16 at 16 kHz
 }
 
 // onsetOf is where the speech in s starts, in seconds (about 0.3: the
@@ -277,10 +271,8 @@ func TestNoSpeech(t *testing.T) {
 			t.Errorf("%s: speech %v %v, changed %v", name, a.Speech, a.Segments, c.Changed)
 		}
 		g := NewGate(rate, Params{})
-		for _, ch := range asr.Frames(pcm, 100*time.Millisecond, rate) {
-			if out := g.Push(ch); out != nil {
-				t.Errorf("%s: the gate sent %d bytes", name, len(out))
-			}
+		if sent, _ := pushAll(g, pcm, rate/10*2); sent != nil {
+			t.Errorf("%s: the gate sent %d bytes", name, len(sent))
 		}
 		if g.Open() || g.Heard() {
 			t.Errorf("%s: gate open %v heard %v", name, g.Open(), g.Heard())
@@ -552,5 +544,48 @@ func TestGateHear(t *testing.T) {
 	onset := padSec + 0.3 - float64(Defaults().PreRollMS)/1000
 	if !g.Open() || !g.Heard() || math.Abs(dur(g.Dropped()/2).Seconds()-onset) > 0.1 || !bytes.Equal(sent, silent[g.Dropped():]) {
 		t.Errorf("open %v heard %v dropped %v", g.Open(), g.Heard(), dur(g.Dropped()/2))
+	}
+}
+
+// TestStationaryApplianceNoiseAndQuietSpeech replays #4683 on the energy VAD:
+// stationary appliance noise above InitFloorDB + OnsetDB (-40 dBFS) does not
+// stay stuck as ongoing speech, while quiet human speech remains detectable.
+func TestStationaryApplianceNoiseAndQuietSpeech(t *testing.T) {
+	acNoise := noiseSpec{name: "ac -35 dBFS", whiteDB: -38, humDB: -38}
+	white35 := noiseSpec{name: "white -35 dBFS", whiteDB: -35}
+	for k, ns := range []noiseSpec{acNoise, white35} {
+		pcm := toPCM(ns.noise(sec(4), uint64(60+k)))
+		a := Analyze(pcm, rate, Params{})
+		if a.Speech {
+			t.Errorf("%s: Analyze reported speech %v (floor %.1f dBFS)", ns.name, a.Segments, a.FloorDB)
+		}
+		d := NewDetector(rate, Params{})
+		d.Write(pcm)
+		if d.Speaking() {
+			t.Errorf("%s: Detector stayed speaking after 4 s (floor %.1f dBFS)", ns.name, d.FloorDB())
+		}
+	}
+
+	// Speech followed by louder stationary appliance noise stops looking like speech.
+	s := loadSample(t)
+	bg := acNoise.noise(sec(4), 70)
+	afterSpeech := append(samplesPCM(s[:sec(2)]), toPCM(bg)...)
+	d := NewDetector(rate, Params{})
+	d.Write(afterSpeech)
+	if !d.Heard() || d.Speaking() {
+		t.Errorf("speech then AC noise: heard %v speaking %v (floor %.1f dBFS)", d.Heard(), d.Speaking(), d.FloorDB())
+	}
+
+	// Quiet human speech (-20 dB and -26 dB) stays recognizable.
+	for _, attenDB := range []float64{-20, -26} {
+		scale := math.Pow(10, attenDB/20)
+		quietSpeech := make([]float64, len(s))
+		for i, v := range s {
+			quietSpeech[i] = float64(v) * scale
+		}
+		a := Analyze(toPCM(quietSpeech), rate, Params{})
+		if !a.Speech || len(a.Segments) == 0 {
+			t.Errorf("quiet speech %+.0f dB: lost by Analyze (floor %.1f, peak %.1f)", attenDB, a.FloorDB, a.PeakDB)
+		}
 	}
 }

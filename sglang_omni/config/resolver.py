@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The single place where configuration sources are merged.
 
-``ConfigResolver.resolve`` takes a baseline config plus a
-:class:`~sglang_omni.config.patch.ConfigPatchSet` and produces exactly two
+ConfigResolver.resolve takes a baseline config plus a
+sglang_omni.config.patch.ConfigPatchSet and produces exactly two
 things: the validated configuration, and the provenance that explains it.
 
 What it deliberately does *not* do:
@@ -152,9 +152,9 @@ def diff_configs(
 ) -> list[ConfigDifference]:
     """Compare two configs field by field, addressing stages by name.
 
-    Two readers: ``sgl-omni config resolve --show diff``, which reports what
+    Two readers: sgl-omni config resolve --show diff, which reports what
     the sources changed about the model's own defaults, and the V1 parity gate
-    in ``tests/unit_test/config/test_v1_parity.py``, which requires this to
+    in tests/unit_test/config/test_v1_parity.py, which requires this to
     come back empty for every probe the frozen V1 oracle also accepted.
     """
     return diff(as_dump(expected), as_dump(actual), "")

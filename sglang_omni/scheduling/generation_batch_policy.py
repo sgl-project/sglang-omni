@@ -216,6 +216,7 @@ class GenerationStageDefaults(TypedDict, total=False):
     disable_overlap_schedule: bool
     disable_radix_cache: bool
     enable_torch_compile: bool | None
+    enable_lean_attention: bool | None
     enable_mixed_chunk: bool
     trust_remote_code: bool
     max_prefill_tokens: int
@@ -380,7 +381,7 @@ def validate_generation_batch_policy(
         model_buffer_bs: the model's own batch capacity, when it has one, so
             the decode graph ladder is checked against what the model can hold.
         allowed_prefill_backends: prefill CUDA graph backends this model has
-            adopted, on top of ``disabled``. A stage that builds its own
+            adopted, on top of disabled. A stage that builds its own
             server args gets the default; an engine builder widens the set
             from the model capability.
     """

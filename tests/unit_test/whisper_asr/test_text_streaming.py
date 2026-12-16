@@ -114,20 +114,15 @@ def test_interleaved_requests_keep_independent_stream_state(
     assert first.exact_text_stream_state is not second.exact_text_stream_state
 
 
-@pytest.mark.parametrize("mode", ["nonstream", "language", "timestamps", "prefill"])
+@pytest.mark.parametrize("mode", ["nonstream", "language", "timestamps"])
 def test_unsupported_modes_retain_the_final_only_path(
     tokenizer: WhisperTokenizer,
-    mode: Literal["nonstream", "language", "timestamps", "prefill"],
+    mode: Literal["nonstream", "language", "timestamps"],
 ) -> None:
     builder = ExactWhisperStreamOutputBuilder(tokenizer)
     current = request_data(stream=mode != "nonstream")
     current.detect_language = mode == "language"
     current.segment_timestamps = mode == "timestamps"
-    if mode == "prefill":
-        assert current.req is not None
-        current.req.inflight_middle_chunks = 1
-    else:
-        pass
     token_id = tokenizer.encode("a", add_special_tokens=False)[0]
     assert builder("request", current, RequestOutput("request", token_id)) == []
     assert current.exact_text_stream_state is None

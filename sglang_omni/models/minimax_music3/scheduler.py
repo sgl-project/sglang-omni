@@ -5,12 +5,18 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from contextvars import ContextVar
+from dataclasses import dataclass
 from threading import get_ident
 from typing import Literal
 
 from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import CacheAgnosticPolicy, SchedulePolicy
+from sglang.srt.managers.schedule_policy import (
+    AddReqResult,
+    CacheAgnosticPolicy,
+    PrefillAdder,
+    SchedulePolicy,
+)
 from sglang.srt.mem_cache.prefill_budget import PrefillBudget
 from sglang.srt.runtime_context import get_schedule
 from typing_extensions import Unpack
@@ -59,8 +65,24 @@ def order_cfg_rows(waiting_queue: list[Req]) -> list[Req]:
 
 @dataclass(kw_only=True)
 class PrefillSelection:
-    deferred_rows: list[Req] = field(default_factory=list)
+    admitted_rows: int = 0
     new_owner_request_id: str | None = None
+
+
+# note (ratish): the adder is built inside the borrowed prefill pass, so the pass's row limit reaches it here.
+PREFILL_SELECTION: ContextVar[PrefillSelection] = ContextVar("PREFILL_SELECTION")
+
+
+class MiniMaxMusic3PrefillAdder(PrefillAdder):
+    """Admit no row past the whole CFG pairs selected for this prefill."""
+
+    def add_one_req(
+        self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
+    ) -> AddReqResult:
+        if len(self.can_run_list) >= PREFILL_SELECTION.get().admitted_rows:
+            return AddReqResult.OTHER
+        else:
+            return super().add_one_req(req, has_chunked_req, truncation_align_size)
 
 
 class MiniMaxMusic3SchedulePolicy(SchedulePolicy):
@@ -79,22 +101,27 @@ class MiniMaxMusic3SchedulePolicy(SchedulePolicy):
 
     def calc_priority(
         self,
-        waiting_queue: list[Req],
+        waiting: Iterable[Req],
         running_batch: ScheduleBatch | None = None,
         processed_tokens: int = 0,
-    ) -> None:
-        super().calc_priority(waiting_queue, running_batch, processed_tokens)
+        bootstrap_queue: Iterable[Req] = (),
+    ) -> list[Req]:
+        ordered = super().calc_priority(
+            waiting, running_batch, processed_tokens, bootstrap_queue
+        )
         policy_can_reorder = (
             self.policy != CacheAgnosticPolicy.FCFS or self.enable_priority_scheduling
         )
         if policy_can_reorder:
-            waiting_queue[:] = order_cfg_rows(waiting_queue)
+            rows = order_cfg_rows(ordered)
+        else:
+            rows = ordered
+        selection = PREFILL_SELECTION.get(None)
+        if running_batch is not None and selection is not None:
+            self.scheduler.select_prefill_rows(rows, running_batch, selection)
         else:
             pass
-        if running_batch is not None and self.scheduler.prefill_selection is not None:
-            self.scheduler.select_prefill_rows(waiting_queue, running_batch)
-        else:
-            pass
+        return rows
 
 
 class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
@@ -103,7 +130,6 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
     ) -> None:
         super().__init__(**kwargs)
         self.policy = MiniMaxMusic3SchedulePolicy(self)
-        self.prefill_selection: PrefillSelection | None = None
         self.enable_priority_preemption = False
 
     def built_request_rows(
@@ -137,13 +163,13 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
                     self.abort(request_id)
                 else:
                     pass
-            self.waiting_queue[:] = order_cfg_rows(self.waiting_queue)
+            self.waiting_queue.reorder(order_cfg_rows(list(self.waiting_queue)))
         else:
             pass
 
         input_budget_tokens = self.max_prefill_tokens
         selection = PrefillSelection()
-        self.prefill_selection = selection
+        selection_token = PREFILL_SELECTION.set(selection)
         plan: NextBatchPlan | None = None
         invalid_batch: ScheduleBatch | None = None
         try:
@@ -160,12 +186,8 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
             else:
                 pass
         finally:
-            self.prefill_selection = None
+            PREFILL_SELECTION.reset(selection_token)
             self.max_prefill_tokens = input_budget_tokens
-            if selection.deferred_rows:
-                self.waiting_queue.extend(selection.deferred_rows)
-            else:
-                pass
             owner = selection.new_owner_request_id
             batch = plan.batch_to_run if plan is not None else None
             if owner is not None and (
@@ -187,14 +209,15 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
         return plan
 
     def select_prefill_rows(
-        self, waiting_queue: list[Req], running_batch: ScheduleBatch
+        self,
+        rows: list[Req],
+        running_batch: ScheduleBatch,
+        selection: PrefillSelection,
     ) -> None:
-        selection = self.prefill_selection
-        assert selection is not None
-        admitted_rows = self.pair_admission_limit(waiting_queue, running_batch)
+        admitted_rows = self.pair_admission_limit(rows, running_batch)
         coordinator = get_coordinator()
         if coordinator.enabled and admitted_rows:
-            request_id = waiting_queue[0].rid
+            request_id = rows[0].rid
             previous_owner = coordinator.owner_request_id
             if coordinator.try_acquire_ar(request_id):
                 admitted_rows = 2
@@ -209,7 +232,7 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
         if admitted_rows:
             first_pair_tokens = sum(
                 -(-len(row.origin_input_ids) // self.page_size) * self.page_size
-                for row in waiting_queue[:2]
+                for row in rows[:2]
             )
             # The adder allows the first row to exceed the input budget.
             self.max_prefill_tokens = max(
@@ -217,11 +240,10 @@ class MiniMaxMusic3Scheduler(OmniScheduler[MiniMaxMusic3SGLangRequestData]):
             )
         else:
             pass
-        if admitted_rows < len(waiting_queue):
-            selection.deferred_rows = waiting_queue[admitted_rows:]
-            del waiting_queue[admitted_rows:]
-        else:
-            pass
+        selection.admitted_rows = admitted_rows
+
+    def get_prefill_adder_class(self) -> type[PrefillAdder]:
+        return MiniMaxMusic3PrefillAdder
 
     def request_kv_capacity_error(
         self,

@@ -118,7 +118,7 @@ type ASRTuning struct {
 	// Hotwords sends the dictionary in MOSS's final-only prompt suffix.
 	Hotwords bool
 	// SpeechOnly: the model gets only the speech Silero finds (speech.go),
-	// as MOSS writes words for audio without any.
+	// as Whisper and MOSS invent words for audio without any.
 	SpeechOnly bool
 	// A live session longer than PiecesAfter is recognised in pieces while
 	// it records (pieces.go), so that Stop leaves only the tail: a piece
@@ -194,6 +194,14 @@ func batchTuning(chunk float64, maxTokens int) *ASRTuning {
 	}
 }
 
+// whisperTuning is batchTuning with Silero speech gating on: Whisper
+// fabricates text on silent pauses and background noise.
+func whisperTuning(chunk float64, maxTokens int) *ASRTuning {
+	t := batchTuning(chunk, maxTokens)
+	t.SpeechOnly = true
+	return t
+}
+
 // streamTuning is batchTuning for a model with a realtime API of its own
 // (Nemotron, MOSS): the live text is the socket's, the pieces as Qwen's.
 func streamTuning(chunk float64) *ASRTuning {
@@ -233,15 +241,15 @@ var specs = []Spec{
 	},
 	{
 		ID: ASRWhisperTurbo, Repo: "mlx-community/whisper-large-v3-turbo", Revision: "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRWhisperLarge, Repo: "mlx-community/whisper-large-v3-mlx", Revision: "49e6aa286ad60c14352c404340ded53710378a11",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRWhisperSmall, Repo: "mlx-community/whisper-small-mlx", Revision: "45f3915923c7a79a5a5b5a7d909d39aeb0e5630e",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRParakeet, Repo: "mlx-community/parakeet-tdt-0.6b-v3", Revision: "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
