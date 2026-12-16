@@ -54,6 +54,7 @@ type settingsMeetingActions interface {
 }
 
 type settingsStorageActions interface {
+	manageTransfer(settingsTransferIntent)
 	openStorageFolder(directory string)
 	chooseStorageDataFolder()
 	chooseStorageModelFolder()
