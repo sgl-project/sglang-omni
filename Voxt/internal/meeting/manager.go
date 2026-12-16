@@ -167,8 +167,8 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		if err := m.startCaptions(runCtx); err != nil {
 			return fail(err)
 		}
+		go m.logCaptionDiag(runCtx, id)
 	}
-	go m.logCaptionDiag(runCtx, id) // quiet until captions show
 	if err := os.MkdirAll(audioDir, 0o755); err != nil {
 		return fail(err)
 	}

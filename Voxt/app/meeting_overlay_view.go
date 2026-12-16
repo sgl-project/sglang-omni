@@ -104,8 +104,30 @@ const meetingOvTargetRows = 6
 
 var meetingOvWidths = [3]int{520, 600, 760}
 
-// meetingOvCaptionH fits one subtitle pair, each line wrapping once at most.
-const meetingOvCaptionH = meetingOvChrome + 2*layout.CaptionSourceSize + 2*layout.CaptionTranslationSize + 16
+// Captions are a subtitle band: the text and a thin margin, controls on hover.
+const (
+	captionPadX, captionPadY = 20, 8
+	captionLineGap           = 2
+	captionDefaultW          = 960
+)
+
+// captionBandHeight fits the newest pair's lines (they wrap at width), and
+// at least the controls that show on hover.
+func captionBandHeight(rows []meetingOverlayTranscriptRow, width int) int {
+	text := float32(width - 2*captionPadX)
+	height := float32(0)
+	if len(rows) == 0 {
+		_, height = guessText(ovSized{"Listening…", layout.CardTextSize, 0, text, ""})
+	} else {
+		row := rows[len(rows)-1]
+		_, height = guessText(ovSized{row.Text, layout.CaptionSourceSize, 600, text, ""})
+		if row.Translation != "" && row.Translation != row.Text {
+			_, translation := guessText(ovSized{row.Translation, layout.CaptionTranslationSize, 0, text, ""})
+			height += captionLineGap + translation
+		}
+	}
+	return max(int(math.Ceil(float64(height)))+2*captionPadY, layout.CardHeadH+2*captionPadY)
+}
 
 const meetingOvChrome = layout.CardPadTop + layout.CardHeadH + layout.CardRuleTop + 1 + layout.CardRuleGap + layout.CardPadY
 
@@ -140,7 +162,17 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 		ShowFinishing: finishing,
 	}
 	problem := state.ProblemText != "" && !asking && !finishing
-	if !pill {
+	if state.Presenting && !pill {
+		width := captionDefaultW
+		if state.Frame.W > 0 {
+			width = state.Frame.W
+		}
+		height := captionBandHeight(state.Rows, width)
+		if menu != meetingMenuNone && menu != meetingMenuEnd {
+			height = layout.CardHeadH + captionLineGap*4 + menuHeight(menu, state) + 2*captionPadY
+		}
+		model.Layout.Width, model.Layout.Height = width+2*layout.Pad, height+2*layout.Pad
+	} else if !pill {
 		width := meetingOvWidths[min(max(state.CardSize, 0), len(meetingOvWidths)-1)]
 		if state.Frame.W > 0 {
 			width = state.Frame.W

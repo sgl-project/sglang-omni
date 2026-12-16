@@ -1449,7 +1449,7 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 ### Presentation captions
 
-1. In Meetings, select a microphone input mode, a language model and a translation language. Recording mode keeps the audio when you save. Click Start captions; then, on the meeting card, switch to the transcript and back with the captions button, and change the language with the → button. To start with captions from the shortcut, choose a Presentation captions length and assign a meeting shortcut.
+1. In Meetings, select a microphone input mode, a language model and a translation language. Recording mode keeps the audio when you save. Click Start captions, and change the language with the → button that shows when the pointer is over the captions. To start with captions from the shortcut, choose a Presentation captions length and assign a meeting shortcut.
 2. With permission to record and send speech text to the selected model, press the shortcut. Check the audience display itself. For screen sharing, check the Hide from screen sharing setting and share the screen containing the overlay.
 3. Speak for 15 minutes. Include pauses, a long sentence, names and numbers. Check that each edited line and its translation appear together, that earlier lines stay unchanged, and that resizing works. Note delays and missing captions. The saved transcript is separate from the projected captions.
 4. Interrupt the model connection. Expect a warning, no raw text and no replay of old lines when service resumes. Press the shortcut to end, then start another meeting. No old caption should appear. Turn Presentation captions off and check that normal live previews return.

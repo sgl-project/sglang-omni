@@ -83,6 +83,10 @@ func meetingOverlayView(
 		if model.ShowExpanded {
 			face.Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border)
 		}
+		captions := state.Presenting && model.ShowExpanded && !model.ShowAsking && !model.ShowFinishing
+		if captions {
+			face.Padding(captionPadY-layout.Border, captionPadX-layout.Border)
+		}
 		if model.AskingCard {
 			face.Padding(0, meetingOvAskPadX-layout.Border)
 		}
@@ -95,6 +99,8 @@ func meetingOverlayView(
 				meetingOverlayAsking(c, state, actions)
 			case model.ShowFinishing:
 				meetingOverlayFinishing(c, state.FinishingText, pillLook{motion: animation.motion, phase: animation.phase})
+			case captions:
+				meetingCaptionBand(c, state, model, actions, local, style.font, face.Hovered())
 			default:
 				meetingOverlayBar(c, state, model, actions, local)
 				meetingOverlayProblem(c, state.ProblemText, !model.ShowExpanded)
@@ -204,15 +210,6 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 			ui.Text(c, state.ElapsedText).FontSize(12).FontFeatures("tnum").FixedLineHeight(layout.LineH).TextColor(timeColor).SingleLine().Shrink(0).Translate(0, -0.75)
 		})
 		ui.Row(c.Key("mt-actions")).Gap(meetingOvActionGap).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if model.ShowExpanded && state.Live { // left of End: its bubble stays over it
-				label := i18n.T("Show captions")
-				if state.Presenting {
-					label = i18n.T("Show transcript")
-				}
-				if cardIconButton(c.Key("mt-captions"), label, label, icons.TextSquare, true) {
-					actions.toggleMeetingCaptions(state.ID)
-				}
-			}
 			if state.Live {
 				label, icon := i18n.T("Pause meeting"), icons.Pause
 				if state.Paused {
@@ -257,6 +254,39 @@ func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions me
 	button := ui.ButtonBase(c.Key("mt-mode")).Label(i18n.T("Meeting mode")).Checked(open).Tooltip(state.ModeHint)
 	if cardMenuCapsule(c, button, state.ModeTitle, open, open, true, 1).Clicked() {
 		actions.toggleMeetingMenu(meetingMenuMode)
+	}
+}
+
+// meetingCaptionBand is captions as on a screen: the newest pair, centred,
+// and nothing else. The bar (source, language, pause, end) covers its top
+// while the pointer is over it, and a menu opens below the bar.
+func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meetingOverlayModel, actions meetingOverlayActions, local *meetingOverlayLocalUI, font string, hovered bool) {
+	if local.menu != meetingMenuNone && local.menu != meetingMenuEnd {
+		meetingOverlayBar(c, state, model, actions, local)
+		meetingOverlayMenu(c, state, actions, local)
+		return
+	}
+	ui.Column(c.Key("mt-captions")).Grow(1).MinHeight(0).Justify(ui.Center).AlignItems(ui.Center).Gap(captionLineGap).Children(func() {
+		if len(state.Rows) == 0 {
+			ui.Text(c, i18n.T("Listening…")).FontSize(layout.CardTextSize).TextColor(ovText2(c))
+			return
+		}
+		row := state.Rows[len(state.Rows)-1]
+		readingFont(ui.Text(c, row.Text).FontSize(layout.CaptionSourceSize).FontWeight(readingWeight(font, 600)).TextColor(ovText(c)).TextAlign(ui.Center), font)
+		if row.Translation != "" && row.Translation != row.Text {
+			readingFont(ui.Text(c, row.Translation).FontSize(layout.CaptionTranslationSize).TextColor(ovText(c)).TextAlign(ui.Center), font)
+		}
+	})
+	if state.ProblemText != "" && !hovered {
+		// A warning stays in sight as a mark in the corner; the bar spells it out.
+		ui.Icon(c, icons.DangerTriangle.Linear).Size(14, 14).TextColor(mtWarn).Absolute().Left(0).Top(0).Tooltip(state.ProblemText)
+	}
+	if hovered {
+		ui.Column(c.Key("mt-captions-bar")).Absolute().Left(-captionPadX+layout.Border).Right(-captionPadX+layout.Border).Top(-captionPadY+layout.Border).
+			Padding(captionPadY-layout.Border, captionPadX-layout.Border).Background(tok(c.Theme()).OverlayFace).Children(func() {
+			meetingOverlayBar(c, state, model, actions, local)
+			meetingOverlayProblem(c, state.ProblemText, true)
+		})
 	}
 }
 

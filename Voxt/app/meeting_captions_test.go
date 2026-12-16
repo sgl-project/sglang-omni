@@ -100,6 +100,7 @@ func TestPresentationFollowsNewestPair(t *testing.T) {
 	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
 	for _, rows := range [][]meeting.Caption{captions[:200], captions[1:]} {
 		a.meetSnap.Captions = rows
+		a.syncMeetingOverlay()
 		frames(tt)
 		last := rows[len(rows)-1]
 		top, source := tt.Find(last.Text)
@@ -112,6 +113,13 @@ func TestPresentationFollowsNewestPair(t *testing.T) {
 		}
 		if _, older := tt.Find(rows[len(rows)-2].Text); older {
 			t.Fatal("an older pair shows beside the newest")
+		}
+		// A subtitle band: one line each, a thin margin, no header unless pointed at.
+		if face := a.meetingOverlayModel().Layout.Height - 2*layout.Pad; face >= 90 {
+			t.Fatalf("caption band %d high for one line each", face)
+		}
+		if _, header := tt.Find("Meeting mode"); header {
+			t.Fatal("the meeting bar shows over the captions")
 		}
 		if _, visible := tt.Find("raw draft"); visible {
 			t.Fatal("raw draft visible beside the captions")
@@ -163,6 +171,12 @@ func TestPresentationChangesLanguageInTheCard(t *testing.T) {
 		}
 		frames(tt)
 	}
+	if _, shown := tt.Find("Translate into"); shown {
+		t.Fatal("the bar shows over captions nobody points at")
+	}
+	model := a.meetingOverlayModel()
+	tt.Move(float32(model.Layout.Width)/2, float32(model.Layout.Height)/2) // the bar shows on hover
+	frames(tt)
 	click("Translate into")
 	if a.meetOvUI.menu != meetingMenuTarget {
 		t.Fatalf("the languages do not open: menu %v", a.meetOvUI.menu)
@@ -190,10 +204,9 @@ func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
 	}
 }
 
-// 12-15: captions had no entry of their own. They are a view of the
-// meeting: Start captions opens one in it with Presentation captions off,
-// and the card's button switches to the transcript and back.
-func TestCaptionsAreAViewOfTheMeeting(t *testing.T) {
+// 12-15: captions had no entry of their own: Start captions opens a
+// meeting as captions with Presentation captions off.
+func TestStartCaptionsShowsCaptions(t *testing.T) {
 	const raw = "um welcome everyone"
 	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
@@ -203,17 +216,6 @@ func TestCaptionsAreAViewOfTheMeeting(t *testing.T) {
 	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: raw, final: raw}}, chat))
 	s.startCaptions()
 	s.pump("captions from Start captions", func() bool { return s.meetSnap.Presenting && len(s.meetOvView.Rows) > 0 })
-	tt := ui.NewTester(s.meetingOverlayView, 960+2*layout.Pad, meetingOvMaxFaceH+2*layout.Pad)
-	frames(tt)
-	if err := tt.ClickControl("Show transcript"); err != nil {
-		t.Fatalf("%v (controls %q)", err, tt.AccessLabels())
-	}
-	s.pump("the transcript", func() bool { return !s.meetSnap.Presenting && s.meetSnap.Translate == "zh-Hans" })
-	frames(tt)
-	if err := tt.ClickControl("Show captions"); err != nil {
-		t.Fatalf("%v (controls %q)", err, tt.AccessLabels())
-	}
-	s.pump("captions again", func() bool { return s.meetSnap.Presenting })
 	s.meetingFinish()
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }

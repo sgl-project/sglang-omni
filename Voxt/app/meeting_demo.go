@@ -387,10 +387,6 @@ func (host *meetingDemoHost) meetingSetTargetID(code string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetTargetID %s", code)
 }
-func (host *meetingDemoHost) toggleMeetingCaptions(id string) {
-	host.overlayUI.menu = meetingMenuNone
-	host.record("toggleMeetingCaptions %s", id)
-}
 func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("copyLiveMeetingTranscript")

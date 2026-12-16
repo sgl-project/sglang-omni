@@ -138,7 +138,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		}
 		state.ModeTitle = state.ModeHint + " · " + heard
 	}
-	if snapshot.Translate != "" {
+	if snapshot.Presenting {
 		state.TargetTitle = "→ " + compose.LanguageName(snapshot.Translate, translator.Locale())
 		for _, code := range compose.TargetLanguages {
 			state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate})

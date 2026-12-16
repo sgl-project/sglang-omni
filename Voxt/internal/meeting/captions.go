@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -14,57 +13,6 @@ import (
 )
 
 var ErrCaptionModel = errors.New("meeting: presentation captions need a language model")
-
-// defaultCaptionSeconds is the phrase limit when the setting is off: captions started from the card or the Start captions button.
-const defaultCaptionSeconds = 3
-
-func (m *Manager) currentCaptionLimit() time.Duration {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.captionLimit
-}
-
-// SetPresenting switches a meeting between its transcript and its captions:
-// target "" turns captions off, and the transcript goes on translating into
-// the language captions used.
-func (m *Manager) SetPresenting(id, target, main string) error {
-	m.mu.Lock()
-	if err := m.requireID(id); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	if m.state != StateRecording && m.state != StatePaused {
-		m.mu.Unlock()
-		return fmt.Errorf("meeting: not active")
-	}
-	runCtx, on := m.runCtx, m.snap.Presenting
-	m.mu.Unlock()
-	if target != "" && !on {
-		if err := m.startCaptions(runCtx); err != nil {
-			return err
-		}
-	}
-	m.mu.Lock()
-	if m.id != id {
-		m.mu.Unlock()
-		return ErrNoMeeting
-	}
-	if target != "" {
-		if !on {
-			m.snap.Captions = nil // the transcript's lines were never captions
-		}
-		m.snap.Presenting, m.snap.Translate, m.translateMain = true, target, main
-		m.translator = nil // each caption is translated with its edit
-	} else if on {
-		m.snap.Presenting, m.captions, m.captionLimit = false, nil, 0
-		m.initTranslator()
-		m.refreshTranslatorTarget()
-	}
-	s := m.snap
-	m.mu.Unlock()
-	m.notify(s)
-	return nil
-}
 
 // Caption is a published pair, separate from the recording's transcript.
 type Caption struct {
@@ -93,7 +41,8 @@ func (m *Manager) startCaptions(ctx context.Context) error {
 	jobs := make(chan captionJob, maxTranslateScheduledBatch)
 	m.mu.Lock()
 	m.captions = jobs
-	m.captionLimit = time.Duration(cmp.Or(settings.PresentationSeconds, defaultCaptionSeconds)) * time.Second
+	// Off in settings, captions still come from Start captions: 3 s phrases.
+	m.captionLimit = time.Duration(cmp.Or(settings.PresentationSeconds, 3)) * time.Second
 	m.mu.Unlock()
 	go func() {
 		for {
