@@ -1,7 +1,7 @@
 # SGLide-Omni: Voice Computer Use
 
 SGLide-Omni is a voice computer-use agent built as a cascade on SGLang-Omni. You speak; the agent looks at the screen
-and operates an isolated browser or the real Windows desktop. You can change the request mid-task or stop it by voice
+and operates an isolated browser or the real macOS or Windows desktop. You can change the request mid-task or stop it by voice
 at any time, because the gateway keeps listening while the agent acts.
 
 Each stage is a separate OpenAI-compatible endpoint, so any stage can be swapped by changing one setting:
@@ -38,7 +38,7 @@ On the machine whose screen should be operated:
 
 ```bash
 cd examples/sglide_omni
-pip install playwright httpx fastapi "uvicorn[standard]" websockets pillow anthropic pynput comtypes
+pip install playwright httpx fastapi "uvicorn[standard]" websockets pillow anthropic
 playwright install chromium
 python -m uvicorn gateway.server:app --port 8900
 ```
@@ -52,15 +52,24 @@ point it elsewhere.
 
 ## Operate the desktop
 
-`DESKTOP=1` operates the real Windows desktop instead of the isolated browser: opening apps, dictating into Notepad,
-filling web pages, playing games. Run it only on a machine and account you are willing to hand over.
+With the gateway dependencies installed, set `DESKTOP=1` to operate real applications. The gateway selects macOS or Windows automatically. Use one local client on a dedicated account. Only use model endpoints you trust with screenshots, control labels and speech. The optional realtime endpoint also receives screen frames.
+
+On macOS 14 or later, grant Accessibility, Screen & System Audio Recording and Input Monitoring to the terminal or app launching the gateway. Restart it and run the following from `examples/sglide_omni`.
+
+```bash
+pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-ScreenCaptureKit
+DESKTOP=1 python -m uvicorn gateway.server:app --host 127.0.0.1 --port 8900
+```
+
+On Windows, install `pynput` and `comtypes`, then set `$env:DESKTOP = "1"` in PowerShell before starting the gateway.
 
 * Any physical key press or click stops the running task. Keep your hands off the mouse and keyboard while it works.
 * Saying "停", "等等" or "stop" stops it from the router, without waiting for the executor.
-* Clicks on send, submit, delete or pay controls pause for a spoken and on-screen confirmation.
+* For recognized sensitive actions, keep the target window in front and say “确认” to approve or “取消” to decline. The label and shortcut checks can miss actions.
 
-Things to say:
+Try these voice commands.
 
+* On a Mac, say "打开文本编辑", then "新建文档", then "开始听写，今天下午三点开会".
 * "打开记事本，帮我记一下：周六下午三点，带爸妈去体检"
 * "开始听写" … "结束听写"
 * "帮我打这场战斗" in a card game, then "这回合先防御", then "停"

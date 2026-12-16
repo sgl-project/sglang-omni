@@ -1,4 +1,4 @@
-"""Screenshot -> action -> execute loop against an OpenAI-compatible GUI model, on an isolated Playwright browser."""
+"""Run screenshot-based actions in an isolated browser or on the desktop."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 import re
+import sys
 import time
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -22,6 +23,10 @@ from PIL import Image, ImageChops, ImageStat
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
+DESKTOP = os.environ.get("DESKTOP") == "1"
+MACOS = DESKTOP and sys.platform == "darwin"
+COMPUTER = "Mac" if MACOS else "Windows computer"
+SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
 VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
@@ -52,15 +57,15 @@ key KEY              a key press, for example key ArrowLeft or key Escape; games
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
-DESKTOP_LINES = """You control a Windows computer for a user who talks to you by voice.
+DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
-open NAME            open or switch to an application, for example open notepad
+open NAME            open or switch to an application, for example open {editor}
 click #N             click control N of the Controls list; use it whenever the target is listed, it never misses
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 type TEXT            types at the cursor of the focused window
 enter
-key KEY              a key or a combination, for example key Control+s, key Alt+F4, key ArrowLeft
+key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
@@ -78,7 +83,6 @@ IGNORED = "ignored"
 # "tools" drives a Holo-style GUI model: function calling, <observation> screenshots, a multi-turn history.
 STYLE = os.environ.get("EXECUTOR_STYLE", "line")
 THINKING = os.environ.get("EXECUTOR_THINKING", "0") == "1"
-DESKTOP = os.environ.get("DESKTOP") == "1"
 SETTLE_S = 0.4
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
@@ -96,7 +100,13 @@ BATCH_RULE = (
 )
 SYSTEM_PROMPT = (
     (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
-    .format(rules=LINE_RULES, calls=CALLS_PER_STEP)
+    .format(
+        rules=LINE_RULES,
+        calls=CALLS_PER_STEP,
+        computer=COMPUTER,
+        editor="TextEdit" if MACOS else "notepad",
+        shortcuts=SHORTCUTS,
+    )
     .format(calls=CALLS_PER_STEP)
 )
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
@@ -110,10 +120,14 @@ TOOLS_PROMPT = (
     "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Never chat."
 )
 DESKTOP_PROMPT = (
-    "You control a Windows computer for a user who talks to you by voice. Act with the tools. "
+    f"You control a {COMPUTER} for a user who talks to you by voice. Act with the tools. "
     + BATCH_RULE
-    + "To open "
-    "an application press the Win key, type its name and press Enter. Typing goes to the focused window. Call answer "
+    + (
+        "Use open_app to launch applications. Use Command for Mac shortcuts. "
+        if MACOS
+        else "To open an application press the Win key, type its name and press Enter. "
+    )
+    + "Typing goes to the focused window. Call answer "
     "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
     "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
     "remark, thanks, agreement such as OK or good, or speech to someone else. Never chat."
@@ -148,7 +162,7 @@ TOOLS = [
     ),
     tool(
         "key",
-        "Press a key or a combination, for example Enter, Escape, ArrowLeft, Win, Control+s",
+        f"Press a key or a combination, for example Enter, Escape, ArrowLeft, {SHORTCUTS}",
         {"key": {"type": "string"}},
     ),
     tool(
@@ -189,6 +203,14 @@ if DESKTOP:
             in ("type", "key", "scroll", "answer", "ignore")
         ],
     ]
+    if MACOS:
+        TOOLS.append(
+            tool(
+                "open_app",
+                "Open a Mac application by name",
+                {"name": {"type": "string"}},
+            )
+        )
     TOOLS_PROMPT = DESKTOP_PROMPT
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
@@ -291,10 +313,13 @@ def parse_action(line: str) -> dict:
 
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
-    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|uninstall|format|shut ?down|发送|提交|删除|支付|付款|购买|下单|卸载|关机",
+    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|uninstall|format|shut ?down|发送|提交|删除|支付|付款|购买|下单|卸载|关机|close window|退出应用",
     re.IGNORECASE,
 )
-RISKY_KEY = re.compile(r"delete|\+enter|alt\+f4", re.IGNORECASE)
+RISKY_KEY = re.compile(
+    r"delete|\+(?:enter|return)|alt\+f4|(?:cmd|command|meta)\+(?:\w+\+)*[wq]$",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -349,6 +374,9 @@ class Executor:
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
+    image_size: tuple[int, int] = field(
+        default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
+    )
     claude: anthropic.AsyncAnthropic | None = None
 
     def __post_init__(self) -> None:
@@ -360,6 +388,8 @@ class Executor:
         return self.tabs.page
 
     async def screenshot(self) -> bytes:
+        if MACOS:
+            return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
         for _ in range(10):
             try:
@@ -454,7 +484,7 @@ class Executor:
                 yield action, call
             return
         controls = "".join(
-            f"#{number} {entry['role']} {entry['name']}\n"
+            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
             for number, entry in enumerate(self.table, 1)
         )
         text = (
@@ -481,7 +511,7 @@ class Executor:
             # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
             system = SYSTEM_PROMPT.replace(
                 "X and Y are integers 0-1000 relative to the screenshot.",
-                f"X and Y are pixel coordinates in the {VIEWPORT['width']}x{VIEWPORT['height']} screenshot.",
+                f"X and Y are pixel coordinates in the {self.image_size[0]}x{self.image_size[1]} screenshot.",
             )
             params = dict(
                 model=self.model,
@@ -554,18 +584,18 @@ class Executor:
     def from_pixels(self, action: dict) -> dict:
         if self.model.startswith("claude-") and "x" in action:
             action.update(
-                x=round(action["x"] * 1000 / VIEWPORT["width"]),
-                y=round(action["y"] * 1000 / VIEWPORT["height"]),
+                x=round(action["x"] * 1000 / self.image_size[0]),
+                y=round(action["y"] * 1000 / self.image_size[1]),
             )
         return action
 
     async def is_risky(self, action: dict) -> bool:
-        # On the desktop there is no DOM to read a label from: the model's own description of its target, and key
-        # combinations that send, delete or close, are what there is to go on.
         if RISKY.search(str(action.get("element", ""))) or RISKY_KEY.search(
-            str(action.get("key", ""))
+            str(action.get("key", "")).replace(" ", "")
         ):
             return True
+        if DESKTOP:
+            return False
         if action["action"] == "click":
             x, y = self.pixel(action)
             label = await self.page.evaluate(
@@ -582,10 +612,41 @@ class Executor:
         else:
             return False
 
+    async def allowed(self, action: dict, target, focus=None) -> bool:
+        """Gate both routed actions and streamed actions, including after a confirmation."""
+        await self.may_act.wait()
+        if self.stopped.is_set():
+            return False
+        hit = self.page.hit(target, action) if MACOS else None
+        sensitive = await self.is_risky(action) or (hit and RISKY.search(hit[1]))
+        if sensitive:
+            prompt = {**action, "target": hit[1]} if hit and hit[1] else action
+            if not await self.confirm(prompt):
+                await self.emit({"type": "declined", "action": action})
+                return False
+        await self.may_act.wait()
+        if self.stopped.is_set():
+            return False
+        if MACOS and sensitive and self.page.hit(target, action) != hit:
+            raise PlaywrightError("The confirmation target changed")
+        if DESKTOP and self.page.foreground() != target:
+            raise PlaywrightError("Foreground window changed; action cancelled")
+        if (
+            MACOS
+            and (
+                sensitive
+                or action["action"]
+                in ("type", "type_text", "key", "press_key", "enter")
+            )
+            and self.page.focus(target) != focus
+        ):
+            raise PlaywrightError("Keyboard focus changed; action cancelled")
+        return True
+
     def pixel(self, action: dict) -> tuple[float, float]:
         return (
-            action["x"] / 1000 * VIEWPORT["width"],
-            action["y"] / 1000 * VIEWPORT["height"],
+            action["x"] / 1000 * self.image_size[0],
+            action["y"] / 1000 * self.image_size[1],
         )
 
     async def execute(self, action: dict) -> None:
@@ -665,7 +726,19 @@ class Executor:
             for step in range(MAX_STEPS):
                 if clicked:
                     await asyncio.sleep(SETTLE_S)
-                shot = await self.screenshot()
+                fence = self.page.foreground() if DESKTOP else None
+                focus = self.page.focus(fence) if MACOS else None
+                if MACOS:
+                    self.image_size = fence.image_size
+                    shot = await self.page.screenshot(target=fence)
+                    controls = await self.page.elements(fence)
+                    if self.page.foreground() != fence:
+                        continue
+                    if controls != self.table:
+                        previous_shot = None
+                    self.table = controls
+                else:
+                    shot = await self.screenshot()
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
@@ -696,8 +769,8 @@ class Executor:
                         }
                     )
                     return None
-                fence = self.page.foreground() if DESKTOP else None
-                self.table = await self.page.elements() if DESKTOP else []
+                if DESKTOP and not MACOS:
+                    self.table = await self.page.elements()
                 started = time.perf_counter()
                 calls, results = [], []
                 async with aclosing(
@@ -711,6 +784,7 @@ class Executor:
                             else call
                         )
                         calls.append(call)
+                        entry = None
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
                                 history.append(
@@ -721,10 +795,12 @@ class Executor:
                             # The control's own name and centre replace anything the model would have guessed.
                             entry = self.table[action.pop("id") - 1]
                             left, top, right, bottom = entry["rect"]
-                            width, height = self.page.mouse.size
+                            width, height = (
+                                fence.size if MACOS else self.page.mouse.size
+                            )
                             # Note (Jiaxin Deng): the history names the control. A bare "#3" means another control once the
                             # window changes, and the model then clicked "Add New Tab" a second time.
-                            line = f'{line.split(" ", 1)[0]} the {entry["role"]} "{entry["name"]}"'
+                            line = f'{entry["role"]} "{entry["name"]}" ({action["action"]})'
                             action.update(
                                 element=entry["name"],
                                 x=round((left + right) / 2 / width * 1000),
@@ -748,29 +824,24 @@ class Executor:
                                 {"type": "done", "answer": action.get("answer", "")}
                             )
                             return action.get("answer")
-                        if await self.is_risky(action):
-                            await self.emit(
-                                {"type": "confirm_request", "action": action}
-                            )
-                            if not await self.confirm(action):
-                                await self.emit({"type": "declined", "action": action})
-                                return None
-                        await self.may_act.wait()
-                        # No await between this check and the first input call, so a stop set earlier always wins.
-                        if self.stopped.is_set():
-                            return None
                         if DESKTOP and self.page.foreground() != fence:
-                            # Note (Jiaxin Deng): the action was computed for a window that is no longer in front, so its
-                            # coordinates and its typing would land somewhere else.
                             history.append(
                                 f"{line}   SKIPPED: the active window changed, look again"
                             )
                             results.append(history[-1])
                             break
+                        if not await self.allowed(action, fence, focus):
+                            return None
                         started = time.perf_counter()
                         try:
-                            await self.execute(action)
                             clicked = action["action"] in ("click", "double_click")
+                            if MACOS and action["action"] != "wait":
+                                await self.page.act(fence, action, entry)
+                                if clicked:
+                                    await asyncio.sleep(0.08)
+                                    focus = self.page.focus(fence)
+                            else:
+                                await self.execute(action)
                             history.append(line)
                             results.append(f"{line}   ok")
                         except PlaywrightError as exc:

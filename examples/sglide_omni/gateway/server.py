@@ -1,4 +1,4 @@
-"""Gateway: web client <-> duplex front (sglang-omni /v1/realtime) <-> GUI executor <-> isolated Playwright browser."""
+"""Connect the web client and model services to a browser or desktop executor."""
 
 from __future__ import annotations
 
@@ -10,18 +10,29 @@ import json
 import os
 import re
 import statistics
+import sys
 import time
 import wave
 from array import array
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
 import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
-from gateway.executor import DESKTOP, IGNORED, RISKY_KEY, VIEWPORT, Executor, Tabs
+from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
 from gateway.router import KEYS, route_request
 from playwright.async_api import async_playwright
+
+if MACOS:
+    from gateway.macos import DesktopPage
+    from gateway.macos_input import InputMonitor
+elif DESKTOP and sys.platform == "win32":
+    from gateway.desktop import DesktopPage, on_physical_input
+elif DESKTOP:
+    raise RuntimeError("DESKTOP=1 requires macOS or Windows")
 
 ROOT = Path(__file__).parent.parent
 EXECUTOR_URL = os.environ.get("EXECUTOR_BASE_URL", "http://127.0.0.1:28903/v1")
@@ -40,7 +51,8 @@ START_URL = os.environ.get("START_URL", (ROOT / "testpage" / "form.html").as_uri
 FRONT_FRAME_PERIOD_S = float(os.environ.get("FRONT_FRAME_PERIOD_S", "4"))
 MIC_RATE = 16000
 SESSION_LOG = ROOT / "results" / "sessions" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
-SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
+if not DESKTOP:
+    SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
 VAD_RMS = float(os.environ.get("VAD_RMS", "500"))
 VAD_SILENCE_S = 0.6
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
@@ -51,7 +63,7 @@ STOP_WORDS = re.compile(
     re.IGNORECASE,
 )
 YES_WORDS = re.compile(
-    r"确认|确定|可以|好的|是的|\byes\b|confirm|go ahead", re.IGNORECASE
+    r"\s*(?:确认|确定|是的|yes|confirm|go ahead)[\s。.!！]*", re.IGNORECASE
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_ON = re.compile(
@@ -61,7 +73,7 @@ DICTATION_ON = re.compile(
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
 )
-NO_WORDS = re.compile(r"取消|不要|不行|\bno\b|cancel", re.IGNORECASE)
+NO_WORDS = re.compile(r"不确认|不确定|取消|不要|不行|别发|\bno\b|cancel", re.IGNORECASE)
 FRONT_INSTRUCTIONS = (
     "You are the voice of a browser assistant. A separate executor clicks and types for the user; you see the screen. "
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
@@ -69,15 +81,17 @@ FRONT_INSTRUCTIONS = (
 # Rare names that speech recognition tends to mangle; the executor restores them.
 VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
 
-app = FastAPI()
-
 
 class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
+        self.desktop_connected = False
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
+        self.pending: asyncio.Task | None = None
+        self.input_target = self.input_focus = None
+        self.confirmation_id = 0
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
         self.front = None
@@ -93,7 +107,6 @@ class Gateway:
         self.log: list[str] = []
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
-        self.speculation: asyncio.Task | None = None
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
@@ -108,7 +121,7 @@ class Gateway:
 
     async def broadcast(self, event: dict) -> None:
         text = json.dumps(event, ensure_ascii=False, default=str)
-        if event["type"] != "frame":
+        if event["type"] != "frame" and not DESKTOP:
             # Every session leaves a record, so a bad run can be diagnosed afterwards.
             with open(SESSION_LOG, "a", encoding="utf-8") as log:
                 log.write(f"{time.time():.3f} {text}\n")
@@ -162,7 +175,16 @@ class Gateway:
 
     async def ask_confirm(self, action: dict) -> bool:
         self.pending_confirm = asyncio.get_running_loop().create_future()
+        self.confirmation_id += 1
         try:
+            await self.broadcast(
+                {
+                    "type": "confirm_request",
+                    "action": action,
+                    "id": self.confirmation_id,
+                    "desktop": DESKTOP,
+                }
+            )
             return await self.pending_confirm
         finally:
             self.pending_confirm = None
@@ -170,6 +192,13 @@ class Gateway:
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
+        if reason != "superseded":
+            if self.pending and self.pending is not asyncio.current_task():
+                self.pending.cancel()
+            self.pending = None
+            self.speech.clear()
+            self.preroll.clear()
+            self.silence_s = 0.0
         if self.executor:
             self.executor.stopped.set()
         if self.pending_confirm and not self.pending_confirm.done():
@@ -188,7 +217,7 @@ class Gateway:
             self.log.append(f"  (interrupted: {reason})")
         self.task = self.task_text = None
         self.last_action_t = None
-        if self.dictating:
+        if self.dictating and reason != "superseded":
             self.dictating = False
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
@@ -203,18 +232,61 @@ class Gateway:
         )
 
     def hold(self) -> None:
+        if self.pending:
+            self.pending.cancel()
+            self.pending = None
+        if DESKTOP:
+            self.input_target = self.tabs.page.foreground()
+            self.input_focus = (
+                self.tabs.page.focus(self.input_target) if MACOS else None
+            )
         if self.executor:
             self.executor.may_act.clear()
 
     def release(self) -> None:
-        if self.executor:
+        if self.executor and not self.speech and not self.pending:
             self.executor.may_act.set()
 
+    def start_text(self, text: str, received: float) -> None:
+        self.hold()
+        self.speech.clear()
+        self.preroll.clear()
+        self.silence_s = 0.0
+        final = asyncio.Event()
+        final.set()
+        self.pending = asyncio.create_task(self.handle_utterance(text, received, final))
+
+    async def begin_task(self, text: str, since: float | None, *, vision: bool) -> None:
+        if self.pending is not asyncio.current_task():
+            raise asyncio.CancelledError
+        if self.task and not self.task.done():
+            await self.stop("superseded", since)
+            if self.pending is not asyncio.current_task():
+                raise asyncio.CancelledError
+        self.task, self.task_text = asyncio.current_task(), text
+        self.task_target = self.input_target, self.input_focus
+        self.pending = None
+        self.speech_end, self.last_action_t = since, None
+        self.executor = Executor(
+            EXECUTOR_URL,
+            VISION_MODEL if vision else EXECUTOR_MODEL,
+            self.tabs,
+            self.on_executor_event,
+            self.ask_confirm,
+        )
+        self.executor.may_act.set()
+
     async def handle_utterance(
-        self, text: str, since: float | None, final: asyncio.Event
+        self, utterance: str | bytes, since: float | None, final: asyncio.Event
     ) -> None:
         try:
-            await self.route_utterance(text, since, final)
+            text = (
+                await self.transcribe(utterance)
+                if isinstance(utterance, bytes)
+                else utterance
+            )
+            if text and self.pending is asyncio.current_task():
+                await self.route_utterance(text, since, final)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -222,9 +294,8 @@ class Gateway:
                 {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
             )
         finally:
-            # After a committed request this is the new executor; otherwise the old one, which carries on.
-            # A result computed from a partial utterance releases nothing: the user may still be talking.
-            if final.is_set():
+            if self.pending is asyncio.current_task() and final.is_set():
+                self.pending = None
                 self.release()
 
     async def route_utterance(
@@ -236,19 +307,17 @@ class Gateway:
         if STOP_WORDS.search(text):
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
-        elif await self.dictate(text, since, final):
-            pass
-        else:
-            if self.pending_confirm and not self.pending_confirm.done():
-                await final.wait()
-                is_answer = YES_WORDS.search(text) or NO_WORDS.search(text)
-                # Note (Jiaxin Deng): words that answer neither yes nor no are a new request, and the risky action is
-                # declined: moving on must never send anything.
-                self.pending_confirm.set_result(
-                    bool(YES_WORDS.search(text)) and not NO_WORDS.search(text)
-                )
-                if is_answer:
-                    return
+            return
+        if self.pending_confirm and not self.pending_confirm.done():
+            pending = self.pending_confirm
+            await final.wait()
+            if pending.done() or pending is not self.pending_confirm:
+                return
+            approved = bool(YES_WORDS.fullmatch(text))
+            pending.set_result(approved)
+            if approved or NO_WORDS.search(text):
+                return
+        if not await self.dictate(text, since, final):
             started = time.perf_counter()
             route = await route_request(
                 self.http,
@@ -266,25 +335,14 @@ class Gateway:
             if route["action"] == "ignore":
                 await self.broadcast({"type": "ignored", "text": text})
                 return
-            if self.task and not self.task.done():
-                await self.stop("superseded", since)
-            self.task, self.task_text = asyncio.current_task(), text
+            await self.begin_task(text, since, vision=route["action"] == "look")
             session = "\n".join(self.log[-16:]) or "(nothing yet)"
             self.log.append(f'User: "{text}"')
-            self.speech_end, self.last_action_t = since, None
             await self.broadcast(
                 {"type": "task", "text": text, "route": route["action"]}
             )
             if route["action"] == "look":
                 task = f'Session so far:\n{session}\nThe user now says: "{text}"\n(Speech transcript; fix misheard names, for example {VOCABULARY}. If the new words revise or continue an earlier request, carry on from the current state of the screen.)'
-                self.executor = Executor(
-                    EXECUTOR_URL,
-                    VISION_MODEL,
-                    self.tabs,
-                    self.on_executor_event,
-                    self.ask_confirm,
-                )
-                self.executor.may_act.set()
                 if await self.executor.run(task) == IGNORED:
                     await self.broadcast({"type": "ignored", "text": text})
             else:
@@ -299,6 +357,7 @@ class Gateway:
             return False
         await final.wait()
         if entering:
+            await self.begin_task(text, since, vision=False)
             self.dictating = True
             text = entering.group(1)
             await self.broadcast({"type": "dictation", "on": True})
@@ -307,8 +366,8 @@ class Gateway:
         if text:
             # The few editing words that stay commands inside the mode; everything else is text.
             key = KEYS.get(text.rstrip("。.!！ "))
-            self.task = asyncio.current_task()
-            self.speech_end, self.last_action_t = since, None
+            if not entering:
+                await self.begin_task(text, since, vision=False)
             self.log.append(f'User dictated: "{text}"')
             await self.fast(
                 (
@@ -326,13 +385,13 @@ class Gateway:
     async def fast(self, action: dict, route_ms: float) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
-        if kind == "press_key" and RISKY_KEY.search(action["key"]):
-            await self.broadcast({"type": "confirm_request", "action": action})
-            if not await self.ask_confirm(action):
-                await self.broadcast({"type": "declined", "action": action})
-                return
+        target, focus = self.task_target
+        if not await self.executor.allowed(action, target, focus):
+            return
         started = time.perf_counter()
-        if kind == "type_text":
+        if MACOS:
+            await page.act(target, action)
+        elif kind == "type_text":
             await page.keyboard.type(action["text"])
         elif kind == "press_key":
             await page.keyboard.press(action["key"])
@@ -356,9 +415,7 @@ class Gateway:
             }
         )
 
-    async def transcribe(
-        self, pcm: bytes, speech_end: float, final: asyncio.Event
-    ) -> None:
+    async def transcribe(self, pcm: bytes) -> str:
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:
             wav.setnchannels(1)
@@ -366,22 +423,14 @@ class Gateway:
             wav.setframerate(MIC_RATE)
             wav.writeframes(pcm)
         started = time.perf_counter()
-        try:
-            reply = await self.http.post(
-                f"{ASR_URL}/audio/transcriptions",
-                files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
-                data={"model": ASR_MODEL},
-            )
-            text = reply.raise_for_status().json().get("text", "").strip()
-            self.record("asr_ms", (time.perf_counter() - started) * 1000)
-            if text:
-                await self.handle_utterance(text, speech_end, final)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            await self.broadcast(
-                {"type": "error", "message": f"utterance: {type(exc).__name__}: {exc}"}
-            )
+        reply = await self.http.post(
+            f"{ASR_URL}/audio/transcriptions",
+            files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
+            data={"model": ASR_MODEL},
+        )
+        text = reply.raise_for_status().json().get("text", "").strip()
+        self.record("asr_ms", (time.perf_counter() - started) * 1000)
+        return text
 
     async def on_mic(self, pcm: bytes) -> None:
         seconds = len(pcm) / 2 / MIC_RATE
@@ -404,10 +453,10 @@ class Gateway:
                 # "停" lost its t and was heard as "赢".
                 self.speech = list(self.preroll)
                 await self.broadcast({"type": "speech_started"})
-            elif self.speculation:
+            elif self.pending:
                 # The user kept talking: what was computed from the partial utterance is discarded.
-                self.speculation.cancel()
-                self.speculation = None
+                self.pending.cancel()
+                self.pending = None
             self.speech.append(pcm)
             self.silence_s = 0.0
         elif not self.speech:
@@ -417,15 +466,11 @@ class Gateway:
             self.silence_s += seconds
             spoken_s = len(self.speech) * seconds - self.silence_s
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if (
-                self.silence_s >= VAD_EARLY_S
-                and not self.speculation
-                and spoken_s >= 0.1
-            ):
+            if self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
                 self.utterance_final = asyncio.Event()
                 # Latencies are measured from the true end of speech, not from the end of the silence.
-                self.speculation = asyncio.create_task(
-                    self.transcribe(
+                self.pending = asyncio.create_task(
+                    self.handle_utterance(
                         b"".join(self.speech),
                         time.perf_counter() - self.silence_s,
                         self.utterance_final,
@@ -434,13 +479,11 @@ class Gateway:
             if self.silence_s >= VAD_SILENCE_S:
                 self.speech = []
                 self.preroll.clear()
-                if self.speculation:
+                if self.pending:
                     self.utterance_final.set()
-                    if self.speculation.done():
-                        self.release()
-                    self.speculation = None
-                else:
-                    self.release()
+                    if self.pending.done():
+                        self.pending = None
+                self.release()
 
     async def front_send(self, event: dict) -> None:
         try:
@@ -450,6 +493,14 @@ class Gateway:
         except Exception as exc:
             self.front = None
             await self.broadcast({"type": "error", "message": f"front closed: {exc}"})
+
+    async def close_front(self) -> None:
+        if self.front_task:
+            self.front_task.cancel()
+            await asyncio.gather(self.front_task, return_exceptions=True)
+            self.front_task = self.front = None
+            self.front_seq = 0
+            self.mic_ms = 0.0
 
     async def front_loop(self) -> None:
         # Note (Jiaxin Deng): exactly one loop per gateway. Two of them fight over the server's single session slot and the
@@ -537,27 +588,51 @@ class Gateway:
 gateway = Gateway()
 
 
-@app.on_event("startup")
-async def startup() -> None:
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if DESKTOP:
-        from gateway.desktop import DesktopPage, on_physical_input
-
-        gateway.tabs = Tabs([DesktopPage()])
         loop = asyncio.get_running_loop()
 
         def on_input(is_escape: bool) -> None:
             # Esc always stops; any other key or click of the user's own takes the desktop back from a running task.
-            if is_escape or (gateway.task and not gateway.task.done()):
+            if (
+                is_escape
+                or gateway.pending
+                or gateway.speech
+                or gateway.dictating
+                or (gateway.task and not gateway.task.done())
+            ):
                 asyncio.create_task(
                     gateway.stop(
                         "key" if is_escape else "user input", time.perf_counter()
                     )
                 )
 
-        gateway.input_listeners = on_physical_input(
-            lambda is_escape: loop.call_soon_threadsafe(on_input, is_escape)
-        )
-        asyncio.create_task(gateway.frame_loop())
+        def notify(is_escape: bool) -> None:
+            loop.call_soon_threadsafe(on_input, is_escape)
+
+        if MACOS:
+            monitor = InputMonitor(notify)
+            try:
+                gateway.tabs = Tabs([DesktopPage(monitor)])
+            except RuntimeError:
+                monitor.stop()
+                raise
+            listeners = (monitor,)
+        else:
+            gateway.tabs = Tabs([DesktopPage()])
+            listeners = on_physical_input(notify)
+        frames = asyncio.create_task(gateway.frame_loop())
+        try:
+            yield
+        finally:
+            for listener in listeners:
+                listener.stop()
+            await gateway.stop("shutdown")
+            frames.cancel()
+            await asyncio.gather(frames, return_exceptions=True)
+            await gateway.close_front()
+            await gateway.http.aclose()
         return
     playwright = await async_playwright().start()
     # A fresh Chromium with an empty profile: nothing of the user's own browser or desktop is reachable.
@@ -577,7 +652,16 @@ async def startup() -> None:
         await pages[-1].goto(url)
     gateway.tabs = Tabs(pages)
     await pages[0].bring_to_front()
-    asyncio.create_task(gateway.frame_loop())
+    frames = asyncio.create_task(gateway.frame_loop())
+    try:
+        yield
+    finally:
+        frames.cancel()
+        await asyncio.gather(frames, return_exceptions=True)
+        await playwright.stop()
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 @app.get("/")
@@ -590,13 +674,26 @@ async def metrics() -> dict:
     return gateway.summary()
 
 
+def local_client(socket: WebSocket) -> bool:
+    if not socket.client or socket.client.host not in ("127.0.0.1", "::1"):
+        return False
+    if socket.url.hostname not in ("127.0.0.1", "::1", "localhost"):
+        return False
+    origin = socket.headers.get("origin")
+    return origin is None or origin == f"http://{socket.headers.get('host')}"
+
+
 @app.websocket("/ws")
 async def client_socket(socket: WebSocket) -> None:
-    await socket.accept()
-    gateway.clients.add(socket)
-    if FRONT_WS and gateway.front_task is None:
-        gateway.front_task = asyncio.create_task(gateway.front_loop())
+    if DESKTOP and (not local_client(socket) or gateway.desktop_connected):
+        await socket.close(code=1008)
+        return
+    gateway.desktop_connected = DESKTOP
     try:
+        await socket.accept()
+        gateway.clients.add(socket)
+        if FRONT_WS and gateway.front_task is None:
+            gateway.front_task = asyncio.create_task(gateway.front_loop())
         while True:
             message = await socket.receive()
             if message["type"] == "websocket.disconnect":
@@ -610,20 +707,21 @@ async def client_socket(socket: WebSocket) -> None:
                     await gateway.stop("button", received)
                 elif (
                     event["type"] == "confirm"
+                    and (not DESKTOP or event.get("id") == gateway.confirmation_id)
                     and gateway.pending_confirm
                     and not gateway.pending_confirm.done()
                 ):
-                    gateway.pending_confirm.set_result(bool(event["ok"]))
+                    gateway.pending_confirm.set_result(event.get("ok") is True)
                 elif event["type"] == "text":
-                    gateway.hold()
-                    final = asyncio.Event()
-                    final.set()
-                    asyncio.create_task(
-                        gateway.handle_utterance(event["text"], received, final)
-                    )
-                elif event["type"] == "goto":
+                    gateway.start_text(event["text"], received)
+                elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
         pass
     finally:
         gateway.clients.discard(socket)
+        if DESKTOP:
+            await gateway.stop("disconnect")
+            gateway.log.clear()
+            await gateway.close_front()
+            gateway.desktop_connected = False

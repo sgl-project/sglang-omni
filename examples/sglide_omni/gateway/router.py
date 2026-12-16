@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 import httpx
-from gateway.executor import DESKTOP, parse_tool_call, tool
+from gateway.executor import COMPUTER, DESKTOP, MACOS, SHORTCUTS, parse_tool_call, tool
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
@@ -40,7 +40,7 @@ ROUTER_TOOLS = [
     ),
     tool(
         "press_key",
-        "Press a key or a combination, for example Enter, Backspace, Control+s, Control+a",
+        f"Press a key or a combination, for example Enter, Backspace, {SHORTCUTS}",
         {"key": {"type": "string"}},
     ),
     tool("look", "Hand the request to the agent that sees the screen", {}),
@@ -55,7 +55,11 @@ if DESKTOP:
             {
                 "name": {
                     "type": "string",
-                    "description": "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome",
+                    "description": (
+                        "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari"
+                        if MACOS
+                        else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome"
+                    ),
                 }
             },
         ),
@@ -80,21 +84,36 @@ DICTATE = re.compile(
     re.DOTALL,
 )
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
-APPS = {
-    "记事本": "notepad",
-    "计算器": "calc",
-    "画图": "mspaint",
-    "浏览器": "chrome",
-    "资源管理器": "explorer",
-    "文件管理器": "explorer",
-}
+APPS = (
+    {
+        "文本编辑": "TextEdit",
+        "记事本": "TextEdit",
+        "计算器": "Calculator",
+        "访达": "Finder",
+        "浏览器": "Safari",
+        "备忘录": "Notes",
+        "预览": "Preview",
+        "Safari": "Safari",
+        "Finder": "Finder",
+        "TextEdit": "TextEdit",
+    }
+    if MACOS
+    else {
+        "记事本": "notepad",
+        "计算器": "calc",
+        "画图": "mspaint",
+        "浏览器": "chrome",
+        "资源管理器": "explorer",
+        "文件管理器": "explorer",
+    }
+)
 KEYS = {
     "换行": "Enter",
     "回车": "Enter",
     "另起一行": "Enter",
-    "撤销": "Control+z",
-    "撤销一下": "Control+z",
-    "全选": "Control+a",
+    "撤销": "Command+z" if MACOS else "Control+z",
+    "撤销一下": "Command+z" if MACOS else "Control+z",
+    "全选": "Command+a" if MACOS else "Control+a",
 }
 ARROW = re.compile(r"^(?:往|向|再)?([上下左右])(?:滑|移|走|划|边)?(?:一下|一步|一格)?$")
 ARROWS = {"上": "ArrowUp", "下": "ArrowDown", "左": "ArrowLeft", "右": "ArrowRight"}
@@ -147,7 +166,7 @@ async def route_request(
             {
                 "role": "system",
                 "content": ROUTER_PROMPT.format(
-                    target="Windows computer" if DESKTOP else "web browser",
+                    target=COMPUTER if DESKTOP else "web browser",
                     vocabulary=vocabulary,
                 ),
             },

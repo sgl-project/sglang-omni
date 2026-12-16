@@ -37,14 +37,23 @@ const $ = (id) => document.getElementById(id);
 const ws = new WebSocket(`ws://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
-let marks = [], playCtx = null, playAt = 0;
+let marks = [], playCtx = null, playAt = 0, confirmationId;
+$("screen").onload = () => {
+  const { naturalWidth: width, naturalHeight: height } = $("screen");
+  if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
+    overlay.canvas.width = width;
+    overlay.canvas.height = height;
+    $("stage").style.aspectRatio = width + " / " + height;
+    marks = [];
+  }
+};
 
 function log(text, cls) { const d = document.createElement("div"); d.className = cls || ""; d.textContent = text; $("log").prepend(d); }
 function caption(text, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("captions").prepend(d); while ($("captions").children.length > 12) $("captions").lastChild.remove(); }
 function stopAll() { ws.send(JSON.stringify({ type: "stop" })); if (playCtx) { playCtx.close(); playCtx = null; } }
 
 function draw() {
-  overlay.clearRect(0, 0, 1280, 800);
+  overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
   const now = performance.now();
   marks = marks.filter((m) => now - m.t < 2500);
   for (const m of marks) {
@@ -71,12 +80,12 @@ function showMetrics(summary) {
   $("metrics").innerHTML = Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
 }
 
+ws.onclose = () => { $("status").textContent = "连接已关闭"; };
 ws.onopen = () => { $("status").textContent = "已连接"; };
 ws.onmessage = (message) => {
   const e = JSON.parse(message.data);
   if (e.type === "frame") {
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
-    if ($("screen").naturalWidth) $("stage").style.aspectRatio = `${$("screen").naturalWidth} / ${$("screen").naturalHeight}`;
     $("tabs").innerHTML = "";
     (e.tabs || []).forEach((title, i) => { const t = document.createElement("span"); t.className = "tab" + (i === e.active ? " active" : ""); t.textContent = title; $("tabs").appendChild(t); });
     return;
@@ -91,8 +100,13 @@ ws.onmessage = (message) => {
     log(`#${e.step} ${JSON.stringify(e.action)}  model ${e.model_ms.toFixed(0)}ms exec ${e.exec_ms.toFixed(0)}ms tokens ${e.prompt_tokens}`);
     showMetrics(e.summary);
   }
-  if (e.type === "confirm_request") { $("confirm").style.display = "block"; $("confirmText").textContent = "需要确认: " + JSON.stringify(e.action); }
-  if (e.type === "declined" || e.type === "stopped" || e.type === "done") $("confirm").style.display = "none";
+  if (e.type === "confirm_request") {
+    confirmationId = e.id;
+    $("confirm").style.display = "block";
+    $("yes").hidden = e.desktop;
+    $("confirmText").textContent = (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
+  }
+  if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
   if (e.type === "stopped") { $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
   if (e.type === "done") { $("task").textContent = "— (完成)"; log("done: " + e.answer); if (e.answer) caption(e.answer, "front"); }
   if (e.type === "error") log(e.message, "err");
@@ -101,8 +115,8 @@ ws.onmessage = (message) => {
 
 $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
-$("yes").onclick = () => { ws.send(JSON.stringify({ type: "confirm", ok: true })); $("confirm").style.display = "none"; };
-$("no").onclick = () => { ws.send(JSON.stringify({ type: "confirm", ok: false })); $("confirm").style.display = "none"; };
+$("yes").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: true })); $("confirm").style.display = "none"; };
+$("no").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: false })); $("confirm").style.display = "none"; };
 $("textform").onsubmit = (e) => { e.preventDefault(); ws.send(JSON.stringify({ type: "text", text: $("text").value })); $("text").value = ""; };
 
 $("mic").onclick = async () => {
