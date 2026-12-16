@@ -273,7 +273,7 @@ def test_a_reply_shorter_than_a_chunk_starts_once_its_audio_went_quiet_and_rende
 
 
 def test_a_reply_shorter_than_a_chunk_starts_when_its_audio_is_reported_whole(video):
-    """A reply.synthesized places a reply shorter than a chunk at once; its turn.done comes only after the client has played it."""
+    """A reply.synthesized places a reply shorter than a chunk at once, before any turn.done."""
     renderer, session, _ = video
     session.user(0)
     session.wait_outputs(5)
@@ -289,7 +289,7 @@ def test_a_reply_shorter_than_a_chunk_starts_when_its_audio_is_reported_whole(vi
 def test_a_replys_last_chunk_renders_when_its_audio_is_reported_whole_and_the_turn_done_after_it_changes_nothing(
     video,
 ):
-    """The chunk that reads past a reply's end waits for audio that may still come until reply.synthesized says none does; the turn.done that follows once the client has played the reply renders nothing more."""
+    """The chunk that reads past a reply's end waits for audio that may still come until reply.synthesized says none does; the turn.done that follows renders nothing more."""
     renderer, session, _ = video
     session.user(0)
     session.wait_outputs(5)

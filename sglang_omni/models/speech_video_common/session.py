@@ -324,7 +324,7 @@ class SpeechVideoHooks(SessionHooks):
                     np.frombuffer(chunk.payload, dtype="<f4"),
                     now=self.clock(),
                 )
-            # note (ratish): A speech node's turn.done comes only once the client has played the reply, so a reply shorter than a chunk is placed by the report that its audio is whole.
+            # note (ratish): No audio follows reply.synthesized, so the rest of the reply's last chunk is silence and need not wait for the turn.done, which a graph holds for the audio's time.
             elif control_type(chunk) in (REPLY_SYNTHESIZED, TURN_DONE):
                 session.replies.finish(chunk.turn)
             elif chunk.format == SESSION_CONTROL:

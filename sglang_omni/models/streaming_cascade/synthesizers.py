@@ -188,7 +188,6 @@ class TurnSpeaker(Replier):
                 fields[REPLY_TRUNCATED] = True
             else:
                 pass
-            # note (ratish): The turn.done reaches this node's readers only once the client has played the audio, and a node that renders from the audio places a reply shorter than its chunk when it knows no audio follows.
             emit(control_chunk(REPLY_SYNTHESIZED, turn=turn))
             emit(control_chunk(TURN_DONE, turn=turn, **fields))
 
