@@ -351,6 +351,7 @@ class Task:
     awaiting_start: bool = False
     readback: str = ""
     readback_turn: int | None = None
+    pending_update: str = ""
 
 
 @dataclass(kw_only=True)
@@ -365,6 +366,7 @@ class TaskTalk:
     stop_speech: str = ""
     # Results move into history before the listener necessarily hears them.
     results: list[str] = field(default_factory=list)
+    has_prior_result: bool = False
     has_unsaid_result: bool = False
     result_turn: int | None = None
     # A task can finish while a user message is still in transit.
@@ -538,7 +540,7 @@ class Dialog(StreamComponent):
     utterance in its prompt only, since a long past speech otherwise
     outweighs them.
 
-    The conversation addresses one task at a time. Other tasks can continue in the background. The selected task receives the spoken history at startup and each new transcript directly. While a question is open, the model can submit the current transcript verbatim or leave the question open. Announcements wait for a gap in speech and cannot start or stop tasks.
+    The conversation addresses one task at a time. Other tasks can continue in the background. The selected task receives the spoken history at startup. Once another task has ended, profiles with reply classification send only explicit changes to the running task. While a question is open, the model can submit the current transcript verbatim or leave the question open. Announcements wait for a gap in speech and cannot start or stop tasks.
     """
 
     def __init__(self, config: DialogConfig) -> None:
@@ -943,6 +945,16 @@ class Dialog(StreamComponent):
             ]
         else:
             pass
+        task = self.tasks.running
+        if (
+            task
+            and task.pending_update
+            and calls
+            and calls[0].name == self.config.speech_tool
+        ):
+            task.pending_update = ""
+        else:
+            pass
         if self.speech is not None and self.speech.is_streaming:
             self.finish_streamed_speech(calls, is_truncated)
             return
@@ -990,7 +1002,10 @@ class Dialog(StreamComponent):
                 or (
                     self.config.classify_task_replies
                     and self.tasks.running is not None
-                    and self.tasks.running.question is not None
+                    and (
+                        self.tasks.running.question is not None
+                        or bool(self.tasks.running.pending_update)
+                    )
                 )
             )
             self.end_silent_inference()
@@ -1267,7 +1282,13 @@ class Dialog(StreamComponent):
         return call.name == self.config.stop_task_tool or (
             call.name == self.config.answer_task_tool
             and self.config.stop_task_tool is not None
-            and self.deciding_reply()
+            and (
+                self.deciding_reply()
+                or (
+                    self.tasks.running is not None
+                    and bool(self.tasks.running.pending_update)
+                )
+            )
             and isinstance(call.arguments, dict)
             and call.arguments.get("kind") == "stop"
         )
@@ -1283,8 +1304,11 @@ class Dialog(StreamComponent):
                 (self.config.stop_task_tool, task is not None),
                 (
                     self.config.answer_task_tool,
-                    question is not None
-                    and bool(question.user_reply)
+                    task is not None
+                    and (
+                        bool(task.pending_update)
+                        or (question is not None and bool(question.user_reply))
+                    )
                     and self.speech is None,
                 ),
             )
@@ -1332,6 +1356,36 @@ class Dialog(StreamComponent):
             answer = {"status": "failed", "error": "not possible in this reply"}
         elif self.is_stop(call):
             answer = self.stop_task()
+        elif (
+            call.name == self.config.answer_task_tool
+            and self.tasks.running is not None
+            and self.tasks.running.pending_update
+        ):
+            task = self.tasks.running
+            if (
+                isinstance(call.arguments, dict)
+                and call.arguments.get("kind") == "supplement"
+            ):
+                if task.question is None:
+                    self.call_task("say", task.id, text=task.pending_update)
+                    task.is_due = False
+                else:
+                    self.call_task(
+                        "supplement",
+                        task.id,
+                        question=task.question.question_id,
+                        text=task.pending_update,
+                    )
+                answer = {
+                    "status": "sent",
+                    "say now": "Briefly acknowledge the change.",
+                }
+            else:
+                answer = {
+                    "status": "not sent",
+                    "say now": "Answer from the conversation.",
+                }
+            self.tasks.may_act = False
         elif call.name == self.config.answer_task_tool:
             task = self.tasks.running
             assert task is not None and task.question is not None
@@ -1438,6 +1492,7 @@ class Dialog(StreamComponent):
         elif kind == "detached" and talk.running and talk.running.id == news["id"]:
             talk.running = None
         elif kind == "background_end":
+            talk.has_prior_result = True
             self.keep_result(
                 Task(id=news["id"], text=news["task"], progress=""),
                 news["state"],
@@ -1449,6 +1504,7 @@ class Dialog(StreamComponent):
             talk.running = Task(id=news["id"], text=news["task"], progress=text)
         elif talk.stopping is not None and news["id"] == talk.stopping.id:
             if kind == "end":
+                talk.has_prior_result = True
                 self.take_stop_report(
                     text, news["state"], bool(news.get("shown")), news.get("cleanup")
                 )
@@ -1481,6 +1537,7 @@ class Dialog(StreamComponent):
             talk.running.awaiting_start = False
             talk.running.readback = ""
         elif kind == "end":
+            talk.has_prior_result = True
             state, shown = news["state"], news.get("shown")
             task = talk.running
             if (
@@ -1693,13 +1750,14 @@ class Dialog(StreamComponent):
                 task.question.delivery = "pending"
             else:
                 pass
+            task.pending_update = ""
             task.question.user_reply = text
             if self.config.classify_task_replies and text:
                 return (
                     f"当前任务是“{task.text}”，待回答的问题是“{task.question.text}”。"
                     f"只调用一次 {self.config.answer_task_tool}，判断用户最后一句话。"
                     "用户取消整个任务或说暂时不做了，选 stop。"
-                    "只是让你稍等、闲聊、反问、要求先看内容或比较选项，还没做决定，选 wait。"
+                    "只是让你稍等、闲聊、追问其他任务的结果、反问、要求先看内容或比较选项，还没做决定，选 wait。"
                     "用户给出选择、偏好、范围或让你决定，选 answer。用问句表达选择或同时补充要求也算。"
                     "没回答问题，只要求增删或修改任务内容，选 supplement。拿不准就选 wait。"
                 )
@@ -1709,6 +1767,18 @@ class Dialog(StreamComponent):
                 question=task.question.text,
                 answer=self.config.answer_task_tool,
                 stop=self.config.stop_task_tool,
+            )
+        elif (
+            self.tasks.has_prior_result
+            and self.config.classify_task_replies
+            and self.config.answer_task_tool
+        ):
+            task.pending_update = text
+            return (
+                f'The current task is "{task.text}". Its last update was "{task.progress}". Nothing from this turn has been sent. '
+                "For questions about earlier work, answer from the conversation once. For questions about current progress, use the last update. "
+                f"Only for an explicit change to the current task, call {self.config.answer_task_tool} first with kind supplement to send the user's exact words. "
+                f"To cancel this task call {self.config.stop_task_tool}. If unsure which task the user means, ask without forwarding."
             )
         else:
             # Profiles without an answer tool forward replies directly.

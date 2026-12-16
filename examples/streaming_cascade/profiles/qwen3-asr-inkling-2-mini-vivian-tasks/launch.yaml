@@ -141,7 +141,7 @@ session_nodes:
           required:
             - task
       - name: answer_task
-        description: Choose a single action for the pending question.
+        description: Choose an action for a pending question. Without a question, use supplement only for an explicit change to the current task. Answer questions about earlier work directly with tts_start.
         parameters:
           type: object
           properties:

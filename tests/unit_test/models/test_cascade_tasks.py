@@ -365,6 +365,87 @@ def test_reused_speech_ids_keep_only_each_turns_heard_words() -> None:
     ]
 
 
+def with_earlier_result() -> Talk:
+    talk = working(classify_task_replies=True)
+    talk.take(
+        news({**DONE, "type": "background_end", "id": "old", "task": "check totals"})
+    )
+    return talk.model(say(DONE["text"]))
+
+
+def test_recalling_an_earlier_result_does_not_steer_the_running_task() -> None:
+    talk = with_earlier_result()
+    talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    talk.user("What was the result of the first task?")
+    assert not talk.sent and dialog.UNSAID_RESULT_NOTE in talk.prompt
+    assert "tts_start" not in talk.withheld
+    late = ANSWER.model_copy(update={"arguments": {"kind": "supplement"}})
+    talk.model(say(DONE["text"]), late)
+    assert not talk.sent and talk.spoken == [DONE["text"]] and talk.prompt is None
+    assert dialog.UNSAID_RESULT_NOTE not in talk.user("thanks").prompt
+    assert not talk.sent
+    talk.model(say("OK"))
+
+
+def test_only_a_leading_supplement_forwards_the_current_words_once() -> None:
+    talk = with_earlier_result().user("Write these notes in English")
+    assert not talk.sent and "answer_task" not in talk.withheld
+    update = ANSWER.model_copy(
+        update={"arguments": {"kind": "supplement", "text": "wrong"}}
+    )
+    talk.model(update, update.model_copy(update={"id": "repeat"}))
+    assert talk.sent == [
+        {"type": "say", "id": "t1", "text": "Write these notes in English"}
+    ]
+    talk.model(say("OK"))
+    assert not talk.user("stop").sent
+    assert talk.model(STOP).sent == [{"type": "stop", "id": "t1"}]
+
+
+def test_recall_does_not_answer_a_question_arriving_mid_reply() -> None:
+    talk = with_earlier_result().user("第一项任务的结果是什么？")
+    assert not talk.sent
+    talk.take(
+        news({"type": "ask", "id": "t1", "question": "q2", "text": "Which language?"})
+    )
+    talk.model(say(DONE["text"]))
+    assert not talk.sent and "Which language?" in talk.prompt
+    talk.model(say("Which language?"))
+    talk.user("English").model(
+        ANSWER.model_copy(update={"arguments": {"kind": "answer"}})
+    )
+    assert talk.sent == [
+        {"type": "answer", "id": "t1", "question": "q2", "text": "English"}
+    ]
+
+
+@pytest.mark.parametrize("kind", ["supplement", "answer", "wait"])
+def test_only_an_explicit_update_can_cross_a_new_question(kind: str) -> None:
+    words = (
+        "Keep two columns" if kind == "supplement" else "How did the first task end?"
+    )
+    talk = with_earlier_result().user(words)
+    assert not talk.sent
+    talk.take(
+        news({"type": "ask", "id": "t1", "question": "q2", "text": "Which language?"})
+    )
+    talk.model(ANSWER.model_copy(update={"arguments": {"kind": kind}}))
+    expected = [{"type": "supplement", "id": "t1", "question": "q2", "text": words}]
+    assert talk.sent == (expected if kind == "supplement" else [])
+    talk.model(say("OK"))
+    assert "Which language?" in talk.prompt
+
+
+def test_an_update_cannot_switch_to_another_task() -> None:
+    talk = with_earlier_result().user("Use English")
+    assert not talk.sent
+    talk.take(
+        news({"type": "running", "id": "other", "task": "different", "text": "working"})
+    )
+    talk.model(ANSWER.model_copy(update={"arguments": {"kind": "supplement"}}))
+    assert not talk.sent
+
+
 def test_review_readback_cannot_acknowledge_an_earlier_result() -> None:
     talk = working().take(news({"type": "review_mode", "enabled": True}))
     talk.take(news(DONE)).model(say("five notes"))
