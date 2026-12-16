@@ -71,8 +71,9 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 	if !paused && phrase < limit {
 		return Segment{}, false
 	}
-	if !paused && c.captionLimit > 0 {
-		// A caption ends at the last punctuation so far, not mid-clause; the rest opens the next one.
+	if c.captionLimit > 0 && silence < silenceFinalizeLive {
+		// A caption ends at the last punctuation so far, not mid-clause, even at a
+		// breath (a 12-15 trial cut "the first." off its sentence); the rest opens the next one.
 		cum := strings.TrimSpace(c.cumulative)
 		if cut := clauseEnd(tail); cut > 0 && strings.HasSuffix(cum, tail) {
 			seg := Segment{Text: strings.TrimSpace(tail[:cut]), Start: c.phraseStart, End: now}
@@ -82,7 +83,7 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 			return seg, true
 		}
 		// No mark yet: wait for one, at most twice the limit (within the 8 s cap).
-		if phrase < min(2*limit, max(limit, maximumLiveSegment)) {
+		if !paused && phrase < min(2*limit, max(limit, maximumLiveSegment)) {
 			return Segment{}, false
 		}
 	}

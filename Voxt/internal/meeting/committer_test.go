@@ -200,6 +200,17 @@ func TestCaptionCutsAtPunctuation(t *testing.T) {
 	if got := c.Live(); got != "It costs 3.5" {
 		t.Fatalf("live %q", got)
 	}
+
+	// A breath mid-sentence ends the caption at its punctuation too; a real pause takes the rest.
+	c = Committer{captionLimit: limit}
+	c.BeginPhrase(0)
+	c.Partial("Let me show you some numbers. On a laptop, the first.")
+	if seg, ok := c.Tick(longPhraseLive, shortPauseLive); !ok || seg.Text != "Let me show you some numbers." {
+		t.Fatalf("breath: got %q ok=%v", seg.Text, ok)
+	}
+	if seg, ok := c.Tick(longPhraseLive+time.Second, silenceFinalizeLive); !ok || seg.Text != "On a laptop, the first." {
+		t.Fatalf("pause: got %q ok=%v", seg.Text, ok)
+	}
 }
 
 func TestClauseEnd(t *testing.T) {
