@@ -270,6 +270,11 @@ func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meet
 		meetingOverlayMenu(c, state, actions, local)
 		return
 	}
+	if hovered { // the bar in place of the captions: over them it cut a line in half
+		meetingOverlayBar(c, state, model, actions, local)
+		meetingOverlayProblem(c, state.ProblemText, true)
+		return
+	}
 	ui.Column(c.Key("mt-captions")).Grow(1).MinHeight(0).Justify(ui.Center).AlignItems(ui.Center).Gap(captionLineGap).Children(func() {
 		if len(state.Rows) == 0 {
 			if !state.Paused { // paused, it is not listening; Paused says so
@@ -283,19 +288,12 @@ func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meet
 			readingFont(ui.Text(c, row.Translation).FontSize(layout.CaptionTranslationSize).TextColor(ovText(c)).TextAlign(ui.Center), font)
 		}
 	})
-	if state.ProblemText != "" && !hovered {
+	if state.ProblemText != "" {
 		// A warning stays in sight as a mark in the corner; the bar spells it out.
 		ui.Icon(c, icons.DangerTriangle.Linear).Size(14, 14).TextColor(mtWarn).Absolute().Left(captionMarkInset).Top(captionMarkInset).Tooltip(state.ProblemText)
 	}
-	if state.Paused && !hovered { // the last caption stays up; say it is not live
+	if state.Paused { // the last caption stays up; say it is not live
 		cardNote(c, i18n.T("Paused")).SingleLine().Absolute().Right(captionMarkInset).Top(captionMarkInset)
-	}
-	if hovered {
-		ui.Column(c.Key("mt-captions-bar")).Absolute().Left(-captionPadX+layout.Border).Right(-captionPadX+layout.Border).Top(-captionPadY+layout.Border).
-			Padding(captionPadY-layout.Border, captionPadX-layout.Border).Background(tok(c.Theme()).OverlayFace).Children(func() {
-			meetingOverlayBar(c, state, model, actions, local)
-			meetingOverlayProblem(c, state.ProblemText, true)
-		})
 	}
 }
 

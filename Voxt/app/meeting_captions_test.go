@@ -291,3 +291,23 @@ func TestCaptionBandSaysPaused(t *testing.T) {
 		t.Fatal("Paused while recording")
 	}
 }
+
+// 12-15: over the captions the hover bar left half a line showing under it.
+// It takes their place, inside the band.
+func TestCaptionBandHoverShowsBarNotHalfALine(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true, Translate: "zh-Hans",
+		Captions: []meeting.Caption{{ID: "1", Text: "Everything runs here.", Translation: "一切都在这里运行。"}}}
+	a.syncMeetingOverlay()
+	model := a.meetingOverlayModel()
+	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
+	frames(tt)
+	tt.Move(float32(model.Layout.Width)/2, float32(model.Layout.Height)/2)
+	frames(tt)
+	if tt.HasText("一切都在这里运行。") {
+		t.Fatal("the caption shows under the hover bar")
+	}
+	if r, ok := tt.Find("Translate into"); !ok || r.Y < float32(layout.Pad) {
+		t.Fatalf("bar at %+v (shown %v), above the band", r, ok)
+	}
+}
