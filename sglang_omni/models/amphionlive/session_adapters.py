@@ -128,25 +128,9 @@ class AmphionLiveThinkerAdapter(
         prompt_options = SessionPromptOptions.model_validate(session_parameters)
         mode = prompt_options.mode or DEFAULT_MODE
         language = prompt_options.prompt_language or DEFAULT_PROMPT_LANGUAGE
-        raw_system_ids = session_parameters.get("system_ids")
-        if raw_system_ids is not None:
-            if not isinstance(raw_system_ids, list) or not all(
-                isinstance(token_id, int) and not isinstance(token_id, bool)
-                for token_id in raw_system_ids
-            ):
-                raise ValueError("system_ids must be a list of integer token IDs")
-            elif not raw_system_ids:
-                raise ValueError("system_ids must not be empty")
-            elif any(
-                not 0 <= token_id < self.spec.vocab_size for token_id in raw_system_ids
-            ):
-                raise ValueError(f"system_ids must be in [0, {self.spec.vocab_size})")
-            else:
-                system_ids = list(raw_system_ids)
-        else:
-            system_ids = self.layout.system_token_ids(
-                mode, language, session_parameters.get("instructions")
-            )
+        system_ids = self.layout.system_token_ids(
+            mode, language, session_parameters.get("instructions")
+        )
 
         raw_decode = session_parameters.get("decode")
         if raw_decode is None:
