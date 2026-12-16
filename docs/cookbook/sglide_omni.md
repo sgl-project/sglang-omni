@@ -1,0 +1,93 @@
+# SGLide-Omni: Voice Computer Use
+
+SGLide-Omni is a voice computer-use agent built as a cascade on SGLang-Omni. You speak; the agent looks at the screen
+and operates an isolated browser or the real Windows desktop. You can change the request mid-task or stop it by voice
+at any time, because the gateway keeps listening while the agent acts.
+
+Each stage is a separate OpenAI-compatible endpoint, so any stage can be swapped by changing one setting:
+
+| Stage | Default model | Served by | Endpoint |
+| --- | --- | --- | --- |
+| Listen | Qwen3-ASR-1.7B | SGLang-Omni | `/v1/audio/transcriptions` |
+| Decide (routing, fast path) | Qwen3.8-27B | SGLang | `/v1/chat/completions` |
+| Act (screenshot executor) | `VISION_MODEL`: any OpenAI-compatible vision model, or a `claude-*` model | your choice | `/v1/chat/completions` or the Anthropic API |
+| Optional full-duplex front | MiniCPM-o 4.5 | SGLang-Omni | `/v1/realtime` |
+
+The code is in [`examples/sglide_omni`](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglide_omni).
+
+## Serve the models
+
+On one GPU box, from a checkout of this repository:
+
+```bash
+sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902 --mem-fraction-static 0.06
+python -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --host 127.0.0.1 --port 28903 --mem-fraction-static 0.44
+```
+
+Both fit on one H200 next to each other. `examples/sglide_omni/scripts/serve_models.sh` starts the same two services
+plus the MiniCPM-o front on an 8-GPU box. If the models run on another machine, forward the ports to the machine whose
+screen should be operated:
+
+```bash
+ssh -N -L 28902:127.0.0.1:28902 -L 28903:127.0.0.1:28903 <gpu-box>
+```
+
+## Start the gateway
+
+On the machine whose screen should be operated:
+
+```bash
+cd examples/sglide_omni
+pip install playwright httpx fastapi "uvicorn[standard]" websockets pillow anthropic pynput comtypes
+playwright install chromium
+python -m uvicorn gateway.server:app --port 8900
+```
+
+Open `http://127.0.0.1:8900`, allow the microphone, and speak. By default the agent drives a fresh Chromium window
+with an empty profile; it cannot reach your desktop or your existing browser.
+
+To pick the screenshot executor, set `VISION_MODEL` before starting the gateway. A `claude-*` name uses the Anthropic
+API (`ANTHROPIC_API_KEY`); any other name is sent to `EXECUTOR_BASE_URL`, the same endpoint as the router unless you
+point it elsewhere.
+
+## Operate the desktop
+
+`DESKTOP=1` operates the real Windows desktop instead of the isolated browser: opening apps, dictating into Notepad,
+filling web pages, playing games. Run it only on a machine and account you are willing to hand over.
+
+* Any physical key press or click stops the running task. Keep your hands off the mouse and keyboard while it works.
+* Saying "停", "等等" or "stop" stops it from the router, without waiting for the executor.
+* Clicks on send, submit, delete or pay controls pause for a spoken and on-screen confirmation.
+
+Things to say:
+
+* "打开记事本，帮我记一下：周六下午三点，带爸妈去体检"
+* "开始听写" … "结束听写"
+* "帮我打这场战斗" in a card game, then "这回合先防御", then "停"
+
+## Measured results
+
+Recorded or synthesized speech, one H200 serving the ASR and router, gateway on a laptop behind an SSH tunnel that adds
+about 250 ms per request:
+
+| Metric | Value |
+| --- | --- |
+| ASR | p50 315 ms |
+| Qwen3.8-27B step, on the node | 228 ms |
+| End of speech to first action | p50 1.33 s |
+
+Screenshot executor bench, 14 Slay the Spire 2 game states:
+
+| `VISION_MODEL` | Correct | First action p50 |
+| --- | --- | --- |
+| claude-fable-5-2 | 14/14 | 0.7 s |
+| claude-opus-5-5 | 14/14 | 1.1 s |
+| claude-sonnet-5-5 | 12/14 | 1.2 s |
+| Qwen3.8-27B (self-served) | 4/14 | 0.4 s |
+
+With a Claude executor on the desktop, end of speech to first action is 1.5 to 1.9 s.
+
+Not verified: a live microphone in a room (every number above uses recorded or synthesized speech), and the desktop
+confirmation and physical-input stop on real risky actions. Details and the full model bench are in
+`examples/sglide_omni/docs/RESULTS.md`; the SGLang-Omni features this example works around are in
+`examples/sglide_omni/docs/GAPS.md`.
