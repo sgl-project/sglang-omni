@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -100,5 +101,39 @@ func TestTaskFolderGoneOnFollowUp(t *testing.T) {
 				t.Fatalf("wrong retry destination or words: %q %+v", run.cfg.Dir, run.said)
 			}
 		})
+	}
+}
+
+func TestTaskPanelFolderAfterDirectorySwitch(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	longDir := filepath.Join(a.homeDir, strings.Repeat("project-", 16))
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskDir = longDir })
+	old := folderOf(t, a, map[string]string{"a.txt": "V2"})
+	item := r.begin("Read a.txt")
+	answer(a, item, "V2")
+	frames(r.tt)
+	if r.has("Task folder:") {
+		t.Error("no need to repeat the default folder")
+	}
+	next := t.TempDir()
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskDir = next })
+	frames(r.tt)
+	want := "Task folder: " + homeShort(old, a.homeDir)
+	if path, ok := r.tt.Find(want); !ok || path.H <= 0 || path.H > 24 || path.W > panelCardW {
+		t.Errorf("expected a single line for the original folder, got %+v", path)
+	}
+	r.speak("Update a.txt")
+	if !r.has(want) {
+		t.Error("the spoken follow-up hides its non-default folder")
+	}
+	r.key(0, ui.KeyEnter)
+	if len(*r.runs) != 1 || len((*r.runs)[0].said) != 2 || item.run.(*fakeTask).cfg.Dir != old {
+		t.Fatal("follow-up did not reach the original folder exactly once")
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskDir = old })
+	frames(r.tt)
+	if r.has("Task folder:") {
+		t.Error("the folder hint stayed after restoring the original default")
 	}
 }

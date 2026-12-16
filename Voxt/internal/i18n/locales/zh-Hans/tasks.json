@@ -126,7 +126,6 @@
   "Show the command": "显示命令",
   "Step %d of %d": "第 %d 项，共 %d 项",
   "Take it out": "去掉",
-  "⇧⏎ New line": "⇧⏎ 换行",
   "macOS may show Voxt’s name when it blocks a task from reading another app’s data.": "如果 macOS 阻止任务读取其他 App 的数据，系统提示中可能会显示 Voxt 的名称。",
   "Send the answers": "发送回答",
   "%d file changed": "改了 %d 个文件",

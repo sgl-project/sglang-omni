@@ -132,7 +132,7 @@ func TestTaskPanelDraft(t *testing.T) {
 	if !a.panelVisible() || !view.Open || !view.Drafting || !a.panel.keyed || a.shownPath() != "/home" {
 		t.Fatalf("draft: visible %v, view %+v, page %s", a.panelVisible(), view, a.shownPath())
 	}
-	if view.Draft.Selection == "" || !view.Draft.Ready || !r.has("⇧⏎ New line") {
+	if view.Draft.Selection == "" || !view.Draft.Ready || r.has("⇧⏎ New line") || !r.has("Record") || !r.has("Send") {
 		t.Errorf("the draft: %+v, %q", view.Draft, r.tt.Texts())
 	}
 	r.key(0, ui.KeyEscape)

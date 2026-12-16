@@ -146,8 +146,11 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 	}
 	state := buildTaskPanelViewState(translator, in)
 	if in.Open {
+		state.Draft.Folder = ""
 		if in.Current == "" {
 			state.Draft.Folder = translator.T("Task folder: %s", homeShort(a.tasksDir(), a.homeDir))
+		} else if item := a.task(in.Current); item != nil && item.dir != "" && item.dir != a.tasksDir() {
+			state.Draft.Folder = translator.T("Task folder: %s", homeShort(item.dir, a.homeDir))
 		}
 		state.Width, state.Height = a.panelFace()
 		state.Sessions = a.taskSessionChips(true)

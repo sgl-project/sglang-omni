@@ -152,7 +152,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		cardTitle(c, i18n.T("Task")).SingleLine()
 		ui.Spacer(c)
 		recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
-		if state.Card != nil && cardIconButton(c.Key("new"), i18n.T("New task"), i18n.T("New task"), icons.Add, !recording && !state.Draft.Sending) {
+		if state.Card != nil && cardCapsule(c.Key("new"), i18n.T("New task"), "", !recording && !state.Draft.Sending) {
 			actions.newPanelTask()
 		}
 		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
@@ -175,7 +175,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		ui.Spacer(c)
 		ui.Column(c.Key("new-task-context")).Gap(6).Children(func() {
 			ui.Text(c, i18n.T("New task")).FontWeight(600)
-			cardNote(c, state.Draft.Folder).Selectable()
+			cardNote(c, state.Draft.Folder).SingleLine().Ellipsis("…").Tooltip(state.Draft.Folder).Selectable()
 			cardNote(c, i18n.T("macOS may show Voxt’s name when it blocks a task from reading another app’s data."))
 		})
 		draft := state.Draft
@@ -206,10 +206,8 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		if task.Give != "" {
 			taskButtons(c, task, actions, local, true, false)
 		}
-		draft := state.Draft
-		draft.Folder = ""
-		taskDraftField(c, &draft, i18n.T("Say or type it"), actions, local, func() {
-			taskFollowUpControls(c, &draft, actions, local.draft)
+		taskDraftField(c, &state.Draft, i18n.T("Say or type it"), actions, local, func() {
+			taskFollowUpControls(c, &state.Draft, actions, local.draft)
 		})
 		return
 	}
@@ -223,7 +221,7 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	t := c.Theme()
 	k := tok(t)
 	if draft.Folder != "" {
-		ui.Text(c.Key("folder"), draft.Folder).FontSize(12).TextColor(k.Text2).Selectable()
+		ui.Text(c.Key("folder"), draft.Folder).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").Tooltip(draft.Folder).Selectable()
 	}
 	for i := range draft.Blocks {
 		taskFixLine(c, "block-"+draft.Blocks[i].Action, "", &draft.Blocks[i], actions)
@@ -318,7 +316,6 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 		}
 	}
 	if draft.To == "" {
-		cardNote(c, i18n.T("⇧⏎ New line")).SingleLine().Ellipsis("…").MinWidth(0)
 		return
 	}
 	label := i18n.T("Make it a new task")
