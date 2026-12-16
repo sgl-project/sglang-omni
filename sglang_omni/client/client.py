@@ -33,6 +33,7 @@ from sglang_omni.client.types import (
     GenerateChunk,
     GenerateRequest,
     SpeechResult,
+    TranscriptHypothesis,
     UMMCompletionResult,
     UMMCompletionStreamChunk,
     UMMGenerateChunk,
@@ -40,6 +41,8 @@ from sglang_omni.client.types import (
     UsageInfo,
 )
 from sglang_omni.pipeline.coordinator import Coordinator, CoordinatorHealth
+from sglang_omni.pipeline.replicas import assign_replica_bindings
+from sglang_omni.pipeline.sessions import OutputControlSink
 from sglang_omni.proto import OmniRequest, RequestState, StreamMessage
 from sglang_omni.proto.admin import AdminResponse
 from sglang_omni.proto.session import (
@@ -48,6 +51,7 @@ from sglang_omni.proto.session import (
     SessionLimits,
     TimedChunk,
 )
+from sglang_omni.proto.streams import RESUME_OUTPUT, YIELD_OUTPUT, control_type
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
 
@@ -133,10 +137,14 @@ class Client:
         *,
         limits: SessionLimits | None = None,
         session_id: str | None = None,
+        tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         """Open the Session the pipeline declares."""
         return await self.coordinator.open_session(
-            request, limits=limits, session_id=session_id
+            request,
+            limits=limits,
+            session_id=session_id,
+            tentative_barge_in=tentative_barge_in,
         )
 
     async def append_session(
@@ -170,6 +178,23 @@ class Client:
         await self.coordinator.control_session(
             session_identity, event, stages=stages, should_preempt=should_preempt
         )
+
+    def apply_runtime_output_control(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> bool:
+        """Apply an internal reply-scoped output command at the coordinator."""
+        if control_type(event) not in (YIELD_OUTPUT, RESUME_OUTPUT):
+            raise ValueError(
+                "only yield and resume use the internal output-control API"
+            )
+        else:
+            pass
+        return self.coordinator.apply_output_control(session_identity, event)
+
+    def set_output_control_sink(
+        self, session_identity: SessionIdentity, sink: OutputControlSink | None
+    ) -> None:
+        self.coordinator.set_output_control_sink(session_identity, sink)
 
     async def close_session(self, session_identity: SessionIdentity) -> None:
         await self.coordinator.close_session(session_identity)
@@ -213,7 +238,7 @@ class Client:
     ) -> CompletionResult:
         """Run a non-streaming completion and return an aggregated result.
 
-        Iterates ``generate()``, accumulates text, concatenates audio chunks,
+        Iterates generate(), accumulates text, concatenates audio chunks,
         and encodes audio to base64.
 
         Raises:
@@ -340,6 +365,9 @@ class Client:
             language=language,
             diarization=last_chunk.diarization,
             image=image_base64,
+            n_best=last_chunk.n_best,
+            no_speech_prob=last_chunk.no_speech_prob,
+            language_probability=last_chunk.language_probability,
         )
         if isinstance(last_chunk, UMMGenerateChunk):
             return UMMCompletionResult(
@@ -361,7 +389,7 @@ class Client:
         request_id: str,
         audio_format: str = "wav",
     ) -> AsyncIterator[CompletionStreamChunk]:
-        """Iterate ``generate()`` and yield high-level stream chunks.
+        """Iterate generate() and yield high-level stream chunks.
 
         Audio data is base64-encoded before yielding so that callers never
         need to touch numpy / raw bytes.
@@ -474,7 +502,15 @@ class Client:
         last_chunk: GenerateChunk | None = None
         extra_params = dict(request.extra_params)
         extra_params.pop("stream", None)
-        request = replace(request, stream=False, extra_params=extra_params)
+        metadata = dict(request.metadata)
+        metadata["accept_pcm16"] = (
+            response_format.strip().lower() in ("wav", "pcm")
+            and output_sample_rate is None
+            and speed == 1.0
+        )
+        request = replace(
+            request, stream=False, extra_params=extra_params, metadata=metadata
+        )
 
         async for chunk in self.generate(request, request_id=request_id):
             if chunk.audio_data is not None:
@@ -529,6 +565,7 @@ class Client:
             mime_type=encoded_audio.mime_type,
             format=actual_format,
             sample_rate=encoded_audio.sample_rate,
+            duration_seconds=encoded_audio.duration_seconds,
             usage=last_chunk.usage if last_chunk else None,
             spec_tokens_details=last_chunk.spec_tokens_details if last_chunk else None,
             finish_reason=(
@@ -561,6 +598,14 @@ class Client:
 
     def health(self) -> CoordinatorHealth:
         return self.coordinator.health()
+
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        """Choose replicas once for requests that must share them; None without replicas."""
+        return assign_replica_bindings(
+            self.coordinator.logical_process_plan,
+            self.coordinator.binding_policy,
+            request_id,
+        )
 
     async def admin(
         self,
@@ -703,7 +748,12 @@ class Client:
         else:
             pass
         if audio_data is not None:
-            chunk.audio_data = audio_data
+            # note (XXXXRT666): local completions can carry a PCM view. A MessagePack round trip already produces bytes.
+            chunk.audio_data = (
+                audio_data.tobytes()
+                if isinstance(audio_data, memoryview)
+                else audio_data
+            )
             chunk.modality = "audio"
         else:
             pass
@@ -760,7 +810,12 @@ class Client:
             metadata["output_modalities"] = request.output_modalities
         else:
             pass
-        return OmniRequest(inputs=inputs, params=params, metadata=metadata)
+        return OmniRequest(
+            inputs=inputs,
+            params=params,
+            metadata=metadata,
+            replica_bindings=request.replica_bindings,
+        )
 
     @staticmethod
     def default_result_builder(request_id: str, result: object) -> GenerateChunk:
@@ -879,6 +934,22 @@ class Client:
                 None
                 if diarization is None
                 else msgspec.convert(diarization, type=DiarizationResult)
+            )
+            n_best = result.get("n_best")
+            chunk.n_best = (
+                None
+                if n_best is None
+                else msgspec.convert(n_best, type=list[TranscriptHypothesis])
+            )
+            no_speech_prob = result.get("no_speech_prob")
+            chunk.no_speech_prob = (
+                no_speech_prob if isinstance(no_speech_prob, float) else None
+            )
+            language_probability = result.get("language_probability")
+            chunk.language_probability = (
+                language_probability
+                if isinstance(language_probability, float)
+                else None
             )
             return chunk
         else:

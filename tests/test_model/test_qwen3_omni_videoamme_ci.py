@@ -10,15 +10,15 @@ Author:
 
 from __future__ import annotations
 
-import asyncio
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
+from benchmarks.benchmarker.options import RunOptions
+from benchmarks.benchmarker.run import run
 from benchmarks.dataset.prepare import DATASETS
-from benchmarks.eval.benchmark_omni_videoamme import run_videoamme_eval
-from benchmarks.eval.benchmark_omni_videomme import VideoEvalConfig
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.performance import print_speed_summary
 from benchmarks.metrics.video import print_videomme_accuracy_summary
@@ -40,39 +40,46 @@ def test_videoamme_accuracy_and_speed(
     tmp_path: Path,
 ) -> None:
     """Run videoamme-ci-50 at concurrency=16 and report accuracy + speed."""
-    config = VideoEvalConfig(
+    options = RunOptions(
+        base_url=f"http://localhost:{omni_ci_server.port}",
         model=omni_ci_model.name,
-        port=omni_ci_server.port,
         max_samples=MAX_SAMPLES,
-        max_concurrency=CONCURRENCY,
-        output_dir=str(tmp_path / "videoamme"),
-        repo_id=DATASETS["videoamme-ci-50"],
-        video_fps=2,
-        video_max_frames=128,
-        video_max_pixels=401408,
-        disable_tqdm=False,
+        concurrency=[CONCURRENCY],
+        repeats=1,
+        max_tokens=256,
+        temperature=0.0,
         timeout_s=500,
+        output_dir=tmp_path / "videoamme",
+        progress=True,
     )
+    options.omni.video_fps = 2
+    options.omni.video_max_frames = 128
+    options.omni.video_max_pixels = 401408
     with router_worker_traffic_guard(
         omni_ci_server,
         label=f"{omni_ci_model.name} Video-AMME",
     ) as router_guard:
-        results = asyncio.run(run_videoamme_eval(config))
+        results = run("omni/videoamme-ci-50", options)
 
-    summary = results["summary"]
+    details = results.loads[0].repeats[0].details
+    # note (wilsonzheng0327): the file the CI stage prints and uploads, with the keys it had before.
+    (tmp_path / "videoamme" / "videoamme_results.json").write_text(
+        json.dumps({**details, "per_sample": results.requests}, indent=2)
+    )
+    summary, speed = details["summary"], details["speed"]
     dataset_label = format_benchmark_dataset_label(
         dataset="videoamme-ci-50",
-        repo_id=config.repo_id,
+        repo_id=DATASETS["videoamme-ci-50"],
     )
     print_videomme_accuracy_summary(
         summary,
-        config.model,
+        options.model,
         title="Video-AMME Accuracy",
         dataset=dataset_label,
     )
     print_speed_summary(
-        results["speed"],
-        config.model,
+        speed,
+        options.model,
         CONCURRENCY,
         title="Video-AMME Speed",
         dataset=dataset_label,
@@ -102,9 +109,7 @@ def test_videoamme_accuracy_and_speed(
             f"threshold {thresholds.accuracy} ({thresholds.accuracy * 100:.0f}%)",
         )
     if thresholds.calibrated:
-        assert_speed_thresholds(
-            results["speed"], thresholds.speed, CONCURRENCY, collector=checks
-        )
+        assert_speed_thresholds(speed, thresholds.speed, CONCURRENCY, collector=checks)
     thresholds.require_calibrated(omni_ci_model.name, "videoamme", checks)
     checks.assert_all()
 

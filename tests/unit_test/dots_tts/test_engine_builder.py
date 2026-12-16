@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Acoustic tail setup and scheduler integration."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal, NoReturn
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -16,6 +20,10 @@ from sglang_omni.models.dots_tts.stages import (
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
+from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
+    build_generation_batch_overrides,
+)
 
 
 def test_dots_engine_uses_shared_tts_builder() -> None:
@@ -24,6 +32,62 @@ def test_dots_engine_uses_shared_tts_builder() -> None:
     assert isinstance(builder, TtsEngineBuilder)
     assert builder.optimize is True
     assert builder.generation_defaults(dtype="bfloat16")["max_running_requests"] == 16
+
+
+@pytest.mark.parametrize(
+    ("is_cuda", "deployment", "expected_backend", "expected_cap"),
+    [
+        (True, {"disable_cuda_graph": False}, CudaGraphBackend.BREAKABLE, 2048),
+        (
+            True,
+            {"disable_cuda_graph": False, "cuda_graph_max_bs_prefill": 384},
+            CudaGraphBackend.BREAKABLE,
+            384,
+        ),
+        (
+            True,
+            {
+                "disable_cuda_graph": False,
+                "cuda_graph_backend_prefill": CudaGraphBackend.DISABLED,
+            },
+            CudaGraphBackend.DISABLED,
+            None,
+        ),
+        (True, {"disable_cuda_graph": True}, CudaGraphBackend.DISABLED, None),
+        (False, {"disable_cuda_graph": False}, CudaGraphBackend.DISABLED, None),
+    ],
+)
+def test_breakable_prefill_defaults_on_cuda_and_respects_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cuda: bool,
+    deployment: dict[str, bool | int | str],
+    expected_backend: str,
+    expected_cap: int | None,
+) -> None:
+    monkeypatch.setattr(
+        engine_builder,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: is_cuda),
+    )
+    builder = DotsTTSEngineBuilder()
+
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=deployment,
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+    builder.adjust_overrides(overrides)
+
+    assert builder.supports_breakable_prefill_cuda_graph
+    assert overrides["chunked_prefill_size"] == 0
+    assert overrides["disable_radix_cache"]
+    assert bool(overrides.get("enable_return_hidden_states")) is (
+        not bool(deployment["disable_cuda_graph"])
+    )
+    assert overrides["cuda_graph_backend_prefill"] == expected_backend
+    if expected_cap is not None:
+        assert max(overrides["cuda_graph_bs_prefill"]) == expected_cap
+    else:
+        pass
 
 
 def test_dots_engine_accepts_continuous_batching() -> None:
@@ -54,10 +118,11 @@ def test_single_request_compile_policy_matches_platform(
     )
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view",
-        lambda _server_args: SimpleNamespace(max_running_requests=max_running_requests),
+        lambda server_args: SimpleNamespace(max_running_requests=max_running_requests),
     )
     monkeypatch.setattr(
-        "sglang_omni.models.dots_tts.stages.configure_optimized_kernels",
+        stages,
+        "configure_optimized_kernels",
         lambda: configured.append(True),
     )
 
@@ -96,13 +161,15 @@ def test_vocoder_decoder_precision_validation(
     monkeypatch.setattr(
         stages,
         "resolve_concrete_device",
-        lambda *_args: SimpleNamespace(type=device_type),
+        lambda device, gpu_id: SimpleNamespace(type=device_type),
     )
 
     class CodecReached(Exception):
         pass
 
-    def load_codec(model_path: str, *, device: str, decoder_dtype: torch.dtype | None):
+    def load_codec(
+        model_path: str, *, device: str, decoder_dtype: torch.dtype | None
+    ) -> NoReturn:
         assert model_path == "stub"
         assert decoder_dtype == expected_dtype
         raise CodecReached
@@ -131,7 +198,73 @@ def test_vocoder_decoder_precision_validation(
     ],
 )
 def test_dots_engine_rejects_unsupported_generation_modes(
-    overrides: dict, message: str
+    overrides: dict[str, int | bool], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
         DotsTTSEngineBuilder().adjust_overrides(overrides)
+
+
+@pytest.mark.parametrize(
+    "mode, slots, num_steps, expected_steps",
+    [
+        ("meanflow", 4, None, 4),
+        ("flow_matching", 1, 10, 10),
+        ("flow_matching", 4, 10, 10),
+    ],
+)
+def test_setup_model_configures_acoustic_tail(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mode: Literal["meanflow", "flow_matching"],
+    slots: int,
+    num_steps: int | None,
+    expected_steps: int,
+) -> None:
+    builder = DotsTTSEngineBuilder(
+        max_running_requests=slots, num_steps=num_steps, max_audio_patches=64
+    )
+    model = SimpleNamespace(flow=Mock(mode=mode), eval=Mock())
+    worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
+    monkeypatch.setattr(
+        "sglang.srt.runtime_context.get_schedule",
+        lambda: SimpleNamespace(max_running_requests=slots),
+    )
+    monkeypatch.setattr(
+        "sglang.srt.runtime_context.get_exec",
+        lambda: SimpleNamespace(graph=SimpleNamespace(disable_cuda_graph=True)),
+    )
+    builder.setup_model(
+        model_worker=worker,
+        checkpoint_dir=str(tmp_path),
+        device="cpu",
+        gpu_id=0,
+        server_args=None,
+    )
+    model.eval.assert_called_once_with()
+    assert model.flow.optimize is (slots == 1)
+    if slots == 1:
+        assert builder.acoustic_tail is None
+        model.flow.init_batched_tail.assert_not_called()
+    else:
+        model.flow.init_batched_tail.assert_called_once_with(
+            num_slots=slots,
+            nfe=expected_steps,
+            max_audio_patches=64,
+            optimize=True,
+        )
+        builder.extra_scheduler_callbacks()["shutdown_callback"]()
+        model.flow.batched_tail.log_graph_counters.assert_called_once_with()
+
+
+def test_flow_matching_requires_explicit_num_steps(tmp_path: Path) -> None:
+    """A bare SOAR checkpoint must not inherit MeanFlow's four solver steps."""
+    model = SimpleNamespace(flow=SimpleNamespace(mode="flow_matching"))
+    worker = SimpleNamespace(model_runner=SimpleNamespace(model=model))
+    with pytest.raises(ValueError, match="num_steps.*dots_tts_soar.yaml"):
+        DotsTTSEngineBuilder().setup_model(
+            model_worker=worker,
+            checkpoint_dir=str(tmp_path),
+            device="cpu",
+            gpu_id=0,
+            server_args=None,
+        )

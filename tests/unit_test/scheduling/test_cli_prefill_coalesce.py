@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prefill coalescing is plain per-stage configuration.
 
-The knobs live in the stage's ``factory`` group, so they are set with the
-same dotted spelling as everything else (``--<stage>.factory.prefill_coalesce_requests``)
-or under the stage's ``stages:`` entry in YAML. These tests pin that the
+The knobs live in the stage's factory group, so they are set with the
+same dotted spelling as everything else (--<stage>.factory.prefill_coalesce_requests)
+or under the stage's stages: entry in YAML. These tests pin that the
 values reach the AR stage factories of every supported pipeline, and that
 the schema rejects nonsense eagerly.
 """

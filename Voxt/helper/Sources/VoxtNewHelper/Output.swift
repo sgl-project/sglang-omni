@@ -124,6 +124,22 @@ final class Output: @unchecked Sendable {
     }
 }
 
+/// output.playing: whether a process other than ownPIDs (the helper, and
+/// VoxtNew with its cues) is in a call, with input and output running.
+func othersPlaying(ownPIDs: [Int32]) -> Bool {
+    let processes = objectList(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList, scope: kAudioObjectPropertyScopeGlobal)
+        .compactMap { process -> (pid: Int32, runningInput: Bool, runningOutput: Bool)? in
+            var runningInput: UInt32 = 0
+            var runningOutput: UInt32 = 0
+            var pid: pid_t = 0
+            guard property(process, kAudioProcessPropertyPID, &pid),
+                  property(process, kAudioProcessPropertyIsRunningInput, &runningInput),
+                  property(process, kAudioProcessPropertyIsRunningOutput, &runningOutput) else { return nil }
+            return (pid, runningInput != 0, runningOutput != 0)
+        }
+    return othersInCall(processes, ownPIDs: ownPIDs)
+}
+
 /// Core Audio's output devices, found by UID: an id may be reused by
 /// another device after one is unplugged, and changes when one is
 /// reconnected.

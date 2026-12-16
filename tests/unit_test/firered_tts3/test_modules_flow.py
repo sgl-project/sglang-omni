@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 import torch
 
-from sglang_omni.models.firered_tts3.compiled_dit import DIT_RECOMPILE_LIMIT
+from sglang_omni.models.firered_tts3.compiled_dit import (
+    DIT_RECOMPILE_LIMIT,
+    CompiledDiTExecutor,
+)
 from sglang_omni.models.firered_tts3.config import FireRedTTS3PipelineConfig
 from sglang_omni.models.firered_tts3.conv_cache import Conv1dWeightCache
 from sglang_omni.models.firered_tts3.dit import DiT
@@ -98,12 +101,9 @@ def test_prepare_flow_dit_bf16_deepcopy_isolation() -> None:
 
 @pytest.mark.parametrize("inherited_limit", [2, 96])
 @pytest.mark.parametrize("should_raise", [False, True])
-def test_explicit_time_cache_protects_original_compiled_call(
-    monkeypatch: pytest.MonkeyPatch, inherited_limit: int, should_raise: bool
+def test_executor_restores_the_dynamo_config(
+    inherited_limit: int, should_raise: bool
 ) -> None:
-    monkeypatch.setenv("FIRERED_TTS3_PRECOMPUTE_TIME", "0")
-    monkeypatch.setenv("FIREREDTTS3_CONV_LAYOUT", "conv1d")
-    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: None)
     config = (
         torch._dynamo.config
     )  # noqa: SLF001  # leading-underscore: PyTorch compiler API
@@ -124,17 +124,7 @@ def test_explicit_time_cache_protects_original_compiled_call(
             else:
                 return x + t
 
-    runner = FlowGraphRunner(
-        CompiledProbe(),
-        torch.tensor([0.0, 1.0]),
-        n_timesteps=1,
-        patch_size=1,
-        history_length=0,
-        max_graphs=8,
-        mode="compile_fp32",
-        dit_fallback=torch.nn.Identity(),
-        precompute_time_conditions=True,
-    )
+    executor = CompiledDiTExecutor(torch.nn.Identity(), original=CompiledProbe())
     x = torch.arange(6, dtype=torch.float32).reshape(2, 3)
     t = torch.ones_like(x)
     initial = config_state()
@@ -145,9 +135,9 @@ def test_explicit_time_cache_protects_original_compiled_call(
     ):
         if should_raise:
             with pytest.raises(RuntimeError, match="compiled probe failure"):
-                runner.dit(x=x, t=t)
+                executor(x=x, t=t)
         else:
-            assert torch.equal(runner.dit(x=x, t=t), x + t)
+            assert torch.equal(executor(x=x, t=t), x + t)
         assert observed == [(max(DIT_RECOMPILE_LIMIT, inherited_limit), True, False)]
         assert config_state() == (inherited_limit, False, True)
     assert config_state() == initial

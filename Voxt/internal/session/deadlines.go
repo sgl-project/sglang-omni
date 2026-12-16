@@ -109,7 +109,7 @@ func (r *run) llmChatContext(parent context.Context, req llm.Request) (llm.Respo
 	if parent.Err() != nil || r.ctx.Err() != nil {
 		return llm.Response{}, context.Canceled
 	}
-	resp, err := client.Chat(ctx, req)
+	resp, err := r.timedChat(ctx, client, req)
 	if err == nil && resp.ImagesDropped && hint != "" {
 		// The model answered from the text alone: the card must not
 		// claim a picture went with the request.

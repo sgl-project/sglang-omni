@@ -69,7 +69,7 @@ async def cancel_tasks(*tasks: asyncio.Future[int] | asyncio.Future[None]) -> No
 
 
 class SpeechWebSocketSession:
-    """Own one `/v1/audio/speech/stream` WebSocket connection."""
+    """Own one /v1/audio/speech/stream WebSocket connection."""
 
     def __init__(
         self,

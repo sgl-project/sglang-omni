@@ -3,19 +3,19 @@
 
 The async decode path splits the synchronous collect into two halves:
 
-  - ``post_decode_launch``  : GPU pack + non-blocking D2H into a pinned host
+  - post_decode_launch  : GPU pack + non-blocking D2H into a pinned host
                               buffer, plus a no-host-sync publish of
-                              ``result.next_token_ids`` from on-GPU codes.
-  - ``post_decode_resolve`` : host-side collect over the already-copied snapshot.
+                              result.next_token_ids from on-GPU codes.
+  - post_decode_resolve : host-side collect over the already-copied snapshot.
 
 Both halves are claimed (model_runner.py docstrings) to "mirror the tail of
-``_collect_step_outputs_cg``", i.e. to be semantically identical to the
+_collect_step_outputs_cg", i.e. to be semantically identical to the
 synchronous path. These tests pin that claim: for an identical initial CG-buffer
-state, the async path and the sync ``_collect_step_outputs_cg`` must produce the
-same ``data.output_codes`` / ``data.generation_done`` / ``req.finished_reason`` /
-``result.next_token_ids``.
+state, the async path and the sync _collect_step_outputs_cg must produce the
+same data.output_codes / data.generation_done / req.finished_reason /
+result.next_token_ids.
 
-CPU-only: ``BaseModelRunner._next_host_staging`` allocates a ``pin_memory=True``
+CPU-only: BaseModelRunner._next_host_staging allocates a pin_memory=True
 host buffer (needs a CUDA context). We monkeypatch it to a plain CPU buffer so
 the collect logic runs on a CPU-only box. A separate CUDA-guarded test exercises
 the real pinned ping-pong buffer to confirm the monkeypatch is faithful.
@@ -37,14 +37,13 @@ def build_runner(
     codes_BN,
     was_done,
     active_generation_done,
-    inflight_middle_chunks,
     finished,
     async_enabled=False,
     n_codebooks=3,
 ):
     """Build a HiggsTTSModelRunner over a SimpleNamespace model, mirroring
     test_pipeline.py's CG fixtures. Each call returns a FRESH, independent
-    fixture: ``_decode_pack_gpu`` scatters shadow state back into the sampler
+    fixture: _decode_pack_gpu scatters shadow state back into the sampler
     pool (mutating the model), so sync vs async parity must compare two
     independent fixtures seeded identically, never one model run twice.
     """
@@ -79,12 +78,7 @@ def build_runner(
         ),
     )
     reqs = [
-        SimpleNamespace(
-            inflight_middle_chunks=inflight_middle_chunks[i],
-            finished_reason=None,
-            finished=finished[i],
-        )
-        for i in range(n)
+        SimpleNamespace(finished_reason=None, finished=finished[i]) for i in range(n)
     ]
     datas = [
         SimpleNamespace(
@@ -118,19 +112,18 @@ def snapshot(reqs, datas, result):
     }
 
 
-# A 4-row mixed batch: row0 chunked, row1 was-done(skip), row2 active(not done),
-# row3 active(EOC done). Same shape as test_higgs_model_runner_collect_cg_mixed_batch.
+# A 3-row mixed batch: row0 was-done(skip), row1 active(not done),
+# row2 active(EOC done).
 MIXED = dict(
-    codes_BN=[[1, 1, 1], [7, 8, 9], [20, 1, 2], [EOC_ID, 3, 4]],
-    was_done=[False, True, False, False],
-    active_generation_done=[False, True, False, True],
-    inflight_middle_chunks=[1, 0, 0, 0],
-    finished=[lambda: False, lambda: False, lambda: False, lambda: False],
+    codes_BN=[[7, 8, 9], [20, 1, 2], [EOC_ID, 3, 4]],
+    was_done=[True, False, False],
+    active_generation_done=[True, False, True],
+    finished=[lambda: False, lambda: False, lambda: False],
 )
 
 
 def patch_cpu_host_staging(monkeypatch):
-    """Strip the pin_memory (CUDA) requirement from ``_next_host_staging``; the
+    """Strip the pin_memory (CUDA) requirement from _next_host_staging; the
     collect logic is dtype/shape identical on a plain CPU buffer. The CUDA-guarded
     test below proves this monkeypatch does not mask a pinned-path-specific bug.
     """
@@ -163,15 +156,14 @@ def test_async_matches_sync_mixed_batch(monkeypatch):
     asy = run_async(monkeypatch, **MIXED)
 
     # Lock the expected sync values first (regression anchor independent of async).
-    assert sync["output_codes"] == [[], [], [[20, 1, 2]], [[EOC_ID, 3, 4]]]
-    assert sync["generation_done"] == [False, False, False, True]
+    assert sync["output_codes"] == [[], [[20, 1, 2]], [[EOC_ID, 3, 4]]]
+    assert sync["generation_done"] == [False, False, True]
     assert sync["finished_reason"] == [
-        None,
         None,
         None,
         {"type": "stop", "matched": EOC_ID},
     ]
-    assert sync["next_token_ids"] == [0, 0, 20, EOC_ID]
+    assert sync["next_token_ids"] == [0, 20, EOC_ID]
 
     # Then assert the async path is byte-for-byte the same on all four outputs.
     assert asy == sync
@@ -179,14 +171,13 @@ def test_async_matches_sync_mixed_batch(monkeypatch):
 
 def test_async_next_token_ids_published_at_launch(monkeypatch):
     """AC2: post_decode_launch publishes next_token_ids from on-GPU codes
-    (``_cg_codes_BN[:, 0].clamp_min(0)``) WITHOUT a host sync, before resolve
+    (_cg_codes_BN[:, 0].clamp_min(0)) WITHOUT a host sync, before resolve
     runs. clamp_min keeps STOP_CODE(-1) rows in embed range.
     """
     kw = dict(
         codes_BN=[[5, 1, 2], [-1, 3, 4]],  # row1 cb0 = -1 (STOP) -> clamp to 0
         was_done=[False, False],
         active_generation_done=[False, True],
-        inflight_middle_chunks=[0, 0],
         finished=[lambda: False, lambda: False],
     )
     runner, sched, result, fb, reqs, datas = build_runner(async_enabled=True, **kw)
@@ -207,7 +198,6 @@ def test_async_resolve_overrun_guard_skips_finished_row(monkeypatch):
         codes_BN=[[11, 1, 2], [22, 3, 4]],
         was_done=[False, False],
         active_generation_done=[False, False],
-        inflight_middle_chunks=[0, 0],
         finished=[lambda: False, lambda: True],
     )
     sync = run_sync(**kw)
@@ -219,7 +209,7 @@ def test_async_resolve_overrun_guard_skips_finished_row(monkeypatch):
 
 
 def pick_free_cuda_device(min_free_mib: int = 512) -> str | None:
-    """Return the first CUDA device with at least ``min_free_mib`` free, else
+    """Return the first CUDA device with at least min_free_mib free, else
     None. Avoids OOM on shared boxes where some GPUs already host a server."""
     if not torch.cuda.is_available():
         return None
@@ -267,12 +257,12 @@ def test_async_real_pinned_path_matches_sync():
     if dev is None:
         pytest.skip("no CUDA device with free memory for pinned D2H test")
     # pin_memory uses the DEFAULT CUDA context (device 0). On a shared box where
-    # device 0 already hosts a server, that allocation OOMs even though `dev` is
+    # device 0 already hosts a server, that allocation OOMs even though dev is
     # free. Pin the default device to the free GPU for this test's lifetime.
     torch.cuda.set_device(dev)
 
     def build(async_enabled):
-        n = 4
+        n = 3
         runner = object.__new__(HiggsTTSModelRunner)
         runner.outbox = None
         runner.vocoder_target = "vocoder"
@@ -287,14 +277,12 @@ def test_async_real_pinned_path_matches_sync():
             cg_row_indices=torch.arange(n, device=dev),
             cg_active_delay_count=torch.zeros(n, dtype=torch.int32, device=dev),
             cg_active_eoc_countdown=torch.zeros(n, dtype=torch.int32, device=dev),
-            cg_active_generation_done=torch.tensor(
-                [False, True, False, True], device=dev
-            ),
+            cg_active_generation_done=torch.tensor([True, False, True], device=dev),
             cg_active_last_codes=torch.zeros((n, 3), dtype=torch.long, device=dev),
             cg_active_step_count=torch.zeros(n, dtype=torch.long, device=dev),
-            cg_was_done=torch.tensor([False, True, False, False], device=dev),
+            cg_was_done=torch.tensor([True, False, False], device=dev),
             cg_codes_BN=torch.tensor(
-                [[1, 1, 1], [7, 8, 9], [20, 1, 2], [EOC_ID, 3, 4]], device=dev
+                [[7, 8, 9], [20, 1, 2], [EOC_ID, 3, 4]], device=dev
             ),
             cg_collect_staging=torch.zeros((n, 3 + 2), dtype=torch.long, device=dev),
             sampler_pool=SimpleNamespace(
@@ -306,10 +294,8 @@ def test_async_real_pinned_path_matches_sync():
             ),
         )
         reqs = [
-            SimpleNamespace(
-                inflight_middle_chunks=c, finished_reason=None, finished=lambda: False
-            )
-            for c in (1, 0, 0, 0)
+            SimpleNamespace(finished_reason=None, finished=lambda: False)
+            for _ in range(n)
         ]
         datas = [
             SimpleNamespace(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import torch
-from sglang.srt.utils.common import async_h2d, is_pin_memory_available
+from sglang.srt.utils import async_h2d, is_pin_memory_available
 
 
 def segment_chat_template(
@@ -206,9 +206,9 @@ def build_prefill_input(
 ) -> dict[str, torch.Tensor]:
     """Build full talker prefill input from thinker outputs.
 
-    When *im_end_token_id* is provided, the ``<|im_end|>`` token is stripped
-    from the assistant segment before projection.  HF's ``thinker_embed``
-    never contains a hidden state for the EOS token (``generate()`` stops
+    When *im_end_token_id* is provided, the <|im_end|> token is stripped
+    from the assistant segment before projection.  HF's thinker_embed
+    never contains a hidden state for the EOS token (generate() stops
     before emitting one), so including the raw embedding introduces an
     off-by-one that shifts the future text-row queue.
     """

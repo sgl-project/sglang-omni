@@ -12,6 +12,10 @@
     "show_bar": true,
     "show_expanded": true,
     "show_asking": false,
+    "asking_text": "",
+    "asking_hint": "",
+    "keep_label": "",
+    "discard_label": "",
     "show_finishing": false,
     "live": true,
     "paused": true,
@@ -39,6 +43,7 @@
       {
         "key": "segment-mic",
         "who": "You",
+        "speaker_id": "me",
         "text": "First part",
         "me": true,
         "live": false,
@@ -48,6 +53,7 @@
       {
         "key": "segment-system",
         "who": "Speaker 1",
+        "speaker_id": "s1",
         "text": "A complete answer.",
         "me": false,
         "live": false,
@@ -57,6 +63,7 @@
       {
         "key": "live/mic",
         "who": "You",
+        "speaker_id": "me",
         "text": "still listening",
         "me": true,
         "live": true,
@@ -66,6 +73,7 @@
       {
         "key": "live/system",
         "who": "Others",
+        "speaker_id": "",
         "text": "system live",
         "me": false,
         "live": true,

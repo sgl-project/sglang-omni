@@ -7,8 +7,15 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
+from sglang.srt.managers.schedule_batch import (
+    FINISH_LENGTH,
+    NextBatchPlan,
+    Req,
+    ScheduleBatch,
+)
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.scheduler_components.pause_state import PauseState
+from sglang.srt.managers.scheduler_components.request_list import move
 from sglang.srt.runtime_context import get_context, get_schedule
 
 from sglang_omni.models.minimax_music3.scheduler import MiniMaxMusic3Scheduler
@@ -32,11 +39,11 @@ def test_long_song_admission_keeps_cfg_pairs_and_full_decode_room(
     """Three long-song pairs formerly admitted five rows and then exhausted KV."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
     requests = paired_requests([697, 697, 1544], 9001)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     plan = scheduler.get_new_batch_prefill(ScheduleBatch(reqs=[], batch_is_full=False))
 
     assert plan.batch_to_run.reqs == requests[:2]
-    assert scheduler.waiting_queue == requests[2:]
+    assert list(scheduler.waiting_queue) == requests[2:]
     # Worst-case completion of both admitted rows must fit without retraction.
     for request in plan.batch_to_run.reqs:
         total_tokens = (
@@ -54,11 +61,11 @@ def test_short_requests_still_share_one_prefill_batch(
     """Pair safety must not impose serial generation when eight requests fit."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
     requests = paired_requests([128] * 8, 751)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     plan = scheduler.get_new_batch_prefill(ScheduleBatch(reqs=[], batch_is_full=False))
 
     assert plan.batch_to_run.reqs == requests
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
 
 
 @pytest.mark.parametrize(
@@ -74,16 +81,16 @@ def test_prefill_request_cap_keeps_pairs_across_batches(
     """An odd prefill request cap split a CFG pair inside the real adder."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
     requests = paired_requests([128] * 3, 10)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     with get_context().override_server_args(prefill_max_requests=prefill_max_requests):
         for offset in range(0, len(requests), batch_rows):
             plan = scheduler.get_new_batch_prefill(
                 ScheduleBatch(reqs=[], batch_is_full=False)
             )
             assert plan.batch_to_run.reqs == requests[offset : offset + batch_rows]
-            assert scheduler.waiting_queue == requests[offset + batch_rows :]
+            assert list(scheduler.waiting_queue) == requests[offset + batch_rows :]
             assert get_schedule().prefill_max_requests == prefill_max_requests
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
@@ -103,14 +110,14 @@ def test_serial_offload_owns_the_pair_selected_after_sorting(
     for index, request in enumerate(requests):
         request.priority = index // 2
         request.time_stats.wait_queue_entry_time = float(index // 2 + 1)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     plan = scheduler.get_new_batch_prefill(ScheduleBatch(reqs=[], batch_is_full=False))
     assert plan.batch_to_run.reqs == requests[2:]
-    assert scheduler.waiting_queue == requests[:2]
+    assert list(scheduler.waiting_queue) == requests[:2]
     coordinator.begin_dit_handoff(requests[2].rid)
     plan = scheduler.get_new_batch_prefill(ScheduleBatch(reqs=[], batch_is_full=False))
     assert plan.batch_to_run is None
-    assert scheduler.waiting_queue == requests[:2]
+    assert list(scheduler.waiting_queue) == requests[:2]
 
 
 def test_sorted_pairs_wait_for_running_kv_then_resume(
@@ -134,17 +141,17 @@ def test_sorted_pairs_wait_for_running_kv_then_resume(
     for index, request in enumerate(requests):
         request.priority = index // 2
         request.time_stats.wait_queue_entry_time = float(index // 2 + 1)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     running_batch = ScheduleBatch(reqs=running_requests, batch_is_full=False)
     plan = scheduler.get_new_batch_prefill(running_batch)
     assert plan.batch_to_run is None
-    assert scheduler.waiting_queue == requests[2:] + requests[:2]
+    assert list(scheduler.waiting_queue) == requests[2:] + requests[:2]
     for pages in allocated_pages:
         scheduler.token_to_kv_pool_allocator.free(pages)
     running_batch.reqs = []
     plan = scheduler.get_new_batch_prefill(running_batch)
     assert plan.batch_to_run.reqs == requests[2:]
-    assert scheduler.waiting_queue == requests[:2]
+    assert list(scheduler.waiting_queue) == requests[:2]
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
@@ -153,7 +160,7 @@ def test_prefill_exception_restores_queue_budget_and_releases_new_owner(
 ) -> None:
     """An interrupted prefill must restore deferred pairs, budget, and ownership."""
     requests = paired_requests([128, 128], 10)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     scheduler.max_prefill_tokens = 100
     coordinator = SerialOffloadCoordinator()
     coordinator.register_ar(torch.nn.Linear(2, 2), torch.device("cpu"))
@@ -165,7 +172,9 @@ def test_prefill_exception_restores_queue_budget_and_releases_new_owner(
     def stop_after_ordering(
         scheduler: MiniMaxMusic3Scheduler, running_batch: ScheduleBatch
     ) -> NextBatchPlan:
-        scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
+        scheduler.waiting_queue.reorder(
+            scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
+        )
         assert coordinator.owner_request_id == requests[0].rid
         raise RuntimeError("Prefill interrupted")
 
@@ -173,7 +182,7 @@ def test_prefill_exception_restores_queue_budget_and_releases_new_owner(
     running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
     with pytest.raises(RuntimeError, match="Prefill interrupted"):
         scheduler.get_new_batch_prefill(running_batch)
-    assert scheduler.waiting_queue == requests
+    assert list(scheduler.waiting_queue) == requests
     assert scheduler.max_prefill_tokens == 100
     assert coordinator.owner_request_id is None
 
@@ -197,7 +206,7 @@ def test_rejected_prefill_preserves_prior_ownership(
     )
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
     requests = paired_requests([128, 128], 10)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     scheduler.max_prefill_tokens = 100
     if existing_owner:
         assert coordinator.try_acquire_ar(requests[0].rid)
@@ -231,7 +240,7 @@ def test_rejected_prefill_preserves_prior_ownership(
         plan = scheduler.get_new_batch_prefill(running_batch)
     assert verdicts == [AddReqResult.NO_TOKEN]
     assert plan.batch_to_run is None
-    assert scheduler.waiting_queue == requests
+    assert list(scheduler.waiting_queue) == requests
     assert scheduler.max_prefill_tokens == 100
     assert coordinator.owner_request_id == expected_owner
     for allocation in allocated_pages:
@@ -245,10 +254,10 @@ def test_rejected_prefill_preserves_prior_ownership(
     else:
         pass
     scheduler.abort(requests[0].rid)
-    assert scheduler.waiting_queue == requests[2:]
+    assert list(scheduler.waiting_queue) == requests[2:]
     plan = scheduler.get_new_batch_prefill(running_batch)
     assert plan.batch_to_run.reqs == requests[2:]
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
     assert coordinator.owner_request_id == requests[2].rid
 
 
@@ -262,11 +271,11 @@ def test_input_budget_never_splits_a_pair_and_is_restored(
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
     scheduler.max_prefill_tokens = input_budget
     requests = paired_requests([127, 127], 10)
-    scheduler.waiting_queue = requests.copy()
+    move(requests, scheduler.waiting_queue)
     plan = scheduler.get_new_batch_prefill(ScheduleBatch(reqs=[], batch_is_full=False))
 
     assert plan.batch_to_run.reqs == requests[:2]
-    assert scheduler.waiting_queue == requests[2:]
+    assert list(scheduler.waiting_queue) == requests[2:]
     assert scheduler.max_prefill_tokens == input_budget
 
 
@@ -299,14 +308,14 @@ def test_enqueue_checks_pair_capacity_before_queueing_both_rows(
 
     assert req_data.decode_path == "plain"
     if expected_error is not None:
-        assert scheduler.waiting_queue == []
+        assert list(scheduler.waiting_queue) == []
         message = scheduler.outbox.get_nowait()
         assert message.request_id == cond.rid and message.type == "error"
         assert isinstance(message.data, ValueError)
         assert expected_error in str(message.data)
         abort.assert_called_once_with(cond.rid)
     else:
-        assert scheduler.waiting_queue == [cond, uncond]
+        assert list(scheduler.waiting_queue) == [cond, uncond]
         abort.assert_not_called()
         allocated = scheduler.token_to_kv_pool_allocator.alloc(
             20000 // scheduler.page_size * scheduler.page_size
@@ -316,13 +325,13 @@ def test_enqueue_checks_pair_capacity_before_queueing_both_rows(
         monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
         running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
         assert scheduler.get_new_batch_prefill(running_batch).batch_to_run is None
-        assert scheduler.waiting_queue == [cond, uncond]
+        assert list(scheduler.waiting_queue) == [cond, uncond]
         scheduler.token_to_kv_pool_allocator.free(allocated)
         assert scheduler.get_new_batch_prefill(running_batch).batch_to_run.reqs == [
             cond,
             uncond,
         ]
-        assert scheduler.waiting_queue == []
+        assert list(scheduler.waiting_queue) == []
     assert scheduler.outbox.empty()
 
 
@@ -369,7 +378,7 @@ def test_queue_limit_rejects_the_entire_second_song(
             request_data,
         )
 
-    assert scheduler.waiting_queue == rows[:2]
+    assert list(scheduler.waiting_queue) == rows[:2]
     error = scheduler.outbox.get_nowait()
     assert error.request_id == rows[2].rid
     assert error.type == "error"
@@ -382,7 +391,7 @@ def test_prefill_never_returns_the_first_row_of_a_rejected_pair(
     """Reject a partial plan when the real adder accepts only the primary row."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
     rows = paired_requests([128, 128], 10)
-    scheduler.waiting_queue = rows.copy()
+    move(rows, scheduler.waiting_queue)
     allocator = scheduler.token_to_kv_pool_allocator
     add_one_request = PrefillAdder.add_one_req
     admission_results: list[tuple[str, AddReqResult]] = []
@@ -419,7 +428,7 @@ def test_prefill_never_returns_the_first_row_of_a_rejected_pair(
         (rows[1].rid, AddReqResult.NO_TOKEN),
     ]
     assert plan.batch_to_run is None
-    assert scheduler.waiting_queue == rows[2:]
+    assert list(scheduler.waiting_queue) == rows[2:]
     assert scheduler.aborted_request_ids == {row.rid for row in rows[:2]}
     error = scheduler.outbox.get_nowait()
     assert error.request_id == rows[0].rid
@@ -429,20 +438,70 @@ def test_prefill_never_returns_the_first_row_of_a_rejected_pair(
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
+@pytest.mark.parametrize("has_pending_decode", [False, True])
 def test_decode_shortfall_ends_both_rows_without_requeue(
-    scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch
+    scheduler: MiniMaxMusic3Scheduler,
+    monkeypatch: pytest.MonkeyPatch,
+    has_pending_decode: bool,
 ) -> None:
+    """An async override bypassed Music3's pair-safe decode failure path."""
     rows = paired_requests([128], 10)
     batch = ScheduleBatch(reqs=rows, batch_is_full=True)
     scheduler.running_batch = batch
+    scheduler.async_pending = Mock() if has_pending_decode else None
+
+    def clear_pending_decode() -> None:
+        scheduler.async_pending = None
+
+    resolve_pending_decode = Mock(side_effect=clear_pending_decode)
+    monkeypatch.setattr(scheduler, "resolve_pending_async", resolve_pending_decode)
     monkeypatch.setattr(batch, "check_decode_mem", lambda: False)
 
     assert scheduler.update_running_batch(batch).is_empty()
-    assert scheduler.waiting_queue == []
+    assert resolve_pending_decode.call_count == int(has_pending_decode)
+    assert list(scheduler.waiting_queue) == []
     assert scheduler.aborted_request_ids == {row.rid for row in rows}
     error = scheduler.outbox.get_nowait()
     assert error.request_id == rows[0].rid
     assert "KV capacity" in str(error.data)
+    assert scheduler.outbox.empty()
+
+
+@pytest.mark.parametrize("scheduler", [16], indirect=True)
+@pytest.mark.parametrize("has_decode_memory", [False, True])
+def test_pending_decode_only_drains_when_kv_capacity_requires_it(
+    scheduler: MiniMaxMusic3Scheduler,
+    monkeypatch: pytest.MonkeyPatch,
+    has_decode_memory: bool,
+) -> None:
+    """KV pressure must resolve a pair's pending last frame before aborting it."""
+    rows = paired_requests([128], 10)
+    batch = ScheduleBatch(reqs=rows, batch_is_full=True)
+    scheduler.running_batch = batch
+    scheduler.async_pending = Mock()
+    pending_decode = scheduler.async_pending
+    scheduler.new_token_ratio_tracker = Mock()
+    monkeypatch.setattr(batch, "check_decode_mem", lambda: has_decode_memory)
+    monkeypatch.setattr(batch, "prepare_for_decode", Mock())
+
+    def finish_pending_pair() -> None:
+        for row in rows:
+            row.finished_reason = FINISH_LENGTH(length=10)
+        scheduler.async_pending = None
+
+    monkeypatch.setattr(scheduler, "resolve_pending_async", finish_pending_pair)
+
+    assert scheduler.update_running_batch(batch) is batch
+    if has_decode_memory:
+        assert batch.reqs == rows
+        assert scheduler.async_pending is pending_decode
+        batch.prepare_for_decode.assert_called_once()
+    else:
+        assert batch.is_empty()
+        assert scheduler.async_pending is None
+        batch.prepare_for_decode.assert_not_called()
+    assert scheduler.aborted_request_ids == set()
+    assert list(scheduler.waiting_queue) == []
     assert scheduler.outbox.empty()
 
 
@@ -453,7 +512,7 @@ def test_retract_pause_leaves_running_song_available_to_decode(
     rows = paired_requests([128], 10)
     batch = ScheduleBatch(reqs=rows, batch_is_full=False)
     scheduler.running_batch = batch
-    monkeypatch.setattr(scheduler, "_engine_paused", False, raising=False)
+    scheduler.pause_state = PauseState()
     monkeypatch.setattr(batch, "check_decode_mem", lambda: True)
     monkeypatch.setattr(batch, "prepare_for_decode", lambda: None)
     scheduler.new_token_ratio_tracker = Mock()
@@ -462,9 +521,7 @@ def test_retract_pause_leaves_running_song_available_to_decode(
 
     assert result["success"] is False
     assert "cannot replay audio feedback" in result["message"]
-    assert (
-        not scheduler._engine_paused
-    )  # noqa: leading-underscore  # shared admin state
+    assert not scheduler.pause_state.paused
     assert scheduler.update_running_batch(batch).reqs == rows
-    assert scheduler.waiting_queue == []
+    assert list(scheduler.waiting_queue) == []
     assert scheduler.outbox.empty()

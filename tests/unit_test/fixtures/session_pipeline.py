@@ -45,6 +45,7 @@ from sglang_omni.proto.session import (
     SessionOperationKind,
     TimedChunk,
 )
+from sglang_omni.proto.streams import SPEECH_STARTED, SPEECH_STOPPED
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.session import (
     ChunkEmitter,
@@ -143,7 +144,7 @@ REPLY_UNIT_MS = 100
 
 
 def reply_chunks(reply_ms: float) -> list[TimedChunk]:
-    """Turn 1 with `reply_ms` of 16 kHz pcm16 audio in 100 ms chunks, all at once."""
+    """Turn 1 with reply_ms of 16 kHz pcm16 audio in 100 ms chunks, all at once."""
     units = int(reply_ms // REPLY_UNIT_MS)
     return [
         control_chunk("turn.started", turn=1),
@@ -305,15 +306,16 @@ class LoudnessDetector:
         self.config = config
         self.is_speech = False
         self.last_speech_offset = 0
-        self.samples = 0
+        self.samples_consumed = 0
 
-    def boundaries(self, pcm: bytes) -> list[tuple[bool, int]]:
+    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[str, int]]:
         loud = any(pcm)
-        found = [] if loud == self.is_speech else [(loud, self.samples)]
+        event = SPEECH_STARTED if loud else SPEECH_STOPPED
+        found = [] if loud == self.is_speech else [(event, self.samples_consumed)]
         self.is_speech = loud
-        self.samples += len(pcm) // 2
+        self.samples_consumed += len(pcm) // 2
         if loud:
-            self.last_speech_offset = self.samples
+            self.last_speech_offset = self.samples_consumed
         else:
             pass
         return found
@@ -321,7 +323,7 @@ class LoudnessDetector:
     def reset(self) -> None:
         self.is_speech = False
         self.last_speech_offset = 0
-        self.samples = 0
+        self.samples_consumed = 0
 
 
 def make_vad_scheduler(name: str, events: Queue[StageEvent]) -> SessionScheduler:
@@ -357,10 +359,10 @@ async def pipeline(
     factory_kwargs: Mapping[str, object] | None = None,
     other_terminals: tuple[str, ...] = (),
 ) -> AsyncIterator[tuple[Coordinator, Queue[StageEvent], list[SpawnProcess]]]:
-    """A linear route of synthetic stages, or with `names`, unchained terminal stages.
+    """A linear route of synthetic stages, or with names, unchained terminal stages.
 
-    `factories` replaces the synthetic hooks of the named stages with another
-    factory taking `name`, `events` and `factory_kwargs`; `other_terminals`
+    factories replaces the synthetic hooks of the named stages with another
+    factory taking name, events and factory_kwargs; other_terminals
     are terminal stages beside the route, as other models of the pipeline.
     """
     factories = factories or {}

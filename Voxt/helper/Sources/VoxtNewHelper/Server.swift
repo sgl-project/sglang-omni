@@ -111,6 +111,7 @@ final class Server: @unchecked Sendable {
     let keyRecorder: HotkeyRecorder
     let textio: TextIO
     let output: Output
+    let mic: Mic
     let speech: SpeechJobs
     private let lock = NSLock()
     private var ready = false
@@ -126,6 +127,7 @@ final class Server: @unchecked Sendable {
         keyRecorder = HotkeyRecorder()
         textio = TextIO(front: front)
         output = Output(out: out)
+        mic = Mic(out: out)
         speech = SpeechJobs(out: out)
     }
 
@@ -270,6 +272,9 @@ final class Server: @unchecked Sendable {
             return try await textio.selection(try msg.decodeParams(SelectionParams.self))
         case Method.textPaste:
             return try await textio.paste(try msg.decodeParams(PasteParams.self))
+        case Method.textWaitForRestore:
+            await textio.clipboard.waitForRestore()
+            return Empty()
         case Method.textRead:
             return try await textio.read(try msg.decodeParams(ReadParams.self))
         case Method.appList:
@@ -279,7 +284,7 @@ final class Server: @unchecked Sendable {
         case Method.screenWindow:
             return try await ScreenWindow.capture(try msg.decodeParams(ScreenWindowParams.self))
         case Method.clipboardImage:
-            return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self))
+            return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self), from: textio.clipboard)
         case Method.appConfigure:
             front.configure(try msg.decodeParams(AppConfigureParams.self))
             return Empty()
@@ -293,6 +298,10 @@ final class Server: @unchecked Sendable {
             return output.claims.release(try msg.decodeParams(OutputReleaseParams.self))
         case Method.outputRecover:
             return output.claims.recover(try msg.decodeParams(OutputRecoverParams.self))
+        case Method.micWatch:
+            return mic.watch(try msg.decodeParams(MicWatchParams.self))
+        case Method.outputPlaying:
+            return OutputPlayingResult(others: othersPlaying(ownPIDs: [getpid(), getppid()]))
         default:
             throw RPCError(Code.methodNotFound, "Unknown method \(method)")
         }

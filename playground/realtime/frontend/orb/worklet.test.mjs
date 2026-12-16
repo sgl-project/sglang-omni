@@ -207,3 +207,13 @@ test("turn-based cancellation preserves the next reply and clear stops playback"
   playback.send({ type: "clear" });
   assert.ok(playback.render(480).subarray(240).every((sample) => sample === 0));
 });
+
+test("audio a stall's catch-up skips counts as passed, so pushedMs minus queueMs is where the voice is", () => {
+  const playback = createPlayback(24000);
+  playback.send({ type: "config", maxSamples: 24000, keepSamples: 12000 });
+  playback.send({ type: "push", samples: new Float32Array(36000).fill(0.2), responseId: "reply" });
+  playback.render(2400);
+  const { pushedMs, queueMs, playedMs, droppedMs } = playback.statuses.at(-1);
+  assert.equal(droppedMs, 1000);
+  assert.ok(Math.abs(pushedMs - queueMs - (droppedMs + playedMs)) < 20);
+});

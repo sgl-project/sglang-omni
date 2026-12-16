@@ -6,7 +6,7 @@ Paste the block below into the pull request description when the change touches 
 
 A pull request that does not change `docs/` and does not claim a performance change can omit the block.
 
-Run `pre-commit run --all-files` before submitting. Re-run once if the first pass rewrites files. Record the command you actually ran and the result you actually saw.
+Run `pre-commit run --files <changed-files>` before submitting, or `pre-commit run --all-files` when changing repository-wide configuration. Re-run once if the first pass rewrites files. Record the command you actually ran and the result you actually saw.
 
 ### Fields
 
@@ -38,9 +38,9 @@ Fill these in when the change claims a speed or quality difference. A documentat
 - Conditions comparable: yes
 - Baseline choice:
 
-Speech workloads use the SeedTTS baseline when it applies. If you use a different dataset, say why in Baseline choice.
+Use the standard baseline for the workload when it applies: SeedTTS for speech, `docs/developer_reference/omni_offline_bench.md` for offline omni, and Full-Duplex-Bench (`docs/developer_reference/full_duplex_guide.md`, stating the `mps` setting) for realtime full-duplex. If you use a different dataset or setup, say why in Baseline choice.
 
-Before and after values need units, a command to reproduce them, and a quality result. Record errors and quality regressions next to any speed change. Do not compare numbers from different hardware, models, datasets, or load.
+Before and after values need units, interleaved fresh-server A/B runs on the same hardware, single-device concurrency, a command to reproduce them, and a quality result. Do not split low per-GPU concurrency across multiple servers and report the sum as single-GPU concurrency. Record startup time, memory overhead, low-concurrency regressions, errors, and quality regressions next to any speed change, and do not compare numbers from different hardware, models, datasets, or load.
 
 ### Example
 
