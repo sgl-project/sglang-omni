@@ -9,6 +9,7 @@ import wave
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ from sglang_omni.models.amphionlive.config import AmphionLivePipelineConfig
 from sglang_omni.models.amphionlive.frame_payloads import (
     AMPHIONLIVE_INSERT_FORMAT,
     FRAME_DURATION_MS,
+    FRAME_SAMPLES,
     INPUT_SAMPLE_RATE_HZ,
     PCM16_AMPLITUDE_SCALE,
     PCM16_BYTES_PER_SAMPLE,
@@ -41,6 +43,7 @@ from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
 )
+from sglang_omni.serve.realtime.output import OutputEvent, TurnFailure
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     Capabilities,
@@ -54,6 +57,7 @@ MAX_CALL_OUTPUT_CHARACTERS = 3000
 REFERENCE_AUDIO_WORKER_COUNT = 2
 AMPHIONLIVE_MAX_OUTPUT_CHUNKS = 1024
 AMPHIONLIVE_MAX_OUTPUT_BYTES = 32 * 1024 * 1024
+WARMUP_UNITS_PER_SESSION = 4
 
 
 def strip_voice_suffix(stem: str) -> str:
@@ -263,6 +267,65 @@ class AmphionLiveRealtimeAdapter(CoordinatorAdapter):
                     self.output_converter.unanswered_call_ids.remove(call_id)
 
 
+async def warm_up(
+    client: Client,
+    pipeline_config: AmphionLivePipelineConfig,
+    timeout_seconds: float,
+) -> None:
+    """Open and step 1 to max_sessions silent sessions together before admission."""
+
+    async def discard_output(event: OutputEvent, unit: Unit | None = None) -> None:
+        if isinstance(event, TurnFailure):
+            raise RuntimeError(event.message)
+        else:
+            pass
+
+    session: SessionConfiguration = {
+        "audio": {
+            "input": {"format": {"type": "audio/pcm", "rate": INPUT_SAMPLE_RATE_HZ}}
+        }
+    }
+    limits = SessionLimits(
+        max_output_chunks=AMPHIONLIVE_MAX_OUTPUT_CHUNKS,
+        max_output_bytes=AMPHIONLIVE_MAX_OUTPUT_BYTES,
+        operation_timeout_s=timeout_seconds,
+    )
+    pcm = bytes(FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE)
+    for batch_size in range(1, pipeline_config.max_sessions + 1):
+        adapters = [
+            AmphionLiveRealtimeAdapter(client, pipeline_config, limits)
+            for _ in range(batch_size)
+        ]
+        try:
+            await asyncio.gather(
+                *(
+                    adapter.open(
+                        f"amphionlive-warmup-{batch_size}-{index}",
+                        session,
+                        discard_output,
+                    )
+                    for index, adapter in enumerate(adapters)
+                )
+            )
+            for unit_index in range(WARMUP_UNITS_PER_SESSION):
+                await asyncio.gather(
+                    *(
+                        adapter.process(
+                            Unit(
+                                index=unit_index,
+                                start_sample=unit_index * FRAME_SAMPLES,
+                                pcm=pcm,
+                                real_samples=FRAME_SAMPLES,
+                            )
+                        )
+                        for adapter in adapters
+                    )
+                )
+        finally:
+            for adapter in adapters:
+                await adapter.close()
+
+
 def create_realtime_deployment(
     client: Client,
     pipeline_config: PipelineConfig | None = None,
@@ -317,6 +380,7 @@ def create_realtime_deployment(
         ),
         session_limits=resolved_limits,
         max_connections=pipeline_config.max_sessions,
+        warmup=partial(warm_up, client, pipeline_config),
     )
 
 

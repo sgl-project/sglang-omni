@@ -32,7 +32,7 @@ The following modules live under `sglang_omni/models/amphionlive/`.
 | `frame_payloads.py`, `json_fields.py` | Frame constants, payload types and field validation |
 | `perception.py`, `perception_audio.py`, `perception_batch.py`, `perception_encoder.py` | Streaming mel features, speech activity, batched encoding and per-session encoder state |
 | `frontend_contract.py`, `prompt_layout.py`, `prompt_profiles.py` | Frontend validation, tool rendering and session prompts |
-| `engine_builder.py`, `thinker_backbone.py`, `thinker_warmup.py` | Thinker scheduler, Qwen model registration and graph warmup |
+| `engine_builder.py`, `thinker_backbone.py` | Thinker scheduler and Qwen model registration |
 | `thinker.py`, `thinker_inputs.py`, `thinker_phases.py`, `thinker_state.py` | Forward passes, graph inputs, reply transitions and frame history |
 | `prefill_fusion.py`, `fusion.py`, `user_fusion.py`, `audio_yield.py` | Batched audio-text fusion and causal yield prediction |
 | `session_adapters.py`, `session_requests.py`, `session_results.py`, `reply_text.py` | Session lifecycle, frame requests, reply decoding and tool calls |
@@ -41,7 +41,7 @@ The following modules live under `sglang_omni/models/amphionlive/`.
 | `talker_text.py`, `talker_numerals.py` | Stable text prefixes and spoken numbers |
 | `talker_voice.py`, `talker_utils.py` | Voice selection, reference audio and leading silence trimming |
 | `vocoder.py` | Streaming AudioVAE state, PCM16 chunks and reply completion |
-| `realtime.py`, `realtime_events.py`, `realtime_feedback.py` | WebSocket session setup, response events and speaking state |
+| `realtime.py`, `realtime_events.py`, `realtime_feedback.py` | WebSocket session setup, startup warmup sessions, response events and speaking state |
 
 ## Frame processing
 

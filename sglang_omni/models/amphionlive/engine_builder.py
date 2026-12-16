@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""AmphionLive Thinker engine construction and warmup."""
+"""AmphionLive Thinker engine construction."""
 
 from __future__ import annotations
 
@@ -37,10 +37,6 @@ from sglang_omni.models.amphionlive.thinker_backbone import (
     DecodeEmbeddingBufferMixin,
     register_amphionlive_models,
 )
-from sglang_omni.models.amphionlive.thinker_warmup import (
-    DEFAULT_OPENING_SYSTEM_TOKENS,
-    ThinkerWarmupMixin,
-)
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     get_decode_cuda_graph_max_bs,
@@ -51,6 +47,7 @@ from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputP
 from sglang_omni.utils.device import resolve_concrete_device
 
 DEFAULT_CONTEXT_LENGTH = 16384
+DEFAULT_OPENING_SYSTEM_TOKENS = 24
 KV_TOKENS_PER_SESSION = 4096
 EngineOverrideValue = str | int | float | bool | list[int] | list[str] | None
 
@@ -77,9 +74,7 @@ def build_hybrid_decode_cuda_graph_batch_sizes(max_batch_size: int) -> list[int]
     return capped_buckets(candidates, target_cap)
 
 
-class AmphionLiveThinkerEngineBuilder(
-    ThinkerWarmupMixin, SGLangGenerationEngineBuilder
-):
+class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     """Build the SGLang-Omni Stage 1 Thinker scheduler for Qwen3.5 9B and Qwen3 4B/1.7B."""
 
     model_name: str = "AmphionLive Thinker"
@@ -273,10 +268,6 @@ class AmphionLiveThinkerEngineBuilder(
             self.runner.capture_header_fusion()
         else:
             pass
-        if scheduler.server_args.skip_server_warmup:
-            return
-        else:
-            self.warm_up_sessions(scheduler)
 
     def build_runtime(
         self,
