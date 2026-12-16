@@ -92,7 +92,19 @@ final class CopySelectionTests: XCTestCase {
 
         board.setString("original", forType: .string)
         let count = clipboard.write("dictation", restore: true)
+        let gate = AsyncStream<Void>.makeStream()
+        let pending = clipboard.schedule(count, in: PendingRestores()) {
+            for await _ in gate.stream {}
+        }
+        var editorRead: String?
+        clipboard.willWait = {
+            editorRead = board.string(forType: .string)
+            gate.continuation.finish()
+        }
         let result = await TextIO.copySelection(timeoutMs: 300, modifierWaitMs: 0, world: world)
+        XCTAssertEqual(editorRead, "dictation", "the late reader must see the transcript before ⌘C")
+        gate.continuation.finish()
+        await pending.value
         XCTAssertEqual(result.text, "selection")
         XCTAssertFalse(clipboard.restore(count))
         XCTAssertEqual(board.string(forType: .string), "original")
@@ -113,7 +125,16 @@ final class CopySelectionTests: XCTestCase {
         board.setString("original", forType: .string)
         let clipboard = PasteClipboard(board)
         let count = clipboard.write("dictation", restore: true)
-        let world = copyWorld(clipboard) { _ = clipboard.restore(count) }
+        var editorRead: String?
+        clipboard.willWait = {
+            editorRead = board.string(forType: .string)
+            XCTAssertTrue(clipboard.restore(count))
+        }
+        defer { clipboard.willWait = nil }
+        let world = copyWorld(clipboard) {
+            XCTAssertEqual(editorRead, "dictation")
+            XCTAssertEqual(board.string(forType: .string), "original")
+        }
 
         let result = await TextIO.copySelection(timeoutMs: 300, modifierWaitMs: 0, world: world)
         XCTAssertNil(result.text)

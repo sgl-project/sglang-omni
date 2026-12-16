@@ -5,13 +5,28 @@ import VoxtNewHelperKit
 @MainActor
 final class PasteClipboard {
     let board: NSPasteboard
-    private var pending: (count: Int, snapshot: [[NSPasteboard.PasteboardType: Data]])?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var pending: (count: Int, snapshot: [[NSPasteboard.PasteboardType: Data]])? {
+        didSet {
+            if pending == nil {
+                for waiter in waiters { waiter.resume() }
+                waiters.removeAll()
+            }
+        }
+    }
+
+    var ownedSnapshot: [[NSPasteboard.PasteboardType: Data]]? {
+        if pending?.count != board.changeCount { pending = nil }
+        return pending?.snapshot
+    }
+
+    /// A test can release the editor's delayed read as soon as a copy starts waiting.
+    var willWait: (() -> Void)?
 
     init(_ board: NSPasteboard) { self.board = board }
 
     func write(_ text: String, restore: Bool) -> Int {
-        if pending?.count != board.changeCount { pending = nil }
-        let snapshot = restore ? (pending?.snapshot ?? Clipboard.snapshot(board)) : []
+        let snapshot = restore ? (ownedSnapshot ?? Clipboard.snapshot(board)) : []
         board.clearContents()
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
@@ -24,12 +39,18 @@ final class PasteClipboard {
         return count
     }
 
-    /// Finish the pending paste before measuring ⌘C. Otherwise the timer's
-    /// own write could look like a successful copy when the app copies nothing.
-    func snapshotForSelection() -> ([[NSPasteboard.PasteboardType: Data]], Int) {
-        if let pending, restore(pending.count) {
-            return (pending.snapshot, board.changeCount)
+    /// An editor may still need the transcript even after the paste reply.
+    func waitForRestore() async {
+        while ownedSnapshot != nil {
+            await withCheckedContinuation { continuation in
+                waiters.append(continuation)
+                willWait?()
+            }
         }
+    }
+
+    func snapshotForSelection() async -> ([[NSPasteboard.PasteboardType: Data]], Int) {
+        await waitForRestore()
         return (Clipboard.snapshot(board), board.changeCount)
     }
 

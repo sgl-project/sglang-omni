@@ -193,6 +193,29 @@ func TestFamilyPaste(t *testing.T) {
 	}
 }
 
+// A verified paste can return before the helper releases the clipboard.
+func TestFamilyPendingRestore(t *testing.T) {
+	a, fs, _ := newTestApp(t)
+	release := make(chan struct{})
+	fs.handlers[proto.MethodTextPaste] = func(json.RawMessage) (any, error) {
+		return proto.PasteResult{Posted: true, RestorePending: true, Check: proto.CheckUnknown}, nil
+	}
+	fs.handlers[proto.MethodTextWaitForRestore] = func(json.RawMessage) (any, error) {
+		<-release
+		return proto.Empty{}, nil
+	}
+	result, err := a.textIO().Paste(t.Context(), proto.PasteParams{Text: "dictation", VerifyMS: deliver.DefaultVerifyMS})
+	file, _ := a.runtimeFile(t)
+	close(release)
+	if err != nil || !result.RestorePending || !file.Pasting {
+		t.Fatalf("pending paste %+v, err %v, family pasting %v", result, err, file.Pasting)
+	}
+	waitFor(t, func() {}, func() bool {
+		file, ok := a.runtimeFile(t)
+		return ok && !file.Pasting
+	})
+}
+
 // TestFamilyPasteAfterMute: the output's mute and the family's paste
 // rule stay apart. Muting writes nothing to the runtime file; the
 // recording's mute is given back as it stops, before the text is pasted,

@@ -46,6 +46,46 @@ final class PasteClipboardTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "new copy")
     }
 
+    /// Rewrite reads the copied picture without disturbing a delayed editor read.
+    @MainActor func testPictureDuringPendingPaste() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let clipboard = PasteClipboard(board)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        board.setData(png, forType: .png)
+        let original = await ClipboardImage.read(ClipboardImageParams(), from: clipboard)
+        XCTAssertNotNil(original.jpeg)
+        let count = clipboard.write("dictation", restore: true)
+        let picture = await ClipboardImage.read(ClipboardImageParams(), from: clipboard)
+        XCTAssertEqual(picture.jpeg, original.jpeg)
+        XCTAssertEqual(board.string(forType: .string), "dictation")
+        XCTAssertEqual(board.changeCount, count)
+
+        board.clearContents()
+        board.setString("new copy", forType: .string)
+        let newer = await ClipboardImage.read(ClipboardImageParams(), from: clipboard)
+        XCTAssertNil(newer.jpeg)
+        XCTAssertFalse(clipboard.restore(count))
+        XCTAssertEqual(board.string(forType: .string), "new copy")
+
+        // Finder also advertises a file name as text. The file takes precedence.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        try png.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        board.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(file.absoluteString, forType: .fileURL)
+        item.setString(file.lastPathComponent, forType: .string)
+        XCTAssertTrue(board.writeObjects([item]))
+        let next = clipboard.write("next", restore: true)
+        let copiedFile = await ClipboardImage.read(ClipboardImageParams(), from: clipboard)
+        XCTAssertEqual(copiedFile.jpeg, original.jpeg)
+        XCTAssertTrue(clipboard.restore(next))
+    }
+
     @MainActor func testCopyDuringPendingRestoreWins() async {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

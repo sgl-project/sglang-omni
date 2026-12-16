@@ -17,7 +17,7 @@ final class TextIO: @unchecked Sendable {
 
     /// The clipboard restores still to come: an exit does them first.
     let restores = PendingRestores()
-    @MainActor private lazy var clipboard = PasteClipboard(.general)
+    @MainActor private(set) lazy var clipboard = PasteClipboard(.general)
 
     init(front: FrontApps) { self.front = front }
 
@@ -242,6 +242,9 @@ final class TextIO: @unchecked Sendable {
         // is someone's newer clipboard, not the ⌘C's result, and it is
         // what the restore puts back.
         let (snap, c0) = await world.snapshot()
+        // A modifier may have gone down while the earlier paste finished.
+        f = world.heldFlags()
+        guard !SelectionRead.blocksCopy(f) else { return (nil, nil, "copy: skipped" + flags(f)) }
         world.postCopy()
         let deadline = world.now() + timeoutMs
         var changed = false
@@ -562,7 +565,7 @@ struct CopyWorld: Sendable {
 
     static func live(_ clipboard: @escaping @MainActor @Sendable () -> PasteClipboard) -> CopyWorld {
         CopyWorld(
-            snapshot: { await onMain { clipboard().snapshotForSelection() } },
+            snapshot: { await clipboard().snapshotForSelection() },
             changeCount: { await onMain { clipboard().board.changeCount } },
             heldFlags: { CGEventSource.flagsState(.hidSystemState) },
             postCopy: { postKey(UInt16(kVK_ANSI_C), flags: .maskCommand) },

@@ -38,3 +38,5 @@
 {"to":"app","msg":{"id":"c37","result":{"range":{"location":0,"length":0},"length":0,"element":0,"error":"secure"}}}
 {"to":"helper","msg":{"id":"c38","method":"textio.read","params":{"pid":812,"range":{"location":0,"length":40}}}}
 {"to":"app","msg":{"id":"c38","result":{"range":{"location":0,"length":0},"length":0,"element":0,"error":"not front"}}}
+{"to":"helper","msg":{"id":"c39","method":"textio.waitForRestore"}}
+{"to":"app","msg":{"id":"c39","result":{}}}
