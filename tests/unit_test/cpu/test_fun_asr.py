@@ -67,9 +67,30 @@ def test_kv_pool_is_capped_only_on_cpu(
     builder.adjust_overrides(overrides)
 
     expected_max_total_tokens = (
-        builder.max_running_requests * CONTEXT_LENGTH if platform.is_cpu() else None
+        builder.max_running_requests * CONTEXT_LENGTH + 2 if platform.is_cpu() else None
     )
     assert overrides.get("max_total_tokens") == expected_max_total_tokens
+
+
+@pytest.mark.parametrize(
+    ("page_overrides", "page_size"),
+    [({}, 1), ({"page_size": 16}, 16)],
+    ids=["default_page", "page_16"],
+)
+def test_cpu_kv_pool_keeps_the_generation_budget_of_one_full_context_request(
+    monkeypatch: pytest.MonkeyPatch,
+    page_overrides: dict[str, object],
+    page_size: int,
+) -> None:
+    builder = default_builder(monkeypatch, CPUOmniPlatform())
+    overrides: dict[str, object] = {"max_running_requests": 1, **page_overrides}
+
+    builder.adjust_overrides(overrides)
+
+    token_capacity = overrides["max_total_tokens"] // page_size * page_size
+    input_tokens = CONTEXT_LENGTH - builder.max_new_tokens
+    paged_input = -(-input_tokens // page_size) * page_size
+    assert token_capacity - paged_input - page_size - 1 >= builder.max_new_tokens
 
 
 @pytest.mark.parametrize("requested_max_total_tokens", [4096, 1 << 20])

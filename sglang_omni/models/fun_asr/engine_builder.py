@@ -155,9 +155,12 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             and peek_stage_kv_cache_bytes() is None
         ):
             # The CPU KV pool would otherwise be sized from free host RAM.
+            page_size = overrides.get("page_size") or 1
+            pages_per_request = -(-self.context_length // page_size)
+            # Two more pages cover SGLang's admission reserve of page_size + 1 tokens.
             overrides["max_total_tokens"] = (
-                overrides["max_running_requests"] * self.context_length
-            )
+                overrides["max_running_requests"] * pages_per_request + 2
+            ) * page_size
         else:
             pass
 
