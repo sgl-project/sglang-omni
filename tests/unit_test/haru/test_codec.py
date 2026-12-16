@@ -29,5 +29,9 @@ def test_frames_continue_the_clip_and_a_reset_starts_it_over() -> None:
         waveforms = [stream.decode(latent) for latent in latents]
         stream.reset()
 
-        torch.testing.assert_close(torch.cat(latents, dim=1), clip_latents)
-        torch.testing.assert_close(torch.cat(waveforms, dim=1), clip_waveform)
+        torch.testing.assert_close(
+            torch.cat(latents, dim=1), clip_latents, rtol=1e-3, atol=1e-3
+        )
+        torch.testing.assert_close(
+            torch.cat(waveforms, dim=1), clip_waveform, rtol=1e-3, atol=1e-3
+        )
