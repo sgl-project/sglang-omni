@@ -186,7 +186,7 @@
   "Capture mode": "录制模式",
   "Presentation captions": "演讲双语字幕",
   "Up to %d seconds": "最长 %d 秒",
-  "Start captions shows each phrase edited and translated by the meeting language model. Off: Start meeting and the meeting shortcut show the transcript. A length: they start with captions, each phrase at most about that long. For a talk, choose microphone capture.": "点「开始字幕」后，会议语言模型会逐句润色并翻译后显示。选「关」时，开始会议和会议快捷键先显示会议记录；选秒数时，它们直接以字幕开始，每句大约不超过该时长。演讲请选麦克风收音。",
+  "Start captions shows each phrase edited and translated by the meeting language model. Off: Start meeting shows the transcript. A length: it starts with captions, each phrase at most about that long. For a talk, choose microphone capture.": "点「开始字幕」后，会议语言模型会逐句润色并翻译后显示。选「关」时，开始会议先显示会议记录；选秒数时，它直接以字幕开始，每句大约不超过该时长。演讲请选麦克风收音。",
   "Hide from screen sharing": "在屏幕共享中隐藏",
   "Hide meeting overlay": "隐藏会议浮窗",
   "Get the other person's consent before you record them speaking.": "录制他人说话前请先征得同意。",

@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -15,21 +13,19 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-func TestPresentationShortcut(t *testing.T) {
+func TestPresentationStartsWithCaptions(t *testing.T) {
 	const raw = "um welcome everyone"
 	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
 		m := &p.Features.Meeting
 		m.Mode, m.TranslateTarget = "recording", "zh-Hans"
 		m.NoFinalPass, m.NoAutoSummary, m.Collapsed = true, true, true
-		m.Hotkeys = []settings.Hotkey{{Keys: "Control+Option+M", Trigger: settings.TriggerTap}}
 	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: raw, final: raw}}, chat))
 	s.setMeetingPresentation(5)
 	if s.prefs.Features.Meeting.PresentationSeconds != 5 {
 		t.Fatal("presentation setting was not saved")
 	}
-	key := proto.HotkeyEventParams{Binding: hotkey.ID(hotkey.Meeting, 0), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap}
-	s.hotkeyFired(key)
+	s.startMeeting()
 	s.pump("a bilingual caption", func() bool {
 		if len(s.meetOvView.Rows) == 0 {
 			return false
@@ -57,7 +53,7 @@ func TestPresentationShortcut(t *testing.T) {
 	s.pump("a caption after resuming", func() bool {
 		return s.meetSnap.State == meeting.StateRecording && len(s.meetSnap.Captions) > before
 	})
-	s.hotkeyFired(key)
+	s.meetingFinish()
 	s.pump("presentation to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
 
