@@ -162,3 +162,29 @@ test("a frame that does not decode is reported, not dropped silently", async () 
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(errors, ["not a JPEG"]);
 });
+
+test("a decode from before reset cannot paint over the next session", async () => {
+  const drawn = [];
+  const closed = [];
+  const finish = [];
+  const view = new VideoFrameView(
+    { getContext: () => ({ drawImage: (picture) => drawn.push(picture.name) }) },
+    {
+      now: () => 0,
+      decode: (bytes) => new Promise((resolve) => {
+        const name = new TextDecoder().decode(bytes);
+        finish.push(() => resolve({ name, width: 4, height: 2, close: () => closed.push(name) }));
+      }),
+    },
+  );
+  view.push(frame("previous", 0));
+  view.draw();
+  view.reset();
+  view.push(frame("current", 0));
+  view.draw();
+  finish[1]();
+  finish[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(drawn, ["current"]);
+  assert.deepEqual(closed.sort(), ["current", "previous"]);
+});
