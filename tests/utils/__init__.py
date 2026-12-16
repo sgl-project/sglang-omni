@@ -7,15 +7,20 @@ import json
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from math import inf
 from pathlib import Path
+from statistics import median
 from typing import TYPE_CHECKING
 
 import pytest
+from jiwer import cer
 
 from benchmarks.benchmarker import utils as benchmark_utils
 from benchmarks.tasks.asr import QWEN3_ASR_MODEL_PATH
 
 if TYPE_CHECKING:
+    from pydantic import JsonValue
+
     from tests.test_model.omni_router_utils import ManagedRouterHandle
 
 STARTUP_TIMEOUT = benchmark_utils.STARTUP_TIMEOUT
@@ -57,6 +62,11 @@ class MetricCheckCollector:
 
     def fail(self, message: str) -> None:
         self.failures.append(message)
+
+    def fail_speech_regression(self, message: str) -> None:
+        """Tell run_flaky_pytest.sh to keep a measured failure on this attempt."""
+        print("\nOMNI_CI_MEASURED_SPEECH_REGRESSION", flush=True)
+        self.fail(message)
 
     def check(self, condition: bool, message: str) -> None:
         if not condition:
@@ -291,6 +301,34 @@ def assert_speed_thresholds(
     assert_metric_collector_if_local(collector, checks)
 
 
+def check_opening_first_audio(
+    per_request: list[dict[str, JsonValue]],
+    concurrency: int,
+    limit_s: float,
+    collector: MetricCheckCollector,
+) -> None:
+    """Check the first timed batch in dispatch order after benchmark warmup."""
+    times = [
+        value
+        for row in per_request[:concurrency]
+        if row.get("is_success") is True
+        and isinstance(value := row.get("audio_ttfp_s"), (float, int))
+        and not isinstance(value, bool)
+        and 0 < value < inf
+    ]
+    if len(times) != concurrency:
+        collector.fail(
+            f"Only {len(times)}/{concurrency} valid opening first-audio times"
+        )
+    elif (median_s := median(times)) > limit_s:
+        collector.fail_speech_regression(
+            f"opening first-audio median {median_s:.4f} s exceeds {limit_s} s "
+            f"over the first {concurrency} requests"
+        )
+    else:
+        pass
+
+
 DEFAULT_TOTAL_AUDIO_DURATION_RTOL = 0.12
 
 
@@ -486,6 +524,40 @@ def check_wer_per_sample_schema(
                 f"WER results schema: {label} wer must be numeric or None, "
                 f"got {type(wer).__name__}"
             )
+
+
+def check_talker_replies(
+    per_sample: list[dict[str, JsonValue]],
+    max_wer: float,
+    max_cer: float,
+    collector: MetricCheckCollector,
+) -> None:
+    """Compare each reply at word and character level on the same ASR text."""
+    collector.check(bool(per_sample), "No scored talker replies")
+    for sample in per_sample:
+        sample_id = sample["id"]
+        wer = sample.get("wer")
+        reference = sample.get("ref_norm")
+        hypothesis = sample.get("hyp_norm")
+        if (
+            sample.get("is_success") is not True
+            or not isinstance(wer, (int, float))
+            or isinstance(wer, bool)
+            or not 0 <= wer < inf
+            or not isinstance(reference, str)
+            or not reference.strip()
+            or not isinstance(hypothesis, str)
+        ):
+            collector.fail(f"Missing or invalid speech score for sample {sample_id}")
+        else:
+            character_error = cer(reference, hypothesis)
+            if wer > max_wer or character_error > max_cer:
+                collector.fail_speech_regression(
+                    f"Sample {sample_id} WER {wer:.2%} (limit {max_wer:.0%}), "
+                    f"CER {character_error:.2%} (limit {max_cer:.0%})"
+                )
+            else:
+                pass
 
 
 def assert_wer_partitioned(

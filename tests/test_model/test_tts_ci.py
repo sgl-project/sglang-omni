@@ -73,6 +73,7 @@ from tests.utils import (
     assert_speed_thresholds,
     assert_streaming_consistency,
     assert_wer_results,
+    check_opening_first_audio,
     no_proxy_env,
     wait_for_gpu_memory_release,
 )
@@ -112,6 +113,8 @@ TTS_WORKER_EXTRA_ARGS = (
 )
 
 SEEDTTS_EN_FULLSET_SAMPLES = 1088
+# note (wenyao): #5180 removed a first-batch recompile hidden by full-set averages.
+COSYVOICE3_OPENING_TTFP_MEDIAN_LIMIT_S = 1.0
 STREAMING_BENCHMARK_MAX_SAMPLES: int | None = None
 TTS_SIMILARITY_MAX_SAMPLES = 50
 
@@ -534,6 +537,15 @@ def store_consistency_inputs(
             assert_speed_thresholds(
                 summary, THRESHOLDS.stream_speed, concurrency, collector=checks
             )
+            if MODEL_NAME == "cosyvoice3" and concurrency == 16:
+                check_opening_first_audio(
+                    per_request,
+                    concurrency,
+                    COSYVOICE3_OPENING_TTFP_MEDIAN_LIMIT_S,
+                    checks,
+                )
+            else:
+                pass
         store_key = f"vc_stream_c{concurrency}"
     PER_REQUEST_STORE[store_key] = per_request
     SPEED_OUTPUT_DIRS[mode][concurrency] = output_dir

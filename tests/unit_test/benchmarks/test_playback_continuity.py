@@ -18,6 +18,40 @@ from benchmarks.metrics.playback_continuity import (
     continuity_pass_rate,
     summarize_playback_continuity,
 )
+from tests.utils import MetricCheckCollector, check_opening_first_audio
+
+
+def test_cosyvoice_first_streams_cannot_stall_behind_healthy_averages(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Compiling on the first served batch delayed audio while full-run speed passed."""
+    checks = MetricCheckCollector()
+    check_opening_first_audio(
+        [{"is_success": True, "audio_ttfp_s": 1.65}] * 16
+        + [{"is_success": True, "audio_ttfp_s": 0.21}] * 1072,
+        concurrency=16,
+        limit_s=1.0,
+        collector=checks,
+    )
+    with pytest.raises(AssertionError, match="opening first-audio median"):
+        checks.assert_all()
+    assert "OMNI_CI_MEASURED_SPEECH_REGRESSION" in capsys.readouterr().out.splitlines()
+
+
+def test_truncated_opening_stream_can_retry(capsys: pytest.CaptureFixture[str]) -> None:
+    """The stream can report a first chunk before failing to decode a single sample."""
+    checks = MetricCheckCollector()
+    check_opening_first_audio(
+        [{"is_success": True, "audio_ttfp_s": 0.66}] * 8
+        + [{"is_success": True, "audio_ttfp_s": 1.65}] * 7
+        + [{"is_success": False, "audio_ttfp_s": 2.0}],
+        concurrency=16,
+        limit_s=1.0,
+        collector=checks,
+    )
+    with pytest.raises(AssertionError, match="valid opening"):
+        checks.assert_all()
+    assert "OMNI_CI_MEASURED_SPEECH_REGRESSION" not in capsys.readouterr().out
 
 
 def test_compute_max_playback_underrun_single_chunk_is_na() -> None:

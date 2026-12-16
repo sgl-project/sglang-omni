@@ -42,9 +42,10 @@ mkdir -p "${log_root}"
 
 should_retry() {
   local status="$1"
-  local _log_file="$2"
+  local log_file="$2"
 
-  [ "${status}" -ne 0 ]
+  # note (wenyao): A warm retry can mask a first-batch stall or a garbled reply.
+  [ "${status}" -ne 0 ] && ! grep -Fxq 'OMNI_CI_MEASURED_SPEECH_REGRESSION' "${log_file}"
 }
 
 report_gpu_occupancy() {
