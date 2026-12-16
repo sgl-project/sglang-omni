@@ -51,6 +51,7 @@ class AvatarForcingFactoryArgs(FactoryArgs):
     prompt: str | None = None
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
     render_lead_ms: float | None = Field(default=None, ge=0)
+    tiny_decoder: bool | None = None
     max_open_sessions: int | None = Field(default=None, ge=1)
 
 

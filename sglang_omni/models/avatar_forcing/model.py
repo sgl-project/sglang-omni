@@ -18,7 +18,11 @@ from transformers import (
     Wav2Vec2ForCTC,
 )
 
-from sglang_omni.models.avatar_forcing.decoder import DecoderCache, WanDecoder
+from sglang_omni.models.avatar_forcing.decoder import (
+    DecoderCache,
+    TinyDecoder,
+    WanDecoder,
+)
 from sglang_omni.models.avatar_forcing.node import FPS, LATENTS_PER_BLOCK, WINDOW_BLOCKS
 from sglang_omni.models.avatar_forcing.transformer import (
     AUDIO_DIM,
@@ -89,7 +93,7 @@ class Avatar:
 class AvatarForcingModel:
     """The networks and the schedule; everything a Session carries on is passed in and handed back, so Sessions share one model."""
 
-    def __init__(self, device: torch.device) -> None:
+    def __init__(self, device: torch.device, *, tiny_decoder: bool = True) -> None:
         self.device = device
         self.dtype = torch.bfloat16
         checkpoint = torch.load(
@@ -140,7 +144,14 @@ class AvatarForcingModel:
             1.0
             / torch.tensor(self.vae.config.latents_std, dtype=self.dtype, device=device)
         ).view(1, -1, 1, 1, 1)
-        self.decoder = WanDecoder(self.vae, self.latent_mean, self.latent_inverse_std)
+        if tiny_decoder:
+            self.decoder: TinyDecoder | WanDecoder = TinyDecoder.load(
+                device, self.dtype
+            )
+        else:
+            self.decoder = WanDecoder(
+                self.vae, self.latent_mean, self.latent_inverse_std
+            )
         self.feature_extractor = Wav2Vec2FeatureExtractor.from_pretrained(
             WAV2VEC_REPO, revision=WAV2VEC_REVISION
         )

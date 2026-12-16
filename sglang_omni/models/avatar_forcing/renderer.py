@@ -332,9 +332,12 @@ def create_scheduler(
     gpu_id: int | None = None,
     prompt: str = DEFAULT_PROMPT,
     render_lead_ms: float = RENDER_LEAD_MS,
+    tiny_decoder: bool = True,
     max_open_sessions: int = 1,
 ) -> SessionScheduler:
-    model = AvatarForcingModel(torch.device(resolve_device_spec(None, gpu_id)))
+    model = AvatarForcingModel(
+        torch.device(resolve_device_spec(None, gpu_id)), tiny_decoder=tiny_decoder
+    )
     width, height = frame_size(image)
     with Image.open(image) as picture:
         renderer = AvatarForcingRenderer(
