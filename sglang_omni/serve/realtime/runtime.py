@@ -258,8 +258,9 @@ class SessionRuntime:
                 raise ProtocolError("invalid_state", "session is closing")
             else:
                 pass
-            candidate, granted = self.negotiation.negotiate(
-                self.config, self.state, patch
+            # note (ratish): The check decodes an avatar picture of up to 50 megapixels, which on the event loop would hold every Session of the server.
+            candidate, granted = await asyncio.to_thread(
+                self.negotiation.negotiate, self.config, self.state, patch
             )
             # note (Cole): WebSocket codecs are converted at the transport boundary; adapters still exchange PCM.
             adapter_config = copy.deepcopy(candidate)
@@ -321,6 +322,14 @@ class SessionRuntime:
                     if key not in ("reference_audio", "tts_reference_audio")
                 },
             }
+            if "avatar" in public_config["sglang"]:
+                public_config["sglang"]["avatar"] = {
+                    key: value
+                    for key, value in public_config["sglang"]["avatar"].items()
+                    if key != "image"
+                }
+            else:
+                pass
             self.notify(
                 Updated(
                     self.session_id,
