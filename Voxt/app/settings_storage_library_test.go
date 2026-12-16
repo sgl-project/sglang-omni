@@ -113,15 +113,14 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	if err != nil || bytes.Contains(raw, []byte("example-")) {
 		t.Fatal("API keys left in restored database")
 	}
-	restored, err := openLibrary(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restored.close()
 	target := &memKeys{m: map[string]string{"llm.openai": "keep-local"}}
+	useKeys(t, target)
+	restored, _, _ := newTestAppIn(t, dir)
+	restored.keyMasks["llm.custom"] = "unrelated"
 	keys["llm.codex"], keys["llm.deepseek"] = "not-a-key", "unconfigured"
-	if !restoreLibraryKeys(target, restored.settings.Get().Providers, keys) {
-		t.Fatal("failed to save keys")
+	restored.importLibraryKeys(keys)
+	if len(keys) != 0 || restored.keyMasks["asr.openai"] != maskKey("example-speech-secret") || restored.keyMasks["llm.custom"] != "unrelated" {
+		t.Fatal("restart did not consume the transfer and refresh just the added key")
 	}
 	if !maps.Equal(target.m, map[string]string{"llm.openai": "keep-local", "asr.openai": "example-speech-secret"}) {
 		t.Fatal("restore did not limit writes to missing configured API keys")
@@ -158,7 +157,18 @@ func TestLibraryKeychainFailure(t *testing.T) {
 	if raw, err := os.ReadFile(file); err != nil || !bytes.HasPrefix(raw, []byte("SQLite format")) {
 		t.Fatal("default export required a working keychain")
 	}
-	if restoreLibraryKeys(ring, a.prefs.Providers, map[string]string{"llm.openai": "new"}) || ring.m["llm.openai"] != "original" {
+	a.importLibraryKeys(map[string]string{"llm.openai": "new"})
+	if !strings.Contains(strings.Join(a.toasts, " "), "could not be saved") || ring.m["llm.openai"] != "original" {
 		t.Fatal("unreadable key was treated as missing")
+	}
+}
+
+func TestLibraryChecksTheActiveProviderAddress(t *testing.T) {
+	ring := &memKeys{m: map[string]string{"llm.openai": "keep-local", "asr.openai": "keep-local"}}
+	duplicates := []settings.Provider{{ID: "openai", Endpoint: "https://example.org/v1"}, {ID: "openai"}}
+	for _, incoming := range []settings.Providers{{LLM: duplicates}, {ASR: duplicates}} {
+		if err := checkLibraryEndpoints(ring, settings.Providers{}, incoming); err == nil {
+			t.Fatal("a duplicate setup hid the active service address")
+		}
 	}
 }

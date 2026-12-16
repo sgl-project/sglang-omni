@@ -82,14 +82,20 @@ type libraryService struct {
 // sign-in shares the language model namespace but is never an API key.
 func libraryAccounts(p settings.Providers) map[string]libraryService {
 	accounts := make(map[string]libraryService)
+	// Match the first setup used by providers.Setup and providers.SpeechSetup.
+	add := func(account, name, endpoint string) {
+		if _, exists := accounts[account]; !exists {
+			accounts[account] = libraryService{name, endpoint}
+		}
+	}
 	for _, model := range p.LLM {
 		if preset, ok := llm.LookupPreset(model.ID); ok && !preset.SignIn {
-			accounts[providers.Account(local.LLM, model.ID)] = libraryService{preset.Name, model.Endpoint}
+			add(providers.Account(local.LLM, model.ID), preset.Name, model.Endpoint)
 		}
 	}
 	for _, speech := range p.ASR {
 		if preset, ok := providers.LookupSpeech(speech.ID); ok {
-			accounts[providers.Account(local.ASR, speech.ID)] = libraryService{preset.Name, speech.Endpoint}
+			add(providers.Account(local.ASR, speech.ID), preset.Name, speech.Endpoint)
 		}
 	}
 	return accounts
@@ -126,12 +132,11 @@ func checkLibraryEndpoints(ring keyring, current, incoming settings.Providers) e
 func (a *app) importLibraryKeys(keys map[string]string) {
 	ring, configured := a.keys, a.prefs.Providers
 	a.async(func() {
-		saved := restoreLibraryKeys(ring, configured, keys)
+		added, failed := restoreLibraryKeys(ring, configured, keys)
 		clear(keys)
 		a.post(func() {
-			a.keyMasks = make(map[string]string)
-			a.readUnreadKeys()
-			if !saved {
+			a.loadKeyMasks(added)
+			if failed {
 				a.toast(i18n.T("Library imported. Some API keys could not be saved to the Keychain."))
 				return
 			}
@@ -141,8 +146,7 @@ func (a *app) importLibraryKeys(keys map[string]string) {
 }
 
 // A Keychain error never means the account is empty.
-func restoreLibraryKeys(ring keyring, p settings.Providers, keys map[string]string) bool {
-	failed := false
+func restoreLibraryKeys(ring keyring, p settings.Providers, keys map[string]string) (added []string, failed bool) {
 	for account, service := range libraryAccounts(p) {
 		value := strings.TrimSpace(keys[account])
 		if value == "" {
@@ -153,9 +157,14 @@ func restoreLibraryKeys(ring keyring, p settings.Providers, keys map[string]stri
 			failed = true
 			continue
 		}
-		if have == "" && ring.Set(account, "Voxt "+service.name+" API key", value) != nil {
-			failed = true
+		if have != "" {
+			continue
 		}
+		if err := ring.Set(account, "Voxt "+service.name+" API key", value); err != nil {
+			failed = true
+			continue
+		}
+		added = append(added, account)
 	}
-	return !failed
+	return added, failed
 }
