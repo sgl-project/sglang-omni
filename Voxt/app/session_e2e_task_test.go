@@ -141,7 +141,7 @@ func TestTaskCardVoice(t *testing.T) {
 		t.Fatal("cancel lost the draft")
 	}
 	frames(tt)
-	if err := tt.ClickControl("Speak"); err != nil {
+	if err := tt.ClickControl("Record"); err != nil {
 		t.Fatal(err)
 	}
 	a.pump("card recording", func() bool { return a.sess.State == session.Recording })

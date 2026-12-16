@@ -255,13 +255,13 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	})
 }
 
-// taskButtons are what the user can do with a task: stop one that works,
-// or take its answer and go on. The keys work, and show, while the card
-// has the keyboard; r and c also while the pointer is on the panel.
+// Keyboard actions require focus, except r and c while the pointer is on the panel.
 func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, keys bool) {
 	followUp := i18n.T("Follow up")
 	if task.HasDraft {
 		followUp = i18n.T("Review draft")
+	} else if task.CanContinue {
+		followUp = i18n.T("Add instructions")
 	}
 	ui.Row(c.Key("buttons")).Gap(8).AlignItems(ui.Center).Shrink(0).Wrap().Children(func() {
 		if task.Running {
@@ -287,6 +287,12 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 				return
 			}
 			b := strong(c.Key(key), "").Label(label)
+			if key == "say" && task.CanContinue && !task.HasDraft {
+				b.Border(1, tok(c.Theme()).G[5])
+				if !b.Hovered() && !b.Pressed() {
+					b.Background(ovInk(c, 0.08))
+				}
+			}
 			strong = ui.Button
 			b.Children(func() { keyedLabel(c, label, hint, keys) })
 			clicked := b.Clicked()
@@ -301,7 +307,7 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		if local.copied == task.ID {
 			copyLabel = i18n.T("Copied")
 		}
-		button("continue", i18n.T("Continue"), "", task.CanContinue, func() { actions.continueTask(task.ID) })
+		button("continue", i18n.T("Resume task"), "", task.CanContinue, func() { actions.continueTask(task.ID) })
 		say := func(shown bool) {
 			button("say", followUp, "", shown, func() { actions.talkToTask(task.ID) })
 		}

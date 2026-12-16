@@ -257,7 +257,10 @@ func TestTasksPageStops(t *testing.T) {
 	if !has(tt, "Stopped") || !hasExact(tt, "Plan progress: 1 of 2 steps completed. Background processes started this turn also stopped.") || hasExact(tt, "Copy") {
 		t.Errorf("stopped: %q", tt.Texts())
 	}
-	click(t, tt, "Continue")
+	if !hasExact(tt, "Add instructions") {
+		t.Fatal("expected a separate action to add instructions")
+	}
+	click(t, tt, "Resume task")
 	if len(*runs) != 1 || run.said[1] != (fakeWords{"Go on from where you stopped.", ""}) {
 		t.Errorf("went on with %+v", run.said)
 	}

@@ -240,7 +240,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 						}
 					})
 				})
-				if cardMicrophone(context, &state.cardVoiceState, i18n.T("Stop and send")) {
+				if cardMicrophone(context, &state.cardVoiceState, "", i18n.T("Stop and send")) {
 					if state.Recording {
 						actions.textChanged(local.text)
 						actions.send()
@@ -264,15 +264,24 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 	actions.textChanged(local.text)
 }
 
-func cardMicrophone(c *ui.Context, voice *cardVoiceState, stop string) bool {
+// The task card labels the microphone. The Rewrite box keeps its compact icon.
+func cardMicrophone(c *ui.Context, voice *cardVoiceState, start, stop string) bool {
 	if voice.Recording {
 		clicked := cardIconButton(c.Key("box-mic"), stop, stop, icons.Stop, true)
 		cardWave(c, voice.Levels[:], voice.Wave, true, voice.Heard, voice.Motion, voice.Phase)
 		return clicked
 	}
-	tip := i18n.T("Speak")
+	tip := start
+	if tip == "" {
+		tip = i18n.T("Speak")
+	}
 	if voice.SpeakKeys != "" {
 		tip += " (" + voice.SpeakKeys + ")"
+	}
+	if start != "" {
+		return secondaryIconButton(c.Key("box-mic"), icons.VoxtTranscribe, start).
+			Label(start).Tooltip(tip).Height(layout.CardBtn).Padding(0, 8).Radius(layout.CardBtn / 2).
+			Disabled(!voice.CanSpeak).Clicked()
 	}
 	return cardIconButton(c.Key("box-mic"), i18n.T("Speak"), tip, icons.VoxtTranscribe, voice.CanSpeak)
 }

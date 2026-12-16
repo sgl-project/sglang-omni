@@ -202,7 +202,7 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 	if voice := draft.Voice; voice != nil {
 		if draft.Recognizing {
 			cardNote(c, i18n.T("Transcribing…"))
-		} else if cardMicrophone(c, voice, i18n.T("Stop recording")) {
+		} else if cardMicrophone(c, voice, i18n.T("Record"), i18n.T("Stop recording")) {
 			actions.taskMicrophone()
 		}
 		if draft.Recognizing || voice.Recording {
