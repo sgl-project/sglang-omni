@@ -195,6 +195,7 @@ Community & Resources
    :caption: Cookbook
 
    cookbook/companies/autoark_ai.md
+   cookbook/companies/bilibili.md
    cookbook/companies/boson_ai.md
    cookbook/companies/cohere.md
    cookbook/companies/dots_studio.md
