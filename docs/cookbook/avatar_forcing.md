@@ -1,6 +1,8 @@
-# AvatarForcing
+# AvatarForcing (Kling)
 
-[AvatarForcing](https://github.com/KlingAIResearch/AvatarForcing) ([arXiv:2603.14331](https://arxiv.org/abs/2603.14331)) animates one portrait from speech with a streaming video diffusion model, a 1.3B student distilled on Wan2.1-T2V that denoises a sliding window of four blocks at once. In SGLang-Omni it runs in process as the `avatar_forcing` stage of a streaming cascade: the stage reads the agent's reply audio and publishes one JPEG per frame at 25 fps on the `jpeg_frame` port, and the head keeps moving while the agent is silent.
+[AvatarForcing](https://github.com/KlingAIResearch/AvatarForcing) ([arXiv:2603.14331](https://arxiv.org/abs/2603.14331)), from Kuaishou's Kling team, animates one portrait from speech with a streaming video diffusion model, a 1.3B student distilled on Wan2.1-T2V that denoises a sliding window of four blocks at once. In SGLang-Omni it runs in process as the `avatar_forcing` stage of a streaming cascade: the stage reads the agent's reply audio and publishes one JPEG per frame at 25 fps on the `jpeg_frame` port, and the head keeps moving while the agent is silent.
+
+It is not KAIST's [Avatar Forcing](https://github.com/TaekyungKi/AvatarForcing) ([arXiv:2601.00664](https://arxiv.org/abs/2601.00664)), an unrelated model of the same name that also listens to the user. This one only speaks.
 
 ```text
 input:pcm16 -> vad -> asr -> dialog -> llm (Inkling-2-Mini) -> tts (Qwen3-TTS) -> speech_video (AvatarForcing) -> jpeg_frame
