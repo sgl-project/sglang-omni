@@ -138,13 +138,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.speakers = speakerTracker{}
 	m.voice = nil
 	m.acoustic = acousticSpeakers{}
-	m.translateMain = req.CaptionMain
-	m.diag, m.speechLang, m.speechLangSet = captionDiag{}, "", false
-	m.snap.Presenting = req.CaptionTarget != ""
-	m.snap.Translate = req.CaptionTarget
-	if !m.snap.Presenting {
-		m.initTranslator()
-	}
+	m.startCaptionState(req)
 	// Made here so Finish can cancel a start that hangs.
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
