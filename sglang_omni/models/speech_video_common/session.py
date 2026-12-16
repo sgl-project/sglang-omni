@@ -22,6 +22,7 @@ from sglang_omni.proto.avatar import (
     MAX_AVATAR_SEED,
     AvatarSetting,
     avatar_image,
+    avatar_numbers,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
@@ -90,6 +91,11 @@ class SessionSettings:
     image: bytes | None = None
     prompt: str | None = None
     seed: int | None = None
+    # Note (Junnan Li): The names of a picture and a background the stage was started with.
+    portrait: str | None = None
+    background: str | None = None
+    guidance: dict[str, float] | None = None
+    noise: dict[str, float] | None = None
 
     @classmethod
     def from_request(
@@ -124,7 +130,21 @@ class SessionSettings:
                 f"avatar.seed must be an integer from 0 to {MAX_AVATAR_SEED}"
             )
         else:
-            return cls(image=image, prompt=prompt, seed=seed)
+            pass
+        names = {
+            name: avatar[name] for name in ("portrait", "background") if name in avatar
+        }
+        for name, value in names.items():
+            if not isinstance(value, str):
+                raise ValueError(f"avatar.{name} must be text")
+            else:
+                pass
+        numbers = {
+            name: avatar_numbers(name, avatar[name])
+            for name in ("guidance", "noise")
+            if name in avatar
+        }
+        return cls(image=image, prompt=prompt, seed=seed, **names, **numbers)
 
 
 class ChunkRenderer:

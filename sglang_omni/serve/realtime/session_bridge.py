@@ -12,6 +12,7 @@ import numpy as np
 
 from sglang_omni.admission import ContextExhaustedError, SessionCapacityExhaustedError
 from sglang_omni.client.client import Client
+from sglang_omni.proto.avatar import AvatarSetting
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import (
     OutputChunk,
@@ -50,6 +51,7 @@ from sglang_omni.proto.streams import (
     TURN_STARTED,
     YIELD_OUTPUT,
     ImagePort,
+    PluginPort,
     SessionPorts,
     control_type,
 )
@@ -73,7 +75,7 @@ from sglang_omni.serve.realtime.output import (
     TextFinished,
     TurnFailure,
 )
-from sglang_omni.serve.realtime.schema import SessionConfiguration
+from sglang_omni.serve.realtime.schema import AvatarConfig, SessionConfiguration
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
 from sglang_omni.serve.realtime.types import (
     DEFAULT_SAMPLE_RATE_HZ,
@@ -113,6 +115,29 @@ OUTPUT_DECODERS: dict[str, Callable[[bytes], bytes]] = {
 }
 
 
+def avatar_settings_of(ports: tuple[PluginPort, ...]) -> tuple[AvatarSetting, ...]:
+    return tuple(
+        sorted(
+            {
+                setting
+                for port in ports
+                for setting in port.params.get("avatar_settings", [])
+            }
+        )
+    )
+
+
+def avatar_params(avatar: AvatarConfig) -> dict[str, object]:
+    if "image" in avatar:
+        image = avatar["image"]
+        return {
+            **avatar,
+            "image": {"media_type": image.media_type, "data": image.data},
+        }
+    else:
+        return dict(avatar)
+
+
 def capabilities_of(
     ports: SessionPorts, *, supports_priority_output_control: bool = False
 ) -> Capabilities:
@@ -140,15 +165,7 @@ def capabilities_of(
         supports_client_commit=COMMIT in ports.controls,
         skips_screen_blocks=ports.skips_screen_blocks,
         plugin_output_ports=ports.plugin_output,
-        avatar_settings=tuple(
-            sorted(
-                {
-                    setting
-                    for port in ports.plugin_output
-                    for setting in port.params.get("avatar_settings", [])
-                }
-            )
-        ),
+        avatar_settings=avatar_settings_of(ports.plugin_output),
     )
 
 
@@ -171,14 +188,8 @@ def session_params(config: SessionConfiguration) -> dict[str, object]:
     avatar = config.get("sglang", {}).get("avatar")
     if avatar is None:
         pass
-    elif "image" in avatar:
-        image = avatar["image"]
-        params["avatar"] = {
-            **avatar,
-            "image": {"media_type": image.media_type, "data": image.data},
-        }
     else:
-        params["avatar"] = dict(avatar)
+        params["avatar"] = avatar_params(avatar)
     return params
 
 

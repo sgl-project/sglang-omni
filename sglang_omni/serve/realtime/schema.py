@@ -215,10 +215,30 @@ class AvatarImage(BaseModel):
         return self
 
 
+AvatarNumber = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class AvatarGuidance(TypedDict, total=False):
+    own_speech: AvatarNumber
+    other_speech: AvatarNumber
+    identity: AvatarNumber
+
+
+@with_config(ConfigDict(extra="forbid"))
+class AvatarNoise(TypedDict, total=False):
+    alpha: AvatarNumber
+    truncation: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+
+
 class AvatarConfig(TypedDict, total=False):
     image: AvatarImage
     prompt: Annotated[str, Field(max_length=MAX_AVATAR_PROMPT_CHARACTERS)]
     seed: Annotated[int, Field(ge=0, le=MAX_AVATAR_SEED)]
+    portrait: str
+    background: str
+    guidance: AvatarGuidance
+    noise: AvatarNoise
 
 
 class SessionExtension(TypedDict, total=False):

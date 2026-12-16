@@ -1,14 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The avatar a Session sets for a node that renders a talking picture: its picture, prompt and seed."""
+"""The avatar a Session sets for a node that renders a talking picture."""
 
 import base64
 import binascii
 import io
+import math
 from typing import Literal
 
 from PIL import Image
 
-AvatarSetting = Literal["image", "prompt", "seed"]
+AvatarSetting = Literal[
+    "image", "prompt", "seed", "portrait", "background", "guidance", "noise"
+]
+# Note (Junnan Li): The numbers each setting takes, all of them optional.
+AVATAR_NUMBERS = {
+    "guidance": ("own_speech", "other_speech", "identity"),
+    "noise": ("alpha", "truncation"),
+}
 AVATAR_IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
 # Note (Junnan Li): A node scales the picture down to its frame, so the limits only have to hold a phone camera's photo.
 MAX_AVATAR_IMAGE_BYTES = 8 * 1024 * 1024
@@ -74,6 +82,25 @@ def avatar_image(image: object) -> bytes:
     return check_avatar_image(data, image["media_type"])
 
 
+def avatar_numbers(setting: str, value: object) -> dict[str, float]:
+    """A setting's numbers, finite and not negative, with the noise truncation above zero."""
+    names = AVATAR_NUMBERS[setting]
+    if not isinstance(value, dict) or not set(value) <= set(names):
+        raise ValueError(f"avatar.{setting} must be an object of {', '.join(names)}")
+    else:
+        pass
+    for name, number in value.items():
+        if type(number) not in (int, float) or not math.isfinite(number) or number < 0:
+            raise ValueError(
+                f"avatar.{setting}.{name} must be a finite number, not negative"
+            )
+        elif name == "truncation" and number == 0:
+            raise ValueError("avatar.noise.truncation must be above 0")
+        else:
+            pass
+    return {name: float(number) for name, number in value.items()}
+
+
 def params_without_avatar_image(params: dict[str, object]) -> dict[str, object]:
     """The params with the avatar's picture left out and every other setting kept."""
     avatar = params.get("avatar")
@@ -88,6 +115,7 @@ def params_without_avatar_image(params: dict[str, object]) -> dict[str, object]:
 
 __all__ = [
     "AVATAR_IMAGE_FORMATS",
+    "AVATAR_NUMBERS",
     "AvatarSetting",
     "MAX_AVATAR_IMAGE_ASPECT_RATIO",
     "MAX_AVATAR_IMAGE_BYTES",
@@ -95,6 +123,7 @@ __all__ = [
     "MAX_AVATAR_PROMPT_CHARACTERS",
     "MAX_AVATAR_SEED",
     "avatar_image",
+    "avatar_numbers",
     "check_avatar_image",
     "decode_avatar_image",
     "params_without_avatar_image",
