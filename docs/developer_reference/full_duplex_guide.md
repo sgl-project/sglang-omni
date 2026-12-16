@@ -637,9 +637,13 @@ python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090 --
 
 Open <http://localhost:8090>. With `--tasks`, the page accepts requests only on `localhost` or `127.0.0.1`. Save any results you need from the temporary `work` directory before removing the test directory and its credentials.
 
-Try asking for three travel tips in a file and have the assistant ask you for the city first. When it asks, add “Write in English” and then answer “Hangzhou.” Check that one task produces a single file with three English tips for Hangzhou.
+Try a task in an empty work folder. Ask “Write three travel tips in trip.txt, one per line. Ask me for the city before writing.” With `-review`, wait for the assistant to read the request, check the card and click **Start**. If you interrupt the readback, click **Read again** and let it finish.
 
-With `-review`, check the request on the card after the readback and click **Start**. Click **New task** to leave it running while you give another request. **Talk to this task** directs follow-ups to that task. Both tasks share the work folder. Avoid editing the same file concurrently.
+When the assistant asks for the city, say “Write in English.” Then answer “Hangzhou.” Check that the same task produces one file with three English tips for Hangzhou. To try a follow-up, ask what the assistant wrote without starting another task.
+
+With `-review`, click **New task** to leave it running while you give another request. **Talk to this task** directs follow-ups to that task. Both tasks share the work folder. Avoid editing the same file concurrently.
+
+Click **Stop** to cancel a running task. Wait for **Stopped** before assuming that work has ended. If the connection drops, check the task card and the work folder before repeating a request. Stopping a task leaves any files it has already written in place.
 
 In review mode, the card asks before a shell command or a deletion. **Allow once** covers the entire displayed action. **Deny** cannot undo work already running. Ordinary writes inside the work folder can proceed without another prompt.
 
