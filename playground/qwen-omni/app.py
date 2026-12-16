@@ -26,7 +26,7 @@ _MEDIA_SUFFIXES = {
 
 
 def _fs_root() -> Path:
-    """Filesystem root — always container root ``/``."""
+    """Filesystem root — always container root '/'."""
     return Path("/")
 
 

@@ -262,13 +262,13 @@ class TorchDeviceApi:
 
 
 class Code2WavCudaGraphRunner:
-    """Exact-shape device graph runner for ``[B, Q, T]`` long codes.
+    """Exact-shape device graph runner for [B, Q, T] long codes.
 
     One instance is permanently bound to one model, device, quantizer
-    count, ``torch.long`` input dtype, and owner process. The ``batch_size == 1``
+    count, torch.long input dtype, and owner process. The batch_size == 1
     members of graph_keys form an atomic tier with the original semantics: any
     failure there disables the complete runner and leaves no partial matrix
-    published. ``batch_size > 1`` members and every best_effort_keys member are
+    published. batch_size > 1 members and every best_effort_keys member are
     best-effort. All keys share one mempool, whose
     total stays near the largest member's peak instead of paying that peak
     once per pool; because pool memory is only reclaimable as a whole, the

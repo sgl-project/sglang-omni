@@ -407,7 +407,7 @@ def loopback_speech_tool_graph(base_url: str) -> StreamingCascadePipelineConfig:
 
 
 def loopback_graph(base_url: str) -> StreamingCascadePipelineConfig:
-    """A commit-driven cascade of the OpenAI-compatible kinds, every one served at `base_url`."""
+    """A commit-driven cascade of the OpenAI-compatible kinds, every one served at base_url."""
     declaration = yaml.safe_load(LOOPBACK_GRAPH.replace("URL", base_url))
     return StreamingCascadePipelineConfig(
         model_path="loopback", timeout_s=5, **declaration

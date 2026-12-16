@@ -75,13 +75,13 @@ OptionalFormats = frozenset[str] | Callable[["ComponentConfig"], frozenset[str]]
 
 @dataclass(frozen=True)
 class ComponentKind:
-    """A registered kind. `build` is a constructor or its import path.
+    """A registered kind. build is a constructor or its import path.
 
-    `opens_turns` marks a kind that numbers turns with turn.queued and
-    `ends_turns` one whose turn.done ends a reply. `optional` names consumed
+    opens_turns marks a kind that numbers turns with turn.queued and
+    ends_turns one whose turn.done ends a reply. optional names consumed
     formats a node runs without, as a set or as a function of the node's
-    config. `probe` checks at startup that the service a configured node uses
-    answers. `reads_events` names the control events the kind reads among
+    config. probe checks at startup that the service a configured node uses
+    answers. reads_events names the control events the kind reads among
     its data inputs, which a control edge taking them from the same source
     would divert.
     """

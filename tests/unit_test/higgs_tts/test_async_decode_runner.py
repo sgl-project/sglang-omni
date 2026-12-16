@@ -3,19 +3,19 @@
 
 The async decode path splits the synchronous collect into two halves:
 
-  - ``post_decode_launch``  : GPU pack + non-blocking D2H into a pinned host
+  - post_decode_launch  : GPU pack + non-blocking D2H into a pinned host
                               buffer, plus a no-host-sync publish of
-                              ``result.next_token_ids`` from on-GPU codes.
-  - ``post_decode_resolve`` : host-side collect over the already-copied snapshot.
+                              result.next_token_ids from on-GPU codes.
+  - post_decode_resolve : host-side collect over the already-copied snapshot.
 
 Both halves are claimed (model_runner.py docstrings) to "mirror the tail of
-``_collect_step_outputs_cg``", i.e. to be semantically identical to the
+_collect_step_outputs_cg", i.e. to be semantically identical to the
 synchronous path. These tests pin that claim: for an identical initial CG-buffer
-state, the async path and the sync ``_collect_step_outputs_cg`` must produce the
-same ``data.output_codes`` / ``data.generation_done`` / ``req.finished_reason`` /
-``result.next_token_ids``.
+state, the async path and the sync _collect_step_outputs_cg must produce the
+same data.output_codes / data.generation_done / req.finished_reason /
+result.next_token_ids.
 
-CPU-only: ``BaseModelRunner._next_host_staging`` allocates a ``pin_memory=True``
+CPU-only: BaseModelRunner._next_host_staging allocates a pin_memory=True
 host buffer (needs a CUDA context). We monkeypatch it to a plain CPU buffer so
 the collect logic runs on a CPU-only box. A separate CUDA-guarded test exercises
 the real pinned ping-pong buffer to confirm the monkeypatch is faithful.
@@ -43,7 +43,7 @@ def build_runner(
 ):
     """Build a HiggsTTSModelRunner over a SimpleNamespace model, mirroring
     test_pipeline.py's CG fixtures. Each call returns a FRESH, independent
-    fixture: ``_decode_pack_gpu`` scatters shadow state back into the sampler
+    fixture: _decode_pack_gpu scatters shadow state back into the sampler
     pool (mutating the model), so sync vs async parity must compare two
     independent fixtures seeded identically, never one model run twice.
     """
@@ -123,7 +123,7 @@ MIXED = dict(
 
 
 def patch_cpu_host_staging(monkeypatch):
-    """Strip the pin_memory (CUDA) requirement from ``_next_host_staging``; the
+    """Strip the pin_memory (CUDA) requirement from _next_host_staging; the
     collect logic is dtype/shape identical on a plain CPU buffer. The CUDA-guarded
     test below proves this monkeypatch does not mask a pinned-path-specific bug.
     """
@@ -171,7 +171,7 @@ def test_async_matches_sync_mixed_batch(monkeypatch):
 
 def test_async_next_token_ids_published_at_launch(monkeypatch):
     """AC2: post_decode_launch publishes next_token_ids from on-GPU codes
-    (``_cg_codes_BN[:, 0].clamp_min(0)``) WITHOUT a host sync, before resolve
+    (_cg_codes_BN[:, 0].clamp_min(0)) WITHOUT a host sync, before resolve
     runs. clamp_min keeps STOP_CODE(-1) rows in embed range.
     """
     kw = dict(
@@ -209,7 +209,7 @@ def test_async_resolve_overrun_guard_skips_finished_row(monkeypatch):
 
 
 def pick_free_cuda_device(min_free_mib: int = 512) -> str | None:
-    """Return the first CUDA device with at least ``min_free_mib`` free, else
+    """Return the first CUDA device with at least min_free_mib free, else
     None. Avoids OOM on shared boxes where some GPUs already host a server."""
     if not torch.cuda.is_available():
         return None
@@ -257,7 +257,7 @@ def test_async_real_pinned_path_matches_sync():
     if dev is None:
         pytest.skip("no CUDA device with free memory for pinned D2H test")
     # pin_memory uses the DEFAULT CUDA context (device 0). On a shared box where
-    # device 0 already hosts a server, that allocation OOMs even though `dev` is
+    # device 0 already hosts a server, that allocation OOMs even though dev is
     # free. Pin the default device to the free GPU for this test's lifetime.
     torch.cuda.set_device(dev)
 

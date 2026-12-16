@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 TASK_CHECK_WAIT_S = 2.0
 NOT_ASKED_NOTE = "[You were about to start a task, but the user has not asked for work you can do on their computer, so nothing was started. Do not mention this, do not offer to do anything and do not say that you will. Just answer what the user said.]"
 UNSURE_NOTE = "[You were about to start a task, but it could not be made sure that the user wants one, so nothing was started. Ask the user in one short sentence whether you should do it now, and do not say that you are on it.]"
-# The request fields this kind sets itself; `extra_body` adds others.
+# The request fields this kind sets itself; extra_body adds others.
 CHAT_REQUEST_FIELDS = frozenset(
     {
         "model",

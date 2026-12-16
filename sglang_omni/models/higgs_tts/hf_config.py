@@ -11,14 +11,14 @@ from collections.abc import Mapping
 
 import transformers
 
-# Higgs Qwen3 sub-configs ship ``rope_theta=null``; transformers' default
+# Higgs Qwen3 sub-configs ship rope_theta=null; transformers' default
 # 10000 is wrong for Qwen3 (trained at 1e6). Patch before instantiation
 # so sglang's RoPE picks up the right base.
 _QWEN3_ROPE_THETA = 1_000_000
 
 
 def build_text_config(raw: object) -> transformers.PretrainedConfig:
-    """Realise a text-backbone sub-config into a concrete ``PretrainedConfig``."""
+    """Realise a text-backbone sub-config into a concrete PretrainedConfig."""
     if isinstance(raw, transformers.PretrainedConfig):
         return raw
     else:
@@ -42,10 +42,10 @@ def build_text_config(raw: object) -> transformers.PretrainedConfig:
 class HiggsMultimodalQwen3Config(transformers.PretrainedConfig):
     """HiggsMultimodalQwen3 config.
 
-    ``audio_encoder_config`` is a unified dict with an ``encoder_type``
-    discriminator (``"discrete"`` for TTS, ``"whisper"`` for ASR);
-    ``text_config`` is the Qwen3 backbone config, eagerly realised so
-    consumers can access ``self.text_config.num_attention_heads`` directly.
+    audio_encoder_config is a unified dict with an encoder_type
+    discriminator ("discrete" for TTS, "whisper" for ASR);
+    text_config is the Qwen3 backbone config, eagerly realised so
+    consumers can access self.text_config.num_attention_heads directly.
     """
 
     model_type = "higgs_multimodal_qwen3"

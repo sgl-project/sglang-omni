@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reusable per-request sampling-seed helpers shared across model runners.
 
-SGLang's ``multinomial_with_seed`` combines a per-row seed with a per-position
+SGLang's multinomial_with_seed combines a per-row seed with a per-position
 value, so a row's draw depends only on its own seed -- reproducible at any batch
 size. These helpers produce the per-row seeds the base runner installs onto
-``forward_batch.sampling_info`` so a request ``seed`` is honored uniformly.
+forward_batch.sampling_info so a request seed is honored uniformly.
 """
 
 from __future__ import annotations

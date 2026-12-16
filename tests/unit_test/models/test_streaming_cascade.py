@@ -475,7 +475,7 @@ async def test_each_cut_after_the_client_truncate_is_reported_as_reply_heard():
 
 
 def interrupted_dialog(*after: object) -> tuple[object, list[object]]:
-    """A dialog whose reply REPLY was interrupted after its first two sentence ends arrived, with `after` fed next."""
+    """A dialog whose reply REPLY was interrupted after its first two sentence ends arrived, with after fed next."""
     dialog = build({"kind": "dialog"})
     progress = [
         lambda text_end=text_end, audio_ms=audio_ms: dialog.control(
@@ -1137,7 +1137,7 @@ def test_extra_body_cannot_set_the_fields_the_chat_kind_sets():
 
 
 def declared(nodes=None, publish=None, **fields) -> StreamingCascadePipelineConfig:
-    """The HTTP profile's declaration with `nodes` and `publish` replacing its own."""
+    """The HTTP profile's declaration with nodes and publish replacing its own."""
     data = yaml.safe_load(HTTP_PROFILE.read_text())
     return StreamingCascadePipelineConfig(
         model_path="m",
@@ -2501,7 +2501,7 @@ async def test_a_drama3_service_speaks_the_drama3_profile_at_24_khz():
 
 @pytest.mark.asyncio
 async def test_realtime_probe_requests_models_over_http(backends):
-    """The loopback server answers no realtime endpoint, so a passing probe asked for `/v1/models` over HTTP."""
+    """The loopback server answers no realtime endpoint, so a passing probe asked for /v1/models over HTTP."""
     base_url = backends[0].component_graph().node("asr").component.base_url
     ws_url = base_url.replace("http", "ws").removesuffix("/v1")
     await probe_realtime_service(
