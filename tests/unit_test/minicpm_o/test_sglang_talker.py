@@ -6,15 +6,21 @@ from __future__ import annotations
 import os
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
 import torch.nn.functional as F
+from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.managers.schedule_batch import FINISH_LENGTH, Req
 from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.common import release_kv_cache
-from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
+from sglang.srt.mem_cache.memory_pool import (
+    KVWriteLoc,
+    MHATokenToKVPool,
+    ReqToTokenPool,
+)
 from sglang.srt.mem_cache.static_kv_storage import StaticPoolShape, kv_storage_of
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
@@ -28,6 +34,7 @@ from sglang.srt.session.session_controller import SessionController
 from torch import nn
 
 from sglang_omni.models.minicpm_o import stages
+from sglang_omni.models.minicpm_o.components import npu_talker_attention
 from sglang_omni.models.minicpm_o.components.npu_talker_attention import (
     TalkerPagedAttention,
     paged_mtp_attention_decode,
@@ -106,6 +113,76 @@ def test_talker_preserves_native_attention_outside_device_length_graph(
     with forward_context(ForwardContext(attn_backend=native)):
         result = model(ids, torch.arange(2), SimpleNamespace(forward_mode=mode))
     torch.testing.assert_close(result.next_token_logits, model.emb_code(ids))
+
+
+def test_talker_decode_graph_writes_kv_and_scopes_paged_attention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = bare_model()
+    model.use_device_lengths = True
+    model.emb_code = nn.Embedding(NUM_AUDIO_TOKENS, HIDDEN)
+    model.head_code = nn.Identity()
+    layer = RadixAttention(1, HIDDEN, HIDDEN**-0.5, 1, layer_id=0)
+    cache_locations = torch.tensor([0, 3])
+    key_cache = torch.zeros(4, 1, HIDDEN)
+    value_cache = torch.zeros_like(key_cache)
+
+    def write_cache(
+        attention_layer: RadixAttention,
+        locations: KVWriteLoc,
+        keys: torch.Tensor,
+        values: torch.Tensor,
+    ) -> None:
+        assert attention_layer is layer
+        key_cache[locations.loc] = keys
+        value_cache[locations.loc] = values
+
+    pool = SimpleNamespace(
+        set_kv_buffer=write_cache,
+        get_key_buffer=lambda layer_id: key_cache,
+        get_value_buffer=lambda layer_id: value_cache,
+    )
+    sequence_lengths = torch.tensor([1, 2])
+    native = SimpleNamespace(
+        graph_mode=True,
+        token_to_kv_pool=pool,
+        req_to_token_pool=None,
+        page_size=2,
+        max_context_len=2,
+        forward_metadata=SimpleNamespace(
+            block_tables=torch.tensor([[0], [1]], dtype=torch.int32),
+            seq_lens=sequence_lengths,
+        ),
+    )
+    paged_kernel = Mock(side_effect=lambda **kwargs: value_cache[cache_locations])
+    monkeypatch.setattr(
+        npu_talker_attention, "paged_mtp_attention_decode", paged_kernel
+    )
+
+    def decode(
+        *,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor,
+    ) -> torch.Tensor:
+        return layer(input_embeds, input_embeds, input_embeds + 1, forward_batch)
+
+    model.llama = SimpleNamespace(model=decode)
+    ids = torch.tensor([3, 4])
+    batch = SimpleNamespace(
+        forward_mode=ForwardMode.DECODE, out_cache_loc=cache_locations
+    )
+    with forward_context(ForwardContext(attn_backend=native)):
+        result = model(ids, torch.arange(2), batch)
+        assert get_attn_backend() is native
+
+    paged_kernel.assert_called_once()
+    torch.testing.assert_close(
+        paged_kernel.call_args.kwargs["seq_lens"], sequence_lengths.int()
+    )
+    torch.testing.assert_close(key_cache[cache_locations, 0], model.emb_code(ids))
+    torch.testing.assert_close(result.next_token_logits, model.emb_code(ids) + 1)
 
 
 @pytest.mark.accelerator
