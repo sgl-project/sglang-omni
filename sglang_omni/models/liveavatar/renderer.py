@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 JPEG_QUALITY = 80
 # Note (Junnan Li): the authors' real-time scripts pass --base_seed 420.
 SEED = 420
+# Note (Junnan Li): the first warm-up Session is long enough to roll the KV cache and reach the second clip's sink, so every graph compiles before the stage is ready.
+WARMUP_BLOCKS = (12, 3)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -69,6 +71,7 @@ class LiveAvatarRenderer(ChunkRenderer):
         self.geometry = geometry
         self.idle_picture = encode_jpeg(settings.picture, settings.jpeg_quality)
         self.settings = settings
+        self.silence = np.zeros(geometry.window_samples, dtype=np.float32)
 
     def submit(
         self, state: LiveAvatarState, speech: np.ndarray
@@ -127,6 +130,28 @@ class LiveAvatarRenderer(ChunkRenderer):
         state, result = self.submit(state, speech)
         return state, result.result()
 
+    def warm_up(self) -> None:
+        rng = np.random.default_rng(0)
+        for blocks in WARMUP_BLOCKS:
+            start = time.perf_counter()
+            state = self.open_session(SessionSettings())
+            pending = []
+            for index in range(blocks):
+                state, result = self.submit(
+                    state,
+                    (
+                        self.silence
+                        if index % 2 == 0
+                        else 0.1 * rng.standard_normal(self.geometry.window_samples)
+                    ).astype(np.float32),
+                )
+                pending.append(result)
+            for result in pending:
+                result.result()
+            logger.info(
+                f"liveavatar warm-up of {blocks} blocks: {time.perf_counter() - start:.1f} s"
+            )
+
 
 def create_scheduler(
     *,
@@ -164,6 +189,7 @@ def create_scheduler(
     engine = LiveAvatarEngine(settings)
     logger.info(f"liveavatar loaded in {time.perf_counter() - start:.0f} s")
     renderer = LiveAvatarRenderer(engine, settings, geometry)
+    renderer.warm_up()
     scheduler = SessionScheduler(
         SpeechVideoHooks(
             renderer,

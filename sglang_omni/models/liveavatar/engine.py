@@ -227,7 +227,7 @@ class Denoiser:
     ) -> None:
         self.settings = settings
         self.model = model
-        self.forward = model
+        self.forward = torch.compile(model)
         self.device = device
         self.shard = shard
         self.grid = settings.grid
@@ -369,7 +369,7 @@ class Decoder:
         device: torch.device,
     ) -> None:
         self.vae = vae
-        self.decode = self.vae.decode
+        self.decode = torch.compile(self.vae.decode)
         self.stage_motion = motion.to(device=device, dtype=DTYPE)
 
     def open_session(self, motion: torch.Tensor | None) -> None:
