@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sglang.srt.environ import envs
 from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.runtime_context import max_speculative_num_draft_tokens
 from sglang.srt.speculative.ragged_verify import (
@@ -118,6 +119,19 @@ def create_talker_scheduler(
     codec_vocab_size = model.num_audio_tokens
     model_config.vocab_size = codec_vocab_size
     model.sampler = model_worker.model_runner.sampler
+    if (
+        session_mode
+        and want_cuda_graph
+        and not speculative
+        and current_platform.is_npu()
+        and resolved_view(server_args).tp_size == 1
+        and not envs.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS.get()
+        and not model_worker.model_runner.attn_backend.needs_cpu_seq_lens
+    ):
+        # note (GitWJW): Some Ascend backends keep the host mirror even when the operator disables it.
+        model.use_device_lengths = True
+    else:
+        pass
     if want_cuda_graph:
         init_sglang_cuda_graphs(model_worker)
         if prefill_graph_backend == CudaGraphBackend.BREAKABLE:

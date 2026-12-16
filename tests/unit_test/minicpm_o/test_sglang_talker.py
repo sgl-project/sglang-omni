@@ -17,11 +17,21 @@ from sglang.srt.mem_cache.common import release_kv_cache
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.mem_cache.static_kv_storage import StaticPoolShape, kv_storage_of
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
+from sglang.srt.model_executor.forward_context import (
+    ForwardContext,
+    forward_context,
+    get_attn_backend,
+)
 from sglang.srt.model_loader.utils import resolve_language_model
 from sglang.srt.session.session_controller import SessionController
 from torch import nn
 
 from sglang_omni.models.minicpm_o import stages
+from sglang_omni.models.minicpm_o.components.npu_talker_attention import (
+    TalkerPagedAttention,
+    paged_mtp_attention_decode,
+)
 from sglang_omni.models.minicpm_o.components.sglang_talker import (
     MiniCPMOTalkerForCausalLM,
     MiniCPMTTSProjector,
@@ -62,6 +72,102 @@ def bare_model() -> MiniCPMOTalkerForCausalLM:
     model.emb_text = nn.Embedding(NUM_TEXT, HIDDEN)
     model.projector_semantic = MiniCPMTTSProjector(LLM_DIM, HIDDEN)
     return model
+
+
+@pytest.mark.parametrize(
+    "device_lengths, graph_mode, mode",
+    [
+        (False, True, ForwardMode.DECODE),
+        (True, False, ForwardMode.DECODE),
+        (True, True, ForwardMode.TARGET_VERIFY),
+    ],
+)
+def test_talker_preserves_native_attention_outside_device_length_graph(
+    device_lengths: bool, graph_mode: bool, mode: ForwardMode
+) -> None:
+    model = bare_model()
+    model.use_device_lengths = device_lengths
+    model.emb_code = nn.Embedding(8, HIDDEN)
+    model.head_code = nn.Identity()
+    native = SimpleNamespace(graph_mode=graph_mode)
+
+    def decode(
+        *,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: ForwardBatch,
+        input_embeds: torch.Tensor,
+    ) -> torch.Tensor:
+        assert get_attn_backend() is native
+        return input_embeds
+
+    model.llama = SimpleNamespace(model=decode)
+    ids = torch.tensor([3, 4])
+    with forward_context(ForwardContext(attn_backend=native)):
+        result = model(ids, torch.arange(2), SimpleNamespace(forward_mode=mode))
+    torch.testing.assert_close(result.next_token_logits, model.emb_code(ids))
+
+
+@pytest.mark.accelerator
+def test_npu_talker_graph_refreshes_page_rows_and_lengths() -> None:
+    if paged_mtp_attention_decode is None or not torch.npu.is_available():
+        pytest.skip("Needs Ascend and the paged attention kernel")
+    else:
+        pass
+    device = torch.device("npu", torch.npu.current_device())
+    generator = torch.Generator().manual_seed(42)
+    keys, values = torch.randn(2, 6, 128, 12, 64, generator=generator).to(
+        device=device, dtype=torch.bfloat16
+    )
+    pool = SimpleNamespace(
+        get_key_buffer=lambda index: keys,
+        get_value_buffer=lambda index: values,
+    )
+    layer = SimpleNamespace(
+        tp_q_head_num=12, tp_k_head_num=12, qk_head_dim=64, scaling=0.125, layer_id=0
+    )
+    tables = torch.tensor([[0, 1], [2, 3]], device=device, dtype=torch.int32)
+    lengths = torch.zeros(2, device=device, dtype=torch.int64)
+    backend = SimpleNamespace(
+        token_to_kv_pool=pool,
+        req_to_token_pool=None,
+        page_size=128,
+        max_context_len=4096,
+        forward_metadata=SimpleNamespace(block_tables=tables, seq_lens=lengths),
+    )
+    query = torch.randn(2, 12, 64, generator=generator).to(keys)
+
+    def decode() -> torch.Tensor:
+        attention = TalkerPagedAttention(backend, 2)
+        return attention.forward(query, None, None, layer, None, False).view_as(query)
+
+    stream = torch.npu.Stream()
+    stream.wait_stream(torch.npu.current_stream())
+    with torch.npu.stream(stream):
+        for _ in range(3):
+            decode()
+    stream.synchronize()
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph, stream=stream):
+        captured = decode()
+    for pages, sizes in [([[0, 1], [2, 3]], [1, 0]), ([[3, 4], [5, 0]], [129, 127])]:
+        tables.copy_(torch.tensor(pages, dtype=torch.int32))
+        lengths.copy_(torch.tensor(sizes))
+        graph.replay()
+        torch.testing.assert_close(captured, decode(), rtol=0, atol=0)
+        for row, size in enumerate(sizes):
+            if size == 0:
+                continue
+            else:
+                pass
+            page = pages[row]
+            key = keys.cpu()[page].flatten(0, 1)[:size].float()
+            value = values.cpu()[page].flatten(0, 1)[:size].float()
+            scores = (query[row].cpu().float() * key).sum(-1) * layer.scaling
+            reference = (scores.softmax(0).unsqueeze(-1) * value).sum(0)
+            torch.testing.assert_close(
+                captured[row].cpu().float(), reference, rtol=0.01, atol=0.002
+            )
 
 
 def test_condition_matches_reference_math():
