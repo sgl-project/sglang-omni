@@ -349,6 +349,20 @@ func TestOrderSentAgainIsDoneOnce(t *testing.T) {
 	}
 }
 
+func TestEarlierSpeechCannotAnswerANewQuestion(t *testing.T) {
+	s := newServer(t)
+	s.start("t1", "ask")
+	q := s.next("ask").Question
+	s.send(order{ID: "t1", Mid: "early", Type: "say", Text: "How is the first task going?"})
+	if got := s.next("got"); got.Taken == nil || *got.Taken {
+		t.Fatal("accepted speech sent before the question")
+	}
+	s.send(order{ID: "t1", Type: "answer", Question: q, Text: "Paris"})
+	if end := s.next("end"); end.Text != "you chose: Paris" {
+		t.Fatalf("lost the user's answer: %+v", end)
+	}
+}
+
 func TestStaleAnswerIsNotSentAsANewInstruction(t *testing.T) {
 	s := newServer(t)
 	s.start("t1", "ask")

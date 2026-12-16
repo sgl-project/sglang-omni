@@ -49,6 +49,12 @@ func (s *Session) tell(d delivery) {
 	}
 	questions := slices.DeleteFunc(now.Asks, func(a Ask) bool { return a.Questions == nil })
 	if len(questions) > 0 {
+		// Forward carries speech sent before the bridge knew about the
+		// question. Only ForwardAnswer can answer it by ID. Voxt uses Say.
+		if d.done != nil {
+			d.finish(false)
+			return
+		}
 		d.text = saidToAsk(d.text)
 	} else {
 		d.text = said(d.text)
