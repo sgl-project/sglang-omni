@@ -100,7 +100,7 @@ def cgroup_cpu_quota_count(
     cgroup_root: Path = _CGROUP_ROOT,
     proc_self_cgroup: Path = _PROC_SELF_CGROUP,
 ) -> int | None:
-    """Return the cgroup CPU quota as a CPU count, or ``None`` if unlimited."""
+    """Return the cgroup CPU quota as a CPU count, or None if unlimited."""
     v2_path, v1_cpu_path = read_self_cgroup_paths(proc_self_cgroup)
 
     quota_counts: list[int] = []

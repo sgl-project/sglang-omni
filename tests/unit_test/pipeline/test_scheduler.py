@@ -1801,7 +1801,7 @@ def test_upstream_abort_translation_emits_only_on_entry_rank() -> None:
 def test_omni_scheduler_custom_runner_stamps_upstream_launch_metadata() -> None:
     """OmniScheduler overrides upstream run_batch, so it must count forwards
     itself; otherwise forward_ct stays 0 and the SGLANG_TEST_RETRACT_INTERVAL
-    gate (``forward_ct % INTERVAL == 0``) fires every step. One forward per
+    gate (forward_ct % INTERVAL == 0) fires every step. One forward per
     sync run_batch and per async launch; resolve does no forward.
     """
 
@@ -4987,6 +4987,48 @@ def drain_inbox_payloads(scheduler: OmniScheduler) -> list[StagePayload]:
     while not scheduler.inbox.empty():
         payloads.append(scheduler.inbox.get_nowait().data)
     return payloads
+
+
+def test_backlog_keeps_its_admission_slot_at_the_queue_limit() -> None:
+    """Polling a full queue used to reject a request admitted on the previous pass."""
+    scheduler = staging_scheduler(
+        max_queued_requests=3, pending=("a", "b"), request_build_max_pending=2
+    )
+    _, rejected = scheduler.stage_request_build_payloads([new_stage_payload("c")])
+    assert not rejected
+    _, rejected = scheduler.stage_request_build_payloads([])
+    assert not rejected
+    _, rejected = scheduler.stage_request_build_payloads([new_stage_payload("d")])
+    assert stage_ids(rejected) == ["d"]
+    scheduler.pending_request_builds.pop("a")
+    selected, rejected = scheduler.stage_request_build_payloads([])
+    assert stage_ids(selected) == ["c"]
+    assert not rejected
+
+
+def test_early_build_counts_once_before_and_after_handoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An early build could consume the last slot without closing admission."""
+    scheduler = scheduler_with_early_builds(
+        monkeypatch, lambda payload: built_request(payload.request_id)
+    )
+    scheduler.max_queued_requests = 1
+    try:
+        enqueue_new_request(scheduler, "first")
+        scheduler.early_request_build_futures["first"].result(timeout=5)
+        assert scheduler.waiting_queue_is_full()
+        enqueue_new_request(scheduler, "second")
+        assert list(scheduler.early_request_build_futures) == ["first"]
+        first, second = drain_inbox_payloads(scheduler)
+        selected, rejected = scheduler.stage_request_build_payloads([first, second])
+        assert stage_ids(selected) == ["first"]
+        assert stage_ids(rejected) == ["second"]
+        scheduler.process_input_requests([first])
+        assert [request.rid for request in scheduler.waiting_queue] == ["first"]
+        assert scheduler.queued_admission_count() == 1
+    finally:
+        scheduler.request_build_executor.shutdown()
 
 
 def test_an_early_request_build_starts_on_arrival_and_the_loop_takes_it(

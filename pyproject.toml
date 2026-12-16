@@ -143,11 +143,32 @@ fishaudio = [
     "descript-audio-codec==1.0.0",
 ]
 
+# GPT-SoVITS text frontend. The pinyin and segmentation models ship inside
+# jieba_fast and pypinyin, so their versions are pinned. jieba_fast has no wheels
+# and builds with a C compiler.
+gpt-sovits = [
+    "jieba_fast==0.53",
+    "pypinyin==0.55.0",
+    "opencc==1.4.2",
+    "inflect>=7.3.1",  # 7.3.1 and 7.6.0 normalize the frontend corpus identically.
+]
+# python -m sglang_omni.models.gpt_sovits.convert writes these packages' data into
+# the checkpoint.
+gpt-sovits-convert = [
+    "nltk>=3.9",
+    "g2p-en==2.1.0",
+    "wordsegment==1.3.1",
+]
+
 [project.scripts]
 sgl-omni = "sglang_omni.cli:app"
 
 [project.entry-points."sglang.serve_backends"]
 omni = "sglang_omni.cli.sglang_backend:create_backend"
+
+[project.entry-points."sglang.srt.plugins"]
+# Inert unless FISH_THINKER_SRT_INMEMORY is set; registers the Fish Thinker backbone in the spawned SGLang processes.
+fish_realtime_thinker_srt = "sglang_omni.models.fish_realtime.srt_backbone:register_fish_thinker_backbone"
 
 [project.urls]
 Documentation = "https://sgl-project.github.io/sglang-omni/"

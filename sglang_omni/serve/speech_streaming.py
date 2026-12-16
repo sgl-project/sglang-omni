@@ -86,6 +86,25 @@ class SpeechAudioStream:
             )
         else:
             pass
+        if (
+            isinstance(chunk.audio_data, bytes)
+            and self.speed == 1.0
+            and self.resampler is None
+        ):
+            pcm = chunk.audio_data
+            if len(pcm) % PCM_SAMPLE_WIDTH_BYTES:
+                raise ValueError("Incomplete PCM16 sample in speech stream")
+            else:
+                pass
+            # note (XXXXRT666): a terminal waveform includes the prefix already sent. Keep the original PCM bits, including -32768.
+            if chunk.finish_reason is not None:
+                pcm = pcm[self.emitted_samples * PCM_SAMPLE_WIDTH_BYTES :]
+            else:
+                pass
+            self.emitted_samples += len(pcm) // PCM_SAMPLE_WIDTH_BYTES
+            return pcm or None
+        else:
+            pass
         audio, self.emitted_samples = select_audio_delta(
             chunk.audio_data,
             emitted_samples=self.emitted_samples,

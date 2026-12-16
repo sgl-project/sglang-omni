@@ -22,7 +22,7 @@ class EventBase(BaseModel):
 
 
 class TurnDetectionType(str, Enum):
-    """``turn_detection.type`` discriminator. ``str`` mixin keeps wire
+    """turn_detection.type discriminator. str mixin keeps wire
     values as plain strings and lets handlers compare against either
     the enum member or its literal string."""
 

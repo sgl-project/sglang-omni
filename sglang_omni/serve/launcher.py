@@ -37,7 +37,7 @@ from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from types import FrameType
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import httpx
 import uvicorn
@@ -149,7 +149,7 @@ class PipelineUvicornServer(uvicorn.Server):
     """Keep Uvicorn's graceful handling without re-raising process signals.
 
     Uvicorn re-raises a captured SIGTERM after HTTP shutdown. That terminates
-    the interpreter before ``_run_server`` can stop spawned pipeline workers.
+    the interpreter before _run_server can stop spawned pipeline workers.
     The pipeline launcher owns child-process cleanup, so it restores the
     original handlers but deliberately consumes the already-handled signal.
 
@@ -609,6 +609,12 @@ async def send_warmup_requests(
     return True
 
 
+class ServerReadyCallback(Protocol):
+    """Callback invoked when the server transitions to ready."""
+
+    def __call__(self) -> None: ...
+
+
 async def warm_up_server(
     server: PipelineUvicornServer,
     app: FastAPI,
@@ -620,6 +626,7 @@ async def warm_up_server(
     ],
     timeout_s: float,
     realtime_warmup: Callable[[float], Awaitable[None]] | None = None,
+    on_server_ready: ServerReadyCallback | None = None,
 ) -> None:
     """Mark the server up once its warmup requests have crossed every stage.
 
@@ -633,6 +640,10 @@ async def warm_up_server(
         await asyncio.sleep(SERVER_START_POLL_S)
     if not requests and realtime_warmup is None:
         app.state.server_status = ServerStatus.UP
+        if on_server_ready is not None:
+            on_server_ready()
+        else:
+            pass
         await freeze_serving_gc(server, coordinator)
         return
     else:
@@ -676,11 +687,15 @@ async def warm_up_server(
     # it runs before the server is up, as the freeze would keep them for good.
     gc.collect()
     app.state.server_status = ServerStatus.UP
+    if on_server_ready is not None:
+        on_server_ready()
+    else:
+        pass
     await freeze_serving_gc(server, coordinator)
     realtime_note = "" if realtime_warmup is None else " and a realtime session"
     logger.info(
-        f"Server warmup of {len(requests)} request(s){realtime_note} finished in "
-        f"{time.perf_counter() - start:.1f} s; the server is ready"
+        f"Server warmup of {len(requests)} request(s){realtime_note} "
+        f"and GC freeze completed in {time.perf_counter() - start:.1f} s"
     )
 
 
@@ -703,7 +718,7 @@ async def run_server(
 ) -> None:
     """Start the pipeline and run the OpenAI server.
 
-    This is the async entry point.  For a blocking call use :func:`launch_server`.
+    This is the async entry point.  For a blocking call use launch_server.
     """
     export_media_policy(allowed_local_media_path, allowed_media_domains)
     deployment_factory = type(pipeline_config).realtime_deployment_factory
@@ -745,16 +760,21 @@ async def run_server(
     else:
         pass
 
+    server_start_seconds = time.monotonic()
     async with ServiceProcesses(
         pipeline_config.services,
         service_startup_policy=pipeline_config.service_startup_policy,
     ) as services:
+        pipeline_start_seconds = time.monotonic()
+        services_elapsed_seconds = pipeline_start_seconds - server_start_seconds
         mp_runner = MultiProcessPipelineRunner(pipeline_config)
         startup_timeout = float(os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", "600"))
         await mp_runner.start(timeout=startup_timeout)
+        http_setup_start_seconds = time.monotonic()
+        pipeline_elapsed_seconds = http_setup_start_seconds - pipeline_start_seconds
         coordinator = mp_runner.coordinator
 
-        # Plans are resolved once inside ``mp_runner.start()`` (which applies
+        # Plans are resolved once inside mp_runner.start() (which applies
         # stage fusion); read them back from the runner for logging rather than
         # recomputing on the un-fused config.
         placement_plan = mp_runner.prep.placement_plan
@@ -770,9 +790,8 @@ async def run_server(
         )
         log_model_capabilities(pipeline_config)
         logger.info(
-            "Pipeline '%s' started (%d GPU(s))",
-            pipeline_config.name,
-            len(gpu_ids),
+            f"Pipeline {pipeline_config.name!r} started ({len(gpu_ids)} GPU(s)) "
+            f"in {pipeline_elapsed_seconds:.2f} s"
         )
 
         try:
@@ -808,9 +827,10 @@ async def run_server(
                     pass
             else:
                 realtime_deployment = None
+            resolved_model_name = model_name or pipeline_config.name
             app = create_app(
                 client,
-                model_name=model_name or pipeline_config.name,
+                model_name=resolved_model_name,
                 supports_image_api=pipeline_config.supports_image_api,
                 image_decode_mode=pipeline_config.image_decode_mode(),
                 image_decode_steps=pipeline_config.image_decode_steps(),
@@ -895,6 +915,20 @@ async def run_server(
             else:
                 loopback_host = host
             base_url = NetworkAddress(loopback_host, port).to_url()
+
+            def log_server_ready() -> None:
+                ready_seconds = time.monotonic()
+                ready_elapsed_seconds = ready_seconds - server_start_seconds
+                http_setup_and_warmup_elapsed_seconds = (
+                    ready_seconds - http_setup_start_seconds
+                )
+                logger.info(
+                    f"Server ready for {resolved_model_name!r} in {ready_elapsed_seconds:.2f} s "
+                    f"(services={services_elapsed_seconds:.2f} s, "
+                    f"pipeline={pipeline_elapsed_seconds:.2f} s, "
+                    f"http_setup_and_warmup={http_setup_and_warmup_elapsed_seconds:.2f} s)"
+                )
+
             warmup_task = asyncio.create_task(
                 warm_up_server(
                     server,
@@ -910,6 +944,7 @@ async def run_server(
                         if skip_server_warmup or realtime_deployment is None
                         else realtime_deployment.warmup
                     ),
+                    on_server_ready=log_server_ready,
                 )
             )
             try:
@@ -1028,18 +1063,18 @@ def launch_server(
             Defaults to the pipeline name.
         log_level: Uvicorn log level.
         client_kwargs: Extra keyword arguments forwarded to
-            :class:`~sglang_omni.client.Client`.
-        enable_realtime: If True, mount the WebSocket ``/v1/realtime``
+            sglang_omni.client.Client.
+        enable_realtime: If True, mount the WebSocket /v1/realtime
             endpoint (OpenAI Realtime API).
         realtime_session_update_timeout_s: Set the timeout for the first session.update, in seconds. To keep the pipeline configuration, use None.
         realtime_idle_timeout_s: Set the idle timeout for shared sessions, in seconds. To keep the pipeline configuration, use None.
         allowed_local_media_path: Directory that local media references in TTS
-            requests must resolve inside. ``file://`` references are disabled
+            requests must resolve inside. file:// references are disabled
             when omitted; bare local paths remain allowed by default but are
             also restricted to this directory once it is configured.
         allowed_media_domains: Domains allowed for remote TTS reference audio.
         tts_batch_max_items: Maximum items accepted by
-            ``/v1/audio/speech/batch``.
+            /v1/audio/speech/batch.
         enable_speech_sse_named_events: Add event names to speech SSE frames.
         skip_server_warmup: Report ready without running the pipeline's
             warmup requests or its realtime deployment's warmup first.

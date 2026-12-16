@@ -112,6 +112,26 @@ Measured on an Apple M5 (24 GB, macOS 26.3.1), warm, over 8 utterances (76 s of 
 
 For Intel GPUs, follow the [Fun-CosyVoice3 XPU recipe](../other_platforms/installation_xpu.md#fun-cosyvoice3-text-to-speech-single-xpu). On Intel XPU the stage also serves its DSpark draft by default; see [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts).
 
+## Intel CPU
+
+On Intel Xeon CPUs, install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md). The CPU requirements manifest has no `fun-cosyvoice3` extra and omits some core dependencies it imports, so install them directly, then install SoX and clone CosyVoice with its Matcha-TTS submodule as in [Prerequisites](#prerequisites):
+
+```bash
+uv pip install conformer==0.3.2 HyperPyYAML==1.2.3 pyworld==0.3.4 "setuptools<80" \
+  wetext==0.0.4 inflect==7.3.1 gdown==5.1.0 wget==3.2 lightning==2.6.5 matplotlib hydra-core x-transformers diffusers==0.37.0 openai-whisper==20250625
+```
+
+Serve with the CPU engine and the DiT eager:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --vocoder.factory.enable_dit_torch_compile false \
+  --port 8000
+```
+
+On CPU the `tts_engine` decodes without graphs or the DSpark draft, and the vocoder runs the padded DiT without Flow graphs or the prefix cache. The compiled DiT also serves correctly on CPU, but its warmup makes the server take about twice as long to start with no measured latency gain, so the command above turns it off. It has been validated on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0.
+
 ## Ascend NPU
 
 On Ascend NPU, prepare the software stack and SGLang as described in the
@@ -441,7 +461,7 @@ With SpeechSpec's draft, LLM speech-token throughput without the vocoder (Seed-T
 
 With SpeechSpec's benchmark sampling (`temperature 0.8`, `top_p 0.95`, `top_k 15`, `repetition_penalty 1.1`), the speedups are 1.64x, 1.61x, 1.57x and 1.42x.
 
-End-to-end streaming on the same GPU (`benchmark_tts_seedtts --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
+End-to-end streaming on the same GPU (`python -m benchmarks run tts/seedtts-zh --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
 
 | Concurrency | Throughput | RTF mean | TTFC mean | WER (Qwen3-ASR) |
 |---|---|---|---|---|
@@ -599,14 +619,14 @@ Sampling is repetition-aware, as in upstream CosyVoice: a sampled speech token t
 Measure causal streaming with Seed-TTS-Eval against a running server:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
+python -m benchmarks run tts/seedtts-en \
   --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
-  --port 8000 --lang en --max-concurrency 16 \
-  --use-existing-server --generate-only --stream \
+  --concurrency 16 \
+  --stream \
   --output-dir results/fun_cosyvoice3_en
 ```
 
-Use `--lang zh --no-ref-text` for the Chinese cross-lingual split. See
+Use `tts/seedtts-zh --no-ref-text` for the Chinese cross-lingual split. See
 `benchmarks/README.md` for the full workflow.
 
 ## Model Architecture

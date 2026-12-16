@@ -6,6 +6,18 @@ VoxtNew is a Go app on MyGo (native UI, no cgo) with one small Swift helper proc
 
 **Names.** The app is Voxt (2.0.0 on): `Voxt.app` (`mygo.json`'s name), its menus, windows and texts, this directory and the Go module. Some names inside stay VoxtNew: the Swift package (`VoxtNewHelper`), the bundle id `dev.hehehai.voxtnew`, the data, logs and cache folders (`main.go` keeps them at `…/VoxtNew`), the process `voxtnew-helper`, the URL scheme `voxtnew://`, the `VOXTNEW_*` variables and the family's app id. `internal/i18n`'s `TestNoOldNames` keeps VoxtNew, ActNow and actnow.dev out of the UI's text.
 
+Live meeting speaker identification has its own `speaker/` executable, built with
+`scripts/build-speaker.sh` and supervised through `internal/speakerrt`, behind
+`local.SpeakerModels`. It consumes system PCM directly from capture, independently
+of the chosen ASR model and its queue. The pinned Nemotron 3 Diarization Core ML
+model runs on CPU with eight voice slots per meeting.
+The queue holds at most 30 seconds of audio. The client stops the classifier
+if a request times out (10 seconds by default) or the process exceeds its
+memory budget. Transcription continues. Late IDs update only SQLite's
+speaker column and do not rewrite words or translations. The microphone remains
+"me". Similar voices and short mixed utterances remain documented quality gaps;
+see `manual-test.md` and `eval.md`. The Swift capture helper has no new dependency.
+
 ## 1. Package map
 
 Smaller interface icons use the star-free microphone in `internal/icons/voxt-microphone.svg`, inheriting the surrounding text color; the menu bar uses its template PNG at the existing 18 pt size and keeps the recording dot. The setup guide's header returns to earlier steps without clearing settings or completed tries, with navigation disabled during a guide try. Notification cards no longer show their creation time on hover, where it covered the sidebar navigation.
@@ -246,7 +258,7 @@ The shell completes the boundary. `shell_nav_view_state.go`, `shell_notices_view
 
 main.go wires, in order: the single-instance lock → the updater plugin (`mygo.Use(native.New(…))`, updates.go; release builds only can update, docs/release.md) → `datadir.Resolve` (finishes a pending move or erase of the data folder) → `openLibrary` (store migrated, bus, settings) → `newHelperHost` (finds the helper) → `newApp` → `connectShell` (log files, deep links) → `connectHelper` (the supervisor, its status and notifications) → `connectUpdates`. When MyGo is ready: the window, `applyBeta` (Beta updates, before the first check), `startHelper`, the menu bar icon, `watchBundle` (an update installed while it runs). On quit: the tray, the helper (`helper.shutdown`), the notifications and logs, then the database.
 
-**The family's runtime file** (spec §11.1, `runtime/dev.hehehai.voxtnew.json` in the family directory, `internal/actnow`'s `Runtime`; family_runtime.go wires it): the runtimes say what they hold through `Config.OnModel` (`internal/resident` events: omni's servers when ready / first lease / last lease / process exit), on their own event goroutine; the app maps each to `Runtime.Loaded(id, "omni", repo, commit, bytes)` (bytes: `macx.Memory` of the process, else what the runtime reported, else the model's size), `Busy`, `Idle` (`idleSince`), `Unloaded`, and each change rewrites the file. Before a server or the process loads a model, `Config.BeforeLoad` calls `Runtime.Reserve` (the budget against the other apps' files: VoxtNew's models idle for a minute go first, then TopicMemory, then it loads anyway). TopicMemory from another app calls `Runtime.OnMemory`, which unloads through `a.unloadIdleModel` (omni `Unload`: after the uses in progress). Every paste goes through `a.textIO()` (`familyText`: `Runtime.Paste` waits for another app's `pasting`, at most 500 ms, and sets VoxtNew's while `textio.paste` runs, which answers once the clipboard is restored). Quit stops the runtimes, then `closeFamily` removes the file; later events write nothing.
+**The family's runtime file** (spec §11.1, `runtime/dev.hehehai.voxtnew.json` in the family directory, `internal/actnow`'s `Runtime`; family_runtime.go wires it): the runtimes say what they hold through `Config.OnModel` (`internal/resident` events: omni's servers when ready / first lease / last lease / process exit), on their own event goroutine; the app maps each to `Runtime.Loaded(id, "omni", repo, commit, bytes)` (bytes: `macx.Memory` of the process, else what the runtime reported, else the model's size), `Busy`, `Idle` (`idleSince`), `Unloaded`, and each change rewrites the file. Before a server or the process loads a model, `Config.BeforeLoad` calls `Runtime.Reserve` (the budget against the other apps' files: VoxtNew's models idle for a minute go first, then TopicMemory, then it loads anyway). TopicMemory from another app calls `Runtime.OnMemory`, which unloads through `a.unloadIdleModel` (omni `Unload`: after the uses in progress). Every paste goes through `a.textIO()`. `Runtime.BeginPaste` waits up to 500 ms for another app's `pasting` flag, then sets VoxtNew's until the last paste finishes. If `textio.paste` replies with `restorePending`, `familyText` waits for `textio.waitForRestore` in the background, independently of the session. Quit stops the runtimes, then `closeFamily` removes the file; later events write nothing.
 
 There is no job queue (plan §5): a session lives in memory, owned by one state machine (`internal/session`), and writes one history entry when it ends.
 

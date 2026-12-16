@@ -41,7 +41,7 @@ SESSION_CONTROL_INTERNAL = (
     "session_internal"  # a control routed between graph nodes, not published
 )
 SEGMENTATION_MODE = "segmentation.mode"  # set whether speech events gate PCM
-# `turn_detection.type` of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
+# turn_detection.type of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
 SERVER_VAD = "server_vad"
 SEMANTIC_VAD = "semantic_vad"
 
@@ -71,6 +71,18 @@ TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
         TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     }
 )
+# {"t_ms": float, "silence_duration_ms": int}, internal: the speech fell silent for the VAD's pause_duration_ms, short of its speech.stopped, which follows after silence_duration_ms of silence unless a mark shortens it
+SPEECH_PAUSED = "speech.paused"
+# {"t_ms": float}, internal: the speech went on after a speech.paused
+SPEECH_RESUMED = "speech.resumed"
+# {"t_ms": float, "silence_duration_ms": int}, internal: the utterance up to the speech.paused with this t_ms reads as the user's whole turn, so that pause may end it after silence_duration_ms of silence
+PAUSE_COMPLETE = "speech.pause.complete"
+# {"text": str, "language"?: str}, internal: the transcript of the utterance up to its speech.paused
+EARLY_TRANSCRIPT = "transcript.early"
+# internal: the speech went on after the speech.paused whose transcript.early went out, so that text is not the utterance's
+EARLY_TRANSCRIPT_WITHDRAWN = "transcript.early.withdrawn"
+# {"messages": [...], "language"?: str, "tool_choice"?: str}, internal: the messages chunk the dialog sends if the early transcript is final, so a generator may start it early
+PREFETCH = "messages.prefetch"
 TURN_QUEUED = "turn.queued"  # an utterance waits for its reply
 TURN_STARTED = "turn.started"  # a reply begins
 TURN_DONE = "turn.done"  # the reply and its audio are complete
@@ -130,7 +142,7 @@ def is_presentation_chunk(output: OutputChunk) -> bool:
 
 
 def edge_event(chunk: TimedChunk) -> str | None:
-    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as `tool_response`."""
+    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as tool_response."""
     if chunk.format in (SESSION_CONTROL, SESSION_CONTROL_INTERNAL):
         return control_type(chunk)
     else:
@@ -180,7 +192,7 @@ class ImagePort:
 
 @dataclass(frozen=True)
 class PluginPort:
-    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their `params`."""
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their params."""
 
     modality: str
     format: str
@@ -197,7 +209,7 @@ class PluginPort:
 
 @dataclass(frozen=True)
 class SessionPorts:
-    """What a pipeline's Session accepts and produces; `input` is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the `turn_detection.type` values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
+    """What a pipeline's Session accepts and produces; input is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the turn_detection.type values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
 
     input: tuple[AudioPort | ImagePort, ...]
     output: AudioPort | None

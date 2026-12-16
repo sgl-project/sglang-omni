@@ -275,6 +275,9 @@ func (l *Live) piece(text string, end time.Duration) {
 }
 
 func (l *Live) LiveText() string {
+	if l.Speech != nil && !l.Speech.SpokeSince(l.committer.phraseStart) {
+		return ""
+	}
 	return l.committer.Live()
 }
 
