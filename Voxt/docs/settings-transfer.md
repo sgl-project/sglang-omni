@@ -33,6 +33,16 @@ Voxt stores each local recovery key separately under `VoxtRecovery` in the user'
 
 The first use migrates an older `device.key` and checks the saved copy before removing the original. Keep a protected backup before upgrading. If a key goes missing, restore it from a trusted backup. Voxt will not generate a replacement over existing history. Anyone with both the shared files and the sync password can read and write snapshots.
 
+## Check a transfer without a cloud account
+
+From `Voxt/`, run the following checks with disposable libraries. `TestSettingsTransferClientExchange` exercises the outbound transfer, the return trip and a final comparison. `TestSettingsTransferPeerCycle` covers two peers and conflict review. These tests use controller actions, so a native file picker and a live folder provider are unnecessary.
+
+```sh
+go test -count=1 -run '^TestSettingsTransfer(ClientExchange|PeerCycle|Review)$' ./app
+```
+
+For a full backup, the companion command uses the SQLite online backup API to capture committed data, including changes in the write-ahead log. Keep the resulting unencrypted file private. The settings importer reads a private snapshot of the selected fields and leaves the original backup intact. A full restart and library replacement is a separate operation in Storage.
+
 ## Command line and verification
 
 From `Voxt/`, build the standalone tool with `go build -o ./build/voxt-sync ./cmd/voxt-sync`. Use the MyGo SQLite library for your platform as described in [Development](development.md). The Windows CLI builds separately from the desktop client. It does not install a Windows GUI or speech runtime. The CLI skips provider address changes on systems where it cannot verify credential absence.
