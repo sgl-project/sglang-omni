@@ -32,6 +32,9 @@ type Live struct {
 	// LangNow, when set, is the meeting's spoken language now: a change
 	// mid-meeting reopens the stream with it at the next commit point.
 	LangNow func() string
+	// langChanged: LangNow changed; the next stream opens without the
+	// language the last one heard.
+	langChanged bool
 	// OnOpen gets the language hint of each stream opened ("" detects).
 	OnOpen func(lang string)
 	// PieceCommits: captions commit at stream pieces, not at pauses
@@ -104,6 +107,9 @@ func (l *Live) Open(ctx context.Context) error {
 // Final heard.
 func (l *Live) open(ctx context.Context) error {
 	req := l.Req
+	if l.langChanged { // the user's new choice, not what the old stream heard
+		l.lang, l.langChanged = "", false
+	}
 	if req.Lang == "" {
 		req.Lang = l.lang
 	}
@@ -136,7 +142,7 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 		if !l.reopen {
 			return nil
 		}
-		if l.KeepStream {
+		if l.KeepStream || l.Clock().Before(l.reopenAt) {
 			if !l.reopenKept(ctx, pcm) { // live_keep.go
 				return nil
 			}
@@ -152,8 +158,15 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 		}
 		// An ended stream refuses every later Send; without a new one the
 		// track hears nothing for the rest of the meeting. A Send that only
-		// failed this time keeps its stream.
+		// failed this time keeps its stream. One that ended right after it
+		// opened (a service that accepts, then closes) is reopened after a
+		// growing wait, not at the next chunk.
 		if l.drainEvents() {
+			if l.Clock().Sub(l.streamOpen) < reopenFirst {
+				l.lose()
+				l.pass(pcm)
+				return err
+			}
 			return errors.Join(err, l.rotate(ctx, true, true))
 		}
 		return err
@@ -161,7 +174,7 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 	if l.LangNow != nil {
 		if lang := l.LangNow(); lang != l.Req.Lang {
 			l.Req.Lang = lang
-			l.rotateDue = true
+			l.rotateDue, l.langChanged = true, true
 		}
 	}
 	prevTimeline := l.timeline

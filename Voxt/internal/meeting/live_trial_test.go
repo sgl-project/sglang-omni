@@ -12,11 +12,13 @@ import (
 // and the track heard nothing more for the rest of the meeting.
 func TestLiveReopensAnEndedStream(t *testing.T) {
 	fs := &liveFakeStreamer{}
-	live := Live{Clock: time.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
 	ctx := context.Background()
 	if err := live.Open(ctx); err != nil {
 		t.Fatal(err)
 	}
+	clk.advance(time.Minute) // a stream that ran a while
 	ended := fs.streams[0]
 	ended.mu.Lock()
 	ended.done = true // what the omni stream does once its socket ends: refuse Sends, close its events
@@ -110,5 +112,57 @@ func TestFileTrackFollowsSpokenLanguageChange(t *testing.T) {
 	tr.transcribeFile(context.Background(), Utterance{End: time.Second})
 	if len(f.langs) != 2 || f.langs[0] != "en" || f.langs[1] != "zh" {
 		t.Fatalf("pieces asked in %v", f.langs)
+	}
+}
+
+// Review of #5312: a service that accepted and then ended each stream got a
+// new one at every chunk, 101 in 10 s of audio.
+func TestLiveWaitsBeforeReopeningAStreamThatEndsAtOnce(t *testing.T) {
+	fs := &liveFakeStreamer{endAll: true}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		clk.advance(100 * time.Millisecond)
+		_ = live.Push(ctx, speechPCM(100*time.Millisecond, 16000))
+	}
+	fs.mu.Lock()
+	n := len(fs.streams)
+	fs.mu.Unlock()
+	// 1 s, then 2, 4: four or five opens in 10 s.
+	if n > 6 {
+		t.Fatalf("%d streams opened in 10 s of audio", n)
+	}
+	if live.timeline != 10*time.Second {
+		t.Fatalf("timeline %v, want the waiting audio's time to pass", live.timeline)
+	}
+}
+
+// Review of #5312: told Chinese and hearing Chinese, a stream reopened as
+// Chinese after the user picked Automatic.
+func TestLiveAutomaticForgetsTheLastLanguage(t *testing.T) {
+	fs := &liveFakeStreamer{heard: "zh"}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	lang := "zh"
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000, Lang: "zh"}, Speech: NewSpeech(16000, nil),
+		LangNow: func() string { return lang }}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lang = ""
+	for range 3 {
+		clk.advance(100 * time.Millisecond)
+		if err := live.Push(ctx, speechPCM(100*time.Millisecond, 16000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if last := fs.reqs[len(fs.reqs)-1]; len(fs.reqs) < 2 || last.Lang != "" {
+		t.Fatalf("streams opened with %+v, want the last to detect", fs.reqs)
 	}
 }
