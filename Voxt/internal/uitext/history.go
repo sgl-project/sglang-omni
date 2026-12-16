@@ -15,12 +15,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// EntryTitle is an entry's line in the list: the first line of its
+// EntryTitleFor is an entry's line in the list: the first line of its
 // result, else of what was heard, else why it failed (failed true).
-func EntryTitle(e store.Entry) (title string, failed bool) {
-	return EntryTitleFor(i18n.CurrentTranslator(), e)
-}
-
 func EntryTitleFor(translator *i18n.Translator, e store.Entry) (title string, failed bool) {
 	if s := FirstLine(e.Result); s != "" {
 		return s, false
@@ -47,12 +43,8 @@ func FirstLine(s string) string {
 	return ""
 }
 
-// EntryMeta is an entry's second line: when, the app, how long it was
-// spoken.
-func EntryMeta(e store.Entry) string {
-	return EntryMetaFor(i18n.CurrentTranslator(), e, time.Now())
-}
-
+// EntryMetaFor is an entry's second line: when, the app, how long it
+// was spoken.
 func EntryMetaFor(translator *i18n.Translator, e store.Entry, now time.Time) string {
 	parts := []string{TimeAgoFor(translator, e.CreatedAt, now)}
 	if e.AppName != "" {
@@ -78,11 +70,7 @@ func TargetLangFor(translator *i18n.Translator, e store.Entry) string {
 	return compose.LanguageName(e.TargetLang, translator.Locale())
 }
 
-// DeliveryLabel says where a result went.
-func DeliveryLabel(e store.Entry) string {
-	return DeliveryLabelFor(i18n.CurrentTranslator(), e)
-}
-
+// DeliveryLabelFor says where a result went.
 func DeliveryLabelFor(translator *i18n.Translator, e store.Entry) string {
 	switch e.Delivery {
 	case "insert":
@@ -99,13 +87,9 @@ func DeliveryLabelFor(translator *i18n.Translator, e store.Entry) string {
 	return ""
 }
 
-// SoundText is what the sound processing did to the speech model's
+// SoundTextFor is what the sound processing did to the speech model's
 // copy of the recording (store.Entry.DSP): "Hum filtered, volume
 // +7.5 dB"; "" for none.
-func SoundText(e store.Entry) string {
-	return SoundTextFor(i18n.CurrentTranslator(), e)
-}
-
 func SoundTextFor(translator *i18n.Translator, e store.Entry) string {
 	hp, level := false, false
 	for _, st := range strings.Split(e.DSP, "+") {

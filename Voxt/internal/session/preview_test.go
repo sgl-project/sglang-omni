@@ -45,6 +45,7 @@ func TestBoxWindowPreviewCanBeRemovedBeforeRequest(t *testing.T) {
 	var suppressed atomic.Bool
 	h := newHarness(t, &fakeFile{text: "make it polite"}, model, func(c *Config, s *settings.Settings) {
 		s.Privacy.SendWindow = true
+		s.Features.Rewrite.PolishInstruction = true // its request waits for the review too
 		c.Window = func(context.Context, int) ([]byte, error) { return shot, nil }
 		c.BoxInput = func(context.Context) (string, [][]byte, error) { return "", nil, nil }
 		c.BoxAutoSuppressed = func() (bool, bool) { return false, suppressed.Load() }
@@ -81,8 +82,8 @@ func TestBoxWindowPreviewCanBeRemovedBeforeRequest(t *testing.T) {
 		t.Fatalf("suppressed window image survived: end %s, hint %q", end.State, end.ImageHint)
 	}
 	reqs := model.requests()
-	if len(reqs) != 1 || len(reqs[0].Images) != 0 {
-		t.Fatalf("images sent after removing the preview: %+v", reqs)
+	if len(reqs) != 2 || len(reqs[0].Images) != 0 || len(reqs[1].Images) != 0 {
+		t.Fatalf("want the polish and the rewrite, no images, after removing the preview: %+v", reqs)
 	}
 }
 

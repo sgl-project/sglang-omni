@@ -19,3 +19,9 @@ func TrackDoneForTest(m *Manager, src Source) <-chan struct{} {
 	}
 	return tr.settled
 }
+
+func SetReconnectDelaysForTest(d ...time.Duration) func() {
+	old := reconnectDelays
+	reconnectDelays = d
+	return func() { reconnectDelays = old }
+}

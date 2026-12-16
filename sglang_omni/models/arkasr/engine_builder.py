@@ -3,15 +3,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -32,7 +30,10 @@ from sglang_omni.models.arkasr.request_builders import ArkASRRequestData
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.proto.request import StagePayload
-from sglang_omni.scheduling.bootstrap import InfrastructureOptions
+from sglang_omni.scheduling.bootstrap import (
+    InfrastructureOptions,
+    resolve_speculative_async_decode,
+)
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
     GenerationDefaults,
@@ -41,8 +42,8 @@ from sglang_omni.scheduling.engine_factory import (
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.types import DeferredAdmission
 from sglang_omni.speculative.dflash_draft import (
-    ReducedVocabularyDFlashWorker,
-    materialize_draft_checkpoint,
+    dflash_speculative_reserve_tokens,
+    prepare_dflash_draft,
 )
 from sglang_omni.utils import checkpoint
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
@@ -207,6 +208,7 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             "dtype": dtype,
             "cuda_graph_backend_prefill": CudaGraphBackend.BREAKABLE,
         }
+        self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
         else:
@@ -248,34 +250,25 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not current_platform.is_cuda():
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU")
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
-            self.draft_checkpoint = materialize_draft_checkpoint(
-                str(draft_model_path), overrides.get("speculative_draft_model_revision")
+            self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
+                overrides
             )
-            overrides["speculative_draft_model_path"] = self.draft_checkpoint.name
-            overrides["speculative_draft_model_revision"] = None
-            self.speculative_worker_class = ReducedVocabularyDFlashWorker
             # note (wilsonzheng0327): async decode under a draft means speculative overlap, so it stays off unless the operator asks for it.
             if self.enable_async_decode is None:
                 self.enable_async_decode = False
             else:
                 pass
             overrides["disable_overlap_schedule"] = not self.enable_async_decode
-            # note (wilsonzheng0327): on SGLang 0.5.23 the compiled path makes each DFlash verify step several times slower (no gain at c1 despite 6.8 accepted tokens), while decode without a draft still gains from it.
+            # note (wilsonzheng0327): the compiled path made each DFlash verify step several times slower (no gain at c1 despite 6.8 accepted tokens), while decode without a draft still gains from it.
             overrides["enable_torch_compile"] = False
             if not has_context_length_override:
-                draft_config = json.loads(
-                    (Path(self.draft_checkpoint.name) / "config.json").read_text()
-                )
-                draft_tokens = overrides.get("speculative_num_draft_tokens")
-                if draft_tokens is None:
-                    draft_tokens = draft_config["dflash_config"]["block_size"]
-                else:
-                    pass
                 # note (Ruilin Gao): verification reserves two effective draft blocks.
-                self.context_length += 2 * int(draft_tokens)
+                self.context_length += dflash_speculative_reserve_tokens(
+                    overrides, self.draft_checkpoint.name
+                )
             else:
                 pass
 
@@ -382,7 +375,8 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[ArkASRRequestData]:
         is_synchronous_dflash = (
-            self.speculative_worker_class is not None and not self.enable_async_decode
+            self.speculative_worker_class is not None
+            and not resolve_speculative_async_decode(bool(self.enable_async_decode))
         )
         # note (Ruilin Gao): H200 c16 traces show DFlash waiting in the build pool and the prefill hold.
         request_build_max_workers = self.request_build_max_workers

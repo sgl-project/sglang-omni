@@ -13,6 +13,12 @@ from sglang.srt.model_executor.forward_context import (
 )
 from sglang.srt.model_executor.model_runner import ModelRunner as NativeModelRunner
 from sglang.srt.model_executor.model_runner import ModelRunnerOutput
+from sglang.srt.model_executor.model_runner_components.attention_backend_setup import (
+    AttentionBackends,
+)
+from sglang.srt.model_executor.model_runner_components.cuda_graph_setup import (
+    GraphCapture,
+)
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
@@ -56,13 +62,10 @@ def test_plain_decode_selects_its_backend_inside_an_existing_context(
         runner: NativeModelRunner,
         forward_batch: SimpleNamespace,
         pp_proxy_tensors: None,
-        reinit_attn_backend: bool,
-        split_forward_count: int,
     ) -> ModelRunnerOutput:
         assert runner is plain_runner
         assert forward_batch is batch
         assert pp_proxy_tensors is None
-        assert not reinit_attn_backend and split_forward_count == 1
         assert get_attn_backend() is plain_runner.attn_backend
         assert batch.attn_backend is plain_runner.attn_backend
         return expected_output
@@ -75,12 +78,65 @@ def test_plain_decode_selects_its_backend_inside_an_existing_context(
         assert get_attn_backend() is outer_backend
 
 
-class SpecAlgorithm:
-    def __init__(self, *, is_none: bool = True) -> None:
-        self.is_none_value = is_none
+class GraphBackend:
+    def __init__(self) -> None:
+        self.graphs = {1: "graph"}
 
-    def is_none(self) -> bool:
-        return self.is_none_value
+    def cleanup(self) -> None:
+        self.graphs.clear()
+
+
+class DecodeGraphRunner:
+    def __init__(self) -> None:
+        self.backend = GraphBackend()
+        self.capture_bs = [1]
+
+
+class RunnerIds:
+    def bind_and_verify_backends(self, backends: list[SimpleNamespace]) -> None:
+        pass
+
+
+class EagerRunner:
+    def __init__(self, model_runner: SGLModelRunner, *, run_warmup: bool) -> None:
+        pass
+
+
+def test_plain_decode_capture_keeps_the_target_verify_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capturing the plain decode graphs leaves the target's verify graphs captured."""
+    target_runner = object.__new__(SGLModelRunner)
+    verify_graph_runner = DecodeGraphRunner()
+    target_runner.decode_cuda_graph_runner = verify_graph_runner
+    target_runner.runner_ids = RunnerIds()
+    target_runner.graph_memory_usage = {"target_verify": 1.0}
+    target_runner.graph_time_usage = {"target_verify": 1.0}
+    monkeypatch.setattr(
+        "sglang_omni.model_runner.sglang_model_runner.build_attention_backends",
+        lambda model_runner: AttentionBackends(
+            attn_backend=SimpleNamespace(),
+            prefill_attention_backend_str="flashinfer",
+            decode_attention_backend_str="flashinfer",
+        ),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.model_runner.sglang_model_runner.EagerRunner", EagerRunner
+    )
+    monkeypatch.setattr(
+        "sglang.srt.model_executor.model_runner.capture_decode_graph",
+        lambda model_runner: GraphCapture(
+            runner=DecodeGraphRunner(),
+            memory_phase="decode",
+            memory_usage_gb=1.0,
+            capture_time=1.0,
+        ),
+    )
+
+    target_runner.init_plain_decode_graphs()
+
+    assert target_runner.decode_cuda_graph_runner is verify_graph_runner
+    assert verify_graph_runner.backend.graphs == {1: "graph"}
 
 
 def make_bridge(device: str = "cpu") -> tuple[SGLangExecutionBridge, FutureMap]:
@@ -89,7 +145,6 @@ def make_bridge(device: str = "cpu") -> tuple[SGLangExecutionBridge, FutureMap]:
     bridge = SGLangExecutionBridge(
         device=torch.device(device),
         worker=worker,
-        spec_algorithm=SpecAlgorithm(),
         future_map=future_map,
     )
     return bridge, future_map
@@ -101,6 +156,7 @@ def test_publish_next_tokens_uses_future_map_and_retires_input_ids() -> None:
         req_pool_indices=torch.tensor([4, 7]),
         seq_lens=torch.tensor([12, 19]),
         input_ids=torch.tensor([1, 2]),
+        beam_tail=None,
     )
     next_token_ids = torch.tensor([31, 32])
 
@@ -160,19 +216,6 @@ def test_forward_context_isolates_sampling_info_for_lookahead(monkeypatch) -> No
         assert batch.sampling_info == "forward-only-sampling-info"
 
     assert batch.sampling_info is original_sampling_info
-
-
-def test_execution_bridge_rejects_speculative_decoding() -> None:
-    future_map = FutureMap()
-    worker = SimpleNamespace(model_runner=SimpleNamespace())
-
-    with pytest.raises(NotImplementedError, match="speculative decoding"):
-        SGLangExecutionBridge(
-            device=torch.device("cpu"),
-            worker=worker,
-            spec_algorithm=SpecAlgorithm(is_none=False),
-            future_map=future_map,
-        )
 
 
 @pytest.mark.accelerator

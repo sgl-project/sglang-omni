@@ -11,9 +11,9 @@ from sglang.srt.arg_groups.model_override_base import (
 from sglang.srt.dllm.algorithm import algo_name_to_cls
 from sglang.srt.dllm.config import DllmConfig
 from sglang.srt.environ import envs
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
 from sglang_omni.models.llada2_uni.cfg_attention_backend import (
     CFG_ATTENTION_BACKEND,
@@ -76,8 +76,8 @@ def create_dllm_thinker_scheduler(
 ) -> DllmScheduler:
     """Create an DllmScheduler for the LLaDA2-Uni thinker.
 
-    Returns a ``DllmScheduler`` with ``dllm_config`` set, ready to be
-    driven by a ``Stage``.
+    Returns a DllmScheduler with dllm_config set, ready to be
+    driven by a Stage.
     """
     validate_cfg(server_args)
     dllm_config = DllmConfig.from_server_args(server_args)

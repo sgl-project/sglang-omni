@@ -45,7 +45,7 @@ class TestPrecedence:
         assert patchset.winners()[MEM_FRACTION].value == 0.9
 
     def test_an_explicit_path_beats_a_broadcast_flag_inside_one_layer(self, patch):
-        """``--mem-fraction-static`` fans out at BROADCAST specificity, so a
+        """--mem-fraction-static fans out at BROADCAST specificity, so a
         dotted per-stage spelling must win without being a conflict."""
         patchset = ConfigPatchSet()
         patchset.add(

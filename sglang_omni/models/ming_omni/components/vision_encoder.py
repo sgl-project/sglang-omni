@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ming-Omni vision encoder composing sglang's native ViT sub-modules.
 
-Builds the same ViT architecture as sglang's ``Qwen3OmniMoeVisionEncoder``
+Builds the same ViT architecture as sglang's Qwen3OmniMoeVisionEncoder
 (Qwen3-style ViT with deepstack mergers) but without the top-level
-``Qwen3VLMoeVisionModel`` runtime dependencies (PP group, server_args,
+Qwen3VLMoeVisionModel runtime dependencies (PP group, server_args,
 CUDA graph runners).
 
 Keeps:
-- TP via ``ColumnParallelLinear`` / ``RowParallelLinear`` / ``VocabParallelEmbedding``
-- Flash attention via ``VisionAttention``
+- TP via ColumnParallelLinear / RowParallelLinear / VocabParallelEmbedding
+- Flash attention via VisionAttention
 - Deepstack multi-scale feature support
 
 Skips (can be added later):
@@ -140,6 +140,7 @@ class MingOmniVisionEncoder(nn.Module):
         super().__init__()
 
         from sglang.srt.layers.rotary_embedding import get_rope
+        from sglang.srt.layers.utils.common import add_prefix
         from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
         from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeVisionPatchMerger
         from sglang.srt.models.qwen3_vl import (
@@ -147,7 +148,6 @@ class MingOmniVisionEncoder(nn.Module):
             Qwen3VLVisionPatchEmbed,
         )
         from sglang.srt.models.utils import RotaryPosMixin
-        from sglang.srt.utils import add_prefix
 
         # Store mixin method as a static helper
         self.rot_pos_ids = RotaryPosMixin.rot_pos_ids
@@ -266,8 +266,8 @@ class MingOmniVisionEncoder(nn.Module):
     def interpolate_pos_embed(self, grid_thw: list[list[int]]) -> torch.Tensor:
         """Bilinear interpolation of position embeddings.
 
-        Adapted from ``Qwen3VLMoeVisionModel.fast_pos_embed_interpolate_from_list``.
-        Uses ``align_corners=True`` (linspace from 0 to N-1).
+        Adapted from Qwen3VLMoeVisionModel.fast_pos_embed_interpolate_from_list.
+        Uses align_corners=True (linspace from 0 to N-1).
         """
         num_grid_per_side = self.num_grid_per_side
         m_size = self.spatial_merge_size
@@ -327,7 +327,7 @@ class MingOmniVisionEncoder(nn.Module):
     ) -> torch.Tensor:
         """Forward pass through the vision encoder.
 
-        Adapted from ``Qwen3VLMoeVisionModel.forward()`` without CUDA graph
+        Adapted from Qwen3VLMoeVisionModel.forward() without CUDA graph
         and flashinfer_cudnn paths.
 
         Args:

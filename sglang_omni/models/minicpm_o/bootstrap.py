@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.runtime_context import max_speculative_num_draft_tokens
 from sglang.srt.speculative.ragged_verify import (
     RaggedVerifyMode,
@@ -21,6 +22,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     get_decode_cuda_graph_bs,
     get_decode_cuda_graph_max_bs,
 )
+from sglang_omni.speculative.seeded_dspark import SeededDSparkWorker
 
 if TYPE_CHECKING:
     from sglang.srt.server_args import ServerArgs
@@ -39,12 +41,12 @@ def create_talker_scheduler(
     tp_rank: int = 0,
     nccl_port: int | None = None,
     total_gpu_memory_fraction: float | None = None,
+    enable_async_decode: bool,
     session_mode: bool = False,
     operator_selected_prefill_backend: bool = False,
 ) -> OmniScheduler[SGLangARRequestData]:
     """Create a codec scheduler with per-request condition embeddings."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.models.minicpm_o.talker_model_runner import (
         MiniCPMOTalkerModelRunner,
@@ -70,6 +72,17 @@ def create_talker_scheduler(
 
     want_cuda_graph = not bool(resolved_view(server_args).disable_cuda_graph)
     prefill_graph_backend = get_prefill_cuda_graph_backend(server_args)
+    speculative = resolved_view(server_args).speculative_algorithm is not None
+    if speculative:
+        # note (0xtoward): the draft modules import Triton kernels, which only a
+        # speculative deployment needs.
+        from sglang_omni.models.minicpm_o.talker_dspark import (
+            MiniCPMOTalkerDSparkWorker,
+        )
+
+        speculative_worker_class = MiniCPMOTalkerDSparkWorker
+    else:
+        speculative_worker_class = None
     # note (MayDomine): condition embeddings require an uncached, unsplit prefill.
     override_server_args(
         server_args,
@@ -95,6 +108,9 @@ def create_talker_scheduler(
         total_gpu_memory_fraction=total_gpu_memory_fraction,
         defer_cuda_graph_capture=want_cuda_graph,
         enable_prefill_input_embeds=prefill_graph_backend == CudaGraphBackend.BREAKABLE,
+        supports_speculative_decoding=speculative,
+        speculative_worker_class=speculative_worker_class,
+        enable_async_decode=enable_async_decode and not session_mode,
     )
 
     model = model_worker.model_runner.model
@@ -116,11 +132,9 @@ def create_talker_scheduler(
 
     output_proc = SGLangOutputProcessor()
     model_runner = MiniCPMOTalkerModelRunner(model_worker, output_proc)
-    if session_mode:
-        # note (0xtoward): a session's units replay host history, so it keeps the host sampler.
-        pass
-    else:
-        model_runner.enable_device_sampling()
+    # note (0xtoward): the slot state reads each unit's own history, which a
+    # session resets at the unit's prefill, so sessions sample on the device too.
+    model_runner.enable_device_sampling()
 
     tokenizer = get_tokenizer(model_config.model_path, trust_remote_code=True)
     request_builder, result_adapter = make_talker_scheduler_adapters(
@@ -141,9 +155,21 @@ def create_talker_scheduler(
         model_runner=model_runner,
         request_builder=request_builder,
         result_adapter=result_adapter,
-        session_adapter=TalkerAdapter(model) if session_mode else None,
+        # note (0xtoward): The same request limit OmniScheduler enforces from the context and the KV pool.
+        session_adapter=(
+            TalkerAdapter(
+                model,
+                max_request_length=min(
+                    model_config.context_len,
+                    model_worker.model_runner.effective_max_total_num_tokens,
+                )
+                - 1,
+            )
+            if session_mode
+            else None
+        ),
         # note (0xtoward): the penalty and length floor read device state, never an unresolved token, so lookahead starts at one request.
-        enable_async_decode=not session_mode,
+        enable_async_decode=enable_async_decode and not session_mode,
         async_decode_min_batch_size=1,
     )
 
@@ -161,7 +187,6 @@ def create_thinker_scheduler(
 ) -> OmniScheduler[SGLangARRequestData]:
     """Create a thinker scheduler with optional hidden-state capture for speech."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.models.minicpm_o.request_builders import (
         build_thinker_stream_output,
@@ -231,6 +256,9 @@ def create_thinker_scheduler(
             total_gpu_memory_fraction=total_gpu_memory_fraction,
             defer_cuda_graph_capture=defer_cuda_graph_capture,
             supports_speculative_decoding=True,
+            speculative_worker_class=(
+                SeededDSparkWorker if speculative_algorithm.is_dspark() else None
+            ),
             enable_async_decode=enable_async_decode,
             before_memory_pool=configure_talker_capture,
         )
@@ -296,6 +324,15 @@ def create_thinker_scheduler(
     ) and current_platform.is_cuda():
         # note (wilsonzheng0327): SGLang's DFlash and DSpark verify never apply repetition_penalty; each request verifies one linear block, so the shared verify rows apply it exactly.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
+    else:
+        pass
+    if speculative_algorithm.is_dspark():
+        model_runner.speculative_ignores_request_seed = (
+            not model_worker.speculative_worker.supports_request_seed
+        )
+        model_runner.speculative_verify_applies_min_p = (
+            model_worker.speculative_worker.supports_request_seed
+        )
     else:
         pass
 

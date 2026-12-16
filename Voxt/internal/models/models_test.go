@@ -16,6 +16,7 @@ import (
 func TestCatalog(t *testing.T) {
 	seen := map[string]bool{}
 	defaults := map[Kind]int{}
+	aneDefaults := 0 // power-saving meeting mode's models have their own default
 	hexRE := regexp.MustCompile(`^[0-9a-f]{64}$`)
 	if !slices.EqualFunc(slices.Collect(All()), Catalog(), func(a, b Model) bool { return a.ID == b.ID }) {
 		t.Error("All is not Catalog's models in Catalog's order")
@@ -25,8 +26,14 @@ func TestCatalog(t *testing.T) {
 			t.Errorf("%s twice", m.ID)
 		}
 		seen[m.ID] = true
-		if m.Default {
+		switch {
+		case m.Default && m.NeuralEngine():
+			aneDefaults++
+		case m.Default:
 			defaults[m.Kind]++
+		}
+		if m.Runtime == CoreML && m.Kind != ASR && m.Kind != Aux && m.Kind != Speaker {
+			t.Errorf("%s: a Core ML model is a speech model, its aux or the speaker model, not a %s", m.ID, m.Kind)
 		}
 		if !fammodels.IsCommit(m.Revision) || !fammodels.ValidRepo(m.Repo) || m.Size() <= 0 || m.Family == "" {
 			t.Errorf("%s: pin %q %q, family %q, %d bytes", m.ID, m.Repo, m.Revision, m.Family, m.Size())
@@ -42,16 +49,21 @@ func TestCatalog(t *testing.T) {
 			if !hexRE.MatchString(f.SHA256) || f.Size <= 0 || f.Path == "" {
 				t.Errorf("%s: file %+v", m.ID, f)
 			}
-			weights = weights || f.LFS && slices.ContainsFunc([]string{".safetensors", ".gguf", ".npz"}, func(ext string) bool { return strings.HasSuffix(f.Path, ext) })
+			weights = weights || f.LFS && slices.ContainsFunc([]string{".safetensors", ".gguf", ".npz", "/weight.bin"}, func(ext string) bool { return strings.HasSuffix(f.Path, ext) })
 			if strings.HasPrefix(f.Path, "optiq/") {
 				t.Errorf("%s: %s (the vision tower and MTP head are not used)", m.ID, f.Path)
 			}
 		}
+		if m.Runtime == CoreML {
+			weights = slices.ContainsFunc(m.Files, func(f File) bool {
+				return f.LFS && strings.Contains(f.Path, "/weights/") && strings.HasSuffix(f.Path, ".bin")
+			})
+		}
 		if !m.Borrowed && m.Kind != Aux && !weights {
 			t.Errorf("%s: no weights file in LFS", m.ID)
 		}
-		if m.Kind == Aux && (m.Default || len(m.Needs) > 0 || m.Runtime != Omni) {
-			t.Errorf("%s: an aux is the files of an omni model, needing nothing", m.ID)
+		if m.Kind == Aux && (m.Default || len(m.Needs) > 0 || m.Runtime != Omni && m.Runtime != CoreML) {
+			t.Errorf("%s: an aux is the files of an omni or Core ML model, needing nothing", m.ID)
 		}
 		for _, n := range append(slices.Clone(m.Needs), m.Alternatives...) {
 			if o, ok := Lookup(n); !ok || n == m.ID {
@@ -85,9 +97,12 @@ func TestCatalog(t *testing.T) {
 			t.Errorf("%d defaults of %s", defaults[k], k)
 		}
 	}
+	if aneDefaults != 1 {
+		t.Errorf("%d defaults of the Neural Engine's models", aneDefaults)
+	}
 	for _, id := range []string{ASRAccurate, ASRFast, VADSilero, LLMBalanced, LLMFast, LLMTranslate, LLMQwen3, LLMGemma4,
 		ASRQwen6bit, ASRWhisperTurbo, ASRWhisperLarge, ASRWhisperSmall, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron, ASRMoss, AuxWhisperLarge, AuxWhisperSmall,
-		ASRAccurateDraft, ASRFastDraft, ASRMossDraft, ASRWhisperLargeDraft} {
+		ASRAccurateDraft, ASRFastDraft, ASRMossDraft, ASRWhisperLargeDraft, ANECohereNano, ANECohere2B, AuxNemotronDiar} {
 		if !seen[id] {
 			t.Errorf("%s missing", id)
 		}
@@ -110,8 +125,9 @@ func TestCatalog(t *testing.T) {
 func TestFamilyPins(t *testing.T) {
 	// The drafts are proposed to the family pins table too; until an
 	// actnowkit release lists them, TestOmniPins alone checks their pins.
-	unpinned := []string{ASRQwen6bit, ASRWhisperLarge, ASRWhisperSmall, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron, ASRMoss, AuxWhisperLarge, AuxWhisperSmall,
-		ASRAccurateDraft, ASRFastDraft, ASRMossDraft, ASRWhisperLargeDraft}
+	// The independent Core ML runtime pins Nemotron 3 Diarization in speaker.go.
+	unpinned := []string{SpeakerDiarization, ASRQwen6bit, ASRWhisperLarge, ASRWhisperSmall, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron, ASRMoss, AuxWhisperLarge, AuxWhisperSmall,
+		ASRAccurateDraft, ASRFastDraft, ASRMossDraft, ASRWhisperLargeDraft, ANECohereNano, ANECohere2B, AuxNemotronDiar}
 	mine := map[string]fammodels.Pin{}
 	for _, p := range fammodels.PinsOfApp("voxtnew") {
 		mine[p.Repo] = p

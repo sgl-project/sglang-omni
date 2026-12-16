@@ -39,7 +39,11 @@ from sglang_omni.proto import (
     is_update_action,
 )
 from sglang_omni.proto.admin import AdminResponse
-from sglang_omni.proto.session import DEFAULT_MAX_OUTPUT_LEAD_MS, SessionGraph
+from sglang_omni.proto.session import (
+    DEFAULT_MAX_OUTPUT_LEAD_MS,
+    SessionGraph,
+    TentativeBargeInSourcesResolver,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +149,9 @@ class Coordinator(SessionGraphRunner):
         session_route: Callable[[], list[str]] | None = None,
         session_graph: SessionGraph | None = None,
         max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS,
+        tentative_barge_in_sources_resolver: (
+            TentativeBargeInSourcesResolver | None
+        ) = None,
     ) -> None:
         """Initialize coordinator.
 
@@ -170,7 +177,10 @@ class Coordinator(SessionGraphRunner):
                 the release of a reply's first audio, a Session delivers the
                 reply's audio.
         """
-        super().__init__(max_output_lead_ms)
+        super().__init__(
+            max_output_lead_ms,
+            tentative_barge_in_sources_resolver,
+        )
         if session_route is not None and session_graph is not None:
             raise ValueError(
                 "pass session_route or session_graph, not both: a pipeline's "
@@ -608,7 +618,7 @@ class Coordinator(SessionGraphRunner):
             pass
 
         if replica_bindings is None:
-            replica_bindings = assign_replica_bindings(
+            replica_bindings = request.replica_bindings or assign_replica_bindings(
                 self.logical_process_plan, self.binding_policy, request_id
             )
         else:
@@ -909,7 +919,7 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
 
-        # Note (wenyao): the client reads ``from_stage`` off the completion.
+        # Note (wenyao): the client reads from_stage off the completion.
         # Observability emits above keep the instance name.
         from_stage = self.replica_topology.logical_name(msg.from_stage)
         if from_stage != msg.from_stage:
@@ -1064,7 +1074,7 @@ class Coordinator(SessionGraphRunner):
             },
         )
         # Note (wenyao): normalize both fields -- the client falls back to
-        # ``stage_name or from_stage``. Observability emits above keep the
+        # stage_name or from_stage. Observability emits above keep the
         # instance name.
         logical = self.replica_topology.logical_name(msg.from_stage)
         stage_name = (

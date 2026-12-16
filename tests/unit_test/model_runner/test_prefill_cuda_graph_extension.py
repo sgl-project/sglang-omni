@@ -60,12 +60,13 @@ def build_runner(monkeypatch: pytest.MonkeyPatch) -> SGLModelRunner:
         lambda: SimpleNamespace(mem_fraction_static=0.5),
     )
     monkeypatch.setattr(ModelRunner, "__init__", lambda self, **fields: None)
-    return SGLModelRunner(
-        model_config=None,
-        server_args=None,
-        gpu_id=0,
-        nccl_port=0,
-    )
+    with get_context().override_server_args():
+        return SGLModelRunner(
+            model_config=None,
+            server_args=None,
+            gpu_id=0,
+            nccl_port=0,
+        )
 
 
 def prefill_backend(backend: str) -> CudaGraphConfig:

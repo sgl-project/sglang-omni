@@ -71,6 +71,8 @@ check "the helper is dev.hehehai.voxtnew.helper" has "$helper" '^Identifier=dev\
 check "the app may use the microphone (audio-input)" entitled "$app" com.apple.security.device.audio-input
 check "the helper may use the microphone (audio-input)" entitled "$helper" com.apple.security.device.audio-input
 check "the helper is arm64" test "$(lipo -archs "$helper")" = arm64
+check "voxtnew-ane is inside, arm64" test "$(lipo -archs "$res/helper/voxtnew-ane")" = arm64
+check "voxtnew-ane is dev.hehehai.voxtnew.ane" has "$res/helper/voxtnew-ane" '^Identifier=dev\.hehehai\.voxtnew\.ane$'
 dmg="$(compgen -G "$dir/*.dmg" | head -1 || true)"
 ((want_dmg)) && check "a disk image" test -n "$dmg"
 
@@ -89,6 +91,8 @@ echo "code inside: ${#code[@]} (app, executables, libraries, frameworks)"
 if ((want_runtimes)); then
   server="$res/omni/bin/qwen3_asr_server"
   check "the Omni runtime is inside" test -x "$server" -a -x "$res/omni/bin/silero_vad_server" -a -f "$res/omni/bin/mlx.metallib"
+  check "the live speaker runtime is inside" test -x "$res/speaker/voxtnew-speaker"
+  check "the meeting voice encoder is inside" test -x "$res/omni/bin/meeting_voice_encoder"
   # Voxt 1.x's other speech models' servers (internal/omni Spec.Binary).
   for s in whisper_server parakeet_server sensevoice_server cohere_transcribe_server nemotron_asr_server moss_transcribe_diarize_server; do
     check "the Omni runtime has $s" test -x "$res/omni/bin/$s"

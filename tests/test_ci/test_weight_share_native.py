@@ -3,7 +3,7 @@
 
 Author: Jiaxin Deng
 
-Codifies the ``--weight-share on`` contract end to end on real hardware. Two
+Codifies the --weight-share on contract end to end on real hardware. Two
 same-GPU replicas of one pipeline are booted twice, unshared and shared, and the
 card must end up holding materially less with sharing on: that is the whole
 point of the feature, and it is measured rather than inferred from a log line.

@@ -23,7 +23,7 @@ def unpad1d(x: torch.Tensor, paddings: tp.Tuple[int, int]):
 def get_extra_padding_for_conv1d(
     x: torch.Tensor, kernel_size: int, stride: int, padding_total: int = 0
 ) -> int:
-    """See `pad_for_conv1d`."""
+    """See pad_for_conv1d."""
     length = x.shape[-1]
     n_frames = (length - kernel_size + padding_total) / stride + 1
     ideal_length = (math.ceil(n_frames) - 1) * stride + (kernel_size - padding_total)

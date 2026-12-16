@@ -61,4 +61,6 @@ jobs:
       # An older build with the release's feed and key updates itself from the published releases, on
       # the stable and the beta channel, and the installed bundle is checked (no secret, no window).
       - name: Update an older build from the published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: scripts/mac-update-feed-e2e.sh "$GITHUB_REPOSITORY"

@@ -13,6 +13,7 @@ import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from typing_extensions import TypedDict
 
+from sglang_omni import platforms
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.proto import StagePayload
@@ -21,9 +22,9 @@ from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
     GenerationStageDefaults,
     build_generation_batch_overrides,
-    falls_back_to_breakable_prefill,
     get_prefill_cuda_graph_backend,
     operator_selected_prefill_backend,
+    prefill_graph_fallback,
     validate_generation_batch_policy,
 )
 from sglang_omni.scheduling.types import (
@@ -94,6 +95,9 @@ class SchedulerExtras(TypedDict, Generic[RequestDataT], total=False):
     request_build_max_workers: int
     request_build_max_pending: int | None
     early_request_builds: bool
+    wake_on_admission_ready: bool
+    mixed_prefill_decode: bool
+    skip_prefill_batch_log: bool
 
 
 class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
@@ -101,12 +105,14 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
 
     Model-specific builders provide checkpoint preprocessing, model setup,
     request/result adapters, validation policy, and any stage-owned resources.
-    Family-specific builders such as :class:`AsrEngineBuilder` and
-    :class:`TtsEngineBuilder` define the lifecycle policy for each modality.
+    Family-specific builders such as AsrEngineBuilder and
+    TtsEngineBuilder define the lifecycle policy for each modality.
     """
 
     model_name: str
     context_length: int
+    device: str | None = None
+    gpu_id: int = 0
     # The operator's overrides, to tell a set value from one the policy derived.
     server_args_overrides: Mapping[str, object]
     model_arch_override: str | None = None
@@ -116,11 +122,22 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
     supports_breakable_prefill_cuda_graph: bool = False
     supports_full_prefill_cuda_graph: bool = False
 
+    def uses_cpu(self) -> bool:
+        return self.device is not None and torch.device(self.device).type == "cpu"
+
+    def apply_platform_attention_defaults(self, defaults: GenerationDefaults) -> None:
+        """Apply platform GPU attention defaults unless this stage runs on CPU."""
+        if self.uses_cpu():
+            return
+        else:
+            pass
+        defaults.update(platforms.current_platform.get_attention_defaults(self.gpu_id))
+
     def allowed_prefill_cuda_graph_backends(self) -> tuple[str, ...]:
         """Prefill graph backends the policy may accept for this model.
 
         The breakable backend stays in the set for every builder because
-        ``build`` refuses it separately with a message naming the contract;
+        build refuses it separately with a message naming the contract;
         the full backend is only valid where the model declares it.
         """
         if self.supports_full_prefill_cuda_graph:
@@ -138,7 +155,6 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
         server_args_overrides: Mapping[str, object] | None = None,
         total_gpu_memory_fraction: float | None = None,
     ) -> "OmniScheduler[RequestDataT]":
-        from sglang_omni.platforms import current_platform
         from sglang_omni.scheduling import bootstrap as scheduling_bootstrap
         from sglang_omni.scheduling import sglang_backend
         from sglang_omni.utils.device import resolve_concrete_device
@@ -154,7 +170,7 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
 
         self.pre_infra_setup(checkpoint_dir)
 
-        if current_platform.is_cpu():
+        if platforms.current_platform.is_cpu():
             # A stage default asking for a graph would otherwise fail inside
             # capture rather than at configuration time.
             server_args_overrides = dict(server_args_overrides or {})
@@ -234,8 +250,15 @@ class SGLangGenerationEngineBuilder(ABC, Generic[RequestDataT]):
             # note (luojiaxuan): full is only the model's default here, so a
             # prefill attention backend that cannot capture it keeps the
             # breakable graph; an operator's explicit full fails validation.
-            if falls_back_to_breakable_prefill(server_args, self.model_name):
-                overrides["cuda_graph_backend_prefill"] = CudaGraphBackend.BREAKABLE
+            # note (Yuanfan Chen): a model without the breakable contract prefills
+            # eagerly instead, e.g. MOSS-TTS Local under a B200's trtllm_mha default.
+            fallback = prefill_graph_fallback(
+                server_args,
+                self.model_name,
+                supports_breakable=self.supports_breakable_prefill_cuda_graph,
+            )
+            if fallback is not None:
+                overrides["cuda_graph_backend_prefill"] = fallback
                 server_args = resolve_server_args()
             else:
                 pass

@@ -78,6 +78,18 @@ def has_chinese_characters(sentence: str) -> bool:
 
 
 CJK_LANGUAGES = frozenset({"Chinese", "Cantonese", "Japanese", "Korean"})
+QWEN3_TTS_LANGUAGES = (
+    "Chinese",
+    "English",
+    "French",
+    "German",
+    "Italian",
+    "Japanese",
+    "Korean",
+    "Portuguese",
+    "Russian",
+    "Spanish",
+)
 KANA = re.compile("[\u3040-\u30ff]")
 HANGUL = re.compile("[\uac00-\ud7af]")
 LATIN_WORD = re.compile(r"[A-Za-z]+")
@@ -95,15 +107,17 @@ class SpeechReference(BaseModel):
 
 
 class OpenAISpeechSynthesizerConfig(ComponentConfig):
-    """Sentence-chunked `/v1/audio/speech` streaming PCM, one request per sentence.
+    """Sentence-chunked /v1/audio/speech streaming PCM, one request per sentence.
 
-    `language` is the service's language tag: empty leaves it to the
-    service, `auto` follows the language the recognizer heard from the
+    language is the service's language tag: empty leaves it to the
+    service, auto follows the language the recognizer heard from the
     user except in a sentence whose script contradicts it and carries most of
     it, which is tagged by its script, and any other name tags every sentence
-    without Chinese characters. Without a known user language `auto` tags by
-    script like `English`. A sentence tagged English reaches the service with
-    its numbers read out as words. sentence_pause_ms of silence goes before
+    without Chinese characters. Without a known user language auto tags by
+    script like English. A sentence tagged English reaches the service with
+    its numbers read out as words. supported_languages are the tags the
+    service takes, Qwen3-TTS's by default; under language="auto" a dialog's
+    language must be one of them. sentence_pause_ms of silence goes before
     the audio of each sentence after the reply's first audio, but not inside a
     sentence cut by max_sentence_words, after a title such as Dr., or after
     a sentence end inside a screen block that skip_screen_blocks leaves out,
@@ -124,6 +138,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     reference_text: str = ""
     styles: dict[str, SpeechReference] = Field(default_factory=dict)
     language: str = ""
+    supported_languages: tuple[str, ...] = QWEN3_TTS_LANGUAGES
     max_sentence_words: int = Field(default=24, gt=0)
     drop_quiet_start: bool = False
     sentence_pause_ms: float = Field(default=0, ge=0)
@@ -134,7 +149,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
 class TurnSpeaker(Replier):
     """Speaks each reply's text deltas as they stream and ends the turn after its audio.
 
-    `speak_reply` turns one reply's deltas into emitted audio; an `interrupt`
+    speak_reply turns one reply's deltas into emitted audio; an interrupt
     control of that turn cancels it and the rest of the reply's text is dropped.
     A tool_call chunk holds one speech of its own turn as a whole: its text is
     emitted as a text delta for the nodes that follow the spoken words, and a
@@ -347,14 +362,10 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
         deltas: AsyncIterator[TimedChunk],
         delta_styles: list[tuple[int, str | None]],
     ) -> AsyncIterator[TimedChunk]:
-        """The reply's deltas, recording the user language they carry and, in delta_styles, the reply offset each delta starts at with its style."""
+        """The reply's deltas, recording the user language they carry (a delta without one means the dialog knows none for this reply, such as after its configured language is cleared) and, in delta_styles, the reply offset each delta starts at with its style."""
         text_start = 0
         async for chunk in deltas:
-            language = chunk_language(chunk)
-            if language is not None:
-                self.session_language = language
-            else:
-                pass
+            self.session_language = chunk_language(chunk)
             delta_styles.append((text_start, chunk_style(chunk)))
             text_start += len(chunk.payload["text"])
             yield chunk
@@ -367,6 +378,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             "voice": self.config.voice,
             "input": sentence,
             "response_format": "pcm",
+            "sample_rate": self.sample_rate_hz,
             "stream": True,
         }
         if language is not None:
