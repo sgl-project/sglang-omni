@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.arg_groups import memory_hook
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.managers.schedule_batch import (
     FINISH_ABORT,
@@ -25,6 +26,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 )
 from torch import nn
 
+from sglang_omni.config.schema import EngineArgs
 from sglang_omni.models.gpt_sovits import decode_kernels
 from sglang_omni.models.gpt_sovits.config import GPTSoVITSEngineFactoryArgs
 from sglang_omni.models.gpt_sovits.decode_kernels import (
@@ -47,7 +49,7 @@ from sglang_omni.models.gpt_sovits.engine_builder import (
     TextToSemanticResultAdapter,
     sampler_graph_batch_sizes,
 )
-from sglang_omni.models.gpt_sovits.hf_config import GPTSoVITSConfig
+from sglang_omni.models.gpt_sovits.hf_config import ARCHITECTURE, GPTSoVITSConfig
 from sglang_omni.models.gpt_sovits.model_runner import (
     GPTSoVITSModelRunner,
     GPTSoVITSRequestData,
@@ -61,7 +63,13 @@ from sglang_omni.models.gpt_sovits.scheduler import (
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.server_args_builder import (
+    build_sglang_server_args,
+)
 
 PHONE_COUNT = 6
 PROMPT_SEMANTIC_COUNT = 10
@@ -176,6 +184,37 @@ def test_scheduler_context_must_fit_the_position_table(
     )
     with pytest.raises(ValueError, match="4096 positions"):
         builder.resolve_context_length(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "requested_fraction,expected_fraction", [(None, 0.60), (0.75, 0.75)]
+)
+def test_cuda_static_memory_budget_on_16_gib_cards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requested_fraction: float | None,
+    expected_fraction: float,
+) -> None:
+    """Full prefill left a negative KV budget on 16 GiB GPUs at startup."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        memory_hook, "get_device_memory_capacity", lambda device: 16 * 1024
+    )
+    GPTSoVITSConfig(architectures=[ARCHITECTURE]).save_pretrained(tmp_path)
+    builder = engine_builder(GPTSoVITSEngineFactoryArgs())
+    builder.pre_infra_setup(str(tmp_path))
+    engine = EngineArgs(mem_fraction_static=requested_fraction)
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="float16"),
+        server_args_overrides=engine.overrides(),
+    )
+    server = build_sglang_server_args(
+        str(tmp_path), context_length=builder.context_length, device="cuda", **overrides
+    )
+    builder.validate_before_infrastructure(server)
+    assert resolution_result(server, "mem_fraction_static") == expected_fraction
+    assert resolution_result(server, "max_prefill_tokens") == 40_960
+    assert resolution_result(server, "max_total_tokens") == 49_184
 
 
 @pytest.mark.parametrize(

@@ -50,6 +50,9 @@ REQUEST_ERROR_PREFIX = "GPT-SoVITS request:"
 SEED_BITS = 63
 # note (XXXXRT666): 6 GiB of FP16 KV held 128 active rows on H200 for both punctuated and unpunctuated Chinese documents.
 MAX_AUTOMATIC_KV_TOKENS = 131_072
+CUDA_MAX_PREFILL_TOKENS = 40_960
+# note (XXXXRT666): The generic full-prefill estimate exceeds 16 GiB even though the AR weights and 6 GiB KV pool fit.
+CUDA_STATIC_MEMORY_FRACTION = 0.60
 
 
 class TextToSemanticRequestBuilder:
@@ -229,7 +232,7 @@ class GPTSoVITSEngineBuilder(TtsEngineBuilder[GPTSoVITSRequestData]):
             return self.context_length
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        return {
+        defaults: GenerationDefaults = {
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": not self.cuda_graph,
             "cuda_graph_backend_prefill": CudaGraphBackend.DISABLED,
@@ -243,6 +246,12 @@ class GPTSoVITSEngineBuilder(TtsEngineBuilder[GPTSoVITSRequestData]):
             "trust_remote_code": False,
             "dtype": dtype,
         }
+        if current_platform.is_cuda():
+            defaults["max_prefill_tokens"] = CUDA_MAX_PREFILL_TOKENS
+            defaults["mem_fraction_static"] = CUDA_STATIC_MEMORY_FRACTION
+        else:
+            pass
+        return defaults
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         chunked_prefill_size = server_args.chunked_prefill_size or 0

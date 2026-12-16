@@ -4,7 +4,7 @@ GPT-SoVITS clones a voice from one 3 to 10 second reference clip and its transcr
 
 ## Install
 
-To serve a [published checkpoint](#serve), install the `gpt-sovits` extra. Its `jieba_fast` dependency builds with a C compiler.
+To serve a [published checkpoint](#serve), install the `gpt-sovits` extra.
 
 ```bash
 pip install -e ".[gpt-sovits]"
@@ -19,7 +19,7 @@ python -m nltk.downloader averaged_perceptron_tagger_eng
 
 ## Convert a release
 
-Serving reads one directory of safetensors and JSON; no pickle checkpoint is loaded at serve time. Convert the original release once:
+Serving reads one directory of safetensors and JSON. Convert the original release once:
 
 ```bash
 python -m sglang_omni.models.gpt_sovits.convert \
@@ -197,11 +197,14 @@ sgl-omni serve --model-path /path/to/gpt-sovits-v2ProPlus \
 | `--tts_engine.factory.unsplit_context_length` | 3072 | Maximum prompt plus output positions when the request explicitly disables splitting. Both context limits must fit the checkpoint's position table. |
 | `--tts_engine.factory.max_sentence_tokens` | 768 | Generation cap per AR row in split mode, from 1 to 1,500. A smaller request budget still applies. |
 | `--tts_engine.factory.max_running_requests` | 32 | Maximum active AR rows shared across requests. Further sentences wait for a free row. |
+| `--tts_engine.engine.max_prefill_tokens` | 40,960 on NVIDIA GPUs | Total prompt token budget across all rows in one AR prefill batch. The per-row context and shared KV cache limits still apply. |
 | `--vocoder.factory.max_batch_size` | Model dependent | Maximum independent sentence rows per SoVITS decode. NVIDIA defaults to 16 for v2Pro and v2ProPlus and 8 for v5turbo and v5dev. Other models and platforms default to 4. An explicit positive integer overrides this choice. |
 
 Each prompt includes the reference transcript phones, target phones and reference semantic tokens. The server checks the full row output budget at admission. With the default budgets this leaves 768 prompt positions in split mode and 1,572 with splitting disabled. A request with any oversized row returns HTTP 400. For longer prompts, reduce the requested generation budget or increase the relevant context at startup. To apply a common limit, set both context options to the same value.
 
 Both modes share one KV cache. Automatic sizing takes the larger of a full split batch and one unsplit row, adds CUDA graph padding and caps the result at 131,072 positions. With the default contexts, FP16 KV storage is about 2.25 GiB for 32 active rows, 4.5 GiB for 64 and 6 GiB for 128. The limit applies to positions in use at the same time. Completed rows release their slots, so a document can generate more tokens than the pool holds.
+
+On NVIDIA GPUs, GPT-SoVITS defaults to `--mem-fraction-static 0.60` for the AR engine. This leaves room for the frontend and vocoder while avoiding the generic full-prefill memory estimate that prevents startup on 16 GiB cards. The token cap still limits the actual KV allocation.
 
 Set `--tts_engine.engine.max_total_tokens` to override the pool size in positions or `--tts_engine.engine.kv_cache_bytes` to specify a memory budget. Choose only one. A smaller pool can limit active rows or force the scheduler to rerun prefill for some requests. The context limit and the document's `max_new_tokens` still apply independently.
 
