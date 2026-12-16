@@ -11,7 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-const noDiffNote = "Model reply · No changes detected in the task folder"
+const noDiffNote = "No changes detected in the task folder"
 
 // Feed a synthetic model reply and read-only tool events to the actual card.
 // A reply neither verifies a write nor creates a file change.

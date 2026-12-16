@@ -71,13 +71,14 @@ type taskItem struct {
 	context string
 	// Insert needs both the app and the helper’s original field and selection.
 	// Neither is saved with the task.
-	target       proto.App
-	field        string
-	inserting    bool // Insert is on its way
-	sending      bool // the user's words are
-	sendStopped  bool // Stop took precedence before the words reached the runtime.
-	waitingDraft *waitingTaskDraft
-	sleeping     <-chan struct{} // closes after idle cleanup releases this run
+	target        proto.App
+	field         string
+	inserting     bool      // Insert is on its way
+	sending       bool      // the user's words are
+	sendStopped   bool      // Stop took precedence before the words reached the runtime.
+	resumeStarted time.Time // first words of this turn are a generated resume request
+	waitingDraft  *waitingTaskDraft
+	sleeping      <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
 	// something; asks tells whether it runs with Ask me first, and gone
 	// ends its watchTask.
@@ -140,9 +141,7 @@ type tasksModel struct {
 	found          bool
 	looked         time.Time
 	setup          taskSetup // the download of DeepSeek Harness
-	// The draft: to is the task it goes to ("": a new one); selection the
-	// text that goes along; target the app it was last spoken in, where
-	// Insert puts the answer.
+	// An empty destination starts a new task. Insert uses the last spoken target.
 	newDraft  *waitingTaskDraft // New-task speech that arrived while editing a follow-up.
 	to        string
 	selection taskSelection
@@ -173,15 +172,15 @@ func (a *app) taskKeyPressed() {
 }
 
 // taskListening is the task that words spoken now are for: the one whose
-// card is open, then the chosen draft, a pending send, or the newest busy task.
+// card or capsule is visible, then the chosen draft, a pending send, or the newest busy task.
 func (a *app) taskListening() string {
 	if a.panel.draft && a.panelVisible() && !a.tasks.sending {
 		return a.tasks.to
 	}
-	if item := a.task(a.panel.current); item != nil && a.panel.open && a.panelVisible() {
+	if item := a.task(a.panel.current); item != nil && a.panelVisible() && (a.panel.open || !a.tasks.sending && a.tasksUI.draft == "") {
 		return item.id
 	}
-	if a.tasks.to != "" && a.task(a.tasks.to) != nil && (a.tasksWatched() || strings.TrimSpace(a.tasksUI.draft) != "") {
+	if !a.tasks.sending && strings.TrimSpace(a.tasksUI.draft) != "" || a.tasksWatched() && a.task(a.tasks.to) != nil {
 		return a.tasks.to
 	}
 	if a.tasks.sendingTo != "" {

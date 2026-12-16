@@ -64,7 +64,7 @@ func taskAnswer(s string) taskAnswerViewState {
 }
 
 // taskStepWords says what a step does as a person would: a command by
-// what Harness said it is for; the command itself is under Details.
+// what Harness said it is for; approval requests show the full command separately.
 func taskStepWords(translator *i18n.Translator, step harness.Step, dir, home string) string {
 	if step.Tool != "bash" {
 		return taskStepText(translator, step, dir, home)

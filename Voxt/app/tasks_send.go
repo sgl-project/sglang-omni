@@ -229,7 +229,11 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			}
 			item.private = item.private || private || !a.prefs.Privacy.KeepHistory
 			a.panelSaid(item)
-			a.taskChanged(item, item.run.Snapshot())
+			snapshot := item.run.Snapshot()
+			if draft == "" && (item.snap.State == taskInterrupted || taskBegan(item.snap)) {
+				item.resumeStarted = snapshot.Started
+			}
+			a.taskChanged(item, snapshot)
 		})
 	})
 }

@@ -254,7 +254,7 @@ func TestTasksPageStops(t *testing.T) {
 		s.State, s.Ended, s.StoppedProcesses = harness.Stopped, time.Now(), true
 		s.Todos = []harness.Todo{{Text: "Read files", Status: "completed"}, {Text: "Number files", Status: "in_progress"}}
 	})
-	if !has(tt, "Stopped") || !hasExact(tt, "Plan progress: 1 of 2 steps completed. Background processes started this turn also stopped.") || hasExact(tt, "Copy") {
+	if !has(tt, "Stopped") || !hasExact(tt, "Background processes started this turn also stopped.") || hasExact(tt, "Copy") {
 		t.Errorf("stopped: %q", tt.Texts())
 	}
 	if !hasExact(tt, "Add instructions") {
@@ -263,6 +263,10 @@ func TestTasksPageStops(t *testing.T) {
 	click(t, tt, "Resume task")
 	if len(*runs) != 1 || run.said[1] != (fakeWords{"Go on from where you stopped.", ""}) {
 		t.Errorf("went on with %+v", run.said)
+	}
+	frames(tt)
+	if has(tt, run.said[1].words) || has(tt, "Plan progress") {
+		t.Fatal("generated instructions were shown as conversation")
 	}
 }
 

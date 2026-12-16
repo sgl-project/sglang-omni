@@ -126,7 +126,7 @@ func TestTaskCardVoice(t *testing.T) {
 	tt := hudTester(func(c *ui.Context) {
 		state := a.taskPanelModel(time.Now())
 		taskPanelView(c, &state, a.app, &a.tasksUI, a.taskPanelLook())
-	}, panelCardW+2*layout.Pad, panelCardMaxH+2*layout.Pad)
+	}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
 	tt.SetFocused(true)
 	checkCard := func() {
 		t.Helper()

@@ -121,8 +121,14 @@ func TestTaskProgress(t *testing.T) {
 	if v.StepOf != "Step 2 of 4" || v.Fraction != 0.25 || v.Now != "Sort" || v.Step != "Running a command: Run the tests" || v.StepTime != "0:32" || v.Progress != "I read it." {
 		t.Errorf("at work: %+v", v)
 	}
-	if v.DetailsLine != "Details · 2 steps" || !slices.Equal(v.Details, []string{"Reads a.txt", "Run the tests  ·  Runs go test ./..."}) {
+	if v.DetailsLine != "Details · 2 steps" || !slices.Equal(v.Details, []string{"Reads a.txt", "Run the tests"}) {
 		t.Errorf("details: %q, %q", v.DetailsLine, v.Details)
+	}
+	if v := cardOf(harness.Snapshot{Tokens: 141000}); v.DetailsLine != "" {
+		t.Fatal("token count offered empty details")
+	}
+	if v := cardOf(harness.Snapshot{Steps: []harness.Step{{Tool: "bash", Detail: "ls -la", Failed: true}}}); !slices.Equal(v.Details, []string{"Step failed: Shell command"}) {
+		t.Fatalf("unexpected command details %q", v.Details)
 	}
 	s.Steps = []harness.Step{{Tool: "read", Detail: "a"}, {Tool: "read", Detail: "b"}, {Tool: "read", Detail: "c"}}
 	s.Retrying = true

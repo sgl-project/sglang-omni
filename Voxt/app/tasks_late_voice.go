@@ -74,6 +74,16 @@ func (a *app) parkTaskSpeech(slot **waitingTaskDraft, text, selection string, ta
 	a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true})
 }
 
+// The idle panel already shows its input. Bind the editor on the first edit,
+// without taking the keyboard from the source application on a result.
+func (a *app) editTaskDraft(to string) {
+	a.clearEmptyTaskDraft()
+	if to != "" && a.panel.open && !a.panel.draft && a.panel.current == to && a.panelVisible() {
+		a.tasks.to, a.panel.draft = to, true
+		a.syncHotkeys()
+	}
+}
+
 func (a *app) clearEmptyTaskDraft() {
 	if strings.TrimSpace(a.tasksUI.draft) == "" {
 		a.showTaskDraft(waitingTaskDraft{})
@@ -109,9 +119,9 @@ func (a *app) switchTaskDraft(id string) bool {
 	if id == a.tasks.to {
 		return true
 	}
-	a.clearEmptyTaskDraft()
 	item := a.task(id)
 	if item == nil {
+		a.clearEmptyTaskDraft()
 		return true
 	}
 	// A follow-up can be redirected while the first task is still starting.

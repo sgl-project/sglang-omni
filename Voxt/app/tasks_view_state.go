@@ -49,6 +49,7 @@ type tasksViewState struct {
 
 // taskDraftViewState is the draft, as the page and the panel show it.
 type taskDraftViewState struct {
+	CanStop     bool            `json:"-"`
 	NewDraft    bool            `json:"new_draft,omitempty"`
 	LiveText    string          `json:"-"`
 	Voice       *cardVoiceState `json:"-"`

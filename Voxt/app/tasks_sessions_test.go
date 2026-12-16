@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -125,7 +126,11 @@ func TestTaskClearedSpeechSwitch(t *testing.T) {
 		t.Fatal("cleared new task blocked the numbered shortcut or retained context")
 	}
 	r.speak("also discard")
-	a.tasksUI.draft = ""
+	r.key(ui.Cmd, ui.KeyA)
+	r.key(0, ui.KeyBackspace)
+	if a.currentTaskDraft() != (waitingTaskDraft{}) {
+		t.Fatal("deleting all the words kept the selection or insertion target")
+	}
 	a.sessionShortcut(len(a.sessions())+1, false)
 	if a.panel.current != second.id || first.waitingDraft != nil || a.currentTaskDraft() != (waitingTaskDraft{}) {
 		t.Fatal("cleared follow-up became a parked draft")

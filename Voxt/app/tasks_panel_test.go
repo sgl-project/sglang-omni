@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -133,7 +132,7 @@ func TestTaskPanelDraft(t *testing.T) {
 	if !a.panelVisible() || !view.Open || !view.Drafting || !a.panel.keyed || a.shownPath() != "/home" {
 		t.Fatalf("draft: visible %v, view %+v, page %s", a.panelVisible(), view, a.shownPath())
 	}
-	if view.Draft.Selection == "" || !view.Draft.Ready || !r.has("⏎ Send · ⇧⏎ New line · Esc Later") {
+	if view.Draft.Selection == "" || !view.Draft.Ready || !r.has("⇧⏎ New line") {
 		t.Errorf("the draft: %+v, %q", view.Draft, r.tt.Texts())
 	}
 	r.key(0, ui.KeyEscape)
@@ -220,8 +219,7 @@ func TestTaskFolder(t *testing.T) {
 
 // TestTaskPanelSendsAndFolds: Enter turns the draft into the task's card
 // in place, started at the shortcut's press, and gives the keyboard back;
-// it folds to the capsule a moment after the first step, or after 4 s
-// with none, and the pointer opens it again.
+// only an explicit fold or reopen changes its shape.
 func TestTaskPanelSendsAndFolds(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
@@ -243,27 +241,19 @@ func TestTaskPanelSendsAndFolds(t *testing.T) {
 		s.Todos = []harness.Todo{{Text: "Read the notes", Status: "completed"}, {Text: "Rewrite them", Status: "in_progress"}, {Text: "Check", Status: "pending"}}
 		s.Steps = []harness.Step{{ID: "1", Tool: "read", Detail: "a.md", Done: true}}
 	})
-	r.wait(time.Second)
+	r.wait(time.Minute)
 	if !a.panel.open {
-		t.Error("folded too soon")
+		t.Error("work folded without a user action")
 	}
-	r.wait(time.Second)
-	if a.panel.open || !strings.HasPrefix(r.view().Capsule.Text, "Step 2 of 3 · 0:0") {
-		t.Errorf("not folded after the first step: open %v, capsule %+v", a.panel.open, r.view().Capsule)
-	}
+	a.panelFold()
 	a.panelHovered(true)
-	r.wait(400 * time.Millisecond)
-	if !a.panel.open || a.panel.keyed {
-		t.Errorf("hover: open %v, keyed %v", a.panel.open, a.panel.keyed)
+	r.wait(time.Minute)
+	if a.panel.open || !strings.HasPrefix(r.view().Capsule.Text, "Step 2 of 3") {
+		t.Fatal("hover opened the capsule or the capsule lost progress")
 	}
-	a.panelHovered(false)
-	r.wait(700 * time.Millisecond)
-	if a.panel.open {
-		t.Error("the card stayed open after the pointer left")
-	}
-	r.begin("check the mail")
-	if r.wait(4 * time.Second); a.panel.open {
-		t.Error("a task with nothing to show did not fold")
+	click(t, r.tt, r.view().Capsule.Text)
+	if !a.panel.open || a.panel.current != item.id {
+		t.Fatal("click did not reopen the folded task")
 	}
 }
 
@@ -291,9 +281,13 @@ func TestTaskPanelSpeaksToTheTaskAtWork(t *testing.T) {
 	if len(*r.runs) != 1 || run.said[2].words != "more friendly" || len(a.tasks.items) != 1 {
 		t.Errorf("after its turn: %d conversations, said %+v", len(*r.runs), run.said)
 	}
-	// Once the user is done with it, the words are a new task's.
+	// A folded task is still selected until the user starts a new one.
 	answer(a, item, "We are closed, see you soon!")
 	a.panelFold()
+	if a.taskListening() != item.id {
+		t.Fatal("fold switched the shortcut to a new task")
+	}
+	a.newPanelTask()
 	r.speak("check the mail")
 	if a.tasks.to != "" {
 		t.Errorf("a new task's words went to %q", a.tasks.to)
@@ -375,9 +369,7 @@ func TestTaskPanelQuestions(t *testing.T) {
 	}
 }
 
-// TestTaskPanelAnswer: when a turn is over the card opens once with the
-// answer; it folds after 8 s, to a dot after 30 s. r inserts while the
-// pointer is on it, into the app the task was spoken in, and it leaves.
+// The result stays in view. Hover enables insert in the original field.
 func TestTaskPanelAnswer(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
@@ -389,15 +381,7 @@ func TestTaskPanelAnswer(t *testing.T) {
 	if !view.Open || a.panel.keyed || !view.Card.CanInsert || view.Capsule.Text != "Result ready · Insert" || view.Capsule.Hint != "r" || !r.has("The first batch ships on 12 December.") {
 		t.Fatalf("the answer: %+v, %q", view, r.tt.Texts())
 	}
-	if r.wait(panelEndFold); a.panel.open {
-		t.Error("it did not fold after 8 s")
-	}
-	if r.wait(panelEndDot); !r.view().Capsule.Dot {
-		t.Error("no dot after 30 s")
-	}
-	r.tt.Move(layout.Pad+18, layout.Pad+18) // the pointer on the dot
-	frames(r.tt)
-	r.wait(400 * time.Millisecond)
+	r.wait(time.Minute)
 	r.tt.Move(layout.Pad+120, layout.Pad+60) // and on the card it opened to
 	frames(r.tt)
 	if !a.panelLetterKeys() {
@@ -422,55 +406,61 @@ func TestTaskPanelAnswer(t *testing.T) {
 	}
 }
 
-func TestTaskPanelFollowUpOpensDraft(t *testing.T) {
-	for _, tc := range []struct{ locale, label string }{{"en", "Follow up"}, {"zh-Hans", "继续对话"}} {
-		t.Run(tc.locale, func(t *testing.T) {
-			r := newPanelRig(t)
-			r.tt.SetSize(panelCardW+2*layout.Pad, panelCardMaxH+2*layout.Pad)
-			old := i18n.Locale()
-			t.Cleanup(func() { i18n.SetLocale(old) })
-			i18n.SetLocale(tc.locale)
-			item := r.begin("find the date")
-			answer(r.a, item, "12 December.")
-			frames(r.tt)
-			button, ok := r.tt.Find(tc.label)
-			if !ok || button.W <= 0 || button.X < layout.Pad || button.X+button.W > layout.Pad+panelCardW ||
-				button.Y+button.H > layout.Pad+panelCardMaxH {
-				t.Fatalf("follow-up button outside the panel: %+v, %q", button, r.tt.Texts())
-			}
-			click(t, r.tt, tc.label)
-			if !r.view().Drafting || r.a.tasks.to != item.id || len((*r.runs)[0].said) != 1 || r.a.sess.State.Live() {
-				t.Fatal("follow-up should open a draft for the same task without recording or sending")
-			}
-		})
-	}
-}
-
-// TestTaskPanelFoldsAfterThePointer: an answer's card the pointer only
-// passed over folds all the same.
-func TestTaskPanelFoldsAfterThePointer(t *testing.T) {
+func TestTaskPanelInlineFollowUp(t *testing.T) {
 	r := newPanelRig(t)
-	answer(r.a, r.begin("find the date"), "12 December.")
+	item := r.begin("find the date")
+	answer(r.a, item, "12 December.")
 	frames(r.tt)
-	r.wait(2 * time.Second)
-	r.tt.Move(layout.Pad+120, layout.Pad+60)
-	frames(r.tt)
-	r.wait(time.Second)
-	if !r.a.panel.hover {
-		t.Fatal("the pointer is not on the card")
+	if r.has("Follow up") || r.has("Resume task") {
+		t.Fatal("the card should already have an editor")
 	}
-	r.tt.Move(2, 2)
-	frames(r.tt)
-	if r.wait(time.Second); !r.a.panel.open {
-		t.Error("it folded before its 8 s")
+	mic, ok := r.tt.Find("Record")
+	if !ok {
+		t.Fatal("missing microphone below the editor")
 	}
-	if r.wait(panelEndFold); r.a.panel.open {
-		t.Error("it stays open")
+	r.tt.ClickAt(mic.X+10, mic.Y-25)
+	frames(r.tt)
+	r.tt.Type("which year?")
+	frames(r.tt)
+	if !r.view().Drafting || r.a.tasks.to != item.id || r.a.tasksUI.draft != "which year?" || len((*r.runs)[0].said) != 1 {
+		t.Fatal("typing did not start a follow-up on this card")
+	}
+	r.key(0, ui.KeyEnter)
+	if len(*r.runs) != 1 || len((*r.runs)[0].said) != 2 {
+		t.Fatal("follow-up was sent to a different task")
 	}
 }
 
-// TestTaskPanelSeveral: of two tasks the one that needs the user comes
-// first, in the capsule and among the tabs; the arrow goes to the other.
+func TestTaskPanelKeepsSelection(t *testing.T) {
+	r := newPanelRig(t)
+	first, second := r.begin("first"), r.begin("second")
+	answer(r.a, second, "done")
+	r.a.panelFold()
+	answer(r.a, first, "older result")
+	r.a.panelHovered(true)
+	r.wait(time.Minute)
+	if r.a.panel.open {
+		t.Fatal("hover or an older result reopened the panel")
+	}
+	r.a.reopenTaskPanel()
+	if !r.a.panel.open || r.a.panel.current != second.id {
+		t.Fatal("the wrong task reopened")
+	}
+	frames(r.tt)
+	click(t, r.tt, "New task")
+	if !r.a.panel.draft || r.a.taskListening() != "" {
+		t.Fatal("new task reused the old conversation")
+	}
+	r.speak("fresh draft")
+	r.a.panelFold()
+	r.change(first, func(s *harness.Snapshot) { s.State = harness.Working })
+	r.speak("more")
+	if r.a.tasks.to != "" || r.a.tasksUI.draft != "fresh draft\nmore" {
+		t.Fatal("background work took over the folded new draft")
+	}
+}
+
+// Changing status keeps tabs in place.
 func TestTaskPanelSeveral(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
@@ -479,13 +469,16 @@ func TestTaskPanelSeveral(t *testing.T) {
 		s.State, s.Asks = harness.Asking, []harness.Ask{{ID: "1", Questions: []harness.Question{{ID: "who", Text: "Who is it for?"}}}}
 	})
 	view := r.view()
-	if view.Capsule.Text != "2 tasks · 1 needs you" || len(view.Tabs) != 2 || view.Tabs[0].ID != second.id || view.Card.ID != second.id {
+	if view.Capsule.Text != "2 tasks · 1 needs you" || len(view.Tabs) != 2 || view.Tabs[0].ID != first.id || view.Card.ID != second.id {
 		t.Fatalf("two tasks: %+v, tabs %+v", view.Capsule, view.Tabs)
 	}
 	a.panelTaskKey()
 	frames(r.tt)
-	if r.key(0, ui.KeyRight); a.panel.current != first.id {
-		t.Errorf("→ did not go to the next tab: %q", a.panel.current)
+	if r.key(0, ui.KeyLeft); a.panel.current != first.id {
+		t.Errorf("← did not go to the previous tab: %q", a.panel.current)
+	}
+	if a.panelTaskKey() || a.taskListening() != first.id {
+		t.Fatal("a background question redirected the shortcut")
 	}
 }
 
@@ -522,7 +515,7 @@ func TestTaskPanelGivesWay(t *testing.T) {
 // scrolls in the middle; its buttons stay in the card, in sight, under it.
 func TestTaskPanelLongRequestKeepsItsButtons(t *testing.T) {
 	r := newPanelRig(t)
-	r.tt.SetSize(panelCardW+2*layout.Pad, panelCardMaxH+200)
+	r.tt.SetSize(panelCardW+2*layout.Pad, panelCardH+200)
 	item := r.begin("plan the trip")
 	long := strings.Repeat("A long description of this choice, so that the card grows. ", 4)
 	var questions []harness.Question
@@ -538,7 +531,7 @@ func TestTaskPanelLongRequestKeepsItsButtons(t *testing.T) {
 	})
 	frames(r.tt)
 	send, ok := r.tt.Find("Don't answer")
-	cardBottom := float32(layout.Pad + panelCardMaxH)
+	cardBottom := float32(layout.Pad + panelCardH)
 	if !ok || send.Y+send.H > cardBottom || send.Y < float32(layout.Pad) {
 		t.Fatalf("the buttons are out of the card: %+v (card ends at %v)", send, cardBottom)
 	}
@@ -550,7 +543,7 @@ func TestTaskPanelLongRequestKeepsItsButtons(t *testing.T) {
 // TestTaskPanelLeftRunning: service controls stay visible under a long answer.
 func TestTaskPanelLeftRunning(t *testing.T) {
 	r := newPanelRig(t)
-	r.tt.SetSize(panelCardW+2*layout.Pad, panelCardMaxH+200)
+	r.tt.SetSize(panelCardW+2*layout.Pad, panelCardH+200)
 	item := r.begin("serve the page")
 	(*r.runs)[0].services = []harness.Service{{Name: "node", PID: 4101}, {Name: "python", PID: 4102}}
 	r.change(item, func(s *harness.Snapshot) {
@@ -558,7 +551,7 @@ func TestTaskPanelLeftRunning(t *testing.T) {
 	})
 	frames(r.tt)
 	stop, ok := r.tt.Find("Stop process 4102")
-	if buttons, _ := r.tt.Find("Copy"); !ok || stop.Y+stop.H > buttons.Y || buttons.Y+buttons.H > float32(layout.Pad+panelCardMaxH) {
+	if buttons, _ := r.tt.Find("Copy"); !ok || stop.Y+stop.H > buttons.Y || buttons.Y+buttons.H > float32(layout.Pad+panelCardH) {
 		t.Errorf("out of sight: Stop %+v (%v), the buttons %+v", stop, ok, buttons)
 	}
 }
@@ -568,7 +561,7 @@ func TestTaskPanelLeftRunning(t *testing.T) {
 // and stays there.
 func TestTaskPanelShowsTheLastTurn(t *testing.T) {
 	r := newPanelRig(t)
-	r.tt.SetSize(panelCardW+2*layout.Pad, panelCardMaxH+200)
+	r.tt.SetSize(panelCardW+2*layout.Pad, panelCardH+200)
 	item := r.begin("plan the trip")
 	for i := range 6 {
 		r.change(item, func(s *harness.Snapshot) {
@@ -615,12 +608,19 @@ func TestTaskPanelCapsuleWiderThanItsWindow(t *testing.T) {
 func TestTaskPanelKeepsBothSizes(t *testing.T) {
 	a, _, _ := newTasksApp(t)
 	a.panel.open = true
-	a.panelMeasured(true, panelCardW, 330)
+	a.panel.win.area = mygo.Rectangle{Width: 1500, Height: 1000}
+	before := a.panelFrame()
+	a.resizeTaskCard(cardEdgeTop|cardEdgeLeft, -80, -60)
+	after := a.panelFrame()
+	if after.Width != before.Width+80 || after.Height != before.Height+60 || after.X+after.Width != before.X+before.Width || after.Y+after.Height != before.Y+before.Height {
+		t.Fatalf("resize moved the opposite corner: %+v -> %+v", before, after)
+	}
+	a.endTaskResize()
 	a.panel.open = false
-	a.panelMeasured(false, 224, panelCapsuleH)
+	a.measureTaskCapsule(224, panelCapsuleH)
 	a.panel.open = true
-	if _, h := a.panelFace(); h != 330 {
-		t.Errorf("reopened card height = %d, want 330", h)
+	if got := a.panelFrame(); got != after {
+		t.Fatalf("reopened card = %+v, want %+v", got, after)
 	}
 	a.panel.open = false
 	if w, _ := a.panelFace(); w != 224 {
@@ -649,5 +649,18 @@ func TestTaskPanelStillPointerAfterResize(t *testing.T) {
 	a.panelHovered(false)
 	if a.panel.hover {
 		t.Error("window padding counts as part of the card")
+	}
+}
+
+func TestTaskPanelScroll(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("long answer")
+	frame := r.a.panelFrame()
+	answer(r.a, item, strings.Repeat("A line in the answer.\n", 120))
+	frames(r.tt)
+	r.tt.Scroll(150, 215, 0, 250)
+	frames(r.tt)
+	if r.a.tasksUI.panelScroll.Y <= 0 || r.a.panelFrame() != frame {
+		t.Fatal("long answer did not scroll in a stable frame")
 	}
 }

@@ -116,7 +116,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		}
 		view := taskTurnViewState{Said: strings.Join(turn.Words, "\n"), taskAnswerViewState: taskAnswer(turn.Result)}
 		if turn.NoDiff {
-			view.Note = translator.T("Model reply · No changes detected in the task folder")
+			view.Note = translator.T("No changes detected in the task folder")
 		}
 		if view != (taskTurnViewState{}) {
 			task.Turns = append(task.Turns, view)
@@ -130,9 +130,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.taskAnswerViewState = taskAnswer(s.Result)
 		if in.NoDiff && len(in.Files) == 0 {
 			task.Status = translator.T("Model reply")
-			task.Note = translator.T("Model reply · No changes detected in the task folder")
-		} else if len(s.Steps) > 0 || len(in.Files) > 0 {
-			task.Note = translator.T("Model reply")
+			task.Note = translator.T("No changes detected in the task folder")
 		}
 	case s.State == harness.Stopped || s.State == taskInterrupted:
 		task.Lead = taskText(s.Result) // where it got to
@@ -244,16 +242,24 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	if s.Background > 0 {
 		task.Progress = translator.N(s.Background, "%d command still runs.", "%d commands still run.", s.Background)
 	}
-	prev := ""
 	for _, step := range s.Steps {
-		text := plainText(taskStepText(translator, step, in.Dir, in.Home))
-		if d := oneLine(stepArgs(step).Description); d != "" {
-			text = plainText(d) + "  ·  " + text
+		var text string
+		if step.Tool == "bash" {
+			if d := oneLine(stepArgs(step).Description); d != "" {
+				text = d
+			} else {
+				text = translator.T("Shell command")
+			}
+		} else {
+			text = taskStepText(translator, step, in.Dir, in.Home)
 		}
-		if text != prev { // the same step tried again shows once
-			task.Details = append(task.Details, text)
+		if step.Failed {
+			text = translator.T("Step failed: %s", text)
 		}
-		prev = text
+		task.Details = append(task.Details, plainText(text))
+	}
+	if len(task.Details) == 0 && len(task.Todos) == 0 {
+		return
 	}
 	parts := []string{translator.T("Details")}
 	if n := len(s.Steps); n > 0 {
@@ -265,9 +271,7 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	if s.Tokens > 0 {
 		parts = append(parts, translator.T("%s tokens", taskCount(s.Tokens)))
 	}
-	if len(parts) > 1 || len(task.Todos) > 0 {
-		task.DetailsLine = strings.Join(parts, " · ")
-	}
+	task.DetailsLine = strings.Join(parts, " · ")
 }
 
 // taskFailure is why a task failed, in words, with the one button that

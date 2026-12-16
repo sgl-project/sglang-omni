@@ -98,7 +98,7 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 	if task.Note != "" {
 		ui.Text(c, task.Note).FontSize(12.5).TextColor(k.Text2).Selectable() // what is missing, above what it did
 	}
-	taskAnswerBlock(c, &task.taskAnswerViewState, k.Text, 0)
+	taskAnswerBlock(c, &task.taskAnswerViewState, k.Text)
 	taskFixLine(c, "problem", task.ID, task.Problem, actions)
 	if len(task.Asks) == 0 {
 		taskProgressBlock(c, task, local)
@@ -107,8 +107,8 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 }
 
 // taskAnswerBlock is an answer: what it gives to use in a box of its own,
-// of so many lines (0: all), between the words around it.
-func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color, lines int) {
+// between the words around it.
+func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color) {
 	if answer.Lead != "" {
 		ui.Text(c, answer.Lead).TextColor(color).Selectable()
 	}
@@ -116,9 +116,6 @@ func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color,
 		give := ui.Text(c.Key("give"), answer.Give).Padding(10, 12).Radius(8).Background(tok(c.Theme()).Text3.Alpha(0.12)).Selectable()
 		if answer.Code {
 			give.Font("monospace").FontSize(12)
-		}
-		if lines > 0 {
-			give.MaxLines(lines).Ellipsis("…")
 		}
 	}
 	if answer.Rest != "" {
@@ -137,7 +134,7 @@ func taskEarlier(c *ui.Context, turn *taskTurnViewState) {
 		if turn.Note != "" {
 			ui.Text(c, turn.Note).FontSize(12.5).TextColor(k.Text2).Selectable()
 		}
-		taskAnswerBlock(c, &turn.taskAnswerViewState, k.Text2, 12)
+		taskAnswerBlock(c, &turn.taskAnswerViewState, k.Text2)
 	})
 }
 
@@ -156,7 +153,7 @@ func taskCardFoot(c *ui.Context, task *taskViewState, draft *taskDraftViewState,
 	}
 	if draft.To != task.ID {
 		if len(task.Asks) == 0 {
-			taskButtons(c, task, actions, local, draft.Voice, keys)
+			taskButtons(c, task, actions, local, false, keys)
 		}
 		return
 	}
@@ -200,7 +197,7 @@ func taskServicesBlock(c *ui.Context, task *taskViewState, actions tasksActions)
 }
 
 // Keyboard actions require focus, except r and c while the pointer is on the panel.
-func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, voice *cardVoiceState, keys bool) {
+func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, composer, keys bool) {
 	followUp := i18n.T("Follow up")
 	if task.HasDraft {
 		followUp = i18n.T("Review draft")
@@ -211,10 +208,6 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		if task.Running {
 			if task.Tone == toneStop {
 				return // it stops
-			}
-			if voice != nil && !task.HasDraft && cardMicrophone(c, voice, i18n.T("Record"), i18n.T("Stop recording")) {
-				actions.talkToTask(task.ID)
-				actions.taskMicrophone()
 			}
 			if ui.Button(c.Key("say"), followUp).Clicked() {
 				actions.talkToTask(task.ID)
@@ -257,7 +250,7 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		}
 		button("continue", i18n.T("Resume task"), "", task.CanContinue, func() { actions.continueTask(task.ID) })
 		say := func(shown bool) {
-			button("say", followUp, "", shown, func() { actions.talkToTask(task.ID) })
+			button("say", followUp, "", shown && !composer, func() { actions.talkToTask(task.ID) })
 		}
 		say(task.Reports)
 		button("insert", i18n.T("Insert"), "r", task.CanInsert, func() { actions.insertTaskAnswer(task.ID) }, ui.KeyR, ui.KeyEnter)
@@ -317,7 +310,7 @@ func taskProgressBlock(c *ui.Context, task *taskViewState, local *tasksLocalUI) 
 				})
 			}
 			for i, step := range task.Details {
-				ui.Text(c.Key("detail-"+strconv.Itoa(i)), step).Font("monospace").FontSize(11).TextColor(k.Text3).MaxLines(2).Ellipsis("…").Selectable()
+				ui.Text(c.Key("detail-"+strconv.Itoa(i)), step).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").Selectable()
 			}
 		})
 	})

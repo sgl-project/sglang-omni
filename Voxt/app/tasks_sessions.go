@@ -100,8 +100,7 @@ func (a *app) panelShowTask(id string) {
 			a.tasks.to = id
 		}
 	}
-	p.seq++
-	p.selected, p.open, p.pinned, p.keyed = true, true, true, true
+	p.selected, p.open, p.keyed = true, true, true
 	p.current, p.draft, p.question = id, draft, 0
 	a.tasksUI.focusDraft = draft
 	a.overlaySync()

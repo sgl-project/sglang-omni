@@ -4,8 +4,7 @@ package main
 // windows of launchers are, so it floats over every app and full screen,
 // takes the keyboard without bringing Voxt in front, and gives it back to
 // the app in front when it lets go. It sits where Voxt's overlay shows,
-// moved as far as the user dragged the answer card or the panel, and is
-// as large as what it shows: its face reports its size (panelMeasured).
+// moved as far as the user dragged the answer card or the panel, and keeps the size the user chose.
 
 import (
 	"time"
@@ -16,23 +15,20 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
-// The panel's face: a card as wide as panelCardW, at most panelCardMaxH
-// high; a capsule panelCapsuleH high, its width the text's.
 const (
-	panelCardW     = 360
-	panelCardMaxH  = 480
-	panelCapsuleH  = 36
-	panelCapsuleW  = 300 // at most
-	panelGuessCard = 180 // a card's height before its face measured it
+	panelCardW    = 360
+	panelCardH    = 480
+	panelCapsuleH = 36
+	panelCapsuleW = 300 // at most
 )
 
 type taskPanelWindow struct {
-	w           *mygo.Window
-	shown, key  bool
-	frame, area mygo.Rectangle
-	// note (Xinhao Tan): the card's and the capsule's measured sizes stay apart, so a fold keeps the card's and the next open needs no guess.
-	cardW, cardH, capsuleW, capsuleH int
-	style                            mygo.VibrancyStyle
+	w                  *mygo.Window
+	shown, key         bool
+	frame, area        mygo.Rectangle
+	resize             cardResize
+	capsuleW, capsuleH int
+	style              mygo.VibrancyStyle
 }
 
 // panelVisible says whether the panel shows now.
@@ -60,7 +56,7 @@ func (a *app) syncTaskPanel() {
 	}
 	if pw.w == nil {
 		content := taskPanelContent(func() taskPanelViewState { return a.taskPanelModel(time.Now()) }, a, &a.tasksUI, a.taskPanelLook)
-		options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelGuessCard+2*layout.Pad, content)
+		options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
 		options.Panel = true
 		options.Vibrancy = mygo.VibrancyHUD
 		pw.w = mygo.NewWindow(options)
@@ -103,18 +99,23 @@ func (a *app) syncTaskPanel() {
 }
 
 func (a *app) taskPanelLook() taskPanelLook {
-	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelGuessCard),
+	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
 		Alpha: layout.FaceAlpha(a.prefs.Overlay), Motion: a.overlayMotion()}
 }
 
-// panelFace is the face's size now: as measured for what shows, or a guess.
 func (a *app) panelFace() (int, int) {
 	pw := &a.panel.win
 	switch {
-	case a.panel.open && pw.cardW > 0:
-		return pw.cardW, pw.cardH
 	case a.panel.open:
-		return panelCardW, panelGuessCard
+		card := taskCardWindow{a}
+		frame := a.prefs.Features.CardFrames[card.sizeKey()]
+		if pw.resize.edges != 0 {
+			frame = pw.resize.frame
+		} else if frame.W == 0 || frame.H == 0 {
+			frame.W, frame.H = panelCardW, panelCardH
+		}
+		minW, minH := card.minFace()
+		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:
@@ -129,22 +130,19 @@ func (a *app) panelFrame() mygo.Rectangle {
 	w, h := a.panelFace()
 	frame := layout.Frame(pw.area, a.prefs.Overlay, w, h)
 	frame.X, frame.Y = frame.X+a.ov.cardDragged.x, frame.Y+a.ov.cardDragged.y
+	if pw.resize.edges != 0 && a.panel.open {
+		frame = pw.resize.resizedFrame(frame)
+	}
 	return a.onScreen(frame, pw.area)
 }
 
-// panelMeasured is the face's size as drawn: the window follows it.
-func (a *app) panelMeasured(open bool, w, h float32) {
+func (a *app) measureTaskCapsule(w, h float32) {
 	pw := &a.panel.win
-	fw, fh := int(w+0.5), min(int(h+0.5), panelCardMaxH)
-	width, height := &pw.capsuleW, &pw.capsuleH
-	if open {
-		width, height = &pw.cardW, &pw.cardH
-	} else {
-	}
-	if open != a.panel.open || fw <= 0 || fh <= 0 || fw == *width && fh == *height {
+	fw, fh := int(w+0.5), int(h+0.5)
+	if a.panel.open || fw <= 0 || fh <= 0 || fw == pw.capsuleW && fh == pw.capsuleH {
 		return
 	}
-	*width, *height = fw, fh
+	pw.capsuleW, pw.capsuleH = fw, fh
 	a.post(a.syncTaskPanel)
 }
 
@@ -152,7 +150,7 @@ func (a *app) panelMeasured(open bool, w, h float32) {
 // card takes too: one place for Voxt's cards.
 func (a *app) panelMoved() {
 	pw := &a.panel.win
-	if pw.w == nil || !pw.shown {
+	if pw.w == nil || !pw.shown || pw.resize.edges != 0 {
 		return
 	}
 	bounds := pw.w.ContentBounds()
@@ -160,16 +158,14 @@ func (a *app) panelMoved() {
 		return // its own move
 	}
 	pw.area = mygo.Screen.DisplayMatching(bounds).WorkArea
-	w, h := a.panelFace()
-	anchor := layout.Frame(pw.area, a.prefs.Overlay, w, h)
-	a.ov.cardDragged.x, a.ov.cardDragged.y, a.ov.cardDraggedSet = bounds.X-anchor.X, bounds.Y-anchor.Y, true
+	taskCardWindow{a}.placed(bounds)
 	pw.frame.X, pw.frame.Y = bounds.X, bounds.Y
 }
 
 // panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a
 // card with an answer, as for the answer card (wall 146).
 func (a *app) panelLetterKeys() bool {
-	if !a.panel.hover || !a.panel.open || a.panel.draft || !a.panelVisible() {
+	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || !a.panelVisible() {
 		return false
 	}
 	item := a.task(a.panel.current)

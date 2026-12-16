@@ -15,7 +15,7 @@ import (
 type tasksActions interface {
 	// The draft.
 	reviewNewTask()
-	clearEmptyTaskDraft()
+	editTaskDraft(to string)
 	sendTask()
 	talkToTask(id string)
 	taskMicrophone()
@@ -67,6 +67,8 @@ type tasksLocalUI struct {
 	// panelScroll is the panel's card's, and panelAt what it was last
 	// brought to the turn of now for.
 	sessions    answerCardUI
+	reveal      string
+	resizing    bool
 	panelScroll ui.ScrollState
 	panelAt     taskPanelAt
 }
@@ -143,7 +145,12 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 // taskCard is a task whole, with the page's own actions at its corner.
 func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
-	card(c.Key("task-" + task.ID)).Children(func() {
+	row := card(c.Key("task-" + task.ID))
+	if local.reveal == task.ID {
+		row.ScrollIntoView()
+		local.reveal = ""
+	}
+	row.Children(func() {
 		ui.Row(c.Key("head")).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
 			ui.Column(c).Gap(px(t, 4)).Grow(1).MinWidth(0).Children(func() { taskCardHead(c, task) })
 			if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {

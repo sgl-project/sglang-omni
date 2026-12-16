@@ -58,17 +58,15 @@ type savedTask struct {
 
 // record keeps the latest turn, including updates queued when Voxt closes.
 func (item *taskItem) record(snap harness.Snapshot) {
-	if snap.State == harness.Stopped {
-		if done := snap.CompletedTodos(); done > 0 {
-			snap.Result = i18n.T("Plan progress: %d of %d steps completed.", done, len(snap.Todos))
-		}
-		if snap.StoppedProcesses {
-			snap.Result = strings.TrimSpace(snap.Result + " " + i18n.T("Background processes started this turn also stopped."))
-		}
+	if !item.resumeStarted.IsZero() && item.resumeStarted.Equal(snap.Started) && len(snap.Words) > 0 {
+		snap.Words = snap.Words[1:]
+	}
+	if snap.State == harness.Stopped && snap.StoppedProcesses {
+		snap.Result = strings.TrimSpace(snap.Result + " " + i18n.T("Background processes started this turn also stopped."))
 	}
 	old := item.snap
 	again := !taskBegan(old) && strings.Join(old.Words, "\n") == strings.Join(snap.Words, "\n") // continueTask
-	if !snap.Started.Equal(old.Started) && len(old.Words) > 0 && !again {                       // the next turn began
+	if !snap.Started.Equal(old.Started) && (len(old.Words) > 0 || old.Result != "") && !again { // the next turn began
 		item.turns = append(item.turns, taskTurn{Words: old.Words, Result: old.Result, NoDiff: item.noDiff})
 	}
 	if !snap.Started.Equal(old.Started) {
