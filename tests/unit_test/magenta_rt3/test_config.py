@@ -4,8 +4,11 @@ import inspect
 import pytest
 
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.resolver import ConfigResolver
 from sglang_omni.config.runtime import resolve_stage_factory_args
+from sglang_omni.config.sources import patches_from_dotted_cli
 from sglang_omni.models.magenta_rt3.config import (
+    GATHER_WINDOW_MS,
     GENERATE_STAGE,
     INGEST_STAGE,
     MAX_STREAMS,
@@ -65,7 +68,7 @@ def test_offline_factories_take_the_batch_size():
     }
 
 
-def test_session_factories_take_max_sessions():
+def test_session_factories_take_max_sessions_and_the_gather_window():
     config = MagentaRT3SessionPipelineConfig(model_path="model", max_sessions=3)
     assert factory_arguments(config, INGEST_STAGE) == {
         "model_path": "model",
@@ -75,5 +78,17 @@ def test_session_factories_take_max_sessions():
     assert factory_arguments(config, SESSION_GENERATE_STAGE) == {
         "model_path": "model",
         "max_open_sessions": 3,
+        "gather_window_ms": GATHER_WINDOW_MS,
         "gpu_id": 0,
     }
+
+
+def test_the_gather_window_flag_reaches_the_factory_as_milliseconds():
+    config = MagentaRT3SessionPipelineConfig(model_path="model")
+    patches = patches_from_dotted_cli(
+        [(f"{SESSION_GENERATE_STAGE}.factory.gather_window_ms", "2.5")], config
+    )
+    resolved = ConfigResolver(config).resolve(patches).config
+    assert (
+        factory_arguments(resolved, SESSION_GENERATE_STAGE)["gather_window_ms"] == 2.5
+    )

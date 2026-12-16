@@ -127,7 +127,7 @@ class Session:
 @pytest.fixture
 def hooks():
     return IngestHooks(StyleResolver(FakeMusicCoCa())), MagentaRT3Hooks(
-        create_engine(max_rows=2)
+        create_engine(max_rows=2), gather_window_ms=0.0
     )
 
 

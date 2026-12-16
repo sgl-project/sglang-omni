@@ -110,6 +110,7 @@ def create_session_generate_executor(
     model_path: str,
     *,
     max_open_sessions: int,
+    gather_window_ms: float,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
@@ -118,7 +119,8 @@ def create_session_generate_executor(
     use_reference_kernels(device)
     engine = load_engine(model_path, max_rows=max_open_sessions, device=device)
     return SessionScheduler(
-        MagentaRT3Hooks(engine), max_open_sessions=max_open_sessions
+        MagentaRT3Hooks(engine, gather_window_ms=gather_window_ms),
+        max_open_sessions=max_open_sessions,
     )
 
 

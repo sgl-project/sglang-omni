@@ -154,7 +154,7 @@ def test_a_live_session_returns_exactly_the_offline_stream_output():
         create_engine(max_rows=2), [offline_payload(waveform, "stream")]
     )
     ingest = IngestHooks(StyleResolver(FakeMusicCoCa()))
-    generate = MagentaRT3Hooks(create_engine(max_rows=2))
+    generate = MagentaRT3Hooks(create_engine(max_rows=2), gather_window_ms=0.0)
     identity = SessionIdentity("live")
     request = OmniRequest(
         inputs=None,

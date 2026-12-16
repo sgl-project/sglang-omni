@@ -209,8 +209,11 @@ class MagentaRT3Hooks(BatchedSessionHooks):
     closes; the other sessions' rows are never part of the step.
     """
 
-    def __init__(self, engine: MagentaRT3StreamEngine) -> None:
+    def __init__(
+        self, engine: MagentaRT3StreamEngine, *, gather_window_ms: float
+    ) -> None:
         self.engine = engine
+        self.gather_window_ms = gather_window_ms
         self.states: dict[SessionIdentity, GenerationState] = {}
 
     @torch.inference_mode()

@@ -27,6 +27,8 @@ SESSION_GENERATE_STAGE = "mrt3"
 FRAMES_PER_UNIT = 1
 # Note (Junnan Li): The most streams one H100 keeps with unit round trip p99 under one 40 ms frame and no input backlog on this serving layout.
 MAX_STREAMS = 4
+# Note (Yucheng Hu): A wait shorter than one frame step costs less than the extra step a late session's unit would run alone; 10 ms kept four barrier-aligned streams in one step per frame on RTX PRO 4500.
+GATHER_WINDOW_MS = 10.0
 
 
 class MagentaRT3GenerateFactoryArgs(FactoryArgs):
@@ -38,6 +40,19 @@ class MagentaRT3GenerateFactoryArgs(FactoryArgs):
 class MagentaRT3GenerateStageConfig(StageConfig):
     factory: MagentaRT3GenerateFactoryArgs = Field(
         default_factory=MagentaRT3GenerateFactoryArgs
+    )
+
+
+class MagentaRT3SessionGenerateFactoryArgs(FactoryArgs):
+    """Open sessions stepped together, one unit of each per frame."""
+
+    gather_window_ms: float = Field(default=GATHER_WINDOW_MS, ge=0)
+    "How long an idle stage waits for the other open sessions' units to step them together; 0 steps what is ready."
+
+
+class MagentaRT3SessionGenerateStageConfig(StageConfig):
+    factory: MagentaRT3SessionGenerateFactoryArgs = Field(
+        default_factory=MagentaRT3SessionGenerateFactoryArgs
     )
 
 
@@ -69,7 +84,7 @@ def magenta_rt3_session_stages_factory() -> list[StageConfig]:
             gpu=0,
             next=SESSION_GENERATE_STAGE,
         ),
-        StageConfig(
+        MagentaRT3SessionGenerateStageConfig(
             name=SESSION_GENERATE_STAGE,
             process=SESSION_GENERATE_STAGE,
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_generate_executor",
@@ -99,7 +114,9 @@ class MagentaRT3SessionPipelineConfig(MagentaRT3PipelineConfig):
         "sglang_omni.models.magenta_rt3.realtime.create_realtime_deployment"
     )
     is_realtime_only: ClassVar[bool] = True
-    stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {}
+    stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
+        SESSION_GENERATE_STAGE: MagentaRT3SessionGenerateStageConfig
+    }
 
     max_sessions: int = Field(default=MAX_STREAMS, ge=1)
     stages: list[StageConfig] = Field(
