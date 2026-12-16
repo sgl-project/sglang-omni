@@ -188,7 +188,7 @@ No transport makes a stream producer wait for its consumer. A relay acknowledges
 - At the limit, the producing scheduler launches no work and keeps reading its inbox. Messages still in its outbox count as unconsumed.
 - An aborted or failed request stops counting at once. A request the producer has finished keeps counting until its chunks are taken.
 
-The count can pass the limit by what one scheduler step emits plus one outbox drain batch. Chunks are counted, not bytes, so the right limit depends on the edge's chunk size and is set per model.
+The count can pass the limit by what the scheduler emits after its last check plus one outbox drain batch. That is one step in the normal loop and two in the async decode loop, which launches a step before it reads the one before. Chunks are counted, not bytes, so the right limit depends on the edge's chunk size and is set per model.
 
 A limit needs a producing scheduler that can wait (`OmniScheduler` in its normal and async decode loops) and a consuming scheduler that reports (`StreamingSimpleScheduler` and its subclasses, which report when a chunk leaves the inbox). A limit that cannot be honoured is refused, when the config is validated or when the stage starts: a scheduler that cannot do its part, and overlap scheduling or tensor parallelism on the producer. Process replicas are the exception, because any GPU process can be replicated at launch: on an edge with a replicated stage at either end the limit is not applied, the runner logs a warning, and the edge runs as it does without a limit.
 

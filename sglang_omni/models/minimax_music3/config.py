@@ -23,7 +23,7 @@ from sglang_omni.scheduling.stage_residency import offload_environment
 from .constants import DEFAULT_DIT_CFG_SCALE, DEFAULT_DIT_STEPS
 
 _PKG = "sglang_omni.models.minimax_music3"
-# note (Minyi Tang): one window is 12.5 MiB of device memory that stays allocated until the DiT takes it, and the DiT takes about one a second, so 32 keeps it supplied while holding 400 MiB.
+# note (Minyi Tang): one window is 12.5 MiB of device memory that stays allocated until the DiT takes it, and the DiT takes about one a second, so 32 keeps it supplied. The two steps in flight at the limit still deliver their windows, so more can wait: 46 windows, 575 MiB, was the most measured with 16 requests.
 AR_MAX_UNCONSUMED_WINDOWS = 32
 
 
