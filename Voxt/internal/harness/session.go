@@ -180,13 +180,15 @@ func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error
 	}
 	s.dropLocked(i)
 	s.doLocked(func() {
-		if choice, permissionAsk := result.(permission); permissionAsk && choice == allowed(true) && s.cfg.Approve {
+		if choice, permissionAsk := result.(permission); permissionAsk && s.cfg.Approve {
 			if _, open := s.asks[id]; !open || s.Snapshot().State == Stopping {
 				return
 			}
-			if err := s.backupApproved(a.Step); err != nil {
-				s.backupErr = &turnError{ReasonVersion, err.Error()}
-				result = allowed(false)
+			if choice == allowed(true) {
+				if err := s.backupApproved(a.Step); err != nil {
+					s.backupErr = &turnError{ReasonVersion, err.Error()}
+					result = allowed(false)
+				}
 			}
 			if s.Snapshot().State == Stopping {
 				return

@@ -62,6 +62,11 @@ func TestApprovedEditBackup(t *testing.T) {
 
 // A click queued just before Stop must not copy a file or let the edit through.
 func TestStopWhileApprovalIsQueued(t *testing.T) {
+	t.Run("allow", func(t *testing.T) { stopQueuedDecision(t, true) })
+	t.Run("deny", func(t *testing.T) { stopQueuedDecision(t, false) })
+}
+
+func stopQueuedDecision(t *testing.T, allow bool) {
 	s := fake(t, func(c *Config) { c.Approve = true })
 	path := filepath.Join(t.TempDir(), "pending.txt")
 	if err := os.WriteFile(path, []byte("pending"), 0600); err != nil {
@@ -71,7 +76,7 @@ func TestStopWhileApprovalIsQueued(t *testing.T) {
 	ask := until(t, s, "permission", func(n Snapshot) bool { return n.State == Asking }).Asks[0].ID
 	gate := make(chan struct{})
 	s.do(func() { <-gate })
-	first := s.Allow(ask, true)
+	first := s.Allow(ask, allow)
 	second := s.Allow(ask, true)
 	s.Stop()
 	close(gate)
@@ -80,7 +85,7 @@ func TestStopWhileApprovalIsQueued(t *testing.T) {
 	}
 	n := until(t, s, "stopped", rested)
 	if _, err := os.Stat(filepath.Join(s.cfg.Home, "Versions")); !os.IsNotExist(err) || n.State != Stopped || len(n.Said) > 0 {
-		t.Fatalf("late approval: %v, %+v", err, n)
+		t.Fatalf("late decision: %v, %+v", err, n)
 	}
 }
 
