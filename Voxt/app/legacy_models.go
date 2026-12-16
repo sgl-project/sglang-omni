@@ -183,29 +183,80 @@ func linkModelFiles(src, dst string, mod models.Model) (bytes int64, err error) 
 	repoDir := filepath.Dir(filepath.Dir(dst))
 	for _, f := range mod.Files {
 		from := filepath.Join(src, filepath.FromSlash(f.Path))
-		blob := filepath.Join(repoDir, "blobs", f.SHA256)
-		if err := os.MkdirAll(filepath.Dir(blob), 0o755); err != nil {
-			return 0, err
-		}
-		os.Remove(blob)
-		if err := os.Link(from, blob); err != nil {
-			if err := copyFile(from, blob); err != nil {
+		source := from
+		if f.SHA256 != "" {
+			blob := filepath.Join(repoDir, "blobs", f.SHA256)
+			if err := ensureBlob(from, blob, f); err != nil {
 				return 0, err
 			}
+			source = blob
 		}
 		to := filepath.Join(dst, filepath.FromSlash(f.Path))
-		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		if err := stageFile(source, to); err != nil {
 			return 0, err
-		}
-		os.Remove(to)
-		if err := os.Link(blob, to); err != nil {
-			if err := copyFile(blob, to); err != nil {
-				return 0, err
-			}
 		}
 		bytes += f.Size
 	}
 	return bytes, nil
+}
+
+func ensureBlob(from, blob string, f models.File) error {
+	if blobMatches(blob, f) {
+		return nil
+	}
+	return stageFile(from, blob)
+}
+
+func blobMatches(blob string, f models.File) bool {
+	if f.SHA256 == "" {
+		return false
+	}
+	st, err := os.Lstat(blob)
+	if err != nil || !st.Mode().IsRegular() || st.Size() != f.Size {
+		return false
+	}
+	sum, err := fileSHA256(blob)
+	return err == nil && sum == f.SHA256
+}
+
+func stageFile(from, to string) error {
+	realFrom, err := filepath.EvalSymlinks(from)
+	if err != nil {
+		return err
+	}
+	stFrom, err := os.Stat(realFrom)
+	if err != nil {
+		return err
+	}
+	if stTo, err := os.Lstat(to); err == nil && stTo.Mode().IsRegular() && os.SameFile(stFrom, stTo) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(to), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp) // best-effort cleanup of empty temp file
+		return err
+	}
+	if err := os.Remove(tmp); err != nil {
+		return err
+	}
+	if err := os.Link(realFrom, tmp); err != nil {
+		if err := copyFile(realFrom, tmp); err != nil {
+			_ = os.Remove(tmp) // best-effort cleanup of incomplete staged copy
+			return err
+		}
+	}
+	if err := os.Rename(tmp, to); err != nil {
+		_ = os.Remove(tmp) // best-effort cleanup when rename fails
+		return err
+	}
+	return nil
 }
 
 func copyFile(from, to string) error {
