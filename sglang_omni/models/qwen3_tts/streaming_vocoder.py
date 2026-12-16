@@ -1461,7 +1461,7 @@ class Qwen3TTSStreamingVocoderScheduler(
             self.initial_window_decode_graphs,
             self.initial_tail_decode_graphs,
         )
-        # note (swsqy): a graph finalizer can invalidate capture. Freeze once so switching runners does not unfreeze and collect the heap.
+        # note (swsqy): GC can unload a Triton kernel's CUDA module during capture and invalidate the graph. Freeze once to avoid full collections between runners.
         freeze_once = current_platform.is_cuda() and any(
             runner is not None and runner.configured and not runner.capture_complete
             for runner in runners
