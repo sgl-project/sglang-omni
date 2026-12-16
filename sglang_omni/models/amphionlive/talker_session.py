@@ -236,7 +236,7 @@ class SpeechAdapter(ARSessionAdapter):
         assert reply is not None
         tokens = session.tokens
         prompt = ([] if reply.patches else self.prefix_token_ids) + tokens[:1]
-        # note (bianyutong): Each text token after the first needs one forced transition from feedback.
+        # note (bianyutong): Text tokens after the first are fed one per step, so each adds a step to the patch budget.
         steps = session.patch_budget + max(0, len(tokens) - 1)
         native_request = build_native_request(
             payload.request_id,

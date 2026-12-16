@@ -114,7 +114,7 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     def generation_defaults(
         self, *, dtype: str
     ) -> dict[str, str | int | float | bool | list[int]]:
-        # note (bianyutong): Colocated Perception and Talker stages share the GPU memory budget.
+        # note (bianyutong): Perception and Talker run on the same GPU, so the KV pool is capped by tokens.
         kv_token_budget = max(
             self.context_length, self.max_open_sessions * KV_TOKENS_PER_SESSION
         )
