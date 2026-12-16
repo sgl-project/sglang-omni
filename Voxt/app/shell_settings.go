@@ -104,6 +104,9 @@ type settingsDialogLocalUI struct {
 // settingsDialog is Settings (⌘,): a dialog over the page, its sections
 // in a column on the left (AudioSmith 0.3: Typeless-style).
 func settingsDialog(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	if local.Storage != nil && (!state.Open || state.Storage == nil) {
+		local.Storage.clearTransferPassword()
+	}
 	if !state.Open {
 		return
 	}
@@ -191,7 +194,14 @@ func settingsDialog(c *ui.Context, state settingsDialogViewState, actions settin
 					if settingsTextMatches(query, title, sectionEn) {
 						query = ""
 					}
-					ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+					scrollContext := c
+					if state.Storage != nil && state.Storage.Transfer != nil && state.Storage.Transfer.Expanded {
+						query = ""
+						if state.Storage.Transfer.Review {
+							scrollContext = c.Key("st-transfer-review")
+						}
+					}
+					ui.Scroll(scrollContext).Grow(1).MinHeight(0).Children(func() {
 						ui.Column(c).Padding(px(t, sp1), px(t, sp6), px(t, sp6)).Gap(px(t, sp4)).MaxWidth(px(t, settingsContentMaxW)).Children(func() {
 							settingsSearchQuery, settingsSearchHits = query, 0
 							settingsFind.query, settingsFind.n, settingsFind.cur, settingsFind.reveal = fq, 0, f.find.cur, moved

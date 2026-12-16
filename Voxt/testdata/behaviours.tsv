@@ -203,6 +203,8 @@ Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
 Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
 Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
 Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Storage export privacy notice in both languages	L	TestStorageLibraryExportNotice	none
+Settings transfer controls, conflict review and stopping sync	L	TestSettingsTransferPanel	Native file pickers need a desktop
 Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
 Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
 Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none
