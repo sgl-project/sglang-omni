@@ -27,12 +27,17 @@ from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
 CONTEXT_LENGTH = 286
-PLATFORMS = [CPUOmniPlatform(), CUDAOmniPlatform(), XPUOmniPlatform()]
-PLATFORM_IDS = ["cpu", "cuda", "xpu"]
+PLACEMENTS = [
+    (CPUOmniPlatform(), "cpu"),
+    (CUDAOmniPlatform(), "cuda:0"),
+    (XPUOmniPlatform(), "xpu:0"),
+    (CUDAOmniPlatform(), "cpu"),
+]
+PLACEMENT_IDS = ["cpu", "cuda", "xpu", "cpu_on_cuda"]
 
 
 def default_builder(
-    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform, device: str
 ) -> FunASREngineBuilder:
     """The builder the default Fun-ASR stage factory constructs on this platform."""
     monkeypatch.setattr(engine_builder, "current_platform", platform)
@@ -47,38 +52,41 @@ def default_builder(
         dtype: str,
         server_args_overrides: dict[str, object] | None,
     ) -> None:
+        self.device = device
         captured.append(self)
 
     monkeypatch.setattr(FunASREngineBuilder, "build", capture_build)
-    stages.create_sglang_fun_asr_executor("FunAudioLLM/Fun-ASR-Nano-2512-hf")
+    stages.create_sglang_fun_asr_executor(
+        "FunAudioLLM/Fun-ASR-Nano-2512-hf", device=device
+    )
     builder = captured[0]
     builder.context_length = CONTEXT_LENGTH
     return builder
 
 
-@pytest.mark.parametrize("platform", PLATFORMS, ids=PLATFORM_IDS)
+@pytest.mark.parametrize(("platform", "device"), PLACEMENTS, ids=PLACEMENT_IDS)
 def test_async_decode_is_off_only_on_cpu(
-    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform, device: str
 ) -> None:
     """The first CPU decode step returned HTTP 500: async decode stages token ids in pinned host memory, which a CPU-only torch cannot allocate."""
-    builder = default_builder(monkeypatch, platform)
+    builder = default_builder(monkeypatch, platform, device)
 
     scheduler_kwargs = builder.extra_scheduler_kwargs()
 
-    assert scheduler_kwargs["enable_async_decode"] is not platform.is_cpu()
+    assert scheduler_kwargs["enable_async_decode"] is (device != "cpu")
 
 
-@pytest.mark.parametrize("platform", PLATFORMS, ids=PLATFORM_IDS)
+@pytest.mark.parametrize(("platform", "device"), PLACEMENTS, ids=PLACEMENT_IDS)
 def test_kv_pool_is_capped_only_on_cpu(
-    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform, device: str
 ) -> None:
     """The CPU stage sized its KV pool from free host RAM, 4.3M tokens and 464 GB for a 286-token context."""
-    builder = default_builder(monkeypatch, platform)
+    builder = default_builder(monkeypatch, platform, device)
     overrides: dict[str, object] = {"max_running_requests": 16}
 
     builder.adjust_overrides(overrides)
 
-    expected_max_total_tokens = 16 * (CONTEXT_LENGTH + 2) if platform.is_cpu() else None
+    expected_max_total_tokens = 16 * (CONTEXT_LENGTH + 2) if device == "cpu" else None
     assert overrides.get("max_total_tokens") == expected_max_total_tokens
 
 
@@ -94,7 +102,7 @@ def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
     page_overrides: dict[str, object],
     page_size: int,
 ) -> None:
-    builder = default_builder(monkeypatch, CPUOmniPlatform())
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
     overrides: dict[str, object] = {
         "max_running_requests": max_running_requests,
         **page_overrides,
@@ -190,7 +198,7 @@ def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
 def test_cpu_kv_pool_cap_keeps_a_requested_token_cap(
     monkeypatch: pytest.MonkeyPatch, requested_max_total_tokens: int
 ) -> None:
-    builder = default_builder(monkeypatch, CPUOmniPlatform())
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
     overrides: dict[str, object] = {
         "max_running_requests": builder.max_running_requests,
         "max_total_tokens": requested_max_total_tokens,
@@ -204,7 +212,7 @@ def test_cpu_kv_pool_cap_keeps_a_requested_token_cap(
 def test_cpu_kv_pool_cap_defers_to_a_declared_kv_byte_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    builder = default_builder(monkeypatch, CPUOmniPlatform())
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
     monkeypatch.setattr(
         engine_builder, "peek_stage_kv_cache_bytes", lambda: 2 * 1024**3
     )

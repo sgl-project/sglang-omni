@@ -150,7 +150,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         if self.uses_torch_mps():
             overrides["enable_torch_compile"] = False
         elif (
-            current_platform.is_cpu()
+            self.uses_cpu()
             and overrides.get("max_total_tokens") is None
             and peek_stage_kv_cache_bytes() is None
         ):
@@ -481,7 +481,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             ),
             "enable_async_decode": (
                 False
-                if self.uses_torch_mps() or current_platform.is_cpu()
+                if self.uses_torch_mps() or self.uses_cpu()
                 else self.enable_async_decode
             ),
             "async_decode_min_batch_size": self.async_decode_min_batch_size,
