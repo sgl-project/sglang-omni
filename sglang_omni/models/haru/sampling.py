@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted from higurashi-ai/Haru (haru-speech 0.1.1).
+# Adapted from https://github.com/higurashi-ai/Haru (Apache-2.0), haru/haru/sampling.py in haru-speech 0.1.1.
 """Text-stream sampling, the DRY repetition penalty and incremental detokenization."""
 
 from __future__ import annotations

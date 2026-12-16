@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted from higurashi-ai/Haru (haru-speech 0.1.1).
+# Adapted from https://github.com/higurashi-ai/Haru (Apache-2.0), haru/haru/prompt.py in haru-speech 0.1.1.
 """Conversation prompt: a character card as text only, then a voice reference on the model's audio stream."""
 
 from __future__ import annotations

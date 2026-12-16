@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted from higurashi-ai/Haru (haru-speech 0.1.1).
+# Adapted from https://github.com/higurashi-ai/Haru (Apache-2.0), haru/haru/models/meanflow_head.py in haru-speech 0.1.1.
 """MeanFlow head: one audio latent from one LM hidden state, guided in a single forward pass."""
 
 from __future__ import annotations

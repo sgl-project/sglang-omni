@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted from higurashi-ai/Haru (haru-speech 0.1.1).
+# Adapted from https://github.com/higurashi-ai/Haru (Apache-2.0), haru/haru/config.py in haru-speech 0.1.1.
 """The fields of a Haru checkpoint's config.json that serving reads."""
 
 from __future__ import annotations

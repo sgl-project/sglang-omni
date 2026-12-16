@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# AudioProjector and the stream embedding are adapted from https://github.com/higurashi-ai/Haru (Apache-2.0), haru/haru/models/haru.py in haru-speech 0.1.1.
 """Haru speech components on the SGLang Qwen3.5 backbone."""
 
 from __future__ import annotations

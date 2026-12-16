@@ -1,6 +1,6 @@
-# SPDX-License-Identifier: Apache-2.0 AND MIT
-# Adapted from higurashi-ai/Haru (haru-speech 0.1.1), whose codec implements the VibeVoice acoustic tokenizer, Copyright (c) 2025 Microsoft.
-# See THIRD_PARTY_NOTICES.md for the upstream notices.
+# SPDX-License-Identifier: Apache-2.0
+# Adapted from https://github.com/higurashi-ai/Haru (Apache-2.0), haru/haru/codec_triton/kernels.py in haru-speech 0.1.1.
+# The codec implements the VibeVoice acoustic tokenizer architecture (Copyright (c) 2025 Microsoft, MIT License).
 """Triton helpers shared by the codec kernels, in bfloat16 on frame-major activations [B, T, C]."""
 
 from __future__ import annotations
