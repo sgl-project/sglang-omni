@@ -24,8 +24,8 @@ func newMeetingDemoTester(t *testing.T, host *meetingDemoHost) *ui.Tester {
 		height = 2400
 	}
 	if fixture.state.Kind == "overlay" && fixture.state.Overlay.Visible {
-		model := meetingOverlayLayoutModel(*fixture.state.Overlay, host.overlayMenu())
-		width, height = model.Layout.Width, model.Layout.Height+48+meetingOvEndAskH // room for End's bubble
+		model, menu := meetingOverlayLayoutModel(*fixture.state.Overlay, host.overlayMenu()), meetingOverlayLayoutModel(*fixture.state.Overlay, meetingMenuMode)
+		width, height = model.Layout.Width, max(model.Layout.Height, menu.Layout.Height)+48+meetingOvEndAskH // room for the mode menu, which grows the app's window, and End's bubble
 	}
 	if fixture.state.Kind == "session-overlay" && host.sessionState.Mode != ovHidden {
 		placement := host.sessionDemoPlacement()
