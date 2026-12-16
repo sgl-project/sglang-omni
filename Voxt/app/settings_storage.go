@@ -63,11 +63,13 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 	}
 
 	sectionTitle(c, i18n.T("Another Mac"))
-	settingRow(c, "st-export", i18n.T("Export library"), i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Recordings, models and API keys stay on this Mac."), func() {
-		if ui.Button(c.Key("st-export"), i18n.T("Export…")).Clicked() {
-			actions.exportLibrary()
-		}
-	})
+	settingRowNoteTip(c, "st-export", i18n.T("Export library"),
+		i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Recordings, models and API keys stay on this Mac."),
+		i18n.T("This file contains unencrypted history and meetings. Keep it private."), func() {
+			if ui.Button(c.Key("st-export"), i18n.T("Export…")).Clicked() {
+				actions.exportLibrary()
+			}
+		})
 	settingRow(c, "st-import", i18n.T("Import library"), i18n.T("Replaces this Mac's library with the file's, then restarts."), func() {
 		if ui.Button(c.Key("st-import"), i18n.T("Import…")).Clicked() {
 			local.resetAsk = "import"
