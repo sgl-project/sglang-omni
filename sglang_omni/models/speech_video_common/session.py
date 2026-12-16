@@ -189,7 +189,7 @@ class ChunkRenderer:
     def render_listening(
         self, state: RendererState, speech: np.ndarray, listen: np.ndarray
     ) -> tuple[RendererState, list[bytes]]:
-        """As render, for a renderer whose geometry listens, with the listen_samples of the user's audio that end a render lead before the chunk."""
+        """As render, for a renderer whose geometry listens, with the listen_samples of the user's audio that end a render lead before the chunk, or with the chunk's own window of it beside a full-duplex model."""
         raise NotImplementedError
 
 
@@ -221,6 +221,10 @@ class SpeechSession:
     # note (ratish): A failed preparation, kept until the Session's next append: the scheduler drops an error while no reader has attached, and an append comes after the reader.
     unreported_error: BaseException | None = None
     listening: TimedTrack | None = None
+    # Note (Junnan Li): A full-duplex model's speech, which plays at its own stamps with its silence in it, in place of replies.
+    speaking: TimedTrack | None = None
+    speech_end: int = 0
+    speech_ended: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -244,6 +248,7 @@ class SpeechVideoHooks(SessionHooks):
         max_output_lead_ms: float,
         tail_ms: float = 0.0,
         should_start_chunk_at_reply: bool = False,
+        timed_speech_format: str | None = None,
         input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -256,6 +261,8 @@ class SpeechVideoHooks(SessionHooks):
         self.max_output_lead = timeline_sample(max_output_lead_ms)
         self.tail = timeline_sample(tail_ms)
         self.should_start_chunk_at_reply = should_start_chunk_at_reply
+        # Note (Junnan Li): The format of a full-duplex model's speech, {"pcm": PCM16} units stamped on the Session's input timeline.
+        self.timed_speech_format = timed_speech_format
         self.clock = clock
         self.sessions: dict[SessionIdentity, SpeechSession] = {}
         # Note (Junnan Li): advance, next_chunk and next_work run with the lock held.
@@ -278,6 +285,11 @@ class SpeechVideoHooks(SessionHooks):
                     TimedTrack.at_rate(self.input_sample_rate_hz)
                     if self.geometry.listen_samples
                     else None
+                ),
+                speaking=(
+                    None
+                    if self.timed_speech_format is None
+                    else TimedTrack.at_rate(self.speech_sample_rate_hz)
                 ),
             )
             self.sessions[session_identity] = session
@@ -336,7 +348,11 @@ class SpeechVideoHooks(SessionHooks):
             session = self.sessions[session_identity]
             return ResourceUsage(
                 bytes=session.replies.nbytes
-                + (0 if session.listening is None else session.listening.audio.nbytes)
+                + sum(
+                    track.audio.nbytes
+                    for track in (session.listening, session.speaking)
+                    if track is not None
+                )
             )
 
     def append(
@@ -367,6 +383,17 @@ class SpeechVideoHooks(SessionHooks):
                     )
                 else:
                     pass
+            elif session.speaking is not None and (
+                chunk.format == self.timed_speech_format
+            ):
+                start = round(chunk.t_start_ms * self.speech_sample_rate_hz / 1000)
+                samples = pcm16_samples(chunk.payload["pcm"])
+                session.speaking.write(start, samples)
+                session.speech_end = max(
+                    session.speech_end,
+                    session.speaking.resampler.timeline_samples(start + samples.size),
+                )
+                session.speech_ended = session.speech_ended or chunk.eos
             elif chunk.format == PCM_F32 and isinstance(chunk.payload, bytes):
                 session.replies.append(
                     chunk.turn,
@@ -506,6 +533,10 @@ class SpeechVideoHooks(SessionHooks):
         )
 
     def speaks(self, session: SpeechSession, start: int) -> bool:
+        if session.speaking is not None:
+            return not session.speech_ended or start < session.speech_end
+        else:
+            pass
         return (
             session.should_close_mouth
             or self.listens(session, start)
@@ -526,12 +557,20 @@ class SpeechVideoHooks(SessionHooks):
 
     def listen_end(self, session: SpeechSession, start: int) -> int:
         """Where the user's audio a chunk hears ends."""
-        return start - self.render_lead
+        if session.speaking is None:
+            return start - self.render_lead
+        else:
+            # Note (Junnan Li): A chunk of a full-duplex model waits for the model's speech after it, and the user's audio of that time has arrived by then.
+            return start + self.geometry.chunk_samples + self.geometry.lookahead_samples
 
     def waiting_chunks(self, session: SpeechSession) -> int:
         """How many chunks after the one at the cursor have all they render from."""
+        if session.speaking is None:
+            arrived = session.user_end
+        else:
+            arrived = session.speech_end
         return (
-            session.user_end - self.listen_end(session, session.cursor)
+            arrived - self.listen_end(session, session.cursor)
         ) // self.geometry.chunk_samples
 
     def lead_wait_s(self, session: SpeechSession) -> float:
@@ -636,6 +675,12 @@ class SpeechVideoHooks(SessionHooks):
         has_audio = last is None or last.is_done or replies.end(last) >= until
         if not self.speaks(session, start):
             return None
+        elif (
+            session.speaking is not None
+            and not session.speech_ended
+            and session.speech_end < until
+        ):
+            return None
         # note (ratish): A chunk renders no further ahead than a reply's audio is delivered, so its frames leave at the rate they show and an interrupt takes back at most the lead and the chunk it falls in.
         elif not session.user_ended and self.lead_wait_s(session) > 0:
             return None
@@ -669,7 +714,7 @@ class SpeechVideoHooks(SessionHooks):
             start=start,
             state=session.state,
             turns=turns,
-            speech=replies.window(
+            speech=(replies if session.speaking is None else session.speaking).window(
                 start - geometry.context_samples, geometry.window_samples
             ),
             listen=(
@@ -689,6 +734,12 @@ class SpeechVideoHooks(SessionHooks):
             session.listening.drop_before(
                 self.listen_end(session, session.history[0][0])
                 - geometry.listen_samples
+            )
+        else:
+            pass
+        if session.speaking is not None:
+            session.speaking.drop_before(
+                session.history[0][0] - geometry.context_samples
             )
         else:
             pass

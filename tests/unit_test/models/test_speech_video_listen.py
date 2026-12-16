@@ -235,6 +235,71 @@ def test_a_session_that_falls_behind_goes_on_from_its_newest_chunk(listening):
     assert len(renderer.listens) == 2
 
 
+TIMED_SPEECH = "timed_speech"
+
+
+def test_a_full_duplex_models_speech_and_the_user_are_heard_over_the_same_window():
+    """A chunk waits for the model's speech past its end and then hears both sides at their own stamps, with no turn and no delay between them."""
+    renderer = ListeningRenderer()
+    renderer.geometry = ChunkGeometry(
+        fps=25,
+        chunk_frames=5,
+        context_samples=1600,
+        lookahead_samples=640,
+        listen_samples=1600 + 3200 + 640,
+    )
+    hooks = SpeechVideoHooks(
+        renderer,
+        SPEECH_RATE_HZ,
+        render_lead_ms=80,
+        max_output_lead_ms=1000,
+        timed_speech_format=TIMED_SPEECH,
+        clock=lambda: 100.0,
+    )
+    session = Session(hooks)
+
+    def unit(index: int, *, eos: bool = False) -> None:
+        session.user(index * 80, 80, level=index + 1, eos=eos)
+        pcm = np.full(1920, 100 * (index + 1), dtype="<i2").tobytes()
+        session.append(
+            TimedChunk(
+                AUDIO,
+                index * 80,
+                80,
+                index,
+                {"text": "", "pcm": pcm},
+                format=TIMED_SPEECH,
+                eos=eos,
+            )
+        )
+
+    for index in range(2):
+        unit(index)
+    with hooks.lock:
+        assert hooks.next_work() is None
+    unit(2)
+    session.wait_outputs(5)
+    unit(3)
+    unit(4)
+    unit(5, eos=True)
+    session.wait_outputs(15)
+    with hooks.lock:
+        assert hooks.next_work() is None
+    hooks.close(session.identity)
+    assert [chunk.t_start_ms for chunk in session.outputs] == [
+        40.0 * index for index in range(15)
+    ]
+    assert all(chunk.turn is None and chunk.payload for chunk in session.outputs)
+    user = np.repeat(np.arange(1, 7), 1280) / 32768
+    for chunk, listen in enumerate(renderer.listens):
+        heard = np.zeros(1600 + user.size + 3200)
+        heard[1600 : 1600 + user.size] = user
+        assert np.allclose(listen, heard[chunk * 3200 : chunk * 3200 + 5440])
+    # Note (Junnan Li): The middle of each unit is past the resampling filter's reach of its edges.
+    middles = renderer.speeches[0][1600 + 640 :: 1280]
+    assert np.allclose(middles, np.array([100, 200, 300]) / 32768, atol=2e-4)
+
+
 def test_the_user_audio_heard_in_pieces_and_trimmed_is_the_whole_audio_resampled_once():
     """A listen window must not depend on how the user's audio arrived or how much of it was already let go."""
     rng = np.random.default_rng(0)
