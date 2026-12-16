@@ -786,6 +786,27 @@ def apply_cached_streaming_rope(
     )
 
 
+def codec_sdpa(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, attn_mask: torch.Tensor
+) -> torch.Tensor:
+    # Note (jianan): PyTorch 2.14 XPU flash SDPA can return NaNs on a
+    # 16-query BF16 tail with head dimension 64 and a longer KV history.
+    if (
+        q.device.type == "xpu"
+        and q.dtype == torch.bfloat16
+        and q.shape[-2:] == (16, 64)
+    ):
+        # Keep the workaround local to this call. Fully masked padding rows
+        # must produce zeros, as in SDPA.
+        with torch.autocast("xpu", enabled=False):
+            scores = (q.float() @ k.float().transpose(-2, -1)) / math.sqrt(q.size(-1))
+            scores.masked_fill_(~attn_mask, -torch.inf)
+            probs = scores.softmax(dim=-1).masked_fill_(~attn_mask, 0.0)
+            return (probs @ v.float()).to(q.dtype)
+    else:
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+
+
 def run_query_chunked_sdpa(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -833,12 +854,11 @@ def run_query_chunked_sdpa(
                 pass
             attention_mask = (attention_mask & valid_keys)[:, None, :, :]
         output_chunks.append(
-            F.scaled_dot_product_attention(
+            codec_sdpa(
                 q[:, :, query_start:query_end],
                 k[:, :, key_start:key_end],
                 v[:, :, key_start:key_end],
                 attn_mask=attention_mask,
-                dropout_p=0.0,
             )
         )
     output = torch.cat(output_chunks, dim=2)
@@ -1068,17 +1088,17 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
     @staticmethod
     def get_backend_dtype(x: torch.Tensor) -> torch.dtype:
         backend_dtype = x.dtype
-        if x.device.type != "cuda":
+        if x.device.type not in ("cuda", "xpu"):
             return backend_dtype
         else:
             pass
         try:
-            autocast_enabled = torch.is_autocast_enabled("cuda")
+            autocast_enabled = torch.is_autocast_enabled(x.device.type)
         except TypeError:
             autocast_enabled = torch.is_autocast_enabled()
         if autocast_enabled:
             try:
-                backend_dtype = torch.get_autocast_dtype("cuda")
+                backend_dtype = torch.get_autocast_dtype(x.device.type)
             except TypeError:
                 backend_dtype = torch.get_autocast_gpu_dtype()
         else:
@@ -1608,9 +1628,7 @@ class MossAudioTokenizerAttention(MossAudioTokenizerStreamingModule):
             attention_mask &= delta < self.context
         else:
             pass
-        output = F.scaled_dot_product_attention(
-            q, all_k, all_v, attn_mask=attention_mask[:, None, :, :], dropout_p=0.0
-        )
+        output = codec_sdpa(q, all_k, all_v, attn_mask=attention_mask[:, None, :, :])
         return output.transpose(1, 2).reshape(
             query_positions.shape[0], query_positions.shape[1], self.embed_dim
         )

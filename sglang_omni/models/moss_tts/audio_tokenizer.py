@@ -1342,7 +1342,7 @@ class ResidualLFQ(nn.Module):
         input_lengths: torch.Tensor,
         num_quantizers: int | None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        with torch.autocast(device_type="cuda", enabled=False):
+        with torch.autocast(device_type=z.device.type, enabled=False):
             z = self.input_proj(z.float()).float()
             batch_size, _, max_time = z.shape
             mask = torch.arange(max_time, device=z.device).expand(
@@ -2344,7 +2344,7 @@ class MossAudioTokenizerVocoder(MossAudioTokenizerStreamingModule):
         # including FP32 LayerNorm. Casting decoder weights/inputs to BF16
         # alone changes streaming PCM.
         autocast_enabled = (
-            codes.device.type == "cuda"
+            codes.device.type in ("cuda", "xpu")
             and self.compute_dtype in (torch.float16, torch.bfloat16)
         ) or (codes.device.type == "cpu" and self.compute_dtype is torch.bfloat16)
         hidden = self.quantizer.decode_codes(codes).to(
