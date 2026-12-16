@@ -4,9 +4,9 @@ The Haru checkpoint configuration, audio projector, MeanFlow head, VibeVoice
 codec (PyTorch and Triton), prompt building, text sampling, audio helpers and
 tokenizer loading in this directory are adapted from
 [higurashi-ai/Haru](https://github.com/higurashi-ai/Haru), as released in
-`haru-speech==0.1.1` (Apache-2.0). Local changes replace package-relative
-imports, drop code this stage never calls, and rename private names to follow
-this repository's style; the arithmetic is unchanged.
+`haru-speech==0.1.1` (Apache-2.0). Local changes keep the arithmetic, drop code
+that serving never calls, and restructure and rename the rest to follow this
+repository's style.
 
 ## VibeVoice acoustic tokenizer
 

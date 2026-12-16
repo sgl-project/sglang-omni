@@ -1,306 +1,231 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # Adapted from higurashi-ai/Haru (haru-speech 0.1.1), whose codec implements the VibeVoice acoustic tokenizer, Copyright (c) 2025 Microsoft.
 # See THIRD_PARTY_NOTICES.md for the upstream notices.
-"""Frame-by-frame VibeVoice codec on Triton kernels, one CUDA graph replay per frame.
-
-``TritonCodecStream`` mirrors ``sglang_omni.models.haru.codec.CodecStream``. Each
-direction keeps its streaming state in static tensors and captures the
-fixed-shape one-frame step for the stream's batch size in CUDA graphs, so a
-live frame costs one input copy, one graph replay and one output copy.
-
-State layout (private to this backend): one tensor ``[B, context, C_in]`` per
-layer holding the last ``context`` input frames of its convolution (kernel -
-stride frames for a conv, 6 for a block's depthwise conv, 1 for a transposed
-conv). The state is double-buffered: a step reads one buffer set and writes
-the other, and one graph is captured per direction of that swap.
-"""
+"""The codec's one-frame step on Triton kernels, replayed from CUDA graphs over static buffers."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
 from weakref import WeakKeyDictionary
 
 import torch
-from torch import nn
 
 from sglang_omni.models.haru.codec import (
     Block,
     CausalConv1d,
     CausalConvTranspose1d,
+    Stack,
     VibeVoiceCodec,
 )
-from sglang_omni.models.haru.codec_triton import kernels
+from sglang_omni.models.haru.codec_triton.block_kernels import block, block_params
+from sglang_omni.models.haru.codec_triton.conv_kernels import (
+    conv,
+    conv_params,
+    conv_transpose,
+    conv_transpose_params,
+)
+from sglang_omni.models.haru.codec_triton.kernel_helpers import Params
 
-Layer = tuple[
-    Callable, kernels.Params, tuple[int, int]
-]  # kernel function, parameters, state shape [context, C_in]
+
+class ConvKernel(Protocol):
+    def __call__(
+        self,
+        p: Params,
+        x: torch.Tensor,
+        state: torch.Tensor,
+        new_state: torch.Tensor,
+        next_norm: torch.Tensor | None,
+        eps: float,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        pass
 
 
-def kernel_layers(modules: list[nn.Module]) -> list[Layer]:
-    """Kernel layers of an encoder or decoder ``sequence()``."""
-    layers: list[Layer] = []
-    for m in modules:
-        if isinstance(m, Block):
-            layers.append(
-                (
-                    kernels.block,
-                    kernels.block_params(m),
-                    (m.conv.context, m.conv.in_channels),
-                )
+@dataclass(kw_only=True)
+class KernelLayer:
+    """One codec layer; conv_kernel is None for a block."""
+
+    conv_kernel: ConvKernel | None
+    params: Params
+    context_frames: int
+    in_channels: int
+
+
+def kernel_layers(stack: Stack) -> list[KernelLayer]:
+    layers = []
+    for module in stack.stateful_layers:
+        if isinstance(module, Block):
+            layer = KernelLayer(
+                conv_kernel=None,
+                params=block_params(module),
+                context_frames=module.conv.context,
+                in_channels=module.conv.in_channels,
             )
-        elif isinstance(m, CausalConv1d):
-            layers.append(
-                (kernels.conv, kernels.conv_params(m), (m.context, m.in_channels))
-            )
-        elif isinstance(m, CausalConvTranspose1d):
-            layers.append(
-                (
-                    kernels.conv_transpose,
-                    kernels.conv_transpose_params(m),
-                    (1, m.weight.shape[0]),
-                )
+        elif isinstance(module, CausalConv1d):
+            layer = KernelLayer(
+                conv_kernel=conv,
+                params=conv_params(module),
+                context_frames=module.context,
+                in_channels=module.in_channels,
             )
         else:
-            raise TypeError(f"unknown codec layer {type(m).__name__}")
+            assert isinstance(module, CausalConvTranspose1d)
+            layer = KernelLayer(
+                conv_kernel=conv_transpose,
+                params=conv_transpose_params(module),
+                context_frames=1,
+                in_channels=module.weight.shape[0],
+            )
+        layers.append(layer)
     return layers
 
 
-def run(
-    layers: list[Layer],
-    x: torch.Tensor,
+def run_layers(
+    layers: list[KernelLayer],
+    activations: torch.Tensor,
     state: list[torch.Tensor],
     new_state: list[torch.Tensor],
-    num_stages: int | None = None,
 ) -> torch.Tensor:
-    """Run ``layers`` on x ``[B, T, C]``, reading ``state`` and writing every tensor of ``new_state``.
-
-    ``num_stages``: pipeline depth of the window-GEMM kernels (``None``: the deepest that fits the device).
-    """
-    normed = None  # first RMSNorm of the next block, when the previous kernel already produced it
-    for i, (function, params, _) in enumerate(layers):
-        following = layers[i + 1] if i + 1 < len(layers) else None
-        next_block = (
-            following[1]
-            if following is not None and following[0] is kernels.block
-            else None
-        )
-        next_norm = None if next_block is None else next_block["norm_w"]
-        if function is kernels.block:
-            x, normed = function(params, x, state[i], new_state[i], normed, next_norm)
+    """Run activations [B, T, C] through the layers, reading state and writing every tensor of new_state."""
+    # The first RMSNorm of a block, when the kernel before it already produced it.
+    normed = None
+    for i, layer in enumerate(layers):
+        if i + 1 < len(layers) and layers[i + 1].conv_kernel is None:
+            next_norm = layers[i + 1].params["norm_w"]
+            next_eps = layers[i + 1].params["eps"]
         else:
-            eps = 0.0 if next_block is None else next_block["eps"]
-            x, normed = function(
-                params, x, state[i], new_state[i], next_norm, eps, num_stages
+            next_norm = None
+            next_eps = 0.0
+        if layer.conv_kernel is None:
+            activations, normed = block(
+                layer.params, activations, state[i], new_state[i], normed, next_norm
             )
-    return x
+        else:
+            activations, normed = layer.conv_kernel(
+                layer.params, activations, state[i], new_state[i], next_norm, next_eps
+            )
+    return activations
 
 
 class FrameGraph:
-    """The one-frame step of one codec direction for a fixed batch, as CUDA graphs over static buffers."""
+    """One codec direction: a step reads one set of state buffers and writes the other, with one CUDA graph per direction of that swap."""
 
     def __init__(
         self,
-        layers: list[Layer],
-        batch: int,
-        in_shape: tuple[int, int],
-        out_shape: tuple[int, ...],
+        layers: list[KernelLayer],
+        *,
+        input_shape: tuple[int, int, int],
+        output_shape: tuple[int, ...],
         device: torch.device,
-        pool: tuple[int, int],
-        num_stages: int | None = None,
-    ):
-        self.layers, self.batch, self.out_shape, self.pool = (
-            layers,
-            batch,
-            out_shape,
-            pool,
-        )
-        self.num_stages = num_stages
-        self.input = torch.zeros(batch, *in_shape, device=device, dtype=torch.bfloat16)
+        memory_pool: tuple[int, int],
+    ) -> None:
+        self.layers = layers
+        self.output_shape = output_shape
+        self.memory_pool = memory_pool
+        self.input = torch.zeros(input_shape, device=device, dtype=torch.bfloat16)
         self.states = [
             [
-                torch.zeros(batch, *shape, device=device, dtype=torch.bfloat16)
-                for *_, shape in layers
+                torch.zeros(
+                    (input_shape[0], layer.context_frames, layer.in_channels),
+                    device=device,
+                    dtype=torch.bfloat16,
+                )
+                for layer in layers
             ]
             for _ in range(2)
         ]
-        self.current = 0  # index of the buffer set holding the live state
+        self.live_state_index = 0
         self.graphs: list[torch.cuda.CUDAGraph] = []
         self.outputs: list[torch.Tensor] = []
 
     @torch.no_grad()
-    def build(self) -> None:
-        """Compile the kernels with one eager step, then capture a graph per state-swap direction."""
-        if self.graphs:
-            return
-        else:
-            pass
-        spare = 1 - self.current
-        # only overwrites `spare`
-        run(
+    def capture(self) -> None:
+        live_index = self.live_state_index
+        # This eager step compiles the kernels and overwrites only the spare buffers.
+        run_layers(
             self.layers,
             self.input,
-            self.states[self.current],
-            self.states[spare],
-            self.num_stages,
+            self.states[live_index],
+            self.states[1 - live_index],
         )
-        graphs, outputs = [], []
-        for source in (0, 1):
+        for source_index in (0, 1):
             graph = torch.cuda.CUDAGraph()
-            # thread_local: other threads of the process may use CUDA during the capture
+            # Other threads of the process may use CUDA during the capture.
             with torch.cuda.graph(
-                graph, pool=self.pool, capture_error_mode="thread_local"
+                graph, pool=self.memory_pool, capture_error_mode="thread_local"
             ):
-                outputs.append(
-                    run(
+                self.outputs.append(
+                    run_layers(
                         self.layers,
                         self.input,
-                        self.states[source],
-                        self.states[1 - source],
-                        self.num_stages,
+                        self.states[source_index],
+                        self.states[1 - source_index],
                     )
                 )
-            graphs.append(graph)
-        self.graphs, self.outputs = graphs, outputs
+            self.graphs.append(graph)
 
     def step(self, frame: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-        """Advance every row by one frame; returns a fresh tensor of ``out_shape`` in ``dtype``."""
+        """Advance every row by one frame and return a fresh tensor of output_shape."""
+        if not self.graphs:
+            self.capture()
+        else:
+            pass
         self.input.copy_(frame.reshape(self.input.shape))
-        self.graphs[self.current].replay()
-        output = self.outputs[self.current]
-        self.current = 1 - self.current
-        return output.view(self.out_shape).to(dtype, copy=True)
+        self.graphs[self.live_state_index].replay()
+        output = self.outputs[self.live_state_index]
+        self.live_state_index = 1 - self.live_state_index
+        return output.view(self.output_shape).to(dtype, copy=True)
 
-    def reset(self, rows: torch.Tensor | list[int] | None) -> None:
-        for state in self.states[self.current]:
-            if rows is None:
-                state.zero_()
-            else:
-                state[rows] = 0
+    def reset(self) -> None:
+        for layer_state in self.states[self.live_state_index]:
+            layer_state.zero_()
 
 
-_LAYERS: WeakKeyDictionary[VibeVoiceCodec, tuple[list[Layer], list[Layer]]] = (
-    WeakKeyDictionary()
-)
-
-
-def codec_layers(codec: VibeVoiceCodec) -> tuple[list[Layer], list[Layer]]:
-    """Encoder and decoder kernel layers of ``codec``, built once and shared by all its streams."""
-    if codec not in _LAYERS:
-        _LAYERS[codec] = (
-            kernel_layers(codec.encoder.sequence()),
-            kernel_layers(codec.decoder.sequence()),
-        )
-    else:
-        pass
-    return _LAYERS[codec]
+# Every stream of a codec shares one copy of the kernel parameters.
+CODEC_KERNEL_LAYERS: WeakKeyDictionary[
+    VibeVoiceCodec, tuple[list[KernelLayer], list[KernelLayer]]
+] = WeakKeyDictionary()
 
 
 class TritonCodecStream:
-    """Frame-by-frame encode and decode for ``batch`` parallel conversations, on Triton kernels.
+    """TorchCodecStream on Triton kernels, equal up to bfloat16 rounding; the first frame of each direction captures its CUDA graphs."""
 
-    Same interface and results (up to bfloat16 rounding) as ``CodecStream``. The backend always
-    computes in bfloat16, whatever the codec's dtype, and returns tensors in the codec's dtype.
-
-    The kernel parameters are derived from the codec's weights once per codec and shared by all
-    its streams; they are not refreshed if the weights change afterwards.
-
-    The CUDA graphs are built on the first ``encode`` / ``decode`` (or by ``warmup()``). The very
-    first build on a machine also compiles the kernels (about 15 s); Triton caches the binaries on
-    disk, so later processes take about 1 s for their first stream and tens of milliseconds for
-    each further one.
-
-    ``num_stages`` is the software-pipeline depth of the strided and transposed convolutions (1-3).
-    ``None`` picks, per convolution, the deepest that fits the device's shared memory: 3 where it fits,
-    less on GPUs with little shared memory per block such as the RTX 4090 (99 KiB).
-
-    Threading: a stream may be built in one thread and used from another, but calls on one stream
-    must not overlap, and it cannot be called while its thread is capturing another CUDA graph. The
-    codec's device must be the calling thread's current CUDA device.
-    """
-
-    def __init__(
-        self, codec: VibeVoiceCodec, batch: int = 1, num_stages: int | None = None
-    ):
-        if codec.device.type != "cuda":
-            raise ValueError("TritonCodecStream needs the codec on a CUDA device")
-        else:
-            pass
-        if num_stages is not None and num_stages not in kernels.WINDOW_STAGES:
-            raise ValueError(
-                f"num_stages must be one of {kernels.WINDOW_STAGES} or None, got {num_stages!r}"
+    def __init__(self, codec: VibeVoiceCodec, batch_size: int) -> None:
+        if codec not in CODEC_KERNEL_LAYERS:
+            CODEC_KERNEL_LAYERS[codec] = (
+                kernel_layers(codec.encoder),
+                kernel_layers(codec.decoder),
             )
         else:
             pass
-        self.num_stages = num_stages
+        encoder_layers, decoder_layers = CODEC_KERNEL_LAYERS[codec]
+        frame_samples = codec.config.frame_samples
+        latent_dim = codec.config.latent_dim
+        memory_pool = torch.cuda.graph_pool_handle()
         self.codec = codec
-        self.batch = batch
-        self.frame_samples = codec.config.frame_samples
-        self.latent_dim = codec.config.latent_dim
-        encoder, decoder = codec_layers(codec)
-        pool = torch.cuda.graph_pool_handle()
         self.encoder_graph = FrameGraph(
-            encoder,
-            batch,
-            (self.frame_samples, 1),
-            (batch, 1, self.latent_dim),
-            codec.device,
-            pool,
-            num_stages,
+            encoder_layers,
+            input_shape=(batch_size, frame_samples, 1),
+            output_shape=(batch_size, 1, latent_dim),
+            device=codec.device,
+            memory_pool=memory_pool,
         )
         self.decoder_graph = FrameGraph(
-            decoder,
-            batch,
-            (1, self.latent_dim),
-            (batch, self.frame_samples),
-            codec.device,
-            pool,
-            num_stages,
+            decoder_layers,
+            input_shape=(batch_size, 1, latent_dim),
+            output_shape=(batch_size, frame_samples),
+            device=codec.device,
+            memory_pool=memory_pool,
         )
 
-    def warmup(self) -> None:
-        """Compile the kernels and capture both graphs now instead of on the first frame."""
-        self.encoder_graph.build()
-        self.decoder_graph.build()
+    def reset(self) -> None:
+        self.encoder_graph.reset()
+        self.decoder_graph.reset()
 
-    def reset(self, rows: torch.Tensor | list[int] | None = None) -> None:
-        """Clear all rows, or only the conversations at ``rows``."""
-        self.encoder_graph.reset(rows)
-        self.decoder_graph.reset(rows)
-
-    def stream(self, graph: FrameGraph, frames: torch.Tensor) -> torch.Tensor:
-        """Step ``graph`` over frames ``[B, n, ...]`` and concatenate the outputs along dim 1."""
-        if frames.shape[0] != self.batch:
-            raise ValueError(f"expected {self.batch} rows, got {frames.shape[0]}")
-        else:
-            pass
-        if torch.cuda.is_current_stream_capturing():
-            raise RuntimeError(
-                "TritonCodecStream cannot run inside another CUDA graph capture"
-            )
-        else:
-            pass
-        graph.build()
-        outputs = [
-            graph.step(frames[:, i], self.codec.dtype) for i in range(frames.shape[1])
-        ]
-        return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=1)
-
-    def encode(self, audio: torch.Tensor) -> torch.Tensor:
-        """``[B, n * 3200]`` new audio -> latent means ``[B, n, D]``."""
-        if audio.shape[-1] == 0 or audio.shape[-1] % self.frame_samples:
-            raise ValueError(
-                f"audio length must be a positive multiple of {self.frame_samples} samples"
-            )
-        else:
-            pass
-        return self.stream(
-            self.encoder_graph, audio.reshape(audio.shape[0], -1, self.frame_samples)
-        )
+    def encode(self, waveform: torch.Tensor) -> torch.Tensor:
+        """Latent means [B, 1, latent_dim] of the next frame [B, frame_samples]."""
+        return self.encoder_graph.step(waveform, self.codec.dtype)
 
     def decode(self, latents: torch.Tensor) -> torch.Tensor:
-        """``[B, n, D]`` new latents -> audio ``[B, n * 3200]``."""
-        if latents.shape[1] == 0:
-            raise ValueError("latents must hold at least one frame")
-        else:
-            pass
-        return self.stream(self.decoder_graph, latents)
+        """Audio [B, frame_samples] of the next latents [B, 1, latent_dim]."""
+        return self.decoder_graph.step(latents, self.codec.dtype)

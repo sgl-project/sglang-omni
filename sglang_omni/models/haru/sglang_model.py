@@ -24,7 +24,6 @@ from sglang.srt.runtime_context import get_schedule
 from torch import nn
 
 from sglang_omni.models.haru.codec import VibeVoiceCodec
-from sglang_omni.models.haru.haru_model import AudioProjector, HaruModel
 from sglang_omni.models.haru.meanflow_head import MeanFlowHead
 from sglang_omni.models.haru.model_config import HaruConfig
 
@@ -42,16 +41,28 @@ def biased_topk(
     return logits.gather(-1, experts).softmax(-1), experts.int()
 
 
-class HaruSGLangModel(HaruModel):
+class AudioProjector(nn.Module):
+    """Project a normalized audio latent into the LM embedding space."""
+
+    def __init__(self, latent_dim: int, hidden_size: int) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(latent_dim, hidden_size)
+        self.norm = nn.RMSNorm(hidden_size, eps=1e-6)
+        self.fc2 = nn.Linear(hidden_size, hidden_size)
+
+    def forward(self, latents: torch.Tensor) -> torch.Tensor:
+        return self.fc2(self.norm(self.fc1(latents)))
+
+
+class HaruSGLangModel(nn.Module):
     def __init__(
         self,
         config: Qwen3_5TextConfig,
         quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
-        # note (BeiningWu): The Haru initializer allocates a Transformers backbone whose cache would be separate from SGLang's.
-        nn.Module.__init__(self)
-        haru_config = HaruConfig.from_dict(config.haru_config)
+        super().__init__()
+        haru_config = HaruConfig.model_validate(config.haru_config)
         self.config: HaruConfig = haru_config
         lm_config = config.haru_config["lm"]
         if lm_config["model_type"] == "qwen3_5_moe_text":
@@ -105,10 +116,10 @@ class HaruSGLangModel(HaruModel):
                 prefix=add_prefix("lm_head", prefix),
             )
         self.model_audio_proj: AudioProjector = AudioProjector(
-            haru_config.latent_dim, haru_config.hidden_size
+            haru_config.latent_dim, config.hidden_size
         )
         self.user_audio_proj: AudioProjector = AudioProjector(
-            haru_config.latent_dim, haru_config.hidden_size
+            haru_config.latent_dim, config.hidden_size
         )
         self.head: MeanFlowHead = MeanFlowHead(haru_config.head)
         self.codec: VibeVoiceCodec = VibeVoiceCodec(haru_config.codec)
@@ -132,6 +143,43 @@ class HaruSGLangModel(HaruModel):
     def model(self) -> Qwen3_5ForCausalLM:
         # Note (Junnan Li): SGLang captures the prefill CUDA graph over the decoder it finds under this name.
         return self.lm
+
+    @property
+    def device(self) -> torch.device:
+        return self.latent_scale.device
+
+    @property
+    def dtype(self) -> torch.dtype:
+        return self.model_audio_proj.fc1.weight.dtype
+
+    def unscale_latents(self, normalized_latents: torch.Tensor) -> torch.Tensor:
+        """Codec latents of the head's normalized ones."""
+        return normalized_latents.float() / self.latent_scale - self.latent_bias
+
+    def embed(
+        self,
+        tokens: torch.Tensor,
+        model_latents: torch.Tensor,
+        user_latents: torch.Tensor,
+        model_mask: torch.Tensor | None = None,
+        user_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Sum the text tokens [B, T] and both codec latent streams [B, T, latent_dim]; a mask [B, T] drops a stream where it has no audio."""
+        embeddings = self.lm.embed_tokens(tokens)
+        for projector, latents, mask in (
+            (self.model_audio_proj, model_latents, model_mask),
+            (self.user_audio_proj, user_latents, user_mask),
+        ):
+            normalized_latents = (
+                latents.float() + self.latent_bias
+            ) * self.latent_scale
+            stream_embeddings = projector(normalized_latents.to(embeddings.dtype))
+            if mask is not None:
+                stream_embeddings = stream_embeddings * mask[..., None]
+            else:
+                pass
+            embeddings = embeddings + stream_embeddings
+        return embeddings
 
     def get_input_embeddings(self) -> VocabParallelEmbedding:
         return self.lm.get_input_embeddings()

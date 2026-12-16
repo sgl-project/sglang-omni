@@ -1,111 +1,94 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from higurashi-ai/Haru (haru-speech 0.1.1).
-"""Conversation prompt: a character card, then a voice reference.
-
-    position:  [0, P)          [P, S)                 [S, ...)
-    text:      system card     PAD ... PAD EOP        live text stream
-    model:     -               reference latents      model audio
-    user:      -               -                      user audio
-
-The card is a ChatML system turn and carries no audio. The reference is audio
-only, on the model channel; its text is PAD on every frame and EOP on the last.
-"""
+"""Conversation prompt: a character card as text only, then a voice reference on the model's audio stream."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import torch
+from tokenizers import Tokenizer
 
 from sglang_omni.models.haru.codec import VibeVoiceCodec
 from sglang_omni.models.haru.model_config import HaruConfig
 
-
-def system_prompt_ids(tokenizer, system_prompt: str) -> list[int]:
-    if not system_prompt:
-        return []
-    else:
-        pass
-    text = f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
-    return tokenizer.encode(text, add_special_tokens=False).ids
+SILENCE_FRAMES = 16
 
 
-def reference_ids(frames: int, pad_id: int, eop_id: int) -> list[int]:
-    return [pad_id] * (frames - 1) + [eop_id] if frames > 0 else []
-
-
-@dataclass
+@dataclass(kw_only=True)
 class Prompt:
-    """Inputs of the prompt positions: text tokens and both audio streams."""
+    """Text tokens [n], both audio streams [n, latent_dim] and the positions [n] that carry them."""
 
-    tokens: torch.Tensor  # [n]
-    model_latents: torch.Tensor  # [n, D]
-    user_latents: torch.Tensor  # [n, D]
-    model_mask: torch.Tensor  # [n] positions that carry model audio
-    user_mask: torch.Tensor  # [n] positions that carry user audio
-
-    @property
-    def length(self) -> int:
-        return self.tokens.shape[0]
+    tokens: torch.Tensor
+    model_latents: torch.Tensor
+    user_latents: torch.Tensor
+    model_mask: torch.Tensor
+    user_mask: torch.Tensor
 
 
 @torch.no_grad()
 def build_prompt(
     config: HaruConfig,
     codec: VibeVoiceCodec,
-    tokenizer,
-    system_prompt: str = "",
-    reference: torch.Tensor | None = None,
-    speak_first: bool = False,
-    generator: torch.Generator | None = None,
+    tokenizer: Tokenizer,
+    system_prompt: str,
+    reference: torch.Tensor | None,
+    speak_first: bool,
+    generator: torch.Generator,
 ) -> Prompt:
-    """System prompt, then the voice reference, then (``speak_first``) an opening turn."""
+    """The card, then the voice reference, then with speak_first an opening turn."""
     device = codec.device
-    pad, eop = config.pad_token_id, config.eop_token_id
-    card = system_prompt_ids(tokenizer, system_prompt)
-    ref_latents = None
+    pad_token_id, eop_token_id = config.pad_token_id, config.eop_token_id
+    if system_prompt:
+        card_token_ids = tokenizer.encode(
+            f"<|im_start|>system\n{system_prompt}<|im_end|>\n",
+            add_special_tokens=False,
+        ).ids
+    else:
+        card_token_ids = []
     if reference is not None and len(reference):
-        ref_latents = codec.sample(codec.encode(reference), generator)[0].float()
+        reference_latents = codec.sample(codec.encode(reference), generator)[0].float()
+        reference_token_ids = [pad_token_id] * (len(reference_latents) - 1) + [
+            eop_token_id
+        ]
     else:
-        pass
-    n_ref = 0 if ref_latents is None else ref_latents.shape[0]
-    # A reference already ends in EOP, so an opening turn starts with PAD, EOP.
-    grid = [pad, eop] if speak_first else []
-    if not card and not n_ref and not grid:
-        grid = [pad]
+        reference_latents = None
+        reference_token_ids = []
+    if speak_first:
+        # A reference already ends in EOP, so an opening turn starts with PAD, EOP.
+        opening_token_ids = [pad_token_id, eop_token_id]
+    elif not card_token_ids and not reference_token_ids:
+        opening_token_ids = [pad_token_id]
     else:
-        pass
-    tokens = card + reference_ids(n_ref, pad, eop) + grid
-    n, n_card, n_grid = len(tokens), len(card), len(grid)
+        opening_token_ids = []
+    tokens = card_token_ids + reference_token_ids + opening_token_ids
+    opening_start = len(tokens) - len(opening_token_ids)
 
-    # Audio streams per position: none on the card, the model's only on the
-    # reference. Positions before any generated audio carry the speaker's
-    # room tone, and encoded silence on the user side.
-    model_latents = torch.zeros(n, config.latent_dim, device=device)
-    user_latents = torch.zeros(n, config.latent_dim, device=device)
-    if n_ref:
-        model_latents[n_card : n_card + n_ref] = ref_latents
+    model_latents = torch.zeros(len(tokens), config.latent_dim, device=device)
+    user_latents = torch.zeros(len(tokens), config.latent_dim, device=device)
+    if reference_latents is not None:
+        model_latents[len(card_token_ids) : opening_start] = reference_latents
     else:
         pass
-    if n_grid:
-        model_latents[n - n_grid :] = room_tone(codec, reference, ref_latents)
-        user_latents[n - n_grid :] = silence_latent(codec)
+    if opening_token_ids:
+        model_latents[opening_start:] = room_tone(codec, reference, reference_latents)
+        user_latents[opening_start:] = silence_latent(codec)
     else:
         pass
-    positions = torch.arange(n, device=device)
+    positions = torch.arange(len(tokens), device=device)
     return Prompt(
         tokens=torch.tensor(tokens, device=device),
         model_latents=model_latents,
         user_latents=user_latents,
-        model_mask=positions >= n_card,
-        user_mask=positions >= n - n_grid,
+        model_mask=positions >= len(card_token_ids),
+        user_mask=positions >= opening_start,
     )
 
 
 def silence_latent(codec: VibeVoiceCodec) -> torch.Tensor:
-    """Latent of digital silence: the input of an audio stream with no sound yet."""
+    """Latent of digital silence, the input of an audio stream with no sound yet."""
     if codec.silence_latent is None:
-        silence = torch.zeros(16 * codec.config.frame_samples)
+        silence = torch.zeros(SILENCE_FRAMES * codec.config.frame_samples)
         codec.silence_latent = codec.encode(silence)[0, -1].float()
     else:
         pass
@@ -115,14 +98,18 @@ def silence_latent(codec: VibeVoiceCodec) -> torch.Tensor:
 def room_tone(
     codec: VibeVoiceCodec,
     reference: torch.Tensor | None,
-    ref_latents: torch.Tensor | None,
+    reference_latents: torch.Tensor | None,
 ) -> torch.Tensor:
-    """The reference's quietest frame (the speaker's noise floor), else silence."""
-    frame = codec.config.frame_samples
-    whole = 0 if reference is None else len(reference) // frame
-    if ref_latents is None or whole == 0:
+    """The reference's quietest whole frame, which is the speaker's noise floor, else silence."""
+    frame_samples = codec.config.frame_samples
+    if reference_latents is None or len(reference) < frame_samples:
         return silence_latent(codec)
     else:
-        pass
-    energy = reference[: whole * frame].reshape(whole, -1).square().mean(dim=1)
-    return ref_latents[int(energy.argmin())]
+        whole_frames = len(reference) // frame_samples
+        frame_energies = (
+            reference[: whole_frames * frame_samples]
+            .reshape(whole_frames, -1)
+            .square()
+            .mean(dim=1)
+        )
+        return reference_latents[int(frame_energies.argmin())]

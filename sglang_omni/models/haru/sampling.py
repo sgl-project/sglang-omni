@@ -1,99 +1,67 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from higurashi-ai/Haru (haru-speech 0.1.1).
-"""Text-stream sampling: top-k / top-p, the DRY repetition penalty, detokenization."""
+"""Text-stream sampling, the DRY repetition penalty and incremental detokenization."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import torch
+from tokenizers import Tokenizer
+
+DRY_MULTIPLIER = 0.8
+DRY_BASE = 1.75
+DRY_LOOKBACK_TOKENS = 1024
+DRY_MAX_MATCH_TOKENS = 32
+DRY_MAX_PENALTY = 32.0
 
 
-@dataclass(frozen=True)
-class DryConfig:
-    """DRY penalty: discourage extending a token sequence that already occurred."""
-
-    multiplier: float = 0.8
-    base: float = 1.75
-    allowed_length: int = 1
-    lookback: int = 1024
-    max_match_length: int = 32
-    max_penalty: float = 32.0
-
-    @property
-    def history_size(self) -> int:
-        return self.lookback + self.max_match_length + 1
-
-
-def dry_penalties(history: list[int], config: DryConfig) -> dict[int, float]:
-    """``{token: penalty}`` for tokens that would extend an earlier repeat."""
-    n = len(history)
-    if n < max(1, config.allowed_length):
-        return {}
-    else:
-        pass
-    longest: dict[int, int] = {}
-    last = history[-1]
-    for j in range(n - 2, max(0, n - 1 - config.lookback) - 1, -1):
-        if history[j] != last:
-            continue
-        else:
-            pass
-        length = 1
+def dry_penalties(history: list[int]) -> dict[int, float]:
+    """Penalty of every token that would extend an earlier repeat of the end of history."""
+    last_index = len(history) - 1
+    longest_matches: dict[int, int] = {}
+    for match_end in range(
+        last_index - 1, max(0, last_index - DRY_LOOKBACK_TOKENS) - 1, -1
+    ):
+        match_length = 0
         while (
-            length < config.max_match_length
-            and j - length >= 0
-            and history[j - length] == history[n - 1 - length]
+            match_length < DRY_MAX_MATCH_TOKENS
+            and match_end - match_length >= 0
+            and history[match_end - match_length] == history[last_index - match_length]
         ):
-            length += 1
-        if length >= config.allowed_length:
-            candidate = history[j + 1]
-            if length > longest.get(candidate, 0):
-                longest[candidate] = length
-            else:
-                pass
+            match_length += 1
+        next_token = history[match_end + 1]
+        if match_length > longest_matches.get(next_token, 0):
+            longest_matches[next_token] = match_length
         else:
             pass
     return {
-        token: min(
-            config.max_penalty,
-            config.multiplier * config.base ** (length - config.allowed_length),
-        )
-        for token, length in longest.items()
+        token: min(DRY_MAX_PENALTY, DRY_MULTIPLIER * DRY_BASE ** (match_length - 1))
+        for token, match_length in longest_matches.items()
     }
 
 
 class DryState:
-    """Running DRY history of one text stream; ``exempt`` tokens never count."""
+    """Running DRY history of one text stream; exempt tokens never count."""
 
-    def __init__(self, config: DryConfig, exempt: set[int]):
-        self.config = config
-        self.exempt = exempt
+    def __init__(self, exempt_token_ids: set[int]) -> None:
+        self.exempt_token_ids = exempt_token_ids
         self.history: list[int] = []
         self.penalties: dict[int, float] = {}
 
     def update(self, token: int) -> None:
-        if token in self.exempt:
+        if token in self.exempt_token_ids:
             return
         else:
-            pass
-        self.history.append(token)
-        extra = len(self.history) - self.config.history_size
-        if extra > 0:
-            del self.history[:extra]
-        else:
-            pass
-        self.penalties = {
-            t: p
-            for t, p in dry_penalties(self.history, self.config).items()
-            if t not in self.exempt
-        }
+            self.history.append(token)
+            self.history = self.history[
+                -(DRY_LOOKBACK_TOKENS + DRY_MAX_MATCH_TOKENS + 1) :
+            ]
+            self.penalties = dry_penalties(self.history)
 
     def apply(self, logits: torch.Tensor) -> None:
-        """Subtract the current penalties from ``logits [vocab]`` in place."""
+        """Subtract the current penalties from one row of logits in place."""
         if self.penalties:
-            ids = torch.tensor(list(self.penalties), device=logits.device)
-            logits[ids] -= torch.tensor(
+            token_ids = torch.tensor(list(self.penalties), device=logits.device)
+            logits[token_ids] -= torch.tensor(
                 list(self.penalties.values()), device=logits.device, dtype=logits.dtype
             )
         else:
@@ -102,60 +70,52 @@ class DryState:
 
 def sample_token(
     logits: torch.Tensor,
-    temperature: float = 0.7,
-    top_k: int = 25,
-    top_p: float = 1.0,
-    generator: torch.Generator | None = None,
+    temperature: float,
+    top_k: int,
+    top_p: float,
+    generator: torch.Generator,
 ) -> torch.Tensor:
-    """``logits [B, vocab]`` (float32) -> token ids ``[B]``. ``temperature <= 0`` is greedy."""
-    if temperature <= 0:
+    """Token ids [B] drawn from float32 logits [B, vocabulary]; a zero temperature is greedy."""
+    if temperature == 0:
         return logits.argmax(dim=-1)
     else:
         pass
     logits = logits / temperature
-    if 0 < top_k < logits.shape[-1]:
-        values, indices = torch.topk(logits, top_k, dim=-1)
+    if top_k < logits.shape[-1]:
+        top_logits, top_token_ids = torch.topk(logits, top_k, dim=-1)
     else:
-        values, indices = torch.sort(logits, dim=-1, descending=True)
-    probs = torch.softmax(values, dim=-1)
-    if 0 < top_p < 1:
-        keep = probs.cumsum(dim=-1) - probs < top_p
-        probs = probs * keep
+        top_logits, top_token_ids = torch.sort(logits, dim=-1, descending=True)
+    probabilities = torch.softmax(top_logits, dim=-1)
+    if top_p < 1:
+        preceding_probability = probabilities.cumsum(dim=-1) - probabilities
+        probabilities = probabilities * (preceding_probability < top_p)
     else:
         pass
-    choice = torch.multinomial(probs, 1, generator=generator)
-    return indices.gather(-1, choice)[:, 0]
+    choice = torch.multinomial(probabilities, 1, generator=generator)
+    return top_token_ids.gather(-1, choice)[:, 0]
 
 
 class StreamDetokenizer:
-    """Incremental text of the model's text stream.
+    """Incremental text: a run of silent tokens reads as one space, and a character waits for all of its tokens."""
 
-    A run of PAD / EOP (no text on those frames) is rendered as one space, and
-    a multi-byte character is held back until all of its tokens have arrived.
-    """
-
-    def __init__(self, tokenizer, silent_ids: set[int]):
+    def __init__(self, tokenizer: Tokenizer, silent_token_ids: set[int]) -> None:
         self.tokenizer = tokenizer
-        self.silent_ids = silent_ids
-        self.pending: list[int] = []
-        self.in_gap = False
+        self.silent_token_ids = silent_token_ids
+        self.pending_token_ids: list[int] = []
+        self.is_in_gap = False
 
     def push(self, token: int) -> str:
-        if token in self.silent_ids:
-            if self.in_gap:
-                return ""
-            else:
-                pass
-            self.in_gap = True
-            return " "
+        if token in self.silent_token_ids:
+            text = "" if self.is_in_gap else " "
+            self.is_in_gap = True
+            return text
         else:
             pass
-        self.in_gap = False
-        self.pending.append(token)
-        text = self.tokenizer.decode(self.pending, skip_special_tokens=False)
-        if text.endswith("�"):
+        self.is_in_gap = False
+        self.pending_token_ids.append(token)
+        text = self.tokenizer.decode(self.pending_token_ids, skip_special_tokens=False)
+        if text.endswith("\N{REPLACEMENT CHARACTER}"):
             return ""
         else:
-            pass
-        self.pending.clear()
-        return text
+            self.pending_token_ids.clear()
+            return text

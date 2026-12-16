@@ -93,13 +93,16 @@ class FakeCodecStream:
 @pytest.fixture
 def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
     monkeypatch.setattr(haru_runner, "build_prompt", Mock())
-    monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
+    monkeypatch.setattr(haru_runner, "Tokenizer", Mock())
     monkeypatch.setattr(
         haru_runner, "open_stream", lambda codec, backend: FakeCodecStream()
     )
     model = SimpleNamespace(
         config=SimpleNamespace(
-            frame_samples=8, pad_token_id=100, eop_token_id=101, eos_token_id=None
+            frame_samples=8,
+            pad_token_id=100,
+            eop_token_id=101,
+            lm=SimpleNamespace(eos_token_id=None),
         ),
         codec=Mock(),
         device=torch.device("cpu"),
@@ -174,7 +177,7 @@ def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
 def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
+    monkeypatch.setattr(haru_runner, "Tokenizer", Mock())
     codec = VibeVoiceCodec(
         CodecConfig(
             base_channels=2,
@@ -187,9 +190,8 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
             frame_samples=codec.config.frame_samples,
             pad_token_id=100,
             eop_token_id=101,
-            eos_token_id=None,
             latent_dim=64,
-            lm={"vocab_size": 128},
+            lm=SimpleNamespace(vocab_size=128, eos_token_id=None),
         ),
         codec=codec,
         device=torch.device("cpu"),

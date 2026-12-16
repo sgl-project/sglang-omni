@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from higurashi-ai/Haru (haru-speech 0.1.1).
-"""MeanFlow head: one audio latent from one LM hidden state.
-
-The head predicts the mean velocity ``u(z, t, h | c, w)`` of the flow from
-noise (``t = 0``) to data (``t = 1``) over an interval ``h``; sampling is
-``z += h * u``. The guidance scale ``w`` is an input of the network, so a
-single forward pass of a small MLP produces a guided latent.
-"""
+"""MeanFlow head: one audio latent from one LM hidden state, guided in a single forward pass."""
 
 from __future__ import annotations
 
@@ -16,136 +10,130 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from sglang_omni.models.haru.codec import RMSNorm, rms_norm
 from sglang_omni.models.haru.model_config import HeadConfig
 
-_FREQUENCY_DIM = 256
-
-
-def rms_norm(x: torch.Tensor, eps: float) -> torch.Tensor:
-    return F.rms_norm(x.float(), (x.shape[-1],), eps=eps).to(x.dtype)
+FREQUENCY_DIM = 256
 
 
 class ScalarEmbed(nn.Module):
-    """Sinusoidal features of a scalar, then a two-layer MLP."""
+    """Sinusoidal features of a scalar per row, then a two-layer MLP."""
 
-    def __init__(self, hidden: int):
+    def __init__(self, hidden_size: int) -> None:
         super().__init__()
-        self.fc1 = nn.Linear(_FREQUENCY_DIM, hidden, bias=False)
-        self.fc2 = nn.Linear(hidden, hidden, bias=False)
-        half = _FREQUENCY_DIM // 2
-        freqs = torch.exp(
-            -math.log(10000.0) * torch.arange(half, dtype=torch.float32) / half
+        self.fc1 = nn.Linear(FREQUENCY_DIM, hidden_size, bias=False)
+        self.fc2 = nn.Linear(hidden_size, hidden_size, bias=False)
+        half_dim = FREQUENCY_DIM // 2
+        frequencies = torch.exp(
+            -math.log(10000.0) * torch.arange(half_dim, dtype=torch.float32) / half_dim
         )
-        self.register_buffer("freqs", freqs, persistent=False)
+        self.register_buffer("frequencies", frequencies, persistent=False)
 
-    def forward(self, value: torch.Tensor) -> torch.Tensor:
-        """``value [B]`` in the head dtype -> ``[B, hidden]``."""
-        args = value.float()[:, None] * self.freqs.float()
-        features = torch.cat([torch.cos(args), torch.sin(args)], dim=-1).to(value.dtype)
-        return self.fc2(F.silu(self.fc1(features)))
+    def forward(self, scalars: torch.Tensor) -> torch.Tensor:
+        angles = scalars.float()[:, None] * self.frequencies.float()
+        features = torch.cat([torch.cos(angles), torch.sin(angles)], dim=-1)
+        return self.fc2(F.silu(self.fc1(features.to(scalars.dtype))))
 
 
 class FeedForward(nn.Module):
-    def __init__(self, hidden: int, ffn: int):
+    def __init__(self, hidden_size: int, intermediate_size: int) -> None:
         super().__init__()
-        self.gate_proj = nn.Linear(hidden, ffn, bias=False)
-        self.up_proj = nn.Linear(hidden, ffn, bias=False)
-        self.down_proj = nn.Linear(ffn, hidden, bias=False)
+        self.gate_proj = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.up_proj = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.down_proj = nn.Linear(intermediate_size, hidden_size, bias=False)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        return self.down_proj(
+            F.silu(self.gate_proj(hidden_states)) * self.up_proj(hidden_states)
+        )
 
 
 class HeadLayer(nn.Module):
-    def __init__(self, hidden: int, ffn: int, eps: float):
+    def __init__(self, hidden_size: int, intermediate_size: int, eps: float) -> None:
         super().__init__()
-        self.norm = nn.Module()
-        self.norm.weight = nn.Parameter(torch.ones(hidden))
-        self.ada = nn.Linear(hidden, 3 * hidden, bias=False)
-        self.ffn = FeedForward(hidden, ffn)
-        self.eps = eps
+        self.norm = RMSNorm(hidden_size, eps)
+        self.ada = nn.Linear(hidden_size, 3 * hidden_size, bias=False)
+        self.ffn = FeedForward(hidden_size, intermediate_size)
 
-    def forward(self, x: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
-        shift, scale, gate = self.ada(c).chunk(3, dim=-1)
-        h = rms_norm(x, self.eps) * self.norm.weight
-        return x + gate * self.ffn(h * (1 + scale) + shift)
+    def forward(
+        self, hidden_states: torch.Tensor, conditioning: torch.Tensor
+    ) -> torch.Tensor:
+        shift, scale, gate = self.ada(conditioning).chunk(3, dim=-1)
+        return hidden_states + gate * self.ffn(
+            self.norm(hidden_states) * (1 + scale) + shift
+        )
 
 
 class FinalLayer(nn.Module):
-    def __init__(self, hidden: int, out: int, eps: float):
+    def __init__(self, hidden_size: int, latent_dim: int, eps: float) -> None:
         super().__init__()
-        self.ada = nn.Linear(hidden, 2 * hidden, bias=False)
-        self.proj = nn.Linear(hidden, out, bias=False)
+        self.ada = nn.Linear(hidden_size, 2 * hidden_size, bias=False)
+        self.proj = nn.Linear(hidden_size, latent_dim, bias=False)
         self.eps = eps
 
-    def forward(self, x: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
-        shift, scale = self.ada(c).chunk(2, dim=-1)
-        return self.proj(rms_norm(x, self.eps) * (1 + scale) + shift)
+    def forward(
+        self, hidden_states: torch.Tensor, conditioning: torch.Tensor
+    ) -> torch.Tensor:
+        shift, scale = self.ada(conditioning).chunk(2, dim=-1)
+        return self.proj(rms_norm(hidden_states, self.eps) * (1 + scale) + shift)
 
 
 class MeanFlowHead(nn.Module):
-    def __init__(self, config: HeadConfig):
+    """Predicts the mean velocity of the flow from noise to a latent; the guidance scale is an input."""
+
+    def __init__(self, config: HeadConfig) -> None:
         super().__init__()
         self.config = config
-        hidden = config.hidden_size
-        self.latent_proj = nn.Linear(config.latent_dim, hidden, bias=False)
-        self.cond_proj = nn.Linear(hidden, hidden, bias=False)
-        self.t_embed = ScalarEmbed(hidden)
-        self.dt_embed = ScalarEmbed(hidden)
-        self.h_embed = ScalarEmbed(hidden)
-        self.omega_embed = ScalarEmbed(hidden)
-        ffn = int(hidden * config.ffn_ratio)
+        hidden_size = config.hidden_size
+        self.latent_proj = nn.Linear(config.latent_dim, hidden_size, bias=False)
+        self.cond_proj = nn.Linear(hidden_size, hidden_size, bias=False)
+        self.t_embed = ScalarEmbed(hidden_size)
+        self.dt_embed = ScalarEmbed(hidden_size)
+        self.h_embed = ScalarEmbed(hidden_size)
+        self.omega_embed = ScalarEmbed(hidden_size)
+        intermediate_size = int(hidden_size * config.ffn_ratio)
         self.layers = nn.ModuleList(
-            HeadLayer(hidden, ffn, config.norm_eps) for _ in range(config.num_layers)
+            HeadLayer(hidden_size, intermediate_size, config.norm_eps)
+            for _ in range(config.num_layers)
         )
-        self.final = FinalLayer(hidden, config.latent_dim, config.norm_eps)
+        self.final = FinalLayer(hidden_size, config.latent_dim, config.norm_eps)
 
     def velocity(
         self,
-        z: torch.Tensor,
-        cond: torch.Tensor,
-        t: float,
-        h: float,
-        guidance: torch.Tensor,
+        latents: torch.Tensor,
+        hidden_conditioning: torch.Tensor,
+        time: float,
+        interval: float,
+        guidance_scales: torch.Tensor,
     ) -> torch.Tensor:
-        """``z [B, D]``, projected condition ``cond [B, H]``, ``guidance [B]`` float32."""
-        batch, dtype = z.shape[0], z.dtype
+        def per_row(scalar: float) -> torch.Tensor:
+            return latents.new_full((latents.shape[0],), scalar)
 
-        def scalar(value: float) -> torch.Tensor:
-            return torch.full((batch,), value, device=z.device, dtype=dtype)
-
-        c = cond + self.t_embed(scalar(t))
-        c = c + self.dt_embed(scalar(self.config.interval_embed))
-        c = c + self.h_embed(scalar(h))
-        c = c + self.omega_embed((1.0 - 1.0 / guidance.float()).to(dtype))
-        c = F.silu(c)
-        x = self.latent_proj(z)
+        conditioning = hidden_conditioning + self.t_embed(per_row(time))
+        conditioning = conditioning + self.dt_embed(per_row(self.config.interval_embed))
+        conditioning = conditioning + self.h_embed(per_row(interval))
+        conditioning = conditioning + self.omega_embed(
+            (1.0 - 1.0 / guidance_scales.float()).to(latents.dtype)
+        )
+        conditioning = F.silu(conditioning)
+        hidden_states = self.latent_proj(latents)
         for layer in self.layers:
-            x = layer(x, c)
-        return self.final(x, c)
+            hidden_states = layer(hidden_states, conditioning)
+        return self.final(hidden_states, conditioning)
 
     @torch.no_grad()
     def sample(
         self,
-        hidden: torch.Tensor,
+        hidden_states: torch.Tensor,
         noise: torch.Tensor,
-        guidance: torch.Tensor | float | None = None,
-        steps: int | None = None,
+        guidance_scales: torch.Tensor,
     ) -> torch.Tensor:
-        """LM hidden states ``[B, H]`` and noise ``[B, D]`` -> normalized latents ``[B, D]``."""
-        steps = steps or self.config.num_steps
-        if guidance is None:
-            guidance = self.config.guidance_scale
-        else:
-            pass
-        if not torch.is_tensor(guidance):
-            guidance = torch.full(
-                (noise.shape[0],), float(guidance), device=noise.device
+        """Normalized latents [B, latent_dim] from LM hidden states [B, hidden_size] and noise [B, latent_dim]."""
+        hidden_conditioning = self.cond_proj(hidden_states.to(noise.dtype))
+        latents = noise
+        interval = 1.0 / self.config.num_steps
+        for step in range(self.config.num_steps):
+            latents = latents + interval * self.velocity(
+                latents, hidden_conditioning, step * interval, interval, guidance_scales
             )
-        else:
-            pass
-        cond = self.cond_proj(hidden.to(noise.dtype))
-        z, h = noise, 1.0 / steps
-        for i in range(steps):
-            z = z + h * self.velocity(z, cond, i * h, h, guidance)
-        return z
+        return latents

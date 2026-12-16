@@ -17,6 +17,7 @@ from sglang.srt.model_executor.forward_batch_info import (
     ForwardMode,
 )
 from sglang.srt.sampling.sampling_params import SamplingParams
+from tokenizers import Tokenizer
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.model_runner.base import ModelRunner
@@ -24,18 +25,12 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
-from sglang_omni.models.haru.audio import decode_audio, prepare_reference
-from sglang_omni.models.haru.codec import open_stream
+from sglang_omni.models.haru.audio import decode_voice_reference
+from sglang_omni.models.haru.codec_stream import open_stream
 from sglang_omni.models.haru.config import HaruSampling
 from sglang_omni.models.haru.prompt import Prompt, build_prompt
-from sglang_omni.models.haru.sampling import (
-    DryConfig,
-    DryState,
-    StreamDetokenizer,
-    sample_token,
-)
+from sglang_omni.models.haru.sampling import DryState, StreamDetokenizer, sample_token
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
-from sglang_omni.models.haru.tokenizer import load_tokenizer
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
@@ -191,7 +186,7 @@ class HaruModelRunner(ModelRunner):
         config = model.config
         frame_duration_ms = config.frame_samples * MS_PER_SECOND / config.sample_rate
         stream_ids = [config.pad_token_id, config.eop_token_id]
-        banned_token_ids = sorted(set(stream_ids) | ({config.eos_token_id} - {None}))
+        banned_token_ids = sorted(set(stream_ids) | ({config.lm.eos_token_id} - {None}))
         states = [request.data.state for request in requests]
         logits_rows = logits_rows.float()
         tokens = []
@@ -289,7 +284,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         max_sessions: int,
     ) -> None:
         self.model = runner.model
-        self.tokenizer = load_tokenizer(model_path)
+        self.tokenizer = Tokenizer.from_file(f"{model_path}/tokenizer.json")
         self.context_length = context_length
         self.states: dict[SessionIdentity, HaruSessionState] = {}
         # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, and a capture on the scheduler thread holds back the frames of every open conversation.
@@ -331,17 +326,14 @@ class HaruSessionAdapter(ARSessionAdapter):
         else:
             generator.manual_seed(sampling.seed)
         silent_ids = {config.pad_token_id, config.eop_token_id}
-        banned_token_ids = silent_ids | ({config.eos_token_id} - {None})
+        banned_token_ids = silent_ids | ({config.lm.eos_token_id} - {None})
         device_module = torch.get_device_module(self.model.device)
 
         @torch.no_grad()
         def prepare_prompt() -> tuple[Prompt, torch.cuda.Event | None]:
             reference = (
                 torch.from_numpy(
-                    prepare_reference(
-                        decode_audio(reference_wav, config.sample_rate),
-                        sample_rate=config.sample_rate,
-                    )
+                    decode_voice_reference(reference_wav, config.sample_rate)
                 )
                 if reference_wav is not None
                 else None
@@ -368,7 +360,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             codec=self.codec_streams.pop(),
             generator=generator,
             detokenizer=StreamDetokenizer(self.tokenizer, silent_ids),
-            dry_state=DryState(DryConfig(), banned_token_ids) if sampling.dry else None,
+            dry_state=DryState(banned_token_ids) if sampling.dry else None,
         )
 
     def close(self, session_identity: SessionIdentity) -> None:
@@ -451,7 +443,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             origin_input_text="",
             origin_input_ids=input_ids,
             sampling_params=sampling_params,
-            vocab_size=int(config.lm["vocab_size"]),
+            vocab_size=config.lm.vocab_size,
         )
         return HaruRequestData(
             req=native_request,

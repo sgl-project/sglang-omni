@@ -11,10 +11,9 @@ from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
 from sglang.srt.runtime_context import get_context, get_parallel
 
 from sglang_omni.models.haru.codec import VibeVoiceCodec
-from sglang_omni.models.haru.haru_model import AudioProjector
 from sglang_omni.models.haru.meanflow_head import MeanFlowHead
 from sglang_omni.models.haru.model_config import CodecConfig, HeadConfig
-from sglang_omni.models.haru.sglang_model import HaruSGLangModel
+from sglang_omni.models.haru.sglang_model import AudioProjector, HaruSGLangModel
 
 HIDDEN = 64
 EXPERTS = 8

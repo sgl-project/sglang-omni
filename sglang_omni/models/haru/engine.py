@@ -70,7 +70,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     def resolve_checkpoint(self, model_path: str) -> str:
         self.source_directory = Path(super().resolve_checkpoint(model_path)).resolve()
         haru_config = json.loads((self.source_directory / "config.json").read_text())
-        audio_config = HaruConfig.from_dict(haru_config)
+        audio_config = HaruConfig.model_validate(haru_config)
         if (
             audio_config.sample_rate != SAMPLE_RATE_HZ
             or audio_config.frame_samples != INPUT_FRAME_SAMPLES

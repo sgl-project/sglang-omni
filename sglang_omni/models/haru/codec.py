@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # Adapted from higurashi-ai/Haru (haru-speech 0.1.1), whose codec implements the VibeVoice acoustic tokenizer, Copyright (c) 2025 Microsoft.
 # See THIRD_PARTY_NOTICES.md for the upstream notices.
-"""VibeVoice acoustic codec: 24 kHz audio <-> 64-dim latents at 7.5 Hz.
-
-Both directions are causal convolution stacks. Every layer takes and returns
-its left context explicitly, so the same code encodes a whole clip (zero
-initial state) or one 3200-sample frame at a time with identical results.
-States are plain tensors with a leading batch dimension and fixed shapes.
-"""
+"""VibeVoice acoustic codec: causal convolution stacks that take and return their left context, so a clip and a frame run the same code."""
 
 from __future__ import annotations
 
@@ -20,21 +14,23 @@ from sglang_omni.models.haru.model_config import CodecConfig
 State = list[torch.Tensor]
 
 
-class RMSNorm(nn.Module):
+def rms_norm(x: torch.Tensor, eps: float) -> torch.Tensor:
     """RMS norm over the last dimension, computed in float32."""
+    return F.rms_norm(x.float(), (x.shape[-1],), eps=eps).to(x.dtype)
 
-    def __init__(self, dim: int, eps: float):
+
+class RMSNorm(nn.Module):
+    def __init__(self, dim: int, eps: float) -> None:
         super().__init__()
         self.weight = nn.Parameter(torch.ones(dim))
         self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        y = F.rms_norm(x.float(), (x.shape[-1],), eps=self.eps).to(x.dtype)
-        return y * self.weight
+        return rms_norm(x, self.eps) * self.weight
 
 
 class CausalConv1d(nn.Module):
-    """Conv1d over ``[B, C, T]`` whose left padding is an explicit state."""
+    """Conv1d over [B, C, T] whose left padding is an explicit state."""
 
     def __init__(
         self,
@@ -43,7 +39,7 @@ class CausalConv1d(nn.Module):
         kernel: int,
         stride: int = 1,
         groups: int = 1,
-    ):
+    ) -> None:
         super().__init__()
         self.weight = nn.Parameter(
             torch.empty(out_channels, in_channels // groups, kernel)
@@ -58,9 +54,9 @@ class CausalConv1d(nn.Module):
     def forward(
         self, x: torch.Tensor, state: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        tail = x.shape[-1] % self.stride
-        if tail:  # final partial hop of a whole-clip encode
-            x = F.pad(x, (0, self.stride - tail))
+        partial_hop = x.shape[-1] % self.stride
+        if partial_hop:
+            x = F.pad(x, (0, self.stride - partial_hop))
         else:
             pass
         x = torch.cat([state, x], dim=-1)
@@ -71,7 +67,7 @@ class CausalConv1d(nn.Module):
 class CausalConvTranspose1d(nn.Module):
     """ConvTranspose1d with kernel = 2 * stride; the state is the overlap tail."""
 
-    def __init__(self, in_channels: int, out_channels: int, stride: int):
+    def __init__(self, in_channels: int, out_channels: int, stride: int) -> None:
         super().__init__()
         self.weight = nn.Parameter(torch.empty(in_channels, out_channels, 2 * stride))
         self.bias = nn.Parameter(torch.empty(out_channels))
@@ -84,18 +80,16 @@ class CausalConvTranspose1d(nn.Module):
         self, x: torch.Tensor, state: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         y = F.conv_transpose1d(x, self.weight, stride=self.stride)
-        n = x.shape[-1] * self.stride
-        head = y[..., :n]
-        head = torch.cat(
-            [head[..., : self.stride] + state, head[..., self.stride :]], dim=-1
-        )
-        return head + self.bias[:, None], y[..., n:]
+        output_samples = x.shape[-1] * self.stride
+        overlapped = y[..., : self.stride] + state
+        output = torch.cat([overlapped, y[..., self.stride : output_samples]], dim=-1)
+        return output + self.bias[:, None], y[..., output_samples:]
 
 
 class Block(nn.Module):
     """Depthwise causal conv mixer and an MLP, each with a scaled residual."""
 
-    def __init__(self, dim: int, eps: float):
+    def __init__(self, dim: int, eps: float) -> None:
         super().__init__()
         self.norm = RMSNorm(dim, eps)
         self.conv = CausalConv1d(dim, dim, 7, groups=dim)
@@ -118,56 +112,50 @@ class Block(nn.Module):
 
 
 class Stack(nn.Module):
-    """A fixed sequence of stateful layers."""
+    """A fixed sequence of layers that each keep their left context in a state."""
 
-    def sequence(self) -> list[nn.Module]:
-        raise NotImplementedError
+    # A plain list, so the checkpoint names of the layers stay those of the submodules.
+    stateful_layers: list[CausalConv1d | CausalConvTranspose1d | Block]
 
-    def init_state(self, batch: int, device=None, dtype=None) -> State:
-        ref = self.head.weight
-        device, dtype = device or ref.device, dtype or ref.dtype
+    def init_state(self, batch_size: int) -> State:
+        weight = self.head.weight
         return [
-            torch.zeros(batch, *m.state_shape(), device=device, dtype=dtype)
-            for m in self.sequence()
+            weight.new_zeros(batch_size, *layer.state_shape())
+            for layer in self.stateful_layers
         ]
 
     def run(self, x: torch.Tensor, state: State) -> tuple[torch.Tensor, State]:
         new_state = []
-        for module, s in zip(self.sequence(), state, strict=True):
-            x, s = module(x, s)
-            new_state.append(s)
+        for layer, layer_state in zip(self.stateful_layers, state, strict=True):
+            x, layer_state = layer(x, layer_state)
+            new_state.append(layer_state)
         return x, new_state
 
 
 class Encoder(Stack):
-    """``[B, 1, T]`` audio -> ``[B, T / 3200, latent]`` latent means."""
+    """Audio [B, 1, samples] to latent means [B, frames, latent_dim]."""
 
-    def __init__(self, config: CodecConfig):
+    def __init__(self, config: CodecConfig) -> None:
         super().__init__()
-        c = config.base_channels
+        channels = config.base_channels
         strides = config.ratios[::-1]
-        self.stem = CausalConv1d(1, c, 7)
+        self.stem = CausalConv1d(1, channels, 7)
         self.down = nn.ModuleList(
-            CausalConv1d(c << i, c << (i + 1), 2 * s, stride=s)
-            for i, s in enumerate(strides)
+            CausalConv1d(channels << i, channels << (i + 1), 2 * stride, stride=stride)
+            for i, stride in enumerate(strides)
         )
         self.stages = nn.ModuleList(
-            nn.ModuleList(Block(c << i, config.norm_eps) for _ in range(depth))
+            nn.ModuleList(Block(channels << i, config.norm_eps) for _ in range(depth))
             for i, depth in enumerate(config.encoder_depths)
         )
-        self.head = CausalConv1d(c << len(strides), config.latent_dim, 7)
-        self.cached_sequence: list[nn.Module] | None = None
-
-    def sequence(self) -> list[nn.Module]:
-        if self.cached_sequence is None:
-            seq: list[nn.Module] = []
-            for i, stage in enumerate(self.stages):
-                seq.append(self.stem if i == 0 else self.down[i - 1])
-                seq.extend(stage)
-            self.cached_sequence = [*seq, self.head]
-        else:
-            pass
-        return self.cached_sequence
+        self.head = CausalConv1d(channels << len(strides), config.latent_dim, 7)
+        self.stateful_layers = [
+            layer
+            for resample, stage in zip(
+                [self.stem, *self.down], self.stages, strict=True
+            )
+            for layer in (resample, *stage)
+        ] + [self.head]
 
     def forward(self, audio: torch.Tensor, state: State) -> tuple[torch.Tensor, State]:
         x, state = self.run(audio, state)
@@ -175,34 +163,26 @@ class Encoder(Stack):
 
 
 class Decoder(Stack):
-    """``[B, T, latent]`` latents -> ``[B, T * 3200]`` audio."""
+    """Latents [B, frames, latent_dim] to audio [B, samples]."""
 
-    def __init__(self, config: CodecConfig):
+    def __init__(self, config: CodecConfig) -> None:
         super().__init__()
-        n = len(config.ratios)
-        c = config.base_channels
-        self.stem = CausalConv1d(config.latent_dim, c << n, 7)
+        channels = config.base_channels << len(config.ratios)
+        self.stem = CausalConv1d(config.latent_dim, channels, 7)
         self.up = nn.ModuleList(
-            CausalConvTranspose1d(c << (n - i), c << (n - i - 1), s)
-            for i, s in enumerate(config.ratios)
+            CausalConvTranspose1d(channels >> i, channels >> (i + 1), stride)
+            for i, stride in enumerate(config.ratios)
         )
         self.stages = nn.ModuleList(
-            nn.ModuleList(Block(c << (n - i), config.norm_eps) for _ in range(depth))
+            nn.ModuleList(Block(channels >> i, config.norm_eps) for _ in range(depth))
             for i, depth in enumerate(config.decoder_depths)
         )
-        self.head = CausalConv1d(c, 1, 7)
-        self.cached_sequence: list[nn.Module] | None = None
-
-    def sequence(self) -> list[nn.Module]:
-        if self.cached_sequence is None:
-            seq: list[nn.Module] = []
-            for i, stage in enumerate(self.stages):
-                seq.append(self.stem if i == 0 else self.up[i - 1])
-                seq.extend(stage)
-            self.cached_sequence = [*seq, self.head]
-        else:
-            pass
-        return self.cached_sequence
+        self.head = CausalConv1d(config.base_channels, 1, 7)
+        self.stateful_layers = [
+            layer
+            for resample, stage in zip([self.stem, *self.up], self.stages, strict=True)
+            for layer in (resample, *stage)
+        ] + [self.head]
 
     def forward(
         self, latents: torch.Tensor, state: State
@@ -212,7 +192,7 @@ class Decoder(Stack):
 
 
 class VibeVoiceCodec(nn.Module):
-    def __init__(self, config: CodecConfig):
+    def __init__(self, config: CodecConfig) -> None:
         super().__init__()
         self.config = config
         self.encoder = Encoder(config)
@@ -228,110 +208,27 @@ class VibeVoiceCodec(nn.Module):
         return self.encoder.head.weight.device
 
     def sample(
-        self, mean: torch.Tensor, generator: torch.Generator | None = None
+        self, latent_means: torch.Tensor, generator: torch.Generator
     ) -> torch.Tensor:
-        """Draw latents around ``mean [B, T, D]`` (one noise scale per batch row)."""
-        scale = torch.randn(
-            mean.shape[0],
-            1,
-            1,
-            device=mean.device,
-            dtype=mean.dtype,
+        """Draw latents around the means [B, frames, latent_dim], with one noise scale per row."""
+        noise_scales = torch.randn(
+            (latent_means.shape[0], 1, 1),
+            device=latent_means.device,
+            dtype=latent_means.dtype,
             generator=generator,
         )
         noise = torch.randn(
-            mean.shape, device=mean.device, dtype=mean.dtype, generator=generator
+            latent_means.shape,
+            device=latent_means.device,
+            dtype=latent_means.dtype,
+            generator=generator,
         )
-        return mean + scale * (self.config.latent_std / 0.8) * noise
+        return latent_means + noise_scales * (self.config.latent_std / 0.8) * noise
 
     @torch.no_grad()
-    def encode(self, audio: torch.Tensor) -> torch.Tensor:
-        """Whole clip ``[T]`` or ``[B, T]`` -> latent means ``[B, ceil(T / 3200), D]``."""
-        audio = audio.reshape(-1, audio.shape[-1]) if audio.dim() > 1 else audio[None]
-        x = audio.to(self.device, self.dtype)[:, None]
-        mean, _ = self.encoder(x, self.encoder.init_state(x.shape[0]))
-        return mean
-
-    @torch.no_grad()
-    def decode(self, latents: torch.Tensor) -> torch.Tensor:
-        """Whole sequence ``[B, T, D]`` -> audio ``[B, T * 3200]``."""
-        x = latents.to(self.device, self.dtype)
-        audio, _ = self.decoder(x, self.decoder.init_state(x.shape[0]))
-        return audio
-
-
-class CodecStream:
-    """Frame-by-frame encode and decode for ``batch`` parallel conversations."""
-
-    def __init__(self, codec: VibeVoiceCodec, batch: int = 1):
-        self.codec = codec
-        self.batch = batch
-        self.encoder_state = codec.encoder.init_state(batch)
-        self.decoder_state = codec.decoder.init_state(batch)
-
-    def reset(self, rows: torch.Tensor | None = None) -> None:
-        """Clear all rows, or only the conversations at ``rows``."""
-        for state in (*self.encoder_state, *self.decoder_state):
-            if rows is None:
-                state.zero_()
-            else:
-                state[rows] = 0
-
-    @torch.no_grad()
-    def encode(self, audio: torch.Tensor) -> torch.Tensor:
-        """``[B, n * 3200]`` new audio -> latent means ``[B, n, D]``."""
-        if audio.shape[-1] == 0 or audio.shape[-1] % self.codec.config.frame_samples:
-            raise ValueError("streaming encode takes whole frames")
-        else:
-            pass
-        x = audio.to(self.codec.device, self.codec.dtype)[:, None]
-        mean, self.encoder_state = self.codec.encoder(x, self.encoder_state)
-        return mean
-
-    @torch.no_grad()
-    def decode(self, latents: torch.Tensor) -> torch.Tensor:
-        """``[B, n, D]`` new latents -> audio ``[B, n * 3200]``."""
-        x = latents.to(self.codec.device, self.codec.dtype)
-        audio, self.decoder_state = self.codec.decoder(x, self.decoder_state)
-        return audio
-
-
-CODEC_BACKENDS = ("torch", "triton", "auto")
-
-
-def open_stream(
-    codec: VibeVoiceCodec,
-    batch: int = 1,
-    backend: str = "torch",
-    num_stages: int | None = None,
-):
-    """A frame-by-frame codec stream for ``batch`` conversations.
-
-    ``backend``: ``"torch"`` (default), ``"triton"`` (Triton kernels replayed
-    from CUDA graphs: about ten times faster per frame) or ``"auto"``, which
-    picks Triton when it is installed and the codec runs in bfloat16 on CUDA.
-    ``num_stages``: pipeline depth of the Triton convolutions (1-3; ``None``:
-    the deepest that fits the GPU's shared memory). The PyTorch codec ignores it.
-    """
-    from sglang_omni.models.haru import codec_triton
-
-    if backend not in CODEC_BACKENDS:
-        raise ValueError(f"unknown codec backend {backend!r}")
-    else:
-        pass
-    usable = (
-        codec_triton.is_available()
-        and codec.device.type == "cuda"
-        and codec.dtype == torch.bfloat16
-    )
-    if backend == "triton" and not usable:
-        raise RuntimeError(
-            "the Triton codec backend needs triton and a bfloat16 codec on CUDA"
+    def encode(self, clip: torch.Tensor) -> torch.Tensor:
+        """Latent means [1, frames, latent_dim] of a whole clip [samples]; a partial last frame counts."""
+        latent_means, _ = self.encoder(
+            clip.to(self.device, self.dtype)[None, None], self.encoder.init_state(1)
         )
-    else:
-        pass
-    if backend != "torch" and usable:
-        return codec_triton.TritonCodecStream(codec, batch, num_stages)
-    else:
-        pass
-    return CodecStream(codec, batch)
+        return latent_means
