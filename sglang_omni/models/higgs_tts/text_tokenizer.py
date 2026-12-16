@@ -3,21 +3,21 @@
 
 Assembles, depending on ref-audio + ref-text presence:
 
-- voice-clone + transcript: ``<|tts|> <|ref_text|> tok(ref) <|ref_audio|> [-100]×N <|text|> tok(text) <|audio|>``
-- voice-clone, no transcript: ``<|tts|> <|ref_audio|> [-100]×N <|text|> tok(text) <|audio|>``
-- zero-shot: ``<|tts|> <|text|> tok(text) <|audio|>``
+- voice-clone + transcript: <|tts|> <|ref_text|> tok(ref) <|ref_audio|> [-100]×N <|text|> tok(text) <|audio|>
+- voice-clone, no transcript: <|tts|> <|ref_audio|> [-100]×N <|text|> tok(text) <|audio|>
+- zero-shot: <|tts|> <|text|> tok(text) <|audio|>
 
-``<|tts|>`` selects task mode (vs ASR); missing it yields fluent-but-wrong
-output. ``-100`` placeholders are spliced by :class:`HiggsFusedMultiTextEmbedding`
-at runtime; ``num_ref_tokens`` must match the *delayed* ref-code row count
-(``T + num_codebooks - 1``).
+<|tts|> selects task mode (vs ASR); missing it yields fluent-but-wrong
+output. -100 placeholders are spliced by HiggsFusedMultiTextEmbedding
+at runtime; num_ref_tokens must match the *delayed* ref-code row count
+(T + num_codebooks - 1).
 """
 
 from __future__ import annotations
 
 from transformers import PreTrainedTokenizerFast
 
-# Matches Higgs ``audio_token_id`` and transformers' ``IGNORE_INDEX`` convention.
+# Matches Higgs audio_token_id and transformers' IGNORE_INDEX convention.
 AUDIO_PLACEHOLDER_ID = -100
 
 _REQUIRED_SPECIALS: tuple[str, ...] = (
@@ -55,7 +55,7 @@ class HiggsTokenizerAdapter:
         num_ref_tokens: int = 0,
         reference_text: str | None = None,
     ) -> list[int]:
-        """``num_ref_tokens=0`` → zero-shot; non-zero must match delayed row count."""
+        """num_ref_tokens=0 → zero-shot; non-zero must match delayed row count."""
         if num_ref_tokens < 0:
             raise ValueError(f"num_ref_tokens must be >= 0, got {num_ref_tokens}")
         else:

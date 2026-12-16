@@ -229,7 +229,7 @@ func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.
 	for _, source := range []meeting.Source{meeting.SourceMic, meeting.SourceSystem} {
 		if text := snapshot.Live[source]; text != "" {
 			speaker := snapshot.LiveSpeakers[source]
-			if source == meeting.SourceSystem {
+			if source == meeting.SourceSystem && !snapshot.StreamSpeakers {
 				// The classifier can lag behind a reply or run ahead of a blocked recognizer.
 				at := snapshot.SpeakerAt
 				if at <= max(systemEnd, snapshot.LiveSystemStart) || at > snapshot.LiveSystemEnd || snapshot.Elapsed-at > 3*time.Second {
@@ -275,7 +275,7 @@ func meetingOverlayStateProblemText(translator *i18n.Translator, key string) str
 	case meeting.ProblemKeySpeakerStopped:
 		return translator.T("Live speaker labels are unavailable. Recording continues. Check the speaker model in Meeting settings before your next meeting.")
 	case meeting.ProblemKeyDiskLow:
-		return translator.T("Disk space is running low. End the meeting soon or free space on this Mac.")
+		return i18n.PlatformFor(translator, "Disk space is running low. End the meeting soon or free space on this Mac.", "Disk space is running low. End the meeting soon or free space on this PC.")
 	case meeting.ProblemKeyHelperOld:
 		return translator.T("Recording system audio needs a newer Voxt helper. Update Voxt, or record the microphone only.")
 	default:
