@@ -55,9 +55,9 @@ class CarryingMotion:
         )
 
 
-def fake_model() -> SimpleNamespace:
+def fake_model(device: str = "cpu") -> SimpleNamespace:
     return SimpleNamespace(
-        device=torch.device("cpu"),
+        device=torch.device(device),
         motion=CarryingMotion(),
         hubert=lambda audio: audio.mean(dim=1)[:, None, None].expand(-1, 26, 1024),
         stitch=lambda source, driving: driving,
@@ -262,3 +262,31 @@ def test_a_session_sets_some_guidance_and_noise_and_keeps_the_stages_others(rend
     ).result()
     assert state.look.guidance == (2.0, 0.0, 4.0)
     assert (state.look.noise_alpha, state.look.noise_trunc_z) == (2.0, 0.5)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_a_recorded_motion_step_is_the_step_run_and_leaves_earlier_results_alone():
+    """A replay writes the tensors of the last one, so what a Session keeps must be its own."""
+    renderer = renderer_at(320, 180)
+    renderer.close()
+    renderer.model = fake_model("cuda")
+    renderer.is_fp16 = True
+    with torch.inference_mode():
+        renderer.record_motion_graphs()
+        assert sorted(renderer.motion_graphs) == [1, 2, 3, 4]
+
+        def inputs(level: float) -> list[torch.Tensor]:
+            return [
+                torch.full_like(held, level * (index + 1))
+                for index, held in enumerate(renderer.motion_graphs[2].inputs)
+            ]
+
+        first = renderer.run_motion(*inputs(0.1))
+        kept = [tensor.clone() for tensor in first]
+        renderer.run_motion(*inputs(0.7))
+        for tensor, before, stepped in zip(
+            first, kept, renderer.motion_step(*inputs(0.1)), strict=True
+        ):
+            assert torch.equal(tensor, before)
+            assert torch.equal(tensor, stepped)

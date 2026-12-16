@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 from PIL import Image, ImageOps
 from safetensors.torch import load_file
+from torch import nn
 from torchvision.io import encode_jpeg
 
 from sglang_omni.models.avtr.hubert import AvtrHubert
@@ -29,6 +30,8 @@ from sglang_omni.models.avtr.modnet import Modnet
 from sglang_omni.models.avtr.motion import (
     AUDIO_DIM,
     CHUNK_FRAMES,
+    KP_COND_DIM,
+    NFEATS,
     PAST_FRAMES,
     AvtrMotionModel,
     chunk_noise,
@@ -185,7 +188,7 @@ def download(repo: str, filename: str, revision: str) -> str:
 
 
 class AvtrModel:
-    """The AVTR-1 motion model, its HuBERT, the LivePortrait warping, decoding and stitching networks and MODNet, their weights in fp32."""
+    """The AVTR-1 motion model, its HuBERT, the LivePortrait warping, decoding and stitching networks and MODNet."""
 
     def __init__(self, device: torch.device) -> None:
         self.device = device
@@ -234,6 +237,36 @@ class AvtrModel:
         ):
             network.to(device).eval()
 
+    def compile(self) -> None:
+        # Note (Junnan Li): HuBERT stays out, as it gains little and takes the longest to compile.
+        self.motion.model.velocity = torch.compile(self.motion.model.velocity)
+        for network in (self.modnet, self.warp, self.decoder):
+            network.compile()
+
+    def cast_weights_to_fp16(self) -> None:
+        """The weights autocast would cast for every operation, cast once; the stitching network and the normalizations stay in fp32."""
+        for network in (
+            self.motion,
+            self.hubert,
+            self.modnet,
+            self.warp,
+            self.decoder,
+        ):
+            for module in network.modules():
+                if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d, nn.Conv3d)):
+                    module.to(torch.float16)
+                else:
+                    pass
+
+
+@dataclass(frozen=True, kw_only=True)
+class MotionGraph:
+    """A batch size's motion step recorded as one CUDA graph, with the tensors it reads and writes."""
+
+    graph: torch.cuda.CUDAGraph
+    inputs: tuple[torch.Tensor, ...]
+    outputs: tuple[torch.Tensor, torch.Tensor]
+
 
 class AvtrRenderer(ChunkRenderer):
     def __init__(
@@ -262,6 +295,11 @@ class AvtrRenderer(ChunkRenderer):
         self.max_batch_size = max_batch_size
         # Note (Junnan Li): fp16 as the release's TensorRT engines run, whose normalizations stay in fp32 as autocast keeps them; a CPU has no fp16 convolutions to gain from.
         self.is_fp16 = precision == "fp16" and model.device.type != "cpu"
+        if self.is_fp16:
+            model.cast_weights_to_fp16()
+        else:
+            pass
+        self.motion_graphs: dict[int, MotionGraph] = {}
         self.avatar_settings = avatar_settings_for(portraits, backgrounds)
         with device_guard(model.device), torch.inference_mode():
             default = Portrait.of(avatar, model.motion)
@@ -295,7 +333,11 @@ class AvtrRenderer(ChunkRenderer):
 
     def autocast(self) -> torch.autocast:
         return torch.autocast(
-            self.model.device.type, dtype=torch.float16, enabled=self.is_fp16
+            self.model.device.type,
+            dtype=torch.float16,
+            enabled=self.is_fp16,
+            # Note (Junnan Li): A CUDA graph may not read a cast that was cached outside it.
+            cache_enabled=False,
         )
 
     def first_state(self, look: Look, seed: int) -> AvtrState:
@@ -444,9 +486,86 @@ class AvtrRenderer(ChunkRenderer):
             )
         return torch.cat(pictures)
 
+    def motion_step(
+        self,
+        audio: torch.Tensor,
+        noise: torch.Tensor,
+        past_cond: torch.Tensor,
+        audio_features: torch.Tensor,
+        kp_cond: torch.Tensor,
+        guidance: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The audio features and the normalized motion of a batch of chunks; audio holds each Session's speech and what it hears, one after the other."""
+        with self.autocast():
+            hidden = self.model.hubert(audio)
+        features = (
+            hidden[:, -WINDOW_FEATURES:]
+            .float()
+            .unflatten(1, (2 * CHUNK_FRAMES, 2))
+            .mean(dim=2)
+            .unflatten(0, (noise.shape[0], 2))
+            .transpose(1, 2)
+            .flatten(2)
+        )
+        with self.autocast():
+            motion_chunks = self.model.motion.sample(
+                noise,
+                past_cond,
+                torch.cat([audio_features, features], dim=1),
+                kp_cond,
+                guidance,
+                ODE_STEPS,
+            )
+        return features, motion_chunks
+
+    def run_motion(self, *inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        recorded = self.motion_graphs.get(inputs[1].shape[0])
+        if recorded is None:
+            return self.motion_step(*inputs)
+        else:
+            for held, given in zip(recorded.inputs, inputs, strict=True):
+                held.copy_(given)
+            recorded.graph.replay()
+            # Note (Junnan Li): The next replay writes the same tensors, and a Session keeps these.
+            features, motion_chunks = recorded.outputs
+            return features.clone(), motion_chunks.clone()
+
+    def record_motion_graphs(self) -> None:
+        device = self.model.device
+        pool = torch.cuda.graph_pool_handle()
+        with device_guard(device), torch.inference_mode():
+            for batch_size in range(1, self.max_batch_size + 1):
+                inputs = tuple(
+                    torch.zeros(shape, device=device)
+                    for shape in (
+                        (2 * batch_size, self.geometry.window_samples),
+                        (batch_size, CHUNK_FRAMES, NFEATS),
+                        (batch_size, PAST_FRAMES, NFEATS),
+                        (batch_size, PAST_FRAMES, 2 * AUDIO_DIM),
+                        (batch_size, 1, KP_COND_DIM),
+                        (3, batch_size, 1, 1),
+                    )
+                )
+                # Note (Junnan Li): The first run at a batch size compiles for it and the second can compile once more for a varying one; neither may happen while the graph records.
+                for _ in range(2):
+                    self.motion_step(*inputs)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, pool=pool):
+                    outputs = self.motion_step(*inputs)
+                self.motion_graphs[batch_size] = MotionGraph(
+                    graph=graph, inputs=inputs, outputs=outputs
+                )
+
+    def prime(self) -> None:
+        """Compiles the networks and records the motion step, which is mostly the launching of small kernels, as CUDA graphs where the device has them."""
+        if current_platform.is_cuda() and self.model.device.type == "cuda":
+            self.model.compile()
+            self.device_thread.submit(self.record_motion_graphs).result()
+        else:
+            pass
+
     def draw(self, chunks: list[ChunkInput]) -> list[tuple[AvtrState, list[bytes]]]:
-        model = self.model
-        device = model.device
+        device = self.model.device
         states = [chunk.state for chunk in chunks]
         looks = [state.look for state in states]
         with device_guard(device), torch.inference_mode():
@@ -465,17 +584,6 @@ class AvtrRenderer(ChunkRenderer):
                     )
                 ]
             )
-            with self.autocast():
-                hidden = model.hubert(torch.from_numpy(audio).to(device))
-            features = (
-                hidden[:, -WINDOW_FEATURES:]
-                .float()
-                .unflatten(1, (2 * CHUNK_FRAMES, 2))
-                .mean(dim=2)
-                .unflatten(0, (len(chunks), 2))
-                .transpose(1, 2)
-                .flatten(2)
-            )
             noises = []
             generators = []
             for state in states:
@@ -491,23 +599,16 @@ class AvtrRenderer(ChunkRenderer):
                     )
                 )
                 generators.append(generator)
-            with self.autocast():
-                motion_chunks = model.motion.sample(
-                    torch.cat(noises),
-                    torch.cat([state.past_cond for state in states]),
-                    torch.cat(
-                        [
-                            torch.cat([state.audio_features for state in states]),
-                            features,
-                        ],
-                        dim=1,
-                    ),
-                    torch.cat([look.portrait.kp_cond for look in looks]),
-                    torch.tensor([look.guidance for look in looks], device=device).T[
-                        :, :, None, None
-                    ],
-                    ODE_STEPS,
-                )
+            features, motion_chunks = self.run_motion(
+                torch.from_numpy(audio).to(device),
+                torch.cat(noises),
+                torch.cat([state.past_cond for state in states]),
+                torch.cat([state.audio_features for state in states]),
+                torch.cat([look.portrait.kp_cond for look in looks]),
+                torch.tensor([look.guidance for look in looks], device=device).T[
+                    :, :, None, None
+                ],
+            )
             jpegs = self.encode(self.frames(motion_chunks, looks))
             return [
                 (
@@ -645,6 +746,7 @@ def create_scheduler(
         0.1 * np.random.default_rng(0).standard_normal(geometry.window_samples)
     ).astype(np.float32)
     start = time.perf_counter()
+    renderer.prime()
     # Note (Junnan Li): the first chunk starts from no noise tail and the second from one, so both paths are primed before a Session renders.
     state, _ = renderer.render_listening(renderer.create_state(), speech, speech)
     # Note (Junnan Li): Each batch size has convolution plans of its own.
