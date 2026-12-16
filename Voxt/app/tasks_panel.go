@@ -1,11 +1,9 @@
 package main
 
 // The task panel: a task from its first word without the main window. A
-// spoken task shows as a draft where Voxt's overlay shows (the user
-// checks it, Enter sends it); once sent, the card becomes a capsule that
-// says how far the task is; when the task asks something, or its turn is
-// over, the card opens again. Several tasks: the capsule sums them up and
-// the card has a tab for each.
+// task shortcut opens the editor for recording and review. The selected
+// task stays visible after Send. A folded panel shows a capsule with
+// progress; questions and results can reopen it.
 //
 // The keyboard (the four rules of the design, tasks-ux.md 5.2):
 //  1. The draft and a card the user clicked take the keyboard.
@@ -46,13 +44,14 @@ const (
 
 // taskPanel is the panel's state.
 type taskPanel struct {
-	open    bool   // a card; else the capsule
-	draft   bool   // the card has the draft, for tasksModel.to
-	current string // the task the card shows; "": the draft of a new one
-	keyed   bool   // it holds the keyboard
-	pinned  bool   // the user opened it: it stays open until Esc, × or a click elsewhere
-	hover   bool   // the pointer is over it
-	seq     int    // numbers the timers: a newer state cancels an older one's
+	selected bool   // The user chose a task over the normal conversation.
+	open     bool   // a card; else the capsule
+	draft    bool   // the card has the draft, for tasksModel.to
+	current  string // the task the card shows; "": the draft of a new one
+	keyed    bool   // it holds the keyboard
+	pinned   bool   // the user opened it: it stays open until Esc, × or a click elsewhere
+	hover    bool   // the pointer is over it
+	seq      int    // numbers the timers: a newer state cancels an older one's
 	// ids are the tasks of the panel, the oldest first: those spoken to
 	// since Voxt started, until the user is done with them.
 	ids []string
@@ -76,23 +75,25 @@ func (a *app) panelTasks() []*taskItem {
 	return items
 }
 
-// panelSaid makes item, which the user just said something to, one of the
-// panel's. Sent from the panel, its card takes the draft's place and
-// folds in a moment.
-func (a *app) panelSaid(item *taskItem) {
-	p := &a.panel
-	if !slices.Contains(p.ids, item.id) {
-		p.ids = append(p.ids, item.id)
+func (p *taskPanel) include(id string) {
+	if !slices.Contains(p.ids, id) {
+		p.ids = append(p.ids, id)
 	}
 	if p.ended == nil {
 		p.opened, p.first, p.ended = map[string]bool{}, map[string]time.Time{}, map[string]time.Time{}
 	}
+}
+
+// panelSaid replaces the submitted draft. Only unpinned cards fold automatically.
+func (a *app) panelSaid(item *taskItem) {
+	p := &a.panel
+	p.include(item.id)
 	delete(p.first, item.id)
 	delete(p.ended, item.id)
 	// A second utterance can arrive while the first send is pending.
 	keepDraft := p.draft && strings.TrimSpace(a.tasksUI.draft) != ""
 	if !keepDraft && (p.draft || p.current == item.id) {
-		p.draft, p.current, p.open, p.pinned, p.keyed = false, item.id, true, false, false // rule 4
+		p.draft, p.current, p.open, p.pinned, p.keyed = false, item.id, true, p.selected, false // rule 4
 		a.panelFoldIn(panelFoldIdle, item.id)
 	}
 	a.syncTaskPanel()
@@ -103,8 +104,9 @@ func (a *app) panelDrop(id string) {
 	p := &a.panel
 	p.ids = slices.DeleteFunc(p.ids, func(other string) bool { return other == id })
 	if p.current == id {
-		p.current, p.open = "", false
+		p.current, p.open, p.selected = "", false, false
 		a.panelOpenNext()
+		a.overlaySync()
 	}
 	a.syncTaskPanel()
 }
@@ -131,10 +133,10 @@ func (a *app) panelOpenNext() {
 // clear the tasks at rest away.
 func (a *app) panelDraft() {
 	p, to := &a.panel, a.tasks.to
-	if to == "" {
+	if to == "" && !a.prefs.Features.SessionsOn {
 		p.ids = slices.DeleteFunc(p.ids, func(id string) bool { item := a.task(id); return item == nil || !item.snap.State.Busy() })
-	} else if !slices.Contains(p.ids, to) {
-		p.ids = append(p.ids, to)
+	} else if to != "" {
+		p.include(to)
 	}
 	p.open, p.draft, p.pinned, p.keyed, p.current = true, true, true, true, to
 	a.tasksUI.focusDraft = true
@@ -151,6 +153,8 @@ func (a *app) panelFold() {
 		return
 	}
 	p := &a.panel
+	p.selected = false
+	defer a.overlaySync()
 	p.open, p.pinned, p.keyed = false, false, false
 	if p.draft {
 		p.draft = false
@@ -183,7 +187,7 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	if len(snap.Asks) > 0 {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
 			p.opened[key] = true
-			if !p.draft {
+			if !p.draft && (!p.selected || p.current == item.id) {
 				p.current, p.open, p.question = item.id, true, 0
 			}
 			ask := snap.Asks[0].ID
@@ -194,8 +198,8 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	switch {
 	case !snap.State.Busy() && old.State.Busy():
 		p.ended[item.id] = a.now()
-		if !p.draft && a.panelNeeds() == nil {
-			p.current, p.open, p.pinned = item.id, true, false
+		if !p.draft && a.panelNeeds() == nil && (!p.selected || p.current == item.id) {
+			p.current, p.open, p.pinned = item.id, true, p.selected
 			a.panelFoldIn(panelEndFold, item.id)
 		}
 		a.later(panelEndDot, a.syncTaskPanel)
@@ -206,7 +210,11 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	case snap.State.Busy() && len(snap.Asks) == 0 && len(old.Asks) > 0:
 		a.panelFoldIn(panelFoldAfterFirst, item.id) // answered: back to its capsule
 	}
-	a.syncTaskPanel()
+	if a.prefs.Features.SessionsOn && !a.taskInFront() && old.State != snap.State && (a.box.open || a.ov.mode == ovAnswer) {
+		a.overlaySync() // refresh the task's status on the visible conversation
+	} else {
+		a.syncTaskPanel()
+	}
 }
 
 // panelFoldIn folds the card of task id to the capsule after d, unless
@@ -223,8 +231,8 @@ func (a *app) panelFoldIn(d time.Duration, id string) {
 			a.panelFoldIn(panelHoverClose, id)
 			return
 		}
-		a.panel.open = false
-		a.syncTaskPanel()
+		a.panel.open, a.panel.selected = false, false
+		a.overlaySync()
 	})
 }
 
@@ -248,12 +256,12 @@ func (a *app) panelRemind(item *taskItem, ask string) {
 // that card, or with none, it reports false and the press speaks.
 func (a *app) panelTaskKey() bool {
 	p, next := &a.panel, a.panelNeeds()
-	if next == nil || p.keyed && p.open && p.current == next.id || a.tasksWatched() {
+	if next == nil || a.tasksWatched() || p.draft && strings.TrimSpace(a.tasksUI.draft) != "" || p.keyed && p.open && p.current == next.id && a.panelVisible() {
 		return false
 	}
 	p.current, p.open, p.draft = next.id, true, false
-	p.keyed, p.pinned = true, true
-	a.syncTaskPanel()
+	p.keyed, p.pinned, p.selected = true, true, true
+	a.overlaySync()
 	return true
 }
 
@@ -334,32 +342,44 @@ func (a *app) panelOrder() []*taskItem {
 }
 
 func (a *app) panelOpenMain() {
+	if a.taskVoiceOnCard() {
+		return
+	}
+	a.panel.selected = false
 	a.panel.open, a.panel.pinned, a.panel.draft, a.panel.keyed = false, false, false, false
 	a.showMainWindow()
 	a.navigate(tasksPath)
-	a.syncTaskPanel()
+	a.overlaySync()
 }
 
-// Open the editor for a shortcut on a visible task. Never replace an
-// approval prompt or a draft addressed to a different task.
-func (a *app) panelFollowUp() {
+// Show the editor as soon as the shortcut starts recording. Keep focus
+// in the source app until recognition has captured the selection.
+func (a *app) panelListen() {
+	to := a.tasks.heardFor
+	if a.tasksWatched() || a.tasks.sending || a.answer.inserting ||
+		(a.tasks.to != to && (a.tasks.to != "" || a.tasksUI.draft != "")) {
+		return
+	}
+	if to != "" {
+		item := a.task(to)
+		if item == nil || len(item.snap.Asks) > 0 || !a.switchTaskDraft(to) {
+			return
+		}
+		a.panel.include(to)
+	}
+	a.tasks.to = to
 	p := &a.panel
-	if !p.open || !a.panelVisible() || p.current != a.tasks.heardFor || a.tasks.sending {
-		return
-	}
-	item := a.task(p.current)
-	if item == nil || len(item.snap.Asks) > 0 || a.tasks.to != item.id && (a.tasks.to != "" || a.tasksUI.draft != "") {
-		return
-	}
-	a.talkToTask(item.id)
+	p.selected, p.open, p.draft, p.pinned, p.current = true, true, true, true, to
+	p.seq++
+	a.overlaySync()
 }
 
-// A follow-up stays in the visible editor. Other recordings keep their pill.
+// The task owns both recording and recognition. Other recordings keep their pill.
 func (a *app) taskVoiceOnCard() bool {
 	p := &a.panel
 	return a.sess.Task && a.sess.State.Live() && a.prefs.Features.TasksOn && p.open && p.draft &&
-		p.current != "" && p.current == a.tasks.heardFor && p.current == a.tasks.to &&
-		!a.tasksWatched() && !a.box.open && !a.answer.open
+		p.current == a.tasks.heardFor && p.current == a.tasks.to &&
+		!a.tasksWatched() && (a.taskInFront() || !a.box.open && !a.answer.open)
 }
 
 func (a *app) taskMicrophone() {
@@ -367,7 +387,7 @@ func (a *app) taskMicrophone() {
 		a.stopSession()
 		return
 	}
-	if !a.panelVisible() || !a.panel.draft || a.tasks.to == "" || a.panel.current != a.tasks.to || a.tasks.sending || a.sess.State.Live() {
+	if !a.panelVisible() || !a.panel.draft || a.panel.current != a.tasks.to || a.tasks.sending || a.sess.State.Live() {
 		return
 	}
 	// No target: clicking the microphone shouldn't read another app's selection.

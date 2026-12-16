@@ -279,9 +279,7 @@ func cardMicrophone(c *ui.Context, voice *cardVoiceState, start, stop string) bo
 		tip += " (" + voice.SpeakKeys + ")"
 	}
 	if start != "" {
-		return secondaryIconButton(c.Key("box-mic"), icons.VoxtTranscribe, start).
-			Label(start).Tooltip(tip).Height(layout.CardBtn).Padding(0, 8).Radius(layout.CardBtn / 2).
-			Disabled(!voice.CanSpeak).Clicked()
+		return cardCapsuleWithIcon(c.Key("box-mic"), start, tip, voice.CanSpeak, &icons.VoxtTranscribe)
 	}
 	return cardIconButton(c.Key("box-mic"), i18n.T("Speak"), tip, icons.VoxtTranscribe, voice.CanSpeak)
 }

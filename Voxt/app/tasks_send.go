@@ -98,7 +98,7 @@ func taskNotStarted(err error) *taskFixViewState {
 // sendTask sends the draft: to the task it is for, or as a new one.
 func (a *app) sendTask() {
 	words := strings.TrimSpace(a.tasksUI.draft)
-	if a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
+	if a.taskVoiceOnCard() || a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
 	item := a.task(a.tasks.to)

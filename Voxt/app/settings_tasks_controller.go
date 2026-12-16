@@ -34,6 +34,7 @@ func (a *app) setTasksOn(on bool) {
 			a.router.Replace("/home")
 			a.pageShown("/home")
 		}
+		a.panel.selected = false
 		a.closeIdleTaskRuns()
 		a.syncTaskPanel()
 	}

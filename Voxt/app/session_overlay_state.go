@@ -36,6 +36,7 @@ type sessionOverlayActions interface {
 	insertAnswer()
 	copyAnswer()
 	closeAnswer()
+	switchTaskSession(id string)
 	switchSession(id int)
 	newSession()
 	deleteSession(id int)

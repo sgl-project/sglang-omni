@@ -17,6 +17,7 @@ import (
 )
 
 type taskPanelActions interface {
+	sessionRowActions
 	tasksActions // the page's: both show the same cards
 	panelFold()
 	panelOpenMain()
@@ -140,16 +141,20 @@ type taskPanelAt struct {
 // task or a task's card, whose middle scrolls when it is long.
 func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens) {
 	ui.Row(c.Key("head")).Margin(-4, -6, 4, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Icon(c, tasksIcon.Bold).Size(18, 18).TextColor(ovIcon(c)).Shrink(0)
-		ui.Text(c, i18n.T("Task")).FontWeight(600).SingleLine()
+		cardMark(c, tasksIcon, i18n.T("Task"), 1)
+		cardTitle(c, i18n.T("Task")).SingleLine()
 		ui.Spacer(c)
-		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, true) {
+		recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
+		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
 			actions.panelOpenMain()
 		}
 		if cardIconButton(c.Key("close"), i18n.T("Close"), "", icons.Close, true) {
 			actions.panelFold()
 		}
 	})
+	if !sessionRow(c, state.Sessions, 0, actions, &local.sessions) && state.Card != nil {
+		panelTabs(c, state, actions, k)
+	}
 	task := state.Card
 	// On a request for a permission Esc is its "Don't allow".
 	asks := task != nil && !state.Drafting && len(task.Asks) > 0 && len(task.Asks[0].Questions) == 0
@@ -158,11 +163,10 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	}
 	if task == nil {
 		taskDraftField(c, &state.Draft, i18n.T("What should it do?"), actions, local, func() {
-			ui.Text(c, i18n.T("⏎ Send · ⇧⏎ New line · Esc Later")).FontSize(11.5).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
+			taskFollowUpControls(c, &state.Draft, actions, local.draft)
 		})
 		return
 	}
-	panelTabs(c, state, actions, k)
 	taskCardHead(c, task)
 	body := ui.Scroll(c.Key("panel-body")).Shrink(1).MinHeight(0).TrackScroll(&local.panelScroll)
 	var content ui.Element
@@ -190,6 +194,68 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	taskCardFoot(c, task, &state.Draft, actions, local, state.Focused && !state.Drafting)
 }
 
+// taskDraftField is the one draft, wherever it shows: the words, what
+// keeps them from going, what goes along, and Send. Enter sends, Shift
+// Enter breaks the line. left is what stands beside Send.
+func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string, actions tasksActions, local *tasksLocalUI, left func()) {
+	t := c.Theme()
+	k := tok(t)
+	if draft.Folder != "" {
+		ui.Text(c.Key("folder"), draft.Folder).FontSize(12).TextColor(k.Text2).Selectable()
+	}
+	for i := range draft.Blocks {
+		taskFixLine(c, "block-"+draft.Blocks[i].Action, "", &draft.Blocks[i], actions)
+	}
+	if draft.LiveText != "" {
+		if local.draft == "" {
+			placeholder = draft.LiveText
+		} else {
+			cardNote(c, draft.LiveText).SingleLine().Ellipsis("…")
+		}
+	}
+	ready := draft.Ready && strings.TrimSpace(local.draft) != ""
+	field := ui.TextArea(c.Key("draft"), &local.draft).Label(i18n.T("Task")).Placeholder(placeholder).Lines(2, 8).Disabled(draft.Sending)
+	field.OnTextKey(func(key ui.TextKey) bool {
+		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
+			return false
+		}
+		if ready {
+			actions.sendTask()
+		}
+		return true
+	})
+	if local.focusDraft {
+		local.focusDraft = false
+		field.Focus()
+		field.ScrollIntoView()
+	}
+	if local.draftSel != nil {
+		field.SetTextSelection(local.draftSel[0], local.draftSel[1])
+		if field.Focused() {
+			local.draftSel = nil // it took: the user's own moves from now on
+		}
+	}
+	if draft.Selection != "" {
+		ui.Row(c.Key("selection")).Gap(px(t, 4)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, draft.Selection).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
+			if iconButton(c.Key("drop"), icons.Close, i18n.T("Take it out")).Disabled(draft.Sending).Clicked() {
+				actions.dropTaskSelection()
+			}
+		})
+		if draft.SelectionCut != "" {
+			ui.Text(c.Key("selection-cut"), draft.SelectionCut).FontSize(12).TextColor(k.Warning)
+		}
+	}
+	taskFixLine(c, "send-problem", "", draft.Problem, actions)
+	ui.Row(c.Key("draft-foot")).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0).Children(func() {
+		left()
+		ui.Spacer(c)
+		if taskSendButton(c, draft, ready) {
+			actions.sendTask()
+		}
+	})
+}
+
 func taskSendButton(c *ui.Context, draft *taskDraftViewState, ready bool) bool {
 	if draft.Voice != nil {
 		return cardPrimary(c.Key("send"), i18n.T("Send"), i18n.T("Send (Enter)"), ready)
@@ -211,6 +277,10 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 			}
 			return
 		}
+	}
+	if draft.To == "" {
+		cardNote(c, i18n.T("⏎ Send · ⇧⏎ New line · Esc Later")).SingleLine().Ellipsis("…").MinWidth(0)
+		return
 	}
 	label := i18n.T("Make it a new task")
 	if strings.TrimSpace(text) == "" {

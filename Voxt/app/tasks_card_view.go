@@ -8,7 +8,6 @@ package main
 import (
 	"cmp"
 	"strconv"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -157,7 +156,7 @@ func taskCardFoot(c *ui.Context, task *taskViewState, draft *taskDraftViewState,
 	}
 	if draft.To != task.ID {
 		if len(task.Asks) == 0 {
-			taskButtons(c, task, actions, local, keys)
+			taskButtons(c, task, actions, local, draft.Voice, keys)
 		}
 		return
 	}
@@ -200,63 +199,8 @@ func taskServicesBlock(c *ui.Context, task *taskViewState, actions tasksActions)
 	})
 }
 
-// taskDraftField is the one draft, wherever it shows: the words, what
-// keeps them from going, what goes along, and Send. Enter sends, Shift
-// Enter breaks the line. left is what stands beside Send.
-func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string, actions tasksActions, local *tasksLocalUI, left func()) {
-	t := c.Theme()
-	k := tok(t)
-	if draft.Folder != "" {
-		ui.Text(c.Key("folder"), draft.Folder).FontSize(12).TextColor(k.Text2).Selectable()
-	}
-	for i := range draft.Blocks {
-		taskFixLine(c, "block-"+draft.Blocks[i].Action, "", &draft.Blocks[i], actions)
-	}
-	ready := draft.Ready && strings.TrimSpace(local.draft) != ""
-	field := ui.TextArea(c.Key("draft"), &local.draft).Label(i18n.T("Task")).Placeholder(placeholder).Lines(2, 8).Disabled(draft.Sending)
-	field.OnTextKey(func(key ui.TextKey) bool {
-		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
-			return false
-		}
-		if ready {
-			actions.sendTask()
-		}
-		return true
-	})
-	if local.focusDraft {
-		local.focusDraft = false
-		field.Focus()
-		field.ScrollIntoView()
-	}
-	if local.draftSel != nil {
-		field.SetTextSelection(local.draftSel[0], local.draftSel[1])
-		if field.Focused() {
-			local.draftSel = nil // it took: the user's own moves from now on
-		}
-	}
-	if draft.Selection != "" {
-		ui.Row(c.Key("selection")).Gap(px(t, 4)).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, draft.Selection).FontSize(12).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
-			if iconButton(c.Key("drop"), icons.Close, i18n.T("Take it out")).Disabled(draft.Sending).Clicked() {
-				actions.dropTaskSelection()
-			}
-		})
-		if draft.SelectionCut != "" {
-			ui.Text(c.Key("selection-cut"), draft.SelectionCut).FontSize(12).TextColor(k.Warning)
-		}
-	}
-	taskFixLine(c, "send-problem", "", draft.Problem, actions)
-	ui.Row(c.Key("draft-foot")).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0).Children(func() {
-		left()
-		ui.Spacer(c)
-		if taskSendButton(c, draft, ready) {
-			actions.sendTask()
-		}
-	})
-}
-
 // Keyboard actions require focus, except r and c while the pointer is on the panel.
-func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, keys bool) {
+func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, voice *cardVoiceState, keys bool) {
 	followUp := i18n.T("Follow up")
 	if task.HasDraft {
 		followUp = i18n.T("Review draft")
@@ -267,6 +211,10 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		if task.Running {
 			if task.Tone == toneStop {
 				return // it stops
+			}
+			if voice != nil && !task.HasDraft && cardMicrophone(c, voice, i18n.T("Record"), i18n.T("Stop recording")) {
+				actions.talkToTask(task.ID)
+				actions.taskMicrophone()
 			}
 			if ui.Button(c.Key("say"), followUp).Clicked() {
 				actions.talkToTask(task.ID)

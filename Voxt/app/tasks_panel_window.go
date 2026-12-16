@@ -38,7 +38,7 @@ type taskPanelWindow struct {
 // panelVisible says whether the panel shows now.
 func (a *app) panelVisible() bool {
 	has := a.panel.draft || len(a.panelTasks()) > 0
-	covered := a.ov.mode == ovAnswer || a.box.open
+	covered := (a.ov.mode == ovAnswer || a.box.open) && !a.taskInFront()
 	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
 }
 

@@ -111,8 +111,10 @@ func (a *app) overlayModeNow() overlayMode {
 	haveCard := a.answer.open || a.bgVisible() || a.emptyCard && !a.box.open
 	card := haveCard && (!live || a.cardSessionLive() || a.bgVisible() || a.leavesCard(snapshot.Kind, snapshot.Try))
 	switch {
-	case a.notice != nil && a.notice.over:
+	case a.notice != nil && (a.notice.over || !live && a.taskInFront()):
 		return ovNotice
+	case a.taskInFront() && (!live || snapshot.Task):
+		return ovHidden
 	case card && a.answer.inserting:
 		return ovHidden
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn

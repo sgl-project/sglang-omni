@@ -49,6 +49,7 @@ type tasksViewState struct {
 
 // taskDraftViewState is the draft, as the page and the panel show it.
 type taskDraftViewState struct {
+	LiveText    string          `json:"-"`
 	Voice       *cardVoiceState `json:"-"`
 	Recognizing bool            `json:"-"`
 	Folder      string          `json:"folder,omitempty"`

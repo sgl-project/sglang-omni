@@ -252,3 +252,4 @@ Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingSwitch
 Power-saving meeting live text ends with its stream	L	TestMergedStreamEndClearsLiveText	none
 Power-saving meeting Keep the live transcript retries a refused save	L	TestKeepLiveRetriesAfterAConcurrentEdit	none
 Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
+Tasks: switch from a recording draft to Rewrite and back	L	TestTaskSessionRoundTrip	native focus across apps

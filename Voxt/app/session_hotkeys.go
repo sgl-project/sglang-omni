@@ -108,6 +108,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if a.pressDuringSelection(e) { // dictionary_selection.go
 		return
 	}
+	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
+		a.panelFold()
+		return
+	}
 	if e.Binding == proto.HotkeyCancel && a.renaming {
 		a.endRename() // the cancel shortcut ends the typing first, then closes the card
 		return
@@ -176,13 +180,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	case hotkey.Start:
 		if n, ok := hotkey.SessionSlot(d.Feature); ok {
 			// Session 1, 2 or 3 of the list, or the next one, around (#4005).
-			list := a.sessions()
-			if d.Feature == hotkey.SessionNext {
-				n = (a.slotIndex(a.slot) + 1) % len(list)
-			}
-			if n < len(list) {
-				a.showSession(list[n].id)
-			}
+			a.sessionShortcut(n, d.Feature == hotkey.SessionNext)
 			return
 		}
 		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe && (d.Feature != hotkey.Translate || !a.leavesCard(store.KindTranslate, false)) {
@@ -195,7 +193,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// In the Rewrite card holding an answer, the dictation shortcuts
 		// speak the next instruction too, as the Rewrite shortcut does:
 		// they used to dictate into its input, which then waited for Enter.
-		if (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
+		if d.Feature == hotkey.Rewrite || d.Feature == hotkey.Translate && !a.leavesCard(store.KindTranslate, false) {
+			a.panel.selected = false
+		}
+		if !a.taskInFront() && (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
 			return
 		}
 		// In another app than the card's, the Rewrite shortcut begins a new
@@ -228,7 +229,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.taskKeyPressed() // tasks_controller.go: whom the words are for
 			req.Task = true
 			if id, _ := a.startSessionID(req); id != "" {
-				a.panelFollowUp()
+				a.panelListen()
 			}
 			return
 		}

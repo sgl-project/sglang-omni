@@ -117,6 +117,9 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		}},
 		{name: "session row", fixture: "en/card-short", setup: sessionDemoRow, methods: []string{"switchSession", "newSession", "deleteSession"},
 			steps: steps("Session 2", "New session", "Delete session 1"), want: []string{"switchSession 7", "newSession", "deleteSession 3"}},
+		{name: "task session", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
+			host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Current: true}, {Task: true, TaskID: "weekly", Title: "Report"}}
+		}, methods: []string{"switchTaskSession"}, steps: steps("Session 2"), want: []string{"switchTaskSession weekly"}},
 		{name: "only session", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
 			host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Current: true}}
 		}, methods: []string{"deleteSession"}, steps: steps("Delete session 1"), want: []string{"deleteSession 3"}}, // the only session closes too

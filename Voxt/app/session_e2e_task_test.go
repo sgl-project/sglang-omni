@@ -28,6 +28,9 @@ func TestSessionTask(t *testing.T) {
 		s.Features.TasksOn, s.Features.TaskTold = true, true
 	}, keys)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
+	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden || a.pillModeNow(ovHidden) != ovHidden {
+		t.Fatal("the first task must record in its editor without taking the source app's keyboard")
+	}
 	a.speak()
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
@@ -131,8 +134,8 @@ func TestTaskCardVoice(t *testing.T) {
 			t.Fatalf("lost the task card in %s (%+v): %v, %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow(), a.pillModeNow(ovHidden))
 		}
 	}
-	tap(a, hotkey.Task, panelNotes)
-	a.pump("shortcut recording", func() bool { return a.sess.State == session.Recording })
+	click(t, tt, "Record")
+	a.pump("one-click recording", func() bool { return a.sess.State == session.Recording })
 	checkCard()
 	a.tasksUI.draft = "first line"
 	click(t, tt, "Cancel")
@@ -140,6 +143,11 @@ func TestTaskCardVoice(t *testing.T) {
 	if a.tasksUI.draft != "first line" || !a.panelVisible() {
 		t.Fatal("cancel lost the draft")
 	}
+	tap(a, hotkey.Task, panelNotes)
+	a.pump("shortcut recording", func() bool { return a.sess.State == session.Recording })
+	checkCard()
+	click(t, tt, "Cancel")
+	a.pump("cancel shortcut recording", func() bool { return a.sess.State == session.Cancelled })
 	frames(tt)
 	if err := tt.ClickControl("Record"); err != nil {
 		t.Fatal(err)

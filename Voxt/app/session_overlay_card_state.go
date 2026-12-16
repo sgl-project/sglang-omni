@@ -468,10 +468,10 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 		HideLiveText: a.prefs.Overlay.HideLiveText, ShownDraft: a.shownDraft(snapshot),
 		SizeStep: a.prefs.Features.CardSize(string(kind)), Frame: a.cardFrame(string(kind)), BoxSessionID: a.boxSessionID(), BoxThumbnailCount: len(a.box.thumbs),
 	}
-	if a.inSession(kind) {
+	if a.inSession(kind) || a.emptyCard && snapshot.Task {
 		// A card outside the sessions (Translate's, card off) shows no
 		// session row: it is in none of them (wall 177).
-		input.Sessions = a.sessionChips()
+		input.Sessions = a.taskSessionChips(false)
 	}
 	if !a.answer.open {
 		input.Chat = a.boxWriting() // the first turn, sent, above its answer

@@ -174,6 +174,9 @@ func (a *app) taskKeyPressed() {
 // taskListening is the task that words spoken now are for: the one whose
 // card is open, then the chosen draft, a pending send, or the newest busy task.
 func (a *app) taskListening() string {
+	if a.panel.draft && a.panelVisible() && !a.tasks.sending {
+		return a.tasks.to
+	}
 	if item := a.task(a.panel.current); item != nil && a.panel.open && a.panelVisible() {
 		return item.id
 	}

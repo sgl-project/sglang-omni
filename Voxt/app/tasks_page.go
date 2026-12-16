@@ -64,6 +64,7 @@ type tasksLocalUI struct {
 	copied string // the task whose answer was just copied
 	// panelScroll is the panel's card's, and panelAt what it was last
 	// brought to the turn of now for.
+	sessions    answerCardUI
 	panelScroll ui.ScrollState
 	panelAt     taskPanelAt
 }

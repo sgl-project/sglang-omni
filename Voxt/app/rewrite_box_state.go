@@ -85,7 +85,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	resendReview := box.sending != "" && box.shown && a.sess.ID == box.sending && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0
 	recording := box.session != "" && a.sess.ID == box.session && a.sess.State == session.Recording
 	state := rewriteBoxViewState{
-		Sessions:  a.sessionChips(),
+		Sessions:  a.taskSessionChips(false),
 		Selection: selection, Conversation: a.boxConversing(), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
 		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: i18n.T("Or type here"), Subtitle: a.boxSubtitle(selection), SubtitleError: box.err != "",
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
@@ -167,7 +167,7 @@ func (a *app) boxSync() {
 	a.boxShare.suppressAutomatic(a.box.selectionSuppressed, a.box.automaticImageSuppressed)
 	// Insert pastes the answer: the card is out of the way meanwhile.
 	// Another feature's card over the conversation has the screen until it closes.
-	show := a.box.open && a.box.shown && !(a.answer.inserting && a.boxAnswered()) && !(a.answer.open && !a.boxAnswered())
+	show := a.box.open && a.box.shown && !a.taskInFront() && !(a.answer.inserting && a.boxAnswered()) && !(a.answer.open && !a.boxAnswered())
 	if !show {
 		if a.box.win != nil && a.box.winShown {
 			a.box.win.Hide()

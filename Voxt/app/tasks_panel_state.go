@@ -31,14 +31,15 @@ type taskPanelCapsule struct {
 }
 
 type taskPanelViewState struct {
-	Open     bool               `json:"open"`
-	Focused  bool               `json:"focused"`
-	Ticking  bool               `json:"ticking"` // a time shows that moves every second
-	Capsule  taskPanelCapsule   `json:"capsule"`
-	Tabs     []taskPanelTab     `json:"tabs"`
-	More     string             `json:"more"`
-	Draft    taskDraftViewState `json:"draft"`
-	Drafting bool               `json:"drafting"` // the draft shows, for Draft.To
+	Sessions []sessionChipViewState `json:"sessions,omitempty"`
+	Open     bool                   `json:"open"`
+	Focused  bool                   `json:"focused"`
+	Ticking  bool                   `json:"ticking"` // a time shows that moves every second
+	Capsule  taskPanelCapsule       `json:"capsule"`
+	Tabs     []taskPanelTab         `json:"tabs"`
+	More     string                 `json:"more"`
+	Draft    taskDraftViewState     `json:"draft"`
+	Drafting bool                   `json:"drafting"` // the draft shows, for Draft.To
 	// Card is the task the card shows; nil: the draft of a new one.
 	Card     *taskViewState `json:"card"`
 	Question int            `json:"question"` // the question the number keys answer
@@ -128,7 +129,9 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 	if keys := a.prefs.Features.Task.Keys; keys != "" {
 		in.Shortcut = uitext.HotkeyTextFor(translator, keys)
 	}
-	if in.Drafting && in.Draft.To != "" && in.Draft.To == in.Current {
+	editor := in.Drafting && in.Draft.To == in.Current
+	direct := !in.Drafting && in.Current != "" && a.tasksUI.draft == ""
+	if editor || direct {
 		live := a.taskVoiceOnCard()
 		voice := a.cardVoice(live && a.sess.State == session.Recording)
 		voice.CanSpeak = !a.sess.State.Live() && !in.Draft.Sending
@@ -136,9 +139,16 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 		in.Draft.Voice = &voice
 		in.Draft.Recognizing = live && !voice.Recording
 		in.Draft.Ready = in.Draft.Ready && !live
+		if live && !a.prefs.Overlay.HideLiveText {
+			in.Draft.LiveText = a.sess.Partial
+		}
 	}
 	for _, item := range a.panelOrder() {
 		in.Tasks = append(in.Tasks, buildTaskViewState(translator, a.taskInput(item, now)))
 	}
-	return buildTaskPanelViewState(translator, in)
+	state := buildTaskPanelViewState(translator, in)
+	if in.Open {
+		state.Sessions = a.taskSessionChips(true)
+	}
+	return state
 }
