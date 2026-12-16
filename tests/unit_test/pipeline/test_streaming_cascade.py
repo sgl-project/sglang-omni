@@ -26,6 +26,7 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM16,
     PCM_F32,
+    REPLY_SCREEN,
     RESUME_OUTPUT,
     SPEECH_ERROR,
     SPEECH_ID,
@@ -446,11 +447,14 @@ async def prompts_reach(messages: list[list[dict]], count: int) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backends", ["speech_tool"], indirect=True)
+@pytest.mark.parametrize(
+    "backends", ["speech_tool", "speech_tool_late_screen"], indirect=True
+)
 async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_per_utterance(
-    backends, backend_requests
+    backends, backend_requests, tentative_tts_gate
 ):
     config, _, words, messages = backends
+    _, release_screen = tentative_tts_gate
     async with conversation(config) as session:
         for turn in (1, 2):
             await session.audio()
@@ -461,6 +465,12 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
                     for o in session.outputs
                 )
             )
+            release_screen.set()
+        await session.until(
+            lambda: any(
+                control_type(o) == REPLY_SCREEN and o.turn == 2 for o in session.outputs
+            )
+        )
         # A completed speech prompts nothing, so each utterance took one prompt, and the second read the first call's answer.
         assert len(messages) == 2
         assert words == ["Hello", "world"] * 2
@@ -480,7 +490,7 @@ async def test_a_model_speaking_through_a_tool_reaches_the_client_as_one_reply_p
         assert [
             (o.turn, o.payload["text"])
             for o in session.outputs
-            if control_type(o) == "reply.screen"
+            if control_type(o) == REPLY_SCREEN
         ] == [(1, "Full details."), (2, "Full details.")]
         replies = [
             (control_type(o), o.turn)

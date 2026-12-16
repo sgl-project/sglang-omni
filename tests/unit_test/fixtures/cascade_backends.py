@@ -190,7 +190,9 @@ def backends(request, backend_requests, tentative_tts_gate):
                     "index": 0,
                     "function": {
                         "arguments": (
-                            'lo world"' if scenario == "speech_tool" else 'lo world."'
+                            'lo world."'
+                            if scenario == "speech_tool_failed_speech"
+                            else 'lo world"'
                         )
                     },
                 },
@@ -198,6 +200,11 @@ def backends(request, backend_requests, tentative_tts_gate):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
             if scenario == "speech_tool":
                 assert audio_sent.wait(3), "TTS waited for the display-only argument"
+            elif scenario == "speech_tool_late_screen":
+                _, release_screen = tentative_tts_gate
+                assert release_screen.wait(
+                    10
+                ), "turn.done waited for the screen argument"
             else:
                 pass
             screen = {"arguments": ', "screen": "Full details."}'}

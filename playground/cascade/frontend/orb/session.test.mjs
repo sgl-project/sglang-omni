@@ -227,6 +227,20 @@ test("a speech tool card is independent of its audio caption and playback offset
   assert.deepEqual(session.screen, { text: "Full details.", earlier: true });
 });
 
+test("a completed reply still receives its last word boundary and its card after the next turn starts", () => {
+  const { session } = openSession("One two", [{ textEnd: 3, audioMs: 300 }]);
+  session.played("resp_0", 700, false);
+  session.handle({ type: "response.done", response: { id: "resp_0", status: "completed" } });
+  session.handle({ type: "response.created", response: { id: "resp_1" } });
+  session.handle({ type: "sglang.response.progress", response_id: "resp_0", item_id: "item_0", text_end: 7, audio_ms: 700, aligned: true });
+  assert.deepEqual(session.captionParts("resp_0"), { heard: "One two", pending: "" });
+  session.handle({ type: "sglang.response.screen", response_id: "resp_0", item_id: "item_0", text: "Details." });
+  assert.deepEqual(session.screen, { text: "Details.", earlier: true });
+  session.handle({ type: "response.done", response: { id: "resp_1", status: "cancelled" } });
+  session.handle({ type: "sglang.response.screen", response_id: "resp_1", item_id: "item_1", text: "Cancelled." });
+  assert.deepEqual(session.screen, { text: "Details.", earlier: true });
+});
+
 test("a screen block stays out of the caption, heard or still to play, and the server's offsets still fit", () => {
   const text = "On screen. <screen>\nbrew install python\n</screen>\nThen run it.";
   const blockEnd = text.indexOf("Then");

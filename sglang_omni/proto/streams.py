@@ -94,8 +94,6 @@ REPLY_TRUNCATED = "reply_truncated"
 SPEECH_ERROR = "speech_error"
 # Beside SPEECH_ERROR: the characters of the speech's text whose sentences the synthesizer had spoken before it failed.
 SPOKEN_TEXT_END = "spoken_text_end"
-# The speech tool's text field is complete, but the model may still be writing display-only arguments.
-SPEECH_TEXT_COMPLETE = "speech_text_complete"
 CONFIGURED = "configured"  # {"nodes": {name: kind}}
 # {"text_end": int, "audio_ms": float}; the reply text's first text_end characters have audio, ending audio_ms after the reply's first sample
 REPLY_PROGRESS = "reply.progress"

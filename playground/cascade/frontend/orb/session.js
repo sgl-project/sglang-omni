@@ -440,7 +440,7 @@ export class DuplexSession {
       }
       case "sglang.response.screen": {
         const reply = this.reply(event.response_id);
-        if (reply && !reply.stopped && reply.status === null) {
+        if (reply && !reply.stopped && !reply.screen && (reply.status === null || reply.status === "completed")) {
           reply.screen = event.text;
           this.emit("progress", event.response_id);
         }

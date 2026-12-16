@@ -39,11 +39,12 @@ from sglang_omni.proto.streams import (
     PREFETCH,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
     REPLY_TRUNCATED,
     SESSION_CONTROL,
     SPEECH_ERROR,
     SPEECH_STARTED,
-    SPEECH_TEXT_COMPLETE,
+    SPEECH_STOPPED,
     SPOKEN_TEXT_END,
     TEXT_DELTA,
     TOOL_CALL,
@@ -1233,8 +1234,7 @@ async def test_a_speech_starts_with_its_first_words_and_ends_with_the_call():
     }
 
     outputs = await drain(dialog, [*speech_pieces(['"}']), speech_call()])
-    assert streamed(outputs) == [""]
-    assert outputs[0].payload[SPEECH_TEXT_COMPLETE]
+    assert streamed(outputs) == []
     assert completed_calls(outputs) == [SPEECH]
 
     assert await drain(dialog, [control_chunk(TURN_DONE, turn=1)]) == []
@@ -1297,6 +1297,52 @@ async def test_a_streamed_call_the_token_budget_cut_keeps_the_text_that_was_spok
     assert answers(dialog.messages) == {
         "call_1": {"status": "completed", "truncated": True}
     }
+
+
+@pytest.mark.asyncio
+async def test_a_cut_screen_does_not_truncate_the_spoken_reply():
+    """The token limit on a card marked the completed speech incomplete."""
+    dialog = speech_dialog()
+    cut = '{"text":"Hello","screen":"Par'
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            *speech_pieces([cut]),
+            tool_call_chunk(
+                [ToolCall(id="call_1", name="tts_start", arguments=cut)],
+                1,
+                is_truncated=True,
+            ),
+        ],
+    )
+    assert completed_calls(outputs) == ["Hello"]
+    assert not any(output.payload.get(REPLY_TRUNCATED) for output in outputs)
+    assert not any(control_type(output) == REPLY_SCREEN for output in outputs)
+    await drain(dialog, [control_chunk(TURN_DONE, turn=1)])
+    assert answers(dialog.messages) == {"call_1": COMPLETED}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_an_oversized_screen_does_not_fill_the_next_prompt(streaming):
+    """A rejected screen still counted against the next turn's history budget."""
+    dialog = speech_dialog(max_text_chars=100, max_history_chars=250)
+    arguments = {"text": "Hello", "screen": "x" * 300}
+    call = ToolCall(id="call_1", name="tts_start", arguments=arguments)
+    outputs = await drain(
+        dialog,
+        [
+            transcript_chunk("question", True),
+            *(speech_pieces([json.dumps(arguments)]) if streaming else []),
+            tool_call_chunk([call], 1),
+            control_chunk(TURN_DONE, turn=1),
+            transcript_chunk("next", True),
+        ],
+    )
+    assert not any(control_type(output) == REPLY_SCREEN for output in outputs)
+    _, prompt = prompts(outputs)
+    assert json.loads(prompt[2].tool_calls[0].function.arguments) == {"text": "Hello"}
 
 
 @pytest.mark.asyncio
@@ -1370,7 +1416,7 @@ async def test_a_closed_text_field_speaks_without_waiting_for_the_screen_argumen
     """A one-sentence speech stayed silent while the model wrote the screen-only argument that followed its text."""
     dialog = speech_dialog()
     synth = speech_synthesizer()
-    got_audio = asyncio.Event()
+    audio_done = asyncio.Event()
     heard, events = [], []
 
     async def speak(sentence, language, style):
@@ -1392,30 +1438,40 @@ async def test_a_closed_text_field_speaks_without_waiting_for_the_screen_argumen
                 yield chunk
             else:
                 pass
-        await asyncio.wait_for(got_audio.wait(), timeout=2)
-        assert TURN_DONE not in events
+        await asyncio.wait_for(audio_done.wait(), timeout=2)
+        assert PCM_F32 in events
         call = ToolCall(
             id="call_1",
             name="tts_start",
             arguments={"text": "Hello there", "screen": "Do not speak this."},
         )
-        for chunk in await drain(
+        outputs = await drain(
             dialog,
             [
+                control_chunk(SPEECH_STARTED),
+                control_chunk(SPEECH_STOPPED),
+                transcript_chunk("next", True),
                 *speech_pieces([',"screen":"Do not speak this."}']),
                 tool_call_chunk([call], 1),
             ],
-        ):
-            if chunk.format == TOOL_CALL:
-                yield chunk
-            else:
-                pass
+        )
+        assert turn_events(outputs) == [
+            (TURN_QUEUED, 2),
+            (REPLY_SCREEN, 1),
+            (TURN_STARTED, 2),
+        ]
+        assert outputs[1].payload["text"] == "Do not speak this."
+        assert spoken(outputs) == []
+        [prompt] = prompts(outputs)
+        assert answers(prompt) == {"call_1": COMPLETED}
+        assert json.loads(prompt[2].tool_calls[0].function.arguments) == call.arguments
 
     try:
         async for chunk in synth.run(inputs()):
-            events.append(control_type(chunk))
-            if chunk.format == PCM_F32:
-                got_audio.set()
+            events.append(control_type(chunk) or chunk.format)
+            if control_type(chunk) == TURN_DONE:
+                await drain(dialog, [chunk])
+                audio_done.set()
             else:
                 pass
     finally:

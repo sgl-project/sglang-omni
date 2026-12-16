@@ -69,6 +69,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseProgress,
     ResponseScreen,
     ResponseStarted,
+    ResponseStatus,
     SpeechStarted,
     SpeechStopped,
     TextDelta,
@@ -254,8 +255,8 @@ class SessionBridge(InteractionAdapter):
         self.response_id: str | None = None
         self.response_item_id = ""
         self.response_turn: int | None = None
-        # note (Haoling Pu): a truncate still cuts the last ended response (turn, response id, item id) until the next reply starts.
-        self.ended_response: tuple[int | None, str, str] | None = None
+        # note (Haoling Pu): a truncate still cuts the last ended response until the next reply starts.
+        self.ended_response: tuple[int | None, str, str, ResponseStatus] | None = None
         # note (luojiaxuan): The turn of every reply item, so a client truncate reaches the reply it names.
         self.item_turns: dict[str, int | None] = {}
         self.response_text = ""
@@ -542,15 +543,34 @@ class SessionBridge(InteractionAdapter):
         )
         return events
 
+    def report_target(
+        self, turn: int | None, *, allow_completed: bool
+    ) -> tuple[str, str] | None:
+        if turn != self.response_turn:
+            return None
+        elif self.response_id is not None:
+            return self.response_id, self.response_item_id
+        elif (
+            allow_completed
+            and self.ended_response is not None
+            and turn == self.ended_response[0]
+            and self.ended_response[3] == "completed"
+        ):
+            _, response_id, item_id, _ = self.ended_response
+            return response_id, item_id
+        else:
+            return None
+
     def on_progress(self, output: OutputChunk) -> list[OutputEvent]:
-        if self.response_id is not None and output.turn == self.response_turn:
+        aligned = output.payload.get("aligned", False)
+        target = self.report_target(output.turn, allow_completed=aligned)
+        if target is not None:
             return [
                 ResponseProgress(
-                    self.response_id,
-                    self.response_item_id,
+                    *target,
                     output.payload["text_end"],
                     output.payload["audio_ms"],
-                    aligned=output.payload.get("aligned", False),
+                    aligned=aligned,
                 )
             ]
         else:
@@ -558,18 +578,15 @@ class SessionBridge(InteractionAdapter):
 
     def on_heard(self, output: OutputChunk) -> list[OutputEvent]:
         if self.ended_response is not None and output.turn == self.ended_response[0]:
-            _, response_id, item_id = self.ended_response
+            _, response_id, item_id, _ = self.ended_response
             return [ResponseHeard(response_id, item_id, output.payload["text_end"])]
         else:
             return []
 
     def on_screen(self, output: OutputChunk) -> list[OutputEvent]:
-        if self.response_id is not None and output.turn == self.response_turn:
-            return [
-                ResponseScreen(
-                    self.response_id, self.response_item_id, output.payload["text"]
-                )
-            ]
+        target = self.report_target(output.turn, allow_completed=True)
+        if target is not None:
+            return [ResponseScreen(*target, output.payload["text"])]
         else:
             return []
 
@@ -590,7 +607,7 @@ class SessionBridge(InteractionAdapter):
         return self.start_response(output.turn)
 
     def finish_response(
-        self, status: str, reason: str, output: OutputChunk
+        self, status: ResponseStatus, reason: str, output: OutputChunk
     ) -> list[OutputEvent]:
         if output.turn is not None:
             known_response = self.turn_responses.get(output.turn)
@@ -614,7 +631,7 @@ class SessionBridge(InteractionAdapter):
         events.append(
             ResponseFinished(*ids, self.response_text, self.has_audio, status, reason)
         )
-        self.ended_response = (self.response_turn, *ids)
+        self.ended_response = (self.response_turn, *ids, status)
         if status == "cancelled":
             self.cancelled_turns.add(self.response_turn)
         else:
