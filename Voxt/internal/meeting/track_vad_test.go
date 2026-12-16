@@ -46,7 +46,7 @@ func TestTrackOpensSpeechDetectorAndGuardsPreview(t *testing.T) {
 			return TrackASR{Caps: streamer.Caps(), Streamer: streamer, VADModel: v}, nil
 		}})
 		m.timeline = newTimeline(time.Now, time.Now())
-		tr, err := m.newTrackTranscriber(ctx, SourceMic, "test")
+		tr, err := m.newTrackTranscriber(ctx, SourceMic, "test", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func TestFileTrackRejectsNoiseBeforeRecognition(t *testing.T) {
 			return TrackASR{Caps: asr.Caps{File: true}, File: file, VADModel: v}, nil
 		}})
 		m.timeline = newTimeline(time.Now, time.Now())
-		tr, err := m.newTrackTranscriber(ctx, SourceSystem, "test")
+		tr, err := m.newTrackTranscriber(ctx, SourceSystem, "test", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

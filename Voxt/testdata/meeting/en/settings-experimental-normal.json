@@ -853,7 +853,10 @@
             }
           ]
         }
-      ]
+      ],
+      "power_saving": {
+        "warning": "This build does not support the Neural Engine. Meetings use the speech model."
+      }
     }
   }
 }
