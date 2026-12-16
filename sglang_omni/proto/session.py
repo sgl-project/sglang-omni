@@ -191,7 +191,7 @@ class OutputChunk:
 
 
 def parse_input(entry: str) -> tuple[str, str | None]:
-    """The source and format of an input written `source` or `source:format`; a None format takes every format."""
+    """The source and format of an input written source or source:format; a None format takes every format."""
     source, _, format = entry.partition(":")
     return source, format or None
 
@@ -212,11 +212,11 @@ def control_targets(
 
 @dataclass(frozen=True)
 class ControlEdge:
-    """A control event of `source` delivered to the node as a control operation, not as input.
+    """A control event of source delivered to the node as a control operation, not as input.
 
-    `source` is `input` or a node, `event` the control type it carries;
+    source is input or a node, event the control type it carries;
     Every stage on the node route receives the event in route order;
-    `should_preempt` cancels the node's in-flight appends first.
+    should_preempt cancels the node's in-flight appends first.
     """
 
     source: str
@@ -226,14 +226,14 @@ class ControlEdge:
 
 @dataclass(frozen=True)
 class DataEdge:
-    """A data input of a node written with the bound of its edge; `source` is written like a plain input.
+    """A data input of a node written with the bound of its edge; source is written like a plain input.
 
-    The edge from one source holds at most `capacity` chunks the node has
-    not taken yet, `SessionLimits.max_pending_chunks` when None. When it is
-    full, `block` holds the producer and `drop_oldest` drops the edge's
-    oldest chunk. On the client's input edge `block` rejects the append, and
-    `drop_oldest` confirms the dropped input to the client as taken, so a
-    real-time node keeps the newest input. `feedback` marks the edge that closes a cycle: the graph's
+    The edge from one source holds at most capacity chunks the node has
+    not taken yet, SessionLimits.max_pending_chunks when None. When it is
+    full, block holds the producer and drop_oldest drops the edge's
+    oldest chunk. On the client's input edge block rejects the append, and
+    drop_oldest confirms the dropped input to the client as taken, so a
+    real-time node keeps the newest input. feedback marks the edge that closes a cycle: the graph's
     order leaves it out, and it must not block, since two nodes each held
     on the other's full edge never wake.
     """
@@ -248,10 +248,10 @@ class DataEdge:
 class SessionNode:
     """One node of a session graph: a linear stage route and the sources it reads.
 
-    An input is `input` (the session input), `input:<format>`, `<node>` or
-    `<node>:<format>`, or a `DataEdge` naming one of these with the bound
+    An input is input (the session input), input:<format>, <node> or
+    <node>:<format>, or a DataEdge naming one of these with the bound
     of its edge; without a format the node takes every chunk its source
-    emits. The inputs naming one source are one edge. `controls` are the
+    emits. The inputs naming one source are one edge. controls are the
     control edges the node receives.
     """
 
@@ -274,7 +274,7 @@ class SessionNode:
         return edges
 
     def bound(self, source: str) -> DataEdge:
-        """The edge from `source` with its declared bound, or with the default one."""
+        """The edge from source with its declared bound, or with the default one."""
         return next(
             (
                 entry
@@ -288,10 +288,10 @@ class SessionNode:
 
 @dataclass(frozen=True)
 class SessionGraph:
-    """Nodes routed by chunk format; `publish` names the formats of each node that reach the client.
+    """Nodes routed by chunk format; publish names the formats of each node that reach the client.
 
-    `order` is the nodes upstream first; a cycle of data edges is declared
-    by a feedback edge (see `DataEdge`).
+    order is the nodes upstream first; a cycle of data edges is declared
+    by a feedback edge (see DataEdge).
     """
 
     nodes: dict[str, SessionNode]
@@ -524,7 +524,7 @@ def wire_size(chunk_fields: TimedChunkDict | OutputChunkDict) -> int:
 def fragment_chunk(
     chunk: TimedChunk, seq: int, max_chunk_bytes: int
 ) -> Iterator[tuple[TimedChunk, bool]]:
-    """Split the msgpack encoding of `chunk` into fragments numbered from `seq`, each within max_chunk_bytes, with whether another follows.
+    """Split the msgpack encoding of chunk into fragments numbered from seq, each within max_chunk_bytes, with whether another follows.
 
     A fragment keeps the chunk's fields but seq, so it travels with the
     chunk's turn, and carries a piece of the encoding as its payload.
@@ -548,7 +548,7 @@ def fragment_chunk(
 
 
 def join_fragments(fragments: Sequence[TimedChunk]) -> TimedChunk:
-    """The chunk whose encoding `fragments` carry in order, at the seq of the last."""
+    """The chunk whose encoding fragments carry in order, at the seq of the last."""
     encoded = b"".join(fragment.payload for fragment in fragments)
     chunk = TimedChunk.from_dict(msgpack.unpackb(encoded, raw=False))
     return replace(chunk, seq=fragments[-1].seq)

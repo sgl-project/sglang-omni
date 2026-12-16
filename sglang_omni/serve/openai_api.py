@@ -269,7 +269,7 @@ def create_app(
         custom_voice_config: Checkpoint speaker names and task type for CustomVoice.
             When present, reference inputs and uploaded-voice resolution are disabled.
         supports_audio_translation: Whether the configured pipeline supports
-            ``/v1/audio/translations``.
+            /v1/audio/translations.
         required_speech_reference_count: Exact reference count required before
             dispatching a speech request to the backend.
         speaker_embedding_size: Number of values a precomputed speaker
@@ -281,32 +281,32 @@ def create_app(
             transcript and style instructions are mutually exclusive.
         speech_request_validator_cls: Model-specific speech validation and encoding policy.
         additional_speech_languages: Pipeline-specific accepted languages.
-        max_speech_input_chars: Maximum accepted input characters, or ``None``
+        max_speech_input_chars: Maximum accepted input characters, or None
             to defer length validation to model-specific context checks.
         supported_speech_fields: Speech request fields the pipeline accepts;
             other and unknown fields are refused before parsing. None accepts
             every protocol field and ignores unknown ones.
-        enable_realtime: If True, mount the WebSocket ``/v1/realtime``
+        enable_realtime: If True, mount the WebSocket /v1/realtime
             endpoint (OpenAI Realtime API) and the Session protocol on
-            ``/v1/session``.
+            /v1/session.
         supports_realtime_audio_output: Whether the mounted realtime endpoint
             can request streamed audio from the configured pipeline.
         realtime_transcription: Pipeline-owned live-ASR strategy declaration.
         allowed_local_media_path: Directory that local media references in TTS
-            requests must resolve inside. ``file://`` references are disabled
+            requests must resolve inside. file:// references are disabled
             when omitted; bare local paths remain allowed by default but are
             also restricted to this directory once it is configured.
         allowed_media_domains: Domains allowed for remote TTS reference audio.
         admin_api_key: Optional API key for admin-control endpoints.
         tts_batch_max_items: Maximum items accepted by
-            ``/v1/audio/speech/batch``.
+            /v1/audio/speech/batch.
         enable_speech_sse_named_events: Add event names to speech SSE frames
             and report stream failures as speech.audio.error.
-        audio_chunking: Long-audio chunking policy for ``/v1/audio/transcriptions``,
+        audio_chunking: Long-audio chunking policy for /v1/audio/transcriptions,
             declared by the pipeline config. None keeps chunking off.
         interleaved_output: Whether results are ordered interleaved (UMM)
-            segments, which ``/generate`` streams. Other pipelines refuse
-            ``stream=true`` on ``/generate``.
+            segments, which /generate streams. Other pipelines refuse
+            stream=true on /generate.
 
     Returns:
         Configured FastAPI application.

@@ -39,8 +39,8 @@ def test_cuda_platform_serves_the_aot_rmsnorm_kernel() -> None:
 def test_the_npu_add_rmsnorm_adapter_returns_the_summed_residual(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``torch_npu.npu_add_rms_norm`` returns ``(normalized, rstd, residual)``;
-    the adapter has to surface the last tensor rather than ``rstd``."""
+    """torch_npu.npu_add_rms_norm returns (normalized, rstd, residual);
+    the adapter has to surface the last tensor rather than rstd."""
     normalized = torch.randn(4, HIDDEN_SIZE)
     rstd = torch.randn(4, 1)
     residual_sum = torch.randn(4, HIDDEN_SIZE)

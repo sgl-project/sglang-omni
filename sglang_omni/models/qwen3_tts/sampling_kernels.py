@@ -94,7 +94,7 @@ if has_triton_runtime():
     def gumbel_from_hash(h: tl.uint32):
         """Match SGLang multinomial_with_seed float64 endpoint handling.
 
-        SGLang does ``x.log_().clamp_(min=finfo.min, max=-(2**-32)).neg_().log_().neg_()``.
+        SGLang does x.log_().clamp_(min=finfo.min, max=-(2**-32)).neg_().log_().neg_().
         Clamp after log so hash 0 becomes finfo.min, not a tiny positive u.
         """
         u = h.to(tl.float64) / 4294967295.0
@@ -159,11 +159,11 @@ if has_triton_runtime():
         """One compare-exchange round of PyTorch's small descending sort.
 
         Under the repository's torch pin,
-        ``torch.topk(..., sorted=True)`` first gathers the selected entries and
+        torch.topk(..., sorted=True) first gathers the selected entries and
         then uses this unstable 32-entry bitonic network for k <= 32. The
         equality behavior is observable by the seeded sampler, so a regular
         lexicographic sort would not be a compatible replacement. The CUDA
-        parity tests compare this network with ``torch.topk`` so a PyTorch
+        parity tests compare this network with torch.topk so a PyTorch
         upgrade fails before this implementation can silently diverge.
         """
         partner_offsets = offsets ^ stride
@@ -196,7 +196,7 @@ if has_triton_runtime():
 
     @triton.jit
     def bitonic_sort_selected_32_desc(scores, token_ids, max_top_k: tl.constexpr):
-        """Match the CUDA ``SmallBitonicSort`` network used by torch.topk."""
+        """Match the CUDA SmallBitonicSort network used by torch.topk."""
         offsets = tl.arange(0, 32)
         valid = offsets < max_top_k
 
@@ -512,7 +512,7 @@ if has_triton_runtime():
                 ).to(tl.uint64)
                 << 32
             ) | vocab_offsets.to(tl.uint64)
-            # Note (Jun Liu): ``tl.topk`` only supports descending selection.
+            # Note (Jun Liu): tl.topk only supports descending selection.
             # Complementing
             # the unsigned key turns its descending order into the ascending
             # gather order used by PyTorch's top-k implementation.
@@ -1119,7 +1119,7 @@ def sample_from_logits_with_seed_top_k_top_p(
     """Fuse Qwen3-TTS's bounded seeded sampling path when its contract fits.
 
     The caller owns the graph signature. This function deliberately returns
-    ``None`` for any unproven shape or layout so the production reference
+    None for any unproven shape or layout so the production reference
     remains the fallback. It does not inspect device values because that would
     introduce a host synchronization during CUDA graph replay.
     """

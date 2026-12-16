@@ -71,7 +71,7 @@ class ResultOwningScheduler(StageScheduler, Protocol):
     The stage claims each result before it signals stream completion or routes
     it, and skips a result whose claim fails. Once routing settles, routed,
     failed, cancelled or dropped, the stage releases the result, with
-    ``delivered`` telling whether a transport accepted it. Schedulers that do
+    delivered telling whether a transport accepted it. Schedulers that do
     not implement both methods own nothing and are routed unchanged.
     """
 

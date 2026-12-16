@@ -4,7 +4,7 @@
 S2-Pro uses Qwen3 chat-format prompts:
 - System message: reference text + VQ codes (voice cloning)
 - User message: target text to synthesize
-- Assistant message: ``<|voice|>`` modality marker (generation starts here)
+- Assistant message: <|voice|> modality marker (generation starts here)
 """
 
 from __future__ import annotations

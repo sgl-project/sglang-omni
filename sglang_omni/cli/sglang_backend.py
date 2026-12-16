@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""SGLang ``serve`` backend adapter for SGLang-Omni.
+"""SGLang serve backend adapter for SGLang-Omni.
 
 The entry-point factory is intentionally lightweight: discovering installed
 backends must not import the Omni runtime or initialize CUDA. The existing
