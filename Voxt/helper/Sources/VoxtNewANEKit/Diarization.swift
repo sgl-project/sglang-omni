@@ -29,6 +29,8 @@ public final class Diarization {
     public private(set) var probs: [[Float]] = []
     public private(set) var probsBase = 0
     public private(set) var busy = 0.0
+    /// The second of the stream its first audio is at (begin).
+    public private(set) var origin = 0.0
 
     public init(step: DiarStep, embedder: [Float], silence: [Float]) {
         self.step = step
@@ -84,6 +86,13 @@ public final class Diarization {
         let done = scored - firstEmbed
         embeds.removeFirst(done)
         firstEmbed += done
+    }
+
+    /// Places the first audio at second sec of the stream, before any is added.
+    public func begin(at sec: Double) {
+        guard probs.isEmpty, scored == 0 else { return }
+        probsBase = Int((sec * 100).rounded())
+        origin = sec
     }
 
     /// The probabilities of 10 ms frame f of the stream (from probsBase on).

@@ -145,9 +145,8 @@ func (a *app) aneEngine() *ane.Engine {
 	if a.models != nil {
 		vadDir = a.models.Dir(models.VADSilero)
 	}
-	// With Nemotron 3 (downloaded with the model) and Silero, every mode
-	// with system audio is one stereo stream with speaker labels
-	// (TrackASR.Stereo).
+	// With Nemotron 3 (downloaded with the model) and Silero, a meeting is
+	// one stereo stream with speaker labels in every mode (TrackASR.Stereo).
 	diarDir := ""
 	if vadDir != "" && a.models != nil {
 		diarDir = a.models.Dir(models.AuxNemotronDiar)

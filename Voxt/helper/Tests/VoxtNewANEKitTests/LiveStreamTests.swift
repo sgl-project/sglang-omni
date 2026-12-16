@@ -203,6 +203,23 @@ final class MeetingSpeakersTests: XCTestCase {
         })
     }
 
+    /// Audio on the system channel only.
+    func remote(_ system: [Float]) -> Data {
+        Data(system.flatMap { v -> [UInt8] in
+            let i = Int16(v * 32767)
+            return [0, 0, UInt8(truncatingIfNeeded: i), UInt8(truncatingIfNeeded: i >> 8)]
+        })
+    }
+
+    /// The microphone alone copies the mix's speech frames instead of running a detector of its own.
+    func testTheMicrophoneAloneCopiesTheMix() throws {
+        let server = ANEServer(engine: FakeEngine()) { _ in }
+        server.apply(.open(stream: 1, lang: "en", speakers: "m1"))
+        server.apply(.channels(stream: 1, mic: true, system: false))
+        server.apply(.stereo(stream: 1, pcm: remote(silence(1) + speech(2))))
+        XCTAssertGreaterThan(try XCTUnwrap(server.streams[1]?.mic).fraction(0, 3), 0)
+    }
+
     /// A meeting's next stream (after a pause) starts from the speaker cache and votes its last one ended with.
     func testTheNextStreamOfAMeetingKeepsItsSpeakers() throws {
         let step = FakeDiarStep()
@@ -260,6 +277,63 @@ final class MeetingSpeakersTests: XCTestCase {
             while server.step() {}
             let mine = events.compactMap { if case .piece(_, _, _, _, _, let me) = $0 { return me } else { return nil } }
             XCTAssertEqual(mine, [mic], "microphone channel on: \(mic)")
+        }
+    }
+
+    /// Without the system channel (the microphone alone), Nemotron 3 does not run and every piece is the local
+    /// user's. When the system audio comes back, diarization starts there, from the speakers it knew.
+    func testWithoutSystemAudioNoSpeakersAreTold() throws {
+        let step = FakeDiarStep()
+        var events: [ANEEvent] = []
+        let server = ANEServer(engine: FakeEngine(), makeDiar: {
+            Diarization(step: step, embedder: [Float](repeating: 0, count: 512 * 1024), silence: [Float](repeating: 0, count: 512))
+        }) { events.append($0) }
+        server.apply(.open(stream: 1, lang: "en", speakers: "m1"))
+        server.apply(.stereo(stream: 1, pcm: stereo(silence(1) + speech(3) + silence(1))))
+        let s = try XCTUnwrap(server.streams[1])
+        while server.step() {}
+        let first = try XCTUnwrap(s.diar)
+        server.apply(.channels(stream: 1, mic: true, system: false))
+        server.apply(.stereo(stream: 1, pcm: stereo(speech(3) + silence(1))))
+        while server.step() {}
+        XCTAssertTrue(s.diar === first && !s.diarOn, "diarization stops with the system channel")
+        let pieces = events.compactMap { if case .piece(_, _, _, _, let k, let me) = $0 { return (k, me) } else { return nil } }
+        XCTAssertEqual(pieces.count, 2)
+        XCTAssertTrue(pieces.last.map { $0.0 == nil && $0.1 == true } ?? false, "the microphone alone: mine, with no speaker")
+        server.apply(.channels(stream: 1, mic: true, system: true))
+        server.apply(.stereo(stream: 1, pcm: stereo(silence(1))))
+        let next = try XCTUnwrap(s.diar)
+        XCTAssertFalse(next === first)
+        XCTAssertEqual(next.probsBase, 900, "it starts where the system audio came back")
+        XCTAssertTrue(next.cache.fifo == first.cache.fifo, "with the speakers it knew")
+    }
+
+    /// Remote speech is never the local user's for want of diarization: not when the system audio has just
+    /// come back (the sentence starts a little before, with the lead), nor when it goes while a remote sentence
+    /// is open.
+    func testRemoteSpeechAcrossASystemChannelChange() throws {
+        for back in [true, false] {
+            var events: [ANEEvent] = []
+            let server = ANEServer(engine: FakeEngine(), makeDiar: {
+                Diarization(step: FakeDiarStep(), embedder: [Float](repeating: 0, count: 512 * 1024), silence: [Float](repeating: 0, count: 512))
+            }) { events.append($0) }
+            server.apply(.open(stream: 1, lang: "en", speakers: "m1"))
+            if back {
+                server.apply(.channels(stream: 1, mic: true, system: false))
+                server.apply(.stereo(stream: 1, pcm: remote(silence(2))))
+                while server.step() {}
+                server.apply(.channels(stream: 1, mic: true, system: true))
+                server.apply(.stereo(stream: 1, pcm: remote(speech(3) + silence(1))))
+            } else {
+                server.apply(.stereo(stream: 1, pcm: remote(silence(1) + speech(2))))
+                while server.step() {}
+                server.apply(.channels(stream: 1, mic: true, system: false))
+                server.apply(.stereo(stream: 1, pcm: remote(silence(1))))
+            }
+            while server.step() {}
+            let pieces = events.compactMap { if case .piece(_, _, _, _, let k, let me) = $0 { return (k, me) } else { return nil } }
+            XCTAssertEqual(pieces.count, 1, "system audio back: \(back)")
+            XCTAssertTrue(pieces.first.map { $0.0 == 0 && $0.1 == false } ?? false, "system audio back: \(back): \(pieces)")
         }
     }
 }

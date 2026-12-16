@@ -37,6 +37,9 @@ public final class LiveStream {
     /// Merged meeting streams only (stereo input, LiveStream+Meeting.swift): diarization and per-channel speech.
     let makeDiar: (() -> Diarization)?
     var diar: Diarization?
+    /// diar runs (the system channel is on); else it is the last one, finished at diarEnd.
+    var diarOn = false
+    var diarEnd = 0.0
     var mic: ChannelSpeech?, system: ChannelSpeech?
     var votes: [Int: (mic: Double, system: Double)] = [:]
     /// Which channels of a merged stream carry audio (ANECommand.channels); the others are not analysed.
@@ -132,7 +135,7 @@ public final class LiveStream {
 
     /// Commits the rest and ends the stream with its final event.
     public func finish() throws {
-        try diar?.finish() // the speakers of the last second, for cuts and the next stream (keepSpeakers)
+        if diarOn { try diar?.finish() } // the speakers of the last second, for cuts and the next stream (keepSpeakers)
         let now = seconds
         if track.hasSpeech(start, now) {
             try cutLong(now)

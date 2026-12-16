@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -45,9 +44,9 @@ type TrackASR struct {
 	OwnVAD bool
 	// Stereo opens both tracks as one stream: microphone left, system audio
 	// right, aligned by the archive (mixer). Each piece carries a speaker.
-	// When set, every mode with system audio recognises it there, the
-	// microphone too in a full meeting, with no echo to drop; a track the
-	// mode does not record is silence the stream does not analyse.
+	// When set, the meeting recognises every mode there, with no echo to
+	// drop; a track the mode does not record, or whose capture was lost, is
+	// silence the stream does not analyse.
 	Stereo asr.Streamer
 }
 
@@ -63,7 +62,10 @@ type trackTranscriber struct {
 	file     asr.FileTranscriber
 	fileReq  asr.FileRequest
 	silero   bool   // the live detector is Silero: it decides Quiet (noteSpeech)
-	mix      *mixer // set on the system track of a merged meeting; receives audio of both tracks
+	mix      *mixer // set on the meeting's merged stream; receives audio of both tracks
+	// ending and ended: one stopTracksLocked ends the merged stream, others wait for it.
+	ending   bool // under Manager.mu
+	ended    chan struct{}
 	script   string // TrackASR.Script
 	pcmBytes int64
 	timeBase time.Duration
@@ -88,25 +90,56 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	if err != nil {
 		return nil, err
 	}
+	if ta.Stereo != nil {
+		return nil, m.openMerged(ctx, ta, owner)
+	}
+	return m.openTranscriber(ctx, ta, src, job, owner, false)
+}
+
+// openMerged gives a meeting on Power-saving's route its merged stream, if
+// it has none yet: one stream for both tracks in every mode, which ends only
+// when no track records (stopTracksLocked). owner's audio goes to its mixer.
+func (m *Manager) openMerged(ctx context.Context, ta TrackASR, owner *track) error {
 	m.mu.Lock()
-	mode := cmp.Or(m.nextMode, m.mode) // SetMode starts the new mode's tracks before it switches
-	merged := ta.Stereo != nil && slices.Contains(mode.Sources(), SourceSystem)
-	m.ownSpeakers = m.ownSpeakers || ta.Stereo != nil
-	if merged {
-		// Its streams after a pause or a restart keep the speakers' numbers.
-		ta.StreamReq.Speakers = m.id
+	m.ownSpeakers = true
+	if owner != nil {
+		owner.mixed = true
+	}
+	// SetMode starts the new mode's tracks before it switches.
+	have, mode, id := m.merged != nil, cmp.Or(m.nextMode, m.mode), m.id
+	// Its streams after a pause keep the speakers' numbers.
+	ta.StreamReq.Speakers = id
+	m.mu.Unlock()
+	if have {
+		return nil
+	}
+	tr, err := m.openTranscriber(ctx, ta, SourceSystem, "", nil, true)
+	if err != nil {
+		return err
+	}
+	x := newMixerFor(mode)
+	tr.mix, tr.ended = x, make(chan struct{})
+	x.attach(tr.mergedPush(ctx), tr.live.SetChannels) // no audio reaches it before m.mix is set
+	m.mu.Lock()
+	dup := m.merged != nil // another track opened one meanwhile
+	stale := m.id != id || owner != nil && (m.tracks[owner.src] != owner || owner.stopping)
+	if !dup && !stale {
+		m.merged, m.mix = tr, x
 	}
 	m.mu.Unlock()
-	if merged && src == SourceMic {
-		// The system track stream recognises the mic. The mixer buffers mic
-		// audio from the start until that stream opens.
-		m.mu.Lock()
-		if m.mix == nil {
-			m.mix = newMixerFor(mode)
-		}
-		m.mu.Unlock()
-		return nil, nil
+	if dup || stale {
+		tr.closeVADStream()
+		_ = tr.live.Finish(ctx)
 	}
+	if stale { // paused or ended while the stream opened
+		return fmt.Errorf("meeting: the track stopped while its stream opened")
+	}
+	return nil
+}
+
+// openTranscriber makes src's transcriber, or with merged the meeting's
+// merged stream (TrackASR.Stereo).
+func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, job string, owner *track, merged bool) (*trackTranscriber, error) {
 	tr := &trackTranscriber{mgr: m, src: src, job: job, script: ta.Script, owner: owner}
 	vadStream := ta.VAD
 	if vadStream == nil && !ta.OwnVAD {
@@ -152,15 +185,6 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			return nil, err
 		}
 		tr.live = live
-		if merged {
-			m.mu.Lock()
-			if m.mix == nil {
-				m.mix = newMixerFor(mode)
-			}
-			tr.mix = m.mix
-			m.mu.Unlock()
-			tr.mix.attach(tr.mergedPush(ctx), tr.live.SetChannels)
-		}
 	default:
 		if ta.File == nil {
 			tr.closeVADStream()
@@ -173,7 +197,9 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 		tr.wg.Add(1)
 		go tr.fileWorker(ctx)
 	}
-	tr.refreshTimeBase()
+	if !merged { // the merged stream's starts at its first frame (mergedPush)
+		tr.refreshTimeBase()
+	}
 	return tr, nil
 }
 
@@ -223,7 +249,15 @@ func (tr *trackTranscriber) finish(ctx context.Context) error {
 		}
 		tr.mgr.mu.Unlock()
 		tr.mix.close()
-		tr.mgr.updateMergedLive("", "", tr.owner) // both tracks' live text was this stream's
+		tr.mgr.updateMergedLive("", "", tr) // both tracks' live text was this stream's
+		// Its last lines are in once it finished.
+		defer func() {
+			tr.mgr.mu.Lock()
+			if tr.mgr.merged == tr {
+				tr.mgr.merged = nil
+			}
+			tr.mgr.mu.Unlock()
+		}()
 	}
 	if tr.live != nil {
 		tr.updateLive("")
@@ -242,7 +276,16 @@ func (tr *trackTranscriber) finish(ctx context.Context) error {
 }
 
 func (tr *trackTranscriber) emit(seg Segment) {
-	tr.mgr.commitSegment(tr.place(seg), tr.owner)
+	tr.mgr.commitSegment(tr.place(seg), tr)
+}
+
+// currentLocked: its lines still belong to the meeting, as its track, or the
+// meeting's merged stream, was not replaced (under Manager.mu).
+func (tr *trackTranscriber) currentLocked() bool {
+	if tr.mix != nil {
+		return tr.mgr.merged == tr
+	}
+	return tr.owner == nil || tr.mgr.tracks[tr.src] == tr.owner
 }
 
 // archiveMark: from the stream's byte bytes on, its sample n is the
@@ -287,7 +330,7 @@ func (tr *trackTranscriber) piece(seg Segment) {
 	// The final pass's filter: a line that only repeats the prompt or the
 	// dictionary is no words.
 	seg.Text = sanitizeSegmentText(collapseLoops(seg.Text), tr.fileReq, true)
-	tr.mgr.addPiece(seg, tr.owner)
+	tr.mgr.addPiece(seg, tr)
 }
 
 // place puts a line of the stream on the meeting's timeline, in its script.
@@ -348,13 +391,13 @@ func (tr *trackTranscriber) transcribeFile(ctx context.Context, u Utterance) {
 	if tr.src == SourceMic {
 		seg.Speaker = "me"
 	}
-	tr.mgr.commitSegment(seg, tr.owner)
+	tr.mgr.commitSegment(seg, tr)
 }
 
 func (tr *trackTranscriber) updateLive(text string) {
 	m, src := tr.mgr, tr.src
 	m.mu.Lock()
-	if tr.owner != nil && m.tracks[src] != tr.owner {
+	if !tr.currentLocked() {
 		m.mu.Unlock()
 		return
 	}
@@ -377,7 +420,8 @@ func (tr *trackTranscriber) updateLive(text string) {
 	m.notify(s)
 }
 
-func (m *Manager) commitSegment(seg Segment, expected *track) {
+// commitSegment adds a line of tx (nil in tests) unless tx was replaced.
+func (m *Manager) commitSegment(seg Segment, tx *trackTranscriber) {
 	seg.Text = collapseLoops(seg.Text)
 	if seg.Text == "" {
 		return
@@ -386,13 +430,13 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		seg.ID = core.NewID(m.cfg.Now())
 	}
 	m.mu.Lock()
-	if expected != nil && m.tracks[expected.src] != expected {
+	if tx != nil && !tx.currentLocked() {
 		m.mu.Unlock()
 		return
 	}
 	// The system track may not have committed this speech yet: its live text counts too.
 	// Skip the echo check for merged lines: the system live text contains this line.
-	merged := expected != nil && expected.src != seg.Source
+	merged := tx != nil && tx.mix != nil
 	if seg.Source == SourceMic && !merged && isEcho(seg.Text, systemTextNear(m.snap.Segments, seg.Start, seg.End)+m.snap.Live[SourceSystem]) {
 		m.mu.Unlock()
 		m.noteMicText() // the microphone works; it heard the speakers

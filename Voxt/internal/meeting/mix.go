@@ -19,31 +19,33 @@ const mixLag = 3 * asr.SampleRate / 2
 const mixHold = 2 * 60 * asr.SampleRate
 
 // mixer aligns the two meeting tracks by archive sample position and pushes
-// stereo frames (microphone left, system right) to a stereo stream. A frame
-// is pushed once both tracks reach it, or once one track lags by mixLag. A
-// track the meeting's mode does not record is silence, never waited for.
-// Both track pumps call add; pushes happen one at a time, in order.
-// The mixer is created when the mic track starts and buffers audio until
-// the stream is attached, so the stream starts at the meeting start.
+// stereo frames (microphone left, system right) to the meeting's merged
+// stream. A frame is pushed once both tracks reach it, or once one track lags
+// by mixLag. A track the mode does not record, or whose capture was lost, is
+// silence, never waited for. Both track pumps call add; pushes happen one at
+// a time, in order. Audio before the stream is attached is buffered.
 // Lock order: mixer.mu, then Manager.mu (push commits lines). Never call
 // a mixer method while holding Manager.mu.
 type mixer struct {
 	mu     sync.Mutex
 	push   func(stereo, mono []byte, at int64) // nil until attach
 	tracks func(mic, system bool)              // tells the stream which channels carry audio
-	want   [2]bool                             // the tracks the mode records
+	mode   [2]bool                             // the tracks the mode records
+	lost   [2]bool                             // tracks whose capture ended until it sends audio again
+	want   [2]bool                             // mode and not lost: the tracks waited for and sent
 	base   int64                               // the archive sample the next frame starts at; -1 before the first
 	buf    [2][]int16                          // from base on
 	filled [2]int64                            // where each track's audio ends, in archive samples
 	closed bool
 }
 
-func newMixer() *mixer { return &mixer{base: -1, want: [2]bool{true, true}} }
+func newMixer() *mixer { return &mixer{base: -1, mode: [2]bool{true, true}, want: [2]bool{true, true}} }
 
 // newMixerFor is the mixer of a meeting in mode.
 func newMixerFor(mode Mode) *mixer {
 	x := newMixer()
-	x.want = [2]bool{slices.Contains(mode.Sources(), SourceMic), slices.Contains(mode.Sources(), SourceSystem)}
+	x.mode = [2]bool{slices.Contains(mode.Sources(), SourceMic), slices.Contains(mode.Sources(), SourceSystem)}
+	x.want = x.mode
 	return x
 }
 
@@ -61,23 +63,40 @@ func (x *mixer) attach(push func(stereo, mono []byte, at int64), tracks func(mic
 	}
 }
 
-// setTracks follows a mode change: the frames so far go out as before, then
-// only the tracks the mode records are waited for and sent.
+// setTracks follows a mode change: only the tracks the mode records are
+// waited for and sent from here.
 func (x *mixer) setTracks(mic, system bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if x.closed || x.want == [2]bool{mic, system} {
+	x.mode = [2]bool{mic, system}
+	x.apply()
+}
+
+// lose marks src's capture as ended: the mix goes on without waiting for it
+// until it sends audio again.
+func (x *mixer) lose(src Source) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.lost[channel(src)] = true
+	x.apply()
+}
+
+// apply sends the frames so far as before, then waits for and sends the
+// tracks the mode records and has not lost.
+func (x *mixer) apply() {
+	want := [2]bool{x.mode[0] && !x.lost[0], x.mode[1] && !x.lost[1]}
+	if x.closed || x.want == want {
 		return
 	}
 	x.emit(x.ready())
-	for c, on := range [2]bool{mic, system} {
+	for c, on := range want {
 		if !on && x.base >= 0 { // what a stopped track had ahead of the other is not sent
 			x.buf[c], x.filled[c] = nil, x.base
 		}
 	}
-	x.want = [2]bool{mic, system}
+	x.want = want
 	if x.tracks != nil {
-		x.tracks(mic, system)
+		x.tracks(want[0], want[1])
 	}
 	x.emit(x.ready())
 }
@@ -111,8 +130,13 @@ func channel(src Source) int {
 func (x *mixer) add(src Source, pcm []byte, end int64) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if x.closed || !x.want[channel(src)] { // the stream was told it is silence
+	c := channel(src)
+	if x.closed || !x.mode[c] { // the stream was told it is silence
 		return
+	}
+	if x.lost[c] { // its capture is back
+		x.lost[c] = false
+		x.apply()
 	}
 	n := int64(len(pcm) / 2)
 	start := end - n
@@ -120,7 +144,6 @@ func (x *mixer) add(src Source, pcm []byte, end int64) {
 		x.base = start
 		x.filled = [2]int64{start, start}
 	}
-	c := channel(src)
 	for i := int64(0); i < n; i++ {
 		at := start + i - x.base
 		if at < 0 {
@@ -205,19 +228,19 @@ func (tr *trackTranscriber) mergedPush(ctx context.Context) func(stereo, mono []
 		}
 		tr.pcmBytes += int64(len(mono))
 		_ = tr.live.PushStereo(ctx, stereo, mono)
-		tr.mgr.updateMergedLive(inScript(tr.live.LiveText(), "", tr.script), tr.live.LiveSpeaker(), tr.owner)
+		tr.mgr.updateMergedLive(inScript(tr.live.LiveText(), "", tr.script), tr.live.LiveSpeaker(), tr)
 	}
 }
 
 // updateMergedLive shows the merged live text on the mic track when the
 // speaker is "me", else on the system track.
-func (m *Manager) updateMergedLive(text, speaker string, expected *track) {
+func (m *Manager) updateMergedLive(text, speaker string, tr *trackTranscriber) {
 	src := SourceSystem
 	if speaker == "me" {
 		src = SourceMic
 	}
 	m.mu.Lock()
-	if expected != nil && m.tracks[expected.src] != expected {
+	if tr != nil && !tr.currentLocked() {
 		m.mu.Unlock()
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,7 +37,8 @@ type Manager struct {
 	timeline *Timeline
 	heard    time.Duration // the timeline's time at the last sound (Snapshot.Quiet)
 	archive  *Archive
-	mix      *mixer // a merged meeting's (TrackASR.Stereo), nil otherwise
+	mix      *mixer            // the merged stream's (TrackASR.Stereo), nil otherwise
+	merged   *trackTranscriber // a Power-saving meeting's one stream for both tracks, until no track records
 	// ownSpeakers: the meeting is on Power-saving's route (TrackASR.Stereo),
 	// whose merged stream names the speakers; the live speaker model stays off.
 	ownSpeakers bool
@@ -114,7 +116,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	// A timed-out track can outlive an interrupted meeting; it must not own the new archive or transcript.
 	m.tracks = map[Source]*track{}
-	m.mix, m.ownSpeakers = nil, false
+	m.mix, m.merged, m.ownSpeakers = nil, nil, false
 	started := m.cfg.Now()
 	id := core.NewID(started)
 	m.id = id
@@ -548,8 +550,18 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 			pending = append(pending, tr)
 		}
 	}
-	if len(pending) == 0 {
+	merged := m.merged // ends with the last track that records
+	for _, tr := range m.tracks {
+		if !slices.Contains(pending, tr) {
+			merged = nil
+		}
+	}
+	if len(pending) == 0 && merged == nil {
 		return
+	}
+	end := merged != nil && !merged.ending // else another stop is ending it
+	if end {
+		merged.ending = true
 	}
 	// Live teardown updates the snapshot and must not run under Manager.mu (Finish holds it).
 	m.mu.Unlock()
@@ -560,6 +572,13 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 		wg.Go(tr.stop)
 	}
 	wg.Wait()
+	switch {
+	case end: // after the tracks' last audio reached its mixer
+		_ = merged.finish(context.Background())
+		close(merged.ended)
+	case merged != nil:
+		<-merged.ended
+	}
 	m.segWrites.Wait() // the last words are in the store before the meeting ends
 	m.mu.Lock()
 }

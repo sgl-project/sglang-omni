@@ -341,6 +341,9 @@ func TestPieceSpeakers(t *testing.T) {
 	if got := theirs.speakers(spk, false); got[0].Speaker != "s2" {
 		t.Errorf("a named speaker's partial: %+v", got)
 	}
+	if got := (message{Me: &me}).speakers(nil, true); len(got) != 1 || got[0].Speaker != "me" {
+		t.Errorf("my piece without system audio: %+v", got)
+	}
 	if got := (message{}).speakers(nil, true); got != nil {
 		t.Errorf("a mono piece: %+v", got)
 	}

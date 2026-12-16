@@ -10,11 +10,7 @@ extension LiveStream {
         if mic == nil {
             mic = ChannelSpeech(silero: track.silero)
             system = ChannelSpeech(silero: track.silero)
-            diar = makeDiar?()
-            if let e = earlier, let d = diar {
-                d.cache = e.cache
-                votes = e.votes
-            }
+            if let e = earlier { votes = e.votes }
         }
         var l = [Float](), r = [Float](), mixed = [Float]()
         let n = data.count / 4
@@ -26,10 +22,29 @@ extension LiveStream {
                 l.append(a); r.append(b); mixed.append(max(-1, min(1, a + b)))
             }
         }
+        let at = seconds
         track.append(mixed)
         // A channel the meeting does not record is not analysed; without the microphone, the system audio is the mix.
-        mic?.append(l, marks: channels.mic ? .detect : .silence)
+        mic?.append(l, marks: !channels.mic ? .silence : channels.system ? .detect : .copy(track))
         system?.append(r, marks: !channels.system ? .silence : channels.mic ? .detect : .copy(track))
+        try diarize(mixed, at: at)
+    }
+
+    /// Diarization runs only while the system channel carries audio: without it, every speaker is the local
+    /// user. It starts again where the system audio comes back, from the speakers known so far.
+    func diarize(_ mixed: [Float], at t: Double) throws {
+        guard channels.system else {
+            if diarOn {
+                (diarOn, diarEnd) = (false, t)
+                try diar?.finish()
+            }
+            return
+        }
+        if !diarOn, let d = makeDiar?() {
+            if let c = diar?.cache ?? earlier?.cache { d.cache = c }
+            d.begin(at: t)
+            (diar, diarOn) = (d, true)
+        }
         try diar?.append(mixed)
     }
 
@@ -67,9 +82,16 @@ extension LiveStream {
     }
 
     /// The speaker of [from, to) (numbered by arrival) and whether it is the local user; (nil, nil) on a mono stream.
+    /// The speaker is that of the speech diarization scored in the span. Without any, and without system audio,
+    /// the span is the local user's, with no speaker.
     /// vote: true for a piece, whose span adds to the speaker's votes; false for a partial, which only reads them.
     func attribute(_ from: Double, _ to: Double, vote: Bool = true) -> (Int?, Bool?) {
-        guard let d = diar, let k = d.speaker(from, to), let m = mic, let s = system else { return (nil, nil) }
+        guard let m = mic, let s = system else { return (nil, nil) }
+        guard let d = diar, case let (lo, hi) = (max(from, d.origin), min(to, d.seconds, diarOn ? to : diarEnd)), lo < hi,
+              track.hasSpeech(lo, hi) else {
+            return channels.system ? (nil, nil) : (nil, true)
+        }
+        guard let k = d.speaker(lo, hi) else { return (nil, nil) }
         let mf = m.fraction(from, to), sf = s.fraction(from, to), dur = to - from
         var v = votes[k] ?? (0, 0)
         if sf > 0.3 { v.system += dur * sf } else if mf > 0.5 { v.mic += dur * mf }

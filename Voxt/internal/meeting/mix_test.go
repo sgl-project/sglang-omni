@@ -78,9 +78,38 @@ func TestMixerGoesOnWithoutALaggingTrack(t *testing.T) {
 	}
 }
 
+// TestMixerGoesOnAtOnceWithoutALostTrack: a track whose capture ended is
+// silence the mix does not wait for, the stream told so, until its audio
+// comes back.
+func TestMixerGoesOnAtOnceWithoutALostTrack(t *testing.T) {
+	var out []pushed
+	var told [][2]bool
+	x := newMixer()
+	x.attach(collect(&out), func(mic, system bool) { told = append(told, [2]bool{mic, system}) })
+	x.add(SourceMic, constPCM(800, 1), 800)
+	x.add(SourceSystem, constPCM(800, 2), 800)
+	x.lose(SourceSystem)
+	x.add(SourceMic, constPCM(800, 1), 1600)
+	if len(out) != 2 || out[1].at != 800 || len(out[1].stereo) != 2*800 || out[1].stereo[1] != 0 {
+		t.Fatalf("pushed %+v, want the microphone's 800 samples at once, the system channel silent", out[1:])
+	}
+	x.add(SourceSystem, constPCM(800, 2), 2400)
+	if len(out) != 2 {
+		t.Fatal("pushed system audio the microphone has not reached")
+	}
+	x.add(SourceMic, constPCM(800, 1), 2400)
+	if len(out) != 3 || out[2].at != 1600 || out[2].stereo[1] != 2 {
+		t.Fatalf("pushed %+v, want both tracks from 1600", out[2:])
+	}
+	if len(told) != 3 || told[1] != [2]bool{true, false} || told[2] != [2]bool{true, true} {
+		t.Errorf("told %v, want both, the microphone alone, then both", told)
+	}
+}
+
 // TestMergedMeetingSplitsBySpeaker: in a full meeting with a stereo stream,
-// the system track stream recognises both tracks. Each line goes to the
-// track of its speaker, live and after the final pass.
+// the meeting's merged stream recognises both tracks, which have no
+// transcriber of their own. Each line goes to the track of its speaker, live
+// and after the final pass.
 func TestMergedMeetingSplitsBySpeaker(t *testing.T) {
 	m, _, mono := liveFixture(t, settings.MeetingTuning{})
 	stereo := &liveFakeStreamer{}
@@ -103,12 +132,13 @@ func TestMergedMeetingSplitsBySpeaker(t *testing.T) {
 	}
 	m.cfg.livePieces = l
 	ctx := context.Background()
-	if tx, err := m.newTrackTranscriber(ctx, SourceMic, "j1", nil); err != nil || tx != nil {
-		t.Fatalf("the microphone has a transcriber of its own (%v)", err)
+	for _, src := range []Source{SourceMic, SourceSystem} {
+		if tx, err := m.newTrackTranscriber(ctx, src, "j", nil); err != nil || tx != nil {
+			t.Fatalf("the %s track has a transcriber of its own (%v)", src, err)
+		}
 	}
-	tx, err := m.newTrackTranscriber(ctx, SourceSystem, "j2", nil)
-	if err != nil || tx == nil || m.mix != tx.mix {
-		t.Fatalf("no merged transcriber (%v)", err)
+	if m.merged == nil || m.mix != m.merged.mix || len(stereo.streams) != 1 {
+		t.Fatalf("%d stereo streams, want one merged stream for both tracks", len(stereo.streams))
 	}
 	if got := stereo.reqs[0].Speakers; got != "m1" {
 		t.Fatalf("the stereo stream's speakers key = %q, want the meeting's id", got)
@@ -456,10 +486,10 @@ func TestMergedStreamEndClearsLiveText(t *testing.T) {
 	m.timeline = newTimeline(time.Now, time.Now())
 	m.tracks = map[Source]*track{SourceSystem: {src: SourceSystem}}
 	ctx := context.Background()
-	tx, err := m.newTrackTranscriber(ctx, SourceSystem, "j1", m.tracks[SourceSystem])
-	if err != nil {
+	if _, err := m.newTrackTranscriber(ctx, SourceSystem, "j1", m.tracks[SourceSystem]); err != nil {
 		t.Fatal(err)
 	}
+	tx := m.merged
 	stereo.streams[0].events <- asr.Event{Kind: asr.EventPartial, Text: "mine", Result: asr.Result{Segments: []asr.SpeakerSegment{{Speaker: "me"}}}}
 	m.mix.add(SourceMic, speechPCM(time.Second, asr.SampleRate), int64(samplesAt(time.Second)))
 	m.mix.add(SourceSystem, silencePCM(time.Second, asr.SampleRate), int64(samplesAt(time.Second)))
@@ -467,6 +497,9 @@ func TestMergedStreamEndClearsLiveText(t *testing.T) {
 		t.Fatalf("no live text of mine: %+v", s)
 	}
 	_ = tx.finish(ctx)
+	if m.merged != nil || m.mix != nil {
+		t.Error("the meeting keeps the ended stream")
+	}
 	if s := m.Current(); len(s.Live) != 0 || len(s.LiveSpeakers) != 0 || s.StreamSpeakers {
 		t.Errorf("after the stream: live %v, speakers %v, stream's %t", s.Live, s.LiveSpeakers, s.StreamSpeakers)
 	}

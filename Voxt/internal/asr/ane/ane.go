@@ -415,7 +415,8 @@ type message struct {
 	End    float64 `json:"end"` // a piece's end in seconds of the stream
 	Start  float64 `json:"start"`
 	// Speaker is the speaker index of a stereo piece, in order of arrival.
-	// Me is true when that speaker is the person at this Mac.
+	// Me is true when that speaker is the person at this Mac; without system
+	// audio it comes alone.
 	Speaker *int  `json:"speaker"`
 	Me      *bool `json:"me"`
 }
@@ -423,12 +424,13 @@ type message struct {
 // speakers returns the speaker of a piece or a partial as Result.Segments,
 // numbered by spk; nil when unknown.
 func (m message) speakers(spk *speakers, piece bool) []asr.SpeakerSegment {
-	if m.Speaker == nil {
-		return nil
-	}
 	label := "me"
-	if m.Me == nil || !*m.Me {
+	switch {
+	case m.Me != nil && *m.Me:
+	case m.Speaker != nil:
 		label = spk.label(*m.Speaker, piece)
+	default:
+		return nil
 	}
 	return []asr.SpeakerSegment{{Start: seconds(m.Start), End: seconds(m.End), Speaker: label}}
 }
