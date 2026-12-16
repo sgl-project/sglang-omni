@@ -272,7 +272,9 @@ func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meet
 	}
 	ui.Column(c.Key("mt-captions")).Grow(1).MinHeight(0).Justify(ui.Center).AlignItems(ui.Center).Gap(captionLineGap).Children(func() {
 		if len(state.Rows) == 0 {
-			ui.Text(c, i18n.T("Listening…")).FontSize(layout.CardTextSize).TextColor(ovText2(c))
+			if !state.Paused { // paused, it is not listening; Paused says so
+				ui.Text(c, i18n.T("Listening…")).FontSize(layout.CardTextSize).TextColor(ovText2(c))
+			}
 			return
 		}
 		row := state.Rows[len(state.Rows)-1]
