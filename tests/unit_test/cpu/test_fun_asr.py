@@ -25,6 +25,7 @@ from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.scheduling.engine_factory import AsrEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
@@ -117,6 +118,7 @@ def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
 
     builder.adjust_overrides(overrides)
 
+    assert overrides["page_size"] == page_size
     max_total_tokens = overrides["max_total_tokens"]
     input_tokens = CONTEXT_LENGTH - builder.max_new_tokens
     with get_context().override_server_args(page_size=page_size):
@@ -285,3 +287,62 @@ def test_cpu_stage_on_an_accelerator_host_is_refused_before_the_engine_starts(
     with pytest.raises(ValueError, match="SGLANG_USE_CPU_ENGINE=1"):
         builder.adjust_overrides(overrides)
     assert builder.draft_checkpoint is None
+
+
+@pytest.mark.parametrize(
+    ("attention_backend", "prefill_attention_backend", "decode_attention_backend"),
+    [
+        ("ascend", None, None),
+        ("intel_amx", "triton", None),
+        ("intel_amx", None, "ascend"),
+    ],
+    ids=["ascend", "triton_prefill", "ascend_decode"],
+)
+def test_cpu_stage_refuses_an_unsupported_attention_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    attention_backend: str,
+    prefill_attention_backend: str | None,
+    decode_attention_backend: str | None,
+) -> None:
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
+    server_args = SimpleNamespace(
+        attention_backend=attention_backend,
+        prefill_attention_backend=prefill_attention_backend,
+        decode_attention_backend=decode_attention_backend,
+    )
+
+    with pytest.raises(ValueError, match="supports intel_amx or torch_native"):
+        builder.validate_before_infrastructure(server_args)
+
+
+@pytest.mark.parametrize(
+    ("platform", "device", "attention_backend"),
+    [
+        (CPUOmniPlatform(), "cpu", "intel_amx"),
+        (CPUOmniPlatform(), "cpu", "torch_native"),
+        (CUDAOmniPlatform(), "cuda:0", "triton"),
+    ],
+    ids=["cpu_intel_amx", "cpu_torch_native", "cuda_triton"],
+)
+def test_supported_attention_backend_reaches_the_shared_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: OmniPlatform,
+    device: str,
+    attention_backend: str,
+) -> None:
+    builder = default_builder(monkeypatch, platform, device)
+    validated: list[object] = []
+    monkeypatch.setattr(
+        AsrEngineBuilder,
+        "validate_before_infrastructure",
+        lambda self, server_args: validated.append(server_args),
+    )
+    server_args = SimpleNamespace(
+        attention_backend=attention_backend,
+        prefill_attention_backend=None,
+        decode_attention_backend=None,
+    )
+
+    builder.validate_before_infrastructure(server_args)
+
+    assert validated == [server_args]

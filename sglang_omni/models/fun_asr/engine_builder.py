@@ -9,6 +9,10 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from sglang.srt import platforms as srt_platforms
+from sglang.srt.arg_groups.model_override_base import (
+    attention_backends_of,
+    resolved_view,
+)
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
@@ -258,6 +262,14 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 )
             else:
                 pass
+        elif self.uses_cpu() and any(
+            backend not in ("intel_amx", "torch_native")
+            for backend in attention_backends_of(resolved_view(server_args))
+        ):
+            raise ValueError(
+                f"{self.model_name} on CPU supports intel_amx or torch_native for "
+                "both prefill and decode attention"
+            )
         else:
             pass
         super().validate_before_infrastructure(server_args)
