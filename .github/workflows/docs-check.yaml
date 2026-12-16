@@ -115,4 +115,4 @@ jobs:
         run: python -m pip install -r scripts/requirements-doc-lint.txt pytest
 
       - name: Test documentation style checker
-        run: python -m pytest tests/unit_test/scripts/test_check_doc_style*.py tests/unit_test/scripts/test_docs_diff.py -q
+        run: python -m pytest tests/unit_test/scripts/test_check_doc_style*.py tests/unit_test/scripts/test_check_developer_reference_sections.py tests/unit_test/scripts/test_docs_diff.py -q

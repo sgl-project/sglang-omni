@@ -118,3 +118,12 @@ repos:
         additional_dependencies: [emoji==2.15.0]
         files: ^(docs/.*\.(md|rst)$|scripts/check_doc_style\.py$|tests/unit_test/scripts/test_check_doc_style.*\.py$)
         pass_filenames: false
+      # Check only. Every Developer Reference page must belong to one of the
+      # four existing H2 sections in docs/developer_reference/sections/, and
+      # docs/index.rst may list only those four sections under Developer Reference.
+      - id: developer-reference-sections
+        name: developer reference H2 section categorization
+        entry: python3 scripts/check_developer_reference_sections.py
+        language: system
+        files: ^(docs/index\.rst$|docs/developer_reference/.*\.(md|rst)$|scripts/check_developer_reference_sections\.py$|tests/unit_test/scripts/test_check_developer_reference_sections\.py$)
+        pass_filenames: false
