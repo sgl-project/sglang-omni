@@ -20,13 +20,13 @@ func settingsDemoStorageCases() []settingsDemoCase {
 		{name: "cancel data move", fixture: "en/settings-storage-data-move-progress", steps: historySteps("Cancel"), want: []string{"cancelStorageDataMove"}},
 		{name: "cancel model move", fixture: "en/settings-storage-model-move-progress", steps: historySteps("Cancel"), want: []string{"cancelStorageModelMove"}},
 		{name: "model backup", fixture: "en/settings-storage-normal", scroll: "Back up models with Time Machine", steps: historySteps("Back up models with Time Machine"), want: []string{"setStorageModelBackup false"}},
-		{name: "reset look", fixture: "en/settings-storage-normal", scroll: "Reset the look", steps: historySteps("Reset"), want: []string{"resetLook"}},
-		{name: "reset settings", fixture: "en/settings-storage-normal", scroll: "Reset all settings", steps: historySteps("Reset…", "Reset settings"), want: []string{"resetSettings"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "reset look", fixture: "en/settings-storage-normal", scroll: "Reset the look", steps: historySteps("Reset the look"), want: []string{"resetLook"}},
+		{name: "reset settings", fixture: "en/settings-storage-normal", scroll: "Reset all settings", steps: historySteps("Reset all settings", "Reset settings"), want: []string{"resetSettings"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsStorageUI.resetAsk != "" {
 				t.Fatal("reset confirmation stayed open")
 			}
 		}},
-		{name: "reset settings cancel", fixture: "en/settings-storage-normal", scroll: "Reset all settings", steps: historySteps("Reset…", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "reset settings cancel", fixture: "en/settings-storage-normal", scroll: "Reset all settings", steps: historySteps("Reset all settings", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsStorageUI.resetAsk != "" {
 				t.Fatal("reset confirmation stayed open")
 			}
@@ -36,20 +36,20 @@ func settingsDemoStorageCases() []settingsDemoCase {
 				t.Fatal("erase completion kept confirmation state")
 			}
 		}},
-		{name: "ask erase", fixture: "en/settings-storage-normal", scroll: "Erase everything", steps: historySteps("Erase…"), want: []string{"askErase"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "ask erase", fixture: "en/settings-storage-normal", scroll: "Erase everything", steps: historySteps("Erase"), want: []string{"askErase"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsStorageUI.resetAsk != "everything" || host.settingsStorageUI.resetText != "" {
 				t.Fatal("erase confirmation did not open with empty text")
 			}
 		}},
-		{name: "erase cancel", fixture: "en/settings-storage-normal", scroll: "Erase everything", steps: historySteps("Erase…", "Cancel"), want: []string{"askErase"}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "erase cancel", fixture: "en/settings-storage-normal", scroll: "Erase everything", steps: historySteps("Erase", "Cancel"), want: []string{"askErase"}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.settingsStorageUI.resetAsk != "" {
 				t.Fatal("erase confirmation stayed open")
 			}
 		}},
 		{name: "self check", fixture: "en/settings-about-normal", steps: historySteps("Run check"), want: []string{"runSelfCheck"}},
 		{name: "copy diagnostics", fixture: "en/settings-about-normal", steps: historySteps("Copy"), want: []string{"copyDiagnostics"}},
-		{name: "save diagnostics", fixture: "en/settings-about-normal", scroll: "Save…", steps: historySteps("Save…"), want: []string{"saveBundle"}},
-		{name: "report bug", fixture: "en/settings-about-normal", scroll: "Report…", steps: historySteps("Report…"), want: []string{"reportBug"}},
+		{name: "save diagnostics", fixture: "en/settings-about-normal", scroll: "Save", steps: historySteps("Save"), want: []string{"saveBundle"}},
+		{name: "report bug", fixture: "en/settings-about-normal", scroll: "Report", steps: historySteps("Report"), want: []string{"reportBug"}},
 		{name: "meeting capture mode", fixture: "en/meeting-settings-normal", steps: settingsDemoSelect("Capture mode", ui.KeyDown, ui.KeyDown), want: []string{"setMeetingCaptureMode recording"}},
 		{name: "meeting hide from sharing", fixture: "en/meeting-settings-normal", steps: historySteps("Hide meeting overlay"), want: []string{"setMeetingHideFromSharing false"}},
 		{name: "meeting speech model", fixture: "en/meeting-settings-normal", steps: settingsDemoSelect("Speech model for meetings", ui.KeyUp), want: []string{"setMeetingASR fixture-speech-one"}},
