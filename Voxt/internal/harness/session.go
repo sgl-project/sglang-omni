@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -114,7 +115,7 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 		if s.started != nil {
 			s.started.baseline.Store(nil)
 		}
-		s.snap = Snapshot{State: Working, ID: s.snap.ID, Agents: s.snap.Agents, Words: []string{words}, Tokens: s.snap.Tokens, Started: time.Now()}
+		s.snap = Snapshot{State: Working, ID: s.snap.ID, HasVersions: s.snap.HasVersions, Agents: s.snap.Agents, Words: []string{words}, Tokens: s.snap.Tokens, Started: time.Now()}
 		s.doLocked(func() { s.begin(text, backupDir) })
 	}
 	s.touch()
@@ -183,8 +184,8 @@ func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error
 			if _, open := s.asks[id]; !open || s.Snapshot().State == Stopping {
 				return
 			}
-			if err := backupApproved(s.cfg.Dir, a.Step); err != nil {
-				s.backupErr = fmt.Errorf("could not back up the file: %w", err)
+			if err := s.backupApproved(a.Step); err != nil {
+				s.backupErr = &turnError{ReasonVersion, err.Error()}
 				result = allowed(false)
 			}
 			if s.Snapshot().State == Stopping {
@@ -332,6 +333,16 @@ func (s *Session) begin(text, backupDir string) {
 		s.fail(err)
 		return
 	}
+	// Only a fresh user request can lift a refusal, never an automatic retry.
+	if enabled := backupDir != ""; enabled || s.p.versions {
+		reply, err := s.p.plugin(2*time.Second, "versions", s.Snapshot().ID, strconv.FormatBool(enabled))
+		if err != nil || !reply.OK {
+			s.giveUp()
+			s.fail(&turnError{ReasonBackup, "could not configure file backups"})
+			return
+		}
+		s.p.versions = enabled
+	}
 	before, err := s.p.children()
 	if err != nil {
 		s.fail(err)
@@ -339,7 +350,9 @@ func (s *Session) begin(text, backupDir string) {
 	}
 	s.before = before
 	s.p.baseline.Store(&before)
-	s.prompt(text + "\n\n" + standing(s.cfg))
+	cfg := s.cfg
+	cfg.BackupDir = backupDir
+	s.prompt(text + "\n\n" + standing(cfg))
 }
 
 // prompt gives dsh a turn to do.

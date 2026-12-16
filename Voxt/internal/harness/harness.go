@@ -19,6 +19,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 )
 
 // Config says how a Session runs dsh.
@@ -34,7 +36,8 @@ type Config struct {
 	Home string
 	// Dir is the folder dsh works in. It must exist.
 	Dir string
-	// BackupDir, when set, keeps a local copy of the task folder before each request.
+	// BackupDir, when set, saves the task folder before each request
+	// and enables copies before individual write and edit calls in it.
 	BackupDir string
 	// ID is the Snapshot.ID of an earlier Session to go on with, in the
 	// same Home and Dir; "" starts a new conversation.
@@ -77,18 +80,23 @@ const (
 	ReasonBalance Reason = "balance" // the account has no balance left
 	ReasonNetwork Reason = "network" // DeepSeek was not reached
 	ReasonBackup  Reason = "backup"  // the task folder could not be backed up
+	ReasonVersion Reason = "version" // refused an edit because the original could not be saved
 	ReasonStop    Reason = "stop"    // some processes may still be running
 	ReasonBusy    Reason = "busy"    // DeepSeek cannot answer now
 	ReasonLength  Reason = "length"  // an answer reached its length limit: what is done stays
 )
 
-// Snapshot is a Session at one moment. All but ID, Agents and Tokens is of
-// the work since the Session was last at rest.
+// Snapshot describes the work since the Session was last at rest.
+// ID, HasVersions, Agents and Tokens span the whole conversation.
 type Snapshot struct {
 	State  State
 	Reason Reason
 	Err    error // why it Failed
 	ID     string
+	// HasVersions reports whether VersionDir has earlier copies of files.
+	HasVersions bool
+	Backup      *foldersnap.Archive `json:"-"`
+
 	Agents []string // the IDs of its subagents' conversations, and of theirs
 	Words  []string // what the user said, the first words first
 	Said   []Said   // what dsh said, in order
@@ -174,3 +182,7 @@ var (
 	// ErrNoAsk: the ask was answered already, or dsh gave it up.
 	ErrNoAsk = errors.New("the request is no longer open")
 )
+
+func (c Config) confined() bool {
+	return len(c.Command) > 0 && c.Command[0] == "/usr/bin/sandbox-exec"
+}

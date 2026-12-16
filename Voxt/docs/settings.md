@@ -208,6 +208,12 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.strictShortcuts` | bool | `false` | Settings → Shortcuts → Strict shortcuts: only the starting feature's shortcut stops a recording |
 | `features.returnFinishes` | bool | `true` | Settings → Shortcuts → Return finishes a recording: Return stops a Transcribe, Translate or Rewrite recording (not a note's); off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
 
+With task folder backups on, **Undo file changes…** lets you select one file from the latest turn on a task card. Review the path before confirming. The folder comparison can include changes from other apps. Voxt keeps the displaced file in `.trash` and refuses to overwrite later edits. After restarting Voxt, use the ZIP archives to recover files manually.
+
+Voxt saves previous versions for built-in edits and writes in the backed-up folder. It also saves an existing file before an individually approved edit or write outside that folder, even when folder backups are off. A failed copy blocks that edit. Shell commands do not create individual versions.
+
+Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Tasks → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
+
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
 ### Experimental (Settings → Experimental)

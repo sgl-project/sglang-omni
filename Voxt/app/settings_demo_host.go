@@ -175,8 +175,10 @@ func (host *meetingDemoHost) setSessionKeys(slot int, keys string) {
 func (host *meetingDemoHost) setTaskKeys(keys string) { host.record("setTaskKeys %s", keys) }
 func (host *meetingDemoHost) chooseTasksFolder()      { host.record("chooseTasksFolder") }
 func (host *meetingDemoHost) setTaskBackup(on bool)   { host.record("setTaskBackup %t", on) }
-func (host *meetingDemoHost) showTaskBackups()        { host.record("showTaskBackups") }
-func (host *meetingDemoHost) setTaskAsk(on bool)      { host.record("setTaskAsk %t", on) }
+func (host *meetingDemoHost) showTaskBackups(versions bool) {
+	host.record("showTaskBackups %t", versions)
+}
+func (host *meetingDemoHost) setTaskAsk(on bool) { host.record("setTaskAsk %t", on) }
 
 func (host *meetingDemoHost) setTasksOn(on bool)    { host.record("setTasksOn %t", on) }
 func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }

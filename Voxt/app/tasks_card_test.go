@@ -83,6 +83,7 @@ func TestTasksFailuresInWords(t *testing.T) {
 		err          string
 		text, action string
 	}{
+		{harness.ReasonVersion, "x", "Voxt could not save the original file. This edit was blocked.", taskFixContinue},
 		{harness.ReasonStop, "x", "Voxt could not confirm that all background processes stopped.", ""},
 		{harness.ReasonInstall, "x", "DeepSeek Harness is not on this Mac yet.", taskFixSetup},
 		{harness.ReasonKey, "x", "DeepSeek did not accept the API key.", taskFixKey},

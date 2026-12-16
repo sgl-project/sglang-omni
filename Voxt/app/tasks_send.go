@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -60,7 +59,7 @@ var errTaskBlocked = errors.New("the task cannot start")
 // error says why none can start, and what of it the user solves is told
 // on the page.
 func (a *app) taskConfig(dir string, ask bool) (harness.Config, error) {
-	cfg := harness.Config{Dir: dir, Home: filepath.Join(a.harnessDir(), "home"), Approve: ask, Bare: ask}
+	cfg := harness.Config{Dir: dir, Home: a.taskHome(), Approve: ask, Bare: ask}
 	own, home := a.ownTasksDir(), a.homeDir
 	bin, err := a.harnessBinary()
 	var key string
@@ -217,6 +216,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			if !item.snap.State.Busy() {
 				a.startTaskScan(item, before, active)
 				item.context, item.files, item.services = context, nil, nil
+				item.undo = taskUndo{}
 			}
 			// The last spoken to is the first of the page.
 			a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })

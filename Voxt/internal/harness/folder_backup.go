@@ -3,6 +3,7 @@ package harness
 import (
 	"archive/zip"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 )
 
 // A shell, script or patch can change several files without using an edit
@@ -58,9 +61,14 @@ func (s *Session) saveFolder(dest string) error {
 	if err := syscall.Flock(int(out.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.Join(err, out.Close())
 	}
-	archive := zip.NewWriter(out)
-	count, err := archiveFolder(source, archive, stopped)
-	if err = errors.Join(err, archive.Close(), out.Sync(), out.Close()); err != nil || count == 0 {
+	folder, err := source.Stat(".")
+	if err != nil {
+		return errors.Join(err, out.Close())
+	}
+	digest := sha256.New()
+	archive := zip.NewWriter(io.MultiWriter(out, digest))
+	err = archiveFolder(source, archive, stopped)
+	if err = errors.Join(err, archive.Close(), out.Sync(), out.Close()); err != nil {
 		return err
 	}
 	if stopped() {
@@ -71,7 +79,14 @@ func (s *Session) saveFolder(dest string) error {
 	}
 	stamp := time.Now().Format("2006-01-02 15-04-05")
 	id := strings.TrimPrefix(filepath.Base(out.Name()), ".partial-")
-	return os.Rename(out.Name(), filepath.Join(dest, stamp+"-"+id+".zip"))
+	file := filepath.Join(dest, stamp+"-"+id+".zip")
+	if err := os.Rename(out.Name(), file); err != nil {
+		return err
+	}
+	s.update(func(now *Snapshot) {
+		now.Backup = &foldersnap.Archive{Path: file, SHA256: [32]byte(digest.Sum(nil)), Folder: folder}
+	})
+	return nil
 }
 
 // A crash releases the writer lock. Only consider private ZIP fragments
@@ -195,11 +210,11 @@ func separateFolders(source *os.Root, dest string) error {
 
 // Refuse incomplete archives. Never follow a link out of the folder or
 // wait on a named pipe. Use Store to avoid delaying each request on compression.
-func archiveFolder(root *os.Root, archive *zip.Writer, stopped func() bool) (int, error) {
+func archiveFolder(root *os.Root, archive *zip.Writer, stopped func() bool) error {
 	const maxEntries = 10000
 	var remaining int64 = 256 << 20
 	count := 0
-	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+	return fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == "." {
 			return err
 		}
@@ -270,5 +285,4 @@ func archiveFolder(root *os.Root, archive *zip.Writer, stopped func() bool) (int
 		remaining -= info.Size()
 		return nil
 	})
-	return count, err
 }

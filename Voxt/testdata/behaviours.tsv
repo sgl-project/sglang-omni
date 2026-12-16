@@ -254,3 +254,4 @@ Power-saving meeting live text ends with its stream	L	TestMergedStreamEndClearsL
 Power-saving meeting Keep the live transcript retries a refused save	L	TestKeepLiveRetriesAfterAConcurrentEdit	none
 Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
 Tasks: switch from a recording draft to Rewrite and back	L	TestTaskSessionRoundTrip	native focus across apps
+Tasks: undo one file from the last turn after confirmation	L	TestTasksUndoConfirmation	the real runtime is not driven

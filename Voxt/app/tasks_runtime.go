@@ -39,6 +39,8 @@ func (a *app) tasksLookAgain(now time.Time) {
 	a.tasksShown()
 }
 
+func (a *app) taskHome() string { return filepath.Join(a.harnessDir(), "home") }
+
 func (a *app) recordTaskRuntime(err error, noKey bool) {
 	a.tasks.missing, a.tasks.found, a.tasks.noKey = err != nil, err == nil, noKey
 	if a.tasks.setup.lookupErr != err {

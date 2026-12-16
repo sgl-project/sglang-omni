@@ -454,10 +454,8 @@ func TestTasksReportOfFilesIsNotInserted(t *testing.T) {
 	}
 }
 
-// TestTasksAreKept: a conversation is there at the next start with its
-// turns, and goes on in its session and folder; an unfinished task
-// has no confirmed result; one of an earlier version is read too. None with
-// Keep history off.
+// Restarting restores conversations, including older ones, but never marks
+// unfinished work as complete. Turning off history clears saved tasks.
 func TestTasksAreKept(t *testing.T) {
 	dir := testDir(t)
 	a, _, tt := newTestAppIn(t, dir)
@@ -475,6 +473,7 @@ func TestTasksAreKept(t *testing.T) {
 	})
 	item.run.(*fakeTask).services = []harness.Service{{Name: "node", PID: 4101}}
 	answer(a, item, "Two.")
+	saveTestVersion(t, a, item)
 	a.removeTask(removed.id)
 	folder := item.dir
 	a.quit()
@@ -484,6 +483,9 @@ func TestTasksAreKept(t *testing.T) {
 		t.Fatalf("kept %d tasks", len(b.tasks.items))
 	}
 	kept, stopped := b.tasks.items[0], b.tasks.items[1]
+	if !kept.snap.HasVersions || stopped.snap.HasVersions {
+		t.Error("saved versions did not match the restored sessions")
+	}
 	if kept.services != nil {
 		t.Error("a saved conversation retained service handles")
 	}

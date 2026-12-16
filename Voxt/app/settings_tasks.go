@@ -6,6 +6,7 @@ package main
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
 type settingsTasksLocalUI struct {
@@ -36,17 +37,22 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		}
 	})
 	backup := i18n.T("Back up the task folder")
-	settingRowNoteTip(c, "tasks-backup-row", backup, i18n.T("Limit the folder to 10,000 entries and 256 MiB. Special files like pipes block backups. Move older backups out at 1 GiB."), i18n.T("Save a local ZIP before each turn. Voxt skips .trash and saves symbolic links without following them. A failed backup stops the request."), func() {
-		if ghostButton(c.Key("tasks-show-backups"), i18n.T("Show backups")).Clicked() {
-			actions.showTaskBackups()
-		}
+	settingRowNoteTip(c, "tasks-backup-row", backup, i18n.T("Use up to 10,000 entries and 256 MiB per folder. Links are stored without following them. Each version can be up to 256 MiB. ZIPs and versions each have a 1 GiB limit."), i18n.T("Save a ZIP before each turn, excluding .trash. Keep previous versions for built-in edits and writes. If a backup fails, block that step."), func() {
+		dropButton(c.Key("tasks-show-backups"), icons.FolderOpen, i18n.T("Show backups")).Menu(func(m *ui.Menu) {
+			if m.Item(i18n.T("ZIP archives")).Chosen() {
+				actions.showTaskBackups(false)
+			}
+			if m.Item(i18n.T("File versions")).Chosen() {
+				actions.showTaskBackups(true)
+			}
+		})
 		local.taskBackup = state.Backup
 		if ui.Switch(c.Key("tasks-backup"), &local.taskBackup).Label(backup).Changed() {
 			actions.setTaskBackup(local.taskBackup)
 		}
 	})
 	title := i18n.T("Ask before changing other files")
-	settingRowNote(c, "tasks-ask-row", title, i18n.T("When on, tasks ask before changing files outside the task and temporary folders. Approving a command allows the entire command. Tasks can still read files and use the web."), func() {
+	settingRowNote(c, "tasks-ask-row", title, i18n.T("When on, tasks ask before changing files outside the task and temporary folders. Voxt saves a local copy before an approved file edit. Approving a command allows the entire command. Tasks can still read files and use the web."), func() {
 		local.taskAsk = state.Ask
 		if ui.Switch(c.Key("tasks-ask"), &local.taskAsk).Label(title).Changed() {
 			actions.setTaskAsk(local.taskAsk)

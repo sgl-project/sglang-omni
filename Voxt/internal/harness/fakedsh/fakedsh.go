@@ -29,6 +29,7 @@ type agent struct {
 	said    []string // steered, not read yet
 	asked   bool
 	job     bool
+	backup  bool
 	deaf    bool
 	page    *exec.Cmd
 	heard   []string // every request and steer, for "recall"
@@ -42,6 +43,7 @@ type agent struct {
 //	            it is stopped
 //	ask         asks "Which city?" (Paris, Rome)
 //	permit      wants a permission
+//	version     asks to save an existing file if backups are enabled
 //	background  leaves a command running, whose end starts a turn
 //	            ("background hold" runs until cancelled)
 //	planned     as work, after reporting a partially completed plan
@@ -211,6 +213,12 @@ func (a *agent) next() {
 		a.send(map[string]any{"id": "q1", "method": "user-question/ask", "params": map[string]any{"requestId": "r1", "questions": []any{map[string]any{
 			"id": "city", "question": "Which city?", "options": []any{map[string]any{"label": "Paris"}, map[string]any{"label": "Rome", "description": "warmer"}}}}}})
 		return
+	case first == "version":
+		if a.backup {
+			a.send(map[string]any{"method": "voxt/backup", "params": map[string]string{"id": "copy", "path": rest}})
+			return
+		}
+		a.say("off")
 	case first == "permit":
 		if rest == "" {
 			a.tool()
@@ -336,6 +344,11 @@ func (a *agent) serve(l net.Listener) {
 			}
 			_ = json.NewEncoder(c).Encode(map[string]any{"ok": m.Method != "steer" || a.turn, "was": was, "jobs": jobs})
 			switch {
+			case m.Method == "versions":
+				a.backup = m.Text == "true"
+			case m.Method == "saved" && a.turn:
+				a.say(m.Text)
+				a.end("completed", 0)
 			case m.Method == "steer" && a.turn:
 				a.said = append(a.said, m.Text)
 				a.heard = append(a.heard, m.Text)

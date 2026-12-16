@@ -93,7 +93,7 @@ type settingsTasksActions interface {
 	chooseTasksFolder()
 	setTaskAsk(on bool)
 	setTaskBackup(on bool)
-	showTaskBackups()
+	showTaskBackups(versions bool)
 }
 
 type settingsExperimentalActions interface {

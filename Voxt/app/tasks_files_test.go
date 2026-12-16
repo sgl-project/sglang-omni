@@ -36,6 +36,19 @@ func filesOf(item *taskItem) string {
 	return strings.Join(files, ", ")
 }
 
+func saveTestVersion(t *testing.T, a *app, item *taskItem) string {
+	t.Helper()
+	dir := filepath.Join(a.taskHome(), "Versions", item.snap.ID)
+	version := filepath.Join(dir, "first", "report.txt")
+	if err := os.MkdirAll(filepath.Dir(version), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(version, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // TestTasksFiles: a card lists what its last turn changed in the folder,
 // and not what another task or the user did there between two turns; a
 // click shows the file where it is now.
@@ -51,14 +64,17 @@ func TestTasksFiles(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "old-name.txt"), filepath.Join(dir, "new-name.txt")); err != nil {
 		t.Fatal(err)
 	}
+	versions := saveTestVersion(t, a, item)
+	change(a, item, func(s *harness.Snapshot) { s.HasVersions = true })
 	answer(a, item, "Tidied.")
 	frames(tt)
 	if got := filesOf(item); got != "changed edit.txt, moved old-name.txt" || !has(tt, "2 files changed") {
 		t.Errorf("the files: %s; %q", got, tt.Texts())
 	}
+	click(t, tt, "Show previous versions")
 	click(t, tt, "old-name.txt")
 	a.showTaskFile(item.id, "../elsewhere.txt") // not in its folder: nothing
-	if !slices.Equal(shown, []string{filepath.Join(dir, "new-name.txt")}) {
+	if !slices.Equal(shown, []string{versions, filepath.Join(dir, "new-name.txt")}) {
 		t.Errorf("shown in Finder: %q", shown)
 	}
 
@@ -69,6 +85,11 @@ func TestTasksFiles(t *testing.T) {
 	answer(a, item, "Made.")
 	if got := filesOf(item); got != "new list.txt" {
 		t.Errorf("the next turn's files: %s", got)
+	}
+	a.removeTask(item.id)
+	a.tasks.forgets.Wait()
+	if b, err := os.ReadFile(filepath.Join(versions, "first", "report.txt")); err != nil || string(b) != "original" {
+		t.Errorf("deleting the task lost its original: %q, %v", b, err)
 	}
 }
 

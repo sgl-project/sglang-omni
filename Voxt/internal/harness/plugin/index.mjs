@@ -9,16 +9,79 @@
 // with, which the runtime would go on with.
 //
 // It uses the runtime's inside (ctx.agents, ctx.jobs, ctx.permissionPresets), validated per desktop release.
+import { relative } from 'node:path';
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
 export const name = 'voxt-host';
-export const inject = ['agents', 'permissionPresets'];
+export const inject = ['agents', 'permissionPresets', 'fs'];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Preserve any stricter SDK intent. Otherwise bind the replacement to
+// the version we backed up, even if someone edits the file during the copy.
+export function guard(ctx, backup, enabled) {
+  // A patch checks the same intent twice, before and during commit.
+  const saved = new WeakMap();
+  for (const name of ['write', 'edit', 'delete']) {
+    ctx.on('fs/' + name + '-intent', async (target, actor, next) => {
+      const intent = await next();
+      if (actor?.name !== name && actor?.name !== 'apply_patch') return intent;
+      const file = ctx.fs.processPath(target);
+      if (!enabled(file, actor, name) || intent?.kind === 'createIfAbsent') return intent;
+      // In rc.2 Add File and a move destination both use writeText, which
+      // can replace an existing file. Leave actual updates to Update File.
+      if (actor.name === 'apply_patch' && name === 'write') return { kind: 'createIfAbsent' };
+      const info = await ctx.fs.stat(target, actor.signal);
+      if (!info && name === 'write') return intent ?? { kind: 'createIfAbsent' };
+      if (info?.type !== 'file') throw Error('Expected an existing file');
+      let files = saved.get(actor);
+      if (!files) {
+        files = new Map();
+        saved.set(actor, files);
+      }
+      if (!files.has(file) || files.get(file) !== info.version) {
+        await backup(file, name);
+        files.set(file, info.version);
+      }
+      actor.signal?.throwIfAborted();
+      return intent ?? (name === 'write' ? { kind: 'replaceIfVersion', version: info.version } : { version: info.version });
+    }, { prepend: true });
+  }
+}
+
 export function apply(ctx, { socket: path }) {
+  const cwd = process.cwd();
+  let failed = false;
+  let versions = false;
+  const pending = new Map();
+  const backup = async (file) => {
+    const id = randomUUID();
+    let timer;
+    try {
+      const saved = await new Promise((resolve) => {
+        pending.set(id, resolve);
+        timer = setTimeout(resolve, 15000, false);
+        const params = { id, path: relative(cwd, file) };
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'voxt/backup', params }) + '\n');
+      });
+      if (!saved) {
+        failed = true;
+        throw Error('Original could not be saved. Stop editing, do not retry with another tool.');
+      }
+    } finally {
+      clearTimeout(timer);
+      pending.delete(id);
+    }
+  };
+  guard(ctx, backup, (file) => {
+    if (!versions) return false;
+    if (failed) throw Error('The backup failed. Stop editing.');
+    const path = relative(cwd, file);
+    return path !== '..' && !path.startsWith('../');
+  });
+
   // An agent, its subagents, and theirs: a session names the one that started it.
   const family = (agent) => {
     const all = [agent];
@@ -56,6 +119,16 @@ export function apply(ctx, { socket: path }) {
   };
 
   const answer = async ({ method, sessionId, text }) => {
+    if (method === 'versions') {
+      failed = false;
+      versions = text === 'true';
+      return { ok: true };
+    }
+    if (method === 'saved') {
+      const resolve = pending.get(sessionId);
+      resolve?.(text === 'ok');
+      return { ok: !!resolve };
+    }
     const agent = ctx.agents.get(sessionId);
     if (!agent) return { ok: false, error: 'no such session' };
     const was = agent.status;

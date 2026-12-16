@@ -62,6 +62,10 @@ type taskViewState struct {
 	CanInsert   bool              `json:"can_insert"`   // there is an app its answer goes back into
 	Reports     bool              `json:"reports"`      // the answer only says what it did to files: to go on comes first
 	// Files changed in this turn and services that still run.
+	Undo           []undoFileViewState    `json:"undo,omitempty"`
+	UndoMessage    string                 `json:"undoMessage,omitempty"`
+	SavedFile      string                 `json:"savedFile,omitempty"`
+	HasVersions    bool                   `json:"hasVersions,omitempty"`
 	Files          []foldersnap.Change    `json:"files"`
 	Services       []taskServiceViewState `json:"services"`
 	StoppingPID    int                    `json:"stopping_pid"`
@@ -95,6 +99,7 @@ type taskStateInput struct {
 	CanInsert            bool // there is an app to put the answer in
 	Reports              bool // the answer only says what it did to files
 	Files                []foldersnap.Change
+	Undo                 taskUndo
 	Services             *taskServices
 	// Choices are the answers chosen so far, by request and question.
 	PathChecks map[string]*taskPathCheck
@@ -155,6 +160,8 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	addTaskProgress(translator, &task, in)
 	if !task.Running {
 		task.Files = in.Files
+		task.Undo, task.UndoMessage, task.SavedFile = in.Undo.files, in.Undo.message, in.Undo.saved
+		task.HasVersions = s.HasVersions
 		if services := in.Services; services != nil {
 			task.StoppingPID, task.ServiceProblem = services.stopping, services.problem
 			for _, service := range services.list {
@@ -285,6 +292,8 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot) *taskFixViewSt
 	}
 	again := func(text string) *taskFixViewState { return fix(text, translator.T("Try again"), taskFixContinue) }
 	switch s.Reason {
+	case harness.ReasonVersion:
+		return again(translator.T("Voxt could not save the original file. This edit was blocked."))
 	case harness.ReasonStop:
 		return fix(translator.T("Voxt could not confirm that all background processes stopped."), "", "")
 	case harness.ReasonBackup:

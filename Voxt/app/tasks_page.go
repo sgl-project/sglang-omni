@@ -36,6 +36,8 @@ type tasksActions interface {
 	openTaskRow(id string, open bool)
 	showTaskFolder(id string)
 	showTaskFile(id, path string)
+	showTaskVersions(id string)
+	undoTaskFile(id string, file undoFileViewState)
 	checkTaskServices(id string, stop *taskServiceViewState)
 	navigate(path string)
 }
@@ -63,6 +65,7 @@ type tasksLocalUI struct {
 	choices map[string]map[string]string
 	// open are the lines that show what is under them (disclosure).
 	open   map[string]bool
+	undo   undoLocalUI
 	copied string // the task whose answer was just copied
 	// panelScroll is the panel's card's, and panelAt what it was last
 	// brought to the turn of now for.

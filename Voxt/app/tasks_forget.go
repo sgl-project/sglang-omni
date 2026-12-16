@@ -88,7 +88,7 @@ func (a *app) forgetTask(item *taskItem) {
 
 // forgetting deletes item's conversations, once its dsh has ended.
 func (a *app) forgetting(item *taskItem) func() {
-	run, names, sessions := item.run, &taskItem{sessions: slices.Clone(item.sessions)}, filepath.Join(a.harnessDir(), "home", "sessions")
+	run, names, sessions := item.run, &taskItem{sessions: slices.Clone(item.sessions)}, filepath.Join(a.taskHome(), "sessions")
 	return func() {
 		if run != nil {
 			run.Close()

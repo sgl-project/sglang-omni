@@ -142,7 +142,7 @@ func (a *app) openTasks() {
 	// Keep session IDs available for Clear History even with Tasks off.
 	enabled := a.prefs.Features.TasksOn
 	restore := keep && !a.tasks.loaded
-	docs := a.lib.store.Documents()
+	docs, home := a.lib.store.Documents(), a.taskHome()
 	a.async(func() {
 		var kept []savedTask
 		var err error
@@ -154,15 +154,22 @@ func (a *app) openTasks() {
 			_, missing := a.harnessBinary()
 			found = missing == nil
 		}
+		items := make([]*taskItem, 0, len(kept))
+		for _, s := range kept {
+			item := s.item()
+			_, versionErr := harness.VersionDir(home, s.Session)
+			item.snap.HasVersions = versionErr == nil
+			items = append(items, item)
+		}
 		a.post(func() {
 			a.tasks.found = a.tasks.found || found
 			if err != nil || a.tasks.loaded { // history cleared while reading
 				return
 			}
 			started := len(a.tasks.items) > 0
-			for _, s := range kept {
-				if a.task(s.ID) == nil {
-					a.tasks.items = append(a.tasks.items, s.item()) // after this run's
+			for _, item := range items {
+				if a.task(item.id) == nil {
+					a.tasks.items = append(a.tasks.items, item) // after this run's
 				}
 			}
 			a.tasks.loaded = true

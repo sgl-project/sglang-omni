@@ -104,6 +104,10 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 		taskProgressBlock(c, task, local)
 	}
 	taskFilesBlock(c, task, actions)
+	taskUndoBlock(c, task, actions, &local.undo)
+	if task.HasVersions && linkButton(c.Key("versions"), i18n.T("Show previous versions")).AlignSelf(ui.Start).Clicked() {
+		actions.showTaskVersions(task.ID)
+	}
 }
 
 // taskAnswerBlock is an answer: what it gives to use in a box of its own,

@@ -79,13 +79,22 @@ func (a *app) setTaskBackup(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskBackup = on })
 }
 
-func (a *app) showTaskBackups() {
+func (a *app) showTaskBackups(versions bool) {
 	dir := a.taskBackupDir()
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		a.toast(i18n.T("Could not open the backup folder."))
-		return
+	if versions {
+		dir = filepath.Join(a.taskHome(), "Versions")
 	}
-	a.openStorageFolder(dir)
+	a.async(func() {
+		err := os.MkdirAll(dir, 0700)
+		info, statErr := os.Lstat(dir)
+		a.post(func() {
+			if err != nil || statErr != nil || !info.IsDir() {
+				a.toast(i18n.T("Could not open the backup folder."))
+				return
+			}
+			a.openStorageFolder(dir)
+		})
+	})
 }
 
 func (a *app) setTaskKeys(keys string) {
