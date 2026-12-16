@@ -269,13 +269,13 @@ class AmphionLiveThinkerEngineBuilder(
         model_runner: ModelRunner[AmphionLiveUnitRequestData],
     ) -> None:
         self.adapter.bind_scheduler(scheduler)
+        if not resolved_view(scheduler.server_args).disable_cuda_graph:
+            self.runner.capture_header_fusion()
+        else:
+            pass
         if scheduler.server_args.skip_server_warmup:
             return
         else:
-            if not resolved_view(scheduler.server_args).disable_cuda_graph:
-                self.runner.capture_header_fusion()
-            else:
-                pass
             self.warm_up_sessions(scheduler)
 
     def build_runtime(
