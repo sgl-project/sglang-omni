@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.schedule_policy import PrefillAdder
@@ -16,7 +15,7 @@ from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.mem_cache.radix_cache import RadixCache
-from sglang.srt.runtime_context import get_context, override_platform
+from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fun_asr import engine_builder, stages
@@ -27,23 +26,17 @@ from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.generation_batch_policy import (
-    CudaGraphBackend,
     build_generation_batch_overrides,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
-from sglang_omni.scheduling.sglang_backend.server_args_builder import (
-    build_sglang_server_args,
-)
-from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
 CONTEXT_LENGTH = 286
 PLACEMENTS = [
     (CPUOmniPlatform(), "cpu"),
     (CUDAOmniPlatform(), "cuda:0"),
     (XPUOmniPlatform(), "xpu:0"),
-    (CUDAOmniPlatform(), "cpu"),
 ]
-PLACEMENT_IDS = ["cpu", "cuda", "xpu", "cpu_on_cuda"]
+PLACEMENT_IDS = ["cpu", "cuda", "xpu"]
 
 
 def default_builder(
@@ -98,6 +91,7 @@ def test_kv_pool_is_capped_only_on_cpu(
 
     expected_max_total_tokens = 16 * (CONTEXT_LENGTH + 2) if device == "cpu" else None
     assert overrides.get("max_total_tokens") == expected_max_total_tokens
+    assert overrides.get("page_size") == (1 if device == "cpu" else None)
 
 
 @pytest.mark.parametrize("max_running_requests", [1, 2])
@@ -235,54 +229,45 @@ def test_cpu_kv_pool_cap_defers_to_a_declared_kv_byte_budget(
     assert "max_total_tokens" not in overrides
 
 
-@pytest.mark.parametrize(
-    ("platform", "host", "kv_cache_layout"),
-    [
-        (CUDAOmniPlatform(), {"is_cuda": True}, "nhd"),
-        (ROCMOmniPlatform(), {"is_hip": True}, "vectorized_5d"),
-    ],
-    ids=["cuda_host", "rocm_vectorized_5d_host"],
-)
-def test_cpu_stage_on_an_accelerator_host_resolves_eager_server_args(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-    platform: OmniPlatform,
-    host: dict[str, bool],
-    kv_cache_layout: str,
+@pytest.mark.parametrize("page_size", [0, -16, "16", 16.0])
+def test_cpu_kv_pool_cap_refuses_an_invalid_page_size(
+    monkeypatch: pytest.MonkeyPatch, page_size: object
 ) -> None:
-    monkeypatch.setenv("SGLANG_AITER_KV_CACHE_LAYOUT", kv_cache_layout)
-    builder = default_builder(monkeypatch, platform, "cpu")
-    overrides = build_generation_batch_overrides(
-        **builder.generation_defaults(dtype="bfloat16")
-    )
-    builder.adjust_overrides(overrides)
-
-    with override_platform(**host):
-        server_args = build_sglang_server_args(
-            write_mini_llama_checkpoint(tmp_path),
-            context_length=builder.context_length,
-            device="cpu",
-            **overrides,
-        )
-
-    resolved = resolved_view(server_args)
-    assert resolved.cuda_graph_config.prefill.backend == CudaGraphBackend.DISABLED
-    assert resolved.page_size == 1
-    assert resolved.max_total_tokens == builder.max_running_requests * (
-        CONTEXT_LENGTH + 2
-    )
-
-
-def test_cpu_stage_on_a_cuda_host_refuses_a_dflash_draft(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    builder = default_builder(monkeypatch, CUDAOmniPlatform(), "cpu")
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
     overrides: dict[str, object] = {
         "max_running_requests": builder.max_running_requests,
-        "speculative_algorithm": "DFLASH",
-        "speculative_draft_model_path": "draft",
+        "page_size": page_size,
     }
 
-    with pytest.raises(ValueError, match="DFLASH needs a CUDA GPU or Intel XPU"):
+    with pytest.raises(ValueError, match="page_size must be a positive integer"):
+        builder.adjust_overrides(overrides)
+
+
+@pytest.mark.parametrize(
+    "platform",
+    [CUDAOmniPlatform(), XPUOmniPlatform(), ROCMOmniPlatform()],
+    ids=["cuda", "xpu", "rocm"],
+)
+@pytest.mark.parametrize(
+    "server_args_overrides",
+    [
+        {},
+        {"disable_cuda_graph": False},
+        {"speculative_algorithm": "DFLASH", "speculative_draft_model_path": "draft"},
+    ],
+    ids=["default", "cuda_graph_on", "dflash"],
+)
+def test_cpu_stage_on_an_accelerator_host_is_refused_before_the_engine_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: OmniPlatform,
+    server_args_overrides: dict[str, object],
+) -> None:
+    builder = default_builder(monkeypatch, platform, "cpu")
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=server_args_overrides,
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+
+    with pytest.raises(ValueError, match="SGLANG_USE_CPU_ENGINE=1"):
         builder.adjust_overrides(overrides)
     assert builder.draft_checkpoint is None

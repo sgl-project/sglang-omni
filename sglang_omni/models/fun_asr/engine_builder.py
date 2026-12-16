@@ -149,14 +149,27 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if self.uses_torch_mps():
             overrides["enable_torch_compile"] = False
+        elif self.uses_cpu() and not current_platform.is_cpu():
+            # SGLang picks its fused kernels by host platform, so CPU tensors would reach accelerator kernels.
+            raise ValueError(
+                f"{self.model_name} runs on CPU only under SGLANG_USE_CPU_ENGINE=1"
+            )
         elif (
             self.uses_cpu()
             and overrides.get("max_total_tokens") is None
             and peek_stage_kv_cache_bytes() is None
         ):
             # The CPU KV pool would otherwise be sized from free host RAM.
-            # Pin the page size the cap counts in; ROCm and MUSA can default to 64.
-            page_size = overrides.get("page_size") or 1
+            page_size = overrides.get("page_size")
+            if page_size is None:
+                page_size = 1
+            elif not isinstance(page_size, int) or page_size < 1:
+                raise ValueError(
+                    f"page_size must be a positive integer, got {page_size!r}"
+                )
+            else:
+                pass
+            # Pin the page size the cap counts in, so SGLang cannot pick another.
             overrides["page_size"] = page_size
             pages_per_request = -(-self.context_length // page_size)
             # Two more pages per request cover SGLang's per-request admission page and reserve.
@@ -186,9 +199,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif self.uses_cpu() or not (
-            current_platform.is_cuda() or current_platform.is_xpu()
-        ):
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
             raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
@@ -340,8 +351,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             pass
         defaults: GenerationDefaults = {
             "max_running_requests": self.max_running_requests,
-            # SGLang refuses a breakable prefill graph on a CPU stage.
-            "disable_cuda_graph": self.uses_cpu(),
+            "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "enable_torch_compile": self.enable_torch_compile,
             "mem_fraction_static": self.mem_fraction_static,
