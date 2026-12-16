@@ -31,7 +31,7 @@ func TestPresentationStartsWithCaptions(t *testing.T) {
 			return false
 		}
 		r := s.meetOvView.Rows[0]
-		if !r.Presentation || r.Text != "Welcome, everyone!" || r.Translation != "欢迎大家！" {
+		if r.Text != "Welcome, everyone!" || r.Translation != "欢迎大家！" {
 			t.Fatalf("unexpected audience text: %+v", r)
 		}
 		return true
@@ -235,6 +235,17 @@ func TestCaptionBandDoesNotShrink(t *testing.T) {
 	a.syncMeetingOverlay()
 	if got := a.meetingOverlayModel().Layout.Height; got >= tall {
 		t.Fatalf("the next meeting kept the last one's height %d", got)
+	}
+	// Review of #5312: a band made wider kept the height of its narrow lines.
+	a.meetSnap.Captions = []meeting.Caption{{ID: "4", Text: long, Translation: long}}
+	a.prefs.Features.CardFrames = map[string]settings.CardFrame{"presentation": {W: 600, H: 1}}
+	a.syncMeetingOverlay()
+	narrow := a.meetingOverlayModel().Layout.Height
+	a.meetSnap.Captions = append(a.meetSnap.Captions, meeting.Caption{ID: "5", Text: "Short.", Translation: "短。"})
+	a.prefs.Features.CardFrames["presentation"] = settings.CardFrame{W: 1400, H: 1}
+	a.syncMeetingOverlay()
+	if got := a.meetingOverlayModel().Layout.Height; got >= narrow {
+		t.Fatalf("widened band stayed %d high (narrow %d)", got, narrow)
 	}
 }
 

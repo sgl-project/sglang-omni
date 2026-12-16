@@ -211,12 +211,11 @@ type meetingOverlayTranscriptRow struct {
 	Text      string `json:"text"`
 	// Translation is live translation's line under Text ("" while it is
 	// off or the line has none yet).
-	Translation  string `json:"translation,omitempty"`
-	Presentation bool   `json:"presentation,omitempty"`
-	Me           bool   `json:"me"`
-	Live         bool   `json:"live"`
-	First        bool   `json:"first"`
-	Source       string `json:"source"`
+	Translation string `json:"translation,omitempty"`
+	Me          bool   `json:"me"`
+	Live        bool   `json:"live"`
+	First       bool   `json:"first"`
+	Source      string `json:"source"`
 }
 
 const meetingOverlayJoinGap = 2 * time.Second
@@ -228,7 +227,7 @@ func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.
 		if n := len(snapshot.Captions); n > 0 {
 			pair := snapshot.Captions[n-1]
 			rows = append(rows, meetingOverlayTranscriptRow{
-				Key: pair.ID, Text: pair.Text, Translation: pair.Translation, Presentation: true,
+				Key: pair.ID, Text: pair.Text, Translation: pair.Translation,
 			})
 		}
 		return rows

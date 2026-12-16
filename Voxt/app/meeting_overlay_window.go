@@ -59,10 +59,10 @@ func (a *app) rebuildMeetingOverlay() {
 		a.meetOvView.Frame = settings.CardFrame{}
 	}
 	if snap.Presenting {
-		if a.meetOvUI.captionMeeting != snap.ID {
-			a.meetOvUI.captionMeeting, a.meetOvUI.captionFloor = snap.ID, 0
-		}
 		width := cmp.Or(a.meetOvView.Frame.W, captionDefaultW)
+		if a.meetOvUI.captionMeeting != snap.ID || a.meetOvUI.captionWidth != width {
+			a.meetOvUI.captionMeeting, a.meetOvUI.captionWidth, a.meetOvUI.captionFloor = snap.ID, width, 0
+		}
 		a.meetOvUI.captionFloor = max(a.meetOvUI.captionFloor, captionBandHeight(a.meetOvView.Rows, width))
 		a.meetOvView.CaptionFloor = a.meetOvUI.captionFloor
 	}
