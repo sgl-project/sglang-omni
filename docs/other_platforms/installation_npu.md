@@ -333,6 +333,36 @@ env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
 
 Do not export queue level 2 globally. To compare against level 1, change only `--speech.env.TASK_QUEUE_ENABLE 2` to `--speech.env.TASK_QUEUE_ENABLE 1`, restart the server, and repeat the same [full-duplex serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics). Check playback metrics and audio quality on your target workload; the C4 result does not establish a benefit at every concurrency or dtype.
 
+### MiniCPM-o full-duplex CPU affinity
+
+If the server can run on several NUMA nodes, test whether keeping the four stage workers on one node reduces latency. Inspect the launching shell's CPU list and the host topology inside the serving container.
+
+```bash
+taskset -pc $$
+lscpu -e=CPU,CORE,SOCKET,NODE
+```
+
+Choose CPU IDs from the shell's allowed list on a single node. Pick one hardware thread per physical core (one row per socket and core pair). Set `SERVER_CPUS` to that list. For example, `SERVER_CPUS=88-150:2` selected every second CPU from 88 through 150 on one Ascend 910 host with a 32-CPU quota. CPU numbering and quotas vary. If the NPU's PCI device reports `numa_node` as `-1`, the nearest node is unknown. Compare candidate nodes on your host.
+
+Apply `taskset` to the server at launch. This example uses [Speech Flow graph replay](../cookbook/minicpm_o.md#ascend-npu) and disables the sliding window for a short benchmark.
+
+```bash
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  taskset -c "${SERVER_CPUS:?Select CPUs from the allowed list}" \
+  python -m sglang_omni.cli serve --model-path openbmb/MiniCPM-o-4_5 \
+    --variant session --enable-realtime --max_sessions 4 --port 8000 \
+    --window.sliding_window_mode off \
+    --speech.enable_chunk_npu_graph true --speech.enable_chunk_cuda_graph false \
+    --talker.env.PER_STREAM_QUEUE 1 --talker.env.TASK_QUEUE_ENABLE 1 \
+    --talker.env.ASCEND_LAUNCH_BLOCKING 0 \
+    --speech.env.PER_STREAM_QUEUE 1 --speech.env.TASK_QUEUE_ENABLE 1 \
+    --speech.env.ASCEND_LAUNCH_BLOCKING 0
+```
+
+Workers inherit the CPU list. This leaves memory placement to the OS and reserves no cores. For each worker PID in the `StageGroup` startup logs, run `taskset -apc PID` to check the affinity of all its threads.
+
+Run the same [serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics) from a separate shell with `--concurrency 1,4`. Compare fresh starts with and without the `taskset` line, keeping all other settings fixed. Check first audio and unit lag alongside deadline misses, playback underruns and single-session latency. To restore inherited affinity, remove the `taskset` line and restart.
+
 ### MiniMax-Music3
 
 See the [MiniMax Music 3 cookbook](../cookbook/minimax_music3.md#ascend-npu) for the Ascend NPU launch command.
