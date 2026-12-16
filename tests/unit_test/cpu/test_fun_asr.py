@@ -15,7 +15,7 @@ from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.mem_cache.radix_cache import RadixCache
-from sglang.srt.runtime_context import get_context
+from sglang.srt.runtime_context import get_context, override_platform
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fun_asr import engine_builder, stages
@@ -316,21 +316,23 @@ def test_cpu_stage_refuses_an_unsupported_attention_backend(
 
 
 @pytest.mark.parametrize(
-    ("platform", "device", "attention_backend"),
+    ("platform", "device", "attention_backend", "has_amx"),
     [
-        (CPUOmniPlatform(), "cpu", "intel_amx"),
-        (CPUOmniPlatform(), "cpu", "torch_native"),
-        (CUDAOmniPlatform(), "cuda:0", "triton"),
+        (CPUOmniPlatform(), "cpu", "intel_amx", True),
+        (CPUOmniPlatform(), "cpu", "torch_native", False),
+        (CUDAOmniPlatform(), "cuda:0", "triton", False),
     ],
-    ids=["cpu_intel_amx", "cpu_torch_native", "cuda_triton"],
+    ids=["cpu_intel_amx", "cpu_torch_native_without_amx", "cuda_triton"],
 )
 def test_supported_attention_backend_reaches_the_shared_validation(
     monkeypatch: pytest.MonkeyPatch,
     platform: OmniPlatform,
     device: str,
     attention_backend: str,
+    has_amx: bool,
 ) -> None:
     builder = default_builder(monkeypatch, platform, device)
+    builder.adjust_overrides({"max_running_requests": builder.max_running_requests})
     validated: list[object] = []
     monkeypatch.setattr(
         AsrEngineBuilder,
@@ -341,8 +343,53 @@ def test_supported_attention_backend_reaches_the_shared_validation(
         attention_backend=attention_backend,
         prefill_attention_backend=None,
         decode_attention_backend=None,
+        page_size=1,
     )
 
-    builder.validate_before_infrastructure(server_args)
+    with override_platform(has_amx=has_amx):
+        builder.validate_before_infrastructure(server_args)
 
     assert validated == [server_args]
+
+
+@pytest.mark.parametrize(
+    ("prefill_attention_backend", "decode_attention_backend"),
+    [("intel_amx", None), (None, "intel_amx")],
+    ids=["prefill", "decode"],
+)
+def test_cpu_stage_without_amx_refuses_an_intel_amx_phase(
+    monkeypatch: pytest.MonkeyPatch,
+    prefill_attention_backend: str | None,
+    decode_attention_backend: str | None,
+) -> None:
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
+    server_args = SimpleNamespace(
+        attention_backend="torch_native",
+        prefill_attention_backend=prefill_attention_backend,
+        decode_attention_backend=decode_attention_backend,
+    )
+
+    with (
+        override_platform(has_amx=False),
+        pytest.raises(ValueError, match="CPU without AMX needs torch_native"),
+    ):
+        builder.validate_before_infrastructure(server_args)
+
+
+def test_cpu_kv_pool_cap_refuses_a_page_size_sglang_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
+    builder.adjust_overrides({"max_running_requests": builder.max_running_requests})
+    server_args = SimpleNamespace(
+        attention_backend="trtllm_mha",
+        prefill_attention_backend="torch_native",
+        decode_attention_backend="intel_amx",
+        page_size=64,
+    )
+
+    with (
+        override_platform(has_amx=True),
+        pytest.raises(ValueError, match="resolved page_size 64"),
+    ):
+        builder.validate_before_infrastructure(server_args)

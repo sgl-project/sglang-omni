@@ -15,6 +15,7 @@ from sglang.srt.arg_groups.model_override_base import (
 )
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
+from sglang.srt.runtime_context import get_platform
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -130,6 +131,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         self.speculative_reserve_tokens = 0
         self.engine_context_padding = 0
         self.context_length = 0
+        self.cpu_kv_pool_page_size: int | None = None
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         self.tokenizer = AutoTokenizer.from_pretrained(
@@ -180,8 +182,9 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 )
             else:
                 pass
-            # Pin the page size the cap counts in, so SGLang cannot pick another.
+            # Pin the page size the cap counts in; validate_before_infrastructure refuses another.
             overrides["page_size"] = page_size
+            self.cpu_kv_pool_page_size = page_size
             pages_per_request = -(-self.context_length // page_size)
             # Two more pages per request cover SGLang's per-request admission page and reserve.
             overrides["max_total_tokens"] = (
@@ -262,14 +265,33 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 )
             else:
                 pass
-        elif self.uses_cpu() and any(
-            backend not in ("intel_amx", "torch_native")
-            for backend in attention_backends_of(resolved_view(server_args))
-        ):
-            raise ValueError(
-                f"{self.model_name} on CPU supports intel_amx or torch_native for "
-                "both prefill and decode attention"
-            )
+        elif self.uses_cpu():
+            view = resolved_view(server_args)
+            backends = attention_backends_of(view)
+            if any(
+                backend not in ("intel_amx", "torch_native") for backend in backends
+            ):
+                raise ValueError(
+                    f"{self.model_name} on CPU supports intel_amx or torch_native for "
+                    "both prefill and decode attention"
+                )
+            elif "intel_amx" in backends and not get_platform().has_amx:
+                raise ValueError(
+                    f"{self.model_name} on a CPU without AMX needs torch_native "
+                    f"attention; got prefill {backends[0]} and decode {backends[1]}"
+                )
+            elif (
+                self.cpu_kv_pool_page_size is not None
+                and view.page_size != self.cpu_kv_pool_page_size
+            ):
+                raise ValueError(
+                    f"{self.model_name} capped the CPU KV pool for page_size "
+                    f"{self.cpu_kv_pool_page_size}, but SGLang resolved page_size "
+                    f"{view.page_size}; set page_size to {view.page_size} or set "
+                    "max_total_tokens"
+                )
+            else:
+                pass
         else:
             pass
         super().validate_before_infrastructure(server_args)

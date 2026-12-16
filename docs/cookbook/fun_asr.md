@@ -90,7 +90,7 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 On builds without the [CPU binding fix](https://github.com/sgl-project/sglang-omni/pull/4733), the audio encoder can time out if it is pinned to one core. If that happens, use `taskset -apc <allowed-cpu-list> <asr-worker-pid>` to widen the running ASR worker’s affinity before retrying. Choose multiple CPUs within your host or container’s allocation. The validation below used a widened CPU affinity mask.
 
-The KV pool holds `max_running_requests` requests at the full context length plus two pages of SGLang admission headroom each, 64 × 288 tokens or about 2 GiB, rather than a fraction of host RAM. Set `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` to size it yourself. English and Chinese transcription, hotwords, all three response formats and SSE streaming were validated on an AMX-capable Intel Xeon CPU with `intel_amx` and with `torch_native` forced; a CPU without AMX and Japanese are not yet validated.
+By default the KV pool is capped at `max_running_requests` requests at the full context length plus two pages of SGLang admission headroom each, 64 × 288 = 18,432 tokens or about 2 GiB, rather than sized from host RAM. SGLang allocates less on a host without that much free memory, which leaves fewer full-context slots. Set `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` to size it yourself. English and Chinese transcription, hotwords, all three response formats and SSE streaming were validated on an AMX-capable Intel Xeon CPU with `intel_amx` and with `torch_native` forced; a CPU without AMX and Japanese are not yet validated.
 
 ## Transcribe Audio
 
