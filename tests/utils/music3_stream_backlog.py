@@ -2,6 +2,7 @@
 """Drive a MiniMax Music 3 server and rebuild its AR to dit_dav backlog from the server log.
 
     python -m tests.utils.music3_stream_backlog load --requests 16 --max-new-tokens 3000 --lyric-repeats 4 > load.jsonl
+    python -m tests.utils.music3_stream_backlog load --requests 16 --max-new-tokens 3000 --lyric-repeats 4 --cancel-requests 8 --cancel-after-s 60 > load.jsonl
     python -m tests.utils.music3_stream_backlog analyze server.log gpu.csv
 
 The server must run with SGLANG_OMNI_COMM_TRACE=1, and gpu.csv is the output of
@@ -66,6 +67,8 @@ class LoadOptions:
     seed_base: int
     timeout_s: float
     save_dir: Path | None
+    cancel_requests: int
+    cancel_after_s: float
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -103,6 +106,7 @@ class BacklogSummary:
     gpu_used_mib_before_load: int
     gpu_used_mib_max: int
     out_of_memory_lines: int
+    aborted_requests: int
     scheduler_waits: int
     scheduler_wait_seconds: float
     peak_unconsumed_chunks: int
@@ -123,8 +127,12 @@ def send_request(index: int, options: LoadOptions) -> RequestRecord:
         headers={"Content-Type": "application/json"},
     )
     started_s = time.time()
+    # A request to cancel gives up early; closing its connection is what makes the server abort it.
+    timeout_s = (
+        options.cancel_after_s if index < options.cancel_requests else options.timeout_s
+    )
     try:
-        with urllib.request.urlopen(request, timeout=options.timeout_s) as response:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
             status, payload = response.status, response.read()
     except urllib.error.HTTPError as error:
         status, payload = error.code, error.read()
@@ -190,6 +198,7 @@ def summarize(
     window_bytes = 0
     sent_transports: set[str] = set()
     out_of_memory_lines = 0
+    aborted_requests = 0
     scheduler_waits = 0
     scheduler_wait_seconds = 0.0
     peak_unconsumed_chunks = 0
@@ -197,6 +206,8 @@ def summarize(
         for line in lines:
             if "CUDA out of memory" in line:
                 out_of_memory_lines += 1
+            elif "Coordinator aborted req=" in line:
+                aborted_requests += 1
             else:
                 pass
             emitted = WINDOW_EMITTED.search(line)
@@ -303,6 +314,7 @@ def summarize(
         gpu_used_mib_before_load=gpu_samples[0][1],
         gpu_used_mib_max=max(used_mib for _, used_mib in gpu_samples),
         out_of_memory_lines=out_of_memory_lines,
+        aborted_requests=aborted_requests,
         scheduler_waits=scheduler_waits,
         scheduler_wait_seconds=round(scheduler_wait_seconds, 2),
         peak_unconsumed_chunks=peak_unconsumed_chunks,
@@ -322,6 +334,13 @@ def main() -> None:
     load.add_argument("--timeout-s", type=float, default=7200.0)
     load.add_argument("--port", type=int, default=8000)
     load.add_argument("--save-dir", type=Path, help="Keep each returned WAV here.")
+    load.add_argument(
+        "--cancel-requests",
+        type=int,
+        default=0,
+        help="Disconnect this many of the requests, the lowest seeds, part way through.",
+    )
+    load.add_argument("--cancel-after-s", type=float, default=60.0)
     analyze = commands.add_parser("analyze", help="rebuild the backlog of one run")
     analyze.add_argument("server_log", type=Path)
     analyze.add_argument("gpu_csv", type=Path)
@@ -341,6 +360,8 @@ def main() -> None:
                 seed_base=arguments.seed_base,
                 timeout_s=arguments.timeout_s,
                 save_dir=arguments.save_dir,
+                cancel_requests=arguments.cancel_requests,
+                cancel_after_s=arguments.cancel_after_s,
             ),
         )
     else:
