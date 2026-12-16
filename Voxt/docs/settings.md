@@ -14,6 +14,24 @@ Every setting on Voxt's pages is stored as data on this Mac. This page lists eve
 
 The database is `voxtnew.db` in the data folder, by default `~/Library/Application Support/VoxtNew/`. If the data folder was moved in Settings → Storage, `location.json` in that default folder names the folder in use in its `"dir"` field.
 
+## Compare a saved Rewrite prompt
+
+`Voxt settings` reads the library named by `--db` without starting the app, migrating the library or applying changes. It uses the last saved prompt. The export contains only that prompt and format metadata. Check for private text first.
+
+In a Bash shell, set `source_db` and `target_db` to the respective library paths. Run the first command on the source Mac and the second on the receiving Mac. Move only the encrypted file between machines and share the password separately.
+
+```bash
+read -r -s -p 'New transfer password: ' password
+printf '%s\n' "$password" | Voxt settings export-rewrite --db "$source_db" --password-stdin rewrite.voxtsettings
+unset password
+
+read -r -s -p 'Transfer password: ' password
+printf '%s\n' "$password" | Voxt settings preview-rewrite --db "$target_db" --password-stdin rewrite.voxtsettings
+unset password
+```
+
+Use a strong single-line password of 8 to 1,024 bytes. Export requires a new file. The preview accepts only an encrypted file with one Rewrite prompt. It prints both prompts as JSON to standard output, so keep terminal logs private. A full library backup contains unencrypted history.
+
 ## Changing a setting
 
 Voxt reads the document once when it starts, keeps it in memory, and writes the whole document back on every change it makes. A change made while Voxt runs is therefore not seen, and the next change from the app overwrites it. So:

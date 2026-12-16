@@ -54,6 +54,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "dictionary" {
 		os.Exit(runDictionaryCLI(os.Args[2:]))
 	}
+	// These commands read an explicit library without starting or migrating it.
+	if len(os.Args) > 1 && os.Args[1] == "settings" {
+		os.Exit(settingsCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	// The languages VoxtNew is written in, of which MyGo shows one
 	// (showLanguage, settings_locale.go).
 	mygo.App.SetLanguages(i18n.Supported()...)
