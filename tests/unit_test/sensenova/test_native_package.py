@@ -2,11 +2,13 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +17,7 @@ pytest.importorskip("sglang")
 
 import torch
 from accelerate import dispatch_model
+from huggingface_hub.utils import filter_repo_objects
 from PIL import Image
 from safetensors.torch import save_file
 from sglang.multimodal_gen.registry import get_model_info
@@ -47,9 +50,6 @@ from sglang_omni.models.sensenova_u1.native import pipeline, pipeline_config
 from sglang_omni.models.sensenova_u1.native import sampling as sampling_module
 from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1GenerationStage
 from sglang_omni.models.sensenova_u1.native.pipeline import SenseNovaU1Pipeline
-from sglang_omni.models.sensenova_u1.native.pipeline_config import (
-    check_tensor_parallel_size,
-)
 from sglang_omni.models.sensenova_u1.native.sampling import SenseNovaU1SamplingParams
 from sglang_omni.vendor.sensenova_u1 import modeling_neo_chat
 from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import (
@@ -68,13 +68,14 @@ ALLOCATOR_CONF_ENV_KEYS = (
     "PYTORCH_NPU_ALLOC_CONF",
     "PYTORCH_ALLOC_CONF",
 )
-# Language backbone widths of the released SenseNova-U1.5-8B-MoT checkpoint.
+# note (Wes): Language backbone widths of the released SenseNova-U1.5-8B-MoT checkpoint.
 RELEASED_LANGUAGE_WIDTHS: dict[str, int] = {
     "num_attention_heads": 32,
     "num_key_value_heads": 8,
     "intermediate_size": 12288,
     "vocab_size": 151936,
 }
+StartupOptionValue = int | bool | dict[str, str]
 
 
 def test_external_package_in_fresh_process(tmp_path: Path) -> None:
@@ -294,16 +295,21 @@ def test_npu_startup_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(scope="module")
+def released_checkpoint_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    checkpoint = tmp_path_factory.mktemp("sensenova_released_config")
+    NEOChatConfig(
+        llm_config={"architectures": ["Qwen3ForCausalLM"]} | RELEASED_LANGUAGE_WIDTHS
+    ).save_pretrained(checkpoint)
+    return checkpoint
+
+
 def startup_server_args(
     checkpoint: Path,
-    language_widths: dict[str, int],
     num_gpus: int,
-    overrides: dict[str, int | bool | dict[str, str]],
+    overrides: dict[str, StartupOptionValue],
 ) -> SimpleNamespace:
-    NEOChatConfig(
-        llm_config={"architectures": ["Qwen3ForCausalLM"]} | language_widths
-    ).save_pretrained(checkpoint)
-    options = {
+    options: dict[str, StartupOptionValue] = {
         "tp_size": num_gpus,
         "dp_size": 1,
         "sp_degree": 1,
@@ -323,40 +329,43 @@ def startup_server_args(
 
 
 @pytest.mark.parametrize(
-    ("num_gpus", "overrides", "error"),
+    ("device_type", "num_gpus", "overrides", "error"),
     [
-        (1, {"batching_max_size": 2}, None),
-        (2, {"batching_max_size": 2}, "batching_max_size=1"),
-        (2, {"use_fsdp_inference": False}, None),
+        ("cuda", 1, {"batching_max_size": 2}, None),
+        ("cuda", 2, {"batching_max_size": 2}, "batching_max_size=1"),
+        ("cuda", 2, {"use_fsdp_inference": False}, None),
         (
+            "cuda",
             2,
             {"component_residency": {"model": "layerwise-offload"}},
             "CUDA with tp_size=1",
         ),
-        (4, {}, None),
-        (8, {}, None),
-        (4, {"tp_size": 2}, "num_gpus=tp_size"),
-        (4, {"dp_size": 2}, "dp_size=1"),
-        (4, {"sp_degree": 2}, "sp_degree=1"),
-        (1, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
-        (3, {}, r"tp_size=3 .* supports tp_size in \[1, 2, 4, 8\]"),
+        ("cuda", 4, {}, None),
+        ("cuda", 8, {}, None),
+        ("cuda", 4, {"tp_size": 2}, "num_gpus=tp_size"),
+        ("cuda", 4, {"dp_size": 2}, "dp_size=1"),
+        ("cuda", 4, {"sp_degree": 2}, "sp_degree=1"),
+        ("cuda", 1, {"use_fsdp_inference": True}, "--use-fsdp-inference"),
+        ("cuda", 3, {}, r"tp_size=3 .* supports tp_size in \[1, 2, 4, 8\]"),
+        ("xpu", 1, {}, None),
+        ("xpu", 2, {}, "Intel XPU requires tp_size=1"),
     ],
 )
 def test_native_parallel_startup_options(
-    tmp_path: Path,
+    released_checkpoint_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
+    device_type: Literal["cuda", "xpu"],
     num_gpus: int,
-    overrides: dict[str, int | bool | dict[str, str]],
+    overrides: dict[str, StartupOptionValue],
     error: str | None,
 ) -> None:
-    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
-    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    """Startup validation enforces SenseNova TP topology, batching, offload and platform rules."""
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: device_type == "xpu")
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: device_type == "cuda")
     config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    server_args = startup_server_args(
-        tmp_path, RELEASED_LANGUAGE_WIDTHS, num_gpus, overrides
-    )
+    server_args = startup_server_args(released_checkpoint_dir, num_gpus, overrides)
     if error is None:
         config.validate_server_args(server_args)
     else:
@@ -367,12 +376,9 @@ def test_native_parallel_startup_options(
 @pytest.mark.parametrize(
     ("tp_size", "intermediate_size", "vocab_size", "supported_sizes"),
     [
-        # Only the MLP width is odd.
-        (2, 12289, 151936, r"\[1\]"),
-        # The 96-token vocabulary splits three ways, but its embedding pads to 128 rows.
-        (3, 96, 96, r"\[1, 2\]"),
-        # The 98-token vocabulary pads to 128 embedding rows, but the LM head splits the 98 unpadded.
-        (4, 12288, 98, r"\[1, 2\]"),
+        pytest.param(2, 12289, 151936, r"\[1\]", id="odd-mlp-width"),
+        pytest.param(3, 96, 96, r"\[1, 2\]", id="padded-embedding-rows"),
+        pytest.param(4, 12288, 98, r"\[1, 2\]", id="unpadded-lm-head-rows"),
     ],
 )
 def test_tensor_parallel_startup_checks_mlp_and_vocabulary_splits(
@@ -383,23 +389,21 @@ def test_tensor_parallel_startup_checks_mlp_and_vocabulary_splits(
     vocab_size: int,
     supported_sizes: str,
 ) -> None:
+    """Startup rejects TP degrees that fail to divide MLP, padded embedding or unpadded LM head rows."""
     monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
-    attention_heads = 8 * tp_size
-    key_value_heads = 2 * tp_size
+    NEOChatConfig(
+        llm_config={
+            "architectures": ["Qwen3ForCausalLM"],
+            "num_attention_heads": 8 * tp_size,
+            "num_key_value_heads": 2 * tp_size,
+            "intermediate_size": intermediate_size,
+            "vocab_size": vocab_size,
+        }
+    ).save_pretrained(tmp_path)
     config = get_model_info(
         "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
     ).pipeline_config_cls()
-    server_args = startup_server_args(
-        tmp_path,
-        {
-            "num_attention_heads": attention_heads,
-            "num_key_value_heads": key_value_heads,
-            "intermediate_size": intermediate_size,
-            "vocab_size": vocab_size,
-        },
-        tp_size,
-        {},
-    )
+    server_args = startup_server_args(tmp_path, tp_size, {})
     with pytest.raises(
         ValueError, match=rf"tp_size={tp_size} .* supports tp_size in {supported_sizes}"
     ):
@@ -408,7 +412,7 @@ def test_tensor_parallel_startup_checks_mlp_and_vocabulary_splits(
 
 def test_tensor_parallel_startup_rejects_moe_backbone() -> None:
     with pytest.raises(ValueError, match="dense language backbone"):
-        check_tensor_parallel_size(NEOMoELLMConfig(num_experts=8), 2)
+        pipeline_config.check_tensor_parallel_size(NEOMoELLMConfig(num_experts=8), 2)
 
 
 def test_tensor_parallel_startup_rejects_tied_embeddings(
@@ -416,29 +420,13 @@ def test_tensor_parallel_startup_rejects_tied_embeddings(
 ) -> None:
     """Tied checkpoints can omit the LM head weight required by the TP loader."""
     monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
-    server_args = startup_server_args(
-        tmp_path, RELEASED_LANGUAGE_WIDTHS | {"tie_word_embeddings": True}, 2, {}
-    )
+    NEOChatConfig(
+        llm_config={"architectures": ["Qwen3ForCausalLM"], "tie_word_embeddings": True}
+        | RELEASED_LANGUAGE_WIDTHS
+    ).save_pretrained(tmp_path)
+    server_args = startup_server_args(tmp_path, 2, {})
     with pytest.raises(ValueError, match="tie_word_embeddings"):
         pipeline_config.SenseNovaU1PipelineConfig().validate_server_args(server_args)
-
-
-@pytest.mark.parametrize(
-    ("tp_size", "error"), [(1, None), (2, "Intel XPU requires tp_size=1")]
-)
-def test_xpu_startup_rejects_tensor_parallelism(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tp_size: int, error: str | None
-) -> None:
-    monkeypatch.setattr(current_platform, "is_xpu", lambda: True)
-    config = get_model_info(
-        "sensenova/SenseNova-U1.5-8B-MoT", backend="sglang"
-    ).pipeline_config_cls()
-    server_args = startup_server_args(tmp_path, RELEASED_LANGUAGE_WIDTHS, tp_size, {})
-    if error is None:
-        config.validate_server_args(server_args)
-    else:
-        with pytest.raises(ValueError, match=error):
-            config.validate_server_args(server_args)
 
 
 @pytest.mark.parametrize("explicit_offload", [False, True])
@@ -745,6 +733,7 @@ def test_warmup_generation_uses_native_extra_defaults(
 def test_tp_loader_downloads_weights_when_only_config_is_cached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A cached config without model weights must still download the checkpoint shards."""
     cached_snapshot = tmp_path / "cached"
     cached_snapshot.mkdir()
     (cached_snapshot / "config.json").write_text("{}")
@@ -752,16 +741,35 @@ def test_tp_loader_downloads_weights_when_only_config_is_cached(
     full_snapshot.mkdir()
     shard = full_snapshot / "model-00001-of-00001.safetensors"
     save_file({"weight": torch.ones(1)}, str(shard))
-    (full_snapshot / loader.CHECKPOINT_INDEX_FILE_NAME).write_text(
+    (full_snapshot / "extra.safetensors").touch()
+    (full_snapshot / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {"weight": shard.name}})
     )
-    monkeypatch.setattr(
-        hf_diffusers_utils,
-        "snapshot_download",
-        lambda *, local_files_only=False, **kwargs: str(
-            cached_snapshot if local_files_only else full_snapshot
-        ),
-    )
+    filtered_snapshot = tmp_path / "filtered"
+
+    def fake_snapshot_download(
+        repo_id: str,
+        *,
+        ignore_patterns: str | list[str] | None = None,
+        allow_patterns: str | list[str] | None = None,
+        local_dir: str | Path | None = None,
+        local_files_only: bool = False,
+        max_workers: int = 8,
+        revision: str | None = None,
+    ) -> str:
+        if local_files_only:
+            return str(cached_snapshot)
+        else:
+            filtered_snapshot.mkdir(exist_ok=True)
+            for filename in filter_repo_objects(
+                (source.name for source in full_snapshot.iterdir()),
+                allow_patterns=allow_patterns,
+                ignore_patterns=ignore_patterns,
+            ):
+                shutil.copy2(full_snapshot / filename, filtered_snapshot / filename)
+            return str(filtered_snapshot)
+
+    monkeypatch.setattr(hf_diffusers_utils, "snapshot_download", fake_snapshot_download)
     monkeypatch.setattr(loader.AutoConfig, "from_pretrained", Mock())
     monkeypatch.setattr(loader.AutoTokenizer, "from_pretrained", Mock())
     monkeypatch.setattr(loader, "get_local_torch_device", lambda: torch.device("cpu"))
@@ -776,7 +784,9 @@ def test_tp_loader_downloads_weights_when_only_config_is_cached(
         residency_mode=lambda component: "resident",
     )
     loader.load_model_and_tokenizer("sensenova/SenseNova-U1.5-8B-MoT", server_args)
-    assert load_weights.call_args.kwargs["weight_dir_list"] == [str(shard)]
+    assert load_weights.call_args.kwargs["weight_dir_list"] == [
+        str(filtered_snapshot / shard.name)
+    ]
 
 
 @pytest.mark.parametrize(
