@@ -132,13 +132,13 @@ func navRail(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 		// under them, in a row of its own.
 		ui.Box(c).Height(titleBarHeight).Shrink(0).DragWindow()
 		ui.Row(c).Shrink(0).Justify(ui.Center).Children(func() {
-			if iconButton(c.Key("rail-off"), icons.SidebarMinimalistic, i18n.T("Show sidebar")).Clicked() {
+			if railIconButton(c.Key("rail-off"), icons.SidebarMinimalistic, i18n.T("Show sidebar")).Clicked() {
 				actions.setRail(false)
 			}
 		})
 	} else {
 		ui.Row(c).Height(titleBarHeight).Shrink(0).DragWindow().AlignItems(ui.End).Justify(ui.Center).Padding(0, 0, px(t, sp1), 0).Children(func() {
-			if iconButton(c.Key("rail-off"), icons.SidebarMinimalistic, i18n.T("Show sidebar")).Clicked() {
+			if railIconButton(c.Key("rail-off"), icons.SidebarMinimalistic, i18n.T("Show sidebar")).Clicked() {
 				actions.setRail(false)
 			}
 		})
@@ -202,12 +202,44 @@ func railItem(c *ui.Context, p navPageViewState, state *navViewState, notices []
 	ui.Popover(c, b, local.noticesOpen, func() { noticePopover(c, notices, noticeActs) })
 }
 
+// railTooltip places an icon rail button's hint beside its trailing edge
+// so it neither covers the window buttons nor the icon above.
+func railTooltip(c *ui.Context, anchor ui.Element, s string) {
+	if s == "" {
+		return
+	}
+	anchor.Description(s)
+	t := c.Theme()
+	fill, text := t.Inverse, t.InverseText
+	if fill == ui.Transparent {
+		fill = t.Text
+	}
+	if text == ui.Transparent {
+		text = t.Background
+	}
+	ui.TooltipBase(c, anchor, func(tip ui.Element) {
+		tip.MaxWidth(t.Space(80)).Padding(t.Space(1.25), t.Space(2)).Radius(t.Space(1.25)).
+			Background(fill).TextColor(text).FontSize(t.FontSize - 1)
+		tip.Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.2))
+		tip.Children(func() { ui.Text(c, s) })
+		tip.AttachTo(anchor, ui.AnchorEnd, ui.AnchorStart).MarginStart(t.Space(1.5))
+	})
+}
+
+// railIconButton is iconButton with its tooltip placed beside the icon column.
+func railIconButton(c *ui.Context, ic icons.Icon, tip string) ui.Element {
+	b := iconButtonBase(c, ic, tip, 28, 16)
+	railTooltip(c, b, tip)
+	return b
+}
+
 // railButton is a button of the rail: Bold on the pressed face while
 // selected, a dot for a badge.
 func railButton(c *ui.Context, key string, ic icons.Icon, label, tip string, selected bool, badge string, click func()) ui.Element {
 	t := c.Theme()
 	k := tok(t)
-	b := ui.ButtonBase(c.Key(key)).Size(px(t, 36), px(t, 30)).Radius(px(t, radiusControl)).Center().Tooltip(tip).Label(label)
+	b := ui.ButtonBase(c.Key(key)).Size(px(t, 36), px(t, 30)).Radius(px(t, radiusControl)).Center().Label(label)
+	railTooltip(c, b, tip)
 	switch {
 	case selected:
 		b.Background(k.NavSelected)
