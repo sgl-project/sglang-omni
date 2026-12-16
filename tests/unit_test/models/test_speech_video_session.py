@@ -466,11 +466,11 @@ def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_st
     session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
     assert session.hooks.sessions[session.identity].cursor == 6400
     session.speech(500, turn=2)
-    session.wait_outputs(40)
+    session.wait_outputs(45)
     assert session.timeline()[35:] == [
-        (400 + 40 * k, None if k < 2 else 2) for k in range(5)
+        (400 + 40 * k, None if k < 2 else 2) for k in range(10)
     ]
-    assert renderer.first_frames[-1] == renderer.first_frames[1] == 5
+    assert renderer.first_frames[-2] == renderer.first_frames[1] == 5
 
 
 class GoingOnRenderer(ScriptedRenderer):
