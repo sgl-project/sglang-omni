@@ -31,7 +31,7 @@ func TestTaskLateSpeech(t *testing.T) {
 				a.talkToTask(first.id)
 				a.tasksUI.draft = "typed A"
 			default:
-				// Recording hides the panel, but the Tasks page still offers Follow up.
+				// Switch to another task on the Tasks page while recognition is pending.
 				a.front = proto.App{PID: os.Getpid()}
 				a.navigate(tasksPath)
 				a.talkToTask(other.id)

@@ -117,7 +117,7 @@ func (a *app) overlayModeNow() overlayMode {
 		return ovHidden
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
 		return ovAnswer
-	case live && snapshot.State == session.Delivering:
+	case live && (snapshot.State == session.Delivering || a.taskVoiceOnCard()):
 		return ovHidden
 	case live && a.box.open && snapshot.ID == a.boxSessionID():
 		// The Rewrite card shows its own session until the answer takes
@@ -141,7 +141,7 @@ func (a *app) pillModeNow(main overlayMode) overlayMode {
 	snapshot := a.sess
 	if live := snapshot.State.Live() && !snapshot.Try; live && main != ovRecording && main != ovWorking && a.leavesCard(snapshot.Kind, false) {
 		switch {
-		case snapshot.State == session.Delivering:
+		case snapshot.State == session.Delivering || a.taskVoiceOnCard():
 			return ovHidden
 		case snapshot.State == session.Recording:
 			return ovRecording

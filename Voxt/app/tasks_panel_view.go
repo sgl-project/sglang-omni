@@ -6,6 +6,7 @@ package main
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -189,13 +190,45 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	taskCardFoot(c, task, &state.Draft, actions, local, state.Focused && !state.Drafting)
 }
 
+func taskSendButton(c *ui.Context, draft *taskDraftViewState, ready bool) bool {
+	if draft.Voice != nil {
+		return cardPrimary(c.Key("send"), i18n.T("Send"), i18n.T("Send (Enter)"), ready)
+	}
+	return primaryButton(c.Key("send"), i18n.T("Send")).Disabled(!ready).Clicked()
+}
+
+// Stop only ends recording. The user reviews the draft before sending.
+func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions tasksActions, text string) {
+	if voice := draft.Voice; voice != nil {
+		if draft.Recognizing {
+			cardNote(c, i18n.T("Transcribing…"))
+		} else if cardMicrophone(c, voice, i18n.T("Stop recording")) {
+			actions.taskMicrophone()
+		}
+		if draft.Recognizing || voice.Recording {
+			if linkButton(c.Key("cancel-voice"), i18n.T("Cancel")).Clicked() {
+				actions.cancelSession()
+			}
+			return
+		}
+	}
+	label := i18n.T("Make it a new task")
+	if strings.TrimSpace(text) == "" {
+		label = i18n.T("Cancel")
+	}
+	if linkButton(c.Key("new-task"), label).Clicked() {
+		actions.talkToTask("")
+	}
+}
+
 func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, k *tokens) {
 	if len(state.Tabs) == 0 {
 		return
 	}
+	locked := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
 	ui.Row(c.Key("tabs")).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 		for _, tab := range state.Tabs {
-			chip := ui.ButtonBase(c.Key("tab-"+tab.ID)).Height(24).Padding(0, 9).Radius(12).Label(tab.Text).MinWidth(0).Shrink(1)
+			chip := ui.ButtonBase(c.Key("tab-"+tab.ID)).Disabled(locked).Height(24).Padding(0, 9).Radius(12).Label(tab.Text).MinWidth(0).Shrink(1)
 			background := ovInk(c, 0.06)
 			if tab.Current {
 				background = ovInk(c, 0.16)
@@ -215,7 +248,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			ui.Text(c, state.More).FontSize(11.5).TextColor(k.Text2).SingleLine()
 		}
 	})
-	if !state.Focused {
+	if !state.Focused || locked {
 		return
 	}
 	for i, tab := range state.Tabs {

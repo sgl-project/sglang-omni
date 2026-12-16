@@ -3,11 +3,14 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -101,5 +104,70 @@ func TestTaskInsertAfterSwitch(t *testing.T) {
 	a.pump("the repeated click", func() bool { return !item.inserting })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "Hello" || p[0].TargetPID != target.PID || !p[0].TargetOnly || a.panel.current == item.id {
 		t.Fatalf("back in the original app: pasted %+v, card %q", p, a.panel.current)
+	}
+}
+
+// Drive the actual card controls and session manager, with fake audio and ASR.
+func TestTaskCardVoice(t *testing.T) {
+	_, keys, _ := fileSetup(t, "more detail", &fakeChat{text: "More detail."})
+	a := newSessionApp(t, helpertest.Opt("selection", "unrelated text"), func(s *settings.Settings) {
+		s.Audio.Sounds = false
+		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
+		s.Features.TasksOn, s.Features.TaskTold = true, true
+	}, keys)
+	runs := fakeTasks(t, a.app)
+	a.taskSpoken("write a plan", "", panelNotes, "original", "")
+	a.sendTask()
+	a.pump("the task", func() bool { return len(a.tasks.items) == 1 && !a.tasks.sending })
+	item := a.tasks.items[0]
+	tt := hudTester(func(c *ui.Context) {
+		state := a.taskPanelModel(time.Now())
+		taskPanelView(c, &state, a.app, &a.tasksUI, a.taskPanelLook())
+	}, panelCardW+2*layout.Pad, panelCardMaxH+2*layout.Pad)
+	tt.SetFocused(true)
+	checkCard := func() {
+		t.Helper()
+		if !a.panelVisible() || !a.panel.draft || a.panel.current != item.id || a.overlayModeNow() != ovHidden || a.pillModeNow(ovHidden) != ovHidden {
+			t.Fatalf("lost the task card in %s (%+v): %v, %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow(), a.pillModeNow(ovHidden))
+		}
+	}
+	tap(a, hotkey.Task, panelNotes)
+	a.pump("shortcut recording", func() bool { return a.sess.State == session.Recording })
+	checkCard()
+	a.tasksUI.draft = "first line"
+	click(t, tt, "Cancel")
+	a.pump("cancel", func() bool { return a.sess.State == session.Cancelled })
+	if a.tasksUI.draft != "first line" || !a.panelVisible() {
+		t.Fatal("cancel lost the draft")
+	}
+	frames(tt)
+	if err := tt.ClickControl("Speak"); err != nil {
+		t.Fatal(err)
+	}
+	a.pump("card recording", func() bool { return a.sess.State == session.Recording })
+	a.speak()
+	checkCard()
+	frames(tt)
+	if _, ok := tt.Find("Input level"); !ok {
+		t.Fatal("missing waveform")
+	}
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if err := tt.ClickControl("Stop recording"); err != nil {
+		t.Fatal(err)
+	}
+	a.pump("recognition", func() bool { return a.sess.State == session.Recognizing })
+	checkCard()
+	if !hasExact(tt, "Transcribing…") || a.taskPanelModel(time.Now()).Draft.Ready {
+		t.Fatal("expected recognition to keep the draft pending")
+	}
+	a.pump("draft", func() bool { return a.sess.State.Ended() })
+	if a.tasks.to != item.id || a.tasksUI.draft != "first line\nMore detail." || a.tasks.selection.Text != "" || len((*runs)[0].said) != 1 || a.tasks.sending {
+		t.Fatalf("draft %q on %q, selection %q, sent %d", a.tasksUI.draft, a.tasks.to, a.tasks.selection.Text, len((*runs)[0].said))
+	}
+	click(t, tt, "Send")
+	a.pump("follow-up", func() bool { return !a.tasks.sending })
+	if len(*runs) != 1 || len((*runs)[0].said) != 2 || item.target != panelNotes || item.field != "original" {
+		t.Fatal("wrong conversation or insertion target")
 	}
 }

@@ -162,14 +162,7 @@ func taskCardFoot(c *ui.Context, task *taskViewState, draft *taskDraftViewState,
 		return
 	}
 	taskDraftField(c, draft, i18n.T("Say or type it"), actions, local, func() {
-		// The same words, for a task of their own.
-		label := i18n.T("Make it a new task")
-		if strings.TrimSpace(local.draft) == "" {
-			label = i18n.T("Cancel")
-		}
-		if linkButton(c.Key("new-task"), label).Clicked() {
-			actions.talkToTask("")
-		}
+		taskFollowUpControls(c, draft, actions, local.draft)
 	})
 }
 
@@ -256,7 +249,7 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	ui.Row(c.Key("draft-foot")).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0).Children(func() {
 		left()
 		ui.Spacer(c)
-		if primaryButton(c.Key("send"), i18n.T("Send")).Disabled(!ready).Clicked() {
+		if taskSendButton(c, draft, ready) {
 			actions.sendTask()
 		}
 	})

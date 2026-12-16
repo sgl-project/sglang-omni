@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -126,6 +127,15 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 	}
 	if keys := a.prefs.Features.Task.Keys; keys != "" {
 		in.Shortcut = uitext.HotkeyTextFor(translator, keys)
+	}
+	if in.Drafting && in.Draft.To != "" && in.Draft.To == in.Current {
+		live := a.taskVoiceOnCard()
+		voice := a.cardVoice(live && a.sess.State == session.Recording)
+		voice.CanSpeak = !a.sess.State.Live() && !in.Draft.Sending
+		voice.SpeakKeys = in.Shortcut
+		in.Draft.Voice = &voice
+		in.Draft.Recognizing = live && !voice.Recording
+		in.Draft.Ready = in.Draft.Ready && !live
 	}
 	for _, item := range a.panelOrder() {
 		in.Tasks = append(in.Tasks, buildTaskViewState(translator, a.taskInput(item, now)))

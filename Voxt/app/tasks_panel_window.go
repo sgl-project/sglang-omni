@@ -39,7 +39,7 @@ type taskPanelWindow struct {
 func (a *app) panelVisible() bool {
 	has := a.panel.draft || len(a.panelTasks()) > 0
 	covered := a.ov.mode == ovAnswer || a.box.open
-	return a.prefs.Features.TasksOn && has && !covered && !a.panelRecording() && !a.tasksWatched() && !a.quitting
+	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
 }
 
 // syncTaskPanel shows, hides, places and focuses the panel's window. Main thread.

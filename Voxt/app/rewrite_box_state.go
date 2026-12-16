@@ -90,7 +90,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: i18n.T("Or type here"), Subtitle: a.boxSubtitle(selection), SubtitleError: box.err != "",
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
-		Recording: recording, EnterSends: !recording || a.prefs.Features.ReturnFinishes, Heard: !a.sess.HeardAt.IsZero(), Motion: a.overlayMotion(), Phase: a.overlayPhase(), Wave: a.overlayWave(),
+		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
 		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay), Palette: a.prefs.Appearance.Palette, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark,
 	}
 	if state.Conversation {
@@ -114,6 +114,20 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	if state.Subtitle == "" && a.boxAnswered() {
 		state.Subtitle = a.answer.msg // "Copied", why Insert did not work
 	}
+	return state
+}
+
+// The same microphone and waveform serve Rewrite and task follow-ups.
+type cardVoiceState struct {
+	CanSpeak, Recording, Heard, Motion bool
+	SpeakKeys                          string
+	Levels                             [session.Bars]float64
+	Phase                              float64
+	Wave                               func(time.Time) layout.Wave
+}
+
+func (a *app) cardVoice(recording bool) cardVoiceState {
+	state := cardVoiceState{Recording: recording, Heard: !a.sess.HeardAt.IsZero(), Motion: a.overlayMotion(), Phase: a.overlayPhase(), Wave: a.overlayWave()}
 	if recording {
 		copySessionLevels(&state.Levels, a.sess.Levels)
 	}

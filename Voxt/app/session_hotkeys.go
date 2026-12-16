@@ -227,7 +227,9 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			}
 			a.taskKeyPressed() // tasks_controller.go: whom the words are for
 			req.Task = true
-			a.startSession(req)
+			if id, _ := a.startSessionID(req); id != "" {
+				a.panelFollowUp()
+			}
 			return
 		}
 		// VoxtNew in front, on a page with a Try area for it: a try there.

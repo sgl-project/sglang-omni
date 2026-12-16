@@ -94,6 +94,7 @@ Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real
 Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field
 Tasks: conversations are kept between starts	L	TestTasksAreKept	none
 Tasks: the panel beside another app	L	TestTaskPanelSpeaksToTheTaskAtWork	the panel on a real screen, in another app
+Tasks: speak a follow-up on the card and review it before sending	L	TestTaskCardVoice	a physical microphone and the native window
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none

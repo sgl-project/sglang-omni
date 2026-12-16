@@ -49,8 +49,10 @@ type tasksViewState struct {
 
 // taskDraftViewState is the draft, as the page and the panel show it.
 type taskDraftViewState struct {
-	Folder string `json:"folder,omitempty"`
-	To     string `json:"to"` // the task it goes to, "" for a new one
+	Voice       *cardVoiceState `json:"-"`
+	Recognizing bool            `json:"-"`
+	Folder      string          `json:"folder,omitempty"`
+	To          string          `json:"to"` // the task it goes to, "" for a new one
 	// Selection tells of the selected text that goes along, with its ×;
 	// SelectionCut that it is only the beginning.
 	Selection    string `json:"selection"`

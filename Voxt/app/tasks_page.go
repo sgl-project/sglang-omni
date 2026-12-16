@@ -16,6 +16,8 @@ type tasksActions interface {
 	// The draft.
 	sendTask()
 	talkToTask(id string)
+	taskMicrophone()
+	cancelSession()
 	dropTaskSelection()
 	chooseTaskExample(text string)
 	fixTask(id, action string)

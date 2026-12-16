@@ -17,7 +17,7 @@ package main
 //     inserted), the panel gives the keyboard back to the app in front.
 //
 // The panel shows nothing while the Tasks page is in front (it shows the
-// same), while the user records (the overlay's pill has the place) and
+// same), while the user records outside the task card and
 // while an answer card or the Rewrite card is open.
 
 import (
@@ -29,6 +29,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // The panel's times (tasks-ux.md 5.4).
@@ -58,7 +60,8 @@ type taskPanel struct {
 	// first is when a turn's first sign of work came, ended when it was over.
 	opened       map[string]bool
 	first, ended map[string]time.Time
-	question     int // the question the number keys answer
+	question     int    // the question the number keys answer
+	micSession   string // A click in the card keeps the original insertion target.
 	win          taskPanelWindow
 }
 
@@ -143,6 +146,10 @@ func (a *app) panelDraft() {
 // with a task at rest; a draft waits on the Tasks page, for the task it is
 // for. The keyboard goes back.
 func (a *app) panelFold() {
+	if a.taskVoiceOnCard() {
+		a.cancelSession()
+		return
+	}
 	p := &a.panel
 	p.open, p.pinned, p.keyed = false, false, false
 	if p.draft {
@@ -333,5 +340,41 @@ func (a *app) panelOpenMain() {
 	a.syncTaskPanel()
 }
 
-// panelRecording: the user records; the overlay's pill has the place.
+// Open the editor for a shortcut on a visible task. Never replace an
+// approval prompt or a draft addressed to a different task.
+func (a *app) panelFollowUp() {
+	p := &a.panel
+	if !p.open || !a.panelVisible() || p.current != a.tasks.heardFor || a.tasks.sending {
+		return
+	}
+	item := a.task(p.current)
+	if item == nil || len(item.snap.Asks) > 0 || a.tasks.to != item.id && (a.tasks.to != "" || a.tasksUI.draft != "") {
+		return
+	}
+	a.talkToTask(item.id)
+}
+
+// A follow-up stays in the visible editor. Other recordings keep their pill.
+func (a *app) taskVoiceOnCard() bool {
+	p := &a.panel
+	return a.sess.Task && a.sess.State.Live() && a.prefs.Features.TasksOn && p.open && p.draft &&
+		p.current != "" && p.current == a.tasks.heardFor && p.current == a.tasks.to &&
+		!a.tasksWatched() && !a.box.open && !a.answer.open
+}
+
+func (a *app) taskMicrophone() {
+	if a.taskVoiceOnCard() {
+		a.stopSession()
+		return
+	}
+	if !a.panelVisible() || !a.panel.draft || a.tasks.to == "" || a.panel.current != a.tasks.to || a.tasks.sending || a.sess.State.Live() {
+		return
+	}
+	// No target: clicking the microphone shouldn't read another app's selection.
+	a.tasks.heardFor = a.tasks.to
+	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
+		a.panel.micSession = id
+	}
+}
+
 func (a *app) panelRecording() bool { return a.hotkeyPhase() != hotkey.Idle }

@@ -401,6 +401,14 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		a.loadNotes() // notes_page.go: the page shows it
 	}
 	if s.Task && s.State == session.Done && s.Result != "" {
+		if s.ID != "" && s.ID == a.panel.micSession {
+			if item := a.task(a.tasks.heardFor); item != nil {
+				s.Target, s.TaskField = item.target, item.field
+				if a.tasks.to == item.id && a.tasks.spoken {
+					s.Target, s.TaskField = a.tasks.target, a.tasks.field
+				}
+			}
+		}
 		a.taskSpoken(s.Result, s.Selection, s.Target, s.TaskField, a.tasks.heardFor) // tasks_controller.go: the user checks it first
 	}
 	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) {
