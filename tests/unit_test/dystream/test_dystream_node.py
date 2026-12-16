@@ -1,12 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
+
 import pytest
+import yaml
 from PIL import Image
 
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.dystream.node import DYSTREAM_STAGE, dystream_stage
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
+from sglang_omni.proto.streams import INTERRUPT, PCM16, PCM_F32
 
+ROOT = Path(__file__).parents[3]
+PROFILES = ROOT / "examples/streaming_cascade/profiles"
+INKLING_PROFILE = PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
+DYSTREAM_PROFILE = (
+    PROFILES / "qwen3-asr-inkling-2-mini-vivian-tts-tool-dystream/launch.yaml"
+)
 SPEECH_RATE_HZ = 24000
 EXIF_ORIENTATION = 0x0112
 
@@ -63,3 +74,33 @@ def test_a_portrait_taken_whole_must_be_square_before_launch(tmp_path):
 
 def test_only_the_streaming_cascade_offers_the_stage():
     assert DYSTREAM_STAGE not in Qwen3OmniSessionPipelineConfig.groups_by_stage()
+
+
+def test_the_profile_is_the_inkling_profile_with_a_speech_video_node_on_the_stage():
+    """The node reads both parties: the user's audio from the input and the agent's speech from the tts node."""
+    dystream = yaml.safe_load(DYSTREAM_PROFILE.read_text())
+    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
+    dystream["stages"].pop(DYSTREAM_STAGE)
+    assert dystream.pop("stages") == inkling.pop("stages", {})
+    assert dystream["session_nodes"].pop("speech_video") == {
+        "stages": [DYSTREAM_STAGE],
+        "inputs": [
+            "input:pcm16",
+            "tts:pcm_f32le",
+            "tts:session",
+            {"kind": "control", "source": "dialog", "event": INTERRUPT},
+        ],
+    }
+    assert dystream["session_publish"].pop("speech_video") == [JPEG_FRAME]
+    assert dystream.pop("model_path") == str(DYSTREAM_PROFILE.parent.relative_to(ROOT))
+    inkling.pop("model_path")
+    assert dystream == inkling
+    config = ConfigManager.from_file(str(DYSTREAM_PROFILE)).config
+    graph = config.session_graph()
+    assert "speech_video" in graph.reading_nodes("input", PCM16)
+    assert "speech_video" in graph.reading_nodes("tts", PCM_F32)
+    assert config.stage_factory_kwargs(DYSTREAM_STAGE) == {
+        "max_output_lead_ms": config.max_output_lead_ms
+    }
+    (port,) = config.session_ports().plugin_output
+    assert port.params["reply_media_wait_ms"] == 400 + 80 + 400 + 400
