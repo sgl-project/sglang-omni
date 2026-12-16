@@ -39,10 +39,11 @@ func snapshot(hub, id string) string {
 }
 
 func TestLibrary(t *testing.T) {
-	m, hub := openModels(t, models.ASRFast, models.VADSilero, models.LLMTranslate, models.LLMFast)
+	m, hub := openModels(t, models.ASRFast, models.VADSilero, models.LLMTranslate, models.LLMFast, models.ANECohereNano)
 	name := func(id string) string { return "name of " + id }
 	var s Services = NewLibrary(m, Openers{}, name)
 
+	// The Neural Engine model is installed but is not listed for any feature.
 	if l := s.Installed(ASR); len(l) != 1 || l[0].ID != models.ASRFast || l[0].Name != "name of asr.fast" || !l[0].Stream {
 		t.Errorf("asr %+v", l)
 	}
