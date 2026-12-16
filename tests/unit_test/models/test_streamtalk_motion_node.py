@@ -2,17 +2,24 @@
 import queue
 import threading
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
+from sglang_omni.config.manager import ConfigManager
+from sglang_omni.models.ellsa2.formats import SMPLH_FLAME_MOTION
+from sglang_omni.models.ellsa2.node import MOTION_STAGE
 from sglang_omni.models.streamtalk.formats import (
     FEATURES_PER_FRAME,
     MOTION,
     RELEASE_BLOCK_FRAMES,
     SMPLX_MOTION,
+    SMPLX_MOTION_PORT,
     lookahead_frames,
 )
+from sglang_omni.models.streamtalk.node import STREAMTALK_STAGE
 from sglang_omni.models.streamtalk.runtime import WINDOW_SAMPLES
 from sglang_omni.models.streamtalk.session import StreamTalkHooks
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -25,6 +32,15 @@ UNIT_MS = 100
 UNIT_SAMPLES = 1600
 SPEECH_RATE_HZ = 16000
 WAIT_S = 10
+ROOT = Path(__file__).resolve().parents[3]
+STREAMTALK_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone-streamtalk/launch.yaml"
+)
+ELLSA2_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone-motion/launch.yaml"
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -330,3 +346,26 @@ def test_the_worker_runs_from_the_warm_up_until_the_stage_stops():
     assert [state.blocks for state in model.states] == [0, 1]
     hooks.stop_worker()
     assert not worker.is_alive()
+
+
+def test_the_profile_is_the_motion_profile_with_streamtalk_as_its_motion_node():
+    streamtalk = yaml.safe_load(STREAMTALK_PROFILE.read_text())
+    ellsa2 = yaml.safe_load(ELLSA2_PROFILE.read_text())
+    assert streamtalk.pop("model_path") == str(
+        STREAMTALK_PROFILE.parent.relative_to(ROOT)
+    )
+    ellsa2.pop("model_path")
+    # Note (Junnan Li): A short reply's block runs on its turn's end, which the ELLSA 2 node does not read.
+    streamtalk["session_nodes"]["motion"]["inputs"].remove("tts:session")
+    for profile, stage, format in (
+        (streamtalk, STREAMTALK_STAGE, SMPLX_MOTION),
+        (ellsa2, MOTION_STAGE, SMPLH_FLAME_MOTION),
+    ):
+        profile["stages"].pop(stage)
+        assert profile["session_nodes"]["motion"].pop("stages") == [stage]
+        assert profile["session_publish"].pop("motion") == [format]
+    assert streamtalk == ellsa2
+
+    config = ConfigManager.from_file(str(STREAMTALK_PROFILE)).config
+    assert SMPLX_MOTION_PORT in config.session_ports().plugin_output
+    assert config.session_graph().nodes["motion"].stages == (STREAMTALK_STAGE,)
