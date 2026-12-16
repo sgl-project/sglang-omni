@@ -296,7 +296,7 @@ const (
 func menuHeight(menu meetingMenu, state meetingOverlayViewState) int {
 	switch menu {
 	case meetingMenuMode:
-		return 3*meetingOvMenuRowH + 2*4
+		return len(state.Modes)*meetingOvMenuRowH + 2*4
 	case meetingMenuTarget:
 		return meetingOvTargetRows*ovLangRowH + 2*4
 	case meetingMenuMore:

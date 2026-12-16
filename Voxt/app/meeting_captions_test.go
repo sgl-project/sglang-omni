@@ -467,6 +467,10 @@ func TestModeMenuOffersTheFourViews(t *testing.T) {
 	if want := []string{"Meeting", "Live translation", "Subtitles", "Recording"}; !slices.Equal(titles, want) || selected != "translate" {
 		t.Fatalf("modes %q, %q selected", titles, selected)
 	}
+	// 12-16: Live translation picked, the capsule still read Meeting.
+	if title := buildMeetingOverlayViewState(translator, snap, false, 0).ModeTitle; title != "Live translation" {
+		t.Fatalf("the mode capsule reads %q", title)
+	}
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
 		t.Fatal(err)
@@ -490,5 +494,25 @@ func TestModeMenuOffersTheFourViews(t *testing.T) {
 	tt, _ := hoverBand(a)
 	if !slices.Contains(tt.AccessLabels(), "Meeting mode") {
 		t.Fatalf("the band's bar has no mode menu: %q", tt.AccessLabels())
+	}
+}
+
+// 12-16 on the real app: with four modes the band's menu cut off Recording.
+func TestCaptionBandShowsEveryMode(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true, Translate: "zh-Hans",
+		Captions: []meeting.Caption{{ID: "1", Text: "Hello.", Translation: "你好。"}}}
+	a.syncMeetingOverlay()
+	tt, _ := hoverBand(a)
+	if err := tt.ClickControl("Meeting mode"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	model := a.meetingOverlayModel()
+	tt.SetSize(model.Layout.Width, model.Layout.Height)
+	frames(tt)
+	r, ok := tt.Find("Microphone only")
+	if !ok || r.Y+r.H > float32(model.Layout.Height-layout.Pad) {
+		t.Fatalf("Recording's hint at %+v (%v) in a band %d high", r, ok, model.Layout.Height)
 	}
 }

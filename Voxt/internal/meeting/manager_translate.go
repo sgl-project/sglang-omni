@@ -36,6 +36,15 @@ func (m *Manager) refreshTranslatorTarget() {
 		}
 	}
 	m.translator.SetTarget(target, m.translateMain, chat)
+	// The lines already shown are translated too: turned on late, or after
+	// captions (12-16), the card read half its lines untranslated.
+	var shown []Segment
+	for _, s := range m.snap.Segments {
+		if s.Translation == "" && strings.TrimSpace(s.Text) != "" {
+			shown = append(shown, s)
+		}
+	}
+	m.translator.Enqueue(shown)
 }
 
 func (m *Manager) applyTranslation(segIdx int, text string) {

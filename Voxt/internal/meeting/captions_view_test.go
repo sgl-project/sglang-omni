@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,5 +94,41 @@ func TestLiveTakesTheCaptionLimitNow(t *testing.T) {
 		if live.committer.captionLimit != want || live.ReopenEnded != (want > 0) {
 			t.Fatalf("limit %v: committer %v, reopen ended %v", want, live.committer.captionLimit, live.ReopenEnded)
 		}
+	}
+}
+
+// lineChat translates each line of the prompt's body as "译:" + the line.
+type lineChat struct{}
+
+func (lineChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+	_, body, _ := strings.Cut(req.Messages[0].Content, "\n\n")
+	var out []string
+	for _, line := range strings.Split(body, "\n") {
+		out = append(out, "译:"+line)
+	}
+	return llm.Response{Text: strings.Join(out, "\n")}, nil
+}
+
+// 12-16: Live translation picked after Subtitles (or late in a meeting)
+// translated only the lines that came after; the card read half its lines
+// untranslated. The lines already shown are translated too.
+func TestLiveTranslationTranslatesTheLinesShown(t *testing.T) {
+	m, _, _ := correctFixture(t)
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return lineChat{}, nil }
+	m.mu.Lock()
+	m.id = "m"
+	m.initTranslator()
+	m.mu.Unlock()
+	m.commitSegment(Segment{Source: SourceSystem, Text: "one"}, nil)
+	m.segWrites.Wait()
+	if err := m.SetTranslate("m", "zh-Hans", ""); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for m.Current().Segments[0].Translation == "" {
+		if time.Now().After(deadline) {
+			t.Fatalf("the line shown before was not translated: %+v", m.Current().Segments)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
