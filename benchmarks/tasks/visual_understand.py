@@ -61,6 +61,7 @@ class MMMURecord(TypedDict):
     prompt_tokens: int
     completion_tokens: int
     output_token_rate: float | None
+    audio_duration_s: float | None
     predicted: str
     raw_response: str
     is_correct: bool
@@ -375,6 +376,11 @@ def build_mmmu_result_records(
             "completion_tokens": result.completion_tokens,
             "output_token_rate": (
                 round(result.tok_per_s, 1) if result.tok_per_s > 0 else None
+            ),
+            "audio_duration_s": (
+                round(result.audio_duration_s, 4)
+                if result.audio_duration_s > 0
+                else None
             ),
             "predicted": "",
             "raw_response": result.error,

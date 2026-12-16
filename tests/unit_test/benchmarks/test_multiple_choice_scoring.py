@@ -92,11 +92,14 @@ def test_unparseable_mmmu_answer_is_wrong_whatever_came_before(
 
 
 def test_mmmu_summary_counts_unparseable() -> None:
+    spoken = answered("Answer: A")
+    spoken.audio_duration_s = 2.34567
     records = build_mmmu_result_records(
         [mmmu_sample("first", "A"), mmmu_sample("second", "C")],
-        [answered("Answer: A"), answered(UNPARSEABLE_TEXT)],
+        [spoken, answered(UNPARSEABLE_TEXT)],
     )
 
+    assert [record["audio_duration_s"] for record in records] == [2.3457, None]
     summary = compute_mmmu_metrics(records)
     assert (summary["correct"], summary["unparseable"]) == (1, 1)
 
