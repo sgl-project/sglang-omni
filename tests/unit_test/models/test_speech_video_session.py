@@ -956,3 +956,69 @@ def test_a_first_chunk_rendered_again_after_an_interrupt_renders_from_the_prepar
         assert not renderer.windows[1].any()
     finally:
         stop(session.hooks, renderer)
+
+
+class MovingRenderer(ScriptedRenderer):
+    renders_silence = True
+
+
+@pytest.fixture
+def moving():
+    renderer = MovingRenderer()
+    clock = Clock()
+    session = Session(video_hooks(renderer, clock))
+    yield renderer, session, clock
+    stop(session.hooks, renderer)
+
+
+def test_a_renderer_of_silence_renders_the_silent_chunks_up_to_the_output_lead(moving):
+    renderer, session, _ = moving
+    session.user(0)
+    # Note (Junnan Li): The 200 ms the user already spoke are held, and the five chunks after them end within the 1 s lead.
+    session.wait_outputs(30)
+    assert session.timeline() == [(40 * k, None) for k in range(30)]
+    assert [chunk.payload for chunk in session.outputs] == (
+        [IDLE]
+        + [b""] * 4
+        + [f"w{w}:{k}".encode() for w in range(1, 6) for k in range(5)]
+    )
+    assert renderer.first_frames == [0, 5, 10, 15, 20]
+    assert not any(window.any() for window in renderer.windows)
+    with session.hooks.lock:
+        assert session.hooks.next_work() is None
+
+
+def test_a_reply_follows_the_silent_chunks_rendered_ahead_without_another_lead(moving):
+    renderer, session, _ = moving
+    session.user(0)
+    session.wait_outputs(30)
+    session.speech(500, turn=1)
+    session.user(200)
+    session.wait_outputs(35)
+    assert session.timeline()[30:] == [(1200 + 40 * k, 1) for k in range(5)]
+    assert np.allclose(renderer.windows[-1][1600 + 40 :], 0.5, atol=0.02)
+
+
+def test_silent_chunks_that_are_overdue_are_held_instead_of_rendered(moving):
+    renderer, session, _ = moving
+    renderer.gate.clear()
+    session.user(0)
+    assert renderer.rendering.wait(WAIT_S)
+    for t_ms in range(200, 1000, 200):
+        session.user(t_ms)
+    renderer.gate.set()
+    session.wait_outputs(30)
+    assert session.timeline()[:30] == [(40 * k, None) for k in range(30)]
+    assert all(chunk.payload == b"" for chunk in session.outputs[10:25])
+    assert [chunk.payload for chunk in session.outputs[25:30]] == [
+        f"w2:{k}".encode() for k in range(5)
+    ]
+
+
+def test_no_silent_chunk_renders_after_the_users_audio_ended(moving):
+    renderer, session, _ = moving
+    session.user(0, eos=True)
+    with session.hooks.lock:
+        assert session.hooks.next_work() is None
+    assert [chunk.payload for chunk in session.outputs] == [IDLE] + [b""] * 4
+    assert renderer.windows == []
