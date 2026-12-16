@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
@@ -290,6 +291,18 @@ const diarizeChunkMax = 2 * time.Minute
 // replaces it, and the format must stay).
 const mossPrompt = "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
 
+// mossPromptTail keeps the previous window's last 300 characters without
+// converting the entire transcript of that window to a rune slice.
+func mossPromptTail(text string) string {
+	const maxRunes = 300
+	start := len(text)
+	for n := 0; n < maxRunes && start > 0; n++ {
+		_, size := utf8.DecodeLastRuneInString(text[:start])
+		start -= size
+	}
+	return text[start:]
+}
+
 // Independent Chinese windows leave cross-window identity to overlap
 // anchors and the local matcher. Both modes decode each window once.
 func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileRequest, rate int, pcm []byte, speech []vad.Segment, independent bool, onProgress func(float64)) ([]Segment, error) {
@@ -319,9 +332,7 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 			sub.Prompt += "\n" + req.Prompt
 		}
 		if carry.Len() > 0 {
-			prior := []rune(carry.String())
-			prior = prior[max(0, len(prior)-300):]
-			sub.Prompt += "\nThis recording's earlier part ended with these labeled segments; the same voices keep their labels:\n" + string(prior)
+			sub.Prompt += "\nThis recording's earlier part ended with these labeled segments; the same voices keep their labels:\n" + mossPromptTail(carry.String())
 		}
 		res, err := d.Diarize(ctx, sub)
 		if err != nil {
