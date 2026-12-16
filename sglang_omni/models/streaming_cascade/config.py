@@ -35,6 +35,11 @@ from sglang_omni.models.liveact.node import (
     LiveActStageConfig,
     liveact_stage,
 )
+from sglang_omni.models.liveavatar.node import (
+    LIVEAVATAR_STAGE,
+    LiveAvatarStageConfig,
+    liveavatar_stage,
+)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
@@ -746,6 +751,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         StageGroup(lambda: [speech_video_stage()], None, None),
         StageGroup(lambda: [flashhead_stage()], None, None),
         StageGroup(lambda: [liveact_stage()], None, None),
+        StageGroup(lambda: [liveavatar_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
@@ -753,6 +759,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
         FLASHHEAD_STAGE: FlashHeadStageConfig,
         LIVEACT_STAGE: LiveActStageConfig,
+        LIVEAVATAR_STAGE: LiveAvatarStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
