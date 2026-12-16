@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import yaml
 
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.sentiavatar import renderer as renderer_module
 from sglang_omni.models.sentiavatar.audio import SpeechFeatures
@@ -39,6 +41,12 @@ from sglang_omni.proto.streams import AUDIO, INTERRUPT, PCM16, PCM_F32
 from sglang_omni.scheduling.session import SessionContext
 from tests.unit_test.fixtures.session_outputs import WAIT_S, control_chunk
 
+ROOT = Path(__file__).parents[3]
+PROFILES = ROOT / "examples/streaming_cascade/profiles"
+SENTIAVATAR_PROFILE = (
+    PROFILES / "qwen3-asr-qwen3-tts-base-clone-sentiavatar/launch.yaml"
+)
+MOTION_PROFILE = PROFILES / "qwen3-asr-qwen3-tts-base-clone-motion/launch.yaml"
 SPEECH_RATE_HZ = 24000
 IDENTITY = (1.0, 0.0, 0.0, 0.0)
 QUARTER_TURN = (math.cos(math.pi / 4), 0.0, math.sin(math.pi / 4), 0.0)
@@ -432,3 +440,38 @@ def test_a_warm_up_that_plans_no_motion_fails_the_start_and_closes_the_planner(
             speech_sample_rate_hz=SPEECH_RATE_HZ, max_output_lead_ms=400
         )
     assert stage_planner.is_closed
+
+
+def test_the_sentiavatar_profile_is_the_motion_profile_with_the_sentiavatar_stage():
+    sentiavatar = yaml.safe_load(SENTIAVATAR_PROFILE.read_text())
+    motion = yaml.safe_load(MOTION_PROFILE.read_text())
+    stages = sentiavatar.pop("stages")
+    assert stages.pop(SENTIAVATAR_STAGE)["factory"]["speech_sample_rate_hz"] == 24000
+    motion_stages = motion.pop("stages")
+    motion_stages.pop("ellsa2_motion")
+    assert stages == motion_stages
+    assert sentiavatar["session_nodes"].pop("motion") == {
+        "stages": [SENTIAVATAR_STAGE],
+        "inputs": [
+            "input:pcm16",
+            "tts:pcm_f32le",
+            "tts:session",
+            {"kind": "control", "source": "dialog", "event": INTERRUPT},
+        ],
+    }
+    assert sentiavatar["session_publish"].pop("motion") == [BVH_MOTION]
+    assert sentiavatar.pop("model_path") == str(
+        SENTIAVATAR_PROFILE.parent.relative_to(ROOT)
+    )
+    motion["session_nodes"].pop("motion")
+    motion["session_publish"].pop("motion")
+    motion.pop("model_path")
+    assert sentiavatar == motion
+    config = ConfigManager.from_file(str(SENTIAVATAR_PROFILE)).config
+    assert "motion" in config.session_graph().reading_nodes("tts", PCM_F32)
+    assert config.stage_factory_kwargs(SENTIAVATAR_STAGE) == {
+        "max_output_lead_ms": config.max_output_lead_ms
+    }
+    assert config.stage_named(SENTIAVATAR_STAGE).allow_child_processes
+    (port,) = config.session_ports().plugin_output
+    assert (port.modality, port.format) == (MOTION, BVH_MOTION)
