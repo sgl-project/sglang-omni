@@ -44,6 +44,9 @@ def default_builder(
 ) -> FunASREngineBuilder:
     """The builder the default Fun-ASR stage factory constructs on this platform."""
     monkeypatch.setattr(engine_builder, "current_platform", platform)
+    monkeypatch.setattr(
+        engine_builder, "srt_platforms", SimpleNamespace(current_platform=platform)
+    )
     captured: list[FunASREngineBuilder] = []
 
     def capture_build(
@@ -244,9 +247,14 @@ def test_cpu_kv_pool_cap_refuses_an_invalid_page_size(
 
 
 @pytest.mark.parametrize(
-    "platform",
-    [CUDAOmniPlatform(), XPUOmniPlatform(), ROCMOmniPlatform()],
-    ids=["cuda", "xpu", "rocm"],
+    ("platform", "sglang_platform"),
+    [
+        (CUDAOmniPlatform(), CUDAOmniPlatform()),
+        (XPUOmniPlatform(), XPUOmniPlatform()),
+        (ROCMOmniPlatform(), ROCMOmniPlatform()),
+        (CPUOmniPlatform(), CUDAOmniPlatform()),
+    ],
+    ids=["cuda", "xpu", "rocm", "only_omni_cpu"],
 )
 @pytest.mark.parametrize(
     "server_args_overrides",
@@ -260,9 +268,15 @@ def test_cpu_kv_pool_cap_refuses_an_invalid_page_size(
 def test_cpu_stage_on_an_accelerator_host_is_refused_before_the_engine_starts(
     monkeypatch: pytest.MonkeyPatch,
     platform: OmniPlatform,
+    sglang_platform: OmniPlatform,
     server_args_overrides: dict[str, object],
 ) -> None:
     builder = default_builder(monkeypatch, platform, "cpu")
+    monkeypatch.setattr(
+        engine_builder,
+        "srt_platforms",
+        SimpleNamespace(current_platform=sglang_platform),
+    )
     overrides = build_generation_batch_overrides(
         server_args_overrides=server_args_overrides,
         **builder.generation_defaults(dtype="bfloat16"),

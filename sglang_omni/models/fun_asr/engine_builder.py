@@ -8,6 +8,7 @@ from collections.abc import Callable
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+from sglang.srt import platforms as srt_platforms
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
@@ -149,8 +150,10 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if self.uses_torch_mps():
             overrides["enable_torch_compile"] = False
-        elif self.uses_cpu() and not current_platform.is_cpu():
-            # SGLang picks its fused kernels by host platform, so CPU tensors would reach accelerator kernels.
+        elif self.uses_cpu() and not (
+            current_platform.is_cpu() and srt_platforms.current_platform.is_cpu()
+        ):
+            # SGLang picks its fused kernels by its own platform, which SGLANG_OMNI_PLATFORM_SPEC does not change.
             raise ValueError(
                 f"{self.model_name} runs on CPU only under SGLANG_USE_CPU_ENGINE=1"
             )
