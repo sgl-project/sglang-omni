@@ -202,6 +202,7 @@ Community & Resources
    cookbook/companies/fireredteam.md
    cookbook/companies/fish_audio.md
    cookbook/companies/fun_audio_llm.md
+   cookbook/companies/goodsize.md
    cookbook/companies/google_deepmind.md
    cookbook/companies/higurashi_ai.md
    cookbook/companies/inclusionai.md
