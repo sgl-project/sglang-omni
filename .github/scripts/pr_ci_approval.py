@@ -16,7 +16,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-APPROVAL_LABEL = "ci-approved"
+from resolve_ci_labels import is_lint_only_selection
+
+APPROVAL_LABEL = "approved-to-run-ci"
 APPROVAL_CONTEXT = "ci/run-ci-approved"
 DEFAULT_APPROVAL_MODE = "pr"
 STRICT_APPROVAL_MODE = "commit"
@@ -223,10 +225,21 @@ def has_force_override(
     )
 
 
-def resolve_authorized_approval_label(
+def resolve_live_labels(raw_labels: object) -> frozenset[str]:
+    if not isinstance(raw_labels, list):
+        return frozenset()
+    else:
+        return frozenset(
+            label.get("name")
+            for label in raw_labels
+            if isinstance(label, Mapping) and isinstance(label.get("name"), str)
+        )
+
+
+def resolve_authorized_approval_label_state(
     token: str, repository: str, pull_number: int, head_sha: str
-) -> tuple[bool, str]:
-    """Verify live approval label on the current PR head and return (authorized, live_base_sha)."""
+) -> tuple[bool, str, frozenset[str]]:
+    """Verify the live approval label on the current PR head and return its state."""
     pull_request = github_api_json(token, repository, f"/pulls/{pull_number}")
     if not isinstance(pull_request, Mapping):
         raise RuntimeError(f"Expected PR metadata for #{pull_number}.")
@@ -234,7 +247,7 @@ def resolve_authorized_approval_label(
         pass
     head = pull_request.get("head")
     base = pull_request.get("base")
-    labels = pull_request.get("labels")
+    labels = resolve_live_labels(pull_request.get("labels"))
     live_base_sha = base.get("sha") if isinstance(base, Mapping) else ""
     if not isinstance(live_base_sha, str):
         live_base_sha = ""
@@ -244,13 +257,9 @@ def resolve_authorized_approval_label(
         pull_request.get("state") != "open"
         or not isinstance(head, Mapping)
         or head.get("sha") != head_sha
-        or not isinstance(labels, list)
-        or not any(
-            isinstance(label, Mapping) and label.get("name") == APPROVAL_LABEL
-            for label in labels
-        )
+        or APPROVAL_LABEL not in labels
     ):
-        return False, live_base_sha
+        return False, live_base_sha, labels
     else:
         pass
 
@@ -288,18 +297,22 @@ def resolve_authorized_approval_label(
         else:
             page += 1
     if not actor_login:
-        return False, live_base_sha
+        return False, live_base_sha, labels
     elif actor_login == APPROVAL_CREATOR:
-        return True, live_base_sha
+        return True, live_base_sha, labels
     else:
-        return check_login_can_approve(token, repository, actor_login), live_base_sha
+        return (
+            check_login_can_approve(token, repository, actor_login),
+            live_base_sha,
+            labels,
+        )
 
 
 def has_authorized_approval_label(
     token: str, repository: str, pull_number: int, head_sha: str
 ) -> bool:
     """Require a live approval label from an authorized actor on the current PR head."""
-    authorized, _ = resolve_authorized_approval_label(
+    authorized, _, _ = resolve_authorized_approval_label_state(
         token, repository, pull_number, head_sha
     )
     return authorized
@@ -319,15 +332,23 @@ def evaluate_mode_approval(
     shadow_audit: bool = False,
 ) -> tuple[bool, bool, str, str]:
     """Evaluate PR authorization returning (approved, needs_secbot, reason, effective_base_sha)."""
-    label_approved, live_base_sha = resolve_authorized_approval_label(
-        token, repository, pull_number, head_sha
+    label_approved, live_base_sha, live_labels = (
+        resolve_authorized_approval_label_state(
+            token, repository, pull_number, head_sha
+        )
     )
+    is_lint_only = is_lint_only_selection(live_labels)
     # note (0xtoward): commit mode requires a live PR base SHA so stale event payloads never unlock an old override after base retargets.
     if approval_mode == DEFAULT_APPROVAL_MODE:
         effective_base_sha = (
             live_base_sha if is_full_commit_sha(live_base_sha) else base_sha
         )
-        needs_shadow = label_approved and shadow_audit and not secbot_verdict_state
+        needs_shadow = (
+            label_approved
+            and shadow_audit
+            and not secbot_verdict_state
+            and not is_lint_only
+        )
         return (
             label_approved,
             needs_shadow,
@@ -337,7 +358,14 @@ def evaluate_mode_approval(
     else:
         effective_base_sha = live_base_sha if is_full_commit_sha(live_base_sha) else ""
 
-    if not label_approved:
+    if is_lint_only:
+        return (
+            False,
+            False,
+            "mode=commit: lint-only selection does not authorize a protected stage",
+            effective_base_sha,
+        )
+    elif not label_approved:
         return (
             False,
             False,
@@ -682,6 +710,29 @@ def run_check_approval(output_path: Path) -> int:
     return 0
 
 
+def run_check_label(pull_number: int, head_sha: str, output_path: Path) -> int:
+    """Report whether an authorized approval label is live on this PR head, for workflows without a PR event."""
+    if not is_full_commit_sha(head_sha):
+        raise RuntimeError("--head-sha must be a full 40-character commit SHA.")
+    else:
+        pass
+    token = os.environ.get("GITHUB_TOKEN", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if not token or not repository:
+        raise RuntimeError("GITHUB_TOKEN and GITHUB_REPOSITORY must be set.")
+    else:
+        pass
+    is_approved = has_authorized_approval_label(
+        token, repository, pull_number, head_sha
+    )
+    append_github_outputs(output_path, {"approved": "true" if is_approved else "false"})
+    print(
+        f"PR #{pull_number} authorized {APPROVAL_LABEL} label on "
+        f"{head_sha[:12]}: {is_approved}."
+    )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -692,8 +743,21 @@ def main() -> int:
     )
     check_parser.add_argument("--github-output", type=Path, required=True)
 
+    label_parser = subparsers.add_parser(
+        "check-label",
+        help=f"Check whether an authorized {APPROVAL_LABEL} label is live on a PR head.",
+    )
+    label_parser.add_argument("--pull-number", type=int, required=True)
+    label_parser.add_argument("--head-sha", required=True)
+    label_parser.add_argument("--github-output", type=Path, required=True)
+
     arguments = parser.parse_args()
-    return run_check_approval(arguments.github_output)
+    if arguments.command == "check-label":
+        return run_check_label(
+            arguments.pull_number, arguments.head_sha, arguments.github_output
+        )
+    else:
+        return run_check_approval(arguments.github_output)
 
 
 if __name__ == "__main__":

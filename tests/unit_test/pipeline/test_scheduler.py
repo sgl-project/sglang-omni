@@ -1460,7 +1460,7 @@ def test_enqueue_built_request_admits_an_empty_session_append_with_history(
     scheduler.request_kv_capacity_error = lambda req, **kwargs: (
         capacity_checks.append((req, kwargs)) or None
     )
-    unit = SimpleNamespace(is_enqueued=False)
+    unit = SimpleNamespace(is_enqueued=False, is_draft=False)
     session_request = admission_req("req-append", [1, 2, 3])
 
     def create_session_request(payload, request_data) -> None:
@@ -1469,7 +1469,7 @@ def test_enqueue_built_request_admits_an_empty_session_append_with_history(
     scheduler.session_bridge = SimpleNamespace(
         units_by_request_id={"req-append": unit},
         create_session_request=create_session_request,
-        check_session_capacity=lambda request_id: None,
+        check_session_capacity=lambda request_id, request_data: None,
     )
 
     OmniScheduler.enqueue_built_request(
@@ -1499,7 +1499,7 @@ def test_batch_selection_ends_the_session_unit_the_prefill_budget_refused(
     scheduler.enable_plain_fallback = False
     scheduler.running_batch = ScheduleBatch(reqs=[], batch_is_full=False)
     scheduler.last_batch = None
-    scheduler.session_bridge = SimpleNamespace()
+    scheduler.session_bridge = SimpleNamespace(units_by_request_id={})
     scheduler.waiting_queue = [
         SimpleNamespace(
             rid=request_id,
@@ -1550,9 +1550,11 @@ def test_enqueue_built_request_reports_a_full_session_capacity_as_overload(
         request_data.req = session_request
 
     scheduler.session_bridge = SimpleNamespace(
-        units_by_request_id={"req-append": SimpleNamespace(is_enqueued=False)},
+        units_by_request_id={
+            "req-append": SimpleNamespace(is_enqueued=False, is_draft=False)
+        },
         create_session_request=create_session_request,
-        check_session_capacity=lambda request_id: capacity_message,
+        check_session_capacity=lambda request_id, request_data: capacity_message,
         release_append_unit=released.append,
     )
 
@@ -5004,6 +5006,31 @@ def test_backlog_keeps_its_admission_slot_at_the_queue_limit() -> None:
     assert not rejected
 
 
+def test_early_build_counts_once_before_and_after_handoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An early build could consume the last slot without closing admission."""
+    scheduler = scheduler_with_early_builds(
+        monkeypatch, lambda payload: built_request(payload.request_id)
+    )
+    scheduler.max_queued_requests = 1
+    try:
+        enqueue_new_request(scheduler, "first")
+        scheduler.early_request_build_futures["first"].result(timeout=5)
+        assert scheduler.waiting_queue_is_full()
+        enqueue_new_request(scheduler, "second")
+        assert list(scheduler.early_request_build_futures) == ["first"]
+        first, second = drain_inbox_payloads(scheduler)
+        selected, rejected = scheduler.stage_request_build_payloads([first, second])
+        assert stage_ids(selected) == ["first"]
+        assert stage_ids(rejected) == ["second"]
+        scheduler.process_input_requests([first])
+        assert [request.rid for request in scheduler.waiting_queue] == ["first"]
+        assert scheduler.queued_admission_count() == 1
+    finally:
+        scheduler.request_build_executor.shutdown()
+
+
 def test_an_early_request_build_starts_on_arrival_and_the_loop_takes_it(
     monkeypatch,
 ) -> None:
@@ -6916,6 +6943,24 @@ def test_omni_scheduler_result_adapter_failure_emits_error_without_raise(
     assert request_data.decode_input_embeds is None
     assert req.omni_data is None
     assert request_data.req is req
+
+
+def test_a_draft_unit_reports_no_error_to_the_client() -> None:
+    """An error on a draft unit stays inside; the same error on a real unit goes out."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.is_entry_rank = True
+    scheduler.outbox = Queue()
+    scheduler.session_bridge = SimpleNamespace(
+        units_by_request_id={"draft": SimpleNamespace(is_draft=True)}
+    )
+    error = RuntimeError("forward failed")
+
+    OmniScheduler.emit_request_error(scheduler, "draft", error)
+    OmniScheduler.emit_request_error(scheduler, "real", error)
+
+    message = scheduler.outbox.get_nowait()
+    assert (message.request_id, message.type, message.data) == ("real", "error", error)
+    assert scheduler.outbox.empty()
 
 
 def test_omni_scheduler_running_abort_does_not_leak_prefill_dedup_state(

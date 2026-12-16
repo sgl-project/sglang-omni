@@ -1586,9 +1586,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 or self.reserved_request_build_ids
                 or self.pause_state.paused
                 or request_id in self.pending_stream_ingress
-                or len(self.pending_request_builds)
-                + len(self.early_request_build_futures)
-                >= self.request_build_max_pending
+                or self.pending_build_count() >= self.request_build_max_pending
                 or self.waiting_queue_is_full()
             ):
                 self.early_request_build_declined_ids.add(request_id)
@@ -1610,6 +1608,9 @@ class OmniScheduler(Generic[RequestDataT]):
                 # note (wilsonzheng0327): the build pool shut down after the check above; the stopping loop drops the request.
                 return
             self.early_request_build_futures[request_id] = early_future
+            self.request_build_max_pending_observed = max(
+                self.request_build_max_pending_observed, self.pending_build_count()
+            )
 
     def recv_requests(self) -> list[StagePayload]:
         """Drain inbox on rank 0 and broadcast scheduler inputs to TP followers."""
@@ -1824,7 +1825,9 @@ class OmniScheduler(Generic[RequestDataT]):
                     continue
                 else:
                     pass
-            if self.waiting_queue_is_full():
+            if self.waiting_queue_is_full() and not (
+                self.early_request_builds and req_id in self.early_request_build_futures
+            ):
                 self.reject_queue_full(payload)
                 continue
             else:
@@ -1904,7 +1907,7 @@ class OmniScheduler(Generic[RequestDataT]):
                     )
                     self.request_build_max_pending_observed = max(
                         self.request_build_max_pending_observed,
-                        len(self.pending_request_builds),
+                        self.pending_build_count(),
                     )
                 continue
             else:
@@ -1920,6 +1923,12 @@ class OmniScheduler(Generic[RequestDataT]):
         if self.early_request_builds:
             with self.request_admission_lock:
                 self.reserved_request_build_ids.clear()
+        else:
+            pass
+        if self.session_bridge is not None:
+            # note (bianyutong): Drafts start after this pass's inputs, so a session whose next input already arrived runs none.
+            for draft_payload, draft_request_data in self.session_bridge.start_drafts():
+                self.enqueue_built_request(draft_payload, False, draft_request_data)
         else:
             pass
         if (
@@ -1968,7 +1977,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         with self.request_admission_lock:
-            queued = len(self.pending_request_builds) + len(
+            queued = self.pending_build_count() + len(
                 self.backlogged_request_build_payloads
             )
         return queued <= self.request_build_max_workers
@@ -2080,10 +2089,15 @@ class OmniScheduler(Generic[RequestDataT]):
             else:
                 pass
 
+    def pending_build_count(self) -> int:
+        return len(self.pending_request_builds) + (
+            len(self.early_request_build_futures) if self.early_request_builds else 0
+        )
+
     def queued_admission_count(self) -> int:
         return (
             len(self.waiting_queue)
-            + len(self.pending_request_builds)
+            + self.pending_build_count()
             + len(self.pending_request_admissions)
             + len(self.backlogged_request_build_payloads)
             + len(self.deferred_request_payloads)
@@ -2184,15 +2198,12 @@ class OmniScheduler(Generic[RequestDataT]):
                     continue
                 else:
                     pass
-                if queued_limit is not None and used >= int(queued_limit):
-                    rejected.append(payload)
-                    continue
-                else:
-                    pass
                 if req_id in early_build_ids:
                     selected.append(payload)
                     selected_ids.add(req_id)
-                    used += 1
+                    continue
+                elif queued_limit is not None and used >= int(queued_limit):
+                    rejected.append(payload)
                     continue
                 elif capacity > 0:
                     selected.append(payload)
@@ -2373,9 +2384,10 @@ class OmniScheduler(Generic[RequestDataT]):
             try:
                 bridge.create_session_request(payload, req_data)
             except ValueError as exc:
+                # note (bianyutong): The error goes out while the unit still exists, so a draft's error is kept inside.
+                self.emit_request_error(req_id, exc)
                 bridge.release_append_unit(req_id)
                 self.abort(req_id)
-                self.emit_request_error(req_id, exc)
                 return
             except Exception:
                 bridge.release_append_unit(req_id)
@@ -2438,7 +2450,7 @@ class OmniScheduler(Generic[RequestDataT]):
         if session_unit is not None:
             bridge = self.session_bridge
             assert bridge is not None
-            capacity_message = bridge.check_session_capacity(req_id)
+            capacity_message = bridge.check_session_capacity(req_id, req_data)
             if capacity_message is not None:
                 self.emit_request_error(
                     req_id,
@@ -2977,7 +2989,8 @@ class OmniScheduler(Generic[RequestDataT]):
             return None
 
     def emit_request_error(self, request_id: str, error: Exception) -> None:
-        if not self.is_entry_rank:
+        unit = self.active_session_unit(request_id)
+        if not self.is_entry_rank or (unit is not None and unit.is_draft):
             return
         else:
             pass
@@ -4039,6 +4052,8 @@ class OmniScheduler(Generic[RequestDataT]):
 
             result = None
             terminal_error = None
+            # note (bianyutong): Read before the close below drops the unit, so a draft's terminal error stays inside like its other errors.
+            session_unit = self.active_session_unit(rid)
             try:
                 if self.draft_worker is not None and (
                     not self.enable_plain_fallback or data.decode_path == "spec"
@@ -4101,13 +4116,12 @@ class OmniScheduler(Generic[RequestDataT]):
                 else:
                     pass
                 self.flush_stream_output(rid, data)
-                session_unit = self.active_session_unit(rid)
                 if session_unit is None:
                     result = self.result_adapter(data)
                 else:
                     bridge = self.session_bridge
                     assert bridge is not None
-                    result = bridge.adapter.result(session_unit.session_identity, data)
+                    result = bridge.result(session_unit, data)
             except Exception as exc:
                 terminal_error = exc
                 logger.exception(
@@ -4139,19 +4153,25 @@ class OmniScheduler(Generic[RequestDataT]):
 
             if terminal_error is not None:
                 self.first_emit_done.discard(rid)
-                self.emit_request_error(rid, terminal_error)
+                if session_unit is None or not session_unit.is_draft:
+                    self.emit_request_error(rid, terminal_error)
+                else:
+                    pass
                 continue
             else:
                 pass
 
             self.first_emit_done.discard(rid)
-            self.outbox.put(
-                OutgoingMessage(
-                    request_id=rid,
-                    type="result",
-                    data=result,
+            if result is not None:
+                self.outbox.put(
+                    OutgoingMessage(
+                        request_id=rid,
+                        type="result",
+                        data=result,
+                    )
                 )
-            )
+            else:
+                pass
 
     def emit_speculative_tokens(
         self, request: Req, request_data: SGLangARRequestData
@@ -4756,7 +4776,7 @@ class OmniScheduler(Generic[RequestDataT]):
         else:
             pass
         with self.request_admission_lock:
-            request_build_pending = len(self.pending_request_builds)
+            request_build_pending = self.pending_build_count()
             request_admission_pending = len(self.pending_request_admissions)
             request_build_backlog = len(self.backlogged_request_build_payloads)
             waiting_queue_size = len(self.waiting_queue)

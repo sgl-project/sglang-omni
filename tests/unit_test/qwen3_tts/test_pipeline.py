@@ -44,6 +44,7 @@ from sglang.srt.model_executor.forward_context import ForwardContext, forward_co
 from sglang.srt.runtime_context import get_context, override_platform
 from sglang.srt.server_args import ServerArgs
 
+from sglang_omni import platforms
 from sglang_omni.comm import stage_io
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import (
@@ -104,6 +105,7 @@ from sglang_omni.models.qwen3_tts.streaming_vocoder import (
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.preprocessing.cache_key import PromptRowCacheKeys
 from sglang_omni.profiler.event_recorder import (
     RequestEventBuffer,
@@ -138,6 +140,7 @@ from sglang_omni.utils import cuda_staging
 from sglang_omni.vendor.sglang.layers import RMSNorm
 from tests.unit_test.fakes import FakeExecutionBridge
 from tests.unit_test.fixtures import qwen3_tts_codec
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 from tests.unit_test.pipeline.helpers import make_stage
 
@@ -11187,6 +11190,69 @@ def test_qwen3_tts_request_builder_consumes_prepared_payload(
     assert not [key for key in payload.data if key.startswith("prepared_")]
 
 
+@pytest.mark.parametrize(
+    ("sampling_overrides", "expected_do_sample", "expected_temperature"),
+    [
+        ({"temperature": 0.0, "repetition_penalty": 1.0}, False, 0.9),
+        ({"temperature": 0.4}, True, 0.9),
+        ({"temperature": 0.0, "subtalker_temperature": 0.4}, True, 0.4),
+        ({"temperature": 0.0, "subtalker_dosample": True}, True, 0.9),
+        ({"temperature": 0.0, "subtalker_dosample": False}, False, 0.9),
+        ({"do_sample": False}, False, 0.9),
+        (
+            {
+                "temperature": 0.0,
+                "subtalker_dosample": True,
+                "subtalker_temperature": 0.4,
+            },
+            True,
+            0.4,
+        ),
+        ({}, True, 0.9),
+    ],
+)
+def test_qwen3_tts_subtalker_follows_greedy_talker(
+    sampling_overrides: dict[str, float | bool],
+    expected_do_sample: bool,
+    expected_temperature: float,
+) -> None:
+    """A greedy speech request left the residual codebooks sampling at 0.9."""
+    prepared = prepared_request_fixture(dtype=torch.float32)
+    prepared.state.generation_kwargs = sampling_overrides
+    prepared.gen_kwargs = {
+        **prepared.gen_kwargs,
+        "temperature": 0.9,
+        "subtalker_dosample": True,
+        "subtalker_temperature": 0.9,
+        **sampling_overrides,
+    }
+    payload = qwen3_request_builders.store_prepared_qwen3_tts_payload(
+        make_payload(inputs="target"), prepared
+    )
+    request_data = build_sglang_qwen3_tts_request(
+        payload,
+        model=SimpleNamespace(
+            config=SimpleNamespace(codec_eos_token_id=42, vocab_size=1200),
+            model=SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4)),
+        ),
+        wrapper=object(),
+    )
+
+    assert request_data.subtalker_dosample is expected_do_sample
+    assert request_data.subtalker_temperature == expected_temperature
+    assert (
+        request_data.req.sampling_params.repetition_penalty
+        == sampling_overrides.get("repetition_penalty", 1.05)
+    )
+    if (
+        sampling_overrides.get("temperature") == 0.0
+        or sampling_overrides.get("do_sample") is False
+    ):
+        assert request_data.req.sampling_params.top_k == 1
+    else:
+        pass
+
+
 def test_qwen3_tts_standalone_preprocessing_ships_tensors_without_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -12630,3 +12696,22 @@ def test_qwen3_tts_preprocessing_reference_encoders_reach_model_info(
         }
     ]
     assert pause["data"] == {"skipped": True, "unsupported": True}
+
+
+def test_qwen3_tts_generation_defaults_apply_platform_attention_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Qwen3-TTS Talker generation defaults delegate consumer RDNA attention policy to the active platform."""
+    rocm_platform = ROCMOmniPlatform()
+    monkeypatch.setattr(platforms, "current_platform", rocm_platform)
+    monkeypatch.setattr(qwen3_engine_builder, "current_platform", rocm_platform)
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
+
+    builder = Qwen3TtsEngineBuilder()
+    builder.gpu_id = 1
+    defaults = builder.generation_defaults(dtype="bfloat16")
+
+    assert defaults["attention_backend"] == "triton"
+    assert defaults["enable_lean_attention"] is False
+    assert defaults["sampling_backend"] == "pytorch"
+    assert queried_gpu_ids == [1]

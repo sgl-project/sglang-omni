@@ -30,6 +30,11 @@ from sglang_omni.models.flashhead.node import (
     FlashHeadStageConfig,
     flashhead_stage,
 )
+from sglang_omni.models.liveact.node import (
+    LIVEACT_STAGE,
+    LiveActStageConfig,
+    liveact_stage,
+)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
@@ -66,6 +71,7 @@ from sglang_omni.proto.streams import (
     IMAGE_FRAME,
     INTERRUPT,
     MESSAGES,
+    PAUSE_COMPLETE,
     PCM16,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
@@ -95,7 +101,10 @@ SAMPLING_FIELDS = {
     "max_new_tokens_per_unit": "max_tokens",
 }
 # `turn_detection` belongs to the VAD node of the Session; the cascade takes the key and changes nothing.
-UPDATE_KEYS = frozenset({"nodes", "instructions", "sampling", "turn_detection"})
+# note (ratish): avatar belongs to the Session's talking-head node, which reads it at open; the cascade takes the key and changes nothing.
+UPDATE_KEYS = frozenset(
+    {"nodes", "instructions", "sampling", "turn_detection", "avatar"}
+)
 
 
 def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[str]:
@@ -736,12 +745,14 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         ),
         StageGroup(lambda: [speech_video_stage()], None, None),
         StageGroup(lambda: [flashhead_stage()], None, None),
+        StageGroup(lambda: [liveact_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
         **Nemotron3_5ASRPipelineConfig.stage_config_types,
         SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
         FLASHHEAD_STAGE: FlashHeadStageConfig,
+        LIVEACT_STAGE: LiveActStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
@@ -800,7 +811,30 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             pass
         graph = self.session_graph()
         validate_fused_endpoint_graph(graph)
+        self.check_pause_marks()
         return self
+
+    def check_pause_marks(self) -> None:
+        """A recognizer's turn_end_judge ends a turn early only when a control edge takes its speech.pause.complete to the vad node, and that edge carries nothing without the judge, so a profile with one of them fails at load instead of changing nothing."""
+        judges = {
+            name
+            for name, node in self.session_nodes.items()
+            if node.options.get("turn_end_judge") is not None
+        }
+        marked = {
+            entry.source
+            for node in self.session_nodes.values()
+            if node.stages == [VAD_STAGE]
+            for entry in node.inputs
+            if isinstance(entry, SessionControlEdgeConfig)
+            and entry.event == PAUSE_COMPLETE
+        }
+        if judges != marked:
+            raise ValueError(
+                f"nodes {sorted(judges)} set turn_end_judge, but the vad node takes {PAUSE_COMPLETE} on a control edge from {sorted(marked)}; each needs the other"
+            )
+        else:
+            pass
 
     def session_graph(self) -> SessionGraph:
         """Expand component shorthands without adding another router or host node."""
