@@ -888,6 +888,37 @@ def test_chat_rejects_seed_outside_int64_before_generation(seed: int) -> None:
     assert response.json()["detail"][0]["loc"] == ["body", "seed"]
 
 
+@pytest.mark.parametrize("seed", [-(2**63) - 1, 2**63, 2**64])
+def test_chat_rejects_stage_sampling_seed_outside_int64(seed: int) -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "hello"}],
+            "stage_sampling": {"thinker": {"seed": seed}},
+        },
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"][0]
+    assert detail["loc"] == ["body", "stage_sampling"]
+    assert "stage_sampling.thinker.seed" in detail["msg"]
+
+
+@pytest.mark.parametrize("seed", [-(2**63), 2**63 - 1])
+def test_chat_stage_sampling_forwards_int64_boundary_seeds(seed: int) -> None:
+    req = ChatCompletionRequest(
+        model="qwen3-omni",
+        messages=[{"role": "user", "content": "hello"}],
+        stage_sampling={"thinker": {"seed": seed, "temperature": 0.5}},
+    )
+
+    params = Client.build_omni_request(build_chat_generate_request(req)).params
+
+    assert params["stage_sampling"]["thinker"]["seed"] == seed
+
+
 @pytest.mark.parametrize("seed", [-(2**63), 2**63 - 1])
 def test_chat_request_forwards_int64_boundary_seeds(seed: int) -> None:
     req = ChatCompletionRequest(
