@@ -359,7 +359,9 @@ func (s *Session) dropLocked(i int) {
 // reply sends the answer to an ask.
 func (s *Session) reply(id string, result any) bool {
 	a, ok := s.asks[id]
-	if !ok {
+	// Stop marks the turn immediately, before its worker can clear the asks.
+	// A queued answer must not wake the model ahead of cancellation.
+	if !ok || s.Snapshot().State == Stopping {
 		return false
 	}
 	delete(s.asks, id)
