@@ -72,7 +72,7 @@ def joint_rope_inplace(
 def overlap_add_by_shifts(frames: torch.Tensor, *, hop_length: int) -> torch.Tensor:
     """Rebuild the overlap-add from stride-aligned slice sums.
 
-    `torch.nn.functional.fold` faults the Ascend vector core once its kernel
+    torch.nn.functional.fold faults the Ascend vector core once its kernel
     reaches 3071 samples, which Ming's n_fft=3528 exceeds. Splitting the window
     into hop-sized taps and adding each tap at its own offset matches fold and
     keeps every step on the vector core's elementwise path.
@@ -168,7 +168,7 @@ class NPUOmniPlatform(NPUDeviceMixin, OmniPlatform):
     def get_joint_rope_inplace_kernel(self) -> JointRopeInplaceKernel:
         """The Ascend fused rotary op, wrapped to the joint in-place ABI.
 
-        The single-tensor `npu_rotary_mul` covers both rotation layouts, so the
+        The single-tensor npu_rotary_mul covers both rotation layouts, so the
         wrapper rotates Q and K with two launches.
         """
         return joint_rope_inplace
