@@ -155,7 +155,9 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             and peek_stage_kv_cache_bytes() is None
         ):
             # The CPU KV pool would otherwise be sized from free host RAM.
+            # Pin the page size the cap counts in; ROCm and MUSA can default to 64.
             page_size = overrides.get("page_size") or 1
+            overrides["page_size"] = page_size
             pages_per_request = -(-self.context_length // page_size)
             # Two more pages per request cover SGLang's per-request admission page and reserve.
             overrides["max_total_tokens"] = (
@@ -184,7 +186,9 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+        elif self.uses_cpu() or not (
+            current_platform.is_cuda() or current_platform.is_xpu()
+        ):
             raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
@@ -336,7 +340,8 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             pass
         defaults: GenerationDefaults = {
             "max_running_requests": self.max_running_requests,
-            "disable_cuda_graph": False,
+            # SGLang refuses a breakable prefill graph on a CPU stage.
+            "disable_cuda_graph": self.uses_cpu(),
             "disable_overlap_schedule": True,
             "enable_torch_compile": self.enable_torch_compile,
             "mem_fraction_static": self.mem_fraction_static,
