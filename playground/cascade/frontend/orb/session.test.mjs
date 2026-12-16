@@ -378,6 +378,7 @@ test("forced alignment waits for actual word boundaries after the span estimate"
   assert.equal(playingTextEnd("One two go", progress, 550), 3);
   assert.equal(playingTextEnd("One two go", progress, 609), 3);
   assert.equal(playingTextEnd("One two go", progress, 710), 10);
+  assert.equal(playingTextEnd("One two go", [progress[0], progress[3]], 500), 0);
 });
 
 function cameraSession(inputModalities) {

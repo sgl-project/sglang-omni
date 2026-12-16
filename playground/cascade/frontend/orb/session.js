@@ -75,7 +75,9 @@ export function playingTextEnd(text, progress, playedMs) {
   let next = null;
   for (const point of progress) {
     if (point.audioMs <= playedMs && point.textEnd > start.textEnd) start = point;
-    else if (point.audioMs > playedMs && point.textEnd > start.textEnd && (next === null || point.textEnd < next.textEnd)) next = point;
+    else if (point.audioMs > playedMs && point.textEnd > start.textEnd) {
+      if (next === null || point.textEnd < next.textEnd || (point.textEnd === next.textEnd && point.aligned)) next = point;
+    }
   }
   const startUnits = codeUnitOffset(text, start.textEnd);
   if (next === null || next.aligned || next.textEnd <= start.textEnd) return startUnits;
