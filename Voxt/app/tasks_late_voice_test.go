@@ -90,7 +90,17 @@ func TestTaskReviewLateDraft(t *testing.T) {
 	other := send(t, a, tt, "task B")
 	a.front = proto.App{PID: os.Getpid()}
 	a.talkToTask(first.id)
-	a.tasksUI.draft = "typed A"
+	a.taskSpoken("typed A", "context A", panelNotes, "field-A", first.id)
+	frames(tt)
+	click(t, tt, "Follow up")
+	if a.tasks.to != other.id || a.tasksUI.draft != "" || a.tasks.selection.Text != "" || a.tasks.field != "" {
+		t.Fatal("switching to an empty draft carried A's words or selection to B")
+	}
+	frames(tt)
+	click(t, tt, "Review draft")
+	if a.tasks.to != first.id || a.tasksUI.draft != "typed A" || a.tasks.selection.Text != "context A" || a.tasks.field != "field-A" {
+		t.Fatal("lost A's draft or insertion target")
+	}
 	a.taskKeyPressed()
 	if a.tasks.heardFor != first.id {
 		t.Fatal("did not listen to the selected task")

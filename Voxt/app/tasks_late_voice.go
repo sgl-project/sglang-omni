@@ -63,7 +63,7 @@ func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field
 	return true
 }
 
-// Switching back to a delayed reply must not take the current editor's
+// Switching between tasks must not take the current editor's
 // words or its insertion target along. An explicit Make it a new task
 // still moves the displayed words, as before.
 func (a *app) switchTaskDraft(id string) bool {
@@ -75,14 +75,14 @@ func (a *app) switchTaskDraft(id string) bool {
 		return true
 	}
 	previous := a.task(a.tasks.to)
-	if item.waitingDraft == nil && !(previous != nil && a.sess.Task && a.sess.State.Live()) {
+	if item.waitingDraft == nil && previous == nil {
 		return true
 	}
 	if a.tasks.sending {
 		return false
 	}
 	current := a.currentTaskDraft()
-	if strings.TrimSpace(current.text) != "" {
+	if strings.TrimSpace(current.text) != "" || current.selection.Text != "" || current.spoken {
 		if previous == nil {
 			a.showNotice(sessionNotice{text: i18n.T("Send or clear the current draft first."), info: true})
 			return false
