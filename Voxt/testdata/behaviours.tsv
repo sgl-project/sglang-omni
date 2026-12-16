@@ -111,6 +111,7 @@ Meeting recordings line up	L	TestArchivePlacesFramesByCaptureTime	The devices' l
 Kept meeting recordings become M4A	L	TestFinalizeCompressesKeptRecording	The real afconvert and ExtAudioFile run only in TestAACRoundTrip on a Mac (internal/macx), and playback of an .m4a is checked by hand
 History	L	TestHistoryTabs	No real-app check that each session leaves one entry
 History	L	TestHistoryAllTab	none
+History deletion with Enter and cancellation with Escape or the focused Cancel button	L	TestHistoryDelete	none
 Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessOff	none
 Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessReopens	none
 Local speech models	L	TestKeepIdle	none
