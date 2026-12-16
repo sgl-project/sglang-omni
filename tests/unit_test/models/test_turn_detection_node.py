@@ -9,11 +9,20 @@ from collections import deque
 from collections.abc import Sequence
 from multiprocessing.queues import Queue
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from pydantic import ValidationError
 
+import sglang_omni.audio.p99_mini as p99_mini
+from sglang_omni.audio.p99_mini import (
+    P99_MINI_MODEL_FILENAME,
+    P99_MINI_OUTPUT_FRAME_COUNT,
+    P99_MINI_STEP_SAMPLES,
+    P99MiniModel,
+    P99MiniStream,
+)
 from sglang_omni.audio.segmentation import (
     EMPTY_UTTERANCE,
     FINISH_UTTERANCE,
@@ -87,6 +96,80 @@ PROFILE_PATH = (
     "examples/streaming_cascade/profiles/qwen3-asr-qwen3-tts-base-clone/launch.yaml"
 )
 SERVER_PROFILE_PATH = "examples/streaming_cascade/profiles/qwen3-asr-qwen3.8-27b-vivian-tts-tool/launch.yaml"
+FAKE_MINI_STATE_SHAPES: dict[str, tuple[int, ...]] = {
+    "state_audio": (1, 2),
+    "state_cache": (2, 3),
+}
+FAKE_MINI_OUTPUT_NAMES = [
+    "probs",
+    *(f"new_{name}" for name in FAKE_MINI_STATE_SHAPES),
+]
+
+
+def margin_vad_config(*, min_speech_duration_ms: int = 0) -> VADConfig:
+    return VADConfig(
+        prefix_padding_ms=0,
+        silence_duration_ms=160,
+        background_margin_db=6.0,
+        min_speech_duration_ms=min_speech_duration_ms,
+    )
+
+
+def authoritative_signature(
+    outputs: Sequence[TimedChunk],
+) -> list[tuple[str, int, int]]:
+    signatures: list[tuple[str, int, int]] = []
+    decision_sample = 0
+
+    for chunk in outputs:
+        if chunk.modality == AUDIO:
+            assert isinstance(chunk.payload, bytes)
+            decision_sample += len(chunk.payload) // 2
+        elif control_type(chunk) in (SPEECH_STARTED, SPEECH_STOPPED):
+            signatures.append(
+                (
+                    chunk.payload["type"],
+                    round(chunk.payload["t_ms"] * SAMPLE_RATE_HZ / 1000),
+                    decision_sample,
+                )
+            )
+        else:
+            pass
+
+    return signatures
+
+
+def completed_utterances(outputs: Sequence[TimedChunk]) -> list[bytes]:
+    segmenter = UtteranceSegmenter()
+    utterances: list[bytes] = []
+    current: bytearray | None = None
+
+    for chunk in outputs:
+        actions = segmenter.step(chunk)
+        if chunk.eos:
+            actions.extend(segmenter.finish())
+        else:
+            pass
+
+        for action in actions:
+            if action == OPEN_UTTERANCE:
+                assert current is None
+                current = bytearray()
+            elif action == FINISH_UTTERANCE:
+                assert current is not None
+                utterances.append(bytes(current))
+                current = None
+            elif isinstance(action, TimedChunk):
+                assert current is not None
+                assert isinstance(action.payload, bytes)
+                current.extend(action.payload)
+            else:
+                pass
+
+    assert current is None
+    assert not segmenter.is_open
+
+    return utterances
 
 
 def fake_silero_module() -> types.ModuleType:
@@ -124,6 +207,60 @@ class FakeEndOfTurn:
         self.scored_seconds.append(audio.size / sample_rate)
         self.scored_pcm.append(np.rint(audio * 32768).astype("<i2").tobytes())
         return self.probabilities.popleft()
+
+
+class FakeMiniInferenceSession:
+    def __init__(self, probability_steps: Sequence[Sequence[float]] = ()) -> None:
+        self.probability_steps = deque(
+            np.asarray(probabilities, dtype=np.float32)
+            for probabilities in probability_steps
+        )
+        self.audio_inputs: list[np.ndarray] = []
+        self.state_inputs = {name: [] for name in FAKE_MINI_STATE_SHAPES}
+
+    def get_inputs(self) -> list[types.SimpleNamespace]:
+        return [
+            types.SimpleNamespace(
+                name="audio",
+                shape=[1, P99_MINI_STEP_SAMPLES],
+                type="tensor(float)",
+            ),
+            *[
+                types.SimpleNamespace(
+                    name=name, shape=list(shape), type="tensor(float)"
+                )
+                for name, shape in FAKE_MINI_STATE_SHAPES.items()
+            ],
+        ]
+
+    def get_outputs(self) -> list[types.SimpleNamespace]:
+        return [
+            types.SimpleNamespace(
+                name="probs",
+                shape=[P99_MINI_OUTPUT_FRAME_COUNT],
+                type="tensor(float)",
+            ),
+            *[
+                types.SimpleNamespace(
+                    name=f"new_{name}", shape=list(shape), type="tensor(float)"
+                )
+                for name, shape in FAKE_MINI_STATE_SHAPES.items()
+            ],
+        ]
+
+    def run(
+        self, output_names: Sequence[str], feed: dict[str, np.ndarray]
+    ) -> list[np.ndarray]:
+        assert list(output_names) == FAKE_MINI_OUTPUT_NAMES
+        self.audio_inputs.append(feed["audio"].copy())
+        for name in FAKE_MINI_STATE_SHAPES:
+            self.state_inputs[name].append(feed[name].copy())
+        probabilities = (
+            self.probability_steps.popleft()
+            if self.probability_steps
+            else np.full(P99_MINI_OUTPUT_FRAME_COUNT, 0.1, dtype=np.float32)
+        )
+        return [probabilities, feed["state_audio"] + 1, feed["state_cache"] + 2]
 
 
 def pcm_samples(speech: bool, sample_count: int) -> bytes:
@@ -242,8 +379,37 @@ class Node:
         ]
 
 
-def replay_partitioned_audio(pcm: bytes, partition_samples: Sequence[int]) -> Node:
-    node = Node([0.1, 0.99], eagerness="high")
+def mini_node(
+    probability_steps: Sequence[Sequence[float]] = (),
+    *,
+    silence_duration_ms: int = 160,
+    vad_config: VADConfig | None = None,
+    tentative_barge_in: bool = False,
+) -> tuple[Node, FakeMiniInferenceSession]:
+    inference_session = FakeMiniInferenceSession(probability_steps)
+    hooks = TurnDetectionHooks(
+        None,
+        "high",
+        vad_config
+        or VADConfig(
+            prefix_padding_ms=0,
+            silence_duration_ms=silence_duration_ms,
+            background_margin_db=None,
+        ),
+        SileroSpeechDetector,
+        mini_model=P99MiniModel(inference_session),
+    )
+    node = Node(hooks=hooks, tentative_barge_in=tentative_barge_in)
+    return node, inference_session
+
+
+def replay_partitioned_audio(
+    pcm: bytes,
+    partition_samples: Sequence[int],
+    *,
+    node: Node,
+    eos: bool = True,
+) -> Node:
     total_samples = len(pcm) // 2
     sample_offset = 0
     partition_index = 0
@@ -257,7 +423,7 @@ def replay_partitioned_audio(pcm: bytes, partition_samples: Sequence[int]) -> No
         node.audio(
             sample_offset * 1000 / SAMPLE_RATE_HZ,
             pcm[start_byte:end_byte],
-            eos=sample_offset + sample_count == total_samples,
+            eos=eos and sample_offset + sample_count == total_samples,
         )
         sample_offset += sample_count
         partition_index += 1
@@ -267,37 +433,107 @@ def replay_partitioned_audio(pcm: bytes, partition_samples: Sequence[int]) -> No
 @pytest.mark.parametrize("min_speech_duration_ms", [0, 96])
 @pytest.mark.parametrize("resume_in_deadline_frame", [False, True])
 def test_resumption_before_or_in_the_deadline_frame_keeps_the_turn_open(
-    resume_in_deadline_frame: bool, min_speech_duration_ms: int
+    resume_in_deadline_frame: bool,
+    min_speech_duration_ms: int,
 ) -> None:
-    """One frame of speech resumes a held turn even when a turn needs more speech to start."""
     node = Node(
-        [0.85],
+        [0.99, 0.85],
         eagerness="high",
-        vad_config=VADConfig(
-            prefix_padding_ms=0,
-            silence_duration_ms=160,
-            background_margin_db=None,
-            min_speech_duration_ms=min_speech_duration_ms,
-        ),
+        vad_config=margin_vad_config(min_speech_duration_ms=min_speech_duration_ms),
         tentative_barge_in=True,
     )
-    node.frames(0, [True] * 29)
-    node.frames(928, [False] * 8)
-    assert node.session.pause_start_ms == 928
+    detector = node.session.detector_session.detector
+
+    # Establish a genuine finalized reference from the first turn.
+    node.audio(0, pcm_amplitude(6000, 5 * VAD_FRAME_SAMPLES))
+    node.frames(160, [False] * 7)
+    reference_db = 10 * np.log10((6000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(reference_db)
+
+    # Open the next turn and hold a semantic candidate pause.
+    node.audio(384, pcm_amplitude(12000, 29 * VAD_FRAME_SAMPLES))
+    node.frames(1312, [False] * 8)
+    assert node.session.pause_start_ms == 1312
     assert node.session.required_silence_ms == 320
 
+    # A single frame, below the genuine previous-turn margin,
+    # must resume even when fresh speech requires 96 ms.
+    quiet_frame = pcm_amplitude(2000, VAD_FRAME_SAMPLES)
     if resume_in_deadline_frame:
-        node.frames(1184, [False])
-        node.frames(1216, [True])
+        node.frames(1568, [False])
+        node.audio(1600, quiet_frame)
     else:
-        node.frames(1184, [True, False])
-    assert node.boundaries() == [(SPEECH_STARTED, 0)]
+        node.audio(1568, quiet_frame)
+        node.frames(1600, [False])
+
+    assert node.session.is_open
+    assert node.session.pause_start_ms is None
+    assert detector.utterance_frames == 30
+    assert detector.reference_db == pytest.approx(reference_db)
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, 160),
+        (SPEECH_STARTED, 384),
+    ]
     assert [
         chunk.payload[SPEECH_ID]
         for chunk in node.outputs
         if control_type(chunk) == SPEECH_STARTED
-    ] == [1]
+    ] == [1, 2]
+
+
+def test_quiet_resumption_wins_over_qualifying_mini_endpoint() -> None:
+    probability_steps = [
+        [0.1] * 8,
+        [0.8] * 8,
+        *([[0.1] * 8 for _ in range(6)]),
+        [0.8] * 8,
+    ]
+    node, inference_session = mini_node(
+        probability_steps,
+        vad_config=margin_vad_config(min_speech_duration_ms=96),
+        tentative_barge_in=True,
+    )
+    detector = node.session.detector_session.detector
+
+    node.audio(0, pcm_amplitude(6000, 5 * VAD_FRAME_SAMPLES))
+    node.frames(160, [False] * 7)
+    reference_db = 10 * np.log10((6000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(reference_db)
+    assert not node.session.is_open
+
+    node.audio(384, pcm_amplitude(12000, 29 * VAD_FRAME_SAMPLES))
+    node.frames(1312, [False] * 6)
+    mini_stream = node.session.mini_stream
+    assert mini_stream is not None
+    assert node.session.pause_start_ms == 1312
+    assert mini_stream.score == pytest.approx(0.8)
+    assert mini_stream.score_sample_index == 1504 * SAMPLE_RATE_HZ // 1000
+    assert node.session.required_silence_ms == 1200
+
+    quiet_frame = pcm_amplitude(2000, VAD_FRAME_SAMPLES)
+    quiet_power_db = 10 * np.log10((2000 / 32768.0) ** 2 + 1e-12)
+    assert quiet_power_db < reference_db - 6.0
+    node.audio(1504, quiet_frame)
+
     assert node.session.is_open
+    assert node.session.pause_start_ms is None
+    assert node.session.mini_stream is mini_stream
+    assert detector.utterance_frames == 30
+    expected_speech_power = 29 * (12000 / 32768.0) ** 2 + (2000 / 32768.0) ** 2
+    assert detector.utterance_power == pytest.approx(expected_speech_power)
+    assert detector.reference_db == pytest.approx(reference_db)
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, 160),
+        (SPEECH_STARTED, 384),
+    ]
+    assert [
+        chunk.payload[SPEECH_ID]
+        for chunk in node.outputs
+        if control_type(chunk) == SPEECH_STARTED
+    ] == [1, 2]
+    assert len(inference_session.audio_inputs) == 9
 
 
 def test_a_default_fused_detector_does_not_attach_speech_identity() -> None:
@@ -309,26 +545,93 @@ def test_a_default_fused_detector_does_not_attach_speech_identity() -> None:
 
 
 def test_deadline_commits_before_later_resumption_inside_one_200_ms_append() -> None:
-    node = Node([0.85], eagerness="high", tentative_barge_in=True)
+    node = Node(
+        [0.85],
+        eagerness="high",
+        vad_config=margin_vad_config(),
+        tentative_barge_in=True,
+    )
     node.frames(0, [True] * 29)
     node.frames(928, [False] * 8)
-    silence_and_resumption = pcm_frames([False] * 2 + [True] * 4) + pcm_samples(
-        True, 128
+    silence_and_resumption = (
+        pcm_frames([False] * 2)
+        + pcm_amplitude(3000, VAD_FRAME_SAMPLES)
+        + pcm_amplitude(8000, 3 * VAD_FRAME_SAMPLES + 128)
     )
     node.audio(1184, silence_and_resumption, eos=True)
     assert len(silence_and_resumption) // 2 == 200 * 16
-    assert node.boundaries() == [
-        (SPEECH_STARTED, 0),
-        (SPEECH_STOPPED, 928),
-        (SPEECH_STARTED, 1248),
-        (SPEECH_STOPPED, 1376),
-    ]
     assert [
         chunk.payload[SPEECH_ID]
         for chunk in node.outputs
         if control_type(chunk) == SPEECH_STARTED
     ] == [1, 2]
     assert len(node.model.scored_pcm) == 1
+    detector = node.session.detector_session.detector
+    expected_reference_db = 10 * np.log10((8000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(expected_reference_db)
+
+    assert authoritative_signature(node.outputs) == [
+        (SPEECH_STARTED, 0, 512),
+        (SPEECH_STOPPED, 928 * 16, 1248 * 16),
+        (SPEECH_STARTED, 1248 * 16, 1312 * 16),
+        (SPEECH_STOPPED, 1376 * 16, 1384 * 16),
+    ]
+
+
+def test_semantic_vad_preserves_utterance_power_across_pauses() -> None:
+    node = Node(
+        [0.0, 0.0, 0.0],
+        eagerness="high",
+        vad_config=margin_vad_config(),
+    )
+    detector = node.session.detector_session.detector
+    node.audio(0, pcm_amplitude(12000, 10 * VAD_FRAME_SAMPLES))
+    node.audio(320, pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES))
+    assert detector.reference_db is None
+    assert detector.utterance_frames == 10
+    assert node.session.is_open
+
+    node.audio(480, pcm_amplitude(3000, 10 * VAD_FRAME_SAMPLES))
+    assert detector.reference_db is None
+    assert detector.utterance_frames == 20
+    assert node.session.pause_start_ms is None
+
+    node.audio(800, pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES))
+    assert detector.reference_db is None
+    assert detector.utterance_frames == 20
+    assert node.session.is_open
+    node.audio(960, pcm_amplitude(6000, 4 * VAD_FRAME_SAMPLES))
+    assert detector.reference_db is None
+    assert detector.utterance_frames == 24
+    assert node.session.pause_start_ms is None
+
+    node.audio(1088, pcm_amplitude(0, 38 * VAD_FRAME_SAMPLES))
+    assert not node.session.is_open
+    assert not detector.is_speech
+    assert detector.utterance_frames == 0
+    assert detector.utterance_power == 0.0
+    expected_power = (
+        10 * (12000 / 32768.0) ** 2
+        + 10 * (3000 / 32768.0) ** 2
+        + 4 * (6000 / 32768.0) ** 2
+    ) / 24
+    expected_db = 10 * np.log10(expected_power + 1e-12)
+    assert detector.reference_db == pytest.approx(expected_db, rel=1e-5, abs=1e-5)
+    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 1088)]
+
+    finalized_reference_db = detector.reference_db
+    node.audio(2304, pcm_amplitude(3000, 2 * VAD_FRAME_SAMPLES))
+    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 1088)]
+    assert detector.reference_db == finalized_reference_db
+    assert detector.utterance_frames == 0
+
+    node.audio(2368, pcm_amplitude(12000, VAD_FRAME_SAMPLES))
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, 1088),
+        (SPEECH_STARTED, 2304),
+    ]
+    assert detector.utterance_frames == 1
 
 
 def test_resumed_utterance_ownership_is_invariant_to_pcm_append_partition() -> None:
@@ -349,72 +652,35 @@ def test_resumed_utterance_ownership_is_invariant_to_pcm_append_partition() -> N
         first_speech + silence + resumed_append[: 128 * 16 * 2],
         resumed_speech,
     ]
-    expected_boundaries = [
-        (SPEECH_STARTED, 0),
-        (SPEECH_STOPPED, 896 * 16),
-        (SPEECH_STARTED, 1248 * 16),
-        (SPEECH_STOPPED, 1280 * 16),
+    expected_signature = [
+        (SPEECH_STARTED, 0, VAD_FRAME_SAMPLES),
+        (SPEECH_STOPPED, 28 * VAD_FRAME_SAMPLES, 38 * VAD_FRAME_SAMPLES),
+        (SPEECH_STARTED, 39 * VAD_FRAME_SAMPLES, 40 * VAD_FRAME_SAMPLES),
+        (
+            SPEECH_STOPPED,
+            40 * VAD_FRAME_SAMPLES,
+            40 * VAD_FRAME_SAMPLES + 128,
+        ),
     ]
-    expected_scores: list[bytes] | None = None
+    expected_scores = [first_speech + pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES)]
 
     for partition in partitions:
-        node = Node([0.85], eagerness="high")
-        sample_offset = 0
-        partition_index = 0
-        while sample_offset < total_samples:
-            sample_count = min(
-                partition[partition_index % len(partition)],
-                total_samples - sample_offset,
-            )
-            start_byte = sample_offset * 2
-            end_byte = (sample_offset + sample_count) * 2
-            node.audio(
-                sample_offset * 1000 / SAMPLE_RATE_HZ,
-                pcm[start_byte:end_byte],
-                eos=sample_offset + sample_count == total_samples,
-            )
-            sample_offset += sample_count
-            partition_index += 1
-
-        segmenter = UtteranceSegmenter()
-        utterances: list[bytes] = []
-        current_utterance: bytearray | None = None
-        for chunk in node.outputs:
-            actions = segmenter.step(chunk)
-            if chunk.eos:
-                actions.extend(segmenter.finish())
-            else:
-                pass
-            for action in actions:
-                if action == OPEN_UTTERANCE:
-                    current_utterance = bytearray()
-                elif action == FINISH_UTTERANCE:
-                    assert current_utterance is not None
-                    utterances.append(bytes(current_utterance))
-                    current_utterance = None
-                elif isinstance(action, TimedChunk):
-                    assert current_utterance is not None
-                    assert isinstance(action.payload, bytes)
-                    current_utterance.extend(action.payload)
-                else:
-                    pass
-
-        boundaries = [
-            (event_type, round(time_ms * SAMPLE_RATE_HZ / 1000))
-            for event_type, time_ms in node.boundaries()
-        ]
-        forwarded_pcm = b"".join(
-            chunk.payload
-            for chunk in node.outputs
-            if chunk.modality == AUDIO and isinstance(chunk.payload, bytes)
+        node = replay_partitioned_audio(
+            pcm,
+            partition,
+            node=Node([0.85], eagerness="high"),
         )
-        assert boundaries == expected_boundaries
-        assert forwarded_pcm == pcm
-        assert utterances == expected_utterances
-        if expected_scores is None:
-            expected_scores = node.model.scored_pcm
-        else:
-            assert node.model.scored_pcm == expected_scores
+        assert authoritative_signature(node.outputs) == expected_signature
+        assert completed_utterances(node.outputs) == expected_utterances
+        assert node.model.scored_pcm == expected_scores
+        assert (
+            b"".join(
+                chunk.payload
+                for chunk in node.outputs
+                if chunk.modality == AUDIO and isinstance(chunk.payload, bytes)
+            )
+            == pcm
+        )
 
 
 def test_no_resumption_commits_once_at_the_first_frame_reaching_the_deadline() -> None:
@@ -445,11 +711,18 @@ def test_partial_and_empty_pcm_do_not_advance_the_vad_deadline() -> None:
 
 
 def test_multiple_boundaries_in_one_append_are_consumed_in_order() -> None:
-    pcm = pcm_frames([True] * 6 + [False] * 5 + [True] * 2 + [False] * 7)
+    initial_speech = pcm_amplitude(12000, 6 * VAD_FRAME_SAMPLES)
+    first_pause = pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES)
+    quiet_resumption = pcm_amplitude(3000, 2 * VAD_FRAME_SAMPLES)
+    final_pause = pcm_amplitude(0, 9 * VAD_FRAME_SAMPLES)
+    pcm = initial_speech + first_pause + quiet_resumption + final_pause
     total_samples = len(pcm) // 2
     expected_scores = [
-        pcm_frames([True] * 6 + [False] * 5),
-        pcm_frames([True] * 6 + [False] * 5 + [True] * 2 + [False] * 5),
+        initial_speech + first_pause,
+        initial_speech
+        + first_pause
+        + quiet_resumption
+        + pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES),
     ]
     partitions = (
         (VAD_FRAME_SAMPLES,),
@@ -458,28 +731,35 @@ def test_multiple_boundaries_in_one_append_are_consumed_in_order() -> None:
         (1, 511, 13, 1000, 2048, 7),
         (total_samples,),
     )
-    expected_boundaries = [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 416)]
+    expected_signature = [
+        (SPEECH_STARTED, 0, VAD_FRAME_SAMPLES),
+        (
+            SPEECH_STOPPED,
+            13 * VAD_FRAME_SAMPLES,
+            20 * VAD_FRAME_SAMPLES,
+        ),
+    ]
+    expected_utterance = (
+        initial_speech
+        + first_pause
+        + quiet_resumption
+        + pcm_amplitude(0, 7 * VAD_FRAME_SAMPLES)
+    )
 
     for partition in partitions:
-        node = replay_partitioned_audio(pcm, partition)
-        assert node.boundaries() == expected_boundaries
-        assert [
-            (event_type, round(time_ms * SAMPLE_RATE_HZ / 1000))
-            for event_type, time_ms in node.boundaries()
-        ] == [
-            (SPEECH_STARTED, 0),
-            (SPEECH_STOPPED, 416 * SAMPLE_RATE_HZ // 1000),
-        ]
-        assert (
-            sum(event_type == SPEECH_STARTED for event_type, _ in node.boundaries())
-            == 1
+        node = replay_partitioned_audio(
+            pcm,
+            partition,
+            node=Node(
+                [0.1, 0.99],
+                eagerness="high",
+                vad_config=margin_vad_config(),
+            ),
+            eos=False,
         )
-        assert node.model.scored_seconds == [0.352, 0.576]
+        assert authoritative_signature(node.outputs) == expected_signature
+        assert completed_utterances(node.outputs) == [expected_utterance]
         assert node.model.scored_pcm == expected_scores
-        segmentation_modes = [
-            chunk for chunk in node.outputs if control_type(chunk) == SEGMENTATION_MODE
-        ]
-        assert [chunk.payload["enabled"] for chunk in segmentation_modes] == [True]
         assert (
             b"".join(
                 chunk.payload
@@ -488,6 +768,10 @@ def test_multiple_boundaries_in_one_append_are_consumed_in_order() -> None:
             )
             == pcm
         )
+        segmentation_modes = [
+            chunk for chunk in node.outputs if control_type(chunk) == SEGMENTATION_MODE
+        ]
+        assert [chunk.payload["enabled"] for chunk in segmentation_modes] == [True]
         assert not node.session.is_open
 
 
@@ -578,6 +862,7 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
     arguments = resolve_stage_factory_args(
         config.stage_named(TURN_DETECTION_STAGE), config
     )
+    assert arguments["eou_backend"] == "smart_turn"
     assert arguments["model_path"] == SMART_TURN_MODEL_REPO
     scheduler = create_turn_scheduler(**arguments)
     assert scheduler.session_hooks.vad_config.background_margin_db == expected_margin_db
@@ -588,6 +873,371 @@ def test_factory_resolution_preserves_omitted_and_null_defaults(
     )
 
 
+def test_factory_loads_only_selected_backend_and_uses_explicit_mini_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mini_model = P99MiniModel(FakeMiniInferenceSession())
+    load_smart_turn = Mock()
+    load_mini = Mock(return_value=mini_model)
+    monkeypatch.setattr(SmartTurnEOU, "load", classmethod(load_smart_turn))
+    monkeypatch.setattr(P99MiniModel, "load", classmethod(load_mini))
+
+    config = AudioSessionPipelineConfig(
+        model_path="unused",
+        stages=[turn_detection_stage().model_dump()],
+        session_nodes={
+            TURN_DETECTION_STAGE: {
+                "stages": [TURN_DETECTION_STAGE],
+                "inputs": ["input:pcm16", "input:session"],
+            }
+        },
+        session_publish={"turn_detection": ["session"]},
+    )
+    manager = ConfigManager(config)
+    config = manager.merge_config(
+        manager.parse_extra_args(
+            [
+                "--turn_detection.factory.eou_backend",
+                "p99_mini",
+                "--turn_detection.factory.model_path",
+                "p99lab/turn-1-mini@revision",
+            ]
+        )
+    )
+    arguments = resolve_stage_factory_args(
+        config.stage_named(TURN_DETECTION_STAGE), config
+    )
+    scheduler = create_turn_scheduler(**arguments)
+
+    assert arguments["eou_backend"] == "p99_mini"
+    assert arguments["model_path"] == "p99lab/turn-1-mini@revision"
+    load_mini.assert_called_once_with(P99MiniModel, "p99lab/turn-1-mini@revision")
+    load_smart_turn.assert_not_called()
+    assert scheduler.session_hooks.eou_model is None
+    assert scheduler.session_hooks.mini_model is mini_model
+
+
+@pytest.mark.parametrize(
+    (
+        "scores",
+        "silence_duration_ms",
+        "silence_frame_count",
+        "expected_commit_ms",
+    ),
+    [
+        pytest.param((0.1, 0.36), 160, 7, 384, id="fast-endpoint"),
+        pytest.param((0.1, 0.1, 0.8), 160, 11, 480, id="latest-refresh"),
+        pytest.param((0.1, 0.1), 160, 38, 1376, id="maximum-pause"),
+        pytest.param((0.1, 0.8), 160, 6, None, id="resume-in-deadline-frame"),
+        pytest.param((0.8, 0.1), 0, 38, 1376, id="zero-candidate-silence"),
+    ],
+)
+def test_mini_endpoint_policy_is_partition_invariant_and_preserves_pcm_ownership(
+    scores: Sequence[float],
+    silence_duration_ms: int,
+    silence_frame_count: int,
+    expected_commit_ms: int | None,
+) -> None:
+    frame_duration_ms = VAD_FRAME_SAMPLES * 1000 // SAMPLE_RATE_HZ
+    initial_speech_frame_count = 5
+    following_speech_frame_count = 5
+    acoustic_stop_ms = initial_speech_frame_count * frame_duration_ms
+    resume_ms = (initial_speech_frame_count + silence_frame_count) * frame_duration_ms
+    pcm = pcm_frames(
+        [True] * initial_speech_frame_count
+        + [False] * silence_frame_count
+        + [True] * following_speech_frame_count
+    )
+    probability_steps = [[score] * 8 for score in scores]
+    partition_samples = (
+        (len(pcm) // 2,),
+        (VAD_FRAME_SAMPLES,),
+        (1600,),
+        (1, 511, 7, 2000, 13),
+    )
+    expected_boundaries = [(SPEECH_STARTED, 0)]
+    if expected_commit_ms is not None:
+        expected_boundaries.extend(
+            [(SPEECH_STOPPED, acoustic_stop_ms), (SPEECH_STARTED, resume_ms)]
+        )
+    else:
+        pass
+
+    for sample_partitions in partition_samples:
+        node, inference_session = mini_node(
+            probability_steps, silence_duration_ms=silence_duration_ms
+        )
+        replay_partitioned_audio(pcm, sample_partitions, node=node, eos=False)
+        assert node.boundaries() == expected_boundaries
+        assert node.session.is_open
+        audio_chunks = [
+            chunk
+            for chunk in node.outputs
+            if chunk.modality == AUDIO and isinstance(chunk.payload, bytes)
+        ]
+        assert b"".join(chunk.payload for chunk in audio_chunks) == pcm
+        stop_index = next(
+            (
+                i
+                for i, chunk in enumerate(node.outputs)
+                if control_type(chunk) == SPEECH_STOPPED
+            ),
+            len(node.outputs),
+        )
+        pcm_before_stop = b"".join(
+            chunk.payload
+            for chunk in node.outputs[:stop_index]
+            if chunk.modality == AUDIO and isinstance(chunk.payload, bytes)
+        )
+        if expected_commit_ms is not None:
+            expected_commit_sample = expected_commit_ms * SAMPLE_RATE_HZ // 1000
+            assert pcm_before_stop == pcm[: expected_commit_sample * 2]
+        else:
+            assert pcm_before_stop == pcm
+            assert [
+                float(state.flat[0])
+                for state in inference_session.state_inputs["state_audio"]
+            ] == [0.0, 1.0, 2.0]
+            assert [
+                float(state.flat[0])
+                for state in inference_session.state_inputs["state_cache"]
+            ] == [0.0, 2.0, 4.0]
+
+
+def test_mini_hot_eagerness_uses_the_new_preset_and_mini_threshold() -> None:
+    node, _ = mini_node([[0.1] * 8, [0.8] * 8])
+    node.frames(0, [True] * 5)
+    node.frames(160, [False] * 5)
+    mini_stream = node.session.mini_stream
+    assert mini_stream is not None
+    node.control(
+        CONFIGURE,
+        turn_detection={"type": SEMANTIC_VAD, "eagerness": "medium"},
+    )
+    assert node.session.required_silence_ms == 2000
+    assert node.session.policy == SemanticVADConfig.from_eagerness("medium")
+    assert node.session.mini_stream is mini_stream
+
+    node.frames(320, [False] * 2)
+
+    assert node.session.is_open
+    assert node.boundaries() == [(SPEECH_STARTED, 0)]
+
+    node.frames(384, [False])
+
+    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 160)]
+    assert not node.session.is_open
+
+
+@pytest.mark.parametrize(
+    ("mode", "gap_ms"),
+    [(None, 0), (SERVER_VAD, 0), (None, 32)],
+    ids=["manual", "server", "manual_gap"],
+)
+def test_mini_state_is_cleared_and_rebuilt_from_contiguous_history(
+    mode: str | None, gap_ms: int
+) -> None:
+    block_samples = SAMPLE_RATE_HZ * 160 // 1000
+    node, inference_session = mini_node()
+    node.audio(0, pcm_amplitude(12000, block_samples))
+    original_stream = node.session.mini_stream
+    assert original_stream is not None
+
+    next_mode = (
+        None if mode is None else {"type": SERVER_VAD, "silence_duration_ms": 800}
+    )
+    node.control(CONFIGURE, turn_detection=next_mode)
+    node.audio(160 + gap_ms, pcm_amplitude(6000, block_samples))
+    assert node.session.mini_stream is None
+    assert len(inference_session.audio_inputs) == 1
+
+    node.control(
+        CONFIGURE,
+        turn_detection={"type": SEMANTIC_VAD, "eagerness": "high"},
+    )
+    node.audio(320 + gap_ms, pcm_amplitude(-12000, block_samples))
+
+    expected_states, expected_audio = {
+        0: (
+            {"state_audio": [0, 0, 1, 2], "state_cache": [0, 0, 2, 4]},
+            [12000, 12000, 6000, -12000],
+        ),
+        32: (
+            {"state_audio": [0, 0, 1], "state_cache": [0, 0, 2]},
+            [12000, 6000, -12000],
+        ),
+    }[gap_ms]
+    state_values = {
+        name: [float(state.flat[0]) for state in states]
+        for name, states in inference_session.state_inputs.items()
+    }
+    assert state_values == expected_states
+    assert all(
+        np.all(audio == np.float32(amplitude / 32768.0))
+        for audio, amplitude in zip(
+            inference_session.audio_inputs, expected_audio, strict=True
+        )
+    )
+    rebuilt_stream = node.session.mini_stream
+    assert rebuilt_stream is not None
+    assert rebuilt_stream is not original_stream
+    assert node.session.is_open
+    assert rebuilt_stream.score_sample_index == (480 + gap_ms) * 16
+
+
+@pytest.mark.parametrize("termination", ["automatic", "commit", "eos"])
+def test_mini_stream_lifecycle_releases_state_and_starts_cleanly(
+    termination: str,
+) -> None:
+    node, inference_session = mini_node([[0.1] * 8, [0.8] * 8])
+    node.frames(0, [True] * 5)
+    previous_stream = node.session.mini_stream
+    assert previous_stream is not None
+    assert previous_stream.score == pytest.approx(0.1)
+
+    if termination == "automatic":
+        node.frames(160, [False] * 7)
+        assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 160)]
+        node.frames(384, [True])
+    elif termination == "commit":
+        node.control(COMMIT)
+        node.frames(1000, [True])
+    else:
+        node.audio(160, pcm_samples(True, VAD_FRAME_SAMPLES), eos=True)
+    if termination == "eos":
+        assert node.session.mini_stream is None
+        assert not node.session.is_open
+        return
+    else:
+        pass
+
+    next_stream = node.session.mini_stream
+    assert next_stream is not None
+    assert next_stream is not previous_stream
+    assert next_stream.score is None
+    assert next_stream.score_sample_index is None
+    assert not np.any(next_stream.state["state_audio"])
+    assert not np.any(next_stream.state["state_cache"])
+    if termination == "commit":
+        assert len(inference_session.audio_inputs) == 1
+    else:
+        assert len(inference_session.audio_inputs) == 2
+
+
+def test_p99_mini_resolves_local_files_directories_and_revisioned_repositories(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    checkpoint_dir = tmp_path / "checkpoint"
+    model_file = checkpoint_dir / P99_MINI_MODEL_FILENAME
+    inference_session = FakeMiniInferenceSession()
+    create_session = Mock(return_value=inference_session)
+
+    runtime_module = types.ModuleType("onnxruntime")
+    runtime_module.SessionOptions = types.SimpleNamespace
+    runtime_module.ExecutionMode = types.SimpleNamespace(ORT_SEQUENTIAL="sequential")
+    runtime_module.InferenceSession = create_session
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime_module)
+    resolve_repo = Mock(return_value=str(checkpoint_dir))
+    monkeypatch.setattr(p99_mini, "resolve_checkpoint", resolve_repo)
+
+    local_model_file = tmp_path / "custom.onnx"
+    local_model_file.write_bytes(b"local ONNX artifact")
+    model_paths = (
+        str(local_model_file),
+        str(checkpoint_dir),
+        "p99lab/turn-1-mini@test-revision",
+    )
+    for path in model_paths:
+        P99MiniModel.load(path)
+    assert [call.args[0] for call in create_session.call_args_list] == [
+        str(local_model_file),
+        str(model_file),
+        str(model_file),
+    ]
+    assert [call.kwargs["providers"] for call in create_session.call_args_list] == [
+        ["CPUExecutionProvider"]
+    ] * 3
+    assert [args[0] for args, _ in resolve_repo.call_args_list] == [
+        str(checkpoint_dir),
+        "p99lab/turn-1-mini@test-revision",
+    ]
+
+
+def test_p99_mini_model_accepts_and_rejects_the_fixed_signature() -> None:
+    model = P99MiniModel(FakeMiniInferenceSession())
+    assert model.state_shapes == FAKE_MINI_STATE_SHAPES
+    assert model.output_names == FAKE_MINI_OUTPUT_NAMES
+
+    for invalid_contract in ("audio", "probabilities", "state"):
+        inference_session = FakeMiniInferenceSession()
+        inputs = inference_session.get_inputs()
+        outputs = inference_session.get_outputs()
+        if invalid_contract == "audio":
+            inputs[0].shape = [1, P99_MINI_STEP_SAMPLES - 1]
+        elif invalid_contract == "probabilities":
+            outputs[0].shape = [7]
+        else:
+            next(arg for arg in outputs if arg.name == "new_state_cache").shape = [2, 2]
+        inference_session.get_inputs = Mock(return_value=inputs)
+        inference_session.get_outputs = Mock(return_value=outputs)
+        contract = "input" if invalid_contract == "audio" else "output"
+        with pytest.raises(RuntimeError, match=f"ONNX {contract} contract"):
+            P99MiniModel(inference_session)
+
+
+def test_p99_mini_stream_processes_only_complete_steps_and_uses_the_last_probability() -> (
+    None
+):
+    probability_steps = [
+        [0.99] * 7 + [0.36],
+        [0.99] * 7 + [0.8],
+        [0.99] * 7 + [0.7],
+        [0.99] * 7 + [0.7],
+    ]
+    inference_session = FakeMiniInferenceSession(probability_steps)
+    model = P99MiniModel(inference_session)
+    stream = P99MiniStream(model, 640)
+
+    first_pcm = pcm_amplitude(16384, P99_MINI_STEP_SAMPLES - 1)
+    stream.push(640, first_pcm)
+    assert stream.score is None
+    assert len(stream.pending_pcm) // 2 == P99_MINI_STEP_SAMPLES - 1
+    assert inference_session.audio_inputs == []
+    with pytest.raises(ValueError, match="must be contiguous"):
+        stream.push(640, b"")
+    with pytest.raises(ValueError, match="whole 16-bit samples"):
+        stream.push(stream.cursor_sample_index, b"\x00")
+
+    stream.push(
+        640 + P99_MINI_STEP_SAMPLES - 1,
+        pcm_amplitude(-32768, 1),
+    )
+    assert stream.score == pytest.approx(0.36)
+
+    remaining_pcm = pcm_amplitude(-32768, P99_MINI_STEP_SAMPLES * 2 + 17)
+    stream.push(640 + P99_MINI_STEP_SAMPLES, remaining_pcm)
+
+    assert stream.score == pytest.approx(0.7)
+    assert stream.score_sample_index == 640 + P99_MINI_STEP_SAMPLES * 3
+    assert len(stream.pending_pcm) // 2 == 17
+    assert [
+        float(state.flat[0]) for state in inference_session.state_inputs["state_audio"]
+    ] == [0.0, 1.0, 2.0]
+    assert [
+        float(state.flat[0]) for state in inference_session.state_inputs["state_cache"]
+    ] == [0.0, 2.0, 4.0]
+    assert inference_session.audio_inputs[0][0, 0] == pytest.approx(0.5)
+    assert inference_session.audio_inputs[0][0, -1] == pytest.approx(-1.0)
+    invalid_probability_stream = P99MiniStream(
+        P99MiniModel(FakeMiniInferenceSession([[float("nan")] * 8])),
+        30000,
+    )
+    with pytest.raises(RuntimeError, match="invalid probability"):
+        invalid_probability_stream.push(
+            30000, pcm_samples(False, P99_MINI_STEP_SAMPLES)
+        )
+
+
 def test_the_turn_detection_factory_rejects_a_minimum_speech_above_the_cap() -> None:
     stage = turn_detection_stage().model_dump()
     with pytest.raises(ValidationError):
@@ -596,14 +1246,23 @@ def test_the_turn_detection_factory_rejects_a_minimum_speech_above_the_cap() -> 
         )
 
 
-def test_server_vad_matches_standalone_vad_across_append_partitions() -> None:
-    pcm = pcm_frames([True] * 6 + [False] * 7 + [True] * 4 + [False] * 8)
-    total_samples = len(pcm) // 2
-    config = VADConfig(
-        prefix_padding_ms=0,
-        silence_duration_ms=160,
-        background_margin_db=None,
+@pytest.mark.parametrize(
+    "min_speech_duration_ms, frames_needed",
+    [(0, 1), (96, 3)],
+)
+def test_server_vad_matches_standalone_vad_across_append_partitions(
+    min_speech_duration_ms: int, frames_needed: int
+) -> None:
+    pcm = (
+        pcm_amplitude(12000, 6 * VAD_FRAME_SAMPLES)
+        + pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES)
+        + pcm_amplitude(3000, 4 * VAD_FRAME_SAMPLES)
+        + pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES)
+        + pcm_amplitude(8000, 4 * VAD_FRAME_SAMPLES)
+        + pcm_amplitude(0, 5 * VAD_FRAME_SAMPLES)
     )
+    total_samples = len(pcm) // 2
+    config = margin_vad_config(min_speech_duration_ms=min_speech_duration_ms)
     partitions = (
         (VAD_FRAME_SAMPLES,),
         (80 * 16,),
@@ -614,8 +1273,8 @@ def test_server_vad_matches_standalone_vad_across_append_partitions() -> None:
     expected = [
         (SPEECH_STARTED, 0),
         (SPEECH_STOPPED, 192),
-        (SPEECH_STARTED, 416),
-        (SPEECH_STOPPED, 544),
+        (SPEECH_STARTED, 640),
+        (SPEECH_STOPPED, 768),
     ]
 
     for partition_index, partition in enumerate(partitions):
@@ -657,8 +1316,23 @@ def test_server_vad_matches_standalone_vad_across_append_partitions() -> None:
             for chunk in standalone_outputs
         ]
         assert fused.boundaries() == expected
+        assert [
+            decision_sample
+            for event, _, decision_sample in authoritative_signature(fused.outputs)
+            if event == SPEECH_STARTED
+        ] == [
+            frames_needed * VAD_FRAME_SAMPLES,
+            (20 + frames_needed) * VAD_FRAME_SAMPLES,
+        ]
         assert standalone_boundaries == expected
         assert fused.model.scored_pcm == []
+        fused_reference_db = fused.session.detector_session.detector.reference_db
+        standalone_reference_db = standalone_hooks.sessions[
+            standalone_identity
+        ].detector.reference_db
+        expected_reference_db = 10 * np.log10((8000 / 32768.0) ** 2 + 1e-12)
+        assert fused_reference_db == pytest.approx(expected_reference_db)
+        assert standalone_reference_db == pytest.approx(expected_reference_db)
         standalone_hooks.close(standalone_identity)
 
 
@@ -731,28 +1405,63 @@ def test_client_vad_overrides_apply_without_changing_semantic_candidate_silence(
 def test_switching_a_held_semantic_pause_to_server_vad_waits_for_server_silence(
     resume_before_deadline: bool,
 ) -> None:
-    node = Node([0.85], eagerness="high")
-    node.frames(0, [True] * 29)
-    node.frames(928, [False] * 8)
+    node = Node(
+        [0.99, 0.85],
+        eagerness="high",
+        vad_config=margin_vad_config(),
+    )
+    detector = node.session.detector_session.detector
+    node.audio(0, pcm_amplitude(6000, 5 * VAD_FRAME_SAMPLES))
+    node.frames(160, [False] * 7)
+    previous_reference_db = detector.reference_db
+    assert previous_reference_db is not None
+    node.audio(384, pcm_amplitude(12000, 29 * VAD_FRAME_SAMPLES))
+    node.frames(1312, [False] * 8)
+    assert detector.utterance_frames == 29
+    assert detector.reference_db == previous_reference_db
     node.control(
         CONFIGURE,
         turn_detection={"type": SERVER_VAD, "silence_duration_ms": 800},
     )
-    assert node.boundaries() == [(SPEECH_STARTED, 0)]
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, 160),
+        (SPEECH_STARTED, 384),
+    ]
     assert node.session.is_open
 
     if resume_before_deadline:
-        node.frames(1184, [False, False, True])
-        assert node.boundaries() == [(SPEECH_STARTED, 0)]
+        node.frames(1568, [False, False])
+        node.audio(1632, pcm_amplitude(2000, VAD_FRAME_SAMPLES))
+        assert node.session.pause_start_ms is None
+        assert detector.utterance_frames == 30
+        assert detector.reference_db == previous_reference_db
+        assert node.boundaries() == [
+            (SPEECH_STARTED, 0),
+            (SPEECH_STOPPED, 160),
+            (SPEECH_STARTED, 384),
+        ]
         assert node.session.is_open
     else:
-        node.frames(1184, [False] * 16)
-        assert node.boundaries() == [(SPEECH_STARTED, 0)]
+        node.frames(1568, [False] * 16)
+        assert node.boundaries() == [
+            (SPEECH_STARTED, 0),
+            (SPEECH_STOPPED, 160),
+            (SPEECH_STARTED, 384),
+        ]
         assert node.session.is_open
-        node.frames(1696, [False])
-        assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 928)]
+        node.frames(2080, [False])
+        assert node.boundaries() == [
+            (SPEECH_STARTED, 0),
+            (SPEECH_STOPPED, 160),
+            (SPEECH_STARTED, 384),
+            (SPEECH_STOPPED, 1312),
+        ]
         assert not node.session.is_open
-    assert len(node.model.scored_seconds) == 1
+        expected_reference_db = 10 * np.log10((12000 / 32768.0) ** 2 + 1e-12)
+        assert detector.reference_db == pytest.approx(expected_reference_db)
+        assert detector.utterance_frames == 0
+    assert len(node.model.scored_seconds) == 2
 
 
 def test_eagerness_update_reuses_a_held_pause_score_until_the_next_audio() -> None:
@@ -790,12 +1499,23 @@ def test_switching_server_back_to_semantic_reuses_the_inherited_pause_score() ->
 def test_manual_mode_preserves_an_open_turn_until_commit_and_reenable_is_causal() -> (
     None
 ):
-    node = Node([0.99], eagerness="high")
+    node = Node(
+        [0.99],
+        eagerness="high",
+        vad_config=margin_vad_config(),
+    )
+    detector = node.session.detector_session.detector
     first_pcm = pcm_frames([True] * 5)
-    manual_pcm = pcm_samples(False, 20 * 16)
+    manual_pcm = pcm_amplitude(24000, 2 * VAD_FRAME_SAMPLES)
     node.audio(0, first_pcm)
+    assert detector.utterance_frames == 5
+    assert detector.reference_db is None
+    initial_power = detector.utterance_power
     node.control(CONFIGURE, turn_detection=None)
     node.audio(160, manual_pcm)
+    assert detector.utterance_frames == 5
+    assert detector.utterance_power == initial_power
+    assert detector.reference_db is None
     assert node.boundaries() == [(SPEECH_STARTED, 0)]
     assert node.session.is_open
 
@@ -813,6 +1533,11 @@ def test_manual_mode_preserves_an_open_turn_until_commit_and_reenable_is_causal(
     previous_outputs = len(node.outputs)
     node.control(COMMIT)
     assert not node.session.is_open
+    assert detector.utterance_frames == 0
+    assert detector.utterance_power == 0.0
+    expected_reference_db = 10 * np.log10((12000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(expected_reference_db)
+    assert node.boundaries() == [(SPEECH_STARTED, 0)]
     assert [
         action
         for chunk in node.outputs[previous_outputs:]
@@ -823,9 +1548,6 @@ def test_manual_mode_preserves_an_open_turn_until_commit_and_reenable_is_causal(
     assert len(commit_outputs) == 1
     assert commit_outputs[0].format == SESSION_CONTROL_INTERNAL
     node.control(CONFIGURE, turn_detection={"type": SEMANTIC_VAD, "eagerness": "high"})
-    node.frames(1000, [True] * 5)
-    node.frames(1160, [False] * 5)
-    node.frames(1320, [False, False])
     configure_outputs = [
         chunk for chunk in node.outputs if control_type(chunk) == CONFIGURE
     ]
@@ -839,10 +1561,17 @@ def test_manual_mode_preserves_an_open_turn_until_commit_and_reenable_is_causal(
         False,
         True,
     ]
+    node.audio(1000, pcm_amplitude(3000, 5 * VAD_FRAME_SAMPLES))
+    assert not node.session.is_open
+    assert detector.utterance_frames == 0
+    assert node.boundaries() == [(SPEECH_STARTED, 0)]
+    node.audio(1160, pcm_amplitude(12000, 5 * VAD_FRAME_SAMPLES))
+    assert detector.utterance_frames == 5
+    node.audio(1320, pcm_amplitude(0, 7 * VAD_FRAME_SAMPLES))
     assert node.boundaries() == [
         (SPEECH_STARTED, 0),
         (SPEECH_STARTED, 1000),
-        (SPEECH_STOPPED, 1160),
+        (SPEECH_STOPPED, 1320),
     ]
 
 
@@ -850,10 +1579,16 @@ def test_manual_eos_flushes_pcm_without_an_automatic_speech_stop() -> None:
     node = Node([0.99], eagerness="high")
     first_pcm = pcm_frames([True] * 5)
     manual_pcm = pcm_samples(False, 20 * 16)
+    detector = node.session.detector_session.detector
     node.audio(0, first_pcm)
     node.control(CONFIGURE, turn_detection=None)
     node.audio(160, manual_pcm, eos=True)
     assert node.boundaries() == [(SPEECH_STARTED, 0)]
+    assert not node.session.is_open
+    assert detector.utterance_frames == 0
+    assert detector.utterance_power == 0.0
+    expected_reference_db = 10 * np.log10((12000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(expected_reference_db)
     eos_markers = [chunk for chunk in node.outputs if chunk.eos]
     assert len(eos_markers) == 1
     assert eos_markers[0].modality == AUDIO and eos_markers[0].payload == b""
@@ -878,15 +1613,134 @@ def test_manual_eos_flushes_pcm_without_an_automatic_speech_stop() -> None:
 def test_reenabling_detection_while_a_manual_turn_is_open_suppresses_duplicate_start() -> (
     None
 ):
-    node = Node([0.99], eagerness="high")
-    node.frames(0, [True] * 5)
+    node = Node(
+        [0.99, 0.99],
+        eagerness="high",
+        vad_config=margin_vad_config(),
+    )
+    detector = node.session.detector_session.detector
+    node.audio(0, pcm_amplitude(6000, 5 * VAD_FRAME_SAMPLES))
+    node.frames(160, [False] * 7)
+    previous_reference_db = detector.reference_db
+    assert previous_reference_db is not None
+    node.audio(384, pcm_amplitude(12000, 5 * VAD_FRAME_SAMPLES))
+    assert detector.utterance_frames == 5
     node.control(CONFIGURE, turn_detection=None)
     node.control(CONFIGURE, turn_detection={"type": SEMANTIC_VAD, "eagerness": "high"})
-    node.frames(1000, [True] * 5)
-    assert node.boundaries() == [(SPEECH_STARTED, 0)]
+    node.audio(1000, pcm_amplitude(2000, 5 * VAD_FRAME_SAMPLES))
+    assert detector.utterance_frames == 10
+    assert detector.reference_db == previous_reference_db
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, 160),
+        (SPEECH_STARTED, 384),
+    ]
     node.frames(1160, [False] * 5)
     node.frames(1320, [False, False])
-    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 1160)]
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, 160),
+        (SPEECH_STARTED, 384),
+        (SPEECH_STOPPED, 1160),
+    ]
+    expected_power = ((12000 / 32768.0) ** 2 + (2000 / 32768.0) ** 2) / 2
+    assert detector.reference_db == pytest.approx(10 * np.log10(expected_power + 1e-12))
+
+
+@pytest.mark.parametrize(
+    ("mode", "prior_pause_frames", "stop_frames"),
+    [(SEMANTIC_VAD, 5, 7), (SERVER_VAD, 0, 10)],
+)
+def test_silence_after_reenabling_detection_ends_the_open_turn(
+    mode: str, prior_pause_frames: int, stop_frames: int
+) -> None:
+    """Silence after manual mode used to leave the recognizer waiting for more speech."""
+    node = Node(
+        [0.0, 0.99],
+        eagerness="high",
+        vad_config=margin_vad_config(min_speech_duration_ms=96),
+    )
+    before = pcm_frames([True] * 5 + [False] * prior_pause_frames)
+    manual = pcm_amplitude(24000, 2 * VAD_FRAME_SAMPLES)
+    node.audio(0, before)
+    node.control(CONFIGURE, turn_detection=None)
+    node.audio(160 + prior_pause_frames * 32, manual)
+    node.control(CONFIGURE, turn_detection={"type": mode, "silence_duration_ms": 320})
+
+    silence = pcm_frames([False] * stop_frames)
+    node.audio(1000, silence + pcm_frames([False]))
+
+    assert node.boundaries() == [(SPEECH_STARTED, 0), (SPEECH_STOPPED, 1000)]
+    assert completed_utterances(node.outputs) == [before + manual + silence]
+    assert node.model.scored_pcm == (
+        [before, before + manual + pcm_frames([False] * 5)]
+        if mode == SEMANTIC_VAD
+        else []
+    )
+
+
+def test_mini_closes_open_turn_on_silence_after_manual_to_semantic_reenable() -> None:
+    node, inference_session = mini_node(
+        [[0.1] * 8 for _ in range(20)],
+        vad_config=margin_vad_config(min_speech_duration_ms=96),
+        tentative_barge_in=True,
+    )
+    detector = node.session.detector_session.detector
+    before = pcm_frames([True] * 5 + [False] * 5)
+    manual = pcm_amplitude(24000, 2 * VAD_FRAME_SAMPLES)
+    manual_silence = pcm_frames([False] * 38)
+
+    node.audio(0, before)
+    assert node.session.is_open
+    assert node.session.pause_start_ms == 160
+    node.control(CONFIGURE, turn_detection=None)
+    assert node.session.is_open
+    assert node.session.mini_stream is None
+    inference_calls_before_manual_audio = len(inference_session.audio_inputs)
+    node.audio(320, manual)
+    node.audio(384, manual_silence)
+    assert node.session.is_open
+    assert len(inference_session.audio_inputs) == inference_calls_before_manual_audio
+
+    node.control(
+        CONFIGURE,
+        turn_detection={"type": SEMANTIC_VAD, "silence_duration_ms": 320},
+    )
+    auto_start_ms = 2000
+    node.audio(
+        auto_start_ms,
+        pcm_frames([False] * 37),
+    )
+
+    assert node.session.is_open
+    assert node.session.pause_start_ms == auto_start_ms
+    assert node.session.required_silence_ms == 1200
+    mini_stream = node.session.mini_stream
+    assert mini_stream is not None
+    assert mini_stream.score == pytest.approx(0.1)
+    assert detector.reference_db is None
+
+    frame_rounded_deadline_ms = auto_start_ms + 38 * 32
+    node.audio(frame_rounded_deadline_ms - 32, pcm_frames([False]))
+
+    assert not node.session.is_open
+    assert node.session.mini_stream is None
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, auto_start_ms),
+    ]
+    assert [
+        chunk.payload[SPEECH_ID]
+        for chunk in node.outputs
+        if control_type(chunk) == SPEECH_STARTED
+    ] == [1]
+    assert completed_utterances(node.outputs) == [
+        before + manual + manual_silence + pcm_frames([False] * 38)
+    ]
+    expected_reference_db = 10 * np.log10((12000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(expected_reference_db)
+    assert detector.utterance_frames == 0
+    assert detector.utterance_power == 0.0
 
 
 def test_manual_enable_uses_real_vad_and_a_new_nonzero_origin() -> None:
@@ -909,24 +1763,50 @@ def test_eos_closes_active_semantic_turns_once(
     eos_state: str, expected: list[tuple[str, float]]
 ) -> None:
     node = Node([0.99], eagerness="high")
+    detector = node.session.detector_session.detector
     node.frames(0, [True] * 5)
     if eos_state == "speaking":
+        reference_before_eos = detector.reference_db
         node.audio(160, b"", eos=True)
     elif eos_state == "held_pause":
         node.frames(160, [False] * 5)
+        reference_before_eos = detector.reference_db
         node.audio(320, b"", eos=True)
     else:
         node.frames(160, [False] * 5)
         node.frames(320, [False, False, False, False, False, False, False])
+        reference_before_eos = detector.reference_db
         node.audio(544, b"", eos=True)
     assert node.boundaries() == expected
+    assert not node.session.is_open
+    assert detector.utterance_frames == 0
+    assert detector.utterance_power == 0.0
+    expected_reference_db = 10 * np.log10((12000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(expected_reference_db)
+    if eos_state == "regular_stop":
+        assert reference_before_eos == pytest.approx(expected_reference_db)
+    else:
+        assert reference_before_eos is None
 
 
 def test_commit_resets_origin_progress_and_semantic_history() -> None:
-    node = Node([0.99], eagerness="high")
+    node = Node(
+        [0.99],
+        eagerness="high",
+        vad_config=margin_vad_config(),
+    )
     node.frames(400, [True] * 5)
     node.control(COMMIT)
-    node.frames(10000, [True] * 5)
+    detector = node.session.detector_session.detector
+    expected_reference_db = 10 * np.log10((12000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(expected_reference_db)
+    assert not node.session.is_open
+    assert not node.session.audio_history
+    assert node.session.audio_received_sample_count == 0
+    assert node.session.detector_session.origin_ms is None
+    node.audio(10000, pcm_amplitude(3000, 5 * VAD_FRAME_SAMPLES))
+    assert node.boundaries() == [(SPEECH_STARTED, 400)]
+    node.audio(10160, pcm_amplitude(12000, 5 * VAD_FRAME_SAMPLES))
     assert node.boundaries() == [(SPEECH_STARTED, 400), (SPEECH_STARTED, 10000)]
     assert node.model.scored_seconds == []
 
@@ -937,6 +1817,37 @@ def test_contiguity_uses_integer_sample_positions_and_rejects_real_gaps() -> Non
     node.audio(400.1625, pcm_samples(True, 1))
     with pytest.raises(ValueError, match="requires contiguous PCM"):
         node.audio(400.3, pcm_samples(True, 1))
+
+
+def test_server_vad_commit_discards_unfinished_power_and_preserves_reference() -> None:
+    node = Node(
+        mode=SERVER_VAD,
+        vad_config=margin_vad_config(),
+    )
+    detector = node.session.detector_session.detector
+    node.audio(0, pcm_amplitude(6000, 5 * VAD_FRAME_SAMPLES))
+    node.frames(160, [False] * 5)
+    previous_reference_db = detector.reference_db
+    assert previous_reference_db is not None
+    node.audio(320, pcm_amplitude(12000, 5 * VAD_FRAME_SAMPLES))
+    assert detector.utterance_frames == 5
+    assert node.session.is_open
+    output_count = len(node.outputs)
+
+    node.control(COMMIT)
+
+    assert detector.reference_db == previous_reference_db
+    assert detector.utterance_frames == 0
+    assert detector.utterance_power == 0.0
+    assert detector.samples_consumed == 0
+    assert node.session.detector_session.origin_ms is None
+    assert not node.session.is_open
+    assert [control_type(chunk) for chunk in node.outputs[output_count:]] == [COMMIT]
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, 160),
+        (SPEECH_STARTED, 320),
+    ]
 
 
 def test_interleaved_sessions_have_independent_vad_and_turn_state() -> None:
@@ -955,6 +1866,55 @@ def test_interleaved_sessions_have_independent_vad_and_turn_state() -> None:
     assert first.boundaries() == [(SPEECH_STARTED, 0)]
     assert second.boundaries() == [(SPEECH_STARTED, 500)]
     assert first.session is not second.session
+
+
+def test_interleaved_mini_sessions_share_the_model_without_state_contamination() -> (
+    None
+):
+    inference_session = FakeMiniInferenceSession(
+        [[score] * 8 for score in (0.1, 0.2, 0.3, 0.4)]
+    )
+    mini_model = P99MiniModel(inference_session)
+    hooks = TurnDetectionHooks(
+        None,
+        "high",
+        VADConfig(
+            prefix_padding_ms=0,
+            silence_duration_ms=160,
+            background_margin_db=None,
+        ),
+        SileroSpeechDetector,
+        mini_model=mini_model,
+    )
+    first = Node(hooks=hooks, identity=SessionIdentity("first-mini"))
+    second = Node(hooks=hooks, identity=SessionIdentity("second-mini"))
+
+    first.frames(0, [True] * 5)
+    second.audio(500, pcm_amplitude(-24000, 5 * VAD_FRAME_SAMPLES))
+    first.frames(160, [True] * 5)
+    second.audio(660, pcm_amplitude(-24000, 5 * VAD_FRAME_SAMPLES))
+
+    first_stream = first.session.mini_stream
+    second_stream = second.session.mini_stream
+    assert first_stream is not None
+    assert second_stream is not None
+    assert first_stream is not second_stream
+    assert first_stream.model is mini_model
+    assert second_stream.model is mini_model
+    assert [
+        float(state.flat[0]) for state in inference_session.state_inputs["state_audio"]
+    ] == [0.0, 0.0, 1.0, 1.0]
+    assert [
+        float(state.flat[0]) for state in inference_session.state_inputs["state_cache"]
+    ] == [0.0, 0.0, 2.0, 2.0]
+    assert inference_session.audio_inputs[0][0, 0] > 0
+    assert inference_session.audio_inputs[1][0, 0] < 0
+    assert inference_session.audio_inputs[2][0, 0] > 0
+    assert inference_session.audio_inputs[3][0, 0] < 0
+    assert first_stream.score_sample_index == 5120
+    assert second_stream.score_sample_index == 13120
+    assert first_stream.score == pytest.approx(0.3)
+    assert second_stream.score == pytest.approx(0.4)
 
 
 @pytest.mark.parametrize("entry_point", ["audio-session", "cascade"])
@@ -1037,6 +1997,7 @@ def test_profiles_keep_their_fused_and_standalone_vad_defaults() -> None:
     assert semantic.session_ports().output is not None
     assert semantic.session_ports().output.format != PCM16
     assert semantic.stage_named("turn_detection").factory.silence_duration_ms == 160
+    assert semantic.stage_named("turn_detection").factory.eou_backend == "smart_turn"
     assert semantic.stage_named("turn_detection").factory.background_margin_db == 6.0
 
     server = ConfigManager.from_file(SERVER_PROFILE_PATH).config
