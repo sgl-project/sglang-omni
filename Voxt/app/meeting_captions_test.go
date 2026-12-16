@@ -434,11 +434,13 @@ func TestCaptionBandSameLinesSameHeight(t *testing.T) {
 	short, _ := band("做总结。", "make a summary")
 	const text, translation = "哎，哦哦，是小吴也上线了。是是另外一个吧，应该是日本的那位小伙伴吧。", "Ah, oh, Xiao Wu has also gone online. Is that another one? Should be the Japanese buddy."
 	long, tt := band(text, translation)
-	if long.Layout != short.Layout {
-		t.Fatalf("one line each: %+v, then %+v", short.Layout, long.Layout)
-	}
 	top, _ := tt.Find(text)
 	bottom, _ := tt.Find(translation)
+	// Where the fonts show each line on one (the Mac's), the bands match.
+	_, one := ui.ShapeText("x", ui.Font{Size: captionFull.translation}, 0).Size()
+	if bottom.H < 1.5*one && long.Layout != short.Layout {
+		t.Fatalf("one line each: %+v, then %+v", short.Layout, long.Layout)
+	}
 	if gap := float32(long.Layout.Height) - (bottom.Y + bottom.H); gap > float32(layout.Pad+captionPadY+2) {
 		t.Fatalf("%.0f px under the translation in a %d px band", gap, long.Layout.Height)
 	}
