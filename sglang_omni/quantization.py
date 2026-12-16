@@ -32,6 +32,18 @@ _STAGE_PREFIX_BY_ARCH: dict[str, str] = {
     "Qwen3OmniThinkerForCausalLM": "thinker.",
     "Qwen3ASRForConditionalGeneration": "thinker.",
     "Qwen3OmniTalker": "talker.",
+    "MiniCPMOTalkerForCausalLM": "tts.",
+}
+
+# A stage whose checkpoint prefix names modules it loads under a different
+# runtime root maps that root here, so quant configs written against
+# checkpoint names keep excluding them. The MiniCPM-o talker's loader strips
+# the checkpoint's tts. prefix and feeds the decoder weights to a Llama tree
+# (tts.model.* -> model.*), and SGLang's layer stack registers the decoder
+# layers under that stripped model. root, so the exclusion must name "model"
+# for the dispatch to skip the talker's bf16 decoder.
+_STAGE_RUNTIME_ROOT_BY_ARCH: dict[str, str] = {
+    "MiniCPMOTalkerForCausalLM": "model",
 }
 
 __all__ = [
@@ -42,6 +54,8 @@ __all__ = [
     "get_weight_preprocessor",
     "needs_quant_config_normalization",
     "normalize_quant_config",
+    "normalize_stage_module_exclusions",
+    "rewrite_stage_module_exclusions",
 ]
 
 
@@ -322,6 +336,84 @@ def resolve_stage_prefix(hf_config: PretrainedConfig) -> str | None:
     else:
         pass
     return _STAGE_PREFIX_BY_ARCH.get(architectures[0])
+
+
+def normalize_stage_module_exclusions(
+    quant_config: dict[str, object],
+    stage_prefix: str,
+    runtime_root: str,
+) -> bool:
+    """Rewrite `modules_to_not_convert` entries naming the stage's checkpoint
+    prefix as the runtime root the stage loads them under.
+
+    An exclusion lists checkpoint module names, but SGLang matches the
+    exclusion list against runtime module names, so a stage that loads
+    prefix-prefixed weights under another root silently quantizes them. Returns
+    whether the list changed; the rewrite mutates the engine's own quant
+    config in place, drops nothing but repeated entries, and is idempotent - a
+    second call finds the prefix already rewritten and returns False.
+
+    Only the exact stage prefix, bare (`tts`) or dotted (`tts.`), is rewritten;
+    the real MiniCPM-o AWQ checkpoint lists the talker exactly that way. A
+    nested entry such as `tts.model` is deliberately left alone: the rewrite is
+    a stage-level boundary, not a prefix mapping, so a checkpoint that names
+    nested talker modules needs its exclusion list fixed at the source. The
+    rewrite also touches only the `modules_to_not_convert` key - a quant method
+    that records its exclusions under a different key is out of scope.
+    """
+    entries = quant_config.get("modules_to_not_convert")
+    if not isinstance(entries, list):
+        return False
+    else:
+        pass
+    bare_prefix = stage_prefix.rstrip(".")
+    normalized: list[object] = []
+    for entry in entries:
+        rewritten = runtime_root if entry in (bare_prefix, stage_prefix) else entry
+        if rewritten not in normalized:
+            normalized.append(rewritten)
+        else:
+            pass
+    if normalized == entries:
+        return False
+    else:
+        pass
+    quant_config["modules_to_not_convert"] = normalized
+    return True
+
+
+def rewrite_stage_module_exclusions(model_config: ModelConfig) -> bool:
+    """Apply the stage's module-exclusion rewrite to its writable quant config."""
+    hf_config = getattr(model_config, "hf_config", None)
+    if hf_config is None:
+        return False
+    else:
+        pass
+
+    stage_prefix = resolve_stage_prefix(hf_config)
+    runtime_root = _STAGE_RUNTIME_ROOT_BY_ARCH.get(
+        (getattr(hf_config, "architectures", None) or [""])[0]
+    )
+    if not stage_prefix or not runtime_root:
+        return False
+    else:
+        pass
+
+    loaded = load_writable_quant_config(hf_config)
+    if loaded is None:
+        return False
+    else:
+        pass
+    owner, metadata_key, quant_config, needs_writeback = loaded
+    if not normalize_stage_module_exclusions(quant_config, stage_prefix, runtime_root):
+        return False
+    else:
+        pass
+    if needs_writeback:
+        setattr(owner, metadata_key, quant_config)
+    else:
+        pass
+    return True
 
 
 def normalize_quant_config(model_config: ModelConfig) -> None:
