@@ -146,22 +146,28 @@ def build_stage_groups(
         for stage in stages_cfg
     }
     stream_receivers: set[str] = set()
+    # Logical stage name -> the limit it applies per stream target.
+    stream_chunk_limits: dict[str, dict[str, int]] = {}
     # Logical stage name -> the logical source stages that limit the chunks they send it.
     stream_consumption_sources: dict[str, set[str]] = {}
+    unlimited_replicated_edges: set[tuple[str, str]] = set()
     for scfg in stages_cfg:
         for target in scfg.stream_to:
             stream_receivers.update(replica_topology.instances(target))
         source_name, _ = parse_replica_instance_name(scfg.name)
         for target, max_chunks in scfg.max_unconsumed_stream_chunks.items():
-            if max_chunks == 0:
+            if max_chunks == 0 or (source_name, target) in unlimited_replicated_edges:
                 pass
             elif replica_topology.is_replicated(source_name) or (
                 replica_topology.is_replicated(target)
             ):
-                raise ValueError(
-                    f"Stage {source_name!r} cannot set max_unconsumed_stream_chunks for {target!r}: a replicated stage on either end is not supported"
+                # note (Minyi Tang): any GPU process can be replicated at launch, so a limit a model ships steps aside there; raising would fail a launch that works without the limit.
+                unlimited_replicated_edges.add((source_name, target))
+                logger.warning(
+                    f"Stage {source_name!r} does not limit the stream chunks it sends {target!r}: max_unconsumed_stream_chunks does not cover a replicated stage, so this edge runs as it does without a limit"
                 )
             else:
+                stream_chunk_limits.setdefault(source_name, {})[target] = max_chunks
                 stream_consumption_sources.setdefault(target, set()).add(source_name)
     stage_cfg_by_name = {stage.name: stage for stage in stages_cfg}
 
@@ -223,13 +229,9 @@ def build_stage_groups(
             stage_endpoints=stage_endpoints,
             rank_endpoints=rank_endpoints,
             stream_targets=list(stage_cfg.stream_to),
-            max_unconsumed_stream_chunks={
-                target: max_chunks
-                for target, max_chunks in (
-                    stage_cfg.max_unconsumed_stream_chunks.items()
-                )
-                if max_chunks > 0
-            },
+            max_unconsumed_stream_chunks=dict(
+                stream_chunk_limits.get(logical_stage_name, {})
+            ),
             stream_consumption_sources=set(
                 stream_consumption_sources.get(logical_stage_name, set())
             ),
