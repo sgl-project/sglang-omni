@@ -58,6 +58,7 @@ func (a *app) rebuildMeetingOverlay() {
 		a.meetOvView.Frame = settings.CardFrame{}
 	}
 	a.meetOvView.CaptionHover = snap.Presenting && a.meetOvUI.captionHover
+	a.meetOvView.CaptionFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	if a.meetOvResize.edges != 0 {
 		a.meetOvView.Frame = a.meetOvResize.frame
 	}

@@ -259,7 +259,7 @@ func TestCaptionBandFitsItsCaption(t *testing.T) {
 	a.meetSnap.Captions = append(a.meetSnap.Captions, meeting.Caption{ID: "2", Text: "Short.", Translation: "短。"})
 	a.syncMeetingOverlay()
 	short := a.meetingOverlayModel().Layout.Height
-	if want := captionBandHeight(a.meetOvView.Rows, captionDefaultW, captionFull) + 2*layout.Pad; short >= tall || short != want {
+	if want := captionBandHeight(a.meetOvView.Rows, captionDefaultW, captionFull, a.meetOvView.CaptionFont) + 2*layout.Pad; short >= tall || short != want {
 		t.Fatalf("a short caption after a long one: %d high, want %d (long %d)", short, want, tall)
 	}
 }
@@ -279,7 +279,7 @@ func TestCaptionBandResizesFromItsEdges(t *testing.T) {
 		t.Fatalf("dragged by -200x60: %+v, from %+v", after, before)
 	}
 	a.resizeMeetingCard(cardEdgeTop, 0, 5000)
-	if l := a.meetingOverlayModel().Layout; l.Height != captionBandHeight(a.meetOvView.Rows, after.Width-2*layout.Pad, captionFull)+2*layout.Pad {
+	if l := a.meetingOverlayModel().Layout; l.Height != captionBandHeight(a.meetOvView.Rows, after.Width-2*layout.Pad, captionFull, a.meetOvView.CaptionFont)+2*layout.Pad {
 		t.Fatalf("dragged past the smallest: %+v", l)
 	}
 }
@@ -414,4 +414,35 @@ func TestCaptionBandKeepsItsButtonsInSight(t *testing.T) {
 	tt = ui.NewTester(b.meetingOverlayView, model.Layout.Width, model.Layout.Height)
 	frames(tt)
 	inside(tt, model, "Keep recording", "Cancel meeting")
+}
+
+// 12-16 on a real Chinese meeting: two captions of one line each, source
+// and translation, gave bands of different heights, the longer one with an
+// empty line, because the height was a guess from the characters. The band
+// is the same for the same lines, and its text fills it.
+func TestCaptionBandSameLinesSameHeight(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	band := func(text, translation string) (meetingOverlayModel, *ui.Tester) {
+		a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true, Translate: "en",
+			Captions: []meeting.Caption{{ID: "1", Text: text, Translation: translation}}}
+		a.syncMeetingOverlay()
+		model := a.meetingOverlayModel()
+		tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
+		frames(tt)
+		return model, tt
+	}
+	short, _ := band("做总结。", "make a summary")
+	const text, translation = "哎，哦哦，是小吴也上线了。是是另外一个吧，应该是日本的那位小伙伴吧。", "Ah, oh, Xiao Wu has also gone online. Is that another one? Should be the Japanese buddy."
+	long, tt := band(text, translation)
+	if long.Layout != short.Layout {
+		t.Fatalf("one line each: %+v, then %+v", short.Layout, long.Layout)
+	}
+	top, _ := tt.Find(text)
+	bottom, _ := tt.Find(translation)
+	if gap := float32(long.Layout.Height) - (bottom.Y + bottom.H); gap > float32(layout.Pad+captionPadY+2) {
+		t.Fatalf("%.0f px under the translation in a %d px band", gap, long.Layout.Height)
+	}
+	if top.H == 0 || bottom.H == 0 {
+		t.Fatalf("text not shown: %+v %+v", top, bottom)
+	}
 }

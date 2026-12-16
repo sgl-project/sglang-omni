@@ -5,6 +5,8 @@ import (
 	"math"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
@@ -143,18 +145,23 @@ func captionBandWidth(state meetingOverlayViewState) (int, captionType) {
 	return cmp.Or(state.Frame.W, captionDefaultW), captionFull
 }
 
-// captionBandHeight fits the newest pair's lines as they wrap at width.
-func captionBandHeight(rows []meetingOverlayTranscriptRow, width int, size captionType) int {
+// captionBandHeight fits the newest pair's lines as they wrap at width,
+// shaped in the band's font: the band takes the same height for the same
+// lines (an estimate counted a long line twice, 12-16).
+func captionBandHeight(rows []meetingOverlayTranscriptRow, width int, size captionType, font string) int {
 	text := float32(width - 2*size.padX)
-	height := float32(0)
+	lines := func(s string, size float32, weight int) float32 {
+		_, h := ui.ShapeText(s, ui.Font{Family: font, Size: size, Weight: weight}, text).Size()
+		return h
+	}
+	var height float32
 	if len(rows) == 0 {
-		_, height = guessText(ovSized{"Listening…", layout.CardTextSize, 0, text, ""})
+		height = lines(i18n.T("Listening…"), layout.CardTextSize, 0)
 	} else {
 		row := rows[len(rows)-1]
-		_, height = guessText(ovSized{row.Text, size.source, 600, text, ""})
+		height = lines(row.Text, size.source, readingWeight(font, 600))
 		if row.Translation != "" && row.Translation != row.Text {
-			_, translation := guessText(ovSized{row.Translation, size.translation, 0, text, ""})
-			height += captionLineGap + translation
+			height += captionLineGap + lines(row.Translation, size.translation, 0)
 		}
 	}
 	return int(math.Ceil(float64(height))) + 2*captionPadY
@@ -210,7 +217,7 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 	if meetingCaptionsShown(state) {
 		model.Captions = true
 		width, size := captionBandWidth(state)
-		height := captionBandHeight(state.Rows, width, size)
+		height := captionBandHeight(state.Rows, width, size, state.CaptionFont)
 		if !state.Collapsed { // a dragged height holds, the captions centred in it
 			height = max(height, state.Frame.H)
 		}
