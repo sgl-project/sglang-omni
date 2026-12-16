@@ -93,12 +93,18 @@ func (m *Manager) NoteRendered(id string) {
 }
 
 // SetSpeechLang is the meeting's spoken language changed while it records:
-// its streams reopen with it (Live.LangNow).
+// its streams reopen with it (Live.LangNow). Captions only: an ordinary
+// meeting keeps the language it started with.
 func (m *Manager) SetSpeechLang(lang string) {
 	m.mu.Lock()
-	m.speechLang, m.speechLangSet = lang, true
+	if m.captions != nil {
+		m.speechLang, m.speechLangSet = lang, true
+	}
 	m.mu.Unlock()
 }
+
+// SpokenLang is spokenLang, for tests outside the package.
+func (m *Manager) SpokenLang(fallback string) string { return m.spokenLang(fallback) }
 
 // spokenLang is SetSpeechLang's language once set, else fallback (the track's own).
 func (m *Manager) spokenLang(fallback string) string {

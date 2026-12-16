@@ -143,3 +143,16 @@ func (m *Manager) startCaptionWork(ctx context.Context, req StartRequest, id str
 	go m.logCaptionDiag(ctx, id)
 	return nil
 }
+
+// resumeContextLocked is the context Resume starts the tracks in. Pause
+// stopped the tracks, not the caption worker: captions keep their context;
+// an ordinary meeting gets a new one, as before captions.
+func (m *Manager) resumeContextLocked() context.Context {
+	if m.captions != nil {
+		return m.runCtx
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.runCtx = runCtx
+	return runCtx
+}

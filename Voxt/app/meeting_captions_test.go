@@ -25,7 +25,7 @@ func TestPresentationStartsWithCaptions(t *testing.T) {
 	if s.prefs.Features.Meeting.PresentationSeconds != 5 {
 		t.Fatal("presentation setting was not saved")
 	}
-	s.startMeeting()
+	s.startCaptions()
 	s.pump("a bilingual caption", func() bool {
 		if len(s.meetOvView.Rows) == 0 {
 			return false
@@ -188,7 +188,7 @@ func TestPresentationChangesLanguageInTheCard(t *testing.T) {
 func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
 	stored := store.Meeting{ID: "a", Status: store.MeetingRecording, Mode: store.MeetingModeRecording}
 	input := meetingsViewStateInput{List: []store.Meeting{stored},
-		Live: meeting.Snapshot{ID: "a", State: meeting.StateRecording, Mode: meeting.ModeSubtitles}}
+		Live: meeting.Snapshot{ID: "a", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true}}
 	var row *meetingRowViewState
 	for _, item := range buildMeetingsViewState(i18n.NewTranslator("en"), input).Items {
 		if item.Meeting != nil {
@@ -198,6 +198,37 @@ func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
 	if row == nil || row.ModeCode != string(store.MeetingModeSubtitles) || row.Snippet != "System audio only" {
 		t.Fatalf("list row: %+v", row)
 	}
+}
+
+// Start meeting is as before captions, whatever the caption length: no
+// captions, its language kept when Settings changes midway, and the list
+// row keeps the mode it started in.
+func TestStartMeetingIsUnchangedByCaptions(t *testing.T) {
+	const raw = "um welcome everyone"
+	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
+		m := &p.Features.Meeting
+		m.Mode, m.TranslateTarget, m.PresentationSeconds = "recording", "zh-Hans", 5
+		m.NoFinalPass, m.NoAutoSummary = true, true
+	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: raw, final: raw}}, &fakeChat{}))
+	s.startMeeting()
+	s.pump("a meeting", func() bool { return s.meetSnap.State == meeting.StateRecording && len(s.meetSnap.Segments) > 0 })
+	if s.meetSnap.Presenting || s.meetSnap.Translate != "" {
+		t.Fatalf("Start meeting started captions: %+v", s.meetSnap)
+	}
+	s.setMeetingLanguage("zh")
+	if got := s.meetMgr.SpokenLang("en"); got != "en" {
+		t.Fatalf("the meeting under way took the new language %q", got)
+	}
+	stored := store.Meeting{ID: s.meetSnap.ID, Status: store.MeetingRecording, Mode: store.MeetingModeRecording}
+	live := s.meetSnap
+	live.Mode = meeting.ModeSubtitles
+	for _, item := range buildMeetingsViewState(i18n.NewTranslator("en"), meetingsViewStateInput{List: []store.Meeting{stored}, Live: live}).Items {
+		if item.Meeting != nil && item.Meeting.ModeCode != string(store.MeetingModeRecording) {
+			t.Fatalf("the list row changed mode to %s", item.Meeting.ModeCode)
+		}
+	}
+	s.meetingFinish()
+	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
 
 // 12-15: captions had no entry of their own: Start captions opens a

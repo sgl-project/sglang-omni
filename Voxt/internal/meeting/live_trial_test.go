@@ -13,7 +13,7 @@ import (
 func TestLiveReopensAnEndedStream(t *testing.T) {
 	fs := &liveFakeStreamer{}
 	clk := &tickingClock{t: time.Unix(0, 0)}
-	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), ReopenEnded: true}
 	ctx := context.Background()
 	if err := live.Open(ctx); err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestFileTrackFollowsSpokenLanguageChange(t *testing.T) {
 func TestLiveWaitsBeforeReopeningAStreamThatEndsAtOnce(t *testing.T) {
 	fs := &liveFakeStreamer{endAll: true}
 	clk := &tickingClock{t: time.Unix(0, 0)}
-	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), ReopenEnded: true}
 	ctx := context.Background()
 	if err := live.Open(ctx); err != nil {
 		t.Fatal(err)
@@ -164,5 +164,26 @@ func TestLiveAutomaticForgetsTheLastLanguage(t *testing.T) {
 	defer fs.mu.Unlock()
 	if last := fs.reqs[len(fs.reqs)-1]; len(fs.reqs) < 2 || last.Lang != "" {
 		t.Fatalf("streams opened with %+v, want the last to detect", fs.reqs)
+	}
+}
+
+// An ordinary meeting is as before captions: its ended stream is not
+// opened again (ReopenEnded is the captions' only).
+func TestLiveOrdinaryMeetingKeepsItsEndedStream(t *testing.T) {
+	fs := &liveFakeStreamer{endAll: true}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil)}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		clk.advance(100 * time.Millisecond)
+		_ = live.Push(ctx, speechPCM(100*time.Millisecond, 16000))
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.streams) != 1 {
+		t.Fatalf("an ordinary meeting opened %d streams", len(fs.streams))
 	}
 }

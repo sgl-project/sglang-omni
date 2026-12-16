@@ -149,14 +149,14 @@ func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions s
 				actions.setMeetingTranslateTarget(settingsLanguageCode(target, state.TranslateOptions))
 			}
 		})
-	limits := []int{0, 3, 5, 8}
-	labels := []string{i18n.T("Off")}
-	for _, seconds := range limits[1:] {
+	limits := []int{3, 5, 8} // 0 (unset) is 3
+	var labels []string
+	for _, seconds := range limits {
 		labels = append(labels, i18n.T("Up to %d seconds", seconds))
 	}
 	selected := labels[max(0, slices.Index(limits, state.PresentationSeconds))]
 	settingRow(c, "mt-present", i18n.T("Presentation captions"),
-		i18n.T("Start captions shows each phrase edited and translated by the meeting language model. Off: Start meeting shows the transcript. A length: it starts with captions, each phrase at most about that long. For a talk, choose microphone capture."), func() {
+		i18n.T("Start captions shows each phrase edited and translated by the meeting language model, each at most about this long. Start meeting is not changed. For a talk, choose microphone capture."), func() {
 			if ui.Select(c.Key("mt-present-limit"), &selected, labels).Label(i18n.T("Presentation captions")).Changed() {
 				actions.setMeetingPresentation(limits[slices.Index(labels, selected)])
 			}

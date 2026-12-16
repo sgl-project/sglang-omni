@@ -217,15 +217,10 @@ func meetingModeFrom(s settings.Meeting) meeting.Mode {
 }
 
 func (a *app) startMeeting() {
-	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
-	switch a.prefs.Features.Meeting.PresentationSeconds {
-	case 3, 5, 8:
-		req.CaptionTarget, req.CaptionMain = a.meetingTranslateTarget()
-	}
-	a.startMeetingThen(req, nil)
+	a.startMeetingThen(meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}, nil)
 }
 
-// startCaptions starts a meeting in its captions view, whatever Presentation captions says.
+// startCaptions starts a meeting in its captions view.
 func (a *app) startCaptions() {
 	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
 	req.CaptionTarget, req.CaptionMain = a.meetingTranslateTarget()

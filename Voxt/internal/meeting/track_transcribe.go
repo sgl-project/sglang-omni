@@ -139,10 +139,13 @@ func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, 
 			Speech:       NewSpeech(asr.SampleRate, vadStream),
 			OnCommit:     tr.emit,
 			OnPiece:      tr.piece,
-			OnOpen:       func(lang string) { m.noteTrackLang(src, lang) },
-			LangNow:      func() string { return m.spokenLang(ta.StreamReq.Lang) },
 			PieceCommits: ta.SentencePieces,
 			KeepStream:   merged,
+		}
+		if limit > 0 { // captions; an ordinary meeting's stream works as before them
+			live.OnOpen = func(lang string) { m.noteTrackLang(src, lang) }
+			live.LangNow = func() string { return m.spokenLang(ta.StreamReq.Lang) }
+			live.ReopenEnded = true
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()

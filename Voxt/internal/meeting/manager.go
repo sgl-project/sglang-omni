@@ -283,8 +283,7 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 	m.state = StateRecording
 	m.snap.State = StateRecording
 	sources := m.mode.Sources()
-	// Pause stopped the tracks, not the meeting's caption worker or disk watcher.
-	runCtx := m.runCtx
+	runCtx := m.resumeContextLocked()
 	m.mu.Unlock()
 	if err := m.startTracks(runCtx, sources); err != nil {
 		return err

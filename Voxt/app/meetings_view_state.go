@@ -195,8 +195,8 @@ func buildMeetingsViewState(translator *i18n.Translator, input meetingsViewState
 	lastGroup := ""
 	for index := range input.List {
 		stored := input.List[index]
-		if stored.ID == input.Live.ID && input.Live.State.Active() {
-			// The row keeps the mode the meeting started in until it ends: show the one recording now.
+		if stored.ID == input.Live.ID && input.Live.State.Active() && input.Live.Presenting {
+			// The row keeps the mode the captions started in until they end: show the one recording now.
 			stored.Mode = meeting.StoreMode(input.Live.Mode)
 		}
 		group := meetingGroup(translator, stored.CreatedAt, input.Now)

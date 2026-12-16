@@ -45,6 +45,9 @@ type Live struct {
 	// merged stream, which voxtnew-ane cuts into sentences itself), only
 	// once it ended by itself (voxtnew-ane exited).
 	KeepStream bool
+	// ReopenEnded: a stream that ended by itself is opened again, after a
+	// growing wait when it ended right after it opened (captions only).
+	ReopenEnded bool
 
 	committer   Committer
 	stream      asr.Stream
@@ -161,7 +164,7 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 		// failed this time keeps its stream. One that ended right after it
 		// opened (a service that accepts, then closes) is reopened after a
 		// growing wait, not at the next chunk.
-		if l.drainEvents() {
+		if l.ReopenEnded && l.drainEvents() {
 			if l.Clock().Sub(l.streamOpen) < reopenFirst {
 				l.lose()
 				l.pass(pcm)
