@@ -3,10 +3,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.arg_groups.model_override_base import (
+    attention_backends_of,
+    resolved_view,
+)
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.schedule_policy import PrefillAdder
@@ -17,6 +22,7 @@ from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.mem_cache.radix_cache import RadixCache
 from sglang.srt.runtime_context import get_context, override_platform
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.models.fun_asr import engine_builder, stages
 from sglang_omni.models.fun_asr.engine_builder import FunASREngineBuilder
@@ -30,6 +36,10 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.server_args_builder import (
+    build_sglang_server_args,
+)
+from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
 CONTEXT_LENGTH = 286
 PLACEMENTS = [
@@ -69,6 +79,24 @@ def default_builder(
     builder = captured[0]
     builder.context_length = CONTEXT_LENGTH
     return builder
+
+
+def resolve_cpu_server_args(
+    builder: FunASREngineBuilder,
+    tmp_path: Path,
+    server_args_overrides: dict[str, object],
+) -> ServerArgs:
+    overrides = build_generation_batch_overrides(
+        server_args_overrides={"disable_cuda_graph": True, **server_args_overrides},
+        **builder.generation_defaults(dtype="bfloat16"),
+    )
+    builder.adjust_overrides(overrides)
+    return build_sglang_server_args(
+        write_mini_llama_checkpoint(tmp_path),
+        context_length=CONTEXT_LENGTH,
+        device="cpu",
+        **overrides,
+    )
 
 
 @pytest.mark.parametrize(("platform", "device"), PLACEMENTS, ids=PLACEMENT_IDS)
@@ -376,20 +404,36 @@ def test_cpu_stage_without_amx_refuses_an_intel_amx_phase(
         builder.validate_before_infrastructure(server_args)
 
 
-def test_cpu_kv_pool_cap_refuses_a_page_size_sglang_changed(
-    monkeypatch: pytest.MonkeyPatch,
+def test_default_cpu_stage_without_amx_accepts_its_resolved_backends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
-    builder.adjust_overrides({"max_running_requests": builder.max_running_requests})
-    server_args = SimpleNamespace(
-        attention_backend="trtllm_mha",
-        prefill_attention_backend="torch_native",
-        decode_attention_backend="intel_amx",
-        page_size=64,
+
+    with override_platform(has_amx=False):
+        server_args = resolve_cpu_server_args(builder, tmp_path, {})
+        builder.validate_before_infrastructure(server_args)
+
+    assert attention_backends_of(resolved_view(server_args)) == (
+        "torch_native",
+        "torch_native",
     )
 
-    with (
-        override_platform(has_amx=True),
-        pytest.raises(ValueError, match="resolved page_size 64"),
-    ):
-        builder.validate_before_infrastructure(server_args)
+
+def test_cpu_kv_pool_cap_refuses_a_page_size_sglang_changed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
+
+    with override_platform(has_amx=True):
+        server_args = resolve_cpu_server_args(
+            builder,
+            tmp_path,
+            {
+                "attention_backend": "trtllm_mha",
+                "prefill_attention_backend": "torch_native",
+                "decode_attention_backend": "intel_amx",
+            },
+        )
+        assert (server_args.page_size, resolved_view(server_args).page_size) == (1, 64)
+        with pytest.raises(ValueError, match="resolved page_size 64"):
+            builder.validate_before_infrastructure(server_args)
