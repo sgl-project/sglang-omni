@@ -40,6 +40,7 @@ type meetingOverlayActions interface {
 	meetingDiscard()
 	meetingSetModeID(id string)
 	toggleMeetingTranslation(id string)
+	meetingSetTargetID(languageCode string)
 	copyLiveMeetingTranscript()
 	toggleMeetingMenu(menu meetingMenu)
 	setMeetingOverlayCollapsed(collapsed bool)
@@ -68,6 +69,9 @@ func (o meetingOverlayAfterFrame) meetingSetModeID(id string) {
 }
 func (o meetingOverlayAfterFrame) toggleMeetingTranslation(id string) {
 	o.a.post(func() { o.a.toggleMeetingTranslation(id) })
+}
+func (o meetingOverlayAfterFrame) meetingSetTargetID(code string) {
+	o.a.post(func() { o.a.meetingSetTargetID(code) })
 }
 func (o meetingOverlayAfterFrame) copyLiveMeetingTranscript() {
 	o.a.post(o.a.copyLiveMeetingTranscript)

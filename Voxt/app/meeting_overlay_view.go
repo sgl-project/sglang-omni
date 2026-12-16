@@ -99,6 +99,9 @@ func meetingOverlayEndFrame(at, area mygo.Rectangle, width, height int, open, wa
 	return frame, below
 }
 
+// meetingOvTargetRows of the languages show at once; the rest scroll.
+const meetingOvTargetRows = 6
+
 var meetingOvWidths = [3]int{520, 600, 760}
 
 // meetingOvCaptionH fits one subtitle pair, each line wrapping once at most.
@@ -198,6 +201,7 @@ const (
 	meetingMenuNone meetingMenu = iota
 	meetingMenuMode
 	meetingMenuMore
+	meetingMenuTarget // the language live translation writes in
 	// meetingMenuEnd is End's question: a bubble beside the face, not a
 	// menu in place of the transcript (meetingOverlayLocalUI.endAsk).
 	meetingMenuEnd
@@ -207,6 +211,8 @@ func menuHeight(menu meetingMenu, state meetingOverlayViewState) int {
 	switch menu {
 	case meetingMenuMode:
 		return 3*meetingOvMenuRowH + 2*4
+	case meetingMenuTarget:
+		return meetingOvTargetRows*ovLangRowH + 2*4
 	case meetingMenuMore:
 		count := len(state.MoreItems)
 		return count*30 + (count-1)*4

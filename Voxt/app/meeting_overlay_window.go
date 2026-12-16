@@ -232,6 +232,12 @@ func (a *app) resizeMeetingCard(edges uint8, dx, dy float32) {
 
 func (a *app) endMeetingCardResize() { a.endCardResizeOf(meetingCardWindow{a}) }
 
+func (a *app) meetingSetTargetID(code string) {
+	a.meetOvUI.menu = meetingMenuNone
+	a.setMeetingTranslateTarget(code)
+	a.syncMeetingOverlay()
+}
+
 func (a *app) meetingSetModeID(id string) {
 	a.meetOvUI.menu = meetingMenuNone
 	if meeting.Mode(id) != a.meetSnap.Mode {

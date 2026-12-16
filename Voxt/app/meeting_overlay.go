@@ -169,6 +169,9 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 		})
 		if model.ShowExpanded && state.Live {
 			meetingModeCapsule(c, state, actions, local)
+			if state.TargetTitle != "" && state.Live {
+				meetingTargetCapsule(c, state, actions, local)
+			}
 		} else {
 			// Align the text's visible strokes with the waveform and SVG centers.
 			cardHead(c, state.ModeTitle).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)
@@ -245,6 +248,14 @@ func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions me
 	button := ui.ButtonBase(c.Key("mt-mode")).Label(i18n.T("Meeting mode")).Checked(open).Tooltip(state.ModeHint)
 	if cardMenuCapsule(c, button, state.ModeTitle, open, open, true, 1).Clicked() {
 		actions.toggleMeetingMenu(meetingMenuMode)
+	}
+}
+
+func meetingTargetCapsule(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+	open := local.menu == meetingMenuTarget
+	button := ui.ButtonBase(c.Key("mt-target")).Label(i18n.T("Translate into")).Checked(open)
+	if cardMenuCapsule(c, button, state.TargetTitle, open, open, true, 1).Clicked() {
+		actions.toggleMeetingMenu(meetingMenuTarget)
 	}
 }
 
@@ -361,6 +372,18 @@ func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions me
 					actions.meetingSetModeID(option.ID)
 				}
 			}
+			return
+		}
+		if local.menu == meetingMenuTarget {
+			ui.Scroll(c.Key("mt-targets")).Height(meetingOvTargetRows * ovLangRowH).Shrink(0).Children(func() {
+				ui.Column(c).Gap(0).Children(func() {
+					for _, option := range state.Targets {
+						if menuRow(c.Key("mt-target-"+option.ID), option.Title, "", option.Selected, false) {
+							actions.meetingSetTargetID(option.ID)
+						}
+					}
+				})
+			})
 			return
 		}
 		for _, option := range state.MoreItems {

@@ -57,9 +57,12 @@ type meetingOverlayViewState struct {
 	SystemLevels     []float64                     `json:"system_levels"`
 	Rows             []meetingOverlayTranscriptRow `json:"rows"`
 	Modes            []meetingModeOptionState      `json:"modes"`
-	MoreItems        []meetingMoreOptionState      `json:"more_items"`
-	CardSize         int                           `json:"card_size"`
-	Frame            settings.CardFrame            `json:"-"` // the size the user dragged the card to
+	// TargetTitle ("→ Chinese") opens Targets while it translates: the language changes in the card.
+	TargetTitle string                   `json:"target_title,omitempty"`
+	Targets     []meetingModeOptionState `json:"targets,omitempty"`
+	MoreItems   []meetingMoreOptionState `json:"more_items"`
+	CardSize    int                      `json:"card_size"`
+	Frame       settings.CardFrame       `json:"-"` // the size the user dragged the card to
 }
 
 func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.Snapshot, collapsed bool, cardSize int) meetingOverlayViewState {
@@ -131,7 +134,13 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		if snapshot.SpeechLang != "" {
 			heard = compose.LanguageName(snapshot.SpeechLang, translator.Locale())
 		}
-		state.ModeTitle = state.ModeHint + " · " + heard + " → " + compose.LanguageName(snapshot.Translate, translator.Locale())
+		state.ModeTitle = state.ModeHint + " · " + heard
+	}
+	if snapshot.Translate != "" {
+		state.TargetTitle = "→ " + compose.LanguageName(snapshot.Translate, translator.Locale())
+		for _, code := range compose.TargetLanguages {
+			state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate})
+		}
 	}
 	translationLabel := translator.T("Live translation")
 	if snapshot.Translate != "" {

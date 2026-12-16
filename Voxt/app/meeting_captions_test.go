@@ -10,6 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -125,8 +126,8 @@ func TestPresentationOverlayNamesSourceAndLanguages(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	s := meeting.Snapshot{State: meeting.StateRecording, Presenting: true, Mode: meeting.ModeRecording, SpeechLang: "zh", Translate: "en"}
 	state := buildMeetingOverlayViewState(translator, s, false, 0)
-	if want := "Microphone only · Chinese → English"; state.ModeTitle != want {
-		t.Fatalf("bar reads %q, want %q", state.ModeTitle, want)
+	if state.ModeTitle != "Microphone only · Chinese" || state.TargetTitle != "→ English" {
+		t.Fatalf("bar reads %q %q", state.ModeTitle, state.TargetTitle)
 	}
 	for _, option := range state.Modes {
 		if option.Title == "Subtitles" {
@@ -142,8 +143,33 @@ func TestPresentationOverlayNamesSourceAndLanguages(t *testing.T) {
 	}
 	s.Mode = meeting.ModeRecording
 	s.SpeechLang = ""
-	if got := buildMeetingOverlayViewState(translator, s, false, 0).ModeTitle; got != "Microphone only · Automatic → English" {
+	if got := buildMeetingOverlayViewState(translator, s, false, 0).ModeTitle; got != "Microphone only · Automatic" {
 		t.Fatalf("detected language reads %q", got)
+	}
+}
+
+// The 12-15 trial found no way to change the caption language in the card:
+// the "→ language" capsule lists the languages, and a pick reaches the setting.
+func TestPresentationChangesLanguageInTheCard(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true, Translate: "zh-Hans"}
+	a.syncMeetingOverlay()
+	tt := ui.NewTester(a.meetingOverlayView, 960+2*layout.Pad, meetingOvMaxFaceH+2*layout.Pad)
+	frames(tt)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.ClickControl(label); err != nil {
+			t.Fatalf("%s: %v (controls %q)", label, err, tt.AccessLabels())
+		}
+		frames(tt)
+	}
+	click("Translate into")
+	if a.meetOvUI.menu != meetingMenuTarget {
+		t.Fatalf("the languages do not open: menu %v", a.meetOvUI.menu)
+	}
+	click("Japanese")
+	if got := a.prefs.Features.Meeting.TranslateTarget; got != "ja" || a.meetOvUI.menu != meetingMenuNone {
+		t.Fatalf("picked Japanese: target %q, menu %v", got, a.meetOvUI.menu)
 	}
 }
 
