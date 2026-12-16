@@ -141,7 +141,11 @@ def send_request(index: int, options: LoadOptions) -> RequestRecord:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
             status, payload = response.status, response.read()
     except urllib.error.HTTPError as error:
-        status, payload = error.code, error.read()
+        status = error.code
+        try:
+            payload = error.read()
+        except (OSError, http.client.HTTPException) as read_error:
+            payload = repr(read_error).encode()
     except (OSError, http.client.HTTPException) as error:
         # A response cut short raises IncompleteRead, which is not an OSError; unrecorded, its request would vanish from the load's output.
         status, payload = -1, repr(error).encode()
@@ -161,13 +165,18 @@ def send_request(index: int, options: LoadOptions) -> RequestRecord:
 
 
 def run_load(requests: int, options: LoadOptions) -> None:
-    """Send every request at once and print one JSON record as each ends."""
+    """Send every request at once and print one JSON record as each ends.
+
+    Raises if a request left no record, so a load whose output is short of a request never exits as a success.
+    """
     print_lock = threading.Lock()
+    recorded_indexes: set[int] = set()
 
     def send_and_print(index: int) -> None:
         record = send_request(index, options)
         with print_lock:
             print(json.dumps(asdict(record)), flush=True)
+            recorded_indexes.add(index)
 
     threads = [
         threading.Thread(target=send_and_print, args=(index,))
@@ -177,6 +186,13 @@ def run_load(requests: int, options: LoadOptions) -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    unrecorded_indexes = sorted(set(range(requests)) - recorded_indexes)
+    if unrecorded_indexes:
+        raise RuntimeError(
+            f"{len(unrecorded_indexes)} of {requests} requests left no record: {unrecorded_indexes}"
+        )
+    else:
+        pass
 
 
 def log_seconds(stamp: str) -> float:
