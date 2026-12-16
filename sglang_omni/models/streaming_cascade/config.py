@@ -52,6 +52,12 @@ from sglang_omni.models.streaming_cascade.generators import OpenAIChatGeneratorC
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizerConfig,
 )
+from sglang_omni.models.streamtalk.node import SESSION_PORTS as STREAMTALK_PORTS
+from sglang_omni.models.streamtalk.node import (
+    STREAMTALK_STAGE,
+    StreamTalkStageConfig,
+    streamtalk_stage,
+)
 from sglang_omni.models.turn_detection.node import TURN_DETECTION_STAGE
 from sglang_omni.models.vad.node import VAD_STAGE
 from sglang_omni.proto.session import (
@@ -746,6 +752,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         StageGroup(lambda: [speech_video_stage()], None, None),
         StageGroup(lambda: [flashhead_stage()], None, None),
         StageGroup(lambda: [liveact_stage()], None, None),
+        StageGroup(lambda: [streamtalk_stage()], None, STREAMTALK_PORTS),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
@@ -753,6 +760,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
         FLASHHEAD_STAGE: FlashHeadStageConfig,
         LIVEACT_STAGE: LiveActStageConfig,
+        STREAMTALK_STAGE: StreamTalkStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
