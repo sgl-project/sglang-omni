@@ -355,10 +355,6 @@ def make_text_stream_output_builder(
             return []
         else:
             pass
-        if req.inflight_middle_chunks > 0:
-            return []
-        else:
-            pass
         try:
             token_id = int(req_output.data)
         except (TypeError, ValueError):
@@ -406,10 +402,10 @@ def make_thinker_stream_output_builder(
     """Build a per-token stream callback that emits text deltas to the segmenter.
 
     OmniScheduler calls this on every model step with the freshly generated
-    token id. We maintain per-request running output_ids on ``req`` so we can
+    token id. We maintain per-request running output_ids on req so we can
     incrementally decode and compute the text delta to push to the segmenter.
 
-    Incomplete UTF-8 sequences (``\\ufffd`` in the decoded result) are buffered
+    Incomplete UTF-8 sequences (\\ufffd in the decoded result) are buffered
     until the next token completes them.
     """
     import torch
@@ -422,13 +418,6 @@ def make_thinker_stream_output_builder(
         req_output: RequestOutput,
     ) -> list[OutgoingMessage]:
         req = getattr(req_data, "req", None)
-        # Suppress while chunked prefill is still consuming prompt tokens —
-        # prompt-side states could otherwise masquerade as the first
-        # assistant token and leak prompt content into TTS.
-        if req is not None and req.inflight_middle_chunks > 0:
-            return []
-        else:
-            pass
         if req_output.data is None or req is None:
             return []
         else:
@@ -439,7 +428,7 @@ def make_thinker_stream_output_builder(
         except (TypeError, ValueError):
             return []
 
-        # Per-request state lives on ``req`` so it is automatically GC'd when
+        # Per-request state lives on req so it is automatically GC'd when
         # the SGLang scheduler drops the request.
         token_ids = getattr(
             req, "_ming_stream_token_ids", None
@@ -489,7 +478,7 @@ def make_thinker_stream_output_builder(
         )
         # Only emit to the segmenter. The thinker is not a terminal stage,
         # so it cannot send chunks directly to the coordinator via
-        # target=None — the runtime would fan that out to ``stream_to``
+        # target=None — the runtime would fan that out to stream_to
         # peers, and the relay transport requires torch.Tensor payloads.
         # Streaming text deltas to the client requires either a stream-
         # aware decode stage or a dedicated text fan-out stage; left as a

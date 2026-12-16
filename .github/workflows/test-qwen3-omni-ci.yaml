@@ -8,6 +8,10 @@ on:
         type: string
         required: false
         default: qwen3-omni
+      exact_sha:
+        description: Verified commit SHA to check out from the parent omni-ci preflight.
+        type: string
+        required: true
       omni_ci_home:
         description: PR-scoped CI home from the parent omni-ci workflow.
         type: string
@@ -40,7 +44,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 20
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -53,6 +57,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -92,7 +107,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 25
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -105,6 +120,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -149,7 +175,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 20
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -162,6 +188,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -193,7 +230,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 15
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -206,6 +243,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -237,7 +285,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 20
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -250,6 +298,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -282,7 +341,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 15
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -295,6 +354,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -326,7 +396,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -339,6 +409,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -370,7 +451,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -383,6 +464,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -414,7 +506,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -427,6 +519,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -458,7 +561,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 35
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       # note (Yue Yin): TP=2 relay uses pidfd_getfd to pass fds between stage
       # processes; CAP_SYS_PTRACE is required (else every request 500s).
       options: >-
@@ -473,6 +576,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:
@@ -505,7 +619,7 @@ jobs:
     runs-on: [self-hosted, h100]
     timeout-minutes: 30
     container:
-      image: hongccc/sglang-omni@sha256:d2fbd80ec42c8a6d9dff4b8a4fdbee35d50c5a1b41aa8dc872925da6e0c82f6a
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
         --rm
         -e NVIDIA_VISIBLE_DEVICES
@@ -518,6 +632,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
 
       - uses: ./.github/actions/omni-setup
         with:

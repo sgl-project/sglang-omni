@@ -34,6 +34,7 @@ from sglang_omni.utils.predictor_layers import (
     add_rmsnorm_rounded,
     codebook_step,
     decode_attention,
+    is_plain_bf16_linear,
     resolve_fused_predictor_layers,
     resolve_predictor_layer_shape,
     split_count,
@@ -845,3 +846,11 @@ def test_fused_layers_match_without_programmatic_dependent_launch(
     without_pdl = run_sequence(fuse(build_talker(device, seed=23)), steps)
     for expected, actual in zip(with_pdl, without_pdl, strict=True):
         assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("padded_columns", [0, 8])
+def test_a_padded_weight_view_is_not_a_plain_linear(padded_columns: int) -> None:
+    linear = PlainLinear(16, 32).to(DTYPE)
+    stored_weight = torch.zeros(32, 16 + padded_columns, dtype=DTYPE)
+    linear.proj.weight = nn.Parameter(stored_weight[:, :16])
+    assert is_plain_bf16_linear(linear) is (padded_columns == 0)

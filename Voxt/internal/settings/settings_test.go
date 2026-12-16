@@ -427,7 +427,9 @@ func TestMigrateShortcuts(t *testing.T) {
 		"rewrite":{"hotkeys":[{"keys":"Fn+Control","trigger":"tap"}]},
 		"pasteLast":{"keys":"Control+Command+V","trigger":"tap"}}}`
 	s, err := Migrate([]byte(old))
-	if err != nil || !reflect.DeepEqual(s.Features, Defaults().Features) || s.Version != Version {
+	want := Defaults().Features
+	want.Meeting.Speakers = true // kept for an existing install (version 8)
+	if err != nil || !reflect.DeepEqual(s.Features, want) || s.Version != Version {
 		t.Fatalf("old defaults: %+v %v", s.Features, err)
 	}
 	chosen := `{"version":3,"features":{
@@ -766,5 +768,27 @@ func TestLearnOnForFreshInstalls(t *testing.T) {
 	data, _ := json.Marshal(off)
 	if s, err := Migrate(data); err != nil || s.Dictionary.Learn {
 		t.Fatalf("turned off and saved: learn %t %v", s.Dictionary.Learn, err)
+	}
+}
+
+// TestPolishInstructionDefault: Rewrite polishes the spoken instruction
+// by default, for fresh installs and for documents saved before the
+// switch; off is written and read back (wall 162).
+func TestPolishInstructionDefault(t *testing.T) {
+	if !Defaults().Features.Rewrite.PolishInstruction {
+		t.Fatal("the spoken instruction is not polished by default")
+	}
+	old, err := Migrate([]byte(`{"version":5,"features":{"rewrite":{"cleanup":true,"showCard":true}}}`))
+	if err != nil || !old.Features.Rewrite.PolishInstruction {
+		t.Fatalf("old document: %v %v", old.Features.Rewrite.PolishInstruction, err)
+	}
+	for _, on := range []bool{false, true} {
+		s := Defaults()
+		s.Features.Rewrite.PolishInstruction = on
+		data, _ := json.Marshal(s)
+		back, err := Migrate(data)
+		if err != nil || back.Features.Rewrite.PolishInstruction != on {
+			t.Errorf("%v round trip: %v %v", on, back.Features.Rewrite.PolishInstruction, err)
+		}
 	}
 }

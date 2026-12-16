@@ -17,7 +17,8 @@ source "${SCRIPT_DIR}/omni_ci_deps_hash.sh"
 DEPS_HASH="$(omni_ci_deps_hash)"
 MARKER="${OMNI_CI_HOME}/.omni-env-complete"
 MARKED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-SETUP_GIT_SHA="${GITHUB_SHA:-unknown}"
+# note (0xtoward): under pull_request_target GITHUB_SHA points to the base branch, so record the checked-out commit instead.
+SETUP_GIT_SHA="$(git -c safe.directory="${PWD}" rev-parse HEAD 2>/dev/null || printf '%s' "${GITHUB_SHA:-unknown}")"
 
 cat > "${MARKER}" <<EOF
 deps_hash=${DEPS_HASH}

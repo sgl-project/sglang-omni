@@ -242,8 +242,8 @@ class Qwen3TTSInvalidCodeRows(ValueError):
 class IncrementalDecodePlan:
     """One stream's fresh-frame decode against its arena slot.
 
-    ``generated_frames`` and ``emitted_generated_frames`` keep the meaning they
-    have on ``_Qwen3TTSDecodePlan``, so the shared commit path reads them the
+    generated_frames and emitted_generated_frames keep the meaning they
+    have on _Qwen3TTSDecodePlan, so the shared commit path reads them the
     same way for both plan kinds.
     """
 
@@ -315,8 +315,8 @@ class DecodeSlot:
             -> independent CPU tensors (not pinned)
         CUDA invalid-row mask [B] -> invalid_rows (pinned, fenced by the same event)
 
-    ``busy`` is set from acquisition until the handle that owns the slot
-    releases it. ``broken`` is sticky: the slot is never acquired, grown, or
+    busy is set from acquisition until the handle that owns the slot
+    releases it. broken is sticky: the slot is never acquired, grown, or
     reused again. A slot that is both busy and broken belongs to a decode
     whose CUDA completion could not be proven; it is retained for the rest
     of the process.
@@ -347,10 +347,10 @@ _CONTEXT_FATAL_RETAINED: list[RetainedDecodeResources] = []
 class Qwen3TTSDecodeHandle:
     """Result of one launched decode group.
 
-    A pending handle owns its thread's ``_DecodeSlot`` until ``resolve()``
-    returns or raises. ``resolve()`` is terminal: it waits for the completion
+    A pending handle owns its thread's _DecodeSlot until resolve()
+    returns or raises. resolve() is terminal: it waits for the completion
     event, materializes independent CPU deltas, releases the slot, and raises
-    ``_Qwen3TTSInvalidCodeRows`` for rows that held out-of-range codec ids, so
+    _Qwen3TTSInvalidCodeRows for rows that held out-of-range codec ids, so
     no caller can emit audio decoded from clamped codes. Later calls return
     the cached deltas or raise again without touching the event or slot.
     """
@@ -416,7 +416,7 @@ class Qwen3TTSDecodeHandle:
     def resolve_partial(self) -> tuple[list[torch.Tensor], tuple[int, ...]]:
         """Wait, then return owned deltas together with the invalid rows.
 
-        ``resolve()`` discards every delta when any row held out-of-range codec
+        resolve() discards every delta when any row held out-of-range codec
         ids, because its caller can simply re-run the survivors. A decode that
         advanced per-row incremental state cannot re-run anything, so this
         keeps the good rows' deltas and only names the bad ones, which the
@@ -1338,7 +1338,7 @@ class Qwen3TTSStreamingVocoderScheduler(
     def maybe_log_codec_stats(self) -> None:
         """Log arena usage at most once per interval.
 
-        Note (Qihao Liu): saturation (``active_slots`` nearing ``slots``) is the
+        Note (Qihao Liu): saturation (active_slots nearing slots) is the
         only warning operators get before requests start falling back to the
         left-context decoder.
         """
@@ -1551,15 +1551,7 @@ class Qwen3TTSStreamingVocoderScheduler(
         origin: str,
     ) -> None:
         if origin == "payload":
-            params = source.request.params
-            if isinstance(params, Mapping):
-                state.initial_chunk_frames = resolve_initial_codec_chunk_frames(
-                    params,
-                    steady_chunk_frames=self.stream_stride,
-                    default_frames=self.default_initial_chunk_frames,
-                )
-            else:
-                pass
+            # note (ratish): the first codec chunk carries the request's width, and a payload landing after it would undo the trim's extra frame, so the payload never sets it.
             return
         else:
             pass
@@ -1857,8 +1849,8 @@ class Qwen3TTSStreamingVocoderScheduler(
     ) -> IncrementalDecodePlan | None:
         """Plan a fresh-frame decode against the stream's arena slot.
 
-        Returns ``None`` both when there is no work and when no slot could be
-        acquired; the latter also sets ``incremental_codec_fallback`` so the
+        Returns None both when there is no work and when no slot could be
+        acquired; the latter also sets incremental_codec_fallback so the
         caller falls through to the left-context planner.
         """
         available_generated_frames = state.total_frames - state.ref_frames
@@ -2121,7 +2113,7 @@ class Qwen3TTSStreamingVocoderScheduler(
             CPU or pageable CUDA fallback -> return a complete handle
             deterministic multi-plan mode -> resolve each plan before returning
 
-        ``resolve()`` raises ``_Qwen3TTSInvalidCodeRows`` for rows that held
+        resolve() raises _Qwen3TTSInvalidCodeRows for rows that held
         out-of-range codec ids. The CPU and deterministic multi-plan paths
         raise it here instead, before anything is decoded.
         """
@@ -2488,7 +2480,7 @@ class Qwen3TTSStreamingVocoderScheduler(
     ) -> bool:
         """Grow and acquire the thread's slot before any async work is enqueued.
 
-        Return ``False`` when the slot cannot be used; the launch then falls
+        Return False when the slot cannot be used; the launch then falls
         back to pageable transfers and a synchronous stream wait.
         """
         if slot.broken or self.pinned_staging_disabled:
@@ -2540,7 +2532,7 @@ class Qwen3TTSStreamingVocoderScheduler(
         Example:
             delta lengths [3, 2] -> flat[0:3], flat[3:5]
 
-        The caller records the slot's event afterwards and ``resolve()``
+        The caller records the slot's event afterwards and resolve()
         clones the views before the slot is reused.
         """
         total = sum((int(delta.numel()) for delta in deltas))
@@ -2845,8 +2837,8 @@ class Qwen3TTSStreamingVocoderScheduler(
     ):
         """Plan one decode, preferring the incremental path.
 
-        Returns ``(plan, is_incremental)``; a ``None`` plan means there is no
-        work yet. Must be called under ``state_lock``.
+        Returns (plan, is_incremental); a None plan means there is no
+        work yet. Must be called under state_lock.
 
         Note (Qihao Liu): the flag still says which planner produced the plan,
         so an exhausted arena degrades this request to the left-context planner
@@ -3859,7 +3851,7 @@ class Qwen3TTSStreamingVocoderScheduler(
             pass
 
     def drain_pending_incremental(self, *, keep: int) -> None:
-        """Resolve and commit the oldest in-flight cohorts down to ``keep``."""
+        """Resolve and commit the oldest in-flight cohorts down to keep."""
         pending = self.pending_incremental()
         while len(pending) > keep:
             decoded = self.finish_incremental_group(pending.pop(0))

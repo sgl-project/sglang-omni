@@ -66,12 +66,14 @@ class SpecTokensDetails(BaseModel):
 
 
 class TranscriptionHypothesis(BaseModel):
-    """One beam search hypothesis; cum_logprob is raw and score is length-normalized."""
+    """One beam search hypothesis, with its token IDs, per-token and cumulative log-probs, and length-normalized score."""
 
     text: str
     cum_logprob: float
     score: float
     finish_reason: str
+    token_ids: list[int] = Field(default_factory=list)
+    token_logprobs: list[float] = Field(default_factory=list)
 
 
 class SglExt(BaseModel):
@@ -79,13 +81,23 @@ class SglExt(BaseModel):
 
     spec_tokens_details: SpecTokensDetails | None = None
     n_best: list[TranscriptionHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
+    # The language language_probability is for, which a client leaving language unset learns here.
+    language: str | None = None
 
     @model_serializer(mode="wrap")
     def drop_unset_fields(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, object]:
         data = handler(self)
-        for field_name in ("spec_tokens_details", "n_best"):
+        for field_name in (
+            "spec_tokens_details",
+            "n_best",
+            "no_speech_prob",
+            "language_probability",
+            "language",
+        ):
             if data.get(field_name) is None:
                 data.pop(field_name, None)
             else:
@@ -97,16 +109,31 @@ def build_sglext(
     return_spec_tokens_details: bool,
     spec_tokens_details: SpecTokensDetailsDict | None,
     n_best: list[TranscriptionHypothesis] | None = None,
+    no_speech_prob: float | None = None,
+    language_probability: float | None = None,
+    language: str | None = None,
 ) -> SglExt | None:
     details = (
         SpecTokensDetails(**spec_tokens_details)
         if return_spec_tokens_details and spec_tokens_details is not None
         else None
     )
-    if details is None and n_best is None:
+    if (
+        details is None
+        and n_best is None
+        and no_speech_prob is None
+        and language_probability is None
+        and language is None
+    ):
         return None
     else:
-        return SglExt(spec_tokens_details=details, n_best=n_best)
+        return SglExt(
+            spec_tokens_details=details,
+            n_best=n_best,
+            no_speech_prob=no_speech_prob,
+            language_probability=language_probability,
+            language=language,
+        )
 
 
 class ChatMessage(BaseModel):
@@ -174,6 +201,7 @@ class ChatCompletionRequest(BaseModel):
     top_k: int | None = None
     min_p: float | None = None
     repetition_penalty: float | None = None
+    presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
@@ -297,7 +325,7 @@ class ChatCompletionStreamResponse(BaseModel):
 
 
 class RolloutSamplingParams(BaseModel):
-    """Typed sampling params for ``POST /generate``."""
+    """Typed sampling params for POST /generate."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -314,7 +342,7 @@ class RolloutSamplingParams(BaseModel):
 
 
 class RolloutMessage(BaseModel):
-    """Chat message for ``POST /generate`` (role and content required)."""
+    """Chat message for POST /generate (role and content required)."""
 
     role: str = Field(min_length=1)
     content: str | list[object]
@@ -379,8 +407,8 @@ TOKEN_ID_STORAGE_BOUND = 1 << 63
 
 
 class RolloutGenerateRequest(BaseModel):
-    """Rollout request for ``POST /generate``; set exactly one of
-    ``input_ids``, ``prompt``, ``messages``."""
+    """Rollout request for POST /generate; set exactly one of
+    input_ids, prompt, messages."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -452,7 +480,7 @@ class GenerateMetaInfo(BaseModel):
 
 
 class GenerateResponse(BaseModel):
-    """Response body for ``POST /generate``."""
+    """Response body for POST /generate."""
 
     text: str = ""
     audio: GenerateAudio | None = None
@@ -762,7 +790,7 @@ class TranscriptionSegment(BaseModel):
 
 
 class TranscriptionVerboseResponse(BaseModel):
-    """OpenAI-compatible ``verbose_json`` transcription response."""
+    """OpenAI-compatible verbose_json transcription response."""
 
     task: str = "transcribe"
     language: str | None = None

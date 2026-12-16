@@ -50,7 +50,6 @@ def thinker_length_penalty(sched_req: SchedulerRequest) -> float:
 class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
     """Run the thinker and accumulate hidden states for speech conditioning."""
 
-    supports_speculative_async_decode = True
     speculative_verify_takes_logits_hooks = True
     speculative_ignores_request_seed = True
 
@@ -158,6 +157,7 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
         outputs: dict[str, RequestOutput],
     ) -> None:
         """Collect request outputs; the raw result is part of the runner interface."""
+        chunked_request = scheduler_output.chunked_request
         for sched_req in scheduler_output.requests:
             req_output = outputs.get(sched_req.request_id)
             if req_output is None or req_output.extra is None:
@@ -171,7 +171,7 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
                 pass
             prompt = (sched_req.data.stage_payload.data or {}).get("prompt") or {}
             known_tts = prompt.get("known_tts_output_ids") is not None
-            if sched_req.data.req.inflight_middle_chunks > 0 and not known_tts:
+            if sched_req.data.req is chunked_request and not known_tts:
                 continue
             else:
                 pass
@@ -219,7 +219,7 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
                     self.pending_hidden.setdefault(request.rid, []).extend(
                         hidden.unbind(0)
                     )
-                elif request.inflight_middle_chunks > 0:
+                elif request is batch.chunked_req:
                     pass
                 else:
                     self.speculative_hidden_queue.setdefault(
@@ -285,10 +285,11 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
         """Do not advance generation state for non-final prefill chunks."""
+        chunked_request = scheduler_output.chunked_request
         return {
             sched_req.request_id
             for sched_req in scheduler_output.requests
-            if sched_req.data.req.inflight_middle_chunks > 0
+            if sched_req.data.req is chunked_request
         }
 
     def on_request_finished(

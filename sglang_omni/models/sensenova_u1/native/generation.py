@@ -6,6 +6,20 @@ from dataclasses import dataclass
 
 import torch
 from sglang.multimodal_gen.runtime.disaggregation.roles import RoleType
+from sglang.multimodal_gen.runtime.managers.memory_managers.component_manager import (
+    ComponentUse,
+)
+from sglang.multimodal_gen.runtime.managers.memory_managers.component_residency import (
+    LAYERWISE_OFFLOAD,
+)
+from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload import (
+    LayerwiseOffloadManager,
+    is_layerwise_offloaded_module,
+    is_offload_placeholder,
+)
+from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload_components import (
+    RESIDENCY_LIFETIME_FORWARD,
+)
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import OutputBatch, Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages.base import PipelineStage
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
@@ -27,6 +41,33 @@ from sglang_omni.models.sensenova_u1.native.options import (
 )
 from sglang_omni.vendor.sensenova_u1.image_edit import it2i_generate
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
+
+
+def estimate_additional_layer_weight_bytes(
+    offload_manager: LayerwiseOffloadManager,
+) -> int:
+    """Bound the decoder weights still to be loaded after the budget snapshot."""
+    layer_weight_bytes = [0] * offload_manager.num_layers
+    loaded_weight_bytes = 0
+    layer_path_length = len(offload_manager.layers_attr_str) + 1
+    for weight_name, host_weight in offload_manager.iter_cpu_weights():
+        layer_index = int(weight_name[layer_path_length:].partition(".")[0])
+        layer_weight_bytes[layer_index] += host_weight.nbytes
+        if not is_offload_placeholder(
+            offload_manager.get_target_with_name(weight_name)
+        ):
+            loaded_weight_bytes += host_weight.nbytes
+        else:
+            pass
+
+    # note (Wes): The current group and the next prefetched group can overlap.
+    max_live_layers = 2 * offload_manager.prefetch_size
+    if offload_manager.residency_lifetime == RESIDENCY_LIFETIME_FORWARD:
+        max_live_layers += offload_manager.resident_layers
+    else:
+        pass
+    peak_weight_bytes = sum(sorted(layer_weight_bytes, reverse=True)[:max_live_layers])
+    return max(0, peak_weight_bytes - loaded_weight_bytes)
 
 
 @dataclass(frozen=True)
@@ -69,6 +110,16 @@ class SenseNovaU1GenerationStage(PipelineStage):
     @property
     def role_affinity(self) -> RoleType:
         return RoleType.DENOISER
+
+    def component_uses(
+        self, server_args: ServerArgs, stage_name: str | None = None
+    ) -> list[ComponentUse]:
+        if server_args.residency_mode("model") == LAYERWISE_OFFLOAD:
+            return [
+                ComponentUse(self._component_stage_name(stage_name), "model")
+            ]  # noqa: leading-underscore  # upstream spelling
+        else:
+            return []
 
     def forward(self, batch: Req, server_args: ServerArgs) -> OutputBatch:
         generation_options = SenseNovaU1GenerationOptions.from_batch(batch)
@@ -139,10 +190,20 @@ class SenseNovaU1GenerationStage(PipelineStage):
             cfg_interval=generation_options.cfg_interval,
         )
         if edit_options is not None:
-            free_memory_bytes, _ = torch.cuda.mem_get_info(self.model.device)
-            reusable_memory_bytes = torch.cuda.memory_reserved(
-                self.model.device
-            ) - torch.cuda.memory_allocated(self.model.device)
+            model_device = self.model.device
+            device_module = torch.get_device_module(model_device)
+            free_memory_bytes, _ = device_module.mem_get_info(model_device)
+            reusable_memory_bytes = device_module.memory_reserved(
+                model_device
+            ) - device_module.memory_allocated(model_device)
+            memory_budget_bytes = free_memory_bytes + reusable_memory_bytes
+            if is_layerwise_offloaded_module(self.model):
+                (offload_manager,) = self.model.layerwise_offload_managers
+                memory_budget_bytes -= estimate_additional_layer_weight_bytes(
+                    offload_manager
+                )
+            else:
+                pass
             with self.progress_bar(
                 range(int(batch.num_inference_steps)), batch=batch
             ) as steps:
@@ -159,7 +220,7 @@ class SenseNovaU1GenerationStage(PipelineStage):
                     seed=seeds[0],
                     timestep_shift=generation_options.timestep_shift,
                     t_eps=generation_options.t_eps,
-                    memory_budget_bytes=free_memory_bytes + reusable_memory_bytes,
+                    memory_budget_bytes=memory_budget_bytes,
                 )
         else:
             generation_result = self.model.t2i_generate(

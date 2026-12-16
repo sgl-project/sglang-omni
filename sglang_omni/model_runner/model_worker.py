@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from bisect import bisect_left
@@ -15,6 +16,7 @@ from sglang_omni.quantization import (
     needs_quant_config_normalization,
     normalize_quant_config,
     resolve_quant_config,
+    rewrite_stage_module_exclusions,
 )
 from sglang_omni.utils.misc import model_config_has_moe
 from sglang_omni.vendor.sglang.server_args import override_server_args
@@ -211,6 +213,20 @@ class ModelWorker:
             return
         else:
             pass
+        if arch == "CohereAsrV2ForConditionalGeneration":
+            # note (0xjeffro): the model expands self-attention key/value heads
+            # to one per query head at load, so every pool layer holds the
+            # cross-attention head count; the model's own config keeps the
+            # checkpoint's grouped count for that expansion.
+            text_config = copy.copy(model_config.hf_config.decoder_config)
+            text_config.num_key_value_heads = text_config.num_attention_heads
+            model_config.hf_text_config = text_config
+            model_config.is_encoder_decoder = True
+            model_config.num_key_value_heads = int(text_config.num_attention_heads)
+            model_config.num_attention_layers = 2 * int(text_config.num_hidden_layers)
+            return
+        else:
+            pass
         if arch == "MiniCPMOTalkerForCausalLM":
             # note (MayDomine): KV sizing must use the talker, not thinker, config.
             cfg = model_config.hf_config.tts_config
@@ -255,6 +271,11 @@ class ModelWorker:
         if arch == "MingTTSSGLangModel":
             model_config.head_dim = int(text_cfg.head_dim)
             model_config.v_head_dim = model_config.head_dim
+            model_config.vocab_size = int(text_cfg.vocab_size)
+        elif arch == "Qwen3OmniTalker":
+            # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
+            # the repetition-penalty orchestrator from model_config.vocab_size (the
+            # thinker text vocab), which mismatches the talker's codec-vocab logits.
             model_config.vocab_size = int(text_cfg.vocab_size)
         else:
             pass
@@ -668,6 +689,14 @@ def apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
     name normalization for methods whose per-block quant names are matched
     against runtime module names, currently AutoRound.
     """
+    # A stage that loads its checkpoint weights under another runtime root
+    # must rewrite module exclusions naming its checkpoint prefix, whatever
+    # the quant method: the MiniCPM-o AWQ checkpoint leaves the talker in
+    # bf16 (modules_to_not_convert names it "tts") while the stage serves
+    # those weights from the stripped model. root of its Llama decoder
+    # (#4665).
+    rewrite_stage_module_exclusions(model_config)
+
     quant_dict = resolve_quant_config(model_config.hf_config)
     if quant_dict is None:
         return
@@ -680,13 +709,25 @@ def apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
         pass
 
 
+FP4_GEMM_QUANTIZATIONS = frozenset(
+    {
+        "compressed-tensors",
+        "compressed_tensors",
+        "modelopt",
+        "modelopt_fp4",
+        "modelopt_mixed",
+        "nvfp4_online",
+    }
+)
+
+
 def initialize_model_worker_backend_globals(
     model_config: ModelConfig,
     effective_quantization: str | None,
 ) -> None:
     """Initialize backend globals needed by direct workers before model loading.
 
-    Both initializers read the published config bags, so this runs after publish.
+    These initializers read the published config bags, so this runs after publish.
     """
 
     if model_config_has_moe(model_config):
@@ -700,5 +741,12 @@ def initialize_model_worker_backend_globals(
         from sglang.srt.layers.quantization.fp8_utils import initialize_fp8_gemm_config
 
         initialize_fp8_gemm_config()
+    else:
+        pass
+
+    if effective_quantization in FP4_GEMM_QUANTIZATIONS:
+        from sglang.srt.layers.quantization.fp4_utils import initialize_fp4_gemm_config
+
+        initialize_fp4_gemm_config()
     else:
         pass

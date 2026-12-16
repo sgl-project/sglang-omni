@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 
 import msgpack
 import msgspec
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client.client import Client
@@ -32,7 +33,7 @@ def unpack(frame: bytes) -> dict[str, object]:
 
 
 class SessionWire:
-    """One WebSocket serving one Session through the Client session API, with the deployment's `limits`."""
+    """One WebSocket serving one Session through the Client session API, with the deployment's limits."""
 
     def __init__(
         self, client: Client, websocket: WebSocket, limits: SessionLimits
@@ -137,7 +138,7 @@ class SessionWire:
     async def report(
         self, operation: Coroutine[None, None, object], seq: int, done: str
     ) -> None:
-        """Run an append or a control and answer it with `done`; a full queue rejects it and keeps the session open."""
+        """Run an append or a control and answer it with done; a full queue rejects it and keeps the session open."""
         try:
             await operation
         except Exception as exc:
@@ -163,11 +164,18 @@ class SessionWire:
 
 
 def register_session_wire(
-    app: FastAPI, limits: SessionLimits = SessionLimits()
+    app: FastAPI,
+    limits: SessionLimits = SessionLimits(),
+    *,
+    readiness_denial: Callable[[], JSONResponse | None],
 ) -> None:
-    """Mount the Session protocol WebSocket on /v1/session; every Session opens with the deployment's `limits`."""
+    """Mount the Session protocol WebSocket on /v1/session; every Session opens with the deployment's limits."""
 
     @app.websocket(SESSION_WIRE_PATH)
     async def session(websocket: WebSocket) -> None:
-        await websocket.accept()
-        await SessionWire(app.state.client, websocket, limits).run()
+        denial = readiness_denial()
+        if denial is not None:
+            await websocket.send_denial_response(denial)
+        else:
+            await websocket.accept()
+            await SessionWire(app.state.client, websocket, limits).run()

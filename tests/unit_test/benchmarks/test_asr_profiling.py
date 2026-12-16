@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import io
 import json
@@ -12,14 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from benchmarks.benchmarker import fingerprint
-from benchmarks.benchmarker.fingerprint import (
-    collect_environment_fingerprint,
-    collect_server_identity,
-)
-from benchmarks.eval import asr_profiling
-from benchmarks.eval import benchmark_asr_seedtts as seedtts_benchmark
-from benchmarks.eval.asr_profiling import (
+from benchmarks.benchmarker import asr_profiling, fingerprint
+from benchmarks.benchmarker.asr_profiling import (
     UtilizationSampler,
     build_stage_breakdown,
     event_buffer_capacity_for_samples,
@@ -27,7 +20,10 @@ from benchmarks.eval.asr_profiling import (
     start_request_profile,
     stop_request_profile,
 )
-from benchmarks.eval.benchmark_asr_seedtts import _aggregate, _print_table
+from benchmarks.benchmarker.fingerprint import (
+    collect_environment_fingerprint,
+    collect_server_identity,
+)
 
 
 class FakeResponse:
@@ -233,75 +229,6 @@ def test_profiled_pass_cleans_up_after_partial_start_failure(
     )
 
 
-def test_seedtts_profiled_pass_delegates_shared_lifecycle(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lifecycle: dict[str, object] = {}
-    repeat_call: dict[str, object] = {}
-    parser = argparse.ArgumentParser()
-    seedtts_benchmark.add_common_args(parser, default_output="results.json")
-    args = parser.parse_args(
-        [
-            "--port",
-            "8000",
-            "--profile-event-dir",
-            "/tmp/asr-profile",
-            "--profile-urls",
-            "http://worker-0:8000,http://worker-1:8000",
-            "--profile-event-buffer-capacity",
-            "32768",
-        ]
-    )
-
-    monkeypatch.setattr(seedtts_benchmark.time, "time", lambda: 123)
-
-    async def fake_run_repeat(args, samples, concurrency, repeat, *, session=None):
-        repeat_call.update(
-            args=args,
-            samples=samples,
-            concurrency=concurrency,
-            repeat=repeat,
-            session=session,
-        )
-        return {"wall_clock_s": 2.0}
-
-    async def fake_run_profiled_pass(**kwargs):
-        lifecycle.update(kwargs)
-        return {"pass_metrics": await kwargs["run_pass"]()}
-
-    monkeypatch.setattr(seedtts_benchmark, "_run_repeat", fake_run_repeat)
-    monkeypatch.setattr(
-        seedtts_benchmark,
-        "run_profiled_pass",
-        fake_run_profiled_pass,
-    )
-
-    samples = [object()]
-    fake_session = object()
-    profile = asyncio.run(
-        seedtts_benchmark._run_profiled_pass(
-            args, samples, concurrency=4, session=fake_session
-        )  # noqa: leading-underscore  # production name
-    )
-
-    assert lifecycle["run_id"] == "asrbench-c4-123"
-    assert lifecycle["event_dir"] == "/tmp/asr-profile/asrbench-c4-123"
-    assert lifecycle["profile_urls"] == [
-        "http://worker-0:8000",
-        "http://worker-1:8000",
-    ]
-    assert lifecycle["log_prefix"] == "[conc=4]"
-    assert lifecycle["event_buffer_capacity"] == 32768
-    assert repeat_call == {
-        "args": args,
-        "samples": samples,
-        "concurrency": 4,
-        "repeat": 0,
-        "session": fake_session,
-    }
-    assert profile == {"pass_metrics": {"wall_clock_s": 2.0}}
-
-
 def test_build_stage_breakdown_pairs_queue_and_decode_intervals(tmp_path) -> None:
     base_ns = 1_000_000_000
     events = [
@@ -386,42 +313,6 @@ def test_environment_fingerprint_is_best_effort(
     assert environment["model_path"] == "Qwen/Qwen3-ASR-1.7B"
     assert "torch" in environment["packages"]
     assert "CUDA_VISIBLE_DEVICES" in environment["env"]
-
-
-def make_repeat_result(concurrency: int, repeat: int, median: float) -> dict:
-    return {
-        "concurrency": concurrency,
-        "repeat": repeat,
-        "evaluated": 10,
-        "total": 10,
-        "skipped": 0,
-        "failed": 0,
-        "corpus_wer": 0.01,
-        "per_sample_wer_max": 0.05,
-        "wall_clock_s": 2.0,
-        "throughput_samples_per_s": 5.0,
-        "rtfx": 20.0,
-        "latency_mean_s": 0.5,
-        "latency_median_s": median,
-        "latency_p95_s": 0.9,
-        "latency_p99_s": 1.1,
-        "rtf_mean": 0.1,
-        "rtf_p95": 0.2,
-        "worker": {},
-    }
-
-
-def test_aggregate_and_table_surface_latency_median() -> None:
-    aggregate = _aggregate(
-        [make_repeat_result(8, 1, 0.4), make_repeat_result(8, 2, 0.6)]
-    )
-
-    assert aggregate["latency_median_s"]["mean"] == pytest.approx(0.5)
-    assert aggregate["latency_median_s"]["n"] == 2
-    # note (luojiaxuan): the markdown table must render the p50 column without
-    # raising for both plain and profiled aggregates.
-    aggregate["profile"] = None
-    _print_table([aggregate])
 
 
 def test_server_identity_reports_models_best_effort(

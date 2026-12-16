@@ -27,6 +27,7 @@ from sglang_omni.models.firered_tts3.flow_time_cache import (
     TimeCacheUnavailable,
     TimeConditionCache,
 )
+from sglang_omni.platforms.device_graph import ReplayableGraph
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,7 @@ class FlowGraphCapture:
         self.time_cache: TimeConditionCache | None = None
         self.conv_cache: Conv1dWeightCache | None = None
         self.ffn_mode: FfnGemmMode | None = None
-        self.resources: FlowGraphResources = FlowGraphResources()
+        self.resources: FlowGraphResources = FlowGraphResources(t_span.device)
 
     def capture(
         self,
@@ -154,7 +155,7 @@ class FlowGraphCapture:
         def capture_graph(
             active_modes: tuple[TorchDispatchMode, ...],
             gate: FlowPrecisionGate | None = None,
-        ) -> torch.cuda.CUDAGraph:
+        ) -> ReplayableGraph:
             return self.resources.capture_graph(
                 flow_state,
                 conditioning,
@@ -180,7 +181,7 @@ class FlowGraphCapture:
         def capture_convolution(
             active_conv: Conv1dWeightCache,
             time_modes: tuple[TorchDispatchMode, ...],
-        ) -> tuple[torch.cuda.CUDAGraph, tuple[TorchDispatchMode, ...]]:
+        ) -> tuple[ReplayableGraph, tuple[TorchDispatchMode, ...]]:
             nonlocal conv_mode
             conv_mode = active_conv
             candidate_modes = time_modes + (active_conv,)

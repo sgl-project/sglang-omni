@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 # Intel XPU variant of pyproject.toml (see docs/other_platforms/installation_xpu.md).
 # Torch family pinned to +xpu; CUDA-only wheels dropped; deps scoped to the
-# XPU-supported models. sglang is verified against v0.5.23 but cannot be
+# XPU-supported models. sglang is verified against v1.0.0 but cannot be
 # pinned here -- every published wheel pulls CUDA torch.
 
 [project]
@@ -24,7 +24,7 @@ dependencies = [
     "msgpack>=1.0.0",
     "msgspec",
     "numpy>=1.24.0",
-    "pydantic>=2.0.0",
+    "pydantic>=2.7.0",
     "PyYAML>=6.0",
     "httpx",
     "xxhash>=3.0.0",
@@ -127,12 +127,19 @@ fun-cosyvoice3 = [
     "matplotlib",
     "hydra-core",
 ]
+haru = [
+    "haru-speech==0.1.1",
+]
 
 [project.scripts]
 sgl-omni = "sglang_omni.cli:app"
 
 [project.entry-points."sglang.serve_backends"]
 omni = "sglang_omni.cli.sglang_backend:create_backend"
+
+[project.entry-points."sglang.srt.plugins"]
+# Inert unless FISH_THINKER_SRT_INMEMORY is set; registers the Fish Thinker backbone in the spawned SGLang processes.
+fish_realtime_thinker_srt = "sglang_omni.models.fish_realtime.srt_backbone:register_fish_thinker_backbone"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
