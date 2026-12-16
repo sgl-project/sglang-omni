@@ -1613,6 +1613,34 @@ def test_next_token_ids_from_post_decode_outlive_later_steps() -> None:
     assert first_token_ids.tolist() == [90, 91, 92]
 
 
+def test_post_prefill_and_post_decode_isolate_tokens_across_steps() -> None:
+    decode = decode_runner(row_count=4)
+    requests = prompted_requests([3, 4])
+    prompt_histories = [
+        list(request_data_of(request).frame_rows) for request in requests
+    ]
+    assign_request_slots(requests, [1, 2])
+    first_frames = [[82, 1, 2, 3, 4], [85, 4, 3, 2, 1]]
+    decode.prefill.first_frames = first_frames
+    prefill = prefill_output(decode.runner, requests)
+
+    next_frames = [[90, 1, 1, 1, 1], [91, 2, 2, 2, 2]]
+    decode.forward.next_frames = next_frames
+    decoded = decode_output(decode.runner, requests)
+    decode.runner.decode_buffers.sampled_frames.fill_(JUNK_TOKEN_ID)
+
+    assert prefill.host_token_ids is not None
+    assert prefill.host_token_ids.tolist() == [82, 85]
+    assert decoded.host_token_ids is not None
+    assert decoded.host_token_ids.tolist() == [90, 91]
+    assert decoded.next_token_ids is not None
+    assert decoded.next_token_ids.tolist() == [90, 91]
+    assert [request_data_of(request).frame_rows for request in requests] == [
+        prompt_histories[0] + [first_frames[0], next_frames[0]],
+        prompt_histories[1] + [first_frames[1], next_frames[1]],
+    ]
+
+
 def test_a_lookahead_resolve_skips_rows_finished_or_retracted_since_launch() -> None:
     decode = decode_runner(row_count=4)
     requests = decoding_scheduler_requests(decode, [3, 4, 2, 3])

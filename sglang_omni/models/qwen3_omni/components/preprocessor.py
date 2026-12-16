@@ -479,6 +479,8 @@ class Qwen3OmniPreprocessor:
         """Convert simple messages to HF's structured multimodal format."""
         if num_images == 0 and num_audios == 0 and num_videos == 0:
             return messages
+        elif not messages:
+            messages = [{"role": "user", "content": []}]
         else:
             pass
 
