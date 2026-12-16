@@ -2,6 +2,7 @@
 
 import gc
 import threading
+from asyncio import CancelledError
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import NoReturn, Protocol
@@ -49,14 +50,6 @@ class FailingGraph:
 
     def reset(self) -> None:
         self.resets += 1
-
-
-class DeviceContext:
-    def __enter__(self):
-        return None
-
-    def __exit__(self, exc_type, exc, traceback):
-        return False
 
 
 def make_state(
@@ -204,9 +197,7 @@ def stub_device_runtime(
         "has_device_streams",
         lambda device: True,
     )
-    monkeypatch.setattr(
-        incremental_codec_cuda_graph, "device_guard", lambda device: DeviceContext()
-    )
+    monkeypatch.setattr(incremental_codec_cuda_graph, "device_guard", nullcontext)
 
 
 def make_entry(bucket: int, graph=None) -> SimpleNamespace:
@@ -359,34 +350,21 @@ def test_incremental_codec_replay_failure_stops_every_runner_on_its_pool(
     assert other_pool_runner.decode_slots(codes, [0]) is not None
 
 
-@pytest.mark.parametrize(
-    ("cuda", "low_memory"), [(True, False), (True, True), (False, False)]
-)
-def test_incremental_codec_capture_preserves_gc_and_headroom(
-    monkeypatch: pytest.MonkeyPatch, cuda: bool, low_memory: bool
-) -> None:
-    """CUDA capture must keep finalizers out and restore GC even on a post-capture memory failure."""
-    runner = make_runner(batch_sizes=(1, 2))
+def make_capture_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    captures: list[tuple[bool, bool]],
+    batch_sizes: tuple[int, ...] = (1,),
+) -> Qwen3TTSIncrementalCodecCudaGraphRunner:
+    runner = make_runner(batch_sizes=batch_sizes)
     runner.configured = True
     runner.enabled = False
     stub_device_runtime(monkeypatch, runner)
-    monkeypatch.setattr(
-        incremental_codec_cuda_graph,
-        "current_platform",
-        SimpleNamespace(is_cuda=lambda: cuda),
-    )
     runner.device_module.Stream = Mock
     runner.device_module.current_stream = Mock()
     runner.device_module.set_stream = Mock()
     runner.device_module.stream = nullcontext
     runner.arena = Mock(scratch_slot=64)
     runner.decoder.decode = Mock(return_value=torch.zeros(1))
-    if low_memory:
-        runner.device_module.mem_get_info = Mock(
-            side_effect=[(4 << 30, 8 << 30), (2 << 30, 8 << 30)]
-        )
-
-    captures: list[tuple[bool, bool]] = []
 
     def capture(
         *,
@@ -399,6 +377,28 @@ def test_incremental_codec_capture_preserves_gc_and_headroom(
         return nullcontext(FakeGraph())
 
     runner.graph_backend.capture = capture
+    return runner
+
+
+@pytest.mark.parametrize(
+    ("cuda", "low_memory"), [(True, False), (True, True), (False, False)]
+)
+def test_incremental_codec_capture_preserves_gc_and_headroom(
+    monkeypatch: pytest.MonkeyPatch, cuda: bool, low_memory: bool
+) -> None:
+    """CUDA capture must keep finalizers out and restore GC even on a post-capture memory failure."""
+    captures: list[tuple[bool, bool]] = []
+    runner = make_capture_runner(monkeypatch, captures, batch_sizes=(1, 2))
+    monkeypatch.setattr(
+        incremental_codec_cuda_graph,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: cuda),
+    )
+    if low_memory:
+        runner.device_module.mem_get_info = Mock(
+            side_effect=[(4 << 30, 8 << 30), (2 << 30, 8 << 30)]
+        )
+
     was_enabled = gc.isenabled()
     runner.capture()
     assert gc.isenabled() == was_enabled
@@ -527,16 +527,19 @@ def test_incremental_codec_capture_rollback_resets_temporary_graphs(
     assert temporary == {}
 
 
-@pytest.mark.parametrize("fail_last", [False, True])
+@pytest.mark.parametrize("cancel_last", [False, True])
 def test_incremental_codec_warmup_shares_one_gc_freeze(
-    monkeypatch: pytest.MonkeyPatch, fail_last: bool
+    monkeypatch: pytest.MonkeyPatch, cancel_last: bool
 ) -> None:
-    """All five CUDA runners share a freeze, even when the last capture raises."""
-    monkeypatch.setattr(
-        streaming_vocoder, "current_platform", SimpleNamespace(is_cuda=lambda: True)
-    )
+    """Warmup freezes once across runners, restores GC on cancellation and skips completed captures."""
+    captures: list[tuple[bool, bool]] = []
+    runners = [make_capture_runner(monkeypatch, captures) for _ in range(5)]
     freeze = Mock(wraps=streaming_vocoder.freeze_gc)
-    monkeypatch.setattr(streaming_vocoder, "freeze_gc", freeze)
+    platform = SimpleNamespace(is_cuda=lambda: True)
+    for module in (streaming_vocoder, incremental_codec_cuda_graph):
+        monkeypatch.setattr(module, "current_platform", platform)
+        monkeypatch.setattr(module, "freeze_gc", freeze)
+
     scheduler = Qwen3TTSStreamingVocoderScheduler.__new__(
         Qwen3TTSStreamingVocoderScheduler
     )
@@ -545,33 +548,25 @@ def test_incremental_codec_warmup_shares_one_gc_freeze(
     scheduler.followup_graph_holders = ()
     scheduler.decodes_whole_requests = False
     scheduler.full_decode_graphs = Mock()
-    states: list[tuple[bool, bool]] = []
-
-    def capture(*, gc_frozen: bool) -> None:
-        states.append((gc_frozen, gc.isenabled()))
-        if fail_last and len(states) == 5:
-            raise RuntimeError("injected tail failure")
-        else:
-            pass
-
-    runners = [
-        SimpleNamespace(configured=True, capture_complete=False, capture=capture)
-        for _ in range(5)
-    ]
     scheduler.followup_incremental_graph_holders = tuple(runners[:2])
     scheduler.initial_incremental_decode_graphs = runners[2]
     scheduler.initial_window_decode_graphs = runners[3]
     scheduler.initial_tail_decode_graphs = runners[4]
+
     was_enabled = gc.isenabled()
-    with (
-        pytest.raises(RuntimeError, match="injected tail failure")
-        if fail_last
-        else nullcontext()
-    ):
+    if cancel_last:
+        # note (swsqy): ordinary capture errors trigger rollback. Cancellation must also unwind the shared GC guard.
+        runners[-1].device_module.empty_cache = Mock(side_effect=CancelledError)
+        with pytest.raises(CancelledError):
+            scheduler.warmup_now()
+    else:
+        scheduler.warmup_now()
+        assert all(runner.enabled for runner in runners)
+        assert gc.isenabled() == was_enabled
         scheduler.warmup_now()
     assert gc.isenabled() == was_enabled
     freeze.assert_called_once_with(enable_cudagraph_gc=False)
-    assert states == [(True, False)] * 5
+    assert captures == [(False, False)] * len(runners)
 
 
 @pytest.mark.parametrize(
