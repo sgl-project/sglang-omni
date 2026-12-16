@@ -138,7 +138,7 @@
   "DeepSeek Harness stopped with an error. What it did is kept.": "DeepSeek Harness 出错停下了，已经做完的部分都还在。",
   "DeepSeek does not answer. Trying again…": "DeepSeek 没有回应，正在重试…",
   "Go on from where you stopped.": "接着刚才停下的地方做。",
-  "Say more": "接着说",
+  "Follow up": "继续对话",
   "Result ready · Insert": "有结果了 · 插入",
   "Result ready": "有结果了",
   "It wants to run a command": "要运行一条命令",

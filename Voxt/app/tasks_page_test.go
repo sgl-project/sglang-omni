@@ -199,7 +199,7 @@ func TestTasksPageSendsWhatTheUserChecked(t *testing.T) {
 func TestTasksPageIsOneConversation(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	item := send(t, a, tt, "write a poem")
-	click(t, tt, "Say more")
+	click(t, tt, "Follow up")
 	a.tasks.selection.Text = "the selected words"
 	send(t, a, tt, "about the sea")
 	run := (*runs)[0]
@@ -213,7 +213,7 @@ func TestTasksPageIsOneConversation(t *testing.T) {
 	if !has(tt, "Result ready") || !hasExact(tt, "Waves come and go.") {
 		t.Fatalf("the turn is over: %q", tt.Texts())
 	}
-	click(t, tt, "Say more")
+	click(t, tt, "Follow up")
 	send(t, a, tt, "shorter")
 	if len(*runs) != 1 || run.said[2] != (fakeWords{"shorter", ""}) {
 		t.Fatalf("%d conversations, said %+v", len(*runs), run.said)
@@ -225,7 +225,7 @@ func TestTasksPageIsOneConversation(t *testing.T) {
 		}
 	}
 	// The same draft can be made a task of its own.
-	click(t, tt, "Say more")
+	click(t, tt, "Follow up")
 	a.tasksUI.draft = "something else"
 	frames(tt)
 	click(t, tt, "Make it a new task")
@@ -429,7 +429,7 @@ func TestTasksReportOfFilesIsNotInserted(t *testing.T) {
 		{"code alone", "Here:\n```\nls\n```", nil, "", true},
 	} {
 		if item.snap.State == harness.Waiting {
-			click(t, tt, "Say more")
+			click(t, tt, "Follow up")
 			send(t, a, tt, c.name)
 		}
 		if c.file != "" {
@@ -441,7 +441,7 @@ func TestTasksReportOfFilesIsNotInserted(t *testing.T) {
 		answer(a, item, c.result)
 		frames(tt)
 		texts := tt.Texts()
-		if hasExact(tt, "Insert") != c.insert || !hasExact(tt, "Copy") || (slices.Index(texts, "Say more") < slices.Index(texts, "Copy")) == c.insert {
+		if hasExact(tt, "Insert") != c.insert || !hasExact(tt, "Copy") || (slices.Index(texts, "Follow up") < slices.Index(texts, "Copy")) == c.insert {
 			t.Errorf("%s: %q", c.name, texts)
 		}
 	}

@@ -57,7 +57,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		if !state.Open {
 			face = panelCapsule(c, &state.Capsule, k, look)
 		} else {
-			face = panelFaceStyle(c, ui.Column(c.Key("panel-face")), k, look.Radius, look.Alpha).Width(panelCardW).MaxHeight(panelCardMaxH).
+			face = overlaySurface(ui.Column(c.Key("panel-face")).Shrink(0), k, look.Radius, look.Alpha).Width(panelCardW).MaxHeight(panelCardMaxH).
 				Padding(12, 14, 14, 14).Gap(10)
 			face.DragWindow().Children(func() { panelCard(c, state, actions, local, k) })
 		}
@@ -68,18 +68,11 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 	})
 }
 
-// panelFaceStyle is the overlay's face without its fill of the window:
-// the window takes the face's size.
-func panelFaceStyle(c *ui.Context, e ui.Element, k *tokens, radius, alpha float32) ui.Element {
-	return e.Shrink(0).Radius(radius).Background(k.OverlayFace.Alpha(alpha)).Border(1, k.OverlayLine).
-		Shadow(0, layout.ShadowY, layout.ShadowBlur, 0, ui.RGBA(0, 0, 0, layout.ShadowA))
-}
-
 // panelCapsule is the folded panel: a ring of the plan, or a dot of the
 // tone, and the line; a dot alone a while after a task ended.
 func panelCapsule(c *ui.Context, capsule *taskPanelCapsule, k *tokens, look taskPanelLook) ui.Element {
 	color := toneColor(k, capsule.Tone)
-	face := panelFaceStyle(c, ui.ButtonBase(c.Key("panel-capsule")), k, panelCapsuleH/2, look.Alpha).Height(panelCapsuleH).Label(capsule.Text)
+	face := overlaySurface(ui.ButtonBase(c.Key("panel-capsule")).Shrink(0), k, panelCapsuleH/2, look.Alpha).Height(panelCapsuleH).Label(capsule.Text)
 	if capsule.Dot {
 		return face.Width(panelCapsuleH).Center().Children(func() { toneMark(c, k, capsule.Tone, layout.IconSize) })
 	}

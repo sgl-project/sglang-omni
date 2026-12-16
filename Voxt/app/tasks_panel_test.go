@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -418,6 +419,30 @@ func TestTaskPanelAnswer(t *testing.T) {
 	a.panelLetter("card.insert")
 	if !slices.Equal(*pasted, []string{"The first batch ships on 12 December."}) || a.task(item.id) == nil || slices.Contains(a.panel.ids, item.id) || a.panelVisible() {
 		t.Errorf("after Insert: pasted %q, panel %+v", *pasted, a.panel)
+	}
+}
+
+func TestTaskPanelFollowUpOpensDraft(t *testing.T) {
+	for _, tc := range []struct{ locale, label string }{{"en", "Follow up"}, {"zh-Hans", "继续对话"}} {
+		t.Run(tc.locale, func(t *testing.T) {
+			r := newPanelRig(t)
+			r.tt.SetSize(panelCardW+2*layout.Pad, panelCardMaxH+2*layout.Pad)
+			old := i18n.Locale()
+			t.Cleanup(func() { i18n.SetLocale(old) })
+			i18n.SetLocale(tc.locale)
+			item := r.begin("find the date")
+			answer(r.a, item, "12 December.")
+			frames(r.tt)
+			button, ok := r.tt.Find(tc.label)
+			if !ok || button.W <= 0 || button.X < layout.Pad || button.X+button.W > layout.Pad+panelCardW ||
+				button.Y+button.H > layout.Pad+panelCardMaxH {
+				t.Fatalf("follow-up button outside the panel: %+v, %q", button, r.tt.Texts())
+			}
+			click(t, r.tt, tc.label)
+			if !r.view().Drafting || r.a.tasks.to != item.id || len((*r.runs)[0].said) != 1 || r.a.sess.State.Live() {
+				t.Fatal("follow-up should open a draft for the same task without recording or sending")
+			}
+		})
 	}
 }
 

@@ -70,8 +70,12 @@ const ovBadgeD = layout.RowH - 2
 // faceStyle gives e, the face, its radius and translucent fill, hairline and
 // shadow. Give it children.
 func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
-	k := tok(c.Theme())
-	return e.Fill().Radius(radius).Background(k.OverlayFace.Alpha(alpha)).
+	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha)
+}
+
+// The session overlay fills its window. The task panel sizes its window to the content.
+func overlaySurface(e ui.Element, k *tokens, radius, alpha float32) ui.Element {
+	return e.Radius(radius).Background(k.OverlayFace.Alpha(alpha)).
 		Border(1, k.OverlayLine).Shadow(0, layout.ShadowY, layout.ShadowBlur, 0, ui.RGBA(0, 0, 0, layout.ShadowA))
 }
 

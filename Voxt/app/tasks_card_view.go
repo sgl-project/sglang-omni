@@ -268,7 +268,7 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 			if task.Tone == toneStop {
 				return // it stops
 			}
-			if ui.Button(c.Key("say"), i18n.T("Say more")).Clicked() {
+			if ui.Button(c.Key("say"), i18n.T("Follow up")).Clicked() {
 				actions.talkToTask(task.ID)
 			}
 			stop := ui.Button(c.Key("stop"), "").Label(i18n.T("Stop"))
@@ -303,7 +303,7 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		}
 		button("continue", i18n.T("Continue"), "", task.CanContinue, func() { actions.continueTask(task.ID) })
 		say := func(shown bool) {
-			button("say", i18n.T("Say more"), "", shown, func() { actions.talkToTask(task.ID) })
+			button("say", i18n.T("Follow up"), "", shown, func() { actions.talkToTask(task.ID) })
 		}
 		say(task.Reports)
 		button("insert", i18n.T("Insert"), "r", task.CanInsert, func() { actions.insertTaskAnswer(task.ID) }, ui.KeyR, ui.KeyEnter)
