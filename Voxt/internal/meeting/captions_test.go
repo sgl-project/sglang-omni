@@ -180,3 +180,37 @@ func TestCaptionsDefaultToThreeSeconds(t *testing.T) {
 		t.Fatalf("limit %v", m.captionLimit)
 	}
 }
+
+// Review of #5312: these three guards had no test.
+func TestCaptionGuards(t *testing.T) {
+	calls := 0
+	chat := captionChat(func(context.Context, llm.Request) (llm.Response, error) {
+		calls++
+		return llm.Response{Text: `{"text":"Hi.","translation":"你好。"}`, FinishReason: llm.FinishLength}, nil
+	})
+	// An answer cut off by the length limit is not a caption.
+	job := captionJob{id: "1", text: "hi", target: "zh-Hans", deadline: time.Now().Add(time.Second)}
+	if c, ok := job.render(t.Context(), chat); ok || calls != 1 {
+		t.Fatalf("a cut-off answer became %+v (calls %d)", c, calls)
+	}
+	// A phrase that waited past its deadline is dropped without asking: no
+	// old captions replay after an outage.
+	job.deadline = time.Now().Add(-time.Second)
+	if _, ok := job.render(t.Context(), chat); ok || calls != 1 {
+		t.Fatalf("a stale phrase was sent (calls %d)", calls)
+	}
+	// Each phrase gets at most 8 s, its time in the queue included.
+	m := NewManager(Config{})
+	m.captions = make(chan captionJob, 1)
+	m.snap = Snapshot{ID: "test", Translate: "zh-Hans", Presenting: true}
+	m.id = m.snap.ID
+	before := time.Now()
+	m.queueCaption(Segment{ID: "1", Text: "hi"})
+	if got := (<-m.captions).deadline; got.Before(before.Add(maximumLiveSegment)) || got.After(time.Now().Add(maximumLiveSegment)) {
+		t.Fatalf("deadline %v after queueing, want 8 s", got.Sub(before))
+	}
+	// Captions need a target language.
+	if err := m.SetTranslate("test", "", ""); err == nil || m.snap.Translate != "zh-Hans" {
+		t.Fatalf("captions took an empty target: %v, %q", err, m.snap.Translate)
+	}
+}
