@@ -97,6 +97,7 @@ _BAD_REQUEST_PATTERNS = (
     re.compile(r"^Request .+ already exists$", re.DOTALL),
     re.compile(r"^stop_regex is \d+ bytes, over the \d+-byte limit"),
     re.compile(r"^Media URL returned HTTP 404: "),
+    re.compile(r"^absolute aspect ratio must be smaller than \d+, got "),
     re.compile(r"^S2-Pro top_k must be -1 or between 1 and \d+; got -?\d+$"),
     re.compile(
         r"^Qwen3-TTS (?:Base|CustomVoice|VoiceDesign) "
