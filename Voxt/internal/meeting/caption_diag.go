@@ -76,9 +76,12 @@ func (m *Manager) logCaptionDiag(ctx context.Context, id string) {
 			return
 		case <-tick.C:
 			m.mu.Lock()
+			on := m.snap.Presenting
 			line := m.diag.line(m.cfg.Now(), m.mode, len(m.captions))
 			m.mu.Unlock()
-			m.logf("meeting %s %s", id, line)
+			if on {
+				m.logf("meeting %s %s", id, line)
+			}
 		}
 	}
 }

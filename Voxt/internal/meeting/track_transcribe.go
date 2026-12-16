@@ -109,6 +109,7 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			OnPiece:   tr.piece,
 			OnOpen:    func(lang string) { m.noteTrackLang(src, lang) },
 			LangNow:   func() string { return m.spokenLang(ta.StreamReq.Lang) },
+			LimitNow:  m.currentCaptionLimit,
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()
@@ -149,6 +150,7 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 		tr.updateLive(inScript(tr.live.LiveText(), "", tr.script))
 		return nil
 	}
+	tr.cutter.captionLimit = tr.mgr.currentCaptionLimit()
 	for _, u := range tr.cutter.Push(pcm) {
 		dur := u.End - u.Start
 		tr.queueDur += dur

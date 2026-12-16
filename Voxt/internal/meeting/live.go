@@ -32,6 +32,8 @@ type Live struct {
 	// LangNow, when set, is the meeting's spoken language now: a change
 	// mid-meeting reopens the stream with it at the next commit point.
 	LangNow func() string
+	// LimitNow, when set, is the caption phrase limit now: captions turn on and off mid-meeting.
+	LimitNow func() time.Duration
 	// OnOpen gets the language hint of each stream opened ("" detects).
 	OnOpen func(lang string)
 
@@ -109,6 +111,9 @@ func (l *Live) Push(ctx context.Context, pcm []byte) error {
 			return errors.Join(err, l.rotate(ctx, true, true))
 		}
 		return err
+	}
+	if l.LimitNow != nil {
+		l.committer.captionLimit = l.LimitNow()
 	}
 	if l.LangNow != nil {
 		if lang := l.LangNow(); lang != l.Req.Lang {

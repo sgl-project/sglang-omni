@@ -112,3 +112,23 @@ func TestFileTrackFollowsSpokenLanguageChange(t *testing.T) {
 		t.Fatalf("pieces asked in %v", f.langs)
 	}
 }
+
+// A stream already running takes the caption limit the card turns on.
+func TestLiveTakesTheCaptionLimitNow(t *testing.T) {
+	fs := &liveFakeStreamer{}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	var limit time.Duration
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000, Lang: "en"}, Speech: NewSpeech(16000, nil),
+		LimitNow: func() time.Duration { return limit }}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	limit = 3 * time.Second
+	if err := live.Push(ctx, speechPCM(100*time.Millisecond, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	if live.committer.captionLimit != limit {
+		t.Fatalf("committer limit %v, want %v", live.committer.captionLimit, limit)
+	}
+}

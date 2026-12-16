@@ -3,12 +3,15 @@ package meeting
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
 type captionChat func(context.Context, llm.Request) (llm.Response, error)
@@ -166,5 +169,65 @@ func TestCaptionsKeepTheLatestPastTheLimit(t *testing.T) {
 	m.mu.Unlock()
 	if d.published != total || d.dropped != 0 {
 		t.Fatalf("diagnostics: %+v", d)
+	}
+}
+
+// Captions are a view of the meeting: the card turns them on mid-meeting
+// (the 3 s phrase limit reaching tracks already running) and off again,
+// when the transcript goes on translating.
+func TestCaptionsTurnOnAndOffMidMeeting(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqlitestore.Open(ctx, filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	chat := captionChat(func(context.Context, llm.Request) (llm.Response, error) {
+		return llm.Response{Text: `{"text":"Hello","translation":"你好"}`}, nil
+	})
+	m := NewManager(Config{Mic: &idleMic{}, Store: db.Meetings(), Dir: t.TempDir(),
+		LLM:       func(context.Context, string) (SummaryChat, error) { return chat, nil },
+		Settings:  func() settings.Meeting { return settings.Meeting{NoAutoSummary: true} },
+		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		FreeSpace: func(string) (int64, error) { return diskMinStartBytes + 1, nil }})
+	id, err := m.Start(ctx, StartRequest{Mode: ModeRecording})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Finish(ctx, id)
+	if m.currentCaptionLimit() != 0 || m.Current().Presenting {
+		t.Fatal("a meeting started as captions")
+	}
+	if err := m.SetPresenting(id, "zh-Hans", ""); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.Current(); !s.Presenting || s.Translate != "zh-Hans" || m.currentCaptionLimit() != defaultCaptionSeconds*time.Second {
+		t.Fatalf("captions on: %+v, limit %v", s, m.currentCaptionLimit())
+	}
+	published := make(chan Snapshot, 4)
+	m.Subscribe(func(s Snapshot) {
+		if len(s.Captions) > 0 {
+			published <- s
+		}
+	})
+	m.mu.Lock()
+	m.queueCaption(Segment{ID: "1", Text: "hello"})
+	m.mu.Unlock()
+	select {
+	case s := <-published:
+		if s.Captions[0].Translation != "你好" {
+			t.Fatalf("caption %+v", s.Captions[0])
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no caption after turning captions on")
+	}
+	if err := m.SetPresenting(id, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	captions, translator := m.captions, m.translator
+	m.mu.Unlock()
+	if s := m.Current(); s.Presenting || s.Translate != "zh-Hans" || captions != nil || translator == nil || m.currentCaptionLimit() != 0 {
+		t.Fatalf("captions off: %+v, limit %v, translator %v", s, m.currentCaptionLimit(), translator != nil)
 	}
 }
