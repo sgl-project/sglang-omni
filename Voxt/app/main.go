@@ -169,6 +169,10 @@ func main() {
 		a.openDictionarySocket() // dictionary_socket.go: `Voxt dictionary import`
 		a.announceURL = announce.URL
 		a.checkAnnouncements() // announcements.go
+		// Resume a saved sync only in builds where the user can stop it.
+		if _, ok := any(&a.settingsStorageLocalUI).(interface{ clearTransferPassword() }); ok {
+			a.loadTransferPreferences()
+		}
 		mygo.App.OnSecondInstance(func([]string, string) { a.post(a.showMainWindow) })
 	})
 	mygo.App.OnQuit(func() {
