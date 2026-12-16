@@ -132,5 +132,6 @@ All 1,723 sessions completed. Self-hosted Qwen3.8-27B BF16 judged the SGLang-Omn
 ## Testing
 
 ```bash
-CUDA_VISIBLE_DEVICES="" pytest -q tests/unit_test/amphionlive/ -m "not accelerator"
+CUDA_VISIBLE_DEVICES="" pytest -q tests/unit_test/test_stage_device_contract.py -k amphionlive
+AMPHIONLIVE_E2E_MODEL_DIR=exported-amphionlive-9b pytest -q tests/test_model/test_amphionlive_realtime.py
 ```
