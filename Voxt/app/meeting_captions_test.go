@@ -219,3 +219,25 @@ func TestStartCaptionsShowsCaptions(t *testing.T) {
 	s.meetingFinish()
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
+
+// The caption band keeps the height of its tallest pair in a meeting, so a
+// short line after a long one does not make the window jump.
+func TestCaptionBandDoesNotShrink(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	long := strings.Repeat("a long sentence the speaker keeps going with ", 6)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true,
+		Captions: []meeting.Caption{{ID: "1", Text: long, Translation: long}}}
+	a.syncMeetingOverlay()
+	tall := a.meetingOverlayModel().Layout.Height
+	a.meetSnap.Captions = append(a.meetSnap.Captions, meeting.Caption{ID: "2", Text: "Short.", Translation: "短。"})
+	a.syncMeetingOverlay()
+	if got := a.meetingOverlayModel().Layout.Height; got != tall {
+		t.Fatalf("band went from %d to %d high", tall, got)
+	}
+	a.meetSnap = meeting.Snapshot{ID: "next", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true,
+		Captions: []meeting.Caption{{ID: "3", Text: "Short.", Translation: "短。"}}}
+	a.syncMeetingOverlay()
+	if got := a.meetingOverlayModel().Layout.Height; got >= tall {
+		t.Fatalf("the next meeting kept the last one's height %d", got)
+	}
+}

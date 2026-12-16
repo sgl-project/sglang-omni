@@ -167,7 +167,7 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 		if state.Frame.W > 0 {
 			width = state.Frame.W
 		}
-		height := captionBandHeight(state.Rows, width)
+		height := max(captionBandHeight(state.Rows, width), state.CaptionFloor)
 		if menu != meetingMenuNone && menu != meetingMenuEnd {
 			height = layout.CardHeadH + captionLineGap*4 + menuHeight(menu, state) + 2*captionPadY
 		}

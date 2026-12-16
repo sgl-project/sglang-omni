@@ -27,6 +27,10 @@ type meetingOverlayLocalUI struct {
 	// else above it.
 	endBelow bool
 	resizing bool
+	// captionFloor is the tallest caption band of captionMeeting so far:
+	// the band does not shrink, so it does not jump from line to line.
+	captionFloor   int
+	captionMeeting string
 }
 
 type meetingOverlayAnimation struct {

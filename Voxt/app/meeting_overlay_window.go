@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -56,6 +57,14 @@ func (a *app) rebuildMeetingOverlay() {
 		a.meetOvView.Frame = frame
 	} else {
 		a.meetOvView.Frame = settings.CardFrame{}
+	}
+	if snap.Presenting {
+		if a.meetOvUI.captionMeeting != snap.ID {
+			a.meetOvUI.captionMeeting, a.meetOvUI.captionFloor = snap.ID, 0
+		}
+		width := cmp.Or(a.meetOvView.Frame.W, captionDefaultW)
+		a.meetOvUI.captionFloor = max(a.meetOvUI.captionFloor, captionBandHeight(a.meetOvView.Rows, width))
+		a.meetOvView.CaptionFloor = a.meetOvUI.captionFloor
 	}
 	if a.meetOvResize.edges != 0 {
 		a.meetOvView.Frame = a.meetOvResize.frame
