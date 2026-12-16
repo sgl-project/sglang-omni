@@ -217,7 +217,7 @@ def build_comment_body(
         (
             bool(omni_paths)
             and not selected_workflows.isdisjoint(
-                {OMNI_CI_WORKFLOW, "CPU CI", "XPU CI"}
+                {OMNI_CI_WORKFLOW, "CPU CI", "XPU CI", "NPU CI"}
             )
         )
         or mac_selected

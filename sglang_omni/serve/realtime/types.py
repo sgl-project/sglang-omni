@@ -9,6 +9,7 @@ from typing import Literal, Protocol, get_args
 
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
+from sglang_omni.proto.avatar import AvatarSetting
 from sglang_omni.proto.session import (
     DEFAULT_IDLE_TIMEOUT_S,
     DEFAULT_SESSION_UPDATE_TIMEOUT_S,
@@ -126,6 +127,8 @@ class Capabilities:
     # The functions the session asks the client to run, which the client may declare as tools.
     function_names: tuple[str, ...] = ()
     supports_reference_audio: bool = False
+    # Note (Junnan Li): The fields of session.sglang.avatar the deployment's nodes render by.
+    avatar_settings: tuple[AvatarSetting, ...] = ()
     voices: tuple[str, ...] = ()
     supports_instruction_updates: bool = False
     supports_sampling_updates: bool = False
@@ -272,6 +275,10 @@ class Capabilities:
 
         if self.voices:
             granted["voices"] = list(self.voices)
+        else:
+            pass
+        if self.avatar_settings:
+            granted["avatar_settings"] = list(self.avatar_settings)
         else:
             pass
         if self.input_channels != (1,) or self.output_channels != (1,):

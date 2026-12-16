@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
+import io
 import threading
+from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass
 
 import numpy as np
 import pytest
+from PIL import Image
 from scipy.signal import resample_poly
 
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
@@ -12,10 +17,12 @@ from sglang_omni.models.speech_video_common.session import (
     ChunkGeometry,
     ChunkRenderer,
     RendererState,
+    SessionSettings,
     SpeechVideoHooks,
 )
 from sglang_omni.models.speech_video_common.timeline import ReplyTrack
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.avatar import MAX_AVATAR_IMAGE_BYTES
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import AUDIO, INTERRUPT, PCM16, PCM_F32, TURN_DONE
 from sglang_omni.scheduling.session import SessionContext
@@ -36,6 +43,7 @@ class ScriptedState(RendererState):
 class ScriptedRenderer(ChunkRenderer):
     geometry = GEOMETRY
     idle_picture = IDLE
+    avatar_settings = ("image", "prompt", "seed")
 
     def __init__(self) -> None:
         self.windows: list[np.ndarray] = []
@@ -76,7 +84,9 @@ class Clock:
 
 
 class Session:
-    def __init__(self, hooks, name: str = "session") -> None:
+    def __init__(
+        self, hooks, name: str = "session", params: dict[str, object] | None = None
+    ) -> None:
         self.hooks = hooks
         self.identity = SessionIdentity(name)
         self.outputs: list[TimedChunk] = []
@@ -86,7 +96,7 @@ class Session:
         self.context = SessionContext(
             session_identity=self.identity, cancelled=threading.Event(), emit=self.emit
         )
-        hooks.open(self.identity, OmniRequest(None))
+        hooks.open(self.identity, OmniRequest(None, params=params or {}))
         hooks.attach_output_error_handler(self.identity, self.fail)
         hooks.attach_output_stream(self.identity, self.emit)
 
@@ -174,6 +184,28 @@ def test_while_the_agent_is_silent_the_node_publishes_held_frames_after_one_idle
     )
     assert [chunk.payload for chunk in session.outputs] == [IDLE] + [b""] * 9
     assert renderer.windows == []
+
+
+class PicturedRenderer(ScriptedRenderer):
+    def idle_picture_for(self, settings: SessionSettings) -> bytes:
+        return IDLE if settings.prompt is None else settings.prompt.encode()
+
+
+def test_a_sessions_first_picture_is_its_own_idle_picture():
+    """A Session's first picture is the one its renderer gives for the Session's settings, not the stage's."""
+    renderer = PicturedRenderer()
+    hooks = video_hooks(renderer)
+    own = Session(hooks, "own", params={"avatar": {"prompt": "own-picture"}})
+    plain = Session(hooks, "plain")
+    try:
+        own.user(0)
+        plain.user(0)
+        own.wait_outputs(5)
+        plain.wait_outputs(5)
+        assert [chunk.payload for chunk in own.outputs] == [b"own-picture"] + [b""] * 4
+        assert [chunk.payload for chunk in plain.outputs] == [IDLE] + [b""] * 4
+    finally:
+        stop(hooks, renderer)
 
 
 def test_a_reply_starts_a_render_lead_past_the_cursor_and_its_chunks_render_ahead_once_their_audio_is_in(
@@ -395,6 +427,107 @@ def test_an_interrupt_takes_back_the_chunks_rendered_ahead_and_the_next_reply_st
     assert renderer.first_frames[-1] == renderer.first_frames[1] == 5
 
 
+class GoingOnRenderer(ScriptedRenderer):
+    """A renderer whose model keeps its own memory, so no chunk of it renders again."""
+
+    can_render_again = False
+
+
+def test_a_renderer_that_cannot_render_again_goes_on_from_the_lead_past_an_interrupt():
+    """A reply cut on screen ends where it was heard, and one chunk renders from the first frame the lead allows, from the state the renderer has now."""
+    renderer = GoingOnRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        session.wait_outputs(30)
+        session.user(200, ms=120)
+        session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.wait_outputs(35)
+        assert session.timeline()[30:] == [(400 + 40 * k, None) for k in range(5)]
+        assert renderer.first_frames[-1] == 25
+        closing = renderer.windows[-1]
+        assert not closing[320 + 40 :].any()
+        session.user(320, ms=480)
+        session.wait_outputs(40)
+        assert len(renderer.windows) == 6
+        assert all(chunk.payload == b"" for chunk in session.outputs[35:])
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_an_interrupt_ends_both_replies_of_a_turn_for_a_renderer_that_cannot_render_again():
+    """A turn's reply on screen ends where it was heard and its second reply, not yet shown, leaves the timeline."""
+    renderer = GoingOnRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(400, turn=1)
+        session.turn_done(1)
+        session.speech(400, turn=1)
+        session.wait_outputs(25)
+        session.user(200, ms=120)
+        session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.wait_outputs(30)
+        track = session.hooks.sessions[session.identity].replies
+        assert [(reply.start, track.length(reply)) for reply in track.replies] == [
+            (280 * 16, 40 * 16)
+        ]
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_reply_cut_before_it_was_on_screen_leaves_the_next_reply_its_usual_start():
+    """A renderer that cannot render again takes the cursor back to the user's audio, so the next reply starts one lead past it and no chunk renders for the cut one."""
+    renderer = GoingOnRenderer()
+    hooks = reply_start_hooks(renderer)
+    session = Session(hooks)
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        assert renderer.rendering.wait(WAIT_S)
+        hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        renderer.gate.set()
+        session.wait_outputs(12)
+        session.speech(500, turn=2)
+        session.wait_outputs(19)
+        assert session.timeline()[12:19] == [(200, None), (240, None)] + [
+            (280 + 40 * k, 2) for k in range(5)
+        ]
+        first = renderer.windows[1]
+        assert not first[:1600].any()
+        assert np.allclose(first[1600 + 40 :], 0.5, atol=0.02)
+    finally:
+        stop(hooks, renderer)
+
+
+def test_a_reply_that_arrives_while_an_interrupt_waits_for_a_render_starts_from_where_the_session_goes_on():
+    """A reply placed past a chunk being rendered is placed again once the interrupt takes the cursor back, so it starts one lead past the user's audio."""
+    renderer = GoingOnRenderer()
+    hooks = reply_start_hooks(renderer)
+    session = Session(hooks)
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        assert renderer.rendering.wait(WAIT_S)
+        hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.speech(500, turn=2)
+        replies = hooks.sessions[session.identity].replies.replies
+        assert [reply.start for reply in replies if reply.turn == 2] == [2280 * 16]
+        renderer.gate.set()
+        session.wait_outputs(19)
+        assert [reply.start for reply in replies if reply.turn == 2] == [280 * 16]
+        assert session.timeline()[14:19] == [(280 + 40 * k, 2) for k in range(5)]
+    finally:
+        stop(hooks, renderer)
+
+
 def test_a_reply_renders_no_further_ahead_than_the_output_lead_and_goes_on_with_the_clock():
     renderer = ScriptedRenderer()
     clock = Clock()
@@ -489,3 +622,337 @@ def test_windows_of_a_24_khz_reply_join_as_one_resampling_of_the_whole_reply():
     for start in range(0, 32000 - 3200, 3200):
         window = track.window(start, 3200)
         assert np.abs(window - reference[start : start + 3200]).max() < 1e-4
+
+
+def reply_start_hooks(renderer, tail_ms: float = 0.0) -> SpeechVideoHooks:
+    return SpeechVideoHooks(
+        renderer,
+        SPEECH_RATE_HZ,
+        render_lead_ms=80,
+        max_output_lead_ms=1000,
+        tail_ms=tail_ms,
+        should_start_chunk_at_reply=True,
+        clock=Clock(),
+    )
+
+
+def test_a_replys_first_chunk_starts_on_its_first_frame_when_the_chunk_is_longer_than_the_lead():
+    """With should_start_chunk_at_reply, the held frames up to a reply placed 80 ms past the cursor go out at once and its 200 ms chunks start at the reply."""
+    renderer = ScriptedRenderer()
+    hooks = reply_start_hooks(renderer)
+    session = Session(hooks)
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(500, turn=1)
+        session.wait_outputs(17)
+        reply = hooks.sessions[session.identity].replies.replies[0]
+        assert reply.start == 280 * 16
+        assert session.timeline()[:17] == [(40 * k, None) for k in range(7)] + [
+            (280 + 40 * k, 1) for k in range(10)
+        ]
+        assert [chunk.payload for chunk in session.outputs[5:12]] == [b"", b""] + [
+            f"w1:{k}".encode() for k in range(5)
+        ]
+        first = renderer.windows[0]
+        assert not first[:1600].any()
+        assert np.allclose(first[1600 + 40 :], 0.5, atol=0.02)
+    finally:
+        stop(hooks, renderer)
+
+
+def replies_after_a_short_one(tail_ms: float) -> tuple[ScriptedRenderer, Session]:
+    """A 200 ms reply placed at 280 ms, then a long one that arrives while the first one's chunk renders and is placed at 560 ms, 80 ms past its end."""
+    renderer = ScriptedRenderer()
+    session = Session(reply_start_hooks(renderer, tail_ms))
+    renderer.gate.clear()
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(200, turn=1)
+    session.turn_done(1)
+    assert renderer.rendering.wait(WAIT_S)
+    session.speech(2000, turn=2)
+    renderer.gate.set()
+    session.wait_outputs(17)
+    return renderer, session
+
+
+def test_a_reply_after_a_silent_gap_starts_a_chunk_of_its_own():
+    renderer, session = replies_after_a_short_one(tail_ms=0)
+    try:
+        session.wait_outputs(19)
+        assert session.timeline()[12:19] == [(480, None), (520, None)] + [
+            (560 + 40 * k, 2) for k in range(5)
+        ]
+        assert [chunk.payload for chunk in session.outputs[12:19]] == [b"", b""] + [
+            f"w2:{k}".encode() for k in range(5)
+        ]
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_reply_within_the_tail_of_the_one_before_goes_on_in_its_chunk():
+    """The frames after a reply close its mouth, so a reply that starts within its tail is rendered in the chunk the tail starts."""
+    renderer, session = replies_after_a_short_one(tail_ms=200)
+    try:
+        assert session.timeline()[12:17] == [(480, 1), (520, 1)] + [
+            (560 + 40 * k, 2) for k in range(3)
+        ]
+        assert renderer.first_frames[:2] == [0, 5]
+    finally:
+        stop(session.hooks, renderer)
+
+
+class PreparingRenderer(ScriptedRenderer):
+    """A renderer whose Sessions' first state is the Future the test completes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prepared: Future[RendererState] = Future()
+        self.settings: list[SessionSettings] = []
+
+    def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
+        self.settings.append(settings)
+        return self.prepared
+
+
+def test_a_session_opens_before_its_first_state_is_prepared_and_its_first_chunk_waits_for_it():
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(500, turn=1)
+        assert renderer.windows == []
+        renderer.prepared.set_result(ScriptedState(first_frame=7))
+        session.wait_outputs(10)
+        assert [chunk.payload for chunk in session.outputs[5:10]] == [
+            f"w1:{k}".encode() for k in range(5)
+        ]
+        assert renderer.first_frames[0] == 7
+    finally:
+        stop(session.hooks, renderer)
+
+
+def picture_bytes(image_format: str) -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(output, format=image_format)
+    return output.getvalue()
+
+
+def test_a_sessions_avatar_reaches_its_renderer_from_the_request():
+    """The request's avatar is a setting of the Session, its image's data as bytes or base64 text; a request without one leaves the renderer's defaults."""
+    renderer = PreparingRenderer()
+    hooks = video_hooks(renderer)
+    png, jpeg = picture_bytes("PNG"), picture_bytes("JPEG")
+    try:
+        hooks.open(
+            SessionIdentity("bytes"),
+            OmniRequest(
+                None,
+                params={
+                    "avatar": {
+                        "image": {"media_type": "image/png", "data": png},
+                        "seed": 7,
+                    }
+                },
+            ),
+        )
+        hooks.open(
+            SessionIdentity("text"),
+            OmniRequest(
+                None,
+                params={
+                    "avatar": {
+                        "image": {
+                            "media_type": "image/jpeg",
+                            "data": base64.b64encode(jpeg).decode("ascii"),
+                        },
+                        "prompt": "a person talking",
+                    }
+                },
+            ),
+        )
+        hooks.open(SessionIdentity("default"), OmniRequest(None))
+        assert renderer.settings == [
+            SessionSettings(image=png, seed=7),
+            SessionSettings(image=jpeg, prompt="a person talking"),
+            SessionSettings(),
+        ]
+    finally:
+        stop(hooks, renderer)
+
+
+@pytest.mark.parametrize(
+    "avatar",
+    [
+        pytest.param({"image": picture_bytes("PNG")}, id="image_not_an_object"),
+        pytest.param(
+            {"image": {"media_type": "image/png", "data": "%%%%"}}, id="not_base64"
+        ),
+        pytest.param(
+            {"image": {"media_type": "image/png", "data": b"not a picture"}},
+            id="not_an_image",
+        ),
+        pytest.param(
+            {"image": {"media_type": "image/gif", "data": picture_bytes("GIF")}},
+            id="gif",
+        ),
+        pytest.param(
+            {"image": {"media_type": "image/jpeg", "data": picture_bytes("PNG")}},
+            id="png_named_jpeg",
+        ),
+        pytest.param(
+            {
+                "image": {
+                    "media_type": "image/png",
+                    "data": bytes(MAX_AVATAR_IMAGE_BYTES + 1),
+                }
+            },
+            id="over_limit",
+        ),
+        pytest.param({"prompt": 3}, id="prompt_not_text"),
+        pytest.param({"seed": -1}, id="negative_seed"),
+        pytest.param({"seed": True}, id="seed_not_integer"),
+        pytest.param({"seed": 2**64}, id="seed_past_generator_range"),
+        pytest.param({"prompt": "a" * 2001}, id="prompt_too_long"),
+        pytest.param("portrait.png", id="not_an_object"),
+    ],
+)
+def test_a_session_whose_avatar_is_malformed_is_refused_at_its_open(avatar):
+    with pytest.raises(ValueError, match="avatar"):
+        SessionSettings.from_request(
+            OmniRequest(None, params={"avatar": avatar}), ("image", "prompt", "seed")
+        )
+
+
+def shaped_picture(width: int, height: int) -> dict[str, object]:
+    output = io.BytesIO()
+    Image.new("RGB", (width, height)).save(output, format="PNG")
+    return {"media_type": "image/png", "data": output.getvalue()}
+
+
+@pytest.mark.parametrize("size", [(401, 100), (100, 401), (4000, 25)])
+def test_an_avatar_picture_with_one_side_over_4_times_the_other_is_refused_at_its_open(
+    size,
+):
+    """A picture a stage would scale to many times its own size to cover its frame is refused by its shape, inside the byte and pixel limits."""
+    with pytest.raises(ValueError, match="longer side"):
+        SessionSettings.from_request(
+            OmniRequest(None, params={"avatar": {"image": shaped_picture(*size)}}),
+            ("image",),
+        )
+
+
+def test_an_avatar_picture_with_one_side_4_times_the_other_is_taken():
+    image = shaped_picture(400, 100)
+    settings = SessionSettings.from_request(
+        OmniRequest(None, params={"avatar": {"image": image}}), ("image",)
+    )
+    assert settings.image == image["data"]
+
+
+def test_a_session_that_sets_an_avatar_field_its_stage_does_not_render_by_is_refused_at_its_open():
+    """A stage that renders by no avatar field refuses a Session that sets a valid picture, and opens one that sets no avatar."""
+    renderer = ScriptedRenderer()
+    renderer.avatar_settings = ()
+    hooks = video_hooks(renderer)
+    try:
+        with pytest.raises(ValueError, match="'image'"):
+            hooks.open(
+                SessionIdentity("pictured"),
+                OmniRequest(
+                    None,
+                    params={
+                        "avatar": {
+                            "image": {
+                                "media_type": "image/png",
+                                "data": picture_bytes("PNG"),
+                            }
+                        }
+                    },
+                ),
+            )
+        assert SessionIdentity("pictured") not in hooks.sessions
+        hooks.open(SessionIdentity("plain"), OmniRequest(None))
+        assert list(hooks.sessions) == [SessionIdentity("plain")]
+    finally:
+        stop(hooks, renderer)
+
+
+def test_a_failed_preparation_fails_its_session_at_its_next_audio():
+    """A preparation that fails is reported with the Session's next audio, when a reader is there to take the error, and no chunk renders."""
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        renderer.prepared.set_exception(RuntimeError("no portrait"))
+        assert session.errors == []
+        session.user(0)
+        assert [str(error) for error in session.errors] == ["no portrait"]
+        session.speech(500, turn=1)
+        session.user(200)
+        assert len(session.errors) == 1
+        assert renderer.windows == [] and session.outputs == []
+    finally:
+        stop(session.hooks, renderer)
+
+
+class HeldFuture(Future):
+    """A Future whose done callbacks the test runs, and whose result the render thread waits for until the test lets it go."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.callbacks: list[Callable[[Future[RendererState]], None]] = []
+        self.is_taken = threading.Event()
+        self.is_released = threading.Event()
+
+    def add_done_callback(self, fn: Callable[[Future[RendererState]], None]) -> None:
+        self.callbacks.append(fn)
+
+    def result(self, timeout: float | None = None) -> RendererState:
+        self.is_taken.set()
+        assert self.is_released.wait(WAIT_S)
+        return super().result(timeout)
+
+
+def test_a_preparation_that_fails_as_its_first_chunk_is_taken_is_reported_once():
+    """The failure reaches the Session once when the preparation's callback and an append both run between the render thread taking the first chunk and failing on it."""
+    renderer = PreparingRenderer()
+    renderer.prepared = HeldFuture()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.speech(500, turn=1)
+        renderer.prepared.set_exception(RuntimeError("no portrait"))
+        session.user(200)
+        assert renderer.prepared.is_taken.wait(WAIT_S)
+        for callback in renderer.prepared.callbacks:
+            callback(renderer.prepared)
+        session.user(300)
+        assert session.errors == []
+        renderer.prepared.is_released.set()
+        session.wait_for(lambda: len(session.errors) == 1)
+        session.user(400)
+        assert [str(error) for error in session.errors] == ["no portrait"]
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_first_chunk_rendered_again_after_an_interrupt_renders_from_the_prepared_state():
+    renderer = PreparingRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        renderer.gate.clear()
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        renderer.prepared.set_result(ScriptedState(first_frame=7))
+        assert renderer.rendering.wait(WAIT_S)
+        session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        session.user(200)
+        renderer.gate.set()
+        session.wait_outputs(15)
+        assert renderer.first_frames[:2] == [7, 7]
+        assert not renderer.windows[1].any()
+    finally:
+        stop(session.hooks, renderer)
