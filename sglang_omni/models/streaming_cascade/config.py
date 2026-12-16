@@ -30,6 +30,11 @@ from sglang_omni.models.flashhead.node import (
     FlashHeadStageConfig,
     flashhead_stage,
 )
+from sglang_omni.models.liveact.node import (
+    LIVEACT_STAGE,
+    LiveActStageConfig,
+    liveact_stage,
+)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
@@ -95,8 +100,11 @@ SAMPLING_FIELDS = {
     "temperature": "temperature",
     "max_new_tokens_per_unit": "max_tokens",
 }
-# `turn_detection` belongs to the VAD node of the Session; the cascade takes the key and changes nothing.
-UPDATE_KEYS = frozenset({"nodes", "instructions", "sampling", "turn_detection"})
+# turn_detection belongs to the VAD node of the Session; the cascade takes the key and changes nothing.
+# note (ratish): avatar belongs to the Session's talking-head node, which reads it at open; the cascade takes the key and changes nothing.
+UPDATE_KEYS = frozenset(
+    {"nodes", "instructions", "sampling", "turn_detection", "avatar"}
+)
 
 
 def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[str]:
@@ -108,8 +116,8 @@ def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[
 class CascadeSessionNodeConfig(SessionNodeConfig):
     """One node of the Session graph and the sources it reads.
 
-    A node is a stage route (`stages`) or a node of a `kind` the pipeline's
-    CPU stage runs, with that kind's options beside `kind`.
+    A node is a stage route (stages) or a node of a kind the pipeline's
+    CPU stage runs, with that kind's options beside kind.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -138,7 +146,7 @@ class CascadeSessionNodeConfig(SessionNodeConfig):
 
     @property
     def sources(self) -> frozenset[str]:
-        """The nodes, or `input`, this node reads data or controls from."""
+        """The nodes, or input, this node reads data or controls from."""
         return frozenset(
             parse_input(entry if isinstance(entry, str) else entry.source)[0]
             for entry in self.inputs
@@ -146,7 +154,7 @@ class CascadeSessionNodeConfig(SessionNodeConfig):
 
 
 class NodeSettings(BaseModel):
-    """One node: `{"name", "inputs", "kind", ...options}` in JSON."""
+    """One node: {"name", "inputs", "kind", ...options} in JSON."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -246,7 +254,7 @@ class NodeSettings(BaseModel):
 def unusable_inputs(
     node: NodeSettings, produced: dict[str, frozenset[str]]
 ) -> list[str]:
-    """`node:format` inputs whose source does not produce or node not consume the format."""
+    """node:format inputs whose source does not produce or node not consume the format."""
     unusable = []
     for entry in node.data_inputs:
         source, format = parse_input(entry)
@@ -514,7 +522,7 @@ class ComponentGraphConfig(BaseModel):
                 pass
 
     def interrupt_takers(self, name: str) -> list[NodeSettings]:
-        """The nodes that take node `name`'s interrupt on a control edge."""
+        """The nodes that take node name's interrupt on a control edge."""
         return [
             other
             for other in self.nodes
@@ -525,7 +533,7 @@ class ComponentGraphConfig(BaseModel):
         ]
 
     def delivery_reporters(self, name: str) -> list[str]:
-        """The nodes whose reply.delivered reaches node `name` after it interrupts a reply: each publishes audio, takes that interrupt on a control edge, and is a node whose session `name` reads."""
+        """The nodes whose reply.delivered reaches node name after it interrupts a reply: each publishes audio, takes that interrupt on a control edge, and is a node whose session name reads."""
         node = self.node(name)
         return [
             other.name
@@ -588,10 +596,10 @@ class ComponentGraphConfig(BaseModel):
     def apply(self, update: Mapping[str, object]) -> "ComponentGraphConfig":
         """Merge a realtime-standard update into these settings.
 
-        `instructions`, `sampling` and `turn_detection` reach every node with
-        the matching option. `nodes` maps a node name to options: an entry
-        without `kind`, or with the current kind, changes only the listed
-        options; a different `kind` replaces the component. Names and inputs
+        instructions, sampling and turn_detection reach every node with
+        the matching option. nodes maps a node name to options: an entry
+        without kind, or with the current kind, changes only the listed
+        options; a different kind replaces the component. Names and inputs
         cannot change.
         """
         unknown = set(update) - UPDATE_KEYS
@@ -600,20 +608,6 @@ class ComponentGraphConfig(BaseModel):
             raise ValueError(f"unknown cascade settings {sorted(unknown)}")
         elif not isinstance(explicit, dict):
             raise ValueError("nodes must map node names to options")
-        elif explicit and (
-            any(
-                not COMPONENTS.kind(node.component.kind).runtime_updates
-                for node in self.nodes
-            )
-            or any(
-                isinstance(options, dict)
-                and isinstance(options.get("kind"), str)
-                and options["kind"] in COMPONENTS.kinds
-                and not COMPONENTS.kind(options["kind"]).runtime_updates
-                for options in explicit.values()
-            )
-        ):
-            raise ValueError("Deployed component settings are deployment-only")
         else:
             pass
         components = {node.name: node.component.model_dump() for node in self.nodes}
@@ -751,12 +745,14 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
         ),
         StageGroup(lambda: [speech_video_stage()], None, None),
         StageGroup(lambda: [flashhead_stage()], None, None),
+        StageGroup(lambda: [liveact_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
         **Nemotron3_5ASRPipelineConfig.stage_config_types,
         SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
         FLASHHEAD_STAGE: FlashHeadStageConfig,
+        LIVEACT_STAGE: LiveActStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)

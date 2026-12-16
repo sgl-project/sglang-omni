@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"log"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -120,9 +121,8 @@ func (a *app) unloadIdleModel(id string) {
 
 // familyText is the helper's text I/O with the family's paste rule: a
 // paste waits for another voice-input app's (at most 500 ms) and says
-// "pasting" in the runtime file while it runs (textio.paste answers once
-// the clipboard is restored). Every paste goes through it: sessions, the
-// answer card's Insert, paste-last.
+// "pasting" in the runtime file until the helper releases the clipboard.
+// Sessions, the answer card's Insert and paste-last all use it.
 type familyText struct {
 	session.HelperText
 	rt *actnow.Runtime // nil: no family
@@ -137,11 +137,20 @@ func (t familyText) Paste(ctx context.Context, p proto.PasteParams) (proto.Paste
 	if t.rt == nil {
 		return t.HelperText.Paste(ctx, p)
 	}
-	var res proto.PasteResult
-	err := t.rt.Paste(ctx, func() error {
-		var err error
-		res, err = t.HelperText.Paste(ctx, p)
-		return err
-	})
-	return res, err
+	finish := t.rt.BeginPaste(ctx)
+	res, err := t.HelperText.Paste(ctx, p)
+	if err != nil || !res.RestorePending {
+		finish()
+		return res, err
+	}
+	// The delivery context ends at the reply, before the restore.
+	go func() {
+		defer finish()
+		wait, cancel := context.WithTimeout(context.Background(), session.DefaultDeliverTimeout)
+		defer cancel()
+		if _, err := t.H.Call(wait, "", proto.MethodTextWaitForRestore, nil, nil); err != nil {
+			log.Printf("family: waiting for clipboard restore: %v", err)
+		}
+	}()
+	return res, nil
 }

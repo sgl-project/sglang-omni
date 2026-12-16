@@ -318,10 +318,7 @@ func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bo
 	ui.Row(c).Gap(meetingOvWhoGap).AlignItems(ui.Stretch).Shrink(0).Children(func() {
 		who := ui.Box(c).Width(meetingOvWhoW).Shrink(0)
 		if row.First {
-			whoColor := ovText2(c)
-			if row.Me && !ovLight(c) {
-				whoColor = ovText(c)
-			}
+			whoColor := speakerColor(row.SpeakerID, !ovLight(c))
 			who.Children(func() {
 				ui.Text(c, row.Who).FontSize(meetingOvWhoSize).FontWeight(600).TextColor(whoColor).
 					Margin(meetingOvWhoTop, 0, 0, 0).SingleLine().Ellipsis("…").Tooltip(row.Who)

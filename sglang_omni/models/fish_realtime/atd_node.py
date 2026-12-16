@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Deployment-only settings for the Fish single-session turn detector."""
+"""Ports, events and deployment settings of the Fish single-session turn detector."""
 
 from pydantic import Field, StrictBool
 
@@ -15,6 +15,18 @@ from sglang_omni.proto.streams import (
 )
 
 FISH_ATD_STAGE = "fish_atd"
+# {"token": str, "t_ms": float, "playing": bool}; one turn-detector decision for the dialog
+FISH_ATD_DECISION = "fish.atd"
+# {"playing": bool}; whether the reply of the chunk's turn is playing, for the turn detector
+FISH_PLAYBACK = "fish.playback"
+FISH_ATD_USER_TURN_TAKEN = "<|user_turn_taken|>"
+FISH_ATD_USER_TURN_END_EAGER = "<|user_turn_end_eager|>"
+FISH_ATD_USER_TURN_RESUMED = "<|user_turn_resumed|>"
+FISH_ATD_USER_TURN_END = "<|user_turn_end|>"
+FISH_ATD_USER_BACKCHANNEL = "<|user_backchannel|>"
+FISH_ATD_BACKGROUND_USER_SILENT = "<|background_user_silent|>"
+FISH_ATD_BACKGROUND_USER_SPEAK = "<|background_user_speak|>"
+
 FISH_ATD_PORTS = SessionPorts(
     input=(AudioPort(PCM16, 16000),),
     output=AudioPort(PCM16, 16000),
@@ -22,7 +34,6 @@ FISH_ATD_PORTS = SessionPorts(
     controls=frozenset({COMMIT, CONFIGURE}),
     hot_settings=frozenset({"turn_detection"}),
     turn_detection_types=(SEMANTIC_VAD, SERVER_VAD),
-    supports_turn_detection_overrides=False,
 )
 
 

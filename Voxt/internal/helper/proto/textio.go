@@ -95,9 +95,9 @@ type PasteParams struct {
 	// VerifyMS, when set, has the helper read the focused element (its
 	// value, its length and its selection) before ⌘V and again every
 	// 25 ms after it, for up to VerifyMS, until it changed. Inserted:
-	// Press follows and the clipboard is restored as soon as the change
-	// showed. Unchanged: Press is skipped and the clipboard keeps Text
-	// (Kept). Unknown (the element tells nothing): as without VerifyMS.
+	// Press follows. A pending restore runs after the reply, also for
+	// unknown fields. Unchanged: Press is skipped and the clipboard
+	// keeps Text (Kept).
 	VerifyMS int `json:"verifyMs,omitempty"`
 }
 
@@ -112,8 +112,10 @@ type PasteResult struct {
 	Posted bool `json:"posted"`
 	// Restored: the old clipboard is back. ClipboardTaken: someone wrote
 	// to the clipboard before the restore, which was then skipped.
-	Restored       bool    `json:"restored"`
-	ClipboardTaken bool    `json:"clipboardTaken"`
+	Restored       bool `json:"restored"`
+	ClipboardTaken bool `json:"clipboardTaken"`
+	// RestorePending means the helper will check ownership and restore after replying.
+	RestorePending bool    `json:"restorePending,omitempty"`
 	MS             float64 `json:"ms"`
 	Front          *App    `json:"front,omitempty"` // when not posted: the app in front
 	// Check is the verification's outcome (PasteParams.VerifyMS; "" when

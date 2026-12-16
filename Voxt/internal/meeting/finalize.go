@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,13 +26,33 @@ var ErrFinalizeRetry = errors.New("meeting: final pass incomplete")
 
 // FinalizePass reruns file-mode ASR on the archived tracks and replaces live segments (C1-3a).
 func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress func(float64)) error {
-	if cfg.Settings().NoFinalPass {
+	prefs := cfg.Settings()
+	if prefs.NoFinalPass {
 		return nil
 	}
 	mode := fromStoreMode(mt.Mode)
 	sources := mode.Sources()
 	if len(sources) == 0 {
 		return nil
+	}
+	current, previous, err := cfg.Store.Meeting(ctx, mt.ID)
+	if err != nil {
+		return err
+	}
+	if cfg.keepLive { // the live transcript is the final one: the meeting is only filed
+		if err := (voicePass{}).save(ctx, cfg, current, previous, nil); err != nil {
+			return errors.Join(err, cfg.Store.InterruptMatching(ctx, current, retryAudioUntil(cfg, current)))
+		}
+		return applyAudioRetention(ctx, cfg, current, mode)
+	}
+	live := cfg.livePieces
+	if live != nil && live.meeting != mt.ID {
+		live = nil
+	}
+	var kept []Segment
+	// A meeting can end in subtitles after earlier rows have acquired names; a merged one keeps them through live.take.
+	if cfg.preserveLiveSpeakers && slices.Contains(sources, SourceSystem) && !live.isMerged() {
+		kept = labeledSystemTrack(previous)
 	}
 	audioDir := filepath.Join(cfg.Dir, mt.Audio)
 	var holdRelease func()
@@ -49,14 +69,23 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	// Every track's speech first: the progress is the share of all of it
 	// recognised, so a long track does not stand still at half and a
 	// short one jump.
-	live := cfg.livePieces
-	if live != nil && live.meeting != mt.ID {
-		live = nil
+	mtdReady := mode.Diarize() && prefs.Speakers && cfg.Diarizer != nil && (cfg.DiarizerReady == nil || cfg.DiarizerReady())
+	names := speakerNames(current.Speakers)
+	var voices voicePass
+	// Never infer a different identity for a named transcript or overwrite
+	// confirmed live labels. Snapshot permission before starting recognition.
+	if mtdReady && kept == nil && len(names) == 0 && !live.has(SourceSystem) && cfg.VoiceModel != nil {
+		voices.model = cfg.VoiceModel()
 	}
 	found := map[Source]*trackSpeech{}
 	speechTotal := 0
 	for _, src := range sources {
-		ts, err := findTrackSpeech(ctx, cfg, audioDir, src, live)
+		pieces := live
+		if src == SourceSystem && kept != nil {
+			// A cached piece can span gaps in the captions actually saved.
+			pieces = nil
+		}
+		ts, err := findTrackSpeech(ctx, cfg, audioDir, src, pieces)
 		if err != nil {
 			if first == nil {
 				first = err
@@ -65,11 +94,15 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}
 		found[src] = ts
 		if ts != nil {
+			if src == SourceSystem {
+				ts.kept = kept
+			}
 			speechTotal += ts.samples
 		}
 	}
 	tookSpeech := time.Since(start)
 	done := map[Source][]Segment{}
+	heads := map[Source]int{} // lines per track taken from live pieces
 	base := 0.0
 	for i, src := range sources {
 		ts, ok := found[src]
@@ -77,6 +110,9 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 			continue // its error is first's
 		}
 		diarize := mode.Diarize() && !live.has(src)
+		if src == SourceSystem && kept != nil {
+			diarize = diarize && mtdReady
+		}
 		if src == SourceSystem && diarize && holdRelease != nil {
 			// MTD cannot start until the selected speech model's hold lets its server stop.
 			holdRelease()
@@ -95,8 +131,13 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		if ts != nil {
 			speech = ts.speech
 		}
-		head, after := live.take(src, speech)
-		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, diarize, head, after, func(p float64) {
+		var head []Segment
+		var after int
+		if src != SourceSystem || kept == nil {
+			head, after = live.take(src, speech)
+		}
+		heads[src] = len(head)
+		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, diarize, head, after, &voices, func(p float64) {
 			if onProgress != nil {
 				onProgress(from + p*share)
 			}
@@ -118,50 +159,47 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 		}
 	}
 	tookRecognise := time.Since(start) - tookSpeech
-	// Speech from the speakers reaches the microphone too (#3982).
+	// Speaker output leaks into the microphone (#3982); a merged meeting's live mic lines are not echoes.
 	mic, micOK := done[SourceMic]
-	if sys, ok := done[SourceSystem]; ok && micOK {
-		done[SourceMic] = dropEchoes(mic, sys)
+	sys := done[SourceSystem]
+	if kept != nil {
+		keepLiveSpeakers(sys, SourceSystem, previous, names)
+		voices.liveLabels = missingSpeakerLabels(previous, sys)
+		done[SourceSystem] = uncoveredTurns(kept, sys)
+		sys = append(kept, done[SourceSystem]...)
+		// Echo detection compares consecutive words, including across restored turns.
+		slices.SortStableFunc(sys, bySegmentStart)
 	}
-	for _, src := range sources {
-		segs, ok := done[src]
-		if !ok {
-			continue
-		}
-		rows := make([]store.MeetingSegment, 0, len(segs))
-		for _, s := range segs {
-			rows = append(rows, segmentToStore(s, src))
-		}
-		if err := cfg.Store.ReplaceSegments(ctx, mt.Seq, toSegmentSource(src), rows); err != nil && first == nil {
-			first = err
-		}
+	if !live.isMerged() {
+		clear(heads) // only a merged meeting's live lines keep the stream's speakers
+	}
+	voices.head = heads[SourceSystem]
+	if micOK && len(sys) > 0 {
+		n := min(heads[SourceMic], len(mic))
+		done[SourceMic] = append(mic[:n:n], dropEchoes(mic[n:], sys)...)
+	}
+	if first == nil {
+		first = voices.save(ctx, cfg, current, previous, done)
 	}
 	if first != nil {
-		_ = markFinalizeFailed(ctx, cfg, mt)
-		return first
+		// A failed track invalidates the whole proposal, including the mic.
+		return errors.Join(first, cfg.Store.InterruptMatching(ctx, current, retryAudioUntil(cfg, current)))
 	}
 	tookSave := time.Since(start) - tookSpeech - tookRecognise
-	if err := applyAudioRetention(ctx, cfg, mt, mode, true); err != nil {
+	if err := applyAudioRetention(ctx, cfg, current, mode); err != nil {
 		return err
 	}
 	if cfg.Log != nil {
 		cfg.Log(fmt.Sprintf("final pass: speech regions %v, recognition %v, echoes and save %v, audio kept or removed %v", tookSpeech.Round(time.Millisecond), tookRecognise.Round(time.Millisecond), tookSave.Round(time.Millisecond), (time.Since(start) - tookSpeech - tookRecognise - tookSave).Round(time.Millisecond)))
 	}
-	// A recording kept after a successful pass no longer expires, whatever
-	// a failed pass set.
-	mt.AudioUntil = time.Time{}
-	if !cfg.Privacy().KeepAudio && !mode.KeepsAudio() {
-		mt.Audio = ""
-	}
-	mt.Status = store.MeetingDone
-	return cfg.Store.UpdateMeeting(ctx, mt)
+	return nil
 }
 
 // finalizeTrack transcribes one track's recording again where ts found speech;
 // nil segments mean the track has nothing to replace (no file, or no
 // audio). head is what its pieces recognised while it recorded, up to
 // sample from: only the rest is recognised now.
-func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *trackSpeech, diarize bool, head []Segment, from int, onProgress func(float64)) ([]Segment, error) {
+func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *trackSpeech, diarize bool, head []Segment, from int, voices *voicePass, onProgress func(float64)) ([]Segment, error) {
 	if ts == nil {
 		return nil, nil
 	}
@@ -188,10 +226,6 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 			return nil, fmt.Errorf("meeting: no file ASR for %s", src)
 		}
 		file, req := finalRequest(ta, rate)
-		chunks := PlanChunks(speech, total, chunkP)
-		if ta.Pieces.Max > 0 || from > 0 {
-			chunks = planPieces(pcm, speech, from, ta.Pieces, chunkP)
-		}
 		if diarize && src == SourceSystem && cfg.Diarizer != nil {
 			d, err := cfg.Diarizer(ctx)
 			if err != nil {
@@ -202,11 +236,27 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 				if err != nil {
 					return nil, err
 				}
+				if ts.kept != nil {
+					return ts.recoverLiveGaps(ctx, segs, ta, pcm, chunkP, nil)
+				}
 				if segs == nil {
 					segs = []Segment{}
 				}
+				if voices != nil && voices.model != nil && rate == asr.SampleRate {
+					voices.labels, err = voices.model.match(ctx, segs, pcm)
+					if err != nil && cfg.Warn != nil && voices.model.consent.Err() == nil {
+						cfg.Warn("Voice matching failed. Kept the original speaker labels.")
+					}
+				}
 				return segs, nil
 			}
+		}
+		if ts.kept != nil {
+			return ts.recoverLiveGaps(ctx, nil, ta, pcm, chunkP, onProgress)
+		}
+		chunks := PlanChunks(speech, total, chunkP)
+		if ta.Pieces.Max > 0 || from > 0 {
+			chunks = planPieces(pcm, speech, from, ta.Pieces, chunkP)
 		}
 		segs, err := transcribeChunks(ctx, src, file, req, rate, pcm, chunks, onProgress)
 		if err != nil {
@@ -251,6 +301,7 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	var covered time.Duration // the earlier chunks returned audio up to here
 	var prevText string       // the last emitted line, for the straddling one
 	var tail []labeledLine    // the trailing emitted lines, for speaker anchors
+	used := map[string]bool{}
 	needTrim := false
 	for i, ch := range chunks {
 		if onProgress != nil {
@@ -269,11 +320,13 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		if err != nil {
 			return nil, err
 		}
-		offset := time.Duration(ch.Start) * time.Second / time.Duration(rate)
+		window := ch.mtdWindow(rate)
 		// A hard cut starts this chunk inside audio the previous chunk
 		// returned; the model numbers what it hears there over, and the
 		// repeated lines anchor its numbers to the earlier ones.
-		anchors := anchorSpeakers(res.Segments, offset, covered, tail)
+		anchors := anchorSpeakers(res.Segments, window.start, covered, tail)
+		separateSpeakerAnchors(res.Segments, anchors, used)
+		tail = tail[:0] // Only adjacent requests share audio.
 		marked := 0
 		carry = ""
 		for _, part := range res.Segments {
@@ -282,8 +335,8 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 				continue
 			}
 			marked++
-			start := offset + max(part.Start, time.Duration(0))
-			end := max(offset+part.End, start)
+			start := window.start + max(part.Start, time.Duration(0))
+			end := max(window.start+part.End, start)
 			if end <= covered {
 				continue // already returned with the previous chunk
 			}
@@ -295,17 +348,18 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 			}
 			text = collapseLoops(text)
 			speaker := mtdSpeaker(part.Speaker)
-			if anchored, ok := anchors[part.Speaker]; ok {
+			if anchored, ok := anchors[speaker]; ok {
 				speaker = anchored
 			}
 			out = append(out, Segment{
-				ID: core.NewID(time.Now()), Source: src, Speaker: speaker,
+				ID: core.NewID(time.Now()), Source: src, Speaker: speaker, mtdChunk: i, mtdAudio: window,
 				Start: start, End: end, Text: text, Final: true,
 			})
 			prevText = text
 			needTrim = false
 			if speaker != "" {
-				tail = append(tail, labeledLine{words: echoWords(text), speaker: speaker})
+				used[speaker] = true
+				tail = append(tail, labeledLine{words: echoWords(text), speaker: speaker, start: start, end: end})
 				if len(tail) > 8 {
 					tail = tail[len(tail)-8:]
 				}
@@ -314,14 +368,15 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		}
 		if marked == 0 && strings.TrimSpace(res.Text) != "" {
 			text := sanitizeSegmentText(res.Text, req, false)
+			text = collapseLoops(text)
 			if text != "" {
-				out = append(out, Segment{ID: core.NewID(time.Now()), Source: src, Start: offset, End: offset + asr.Duration(sub.Audio, rate), Text: text, Final: true})
+				out = append(out, Segment{ID: core.NewID(time.Now()), Source: src, Start: window.start, End: window.start + asr.Duration(sub.Audio, rate), Text: text, Final: true})
 			}
 		}
 		if runes := []rune(carry); len(runes) > 300 { // the last lines, at most a screen
 			carry = string(runes[len(runes)-300:])
 		}
-		covered = time.Duration(ch.End) * time.Second / time.Duration(rate)
+		covered = window.end
 		needTrim = true
 	}
 	if onProgress != nil {
@@ -330,39 +385,11 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	return out, nil
 }
 
-func mtdSpeaker(speaker string) string {
-	n, ok := strings.CutPrefix(speaker, "S")
-	if !ok {
-		return ""
-	}
-	n = strings.TrimLeft(n, "0")
-	if n == "" {
-		return ""
-	}
-	if _, err := strconv.Atoi(n); err != nil {
-		return ""
-	}
-	return "s" + n
-}
-
-// mtdLabel is a global speaker in the prompt's own format (s2 -> S02), so
-// the next chunk continues the numbers it sees.
-func mtdLabel(speaker string) string {
-	n, ok := strings.CutPrefix(speaker, "s")
-	if !ok {
-		return speaker
-	}
-	v, err := strconv.Atoi(n)
-	if err != nil || v <= 0 {
-		return speaker
-	}
-	return fmt.Sprintf("S%02d", v)
-}
-
-// labeledLine is an emitted line's words and its global speaker.
+// labeledLine uses recording time, not the current request's clock.
 type labeledLine struct {
-	words   []string
-	speaker string
+	words      []string
+	speaker    string
+	start, end time.Duration
 }
 
 // anchorSpeakers maps a chunk's labels to the earlier chunks' speakers.
@@ -370,26 +397,33 @@ type labeledLine struct {
 // repeated from the previous chunk's audio (ending at or before covered)
 // names the same voice under whatever number this chunk gave it.
 func anchorSpeakers(parts []asr.SpeakerSegment, offset, covered time.Duration, tail []labeledLine) map[string]string {
-	if covered <= 0 || len(tail) == 0 {
+	if offset >= covered || len(tail) == 0 {
 		return nil
 	}
 	anchors := map[string]string{}
 	for _, part := range parts {
-		if _, ok := anchors[part.Speaker]; ok {
-			continue
-		}
-		if offset+part.End > covered {
+		local := mtdSpeaker(part.Speaker)
+		if local == "" || part.End <= max(0, part.Start) || part.End > covered-offset {
 			continue
 		}
 		words := echoWords(part.Text)
 		if len(words) < 2 {
 			continue // a one-word line anchors nothing: too many voices say it
 		}
-		for k := len(tail) - 1; k >= 0; k-- {
-			if tail[k].speaker != "" && len(tail[k].words) >= 2 && sameWords(tail[k].words, words) {
-				anchors[part.Speaker] = tail[k].speaker
+		start, end := offset+max(0, part.Start), offset+part.End
+		for _, line := range tail {
+			// A common phrase elsewhere in the transcript is not a repeat.
+			if min(end, line.end) <= max(start, line.start) {
+				continue
+			}
+			if line.speaker == "" || len(line.words) < 2 || !sameWords(line.words, words) {
+				continue
+			}
+			if prior, ok := anchors[local]; ok && prior != line.speaker {
+				anchors[local] = "" // Conflicting repeats cannot identify this voice.
 				break
 			}
+			anchors[local] = line.speaker
 		}
 	}
 	return anchors
@@ -533,30 +567,32 @@ func readTrackPCM(cfg Config, path string) ([]byte, int, error) {
 	return pcm, rate, nil
 }
 
-func markFinalizeFailed(ctx context.Context, cfg Config, mt store.Meeting) error {
+func retryAudioUntil(cfg Config, mt store.Meeting) time.Time {
 	mode := fromStoreMode(mt.Mode)
 	now := time.Now()
 	if cfg.Now != nil {
 		now = cfg.Now()
 	}
 	if !cfg.Privacy().KeepAudio && !mode.KeepsAudio() {
-		mt.AudioUntil = now.Add(7 * 24 * time.Hour)
+		return now.Add(7 * 24 * time.Hour)
 	}
-	mt.Status = store.MeetingInterrupted
-	return cfg.Store.UpdateMeeting(ctx, mt)
+	return mt.AudioUntil
 }
 
-func applyAudioRetention(ctx context.Context, cfg Config, mt store.Meeting, mode Mode, success bool) error {
+func applyAudioRetention(ctx context.Context, cfg Config, mt store.Meeting, mode Mode) error {
 	keep := cfg.Privacy().KeepAudio || mode.KeepsAudio()
 	// A meeting whose recording is gone has no folder of its own: joined
 	// with "", cfg.Dir is the folder of every meeting's recordings.
-	if !success || mt.Audio == "" {
+	if mt.Audio == "" {
 		return nil
 	}
 	if keep {
 		return nil // compressed once the meeting is done (compressKept)
 	}
-	_ = os.RemoveAll(filepath.Join(cfg.Dir, mt.Audio))
+	if err := os.RemoveAll(filepath.Join(cfg.Dir, mt.Audio)); err != nil {
+		return err
+	}
+	mt.Status = store.MeetingDone
 	mt.Audio = ""
 	mt.AudioUntil = time.Time{}
 	return cfg.Store.UpdateMeeting(ctx, mt)

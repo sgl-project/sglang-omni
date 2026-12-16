@@ -5,8 +5,8 @@ Streaming decoders copy device results into pinned host memory asynchronously
 and wait on a device event before reading them back. The two classes here hold
 just the buffer and the event and carry no ownership policy: the owner
 serializes access, grows a buffer only while no asynchronous copy can still be
-using it, and must not touch a slot between ``record()`` and observed
-completion (a successful ``synchronize()``, or a ``query()`` that reported
+using it, and must not touch a slot between record() and observed
+completion (a successful synchronize(), or a query() that reported
 True).
 """
 
@@ -51,7 +51,7 @@ def normalize_device(device: torch.device | str | int) -> torch.device:
 class GrowablePinnedBuffer:
     """Pinned host buffer that only grows, and by exactly the requested size.
 
-    ``view()`` never allocates. Call ``ensure_capacity()`` first, while no
+    view() never allocates. Call ensure_capacity() first, while no
     asynchronous copy can still be using the current storage.
     """
 
@@ -72,7 +72,7 @@ class GrowablePinnedBuffer:
         return 0 if self.storage is None else int(self.storage.numel())
 
     def ensure_capacity(self, required: int) -> None:
-        """Grow to ``required`` elements. On failure the old storage is kept."""
+        """Grow to required elements. On failure the old storage is kept."""
         if required < 0:
             raise ValueError("required capacity must be >= 0")
         else:
@@ -85,7 +85,7 @@ class GrowablePinnedBuffer:
         self.storage = storage
 
     def view(self, numel: int) -> torch.Tensor:
-        """Return the first ``numel`` elements without allocating pinned memory."""
+        """Return the first numel elements without allocating pinned memory."""
         if numel < 0 or numel > self.capacity:
             raise ValueError(
                 f"requested {numel} elements from a pinned buffer with capacity "
@@ -104,11 +104,11 @@ class GrowablePinnedBuffer:
 class PinnedTransferSlot:
     """One growable pinned host buffer plus one reusable device event.
 
-    The event fences work queued before ``record()``. Do not resize or reuse
-    the buffer until ``synchronize()`` returns or ``query()`` reports True.
+    The event fences work queued before record(). Do not resize or reuse
+    the buffer until synchronize() returns or query() reports True.
 
-    If ``record()`` raises, completion reads fail until a later ``record()``
-    succeeds. Copy failures before ``record()`` remain the owner's
+    If record() raises, completion reads fail until a later record()
+    succeeds. Copy failures before record() remain the owner's
     responsibility.
     """
 
@@ -124,7 +124,7 @@ class PinnedTransferSlot:
         self.buffer = GrowablePinnedBuffer(dtype, initial_capacity=initial_capacity)
         self.blocking = blocking
         self.event: torch.Event | None = None
-        # Note (jiannan-17): True only while the most recent ``record()``
+        # Note (jiannan-17): True only while the most recent record()
         # succeeded. The event object alone cannot tell "never recorded" from
         # "the last record() raised", and CUDA reports an event whose record
         # never happened as already complete, which would hand the owner a
@@ -145,11 +145,11 @@ class PinnedTransferSlot:
         return device_guard(self.device)
 
     def record(self, stream: torch.Stream | None) -> None:
-        """Record the completion event on ``stream``.
+        """Record the completion event on stream.
 
-        ``stream`` must live on this slot's device; the event is created on
-        first use and reused for every later ``record()``. If this raises,
-        the slot has no recorded transfer until a later ``record()``
+        stream must live on this slot's device; the event is created on
+        first use and reused for every later record(). If this raises,
+        the slot has no recorded transfer until a later record()
         succeeds.
         """
         # Note (jiannan-17): cleared before anything can fail, so neither a
@@ -185,7 +185,7 @@ class PinnedTransferSlot:
     def query(self) -> bool:
         """Return whether the recorded event has completed, without blocking.
 
-        Raises ``RuntimeError`` until a ``record()`` has succeeded.
+        Raises RuntimeError until a record() has succeeded.
         """
         event = self.recorded_event()
         with self.device_guard():
@@ -194,7 +194,7 @@ class PinnedTransferSlot:
     def synchronize(self) -> None:
         """Block until the recorded event has completed.
 
-        Raises ``RuntimeError`` until a ``record()`` has succeeded.
+        Raises RuntimeError until a record() has succeeded.
         """
         event = self.recorded_event()
         with self.device_guard():

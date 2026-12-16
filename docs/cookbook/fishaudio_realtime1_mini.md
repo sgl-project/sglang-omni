@@ -21,6 +21,8 @@ The Thinker loads its BF16 text backbone from the original checkpoint in memory.
 
 In BF16 the services need roughly: Thinker ~70 GB, S2-Pro ~27 GB (its smallest KV pool) and the ATD session ~10 GB, about 107 GB together. Two layouts fit this budget. `mem_fraction_static` is a fraction of each card's total memory; if the engine reports that the weights leave no room for the KV cache, raise it, and if a co-located service cannot start, lower it.
 
+For Intel GPUs, follow the [Realtime1-Mini XPU recipe](../other_platforms/installation_xpu.md#fish-audio-realtime1-mini-turn-based-voice-agent-six-xpus): 24 GB cards need six of them.
+
 The session sends each sentence to S2-Pro separately. To keep the same voice across sentences and turns, every request includes the bundled synthetic Vivian recording and its transcript. Start S2-Pro from the repository root so it can read `examples/streaming_cascade/voices/vivian.wav`. To change the voice, set `reference_audio_path` and `reference_text` under `session_nodes.tts` in `examples/fish_realtime/session.yaml`; use a recording you have permission to use and its exact transcript. Without a reference, `voice: default` can drift between speakers.
 
 Run each service in its own terminal. Wait for both model lists to return HTTP 200 before starting the session; S2-Pro can take a minute to load on its first start.
@@ -88,7 +90,7 @@ curl -fsS http://127.0.0.1:8000/v1/realtime/capabilities
 
 Expect `"interaction":"turn_based"` and `"turn_control":["semantic_vad","server_vad",null]`. Send 16 kHz mono PCM16 and play the 24 kHz reply.
 
-Set `session.audio.input.turn_detection` to `{"type":"semantic_vad"}` for ATD (default) or `{"type":"server_vad"}` for Silero. Neither accepts overrides. Manual turns are available through the API only. Set the field to `null` and send `input_audio_buffer.commit` after each utterance.
+Set `session.audio.input.turn_detection` to `{"type":"semantic_vad"}` for ATD (default) or `{"type":"server_vad"}` for Silero. `server_vad` also takes `threshold`, `silence_duration_ms` (800 ms by default) and `min_speech_duration_ms`, and ignores `prefix_padding_ms` because Fish always keeps the 960 ms before speech; `semantic_vad` has no tuning fields: it ignores the `server_vad` fields and rejects others such as `eagerness`. Manual turns are available through the API only. Set the field to `null` and send `input_audio_buffer.commit` after each utterance.
 
 To talk to the server in a browser, start the realtime playground at `http://localhost:8080`.
 
@@ -104,4 +106,4 @@ An earlier run on two H200s used ATD, native reasoning and `max_tokens=512`. The
 - Silero ends a turn after 800 ms of silence. A long pause can split a question. A brief acknowledgment or speaker echo can interrupt a reply. Use headphones to reduce echo.
 - The dialog requests up to 2,048 tokens. With reasoning enabled, the Thinker can use the entire budget before producing any speech.
 - The example admits one session, commits at 60 seconds of speech and retains four exchanges. Each Thinker request includes the retained audio. Long histories can exceed the engine context.
-- Interruptions cancel replies. The session cannot track exactly which words the listener heard. See the [full-duplex guide](../developer_reference/full_duplex_guide.md#turn-based-fish-realtime1-mini) for turn handling and the reference Thinker.
+- Interruptions cancel replies. The session cannot track exactly which words the listener heard. See the [full-duplex guide](../developer_reference/full_duplex_guide.md#turn-based-fish-realtime1-mini) for turn handling.

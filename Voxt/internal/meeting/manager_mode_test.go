@@ -3,6 +3,7 @@ package meeting_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -326,5 +328,175 @@ func TestSetModePausedMeanwhile(t *testing.T) {
 	}
 	if r.mic.running() != 1 || r.sys.running() != 1 {
 		t.Fatalf("resumed in Meeting mode: %d microphone and %d system captures open", r.mic.running(), r.sys.running())
+	}
+}
+
+// countingStreamer counts the streams it opens.
+type countingStreamer struct {
+	meetTestStreamer
+	opens atomic.Int32
+}
+
+func (c *countingStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	c.opens.Add(1)
+	return c.meetTestStreamer.Open(ctx, req)
+}
+
+// channelStreamer is a stereo streamer whose streams record the channels they are told.
+type channelStreamer struct {
+	countingStreamer
+	mu       sync.Mutex
+	told     []string
+	finishes atomic.Int32
+	onFinish func()        // runs in the first Finish
+	again    chan struct{} // closed at the second Finish
+}
+
+func (c *channelStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	st, err := c.countingStreamer.Open(ctx, req)
+	return channelStream{st, c, &sync.Once{}}, err
+}
+
+func (c *channelStreamer) last() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.told) == 0 {
+		return ""
+	}
+	return c.told[len(c.told)-1]
+}
+
+type channelStream struct {
+	asr.Stream
+	c    *channelStreamer
+	once *sync.Once
+}
+
+func (s channelStream) Finish() error {
+	switch s.c.finishes.Add(1) {
+	case 1:
+		if s.c.onFinish != nil {
+			s.c.onFinish()
+		}
+	case 2:
+		if s.c.again != nil {
+			close(s.c.again)
+		}
+	}
+	var err error
+	s.once.Do(func() { err = s.Stream.Finish() })
+	return err
+}
+
+func (s channelStream) SetChannels(mic, system bool) error {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	s.c.told = append(s.c.told, fmt.Sprintf("mic %t, system %t", mic, system))
+	return nil
+}
+
+// TestSetModeKeepsTheMergedStream: on Power-saving's route (a stereo
+// stream), a meeting recognises every mode in one merged stream, which a mode
+// change keeps and tells which channels carry audio, restarting no track. It
+// ends when no track records: at a pause, and at the end.
+func TestSetModeKeepsTheMergedStream(t *testing.T) {
+	for _, tc := range []struct {
+		from, to meeting.Mode
+		channels string
+	}{
+		{meeting.ModeMeeting, meeting.ModeRecording, "mic true, system false"},
+		{meeting.ModeMeeting, meeting.ModeSubtitles, "mic false, system true"},
+		{meeting.ModeSubtitles, meeting.ModeMeeting, "mic true, system true"},
+		{meeting.ModeRecording, meeting.ModeMeeting, "mic true, system true"},
+		{meeting.ModeRecording, meeting.ModeSubtitles, "mic false, system true"},
+		{meeting.ModeSubtitles, meeting.ModeRecording, "mic true, system false"},
+	} {
+		t.Run(string(tc.from)+" to "+string(tc.to), func(t *testing.T) {
+			ctx := context.Background()
+			r := newCaptureRig(t)
+			mono, stereo := &countingStreamer{}, &channelStreamer{}
+			r.m = meeting.NewManager(meeting.Config{
+				Mic: r.mic, System: r.sys, Store: r.meetings, Dir: r.dir,
+				Now:       newFakeClock(time.Unix(1_700_000_000, 0)).Now,
+				Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+				Settings:  func() settings.Meeting { return settings.Meeting{NoFinalPass: true, NoAutoSummary: true} },
+				FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
+				ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+					return meeting.TrackASR{Caps: asr.Caps{Stream: true}, Streamer: mono, Stereo: stereo}, nil
+				},
+			})
+			id, err := r.m.Start(ctx, meeting.StartRequest{Mode: tc.from})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.m.SetMode(ctx, id, tc.to); err != nil {
+				t.Fatal(err)
+			}
+			if mono.opens.Load() != 0 || stereo.opens.Load() != 1 || stereo.finishes.Load() != 0 || len(r.mic.jobIDs()) > 1 || len(r.sys.jobIDs()) > 1 || stereo.last() != tc.channels {
+				t.Errorf("%d mono and %d stereo streams (%d ended), %d microphone and %d system captures, told %q; want 0, 1 (0), at most 1 each, %q",
+					mono.opens.Load(), stereo.opens.Load(), stereo.finishes.Load(), len(r.mic.jobIDs()), len(r.sys.jobIDs()), stereo.last(), tc.channels)
+			}
+			if err := r.m.Pause(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if stereo.finishes.Load() != 1 {
+				t.Errorf("a pause ended %d stereo streams, want 1", stereo.finishes.Load())
+			}
+			if err := r.m.Resume(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.m.Finish(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if stereo.opens.Load() != 2 || stereo.finishes.Load() != 2 {
+				t.Errorf("resumed and finished: %d stereo streams opened, %d ended; want 2, 2", stereo.opens.Load(), stereo.finishes.Load())
+			}
+		})
+	}
+}
+
+// TestPauseAndFinishEndTheMergedStreamOnce: a meeting finished while a pause
+// ends its merged stream waits for that end, its last lines included,
+// instead of ending it again.
+func TestPauseAndFinishEndTheMergedStreamOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newCaptureRig(t)
+	stereo := &channelStreamer{again: make(chan struct{})}
+	r.m = meeting.NewManager(meeting.Config{
+		Mic: r.mic, System: r.sys, Store: r.meetings, Dir: r.dir,
+		Now:       newFakeClock(time.Unix(1_700_000_000, 0)).Now,
+		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		Settings:  func() settings.Meeting { return settings.Meeting{NoFinalPass: true, NoAutoSummary: true} },
+		FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
+		ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+			return meeting.TrackASR{Caps: asr.Caps{Stream: true}, Streamer: &countingStreamer{}, Stereo: stereo}, nil
+		},
+	})
+	id, err := r.m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeMeeting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	early := false
+	stereo.onFinish = func() { // the pause is ending the stream
+		go func() { finished <- r.m.Finish(ctx, id) }()
+		select {
+		case <-stereo.again:
+		case <-time.After(200 * time.Millisecond):
+		}
+		select {
+		case err := <-finished:
+			early = true
+			finished <- err
+		default:
+		}
+	}
+	_ = r.m.Pause(ctx, id)
+	<-finished // racing the pause, it may find the meeting paused
+	if n := stereo.finishes.Load(); n != 1 {
+		t.Errorf("the merged stream was ended %d times, want once", n)
+	}
+	if early {
+		t.Error("the end went on before the stream had ended")
 	}
 }

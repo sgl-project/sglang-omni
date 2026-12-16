@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -93,3 +94,13 @@ def test_a_second_run_refuses_while_the_lock_is_held(repo: Path) -> None:
     # The original manifest is untouched, and no backup was created.
     assert ORIGINAL_MARKER in (repo / "pyproject.toml").read_text()
     assert not (repo / ".pyproject.cuda.bak").exists()
+
+
+def test_the_xpu_manifest_registers_the_default_entry_points() -> None:
+    """An XPU install left out the Fish Realtime Thinker plugin, so every Thinker scheduler rank failed on the unknown fish_omni model type."""
+    default_entry_points, xpu_entry_points = (
+        tomllib.loads(Path(manifest).read_text())["project"]["entry-points"]
+        for manifest in ("pyproject.toml", "pyproject_xpu.toml")
+    )
+
+    assert xpu_entry_points == default_entry_points
