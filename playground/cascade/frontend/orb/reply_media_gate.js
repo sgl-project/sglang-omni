@@ -49,6 +49,11 @@ export class ReplyMediaGate {
     }
   }
 
+  // Note (Junnan Li): A full-duplex model's one response starts with the session and its frames name no response, so the first picture starts the voice, and both run on from there on their own stamps.
+  pictureStarted() {
+    for (const responseId of this.replies.keys()) this.release(responseId, "frame");
+  }
+
   shown(responseId) {
     this.release(responseId, "frame");
   }

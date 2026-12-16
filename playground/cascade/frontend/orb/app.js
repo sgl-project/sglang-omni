@@ -65,7 +65,13 @@ const mediaGate = new ReplyMediaGate({
   record: (event) => session.record("local", event),
   isPageHidden: () => document.hidden,
 });
-const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+const videoView = new VideoFrameView(ui.avatarView, {
+  now: () => performance.now(),
+  onReplyShown: (responseId) => mediaGate.shown(responseId),
+  onFirstPicture: () => {
+    if (session.granted?.interaction === "native") mediaGate.pictureStarted();
+  },
+});
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
 const motionView = new MotionView(ui.motionView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(SMPLH_FLAME_MOTION, smplhFlameMotionRenderer(motionView));

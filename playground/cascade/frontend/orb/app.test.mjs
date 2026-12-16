@@ -356,6 +356,22 @@ test("with a jpeg_frame port, a reply's audio waits for the reply's first frame,
   assert.equal(app.run('videoView.queue.filter((entry) => entry.responseId === "resp_1").length'), 0);
 });
 
+test("a full-duplex session's voice starts with the first picture, which names no response", async () => {
+  const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, reply_media_wait_ms: 1000 } };
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { interaction: "native", input_audio_format: { rate: 24000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [video] } } } });
+  socket.receive({ type: "response.created", response: { id: "resp_1" } });
+  socket.receive({ type: "response.output_audio.delta", response_id: "resp_1", item_id: "item_1", delta: Buffer.alloc(480).toString("base64") });
+  await app.settled();
+  const pushes = () => app.posted.filter((message) => message.type === "push" && message.responseId === "resp_1");
+  assert.equal(pushes().length, 0);
+  socket.receive({ type: "sglang.output_chunk", response_id: null, modality: "video", format: "jpeg_frame", t_start_ms: 0, duration_ms: 40, payload_b64: Buffer.from("jpeg").toString("base64") });
+  await app.settled();
+  app.run("videoView.due()");
+  assert.equal(pushes().length, 1);
+});
+
 test("with a jpeg_frame port, frames that arrive after a reply's voice started show the frame the voice has reached", async () => {
   const video = { modality: "video", format: "jpeg_frame", params: { fps: 25, reply_media_wait_ms: 1000 } };
   const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });

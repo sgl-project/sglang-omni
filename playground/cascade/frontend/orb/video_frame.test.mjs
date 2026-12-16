@@ -193,3 +193,22 @@ test("a decode from before reset cannot paint over the next session", async () =
   assert.deepEqual(drawn, ["current"]);
   assert.deepEqual(closed.sort(), ["current", "previous"]);
 });
+
+test("the first picture is told once, and again after a reset", () => {
+  const now = { ms: 0 };
+  let told = 0;
+  const frames = new VideoFrameView(null, { now: () => now.ms, onFirstPicture: () => told++ });
+  frames.push(frame("", 0));
+  frames.due();
+  assert.equal(told, 0);
+  frames.push(frame("a", 0));
+  frames.push(frame("b", 0));
+  frames.due();
+  frames.push(frame("c", 0));
+  frames.due();
+  assert.equal(told, 1);
+  frames.reset();
+  frames.push(frame("d", 0));
+  frames.due();
+  assert.equal(told, 2);
+});
