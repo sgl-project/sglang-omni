@@ -85,8 +85,8 @@ class AmphionLiveThinkerEngineBuilder(
     model_name: str = "AmphionLive Thinker"
     context_length: int = DEFAULT_CONTEXT_LENGTH
     supports_context_length_override: ClassVar[bool] = True
-    supports_breakable_prefill_cuda_graph: bool = True
-    supports_full_prefill_cuda_graph: bool = True
+    supports_breakable_prefill_cuda_graph: bool = False
+    supports_full_prefill_cuda_graph: bool = False
     tokenizer: PreTrainedTokenizerBase
     layout: SessionPromptLayout
     heads: DuplexHeads
@@ -109,6 +109,8 @@ class AmphionLiveThinkerEngineBuilder(
         self.quantization: QuantizationKind | None = quantization
         self.enable_prefill_cuda_graph: bool = enable_prefill_cuda_graph
         self.prefill_coalesce_wait_ms: float = max(0.0, float(prefill_coalesce_wait_ms))
+        self.supports_breakable_prefill_cuda_graph = not spec.is_hybrid_backbone
+        self.supports_full_prefill_cuda_graph = not spec.is_hybrid_backbone
         if spec.is_hybrid_backbone:
             self.model_arch_override = AMPHIONLIVE_QWEN35_ARCH
         else:
