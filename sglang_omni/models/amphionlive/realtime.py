@@ -29,6 +29,7 @@ from sglang_omni.models.amphionlive.frame_payloads import (
     PCM16_BYTES_PER_SAMPLE,
     InsertPayload,
 )
+from sglang_omni.models.amphionlive.frontend_contract import FrontendContract
 from sglang_omni.models.amphionlive.realtime_events import AmphionLiveOutputConverter
 from sglang_omni.models.amphionlive.realtime_feedback import (
     AmphionLiveControlProxyClient,
@@ -386,6 +387,10 @@ def create_realtime_deployment(
         )
     )
 
+    spec = AmphionLiveSpec.from_model_dir(pipeline_config.model_path)
+    contract = FrontendContract.from_file(
+        spec.frontend_contract_path, expected_sha256=spec.frontend_contract_sha256
+    )
     reference_audio_workers = ThreadPoolExecutor(
         max_workers=REFERENCE_AUDIO_WORKER_COUNT, thread_name_prefix="reference-audio"
     )
@@ -410,6 +415,7 @@ def create_realtime_deployment(
             ordered_tool_inputs=True,
             supports_reference_audio=True,
             voices=discover_packaged_voices(pipeline_config.model_path),
+            function_names=tuple(schema.name for schema in contract.tool_schemas),
         ),
         adapter_factory=create_adapter,
         limits=runtime_limits_for_pipeline(
