@@ -21,7 +21,10 @@ def dry_penalties(history: list[int]) -> dict[int, float]:
     for match_end in range(
         last_index - 1, max(0, last_index - DRY_LOOKBACK_TOKENS) - 1, -1
     ):
-        match_length = 0
+        if history[match_end] != history[last_index]:
+            continue
+        else:
+            match_length = 1
         while (
             match_length < DRY_MAX_MATCH_TOKENS
             and match_end - match_length >= 0
