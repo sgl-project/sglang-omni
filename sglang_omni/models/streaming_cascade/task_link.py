@@ -209,7 +209,7 @@ class Link:
                     mid: (owner, sent)
                     for mid, (owner, sent) in self.unconfirmed.items()
                     if owner is not task
-                    or sent["type"] not in ("start_review", "readback")
+                    or sent["type"] not in ("start_review", "readback", "readback_cut")
                 }
         elif kind == "ask" and message["question"] == task.asked_id:
             return
@@ -357,11 +357,17 @@ class TaskLink(StreamComponent):
             else:
                 pass
             return
-        elif message["type"] == "readback":
+        elif message["type"] in ("readback", "readback_cut"):
             if task.review is None or task.stop_requested:
                 return
             else:
-                pass
+                # Only replay the latest playback state for this pending review.
+                LINK.unconfirmed = {
+                    mid: (owner, sent)
+                    for mid, (owner, sent) in LINK.unconfirmed.items()
+                    if owner is not task
+                    or sent["type"] not in ("readback", "readback_cut")
+                }
         elif message["type"] == "stop":
             # A queued answer can trigger a write before the next packet delivers stop.
             LINK.unconfirmed = {

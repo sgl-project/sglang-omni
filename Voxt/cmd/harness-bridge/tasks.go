@@ -114,9 +114,13 @@ func (t *tasks) take(o order) {
 		t.selectVoice(one.ID)
 	case o.Type == "detach" && one.talk.now == one && t.cfg.Approve:
 		t.selectVoice("")
-	case o.Type == "readback" && one.pending != nil:
+	case (o.Type == "readback" || o.Type == "readback_cut") && one.pending != nil:
 		r := *one.Review
-		r.Ready = true
+		r.Ready = o.Type == "readback"
+		if !r.Ready {
+			// A click from before the cut must not start the task after a repeat.
+			r.Key = rand.Text()
+		}
 		one.Review = &r
 	case o.Type == "stop" && one.pending != nil:
 		t.finish(one, string(harness.Stopped), "", "", nil)
@@ -283,7 +287,7 @@ func (talk *talk) words(o order) (words, background string) {
 		words, chat = strings.Join(texts, "\n"), slices.Delete(slices.Clone(chat), from, end)
 	}
 	var b strings.Builder
-	for _, l := range chat {
+	for _, l := range slices.Concat(o.PriorChat, chat) {
 		if talk.knows(l) {
 			continue
 		}

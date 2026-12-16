@@ -80,7 +80,7 @@ let muted = false;
 let mutedResponse = false;
 // The card keeps what a task showed until a reply shows something new.
 let taskScreen = null;
-let replyScreen = "";
+let replyScreen = null;
 // Quiet output heard since a local interrupt; enough of it ends the mute.
 let mutedQuietMs = 0;
 // A response is open but has not produced audio yet.
@@ -310,8 +310,9 @@ function markTaskEarlier() {
 // The screen shows the blocks a played progress point has passed, so it follows playback too. An earlier reply's blocks stay for follow-up questions, dimmed so that a newer reply without blocks never seems to own them.
 function renderHeard() {
   let screen = session ? session.screen : { text: "", earlier: false };
-  if (screen.text && !screen.earlier && screen.text !== replyScreen) {
-    replyScreen = screen.text;
+  if (screen.earlier || !screen.text) replyScreen = null;
+  if (screen.text && !screen.earlier && (screen.text !== replyScreen?.text || session.lastReplyId !== replyScreen?.id)) {
+    replyScreen = { text: screen.text, id: session.lastReplyId };
     taskScreen = null;
   }
   if (taskScreen) screen = taskScreen;
@@ -482,7 +483,7 @@ async function connect() {
   sessionStart = null;
   muted = false;
   taskScreen = null;
-  replyScreen = "";
+  replyScreen = null;
   tasks.startOver();
   session = null;
   renderTranscript();
@@ -531,15 +532,16 @@ async function connect() {
     });
     activeSocket.addEventListener("error", () => {
       if (socket !== activeSocket) return;
-      warn("Could not reach the demo server. It may be offline; please try again later.", true);
+      showSessionNotice("Could not reach the demo server. It may be offline; please try again later.");
     });
     activeSocket.addEventListener("close", async (event) => {
       if (socket !== activeSocket) return;
       connecting = false;
       socket = null;
       await stopInput();
+      if (connecting || session !== activeSession) return;
       stopCamera();
-      if (CLOSE_MESSAGES[event.code]) warn(CLOSE_MESSAGES[event.code], true);
+      if (CLOSE_MESSAGES[event.code]) showSessionNotice(CLOSE_MESSAGES[event.code]);
       if (event.code === 4429) remoteBusy = true;
       if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
       mediaGate.clear();
@@ -550,7 +552,7 @@ async function connect() {
     connecting = false;
     if (activeSocket && activeSocket.readyState < WebSocket.CLOSING) activeSocket.close();
     socket = null;
-    warn(error.message, true);
+    showSessionNotice(error.message);
     setButtons();
   }
 }

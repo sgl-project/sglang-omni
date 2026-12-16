@@ -143,3 +143,39 @@ func TestReviewStartCannotRunOnUnattendedBridge(t *testing.T) {
 		t.Fatal("created a session without approval mode")
 	}
 }
+
+func TestLateReadbackCutRequiresFreshReview(t *testing.T) {
+	s := newServer(t)
+	s.tasks.mu.Lock()
+	s.tasks.cfg.Approve = true
+	s.tasks.mu.Unlock()
+	s.start("t1", "work")
+	s.next("review")
+	s.tasks.take(order{Type: "readback", ID: "t1", Mid: "first"})
+	first := s.listed().Review
+	if !first.Ready {
+		t.Fatal("no readback")
+	}
+	s.tasks.take(order{Type: "readback_cut", ID: "t1", Mid: "cut"})
+	after := s.listed().Review
+	if after.Ready || first.Key == after.Key || after.Prompt != first.Prompt {
+		t.Fatal("cut left stale review active")
+	}
+	if s.tasks.decide("t1", first.Key, "start") || s.tasks.decide("t1", after.Key, "start") {
+		t.Fatal("started before repeat")
+	}
+	if !s.tasks.decide("t1", after.Key, "repeat") {
+		t.Fatal("repeat unavailable")
+	}
+	s.next("review")
+	s.tasks.take(order{Type: "readback", ID: "t1", Mid: "again"})
+	s.tasks.take(order{Type: "readback_cut", ID: "t1", Mid: "cut"})
+	if s.tasks.decide("t1", first.Key, "start") || !s.tasks.decide("t1", after.Key, "start") {
+		t.Fatal("repeat did not replace first review")
+	}
+	s.next("accepted")
+	s.tasks.take(order{Type: "readback_cut", ID: "t1", Mid: "late"})
+	if s.listed().Review != nil {
+		t.Fatal("late cut reopened accepted review")
+	}
+}

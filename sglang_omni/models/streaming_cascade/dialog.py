@@ -335,6 +335,14 @@ TASK_WORDS_NOTE = (
 )
 
 
+# Without a question mark, only recognize a short, standalone recall clause.
+# Never guess where to split unpunctuated speech or remove an extra condition.
+EARLIER_QUERY = re.compile(
+    r"(?:请问|那)?(?:(?:第一|上一)(?:个任务|项任务|项|张表|份报告|份|个)|[甲乙丙丁]表)"
+    r"(?:的)?(?:结果|进展|进度|结论)?(?:有几行|有多少行|多少行|怎么样了?|如何|是什么|呢)"
+)
+
+
 def selected_task_words(text: str, parts: object) -> tuple[str, str]:
     """Split this turn into ordered, verbatim task clauses and the question left to answer."""
     if not isinstance(parts, list) or not parts:
@@ -355,7 +363,12 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
         else:
             gaps.append(text[cursor:start])
             cursor = start + len(quote)
-        if re.search(r"[?？]", quote):
+        if any(
+            EARLIER_QUERY.match(clause.strip())
+            for clause in re.split(r"[，,。.!！;；?？\n]", quote)
+        ):
+            return "", ""
+        elif re.search(r"[?？]", quote):
             # A single choice may itself be a question, e.g. "How about Friday?"
             if (
                 len(parts) == 1
@@ -380,6 +393,7 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
         gaps.append(tail)
     questions = []
     for gap in gaps:
+        separated = bool(re.search(r"[，,。.!！;；\n]\s*$|^\s*[，,。.!！;；\n]", gap))
         # The model can omit a discourse marker, but not a separate condition.
         gap = re.sub(
             r"(?:^|(?<=[?？]))\s*(?:另外|对了|还有|also|and)\s*$",
@@ -389,7 +403,14 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
         )
         if not gap:
             continue
-        elif not gap.endswith(("?", "？")) or re.search(r"[。!！;；]|\.\s", gap):
+        elif separated and EARLIER_QUERY.fullmatch(gap):
+            questions.append(gap)
+        elif gap.endswith(("?", "？")) and EARLIER_QUERY.fullmatch(
+            re.sub(r"^(?:对了|另外|还有)[，,]\s*", "", gap[:-1])
+        ):
+            # A spoken aside may introduce a recall question, never a dropped condition.
+            questions.append(gap)
+        elif not gap.endswith(("?", "？")) or re.search(r"[，,。!！;；]|\.\s", gap):
             return "", ""
         else:
             questions.append(gap)
@@ -437,7 +458,10 @@ class TaskTalk:
     stop_speech: str = ""
     # Results move into history before the listener necessarily hears them.
     results: list[str] = field(default_factory=list)
+    # Chat before an explicit New Task remains background, even after a silent answer.
+    request_from: int = 0
     has_prior_result: bool = False
+    clarify_turn: int | None = None
     has_unsaid_result: bool = False
     result_turn: int | None = None
     # A task can finish while a user message is still in transit.
@@ -447,6 +471,9 @@ class TaskTalk:
     # Prevent a stop from immediately restarting the same task.
     has_stopped: bool = False
     asked_turn: int | None = None
+    # Classification can outlive the question, the task or the user's turn.
+    classifying_turn: int | None = None
+    unsent_notice: str = ""
 
 
 @dataclass(kw_only=True)
@@ -980,6 +1007,8 @@ class Dialog(StreamComponent):
             return SPEECH_BUSY
         elif self.deciding_reply():
             return "First classify the user's words with answer_task."
+        elif self.tasks.clarify_turn == self.reply_turn:
+            return "The change was not sent. Ask for the complete change before confirming."
         elif self.tasks.stop_entry is not None:
             return STOPPING
         elif self.tasks.asked_turn == self.reply_turn:
@@ -1016,10 +1045,30 @@ class Dialog(StreamComponent):
             ]
         else:
             pass
+        # Only a leading, explicit submission can be displaced. Never replay
+        # the old words against a replacement question or speak a stale "OK".
+        if (
+            self.tasks.classifying_turn == self.reply_turn
+            and calls
+            and calls[0].name == self.config.answer_task_tool
+            and isinstance(calls[0].arguments, dict)
+            and calls[0].arguments.get("kind") in ("answer", "supplement")
+            and calls[0].name in self.withheld_tools(for_prompt=False)
+            and self.speech is None
+        ):
+            self.tasks.unsent_notice = (
+                "[The task did not receive the last change or answer. "
+                "Tell the user briefly. Never apply it to another question or task.]"
+            )
+            self.end_silent_inference()
+            return
+        else:
+            pass
         task = self.tasks.running
         if (
             task
             and task.pending_update
+            and not self.deciding_reply()
             and calls
             and calls[0].name == self.config.speech_tool
         ):
@@ -1304,6 +1353,11 @@ class Dialog(StreamComponent):
             )
         else:
             self.inference_count += 1
+            # A refused spoken acknowledgement retries the same classification.
+            if self.deciding_reply():
+                self.tasks.classifying_turn = self.turns + 1
+            else:
+                pass
             self.prompt_again(tells_result=self.tasks.result_turn == self.reply_turn)
 
     def prompt_again(self, readback: str = "", *, tells_result: bool = False) -> None:
@@ -1347,8 +1401,10 @@ class Dialog(StreamComponent):
             self.config.classify_task_replies
             and self.tasks.may_act
             and task
-            and task.question
-            and task.question.user_reply
+            and (
+                (task.question and task.question.user_reply)
+                or (task.pending_update and not self.tasks.has_prior_result)
+            )
         )
 
     def is_stop(self, call: ToolCall) -> bool:
@@ -1356,7 +1412,8 @@ class Dialog(StreamComponent):
             call.name == self.config.answer_task_tool
             and self.config.stop_task_tool is not None
             and (
-                self.deciding_reply()
+                self.tasks.classifying_turn == self.reply_turn
+                or self.deciding_reply()
                 or (
                     self.tasks.running is not None
                     and bool(self.tasks.running.pending_update)
@@ -1391,7 +1448,7 @@ class Dialog(StreamComponent):
             withheld.extend(
                 tool
                 for tool in (self.config.speech_tool, self.config.stop_task_tool)
-                if tool
+                if tool and (tool != self.config.stop_task_tool or question is not None)
             )
         else:
             pass
@@ -1425,10 +1482,15 @@ class Dialog(StreamComponent):
         )
         if call.name not in tools:
             return False
+        # Replacing a question revokes its answer, not a stop for the same task.
+        elif (
+            self.is_stop(call)
+            and self.config.stop_task_tool not in self.withheld_tools(for_prompt=False)
+            and (call.name == self.config.stop_task_tool or self.speech is None)
+        ):
+            answer = self.stop_task()
         elif call.name in self.withheld_tools(for_prompt=False):
             answer = {"status": "failed", "error": "not possible in this reply"}
-        elif self.is_stop(call):
-            answer = self.stop_task()
         elif call.name == self.config.answer_task_tool:
             task = self.tasks.running
             assert task is not None
@@ -1470,11 +1532,22 @@ class Dialog(StreamComponent):
                 "status": "waiting",
                 "say now": "Reply to the user. Leave any task question open.",
             }
-        elif self.tasks.has_prior_result and self.config.classify_task_replies:
+        elif self.config.classify_task_replies:
             words, earlier = selected_task_words(text, parts)
+            # Ask before acting on a question or an ambiguous target.
+            if kind == "supplement" and (
+                words.endswith(("?", "？"))
+                or re.match(
+                    r"^(?:把|将)?(?:第一|上一)项(?:任务)?(?:改|换|删|停|取消)", words
+                )
+            ):
+                words = ""
+            else:
+                pass
         else:
             words, earlier = text, ""
         if not words:
+            self.tasks.clarify_turn = self.reply_turn
             return {
                 "status": "not sent",
                 "say now": "Ask the user to repeat just the change or answer for the current task. Nothing was sent.",
@@ -1523,7 +1596,17 @@ class Dialog(StreamComponent):
             talk.untaken = []
             talk.may_act = False
             chat = chat_record(self.messages, str(self.config.speech_tool))
-            self.call_task("start", talk.running.id, task=talk.running.text, chat=chat)
+            # Older bridges join all trailing user lines. Keep earlier turns out
+            # of their request even when an answer had no audible acknowledgement.
+            fields = {}
+            if talk.review_mode or talk.request_from:
+                fields["prior_chat"] = chat[: talk.request_from]
+                chat = chat[talk.request_from :]
+            else:
+                pass
+            self.call_task(
+                "start", talk.running.id, task=talk.running.text, chat=chat, **fields
+            )
             if talk.review_mode:
                 talk.running.awaiting_start = True
                 return {"status": "waiting for on-screen confirmation"}
@@ -1543,6 +1626,7 @@ class Dialog(StreamComponent):
         self.call_task("stop", talk.running.id)
         talk.stopping, talk.running, talk.untaken = talk.running, None, []
         talk.has_stopped = True
+        talk.unsent_notice = ""
         talk.stop_entry = len(self.messages) if self.speech is None else None
         return {"status": "stopping"}
 
@@ -1571,6 +1655,9 @@ class Dialog(StreamComponent):
                 pass
         elif kind == "detached" and talk.running and talk.running.id == news["id"]:
             talk.running = None
+            talk.request_from = len(
+                chat_record(self.messages, str(self.config.speech_tool))
+            )
         elif kind == "background_end":
             talk.has_prior_result = True
             self.keep_result(
@@ -1619,6 +1706,11 @@ class Dialog(StreamComponent):
         elif kind == "end":
             talk.has_prior_result = True
             state, shown = news["state"], news.get("shown")
+            if state == "stopped":
+                talk.unsent_notice = ""
+                talk.classifying_turn = None
+            else:
+                pass
             task = talk.running
             if (
                 state == "waiting"
@@ -1788,6 +1880,9 @@ class Dialog(StreamComponent):
             task.readback_turn = self.turns + 1
             self.prompt_again(spoken)
             return
+        elif talk.unsent_notice:
+            note = talk.unsent_notice
+            talk.unsent_notice = ""
         elif talk.untaken and task is None:
             tells_result = bool(talk.results) and not talk.has_unsaid_result
             self.insert_task_results(len(self.messages))
@@ -1845,7 +1940,7 @@ class Dialog(StreamComponent):
                     "只是让你稍等、闲聊、追问其他任务的结果、反问、要求先看内容或比较选项，还没做决定，选 wait。"
                     "用户给出选择、偏好、范围或让你决定，选 answer。用问句表达选择或同时补充要求也算。"
                     "没回答问题，只要求增删或修改任务内容，选 supplement。拿不准就选 wait。"
-                    + (TASK_WORDS_NOTE if self.tasks.has_prior_result else "")
+                    + TASK_WORDS_NOTE
                 )
             else:
                 pass
@@ -1854,14 +1949,16 @@ class Dialog(StreamComponent):
                 answer=self.config.answer_task_tool,
                 stop=self.config.stop_task_tool,
             )
-        elif (
-            self.tasks.has_prior_result
-            and self.config.classify_task_replies
-            and self.config.answer_task_tool
-        ):
+        elif self.config.classify_task_replies and self.config.answer_task_tool:
             task.pending_update = text
+            decision = (
+                ""
+                if self.tasks.has_prior_result
+                else "Before speaking, classify the turn. For chat, questions or uncertainty, call answer_task with kind wait. "
+            )
             return (
-                f'The current task is "{task.text}". Its last update was "{task.progress}". Nothing from this turn has been sent. '
+                decision
+                + f'The current task is "{task.text}". Its last update was "{task.progress}". Nothing from this turn has been sent. '
                 "For questions about earlier work, answer from the conversation once. For questions about current progress, use the last update. "
                 f"Only for an explicit change to the current task, call {self.config.answer_task_tool} first with kind supplement to send the user's exact words. "
                 f"To cancel this task call {self.config.stop_task_tool}. If unsure which task the user means, ask without forwarding."
@@ -1880,6 +1977,13 @@ class Dialog(StreamComponent):
         """End the open reply; the history keeps none of it until the graph reports the audio it delivered or a truncate says what was heard. A reply without text, such as one interrupted as it opens, keeps nothing whatever was delivered, so the reply before it stays the one a later report cuts. With a speech tool only spoken text counts: the model's other text and a prompt that has not led to speech leave nothing, and the client hears of no turn it was not told about."""
         assert self.emit is not None and self.reply is not None
         turn = self.reply_turn
+        if self.tasks.classifying_turn == turn and self.speech is None:
+            self.tasks.unsent_notice = (
+                "[The interrupted words were not sent to the task. "
+                "Briefly ask the user to repeat any intended change. Do not act on those words.]"
+            )
+        else:
+            pass
         entry_index = len(self.messages)
         style_starts: list[tuple[int, str]] = []
         if self.speech is not None:
@@ -2048,6 +2152,20 @@ class Dialog(StreamComponent):
                 )
             else:
                 pass
+            # A client can cut playback after the synthesizer has finished.
+            task = self.tasks.running
+            if (
+                is_cut
+                and self.heard_ms is not None
+                and not self.is_truncatable_interrupted
+                and task is not None
+                and task.awaiting_start
+                and task.readback_turn == turn
+            ):
+                task.readback_turn = None
+                self.call_task("readback_cut", task.id)
+            else:
+                pass
             if self.heard_ms is not None:
                 self.emit(control_chunk(REPLY_HEARD, turn=turn, text_end=text_end))
             else:
@@ -2120,6 +2238,14 @@ class Dialog(StreamComponent):
             talk.stop_speech = ""
             talk.has_stopped, talk.may_act = False, True
             notes.append(self.pass_on(text))
+            if (
+                self.config.classify_task_replies
+                and self.config.answer_task_tool
+                and self.config.answer_task_tool not in self.withheld_tools()
+            ):
+                talk.classifying_turn = turn
+            else:
+                pass
             if talk.untaken and talk.running is None:
                 notes.append(self.take_untaken())
             else:

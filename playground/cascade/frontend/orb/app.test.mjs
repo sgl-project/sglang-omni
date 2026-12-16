@@ -463,3 +463,23 @@ test("a fatal warning survives socket closure until the next connection, and ord
   await app.connect();
   assert.equal(app.run("ui.warning.hidden"), true);
 });
+
+test("a temporary task warning cannot clear the server's close reason", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  app.run("timers = new Map(); setTimeout = (callback, delay) => { timers.set(callback, delay); return callback; }; clearTimeout = (id) => timers.delete(id)");
+  socket.readyState = 3;
+  await socket.listeners.close({ code: 4429 });
+  const expected = app.run("ui.warning.textContent");
+  assert.ok(expected);
+  app.run('warn("Task status lost."); for (const [callback, delay] of timers) if (delay === 7000) callback()');
+  assert.equal(app.run("ui.warning.textContent"), expected);
+});
+
+test("a repeated screen block from a new reply supersedes a task result", () => {
+  const app = createApp({});
+  app.run('session = { lastReplyId: "r1", reply: () => null, screen: { text: "A", earlier: false } }; renderHeard()');
+  app.run('showTaskScreen("B"); renderHeard(); ui.screenCopy.listeners.click()');
+  app.run('session.lastReplyId = "r2"; renderHeard(); ui.screenCopy.listeners.click()');
+  assert.deepEqual(app.copied, ["B", "A"]);
+});

@@ -42,6 +42,7 @@ type order struct {
 	ID           string `json:"id"`
 	Conversation string `json:"conversation"`
 	Chat         []line `json:"chat"`
+	PriorChat    []line `json:"prior_chat"`
 	Task         string `json:"task"`
 	Text         string `json:"text"`
 	Question     string `json:"question"`

@@ -19,6 +19,20 @@ type review struct {
 
 // Read back the same words that start will deliver, without advancing the chat cursor.
 func (t *tasks) preview(one *task, o order) {
+	// An old server can put a silent answer and the next request in one
+	// run of user lines. A gap can hide a tool call. Do not guess the split.
+	if o.Type == "start_review" && o.PriorChat == nil {
+		end := len(o.Chat)
+		for end > 0 && o.Chat[end-1].Role != "user" {
+			end--
+		}
+		for i := end - 1; i > 0 && o.Chat[i-1].Role == "user"; i-- {
+			if o.Chat[i].At > o.Chat[i-1].At+1 && !one.talk.knows(o.Chat[i-1]) {
+				t.finish(one, string(harness.Failed), "无法分清上个回答和新要求，本次未开始。请将服务器和电脑上的桥接程序更新到同一版本，再重新说一次。", "", nil)
+				return
+			}
+		}
+	}
 	preview := *one.talk
 	words, _ := preview.words(o)
 	one.pending = &o

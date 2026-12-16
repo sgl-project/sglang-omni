@@ -159,6 +159,32 @@ func TestTaskGetsOnlyNewChat(t *testing.T) {
 	}
 }
 
+func TestLegacyReviewDoesNotJoinAcrossASilentToolCall(t *testing.T) {
+	s := newServer(t)
+	s.tasks.mu.Lock()
+	s.tasks.cfg.Approve = true
+	s.tasks.mu.Unlock()
+	chat := []line{{9, "user", "杭州"}, {12, "user", "整理乙表"}}
+	s.send(order{Type: "start_review", ID: "t1", Conversation: "fresh", Chat: chat})
+	if n := s.next("end"); n.State != "failed" || !strings.Contains(n.Text, "本次未开始") {
+		t.Fatal(n)
+	}
+	chat[1].At = 10
+	s.send(order{Type: "start_review", ID: "t2", Conversation: "fresh", Chat: chat})
+	if n := s.next("review"); n.Text != "杭州\n整理乙表" {
+		t.Fatal(n)
+	}
+}
+
+func TestDetachedAnswerIsOnlyBackground(t *testing.T) {
+	talk := talk{given: -1}
+	chat := []line{{9, "user", "杭州"}, {12, "user", "整理乙表"}, {12, "user", "只留两列"}}
+	words, background := talk.words(order{Chat: chat[1:], PriorChat: chat[:1]})
+	if words != "整理乙表\n只留两列" || !strings.Contains(background, "用户：杭州") {
+		t.Fatalf("request %q, background %q", words, background)
+	}
+}
+
 func TestRequestIsTheUsersLastWords(t *testing.T) {
 	for name, one := range map[string]struct {
 		talk       talk

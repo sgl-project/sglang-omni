@@ -201,7 +201,11 @@ def test_decide_what_the_user_meant_before_speaking():
     assert "tts_start" in talk.withheld
     talk.model(say("好的"))
     assert not talk.spoken and talk.prompt is not None
-    talk.model(ANSWER.model_copy(update={"arguments": {"kind": "supplement"}}))
+    talk.model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": ["用英文写"]}}
+        )
+    )
     assert talk.sent == [
         {"type": "supplement", "id": "t1", "question": "q7", "text": "用英文写"}
     ]
@@ -211,7 +215,11 @@ def test_decide_what_the_user_meant_before_speaking():
     )
     assert not talk.sent and "answer_task" in talk.withheld
     talk.model(say("好"))
-    talk.user("苏州").model(ANSWER.model_copy(update={"arguments": {"kind": "answer"}}))
+    talk.user("苏州").model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "answer", "task_words": ["苏州"]}}
+        )
+    )
     assert talk.sent == [
         {"type": "answer", "id": "t1", "question": "q7", "text": "苏州"}
     ]
@@ -274,8 +282,115 @@ def test_stop_during_a_question_never_sends_an_answer(order):
 
 def test_stop_outside_a_question_still_uses_the_stop_tool():
     talk = working(classify_task_replies=True).user("停")
-    assert "stop_task" not in talk.withheld and "answer_task" in talk.withheld
+    assert "stop_task" not in talk.withheld and not talk.sent
     assert talk.model(STOP).sent == [{"type": "stop", "id": "t1"}]
+
+
+def test_no_first_task_bypass_for_recall_stop_or_changes():
+    talk = working(classify_task_replies=True).user("第一项进展怎么样？")
+    assert not talk.sent
+    talk.model(ANSWER.model_copy(update={"arguments": {"kind": "wait"}}))
+    talk.model(say("我还没收到结果。"))
+    talk.user("只保留两列。")
+    assert not talk.sent
+    talk.model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": ["只保留两列。"]}}
+        )
+    )
+    assert talk.sent == [{"type": "say", "id": "t1", "text": "只保留两列。"}]
+
+
+@pytest.mark.parametrize(
+    "text,parts,expected",
+    [
+        ("第一项有几行", ["第一项有几行"], ("", "")),
+        (
+            "甲表结果怎么样，乙表只保留两列",
+            ["甲表结果怎么样，乙表只保留两列"],
+            ("", ""),
+        ),
+        (
+            "第一项有几行，乙表只保留两列。",
+            ["乙表只保留两列。"],
+            ("乙表只保留两列。", "第一项有几行"),
+        ),
+        ("第一项有几行乙表只保留两列。", ["乙表只保留两列。"], ("", "")),
+        ("第一项有几行，不要覆盖原表，只留两列", ["只留两列"], ("", "")),
+        (
+            "第二项不要覆盖原表，只留两列",
+            ["第二项不要覆盖原表，只留两列"],
+            ("第二项不要覆盖原表，只留两列", ""),
+        ),
+    ],
+)
+def test_recall_without_question_mark(text, parts, expected):
+    assert dialog.selected_task_words(text, parts) == expected
+
+
+def test_recall_after_a_spoken_aside_keeps_the_update_and_all_conditions():
+    change = "第二项只保留前两列"
+    aside = "对了，第一项有多少行？"
+    assert dialog.selected_task_words(change + "。" + aside, [change]) == (
+        change,
+        aside,
+    )
+    assert dialog.selected_task_words(
+        change + "，不要覆盖原表，" + aside, [change]
+    ) == (
+        "",
+        "",
+    )
+    assert dialog.selected_task_words(
+        change + "。对了，不要覆盖原表，第一项有多少行？", [change]
+    ) == ("", "")
+
+
+@pytest.mark.parametrize("words", ["再加一条，买牛奶。", "第二项只保留前两列。"])
+def test_a_spoken_acknowledgment_cannot_replace_the_first_task_update(words):
+    talk = working(classify_task_replies=True).user(words)
+    assert "tts_start" in talk.withheld and "answer_task" not in talk.withheld
+    talk.model(say("好，已经加上了。"))
+    assert not talk.sent and not talk.spoken and talk.prompt
+    assert "answer_task" not in talk.withheld and "tts_start" in talk.withheld
+    talk.model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": [words]}}
+        )
+    )
+    assert talk.sent == [{"type": "say", "id": "t1", "text": words}]
+
+
+def test_a_rejected_update_cannot_be_confirmed_in_the_same_completion():
+    talk = with_earlier_result().user("只保留两列，不要覆盖原表，第一项呢？")
+    call = ANSWER.model_copy(
+        update={"arguments": {"kind": "supplement", "task_words": ["只保留两列"]}}
+    )
+    talk.model(call, say("已经转达。"))
+    assert not talk.sent and not talk.spoken and "not sent" in talk.prompt
+    talk.model(say("没有发出，请再说一次完整要求。"))
+    assert not talk.sent and talk.spoken == ["没有发出，请再说一次完整要求。"]
+
+
+def test_an_omitted_condition_is_not_a_question():
+    assert dialog.selected_task_words(
+        "只保留前两列，不要覆盖原表，第一项呢？", ["只保留前两列"]
+    ) == ("", "")
+
+
+def test_new_task_marks_the_end_of_previous_user_words():
+    talk = working(classify_task_replies=True)
+    talk.take(news({"type": "ask", "id": "t1", "text": "城市？"})).model(say("城市？"))
+    talk.user("杭州").model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "answer", "task_words": ["杭州"]}}
+        )
+    )
+    talk.take(news({"type": "detached", "id": "t1"}))
+    talk.user("整理乙表").model(START)
+    packet = talk.sent[0]
+    assert packet["prior_chat"][-1]["text"] == "杭州"
+    assert [line["text"] for line in packet["chat"]] == ["整理乙表"]
 
 
 def test_an_answer_cannot_be_reused_for_a_new_question():
@@ -444,6 +559,135 @@ def test_only_an_explicit_update_can_cross_a_new_question(kind: str) -> None:
     assert talk.sent == (expected if kind == "supplement" else [])
     talk.model(say("OK"))
     assert "Which language?" in talk.prompt
+
+
+@pytest.mark.parametrize("replacement", [True, False])
+def test_displaced_change_is_reported_before_the_question_or_result(replacement):
+    talk = with_earlier_result()
+    if replacement:
+        talk.take(news({"type": "ask", "id": "t1", "question": "q1", "text": "City?"}))
+        talk.model(say("City?"))
+    else:
+        pass
+    words = "Keep two columns."
+    talk.user(words)
+    arrived = (
+        {"type": "ask", "id": "t1", "question": "q2", "text": "Date?"}
+        if replacement
+        else DONE
+    )
+    talk.take(news(arrived))
+    update = ANSWER.model_copy(
+        update={"arguments": {"kind": "supplement", "task_words": [words]}}
+    )
+    talk.model(update, say("Done"))
+    assert not talk.sent and not talk.spoken
+    assert "did not receive" in talk.prompt
+    assert {"start_task", "answer_task", "stop_task"} <= set(talk.withheld)
+    talk.model(say("That change wasn't sent."))
+    assert not talk.sent and arrived["text"] in talk.prompt
+    talk.model(say(arrived["text"]))
+    assert not talk.sent and talk.prompt is None
+    if replacement:
+        talk.user("Friday").model(
+            ANSWER.model_copy(
+                update={"arguments": {"kind": "answer", "task_words": ["Friday"]}}
+            )
+        )
+        assert talk.sent == [
+            {"type": "answer", "id": "t1", "question": "q2", "text": "Friday"}
+        ]
+    else:
+        pass
+
+
+def test_interrupted_classification_has_no_authority_over_the_next_turn():
+    talk = with_earlier_result().user("Keep two columns.")
+    turn = talk.dialog.reply_turn
+    talk.take(control_chunk(SPEECH_STARTED)).take(control_chunk(SPEECH_STOPPED))
+    talk.user("How did the first task end?")
+    update = ANSWER.model_copy(
+        update={
+            "arguments": {"kind": "supplement", "task_words": ["Keep two columns."]}
+        }
+    )
+    talk.take(tool_call_chunk([update], turn))
+    assert not talk.sent
+    talk.model(say(DONE["text"]))
+    assert not talk.sent and "not sent" in talk.prompt
+    assert {"start_task", "answer_task", "stop_task"} <= set(talk.withheld)
+    talk.model(say("Please repeat any change."))
+    assert not talk.sent and talk.prompt is None
+    talk.user("Keep two columns.").model(update)
+    assert talk.sent == [{"type": "say", "id": "t1", "text": "Keep two columns."}]
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_stop_follows_a_replaced_question_but_never_a_different_task(switch):
+    talk = with_earlier_result()
+    talk.take(news({"type": "ask", "id": "t1", "question": "q1", "text": "City?"}))
+    talk.model(say("City?")).user("Stop.")
+    if switch:
+        talk.take(
+            news({"type": "running", "id": "other", "task": "new", "text": "working"})
+        )
+    else:
+        talk.take(news({"type": "ask", "id": "t1", "question": "q2", "text": "Date?"}))
+    cancel = ANSWER.model_copy(update={"id": "cancel", "arguments": {"kind": "stop"}})
+    talk.model(ANSWER.model_copy(update={"arguments": {"kind": "answer"}}), cancel)
+    assert talk.sent == ([] if switch else [{"type": "stop", "id": "t1"}])
+
+
+def test_stop_supersedes_an_interrupted_change():
+    talk = with_earlier_result().user("Keep two columns.")
+    talk.take(control_chunk(SPEECH_STARTED)).take(control_chunk(SPEECH_STOPPED))
+    talk.user("Stop.").model(STOP)
+    assert talk.sent == [{"type": "stop", "id": "t1"}]
+    talk.take(news(STOPPED)).model(say("Stopped."))
+    assert not talk.sent and talk.prompt is None
+
+
+@pytest.mark.parametrize("arrival", ["end", "interrupt", "replace", "stop", "normal"])
+def test_retry_classification_is_still_bound_to_its_user_turn(arrival):
+    talk = working(classify_task_replies=True)
+    if arrival in ("replace", "stop"):
+        talk.take(news({"type": "ask", "id": "t1", "question": "q1", "text": "City?"}))
+        talk.model(say("City?"))
+    else:
+        pass
+    words = "Stop." if arrival == "stop" else "Keep two columns."
+    talk.user(words)
+    talk.model(say("OK"))
+    assert not talk.sent and not talk.spoken and "answer_task" not in talk.withheld
+    call = ANSWER.model_copy(
+        update={
+            "arguments": {
+                "kind": "stop" if arrival == "stop" else "supplement",
+                "task_words": [words],
+            }
+        }
+    )
+    if arrival == "interrupt":
+        talk.take(control_chunk(SPEECH_STARTED)).take(control_chunk(SPEECH_STOPPED))
+        talk.user("Wait a second.").model(
+            ANSWER.model_copy(update={"arguments": {"kind": "wait"}})
+        )
+        talk.model(say("I'll wait."))
+        assert not talk.sent and talk.prompt and "not sent" in talk.prompt
+        return
+    elif arrival in ("replace", "stop"):
+        talk.take(news({"type": "ask", "id": "t1", "question": "q2", "text": "Date?"}))
+    elif arrival == "end":
+        talk.take(news(DONE))
+    else:
+        pass
+    talk.model(call)
+    if arrival == "stop":
+        assert talk.sent == [{"type": "stop", "id": "t1"}]
+    elif arrival == "normal":
+        assert talk.sent == [{"type": "say", "id": "t1", "text": words}]
+    else:
+        assert not talk.sent and talk.prompt and "did not receive" in talk.prompt
 
 
 def test_an_update_cannot_switch_to_another_task() -> None:
@@ -1250,6 +1494,34 @@ def test_readback_uses_the_request_and_waits_for_audio_delivery():
     ]
 
 
+@pytest.mark.parametrize("played", [0, 250, 500])
+def test_late_readback_cut_only_resets_an_unfinished_review(played):
+    talk = Talk().take(news({"type": "review_mode", "enabled": True}))
+    talk.user("write notes").model(START)
+    request = news({"type": "review", "id": "t1", "text": "write notes"})
+    talk.take(request)
+    turn = talk.dialog.reply_turn
+    point = control_chunk(
+        REPLY_PROGRESS, turn=turn, text_end=len(talk.spoken[0]), audio_ms=500
+    )
+    asyncio.run(talk.dialog.control(point))
+    assert talk.take(control_chunk(TURN_DONE, turn=turn)).sent == [
+        {"type": "readback", "id": "t1"}
+    ]
+    cut = control_chunk(TRUNCATE, turn=turn, t_ms=played)
+    expected = [{"type": "readback_cut", "id": "t1"}] if played < 500 else []
+    assert talk.take(cut).sent == expected
+    assert not talk.take(cut).sent
+    talk.take(request)
+    second = talk.dialog.reply_turn
+    assert talk.take(control_chunk(TURN_DONE, turn=second)).sent == [
+        {"type": "readback", "id": "t1"}
+    ]
+    assert not talk.take(cut).sent
+    talk.take(news({"type": "accepted", "id": "t1"}))
+    assert not talk.take(control_chunk(TRUNCATE, turn=second, t_ms=0)).sent
+
+
 def test_a_truncated_readback_cannot_enable_start():
     talk = working()
     talk.take(news({"type": "review", "id": "t1", "text": "写两个文件。"}))
@@ -1580,6 +1852,31 @@ async def test_observing_a_stop_does_not_make_a_session_the_owner_of_late_words(
         assert (await computer.hears())["type"] == "ack"
         assert first.outputs.empty() and second.outputs.empty()
         await second.close()
+
+
+@linked
+async def test_readback_cut_supersedes_an_unconfirmed_readback(port):
+    node = Node(port)
+    try:
+        async with Computer(port) as computer:
+            node.sends(**START_MESSAGE)
+            await computer.hears()
+            await computer.says(type="review", id="t1", text="write notes")
+            assert (await node.news())["type"] == "review"
+            node.sends(type="readback", id="t1")
+            before = await computer.hears(confirms=False)
+            node.sends(type="readback_cut", id="t1")
+            cut = await computer.hears(confirms=False)
+            assert cut["type"] == "readback_cut"
+            assert before["mid"] not in task_link.LINK.unconfirmed
+        async with Computer(port) as computer:
+            assert await computer.hears(confirms=False) == cut
+            assert (await computer.hears())["type"] == "running"
+            node.sends(type="readback", id="t1")
+            assert (await computer.hears())["type"] == "readback"
+            assert cut["mid"] not in task_link.LINK.unconfirmed
+    finally:
+        await node.close()
 
 
 @linked
