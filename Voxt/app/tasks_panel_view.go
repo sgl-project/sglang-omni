@@ -139,7 +139,7 @@ type taskPanelAt struct {
 // panelCard is the open panel: its head, the tabs, and the draft of a new
 // task or a task's card, whose middle scrolls when it is long.
 func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens) {
-	ui.Row(c.Key("head")).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c.Key("head")).Margin(-4, -6, 4, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, tasksIcon.Bold).Size(18, 18).TextColor(ovIcon(c)).Shrink(0)
 		ui.Text(c, i18n.T("Task")).FontWeight(600).SingleLine()
 		ui.Spacer(c)
