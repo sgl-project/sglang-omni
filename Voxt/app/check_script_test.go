@@ -118,7 +118,7 @@ func TestRegressSmokeClonesTheModelLibraryWhereTheAppLooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`ACTNOW_FAMILY_DIR="$dir/ActNow"`, `cp -Rc "$hub" "$dir/` + hub + `"`} {
+	for _, want := range []string{`ACTNOW_FAMILY_DIR="$dir/ActNow"`, `cp -Rc "$hub" "$dir/` + filepath.ToSlash(hub) + `"`} {
 		if !strings.Contains(string(script), want) {
 			t.Errorf("scripts/mac-regress.sh lacks %s", want)
 		}
