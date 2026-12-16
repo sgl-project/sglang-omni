@@ -378,6 +378,89 @@ def test_an_omitted_condition_is_not_a_question():
     ) == ("", "")
 
 
+@pytest.mark.parametrize("cut", ["before", "after", "none"])
+def test_new_request_survives_a_late_readback_cut(cut):
+    talk = Talk().take(news({"type": "review_mode", "enabled": True}))
+    talk.user("甲表").model(START)
+    talk.take(news({"type": "review", "id": "t1", "text": "甲表"}))
+    turn = talk.dialog.reply_turn
+    talk.take(control_chunk(TURN_DONE, turn=turn))
+    talk.take(news({"type": "accepted", "id": "t1"}))
+    if cut == "before":
+        talk.take(control_chunk(TRUNCATE, turn=turn, t_ms=0))
+    talk.take(news({"type": "detached", "id": "t1"}))
+    if cut == "after":
+        talk.take(control_chunk(TRUNCATE, turn=turn, t_ms=0))
+    talk.user("整理乙表").take(control_chunk(SPEECH_STARTED))
+    talk.take(control_chunk(SPEECH_STOPPED)).user("不要覆盖原件").model(START)
+    packet = talk.sent[0]
+    assert [line["text"] for line in packet["chat"]] == ["整理乙表", "不要覆盖原件"]
+    assert packet["prior_chat"][0]["text"] == "甲表"
+
+
+def test_silent_answer_stays_background_after_natural_completion():
+    talk = working(classify_task_replies=True)
+    talk.take(news({"type": "ask", "id": "t1", "text": "City?"})).model(say("City?"))
+    talk.user("杭州").model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "answer", "task_words": ["杭州"]}}
+        )
+    )
+    talk.take(news(DONE)).model(say("Done."))
+    talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    talk.user("整理乙表").model(START)
+    packet = talk.sent[0]
+    assert [line["text"] for line in packet["chat"]] == ["整理乙表"]
+    assert packet["prior_chat"][-1]["text"] == "杭州"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "不要覆盖原表第一项呢？乙表留两列",
+        "乙表留两列，不要覆盖原表第一项呢？",
+        "乙表留两列，等我确认后再发第一项呢？",
+        "乙表留两列，Do not overwrite the original what about the first task?",
+    ],
+)
+def test_a_missing_pause_cannot_hide_a_restriction(text):
+    assert dialog.selected_task_words(text, ["乙表留两列"]) == ("", "")
+
+
+@pytest.mark.parametrize("receipt", ["accepted", "before_end", "after_end"])
+def test_mixed_turn_cannot_become_a_new_request_after_cut_playback(receipt):
+    talk = with_earlier_result()
+    change = "乙表只留两列。"
+    words = "第一项怎么样？" + change
+    talk.user(words).model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": [change]}}
+        )
+    )
+    assert talk.sent == [{"type": "say", "id": "t1", "text": change}]
+    talk.model(say("第一项完成了。"))
+    talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    replies = []
+    for event in ("before_end", "end", "after_end"):
+        if event == "end":
+            talk.take(news(DONE))
+        elif event == receipt:
+            talk.take(untaken(change))
+        else:
+            continue
+        while talk.prompt:
+            assert "start_task" in talk.withheld and len(replies) < 2
+            replies.append(talk.prompt)
+            talk.model(say("收到。"))
+            assert not talk.sent
+            talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    assert sum("did not receive" in msg for msg in replies) == (receipt != "accepted")
+    talk.user("整理丙表").model(START)
+    packet = talk.sent[0]
+    assert [line["text"] for line in packet["chat"]] == ["整理丙表"]
+    assert sum(line["text"] == words for line in packet["prior_chat"]) == 1
+
+
 def test_new_task_marks_the_end_of_previous_user_words():
     talk = working(classify_task_replies=True)
     talk.take(news({"type": "ask", "id": "t1", "text": "城市？"})).model(say("城市？"))
@@ -500,6 +583,209 @@ def test_recalling_an_earlier_result_does_not_steer_the_running_task() -> None:
     assert dialog.UNSAID_RESULT_NOTE not in talk.user("thanks").prompt
     assert not talk.sent
     talk.model(say("OK"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "第一项任务的结果是什么？第二项只保留前两列。",
+        "第二项只保留前两列。第一项任务的结果是什么？",
+        "第二项只保留前两列，第一项任务的结果是什么？",
+        "第二项只保留前两列",
+        "What was the first result? Keep two columns.",
+    ],
+)
+def test_a_prior_result_does_not_allow_an_early_spoken_acknowledgment(text):
+    talk = with_earlier_result().user(text)
+    assert "tts_start" in talk.withheld
+    talk.model(say("OK"))
+    assert not talk.spoken and not talk.sent and "answer_task" not in talk.withheld
+    words = "Keep two columns." if text.startswith("What") else "第二项只保留前两列"
+    talk.model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": [words]}}
+        )
+    )
+    assert len(talk.sent) == 1 and talk.sent[0]["type"] == "say"
+    assert talk.sent[0]["text"].rstrip("。") == words
+    talk.model(say(DONE["text"]))
+    assert talk.spoken == [DONE["text"]] and not talk.sent and not talk.prompt
+
+
+def test_a_new_reviewed_file_request_can_delegate_the_question():
+    talk = working(classify_task_replies=True)
+    talk.take(news({"type": "review_mode", "enabled": True}))
+    talk.take(news(DONE)).model(say(DONE["text"]))
+    words = "帮我新建一份旅行计划文件。先问我去哪座城市，等我回答后再写。"
+    talk.user(words)
+    assert "start_task" in talk.prompt and "确认后提问" in talk.prompt
+    assert not talk.sent
+    talk.model(START.model_copy(update={"id": "new"}))
+    assert len(talk.sent) == 1
+    chat = talk.sent[0]["chat"]
+    assert chat[-1]["text"] == words and chat[-2]["role"] == "assistant"
+
+
+@pytest.mark.parametrize("mark", ["。", "？", "，"])
+def test_a_spoken_row_count_question_is_not_a_destination(mark):
+    talk = with_earlier_result()
+    talk.take(
+        news({"type": "ask", "id": "t1", "question": "q2", "text": "城市？"})
+    ).model(say("城市？"))
+    change = "第二项旅行计划用英文写。"
+    question = "第一项统计了几行" + mark
+    talk.user(question + change).model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": [change]}}
+        )
+    )
+    assert talk.sent == [
+        {"type": "supplement", "id": "t1", "question": "q2", "text": change}
+    ]
+    assert question.rstrip("。，") in talk.prompt
+    talk.model(say("第一项三行。"))
+    assert not talk.prompt and not talk.sent
+    talk.user("杭州").model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "answer", "task_words": ["杭州"]}}
+        )
+    )
+    assert talk.sent == [
+        {"type": "answer", "id": "t1", "question": "q2", "text": "杭州"}
+    ]
+
+
+def test_missing_question_mark_cannot_hide_a_restriction_or_guess_a_boundary():
+    change = "第二项旅行计划用英文写。"
+    for words in (
+        "第一项统计了几行",
+        "先别写，第一项统计了几行。",
+        "第一项统计了几行。等我确认。",
+    ):
+        assert dialog.selected_task_words(words + change, [change]) == ("", "")
+    text = "第一项统计了几行。" + change
+    assert dialog.selected_task_words(text, [text]) == ("", "")
+
+
+def test_a_spoken_recall_does_not_reask_an_already_heard_question():
+    talk = with_earlier_result()
+    talk.take(
+        news({"type": "ask", "id": "t1", "question": "q2", "text": "城市？"})
+    ).model(say("城市？"))
+    change = "第二项旅行计划用英文写。"
+    talk.user("第一项统计了几行。" + change).model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": [change]}}
+        )
+    )
+    assert len(talk.sent) == 1
+    bad = "第一项三行。你要去哪个城市？"
+    talk.take(
+        tool_call_chunk(
+            [say(bad).model_copy(update={"arguments": json.dumps({"text": bad})})],
+            talk.dialog.reply_turn,
+            is_partial=True,
+        )
+    )
+    assert not talk.spoken
+    talk.model(say(bad))
+    assert not talk.spoken and not talk.sent and "Do not ask" in talk.prompt
+    talk.model(say("第一项三行。"))
+    assert talk.spoken == ["第一项三行。"] and not talk.prompt and not talk.sent
+    talk.user("杭州").model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "answer", "task_words": ["杭州"]}}
+        )
+    )
+    assert talk.sent == [
+        {"type": "answer", "id": "t1", "question": "q2", "text": "杭州"}
+    ]
+
+
+def test_spoken_row_counts_do_not_change_the_written_result():
+    from sglang_omni.models.streaming_cascade.synthesizers import spoken_rows
+
+    assert spoken_rows("第一项统计的是 3 行。") == "第一项统计的是 三行。"
+    assert spoken_rows("共12 行，另有3 行。") == "共十二行，另有三行。"
+    for text in [
+        "A3 行。",
+        "1.3 行。",
+        "03 行。",
+        "3 行不行？",
+        "银行",
+        "第3行",
+        "第三行。",
+    ]:
+        assert spoken_rows(text) == text
+
+
+def test_a_summary_cannot_turn_one_per_line_into_three_on_one_line():
+    talk = working().take(
+        news({**DONE, "text": "一共三条，每条一行，第一行含城市名。"})
+    )
+    bad = "旅行计划已经写好，三条一行，第一行含城市名。"
+    talk.take(
+        tool_call_chunk(
+            [say(bad).model_copy(update={"arguments": json.dumps({"text": bad})})],
+            talk.dialog.reply_turn,
+            is_partial=True,
+        )
+    )
+    assert not talk.spoken
+    talk.model(say(bad))
+    assert talk.spoken == ["旅行计划已经写好，三条，每条一行，第一行含城市名。"]
+    assert (
+        dialog.chat_record(talk.dialog.messages, "tts_start")[-1]["text"]
+        == talk.spoken[0]
+    )
+    talk.user("每三条怎么排？").model(say("三条一行。"))
+    assert talk.spoken == ["三条一行。"]
+    talk = working().take(news({**DONE, "text": "三条一行。"})).model(say("三条一行。"))
+    assert talk.spoken == ["三条一行。"]
+
+
+def test_keep_layout_only_for_an_explicit_result_clause():
+    for source, summary in [
+        ("不要每条一行。", "三条一行。"),
+        ("原来每条一行。", "三条一行。"),
+        ("共三条，每条一行。", "原来每三条一行。"),
+        ("共三条，每条一行。", "每十三条一行。"),
+    ]:
+        talk = working().take(news({**DONE, "text": source})).model(say(summary))
+        assert talk.spoken == [summary]
+
+
+def test_local_file_summary_does_not_claim_a_delivery():
+    bad = "杭州的英文旅行计划发给你了，三行，第一行是城市名。"
+    for shown in (True, False):
+        talk = working().take(
+            news(
+                {
+                    **DONE,
+                    "text": "杭州的旅行计划已经写进新建的旅行计划文件。",
+                    "shown": shown,
+                }
+            )
+        )
+        talk.model(say(bad))
+        assert talk.spoken == ["杭州的英文旅行计划已保存，三行，第一行是城市名。"]
+        assert (
+            dialog.chat_record(talk.dialog.messages, "tts_start")[-1]["text"]
+            == talk.spoken[0]
+        )
+        talk.user("然后呢？").model(say(bad))
+        assert talk.spoken == [bad]
+    for result, speech in [
+        ("表格已发给你了。", "表格发给你了。"),
+        ("未写入文件。", "文件还没写入。"),
+        ("已经写入文件。", "没发给你了。"),
+    ]:
+        talk = (
+            working()
+            .take(news({**DONE, "text": result, "shown": True}))
+            .model(say(speech))
+        )
+        assert talk.spoken == [speech]
 
 
 def test_only_a_leading_supplement_forwards_the_current_words_once() -> None:

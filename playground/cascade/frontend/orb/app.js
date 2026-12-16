@@ -27,7 +27,7 @@ const INTERRUPT_WINDOW_MS = 1500;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "taskList", "taskRow", "screen", "screenText", "screenCopy", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "motionView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "orb", "orbCanvas", "statusLine", "caption", "taskList", "taskRow", "screen", "screenSource", "screenText", "screenCopy", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "avatarView", "motionView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 
 function wsUrl() {
@@ -80,6 +80,8 @@ let muted = false;
 let mutedResponse = false;
 // The card keeps what a task showed until a reply shows something new.
 let taskScreen = null;
+const taskResults = new Map();
+let copyAttempt = 0;
 let replyScreen = null;
 // Quiet output heard since a local interrupt; enough of it ends the mute.
 let mutedQuietMs = 0;
@@ -292,16 +294,35 @@ function renderTranscript() {
   renderHeard();
 }
 
-function showTaskScreen(text) {
+// Keep results separate when a single snapshot completes several tasks.
+ui.screenSource.addEventListener("change", () => {
+  const result = taskResults.get(ui.screenSource.value);
+  if (!result) return;
+  taskScreen = result;
+  renderHeard();
+});
+
+function showTaskScreen(text, source) {
   // Display and copy the same code. Leave prose and multiple blocks intact.
   const block = /^```[^`\r\n]*\r?\n([\s\S]*?)\r?\n```[ \t]*(?:\r?\n)?$/.exec(text);
   if (block && !/^[ \t]*```/m.test(block[1])) text = block[1];
-  taskScreen = { text, earlier: false };
+  taskScreen = { text, earlier: false, id: source?.id };
+  if (source?.id) {
+    const previous = taskResults.get(source.id);
+    const option = previous?.option || document.createElement("option");
+    option.value = source.id;
+    const number = previous?.number ?? taskResults.size + 1;
+    option.textContent = `${number} · ${source.title || "Task"}`;
+    taskResults.set(source.id, { ...taskScreen, number, option });
+    ui.screenSource.replaceChildren(...Array.from(taskResults.values(), (result) => result.option));
+  }
   renderHeard();
 }
 
 function markTaskEarlier() {
-  if (!taskScreen || taskScreen.earlier) return;
+  const changed = taskScreen && !taskScreen.earlier;
+  for (const result of taskResults.values()) result.earlier = true;
+  if (!changed) return;
   taskScreen.earlier = true;
   renderHeard();
 }
@@ -318,7 +339,16 @@ function renderHeard() {
   if (taskScreen) screen = taskScreen;
   ui.screen.hidden = !screen.text;
   ui.screen.dataset.earlier = String(screen.earlier);
-  if (ui.screenText.textContent !== screen.text) ui.screenText.textContent = screen.text;
+  ui.screenSource.hidden = !taskScreen?.id;
+  const source = taskScreen?.id || "";
+  if (source && ui.screenSource.value !== source) ui.screenSource.value = source;
+  if (ui.screenText.textContent !== screen.text || ui.screen.dataset.source !== source) {
+    ui.screen.dataset.source = source;
+    ui.screenText.textContent = screen.text;
+    ui.screenText.scrollTop = 0;
+    ++copyAttempt;
+    ui.screenCopy.textContent = "Copy";
+  }
   const id = session && session.lastReplyId;
   const reply = id && session.reply(id);
   if (!reply || !reply.text) return;
@@ -484,6 +514,8 @@ async function connect() {
   muted = false;
   taskScreen = null;
   replyScreen = null;
+  taskResults.clear();
+  ui.screenSource.replaceChildren?.();
   tasks.startOver();
   session = null;
   renderTranscript();
@@ -657,13 +689,17 @@ ui.endBtn.addEventListener("click", () => closeNow().catch((error) => warn(error
 ui.transcriptBtn.addEventListener("click", () => setSheet(ui.sheet.dataset.open !== "true"));
 // A browser that refuses the clipboard gets the card's text selected instead, for the user to copy.
 ui.screenCopy.addEventListener("click", () => {
+  const attempt = ++copyAttempt;
   navigator.clipboard.writeText(ui.screenText.textContent).then(
-    () => { ui.screenCopy.textContent = "Copied"; },
+    () => { if (attempt === copyAttempt) ui.screenCopy.textContent = "Copied"; },
     () => {
+      if (attempt !== copyAttempt) return;
       document.getSelection().selectAllChildren(ui.screenText);
       ui.screenCopy.textContent = "Selected";
     },
-  ).then(() => setTimeout(() => { ui.screenCopy.textContent = "Copy"; }, COPY_LABEL_MS));
+  ).then(() => setTimeout(() => {
+    if (attempt === copyAttempt) ui.screenCopy.textContent = "Copy";
+  }, COPY_LABEL_MS));
 });
 ui.sheetClose.addEventListener("click", () => setSheet(false));
 ui.themeBtn.addEventListener("click", () => {

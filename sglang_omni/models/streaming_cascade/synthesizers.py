@@ -60,6 +60,18 @@ UNSPOKEN_SYMBOLS = re.compile(
 # note (Haoling Pu): Qwen3-TTS Base cloning with a reference transcript opens each request with about 0.4 s of room tone, so with drop_quiet_start a request's audio starts this pre-roll before its first sample above SPEECH_ONSET_AMPLITUDE, a fraction of full scale.
 SPEECH_ONSET_AMPLITUDE = 0.01
 SPEECH_PREROLL_S = 0.05
+
+
+def spoken_rows(sentence: str) -> str:
+    # Qwen can pronounce the measure word 行 as xing after a spaced digit.
+    # Normalize only counts, never a code, decimal or the verb 行.
+    return re.sub(
+        r"(?<![a-zA-Z0-9_.])([1-9][0-9]{0,3})[ \t]+行(?=$|[，。！？、,.!?；;\s])",
+        lambda m: spoken_text(m[1], "Chinese")[0] + "行",
+        sentence,
+    )
+
+
 # note (Haoling Pu): Qwen3-TTS reads a heading, list or quote marker as a word, garbles a table row and can run on for 40 s or more after either, and reads a bare URL out symbol by symbol.
 LINE_MARKER = re.compile(r"(?m)^[ \t]*(?:#{1,6}|[-+\u2022>])[ \t]+")
 TABLE_EDGE_PIPE = re.compile(r"(?m)^[ \t]*\||\|[ \t]*$")
@@ -386,6 +398,8 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             if language == "English":
                 # Note (ruoyu): A Base voice cloned from a Chinese reference read the digits of English sentences as Chinese numerals in 12 of 50 takes and the same numbers written as words in 0 of 50; the aligner reads the digits with the same words.
                 body["input"] = spoken_text(sentence, language)[0]
+            elif language == "Chinese":
+                body["input"] = spoken_rows(sentence)
             else:
                 pass
         else:

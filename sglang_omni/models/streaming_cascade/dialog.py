@@ -330,7 +330,7 @@ TASK_WORDS_NOTE = (
     "只有追问旧结果时，绝不把它当成当前任务的回答或补充。"
     "如果同一句还补充当前任务或回答当前问题，先调用 answer_task，再口头回答旧结果。"
     "task_words 按原顺序逐字摘录当前任务的完整要求或答案，包含连接词、否定、条件和所有修改，不改写。"
-    "只去掉追问旧结果的部分。追问在中间时，前后两段分别摘录。"
+    "只去掉追问旧结果的部分。语音识别可能把问号写成句号，仍须去掉旧问题。追问在中间时，前后两段分别摘录。"
     "例如“昨天的结果呢？另外，新稿不要删标题。”只摘录“另外，新稿不要删标题。”"
 )
 
@@ -339,7 +339,7 @@ TASK_WORDS_NOTE = (
 # Never guess where to split unpunctuated speech or remove an extra condition.
 EARLIER_QUERY = re.compile(
     r"(?:请问|那)?(?:(?:第一|上一)(?:个任务|项任务|项|张表|份报告|份|个)|[甲乙丙丁]表)"
-    r"(?:的)?(?:结果|进展|进度|结论)?(?:有几行|有多少行|多少行|怎么样了?|如何|是什么|呢)"
+    r"(?:的)?(?:结果|进展|进度|结论)?(?:统计了几行|统计了多少行|有几行|有多少行|多少行|怎么样了?|如何|是什么|呢)"
 )
 
 
@@ -403,6 +403,14 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
         )
         if not gap:
             continue
+        elif re.search(
+            r"不要|不许|不得|不能|请勿|禁止|暂不|别再|先别|等我|确认后|除非|如果"
+            r"|\b(?:do not|don't|never|unless|only if|until|without)\b",
+            gap,
+            re.I,
+        ):
+            # Missing punctuation can make a condition look like part of a question.
+            return "", ""
         elif separated and EARLIER_QUERY.fullmatch(gap):
             questions.append(gap)
         elif gap.endswith(("?", "？")) and EARLIER_QUERY.fullmatch(
@@ -446,6 +454,12 @@ class Task:
     pending_update: str = ""
 
 
+@dataclass(frozen=True)
+class TaskResult:
+    prompt: str
+    result: str
+
+
 @dataclass(kw_only=True)
 class TaskTalk:
     """A conversation can start new work while a previous stop report is pending."""
@@ -457,11 +471,15 @@ class TaskTalk:
     review_mode: bool = False
     stop_speech: str = ""
     # Results move into history before the listener necessarily hears them.
-    results: list[str] = field(default_factory=list)
-    # Chat before an explicit New Task remains background, even after a silent answer.
-    request_from: int = 0
+    results: list[str | TaskResult] = field(default_factory=list)
+    # Only user fragments are stable across late cuts and history compaction.
+    prior_user_lines: int = 0
     has_prior_result: bool = False
     clarify_turn: int | None = None
+    recall_turn: int | None = None
+    summary_turn: int | None = None
+    one_per_line: bool = False
+    saved_locally: bool = False
     has_unsaid_result: bool = False
     result_turn: int | None = None
     # A task can finish while a user message is still in transit.
@@ -1007,6 +1025,12 @@ class Dialog(StreamComponent):
             return SPEECH_BUSY
         elif self.deciding_reply():
             return "First classify the user's words with answer_task."
+        elif (
+            self.tasks.recall_turn == self.reply_turn
+            and isinstance(text, str)
+            and re.search(r"[?？]", text)
+        ):
+            return "Answer only the earlier question. Do not ask the pending question again."
         elif self.tasks.clarify_turn == self.reply_turn:
             return "The change was not sent. Ask for the complete change before confirming."
         elif self.tasks.stop_entry is not None:
@@ -1020,10 +1044,51 @@ class Dialog(StreamComponent):
         else:
             return None
 
+    def keep_result_facts(self, call: ToolCall) -> ToolCall:
+        if call.name != self.config.speech_tool or not isinstance(call.arguments, dict):
+            return call
+        else:
+            pass
+        text = call.arguments.get("text")
+        if not isinstance(text, str):
+            return call
+        else:
+            pass
+        corrected = text
+        if self.tasks.one_per_line:
+            corrected = re.sub(
+                r"(^|[，,。；;]\s*)([二两三四五六七八九十百0-9]+条)一行(?=[，,。；！、\s]|$)",
+                r"\1\2，每条一行",
+                corrected,
+            )
+        else:
+            pass
+        if self.tasks.saved_locally:
+            corrected = re.sub(
+                r"(?<![没未不别要])(?:已(?:经)?)?发给你了(?=[，,。；！\s]|$)",
+                "已保存",
+                corrected,
+            )
+        else:
+            pass
+        if corrected == text:
+            return call
+        else:
+            pass
+        return call.model_copy(
+            update={"arguments": {**call.arguments, "text": corrected}}
+        )
+
     def start_speech(self, calls: list[ToolCall], is_truncated: bool) -> None:
         """Record the model's calls and speak the first one that can be; any other is answered at once, so the next prompt holds one answer per call."""
         assert self.reply is not None
         self.text_reader = None
+        if self.tasks.summary_turn == self.reply_turn:
+            # A local preview does not mean a file was sent elsewhere.
+            # Correct the spoken call and its history before emitting audio.
+            calls = [self.keep_result_facts(call) for call in calls]
+        else:
+            pass
         names = [call.name for call in calls]
         if self.config.drop_tasks_after_speech and self.config.speech_tool in names:
             spoke_at = names.index(self.config.speech_tool)
@@ -1164,6 +1229,8 @@ class Dialog(StreamComponent):
         assert self.emit is not None and self.reply is not None
         if (
             self.deciding_reply()
+            or self.tasks.recall_turn == self.reply_turn
+            or self.tasks.summary_turn == self.reply_turn
             or call.name != self.config.speech_tool
             or not isinstance(call.arguments, str)
         ):
@@ -1358,6 +1425,10 @@ class Dialog(StreamComponent):
                 self.tasks.classifying_turn = self.turns + 1
             else:
                 pass
+            if self.tasks.recall_turn == self.reply_turn:
+                self.tasks.recall_turn = self.turns + 1
+            else:
+                pass
             self.prompt_again(tells_result=self.tasks.result_turn == self.reply_turn)
 
     def prompt_again(self, readback: str = "", *, tells_result: bool = False) -> None:
@@ -1395,6 +1466,13 @@ class Dialog(StreamComponent):
             )
         )
 
+    def can_answer_directly(self, text: str) -> bool:
+        # A standalone question can take the short path. In a mixed turn,
+        # speech first would discard a change without submitting it.
+        return self.tasks.has_prior_result and bool(
+            re.fullmatch(r"[^?？。！!;；，,\n]+[?？]", text.strip())
+        )
+
     def deciding_reply(self) -> bool:
         task = self.tasks.running
         return bool(
@@ -1403,7 +1481,10 @@ class Dialog(StreamComponent):
             and task
             and (
                 (task.question and task.question.user_reply)
-                or (task.pending_update and not self.tasks.has_prior_result)
+                or (
+                    task.pending_update
+                    and not self.can_answer_directly(task.pending_update)
+                )
             )
         )
 
@@ -1563,20 +1644,29 @@ class Dialog(StreamComponent):
             else:
                 pass
         if earlier:
+            if task.question is not None and task.question.delivery == "heard":
+                self.tasks.recall_turn = self.reply_turn
+            else:
+                pass
             # A generic acknowledgement can leave the spoken half of a mixed turn unanswered.
             self.should_follow_up = True
             return {
                 "status": "sent",
                 "earlier question": earlier,
-                "say now": "Answer the earlier question from the conversation once. Do not repeat or acknowledge the current request.",
+                "say now": "Answer the earlier question from the conversation once. Do not repeat or acknowledge the current request. 只回答旧问题。不要重新问当前问题或重列选项。",
             }
         elif kind == "answer":
             return {"status": "sent"}
         else:
             return {
                 "status": "waiting" if question else "sent",
-                "say now": "Briefly acknowledge the change. Do not repeat the question.",
+                "say now": "Acknowledge receipt only. The change has NOT been completed. Do not repeat the question. 中文只说收到要求，不能说已完成或已添加。",
             }
+
+    def mark_task_boundary(self) -> None:
+        self.tasks.prior_user_lines = sum(
+            len(message.said) for message in self.messages if message.role == "user"
+        )
 
     def start_task(self, call: ToolCall) -> dict[str, str | bool]:
         talk = self.tasks
@@ -1599,9 +1689,21 @@ class Dialog(StreamComponent):
             # Older bridges join all trailing user lines. Keep earlier turns out
             # of their request even when an answer had no audible acknowledgement.
             fields = {}
-            if talk.review_mode or talk.request_from:
-                fields["prior_chat"] = chat[: talk.request_from]
-                chat = chat[talk.request_from :]
+            if talk.review_mode or talk.prior_user_lines:
+                remaining = talk.prior_user_lines
+                split = 0
+                for line in chat:
+                    if line["role"] == "user":
+                        if remaining == 0:
+                            break
+                        else:
+                            pass
+                        remaining -= 1
+                    else:
+                        pass
+                    split += 1
+                fields["prior_chat"] = chat[:split]
+                chat = chat[split:]
             else:
                 pass
             self.call_task(
@@ -1655,9 +1757,7 @@ class Dialog(StreamComponent):
                 pass
         elif kind == "detached" and talk.running and talk.running.id == news["id"]:
             talk.running = None
-            talk.request_from = len(
-                chat_record(self.messages, str(self.config.speech_tool))
-            )
+            self.mark_task_boundary()
         elif kind == "background_end":
             talk.has_prior_result = True
             self.keep_result(
@@ -1680,7 +1780,11 @@ class Dialog(StreamComponent):
             else:
                 pass
         elif kind == "missed_update" or (
-            kind == "untaken" and talk.running and news["id"] != talk.running.id
+            kind == "untaken"
+            and (
+                self.config.classify_task_replies
+                or (talk.running and news["id"] != talk.running.id)
+            )
         ):
             talk.results.append(
                 "[The earlier task did not receive the change. "
@@ -1757,11 +1861,14 @@ class Dialog(StreamComponent):
 
     def keep_result(self, task: Task, state: str, text: str, is_shown: bool) -> None:
         self.tasks.results.append(
-            RESULT_NOTE.format(
-                task=task.text,
-                outcome=OUTCOMES.get(state, state),
-                text=text,
-                sent=SENT if is_shown else NOT_SENT,
+            TaskResult(
+                prompt=RESULT_NOTE.format(
+                    task=task.text,
+                    outcome=OUTCOMES.get(state, state),
+                    text=text,
+                    sent=SENT if is_shown else NOT_SENT,
+                ),
+                result=text if state == "waiting" else "",
             )
         )
 
@@ -1846,7 +1953,11 @@ class Dialog(StreamComponent):
         talk = self.tasks
         if talk.results:
             self.messages[index:index] = [
-                ChatMessage(role="user", content=result) for result in talk.results
+                ChatMessage(
+                    role="user",
+                    content=result.prompt if isinstance(result, TaskResult) else result,
+                )
+                for result in talk.results
             ]
             talk.results.clear()
             talk.has_unsaid_result = True
@@ -1896,6 +2007,24 @@ class Dialog(StreamComponent):
                 note = QUESTION_NOTE.format(task=task.text, text=task.question.text)
         elif talk.results:
             note = talk.results.pop(0)
+            # Read the outcome alone. The original request can mention a
+            # layout or file that the task did not actually deliver.
+            result = note.result if isinstance(note, TaskResult) else ""
+            if isinstance(note, TaskResult):
+                note = note.prompt
+            else:
+                pass
+            talk.one_per_line = bool(
+                re.search(r"(?:^|[，,。；;])\s*每条一行(?:[，,。；;.]|$)", result)
+            )
+            talk.saved_locally = bool(
+                re.search(
+                    r"已(?:经)?(?:写进|写入|保存到|存入)[^，。！？\n]{0,20}文件", result
+                )
+            )
+            talk.summary_turn = (
+                self.turns + 1 if talk.one_per_line or talk.saved_locally else None
+            )
             # This announcement covers only the new result, never an older missed one.
             tells_result = not talk.has_unsaid_result
             talk.has_unsaid_result = True
@@ -1922,7 +2051,22 @@ class Dialog(StreamComponent):
         """Keep the question open until the model explicitly submits the user's words."""
         task = self.tasks.running
         if task is None:
-            return None
+            if (
+                self.tasks.review_mode
+                and self.config.start_task_tool
+                and re.search(
+                    r"(?:帮我|请你|请|给我).{0,18}(?:建|写|做|生成|创建).{0,24}文件",
+                    text,
+                )
+                and re.search(r"先.{0,12}问我|等我回答", text)
+            ):
+                return (
+                    f"收到明确的新建文件请求时，先调用 {self.config.start_task_tool} 交给电脑确认。"
+                    "要求先提问或等回答再写，是给新任务的约束。让它在确认后提问，勿自行问或先播报。"
+                    "只讨论做法或明确不要执行时不得开始。"
+                )
+            else:
+                return None
         elif task.awaiting_start:
             return "The request has not started. It needs confirmation on screen. Speech cannot approve or modify it. If the user cancels, use the stop tool."
         elif task.question is not None and self.config.answer_task_tool is not None:
@@ -1953,8 +2097,8 @@ class Dialog(StreamComponent):
             task.pending_update = text
             decision = (
                 ""
-                if self.tasks.has_prior_result
-                else "Before speaking, classify the turn. For chat, questions or uncertainty, call answer_task with kind wait. "
+                if self.can_answer_directly(text)
+                else "先判断整句。如果同时追问旧结果和修改当前任务，必须先用 answer_task 的 supplement 提交修改。仅追问、闲聊或不确定才用 wait。 "
             )
             return (
                 decision
@@ -2237,6 +2381,14 @@ class Dialog(StreamComponent):
             talk.stop_entry = talk.asked_turn = None
             talk.stop_speech = ""
             talk.has_stopped, talk.may_act = False, True
+            # A turn addressed to a live task stays in its history, even when
+            # the answer is silent, the change is refused or playback is cut.
+            if talk.running and (
+                self.config.classify_task_replies or talk.running.question
+            ):
+                self.mark_task_boundary()
+            else:
+                pass
             notes.append(self.pass_on(text))
             if (
                 self.config.classify_task_replies

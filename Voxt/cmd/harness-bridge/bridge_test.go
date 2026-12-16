@@ -224,6 +224,68 @@ func TestWordsToATask(t *testing.T) {
 	}
 }
 
+func TestAnswerWithTaskWideChanges(t *testing.T) {
+	s := newServer(t)
+	s.start("t1", "ask")
+	n := s.next("ask")
+	const said = "杭州\n[用户等候期间补充的要求]\n第二项旅行计划用英文写。"
+	s.send(order{Type: "answer", ID: "t1", Question: n.Question, Text: said})
+	if n := s.next("end"); n.Text != "you wrote: 杭州"+changeHeader+"当前任务的整份旅行计划用英文写。"+withChanges {
+		t.Errorf("wrong combined answer %q", n.Text)
+	}
+}
+
+func TestKeepLocalChanges(t *testing.T) {
+	for _, change := range []string{"第二项旅行计划请只改第二行。", "第二项报告用英文写第二段。", "只把第二行用英文写。", "第二项用英文，第三项用中文。", "第二项旅行计划的第二行改成英文。", "不要改动原文。"} {
+		if got := answerWithChanges("杭州", change); got != "杭州"+changeHeader+change+withChanges {
+			t.Errorf("lost a constraint: %q", got)
+		}
+	}
+}
+
+func TestSkipNonCreationRequests(t *testing.T) {
+	dir := t.TempDir()
+	for _, text := range []string{"请不要新建文件，只告诉我有几行。", "帮我统计，不要把结果写进一个新文件。", "请解释如何创建文件。", "帮我看一下新建的文件。", "请列出刚创建的文件。", "请先别创建文件。", "请不要写进一个新文件。", "请问如何新建文件？"} {
+		if unconfirmedFile(dir, harness.Snapshot{Words: []string{text}, State: harness.Waiting, Result: "共三行。"}) {
+			t.Errorf("not a creation request: %q", text)
+		}
+	}
+	for _, text := range []string{"帮我新建一份旅行计划文件。先问我去哪座城市。", "请创建一个文件，不要修改原文件。", "帮我统计行数，把行数写进一个新文件，不要动原件。"} {
+		if !unconfirmedFile(dir, harness.Snapshot{Words: []string{text}, State: harness.Waiting, Result: "已经写好了。"}) {
+			t.Errorf("missed creation request: %q", text)
+		}
+	}
+}
+
+func TestNewFileNeedsEvidence(t *testing.T) {
+	dir := t.TempDir()
+	now := harness.Snapshot{Words: []string{"帮我新建一份旅行计划文件。先问我去哪座城市。"}, State: harness.Waiting, Result: "已经写好了。"}
+	tasks := newTasks(harness.Config{Dir: dir})
+	one := &task{talk: &talk{}, started: time.Now()}
+	tasks.rest(one, now)
+	if one.end.State != "incomplete" || !strings.Contains(one.end.Text, "无法确认") {
+		t.Fatal(one.end)
+	}
+	now.Steps = []harness.Step{{Tool: "write", Done: true, Input: `{"file_path":"plan.txt"}`}}
+	if !unconfirmedFile(dir, now) {
+		t.Fatal("missing file")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plan.txt"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if unconfirmedFile(dir, now) {
+		t.Fatal("existing output")
+	}
+	now.Steps[0].Failed = true
+	if !unconfirmedFile(dir, now) {
+		t.Fatal("failed step")
+	}
+	now.Words = []string{"帮我读一下文件。"}
+	if unconfirmedFile(dir, now) {
+		t.Fatal("read request")
+	}
+}
+
 func TestQuestionIsAnsweredAloud(t *testing.T) {
 	for said, want := range map[string]string{"Rome": "you chose: Rome", "not Paris, take Rome": "you wrote: not Paris, take Rome" + inTheirWords} {
 		s := newServer(t)

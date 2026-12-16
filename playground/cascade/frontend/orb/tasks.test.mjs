@@ -155,6 +155,20 @@ test("stop shows at once and holds until the task has ended, and a stop that did
   assert.equal(unreachable.warnings.length, 1);
 });
 
+test("simultaneous results keep the source of each output without changing its content", (context) => {
+  const page = createTasks({ ok: true });
+  context.after(page.restore);
+  const results = [];
+  page.tasks.show = (text, task) => results.push([text, task?.id, task?.title]);
+  const a = { id: "a", state: "working", title: "甲任务" };
+  const b = { id: "b", state: "working", title: "乙任务" };
+  page.push(a, b);
+  const end = (task, shown) => ({ ...task, state: "waiting", line: "完成", shown });
+  page.push(end(a, "内容 A"), end(b, "内容 B"));
+  page.push(end(a, "内容 A"), end(b, "内容 B"));
+  assert.deepEqual(results, [["内容 A", "a", "甲任务"], ["内容 B", "b", "乙任务"]]);
+});
+
 test("what a task made goes to the board once, whole", (context) => {
   const page = createTasks({ ok: true });
   context.after(page.restore);

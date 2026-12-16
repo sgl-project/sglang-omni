@@ -483,3 +483,51 @@ test("a repeated screen block from a new reply supersedes a task result", () => 
   app.run('session.lastReplyId = "r2"; renderHeard(); ui.screenCopy.listeners.click()');
   assert.deepEqual(app.copied, ["B", "A"]);
 });
+
+test("a pair of results can be selected and copied independently, then cleared", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  app.run(`
+    document.createElement = () => ({});
+    ui.screenSource.replaceChildren = (...options) => { ui.screenSource.options = options; ui.screenSource.value = options[0]?.value || ""; };
+    showTaskScreen("甲正文", { id: "a", title: "甲任务" });
+    showTaskScreen("乙正文", { id: "b", title: "乙任务" });
+    ui.screenCopy.listeners.click();
+  `);
+  const source = app.element("screenSource");
+  assert.equal(source.hidden, false);
+  assert.equal(source.value, "b");
+  assert.deepEqual(Array.from(source.options, (o) => o.textContent), ["1 · 甲任务", "2 · 乙任务"]);
+  app.run('showTaskScreen("乙正文", { id: "b", title: "乙任务" })');
+  assert.equal(source.value, "b");
+  source.value = "a";
+  source.listeners.change();
+  app.run("ui.screenCopy.listeners.click()");
+  assert.deepEqual(app.copied, ["乙正文", "甲正文"]);
+  app.run("markTaskEarlier()");
+  assert.equal(app.element("screen").dataset.earlier, "true");
+  app.run('showTaskScreen("甲正文修订", { id: "a", title: "甲任务" }); ui.screenCopy.listeners.click()');
+  assert.equal(source.options.length, 2);
+  assert.equal(app.copied.at(-1), "甲正文修订");
+  await firstSessionUpdate(app);
+  assert.equal(source.options.length, 0);
+  assert.equal(source.hidden, true);
+  source.value = "a";
+  source.listeners.change();
+  assert.equal(app.element("screenText").textContent, "");
+});
+
+test("a new reply never inherits a task title or its copy feedback", async () => {
+  const app = createApp({});
+  app.run(`
+    document.createElement = () => ({});
+    ui.screenSource.replaceChildren = () => {};
+    showTaskScreen("A", { id: "a", title: "甲任务" });
+    ui.screenCopy.listeners.click();
+    session = { lastReplyId: "r2", reply: () => null, screen: { text: "B", earlier: false } };
+    renderHeard();
+  `);
+  await Promise.resolve();
+  assert.equal(app.element("screenSource").hidden, true);
+  assert.equal(app.element("screenCopy").textContent, "Copy");
+  assert.equal(app.element("screenText").textContent, "B");
+});

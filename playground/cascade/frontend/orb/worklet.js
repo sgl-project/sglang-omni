@@ -60,6 +60,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     // Samples played of the response now playing, reported about ten times a second.
     this.playingId = null;
     this.playingSamples = 0;
+    this.reportedSamples = 0;
     this.reportEvery = Math.round(sampleRate / 10);
     this.sinceReport = 0;
     this.port.onmessage = ({ data }) => {
@@ -74,7 +75,10 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       } else if (data.type === "cancel") {
         this.cancel(data.responseId);
       } else if (data.type === "clear") {
-        if (this.queuedSamples > 0) this.report(true);
+        // Clearing also discards replies still buffering behind the one playing.
+        // Report them at zero without truncating a previous, drained reply.
+        const discarded = new Set(this.queue.map((chunk) => chunk.responseId));
+        for (const id of discarded) this.report(true, id);
         this.drop();
       } else if (data.type === "reset") {
         this.drop();
@@ -91,15 +95,19 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.fadeRemaining = this.fadeLength;
   }
 
-  report(cut) {
-    if (this.playingId !== null) this.port.postMessage({ type: "played", responseId: this.playingId, samples: this.playingSamples, cut });
-    this.sinceReport = 0;
+  report(cut, responseId = this.playingId) {
+    if (responseId === null) return;
+    const samples = responseId === this.playingId ? this.playingSamples : 0;
+    this.port.postMessage({ type: "played", responseId, samples, cut });
+    if (responseId === this.playingId) {
+      this.reportedSamples = samples;
+      this.sinceReport = 0;
+    }
   }
 
   // Drops every queued sample of one response; audio of a later response keeps its place.
   cancel(responseId) {
-    const samples = this.playingId === responseId ? this.playingSamples : 0;
-    this.port.postMessage({ type: "played", responseId, samples, cut: true });
+    this.report(true, responseId);
     if (this.queue.length && this.queue[0].responseId === responseId) {
       this.headOffset = 0;
       this.fadeRemaining = this.fadeLength;
@@ -113,7 +121,10 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     if (this.queuedSamples === 0) return null;
     const chunk = this.queue[0];
     if (chunk.responseId !== this.playingId) {
+      // Adjacent replies may switch without a silent sample to trigger the final report.
+      if (this.playingSamples > this.reportedSamples) this.report(false);
       this.playingId = chunk.responseId;
+      this.reportedSamples = 0;
       this.playingSamples = 0;
     }
     this.playingSamples += 1;

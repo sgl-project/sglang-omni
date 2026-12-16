@@ -62,7 +62,7 @@ export class Tasks {
       }
       const known = this.rows.get(task.id);
       if (!known || known.task.state in ENDED) this.moveOn();
-      if (end && task.shown) this.show(task.shown);
+      if (end && task.shown) this.show(task.shown, task);
       // Keep the same button under the pointer across progress updates.
       const row = known?.row || this.newRow(task.id);
       // A snapshot can still carry the last progress note from before a question.

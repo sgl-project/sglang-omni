@@ -118,6 +118,8 @@
       border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); text-align: left;
     }
     .screen-bar { display: flex; align-items: center; gap: 8px; }
+    .screen-source { flex: 1; min-width: 0; max-width: 65%; font: inherit; font-size: .8rem; color: var(--text); background: var(--btn); border: 1px solid var(--border); border-radius: 8px; padding: 2px 6px; }
+    .screen-source:not([hidden]) + .screen-earlier { display: none; }
     .screen-earlier { color: var(--muted); font-size: .74rem; }
     .screen:not([data-earlier="true"]) .screen-earlier { visibility: hidden; }
     .screen-copy { margin-left: auto; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--btn); color: var(--muted); font-size: .74rem; cursor: pointer; }
@@ -253,6 +255,7 @@
     </template>
     <section id="screen" class="screen" aria-label="On screen" hidden>
       <div class="screen-bar">
+        <select id="screenSource" class="screen-source" aria-label="Task result" hidden></select>
         <span class="screen-earlier">From an earlier reply</span>
         <button id="screenCopy" class="screen-copy" type="button">Copy</button>
       </div>

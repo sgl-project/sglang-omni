@@ -6,6 +6,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -397,6 +398,21 @@ func (one *task) asking(i int) news {
 // "in English, please" for the answer to "which city?".
 const inTheirWords = "\n[这是用户听到问题后说的原话。如果它回答了问题，就照它做。如果它没有回答，只是改了或加了要求，就记下要求，马上把原来的问题再问一遍，用户回答之前不要动手写，也不要结束。]"
 
+const changeHeader = "\n[用户等候期间补充的要求]\n"
+const withChanges = "\n[首段是回答。补充要求也必须执行，保留用户指定的局部范围。要求每条一行且首行含指定内容时放在第一条内，不另加标题行。新建文件请用写文件工具实际保存，核对内容后再回答。]"
+
+// The task is already selected by ID. Disambiguate a task ordinal before
+// a named deliverable, never a numbered line, step or list item.
+var taskScope = regexp.MustCompile(`^(?:另外[，,]?)?第[一二三四五六七八九十0-9]+项(?:任务的?)?((?:旅行计划|行程计划|报告|文档|表格|文件)(?:请)?(?:改成|改为|用|使用|写成)(?:英|中)文(?:写|撰写)?[。.！!]?)$`)
+
+func answerWithChanges(answer, changes string) string {
+	lines := strings.Split(changes, "\n")
+	for i, line := range lines {
+		lines[i] = taskScope.ReplaceAllString(line, "当前任务的整份${1}")
+	}
+	return answer + changeHeader + strings.Join(lines, "\n") + withChanges
+}
+
 // Only the question the user heard can consume this answer. Never
 // reinterpret a stale answer as a new request.
 func (t *tasks) answer(one *task, o order, done func(bool)) {
@@ -407,7 +423,9 @@ func (t *tasks) answer(one *task, o order, done func(bool)) {
 		return
 	}
 	text := o.Text
-	if !slices.Contains(one.Options, text) {
+	if answer, changes, ok := strings.Cut(text, changeHeader); ok {
+		text = answerWithChanges(answer, changes)
+	} else if !slices.Contains(one.Options, text) {
 		text += inTheirWords
 	}
 	one.answers[one.ask.Questions[i].ID] = text
@@ -438,8 +456,8 @@ var why = map[harness.Reason]string{
 func (t *tasks) rest(one *task, now harness.Snapshot) {
 	state, say, show := string(now.State), "", ""
 	var cleanup *stoppedPlan
-	switch now.State {
-	case harness.Failed:
+	switch {
+	case now.State == harness.Failed:
 		log.Printf("task failed: reason %q, %q", now.Reason, t.public(fmt.Sprint(now.Err)))
 		if say = why[now.Reason]; say == "" {
 			say = "出了点问题，没有做完。"
@@ -447,7 +465,7 @@ func (t *tasks) rest(one *task, now harness.Snapshot) {
 		if now.Reason == harness.ReasonLength {
 			state = "incomplete"
 		}
-	case harness.Stopped:
+	case now.State == harness.Stopped:
 		done := now.CompletedTodos()
 		if done > 0 {
 			say = fmt.Sprintf("计划共 %d 步，已完成 %d 步。", len(now.Todos), done)
@@ -456,6 +474,8 @@ func (t *tasks) rest(one *task, now harness.Snapshot) {
 			say += "这次启动的后台进程也停了。"
 			cleanup = &stoppedPlan{Done: done, Total: len(now.Todos)}
 		}
+	case unconfirmedFile(t.cfg.Dir, now):
+		state, say = "incomplete", "还无法确认新文件已写入，请先核对任务文件夹。"
 	default:
 		say, show = one.result(t.cfg.Dir, now.Result, now.Steps)
 	}
