@@ -60,30 +60,31 @@ def test_kv_pool_is_capped_only_on_cpu(
 ) -> None:
     """The CPU stage sized its KV pool from free host RAM, 4.3M tokens and 464 GB for a 286-token context."""
     builder = default_builder(monkeypatch, platform)
-    overrides: dict[str, object] = {
-        "max_running_requests": builder.max_running_requests
-    }
+    overrides: dict[str, object] = {"max_running_requests": 16}
 
     builder.adjust_overrides(overrides)
 
-    expected_max_total_tokens = (
-        builder.max_running_requests * CONTEXT_LENGTH + 2 if platform.is_cpu() else None
-    )
+    expected_max_total_tokens = 16 * (CONTEXT_LENGTH + 2) if platform.is_cpu() else None
     assert overrides.get("max_total_tokens") == expected_max_total_tokens
 
 
+@pytest.mark.parametrize("max_running_requests", [1, 2])
 @pytest.mark.parametrize(
     ("page_overrides", "page_size"),
     [({}, 1), ({"page_size": 16}, 16)],
     ids=["default_page", "page_16"],
 )
-def test_cpu_kv_pool_keeps_the_generation_budget_of_one_full_context_request(
+def test_cpu_kv_pool_admits_every_full_context_request_in_one_prefill_pass(
     monkeypatch: pytest.MonkeyPatch,
+    max_running_requests: int,
     page_overrides: dict[str, object],
     page_size: int,
 ) -> None:
     builder = default_builder(monkeypatch, CPUOmniPlatform())
-    overrides: dict[str, object] = {"max_running_requests": 1, **page_overrides}
+    overrides: dict[str, object] = {
+        "max_running_requests": max_running_requests,
+        **page_overrides,
+    }
 
     builder.adjust_overrides(overrides)
 
@@ -91,6 +92,10 @@ def test_cpu_kv_pool_keeps_the_generation_budget_of_one_full_context_request(
     input_tokens = CONTEXT_LENGTH - builder.max_new_tokens
     paged_input = -(-input_tokens // page_size) * page_size
     assert token_capacity - paged_input - page_size - 1 >= builder.max_new_tokens
+    remaining_tokens = token_capacity
+    for _ in range(max_running_requests):
+        assert CONTEXT_LENGTH + page_size < remaining_tokens
+        remaining_tokens -= paged_input + page_size + builder.max_new_tokens
 
 
 @pytest.mark.parametrize("requested_max_total_tokens", [4096, 1 << 20])
