@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import http.client
 import json
 import re
 import threading
@@ -141,7 +142,8 @@ def send_request(index: int, options: LoadOptions) -> RequestRecord:
             status, payload = response.status, response.read()
     except urllib.error.HTTPError as error:
         status, payload = error.code, error.read()
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
+        # A response cut short raises IncompleteRead, which is not an OSError; unrecorded, its request would vanish from the load's output.
         status, payload = -1, repr(error).encode()
     if options.save_dir is not None and status == 200:
         (options.save_dir / f"seed{options.seed_base + index}.wav").write_bytes(payload)
