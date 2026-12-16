@@ -97,3 +97,4 @@ report	fix	symptom	level	check
 #5158	#5158	An English word or number put right into the head-start answer loses the space the answer keeps between Chinese and English	L	TestHeadMatch
 #5187	#5220	Transcribe pastes a streamed cleanup error instead of the recognized speech and logs a successful request	L	TestCleanupErrorEnvelope
 #5239	#5240	A delayed editor read can paste the previous clipboard after a caret-only change or no readable field	L	testLatePasteboardRead
+#5339	#5340	A meeting summary cut short at the model's output limit shows as raw JSON titled "Transcript Summary"	L	TestParseSummaryCutShort
