@@ -146,6 +146,24 @@ func TestMeetingOverlayRows(t *testing.T) {
 	}
 }
 
+// TestMeetingOverlayLiveSpeaker: in a merged stream, the live line shows
+// under its speaker label, like committed lines, not under "Others".
+func TestMeetingOverlayLiveSpeaker(t *testing.T) {
+	s := meeting.Snapshot{
+		Segments:     []meeting.Segment{{ID: "a", Source: meeting.SourceSystem, Speaker: "s2", End: time.Second, Text: "Sounds good."}},
+		Live:         map[meeting.Source]string{meeting.SourceSystem: "and then"},
+		LiveSpeakers: map[meeting.Source]string{meeting.SourceSystem: "s2"},
+	}
+	if rows := meetingOverlayRows(s); rows[1].Who == rows[0].Who {
+		t.Fatalf("rows %+v: the classifier's label shows without its timing", rows)
+	}
+	s.StreamSpeakers = true // a merged stream's label comes with its text
+	rows := meetingOverlayRows(s)
+	if len(rows) != 2 || rows[1].Who != rows[0].Who || rows[1].First {
+		t.Fatalf("rows %+v, want the live line under the same speaker", rows)
+	}
+}
+
 func TestFormatMeetingElapsed(t *testing.T) {
 	for d, want := range map[time.Duration]string{7 * time.Second: "0:07", 754 * time.Second: "12:34", time.Hour + 62*time.Second: "1:01:02"} {
 		if got := formatMeetingElapsed(d); got != want {

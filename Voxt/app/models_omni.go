@@ -233,6 +233,7 @@ func (a *app) omniDraft(id string) string {
 }
 
 // omniMeetingHold keeps the meeting's local omni ASR and Silero VAD loaded.
+// It returns a no-op when meetings run on the Neural Engine (meeting_ane.go).
 func (a *app) omniMeetingHold() (release func()) {
 	a.omniMu.Lock()
 	defer a.omniMu.Unlock()
@@ -243,31 +244,24 @@ func (a *app) omniMeetingHold() (release func()) {
 	if err != nil {
 		return func() {}
 	}
-	asrID := a.prefs.Features.Meeting.ASR
-	dir := ""
-	if asrID != "" {
-		m, ok := models.Lookup(asrID)
-		if !ok || m.Runtime != models.Omni {
-			return func() {}
-		}
-		dir = a.models.Dir(asrID)
-	} else {
-		asrID, dir = a.firstOmniASR()
+	if a.meetingANE() != nil {
+		return func() {} // speech and Silero both run in voxtnew-ane
 	}
-	if dir == "" {
-		return func() {}
-	}
-	spec, ok := omni.Lookup(asrID)
+	var targets []omni.HoldTarget
+	t, ok := a.omniMeetingASR()
 	if !ok {
 		return func() {}
 	}
+	targets = append(targets, t)
 	ctx, cancel := context.WithTimeout(context.Background(), omni.DefaultStartTimeout+time.Second)
 	defer cancel()
-	targets := []omni.HoldTarget{{Spec: spec, Dir: dir, Draft: a.omniDraft(asrID)}}
 	if vadDir := a.models.Dir(models.VADSilero); vadDir != "" {
 		if vspec, ok := omni.Lookup(omni.VADSilero); ok {
 			targets = append(targets, omni.HoldTarget{Spec: vspec, Dir: vadDir})
 		}
+	}
+	if len(targets) == 0 {
+		return func() {}
 	}
 	rel, err := rt.Hold(ctx, targets...)
 	if err != nil {
@@ -275,6 +269,29 @@ func (a *app) omniMeetingHold() (release func()) {
 		return func() {}
 	}
 	return rel
+}
+
+// omniMeetingASR is the omni speech model a meeting holds, false for none.
+func (a *app) omniMeetingASR() (omni.HoldTarget, bool) {
+	asrID := a.prefs.Features.Meeting.ASR
+	dir := ""
+	if asrID != "" {
+		m, ok := models.Lookup(asrID)
+		if !ok || m.Runtime != models.Omni {
+			return omni.HoldTarget{}, false
+		}
+		dir = a.models.Dir(asrID)
+	} else {
+		asrID, dir = a.firstOmniASR()
+	}
+	if dir == "" {
+		return omni.HoldTarget{}, false
+	}
+	spec, ok := omni.Lookup(asrID)
+	if !ok {
+		return omni.HoldTarget{}, false
+	}
+	return omni.HoldTarget{Spec: spec, Dir: dir, Draft: a.omniDraft(asrID)}, true
 }
 
 // firstOmniASR is the speech model a meeting on Automatic uses: the

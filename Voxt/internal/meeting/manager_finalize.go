@@ -115,6 +115,7 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	cfg.preserveLiveSpeakers = true
 	m.mu.Unlock()
 	cfg.livePieces, cfg.correctOverlap = m.piecesFor(mt.ID), m.overlapFor(mt.ID)
+	cfg.keepLive = cfg.LiveOnly != nil && cfg.LiveOnly()
 	err := FinalizePass(ctx, cfg, mt, m.finalizeProgress(mt.ID))
 	if err != nil || !auto {
 		m.dropLivePieces(mt.ID) // otherwise its windows wait for the summary

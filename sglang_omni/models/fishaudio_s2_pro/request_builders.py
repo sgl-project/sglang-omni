@@ -211,8 +211,8 @@ def make_tts_scheduler_adapters(
 ):
     """Build model-specific StagePayload <-> scheduler adapters for Fish TTS.
 
-    Pass ``im_end_token_id`` when the caller already holds an
-    ``S2ProTokenizerAdapter`` so we do not build a second one here.
+    Pass im_end_token_id when the caller already holds an
+    S2ProTokenizerAdapter so we do not build a second one here.
     """
 
     if not hasattr(tokenizer, "additional_stop_token_ids"):

@@ -160,12 +160,12 @@ class MossTTSModelRunner(ModelRunner):
             return self.can_use_mixed_sampling_cuda_graph(datas, is_audio=False)
 
     def refresh_audio_boundaries(self, datas: list[MossTTSSGLangRequestData]) -> None:
-        """Track the forced ``audio_end`` row of the current delay countdown.
+        """Track the forced audio_end row of the current delay countdown.
 
-        The first ``delay_slot`` row after an ``audio_start`` starts a run of
-        exactly ``n_vq`` forced audio steps; the row index of the forced
-        ``audio_end`` is that delay row plus ``n_vq``. Row indices and sampling
-        positions coincide, so a later step in ``(delay_row, audio_end_row]``
+        The first delay_slot row after an audio_start starts a run of
+        exactly n_vq forced audio steps; the row index of the forced
+        audio_end is that delay row plus n_vq. Row indices and sampling
+        positions coincide, so a later step in (delay_row, audio_end_row]
         is fixed by the FSM and needs no text draw.
         """
         config = self.model.config
@@ -224,7 +224,7 @@ class MossTTSModelRunner(ModelRunner):
         device: torch.device,
     ) -> torch.Tensor | None:
         """Device tensor of row indices whose text token must be drawn, or
-        ``None`` when compaction would not shrink the draw.
+        None when compaction would not shrink the draw.
         """
         indices = [
             index
@@ -688,8 +688,8 @@ class MossTTSModelRunner(ModelRunner):
     ) -> torch.Tensor:
         """One batched MOSS-TTS delay-pattern decode step over the whole batch.
 
-        A vectorized port of one ``MossTTSDelayModel.generate`` step; per-request
-        delay state is gathered from the ``data`` objects and scattered back.
+        A vectorized port of one MossTTSDelayModel.generate step; per-request
+        delay state is gathered from the data objects and scattered back.
         """
         cfg = self.model.config
         device = channel_logits[0].device
@@ -930,16 +930,16 @@ class MossTTSModelRunner(ModelRunner):
         positions: torch.Tensor,
         candidate_token_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Per-row temperature / top-k / top-p sampling for ``[N, vocab]`` logits.
+        """Per-row temperature / top-k / top-p sampling for [N, vocab] logits.
 
-        ``temperature``/``top_p``/``top_k`` may be scalars or per-row tensors of
+        temperature/top_p/top_k may be scalars or per-row tensors of
         length N and are applied entirely through vectorized tensor masks (no
-        ``.tolist()`` or Python-side grouping, so each row keeps its own params).
-        When ``candidate_token_ids`` is provided, ``logits`` must contain exactly
+        .tolist() or Python-side grouping, so each row keeps its own params).
+        When candidate_token_ids is provided, logits must contain exactly
         those two candidates; sampling hashes their original vocabulary ids and
         maps the local sampled column back to the original id. Rows with
         temperature <= 0, or rows left fully masked, fall back to greedy argmax;
-        ``logits`` is float32 with disallowed tokens already masked to ``-inf``.
+        logits is float32 with disallowed tokens already masked to -inf.
         """
         num_rows = int(logits.shape[0])
         if num_rows == 0:
@@ -1113,9 +1113,9 @@ class MossTTSModelRunner(ModelRunner):
     ) -> torch.Tensor:
         """Apply per-row nucleus masking.
 
-        ``skip_inactive_check`` keeps the compact hot path tensor-only instead
+        skip_inactive_check keeps the compact hot path tensor-only instead
         of synchronizing with the host just to discover that every row uses
-        ``top_p=1``.
+        top_p=1.
         """
         active = (top_p_row > 0.0) & (top_p_row < 1.0)
         if not skip_inactive_check and not bool(active.any()):
@@ -1147,7 +1147,7 @@ class MossTTSModelRunner(ModelRunner):
     ) -> None:
         """In-place delay-pattern repetition penalty, per request and codebook.
 
-        Each request's own ``audio_repetition_penalty`` is applied (requests with
+        Each request's own audio_repetition_penalty is applied (requests with
         a unit penalty are skipped). Only invoked when at least one request has a
         non-unit penalty (off by default), so this per-request loop is off the
         hot path.

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pipeline package exports with lazy loading.
 
-This avoids importing ``pipeline.stage.runtime`` (and therefore the scheduler
-stack) when callers only need lightweight helpers such as ``Coordinator`` or
+This avoids importing pipeline.stage.runtime (and therefore the scheduler
+stack) when callers only need lightweight helpers such as Coordinator or
 input-handler types.
 """
 

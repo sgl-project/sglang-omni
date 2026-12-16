@@ -31,16 +31,16 @@ def compile_fun_asr_audio_encoder(
 ) -> None:
     """Compile the SANM encoder and adaptor with a symbolic sequence length.
 
-    The LFR frame count varies with audio duration, so ``dynamic=True`` builds
+    The LFR frame count varies with audio duration, so dynamic=True builds
     one symbolic-shape graph instead of specializing per length (which would
     recompile per new length until Dynamo's recompile limit silently falls
     back to eager). The bound forwards are compiled rather than wrapping the
-    modules in ``OptimizedModule`` so parameter names stay stable for
-    ``load_weights`` and weight updates. The warmup forward pays the one-time
+    modules in OptimizedModule so parameter names stay stable for
+    load_weights and weight updates. The warmup forward pays the one-time
     compile cost at startup instead of on the first request; Dynamo guards on
     grad mode, so the warmup must run in the same mode as the serving caller —
-    ``torch.inference_mode`` for the pre-LM encoder service
-    (``_batch_context``), ambient mode for inline prefill on the scheduler
+    torch.inference_mode for the pre-LM encoder service
+    (_batch_context), ambient mode for inline prefill on the scheduler
     loop.
     """
     import contextlib

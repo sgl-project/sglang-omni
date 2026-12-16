@@ -432,8 +432,8 @@ def test_special_tokens_emit_no_delta():
 
 
 def test_zero_token_stream_done_does_not_deadlock():
-    """``stream_done`` arriving before any chunk and before ``new_request``
-    must still let ``new_request`` finalize the streaming request."""
+    """stream_done arriving before any chunk and before new_request
+    must still let new_request finalize the streaming request."""
     tok = ByteTokenizer(vocab={})
     sched = StreamingDetokenizeScheduler(tokenizer=tok, eos_token_id=None)
 
@@ -445,7 +445,7 @@ def test_zero_token_stream_done_does_not_deadlock():
 
 
 def test_non_streaming_finalizes_on_new_request():
-    """``stream=False`` must finalize immediately on ``new_request``."""
+    """stream=False must finalize immediately on new_request."""
     tok = ByteTokenizer(vocab={})
     sched = StreamingDetokenizeScheduler(tokenizer=tok, eos_token_id=None)
 
@@ -880,7 +880,7 @@ class FakeCoordinatorForClient:
 def test_client_completion_stream_does_not_duplicate_full_text():
     """Two text deltas + a slim completion must yield a chunk sequence whose
     concatenated text equals the response once, not twice. Covers the
-    `_default_stream_builder` / `_default_result_builder` translation path
+    _default_stream_builder / _default_result_builder translation path
     that scheduler-level tests can't reach.
     """
     from sglang_omni.client.client import Client
@@ -954,7 +954,7 @@ def test_client_completion_stream_does_not_duplicate_full_text():
 
 def test_client_completion_stream_non_streaming_keeps_full_text():
     """Regression guard: when the scheduler does NOT slim (non-streaming
-    path), `Client.completion_stream()` must surface the full text on
+    path), Client.completion_stream() must surface the full text on
     the terminal chunk so callers using the unified API still receive it.
     """
     from sglang_omni.client.client import Client

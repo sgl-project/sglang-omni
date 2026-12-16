@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """ARK-ASR-3B: Whisper(RoPE) audio tower + MLP adapter + dense Qwen2 LM.
 
-Audio embeddings are scattered into ``<|audio|>`` placeholder positions via
-``general_mm_embed_routine``, matching the qwen3_asr / higgs_audio_asr pattern.
+Audio embeddings are scattered into <|audio|> placeholder positions via
+general_mm_embed_routine, matching the qwen3_asr / higgs_audio_asr pattern.
 """
 
 import logging
