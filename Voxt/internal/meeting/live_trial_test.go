@@ -102,12 +102,15 @@ func (f *langFile) Transcribe(_ context.Context, req asr.FileRequest) (asr.Resul
 	return asr.Result{}, nil // no text: nothing to commit
 }
 
-// A model that transcribes cut pieces follows a spoken language changed mid-meeting too.
+// Captions from a model that transcribes cut pieces follow a spoken
+// language changed mid-meeting too; an ordinary meeting keeps its own.
 func TestFileTrackFollowsSpokenLanguageChange(t *testing.T) {
 	m := NewManager(Config{})
 	f := &langFile{}
 	tr := &trackTranscriber{mgr: m, src: SourceMic, file: scriptedFile{FileTranscriber: f}, fileReq: asr.FileRequest{Lang: "en"}}
+	m.SetSpeechLang("zh") // an ordinary meeting
 	tr.transcribeFile(context.Background(), Utterance{End: time.Second})
+	m.captions = make(chan captionJob, 1) // captions
 	m.SetSpeechLang("zh")
 	tr.transcribeFile(context.Background(), Utterance{End: time.Second})
 	if len(f.langs) != 2 || f.langs[0] != "en" || f.langs[1] != "zh" {
