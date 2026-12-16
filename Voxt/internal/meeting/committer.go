@@ -37,6 +37,13 @@ func (c *Committer) start() time.Duration {
 	return c.phraseStart
 }
 
+// segment is the uncommitted text up to now. It starts where the last one
+// ended, so pieces cut in a row keep their order and their time for echo
+// checks; heardEarlier keeps the earlier speech window for unsaid.
+func (c *Committer) segment(text string, now time.Duration, final bool) Segment {
+	return Segment{Text: text, Start: c.phraseStart, End: now, Final: final, heardEarlier: c.phraseStart - c.start()}
+}
+
 // Partial records the latest cumulative hypothesis from EventPartial.
 func (c *Committer) Partial(text string) {
 	c.cumulative = text
@@ -48,10 +55,14 @@ func (c *Committer) Live() string {
 	if !c.frozen || tail == "" || tail == strings.TrimSpace(c.cumulative) || strings.HasPrefix(strings.TrimSpace(c.cumulative), c.committed) {
 		return tail
 	}
-	// After a pause the model may reword the end of a published sentence
-	// ("fifteen speakers." → "15 speakers."). Anchor on its last word.
-	last := c.committed[strings.LastIndexByte(c.committed, ' ')+1:]
-	if len(last) > 1 && strings.HasSuffix(last, ".") {
+	// After a pause the model may reword the end of a published sentence or
+	// clause ("fifteen speakers." → "15 speakers."). Anchor on its last word,
+	// unless that word came through as it was: then the tail is new words
+	// ("go." → "go, don't go." keeps "don't go"), not a rewording.
+	at := strings.LastIndexByte(c.committed, ' ') + 1
+	last := c.committed[at:]
+	kept := strings.HasPrefix(strings.TrimSpace(c.cumulative), c.committed[:at]+strings.TrimRight(last, ".,;:!?"))
+	if len(last) > 1 && strings.ContainsAny(last[len(last)-1:], ".,;:!?") && !kept {
 		first, rest, _ := strings.Cut(tail, " ")
 		if strings.EqualFold(first, last) {
 			return trimLeadPunct(rest)
@@ -89,11 +100,11 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 		// breath (a 12-15 trial cut "the first." off its sentence); the rest opens the next one.
 		cum := strings.TrimSpace(c.cumulative)
 		if cut := clauseEnd(tail); cut > 0 && strings.HasSuffix(cum, tail) {
-			seg := Segment{Text: strings.TrimSpace(tail[:cut]), Start: c.start(), End: now}
+			seg := c.segment(strings.TrimSpace(tail[:cut]), now, false)
 			c.committed = cum[:len(cum)-len(tail)+cut]
 			// The model may still reword the sentence just cut, as after a pause.
 			c.frozen = true
-			c.heardFrom, c.cut = seg.Start, true
+			c.heardFrom, c.cut = c.start(), true
 			c.phraseStart = now
 			return seg, true
 		}
@@ -106,12 +117,7 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 		// The speaker is mid-sentence: drop the full stop the model puts on every partial (#3987).
 		tail = strings.TrimRight(tail, "。．.")
 	}
-	seg := Segment{
-		Text:  tail,
-		Start: c.start(),
-		End:   now,
-		Final: false,
-	}
+	seg := c.segment(tail, now, false)
 	c.committed = c.cumulative
 	c.frozen = paused && c.captionLimit > 0
 	c.phraseStart, c.cut = now, false
@@ -129,12 +135,7 @@ func (c *Committer) Final(text string, now time.Duration) (Segment, bool) {
 	if tail == "" {
 		return Segment{}, false
 	}
-	seg := Segment{
-		Text:  tail,
-		Start: c.start(),
-		End:   now,
-		Final: true,
-	}
+	seg := c.segment(tail, now, true)
 	c.committed = c.cumulative
 	c.phraseStart, c.cut = now, false
 	return seg, true

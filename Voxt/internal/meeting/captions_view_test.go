@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,19 +20,7 @@ import (
 // translates as it did before.
 func TestCaptionsTurnOnAndOffMidMeeting(t *testing.T) {
 	ctx := t.Context()
-	db, err := sqlitestore.Open(ctx, filepath.Join(t.TempDir(), "db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	chat := captionChat(func(context.Context, llm.Request) (llm.Response, error) {
-		return llm.Response{Text: `{"text":"Hello","translation":"你好"}`}, nil
-	})
-	m := NewManager(Config{Mic: &idleMic{}, Store: db.Meetings(), Dir: t.TempDir(),
-		LLM:       func(context.Context, string) (SummaryChat, error) { return chat, nil },
-		Settings:  func() settings.Meeting { return settings.Meeting{NoAutoSummary: true} },
-		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
-		FreeSpace: func(string) (int64, error) { return diskMinStartBytes + 1, nil }})
+	m := captionsManager(t)
 	id, err := m.Start(ctx, StartRequest{Mode: ModeRecording})
 	if err != nil {
 		t.Fatal(err)
@@ -97,10 +86,18 @@ func TestLiveTakesTheCaptionLimitNow(t *testing.T) {
 	}
 }
 
-// lineChat translates each line of the prompt's body as "译:" + the line.
-type lineChat struct{}
+// lineChat translates each line of the prompt's body as "译:" + the line;
+// with gate set, each reply waits for it to close (asked, when set, hears
+// each request first).
+type lineChat struct{ asked, gate chan struct{} }
 
-func (lineChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+func (c lineChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+	if c.asked != nil {
+		c.asked <- struct{}{}
+	}
+	if c.gate != nil {
+		<-c.gate
+	}
 	_, body, _ := strings.Cut(req.Messages[0].Content, "\n\n")
 	var out []string
 	for _, line := range strings.Split(body, "\n") {
@@ -111,21 +108,32 @@ func (lineChat) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
 
 // 12-16: Live translation picked after Subtitles (or late in a meeting)
 // translated only the lines that came after; the card read half its lines
-// untranslated. The lines already shown are translated too.
+// untranslated. Then (review, 12-16) 80 lines went through the nine-batch
+// queue and the oldest were evicted. Every line shown is translated.
 func TestLiveTranslationTranslatesTheLinesShown(t *testing.T) {
 	m, _, _ := correctFixture(t)
-	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return lineChat{}, nil }
+	gate := make(chan struct{})
+	m.cfg.LLM = func(context.Context, string) (SummaryChat, error) { return lineChat{gate: gate}, nil }
 	m.mu.Lock()
 	m.id = "m"
 	m.initTranslator()
 	m.mu.Unlock()
-	m.commitSegment(Segment{Source: SourceSystem, Text: "one"}, nil)
+	const n = 80
+	for i := range n {
+		m.commitSegment(Segment{Source: SourceSystem, Start: time.Duration(i) * time.Second, Text: fmt.Sprintf("line %d", i)}, nil)
+	}
 	m.segWrites.Wait()
-	translated := make(chan struct{}, 1)
+	all := make(chan struct{})
 	m.Subscribe(func(s Snapshot) {
-		if len(s.Segments) > 0 && s.Segments[0].Translation != "" {
+		done := 0
+		for _, seg := range s.Segments {
+			if seg.Translation != "" {
+				done++
+			}
+		}
+		if done == n {
 			select {
-			case translated <- struct{}{}:
+			case all <- struct{}{}:
 			default:
 			}
 		}
@@ -133,9 +141,105 @@ func TestLiveTranslationTranslatesTheLinesShown(t *testing.T) {
 	if err := m.SetTranslate("m", "zh-Hans", ""); err != nil {
 		t.Fatal(err)
 	}
+	close(gate)
 	select {
-	case <-translated:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("the line shown before was not translated: %+v", m.Current().Segments)
+	case <-all:
+	case <-time.After(5 * time.Second):
+		done := 0
+		for _, seg := range m.Current().Segments {
+			if seg.Translation != "" {
+				done++
+			}
+		}
+		t.Fatalf("%d of %d lines shown were translated", done, n)
+	}
+}
+
+// Review, 12-16: a discarded meeting's late reply landed on the next
+// meeting's line, and a late Japanese reply overwrote a newer French one.
+// A reply from before a reset, a new target or a new translator is dropped.
+func TestStaleTranslationIsDropped(t *testing.T) {
+	m, _, _ := correctFixture(t)
+	m.commitSegment(Segment{Source: SourceSystem, Text: "one"}, nil)
+	m.segWrites.Wait()
+	m.mu.Lock()
+	m.initTranslator()
+	old := m.translator
+	gen := old.Gen()
+	m.initTranslator() // the next meeting resets the same translator
+	m.mu.Unlock()
+	m.applyTranslation(old, gen, 0, "A's reply")
+	m.mu.Lock()
+	m.translator = nil
+	m.initTranslator() // or makes a new one
+	m.mu.Unlock()
+	m.applyTranslation(old, old.Gen(), 0, "A's reply")
+	if got := m.Current().Segments[0].Translation; got != "" {
+		t.Fatalf("a stale reply showed: %q", got)
+	}
+}
+
+// The translator hands each reply the generation it was asked in: a new
+// target while a request runs makes that reply stale.
+func TestLiveTranslatorTagsRepliesWithTheirGeneration(t *testing.T) {
+	asked, gate := make(chan struct{}), make(chan struct{})
+	got := make(chan bool, 1)
+	tr := &LiveTranslator{Chat: lineChat{asked: asked, gate: gate}, Target: "ja"}
+	tr.OnDone = func(gen uint64, _ int, _ string) { got <- gen == tr.Gen() }
+	tr.Enqueue([]Segment{{StoreIdx: 0, Text: "hello"}})
+	<-asked
+	tr.SetTarget("fr", "", nil)
+	close(gate)
+	if current := <-got; current {
+		t.Fatal("a reply asked in Japanese passed as current after the target became French")
+	}
+}
+
+// captionsManager is a manager whose language model captions every phrase
+// as Hello / 你好.
+func captionsManager(t *testing.T) *Manager {
+	t.Helper()
+	db, err := sqlitestore.Open(t.Context(), filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	chat := captionChat(func(context.Context, llm.Request) (llm.Response, error) {
+		return llm.Response{Text: `{"text":"Hello","translation":"你好"}`}, nil
+	})
+	return NewManager(Config{Mic: &idleMic{}, Store: db.Meetings(), Dir: t.TempDir(),
+		LLM:       func(context.Context, string) (SummaryChat, error) { return chat, nil },
+		Settings:  func() settings.Meeting { return settings.Meeting{NoAutoSummary: true} },
+		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		FreeSpace: func(string) (int64, error) { return diskMinStartBytes + 1, nil }})
+}
+
+// Review, 12-16: a meeting that ended in Subtitles after translating to
+// Japanese left Japanese behind; the next, started in French Subtitles,
+// went back to Japanese when it left them. It goes back to no translation.
+func TestLeavingCaptionsForgetsTheLastMeetingsLanguage(t *testing.T) {
+	ctx := t.Context()
+	m := captionsManager(t)
+	a, err := m.Start(ctx, StartRequest{Mode: ModeRecording})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetTranslate(a, "ja", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetPresenting(a, "zh-Hans", ""); err != nil {
+		t.Fatal(err)
+	}
+	m.Finish(ctx, a)
+	b, err := m.Start(ctx, StartRequest{Mode: ModeRecording, CaptionTarget: "fr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Finish(ctx, b)
+	if err := m.SetPresenting(b, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Current().Translate; got != "" {
+		t.Fatalf("meeting B left Subtitles translating to %q", got)
 	}
 }

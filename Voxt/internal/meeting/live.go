@@ -350,7 +350,7 @@ const silenceWordsMax = 12
 // energy-only fallback, longer text stays so a missed quiet speaker is not
 // dropped.
 func (l *Live) unsaid(seg Segment) bool {
-	return l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax)
+	return l.Speech != nil && !l.Speech.SpokeSince(seg.Start-seg.heardEarlier) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax)
 }
 
 func (l *Live) emit(seg Segment) {

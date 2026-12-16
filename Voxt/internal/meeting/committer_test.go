@@ -40,6 +40,10 @@ func TestCaptionRevisedEnding(t *testing.T) {
 		{"We tested with fifteen speakers.", "We tested with fifteen speakers. 15 speakers.", "15 speakers."},
 		{"We tested with fifteen speakers.", "Two speakers.", "Two speakers."},
 		{"We tested with fifteen speakers.", "We tested with different people.", "different people."},
+		// Review, 12-16: the cut word came through as it was, so what follows is new words.
+		{"They said go.", "They said go, don't go. Wait here.", "don't go. Wait here."},
+		// A clause cut is reworded like a sentence.
+		{"We tested with fifteen speakers,", "We tested with 15 speakers, and more.", "and more."},
 	} {
 		c := Committer{captionLimit: 5 * time.Second}
 		c.Partial(tc.first)
@@ -243,5 +247,30 @@ func TestClauseEnd(t *testing.T) {
 		if got := in[:clauseEnd(in)]; got != want {
 			t.Errorf("clauseEnd(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Review, 12-16: cuts at 3, 6 and 9 s all started at 0, so a mic reply to
+// the first second's system audio was taken for its echo. Each piece starts
+// where the last ended; its speech window still reaches back.
+func TestCutsInARowKeepTheirTimes(t *testing.T) {
+	c := Committer{captionLimit: 3 * time.Second}
+	c.BeginPhrase(0)
+	text := ""
+	var starts []time.Duration
+	for i, word := range []string{"One, two", "three, four", "five, six"} {
+		text += " " + word
+		c.Partial(text)
+		seg, ok := c.Tick(time.Duration(3*(i+1))*time.Second, 0)
+		if !ok {
+			t.Fatalf("no cut at %ds", 3*(i+1))
+		}
+		starts = append(starts, seg.Start)
+		if seg.Start-seg.heardEarlier != 0 {
+			t.Fatalf("piece %d's speech window starts at %v", i, seg.Start-seg.heardEarlier)
+		}
+	}
+	if starts[0] != 0 || starts[1] != 3*time.Second || starts[2] != 6*time.Second {
+		t.Fatalf("pieces start at %v", starts)
 	}
 }

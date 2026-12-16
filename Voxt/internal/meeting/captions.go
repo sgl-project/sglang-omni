@@ -129,7 +129,7 @@ func (j captionJob) render(parent context.Context, chat TranslationChat) (Captio
 // startCaptionState sets a new meeting's caption state from req: captions,
 // or the live translator when req asks for none. Called with m.mu held.
 func (m *Manager) startCaptionState(req StartRequest) {
-	m.translateMain = req.CaptionMain
+	m.translateMain, m.plain = req.CaptionMain, [2]string{}
 	m.diag, m.speechLang, m.speechLangSet = captionDiag{}, "", false
 	m.snap.Presenting = req.CaptionTarget != ""
 	m.snap.Translate = req.CaptionTarget
