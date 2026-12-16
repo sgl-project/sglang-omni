@@ -48,6 +48,9 @@ type Live struct {
 	// ReopenEnded: a stream that ended by itself is opened again, after a
 	// growing wait when it ended right after it opened (captions only).
 	ReopenEnded bool
+	// LimitNow, when set, is the caption phrase limit now (0: no captions),
+	// read at each chunk: captions turn on and off mid-meeting.
+	LimitNow func() time.Duration
 
 	committer   Committer
 	stream      asr.Stream
@@ -141,6 +144,10 @@ func (l *Live) PushStereo(ctx context.Context, stereo, mono []byte) error {
 }
 
 func (l *Live) push(ctx context.Context, send, pcm []byte) error {
+	if l.LimitNow != nil {
+		l.committer.captionLimit = l.LimitNow()
+		l.ReopenEnded = l.committer.captionLimit > 0
+	}
 	// Before any reopen below: a stream down when the language changed
 	// reopens in the new one.
 	if l.LangNow != nil {

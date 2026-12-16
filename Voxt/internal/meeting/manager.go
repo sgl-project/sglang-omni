@@ -55,6 +55,8 @@ type Manager struct {
 	translator   *LiveTranslator
 	captions     chan captionJob
 	captionLimit time.Duration
+	captionStop  context.CancelFunc // the caption worker and its log
+	plain        [2]string          // the transcript's translation (target, main) while captions show
 	diag         captionDiag
 	// speechLang is SetSpeechLang's language, once speechLangSet.
 	speechLang    string

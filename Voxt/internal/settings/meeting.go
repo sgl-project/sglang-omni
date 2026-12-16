@@ -24,7 +24,7 @@ type Meeting struct {
 	// TranslateTarget is the language live translation writes in (a
 	// Translate target code); "" = the main language.
 	TranslateTarget     string `json:"translateTarget,omitempty"`
-	PresentationSeconds int    `json:"presentationSeconds,omitempty"` // a caption phrase's maximum length, s (0: 3); Start captions only
+	PresentationSeconds int    `json:"presentationSeconds,omitempty"` // a caption phrase's maximum length, s (0: 3); captions only
 	// Collapsed keeps the meeting overlay in its compact layout.
 	Collapsed bool `json:"collapsed,omitempty"`
 	// NoDetect turns off the notice that offers to record when a meeting

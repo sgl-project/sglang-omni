@@ -220,13 +220,6 @@ func (a *app) startMeeting() {
 	a.startMeetingThen(meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}, nil)
 }
 
-// startCaptions starts a meeting in its captions view.
-func (a *app) startCaptions() {
-	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
-	req.CaptionTarget, req.CaptionMain = a.meetingTranslateTarget()
-	a.startMeetingThen(req, nil)
-}
-
 // startMeetingThen starts a meeting; failed, when not nil, also hears why
 // one did not start (the toast is the main window's, which may be closed).
 func (a *app) startMeetingThen(req meeting.StartRequest, failed func(msg string, err error)) {
@@ -243,8 +236,6 @@ func (a *app) startMeetingThen(req meeting.StartRequest, failed func(msg string,
 				a.meetingFailed("start", msg, err)
 				if failed != nil {
 					failed(msg, err)
-				} else if req.CaptionTarget != "" {
-					a.showNotice(sessionNotice{text: msg, action: actionMeeting})
 				}
 			})
 		}

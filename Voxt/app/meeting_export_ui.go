@@ -14,6 +14,23 @@ func (a *app) copyLiveMeetingExport() {
 	_ = mygo.Clipboard.Write(transfer.TextData(meeting.ExportTxt(segs, nil)))
 }
 
+// toggleMeetingCaptions switches the meeting between its card and its
+// captions; captions need the meeting language model, so say so when it fails.
+func (a *app) toggleMeetingCaptions(id string) {
+	if a.meetMgr == nil || id == "" {
+		return
+	}
+	a.meetOvUI.menu = meetingMenuNone
+	target, main := a.meetingTranslateTarget()
+	if a.meetSnap.Presenting {
+		target, main = "", ""
+	}
+	if err := a.meetMgr.SetPresenting(id, target, main); err != nil {
+		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
+	}
+	a.syncMeetingOverlay()
+}
+
 func (a *app) toggleMeetingTranslation(id string) {
 	if a.meetMgr == nil || id == "" {
 		return

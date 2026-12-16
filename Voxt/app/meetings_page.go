@@ -62,9 +62,6 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 				actions.meetingFinish()
 			}
 		} else {
-			if ghostButton(c.Key("mt-start-captions"), i18n.T("Start captions")).Shrink(0).Clicked() {
-				actions.startCaptions()
-			}
 			if primaryButton(c.Key("mt-start"), i18n.T("Start meeting")).Clicked() {
 				actions.startMeeting()
 			}

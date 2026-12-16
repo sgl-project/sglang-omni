@@ -327,7 +327,6 @@ func (host *meetingDemoHost) record(format string, arguments ...any) {
 }
 
 func (host *meetingDemoHost) startMeeting()  { host.record("startMeeting") }
-func (host *meetingDemoHost) startCaptions() { host.record("startCaptions") }
 func (host *meetingDemoHost) meetingFinish() { host.record("meetingFinish") }
 func (host *meetingDemoHost) loadMeetings()  { host.record("loadMeetings") }
 func (host *meetingDemoHost) searchMeetings(query string) {
@@ -382,6 +381,10 @@ func (host *meetingDemoHost) meetingSetModeID(id string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetModeID %s", id)
 }
+func (host *meetingDemoHost) toggleMeetingCaptions(id string) {
+	host.record("toggleMeetingCaptions %s", id)
+}
+
 func (host *meetingDemoHost) toggleMeetingTranslation(id string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("toggleMeetingTranslation %s", id)

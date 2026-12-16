@@ -142,10 +142,14 @@ func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, 
 			PieceCommits: ta.SentencePieces,
 			KeepStream:   merged,
 		}
-		if limit > 0 { // captions; an ordinary meeting's stream works as before them
-			live.OnOpen = func(lang string) { m.noteTrackLang(src, lang) }
-			live.LangNow = func() string { return m.spokenLang(ta.StreamReq.Lang) }
-			live.ReopenEnded = true
+		// Captions turn on and off mid-meeting; until they do, the stream
+		// works as an ordinary meeting's (spokenLang keeps its language).
+		live.LimitNow = m.currentCaptionLimit
+		live.LangNow = func() string { return m.spokenLang(ta.StreamReq.Lang) }
+		live.OnOpen = func(lang string) {
+			if m.currentCaptionLimit() > 0 {
+				m.noteTrackLang(src, lang)
+			}
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()
@@ -188,6 +192,7 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 		tr.updateLive(inScript(tr.live.LiveText(), "", tr.script))
 		return nil
 	}
+	tr.cutter.captionLimit = tr.mgr.currentCaptionLimit()
 	for _, u := range tr.cutter.Push(pcm) {
 		dur := u.End - u.Start
 		tr.queueDur += dur

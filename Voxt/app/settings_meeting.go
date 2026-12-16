@@ -156,7 +156,7 @@ func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions s
 	}
 	selected := labels[max(0, slices.Index(limits, state.PresentationSeconds))]
 	settingRow(c, "mt-present", i18n.T("Presentation captions"),
-		i18n.T("Start captions shows each phrase edited and translated by the meeting language model, each at most about this long. Start meeting is not changed. For a talk, choose microphone capture."), func() {
+		i18n.T("Captions, turned on from the meeting card, show each phrase edited and translated by the meeting language model, each at most about this long. For a talk, choose microphone capture."), func() {
 			if ui.Select(c.Key("mt-present-limit"), &selected, labels).Label(i18n.T("Presentation captions")).Changed() {
 				actions.setMeetingPresentation(limits[slices.Index(labels, selected)])
 			}

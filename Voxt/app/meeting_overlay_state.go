@@ -127,18 +127,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		option := meetingModeOptionState{
 			ID: string(mode), Title: meetingOverlayModeTitle(translator, mode), Hint: meetingOverlayModeHint(translator, mode), Selected: snapshot.Mode == mode,
 		}
-		if snapshot.Presenting {
-			// A presenter picks a source: the capture mode "Subtitles" read as the captions switch.
-			option.Title, option.Hint = option.Hint, ""
-		}
 		state.Modes = append(state.Modes, option)
-	}
-	if snapshot.Presenting {
-		heard := translator.T("Automatic")
-		if snapshot.SpeechLang != "" {
-			heard = compose.LanguageName(snapshot.SpeechLang, translator.Locale())
-		}
-		state.ModeTitle = state.ModeHint + " · " + heard
 	}
 	if snapshot.Presenting {
 		state.TargetTitle = "→ " + compose.LanguageName(snapshot.Translate, translator.Locale())

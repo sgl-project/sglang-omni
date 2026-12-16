@@ -1,6 +1,8 @@
 package main
 
 import (
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,7 +27,9 @@ func TestPresentationStartsWithCaptions(t *testing.T) {
 	if s.prefs.Features.Meeting.PresentationSeconds != 5 {
 		t.Fatal("presentation setting was not saved")
 	}
-	s.startCaptions()
+	s.startMeeting()
+	s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
+	s.toggleMeetingCaptions(s.meetSnap.ID)
 	s.pump("a bilingual caption", func() bool {
 		if len(s.meetOvView.Rows) == 0 {
 			return false
@@ -123,20 +127,17 @@ func TestPresentationFollowsNewestPair(t *testing.T) {
 	}
 }
 
-// The 12-14 trial's overlay read "Subtitles" (system audio only) while the
-// presenter wanted captions: presenting, the bar names the source and the
-// languages, and no option is called "Subtitles".
-func TestPresentationOverlayNamesSourceAndLanguages(t *testing.T) {
+// 12-16: the captions' bar read differently from the card's. It is the
+// card's bar, with the captions' language beside the source.
+func TestCaptionBarIsTheCardBar(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	s := meeting.Snapshot{State: meeting.StateRecording, Presenting: true, Mode: meeting.ModeRecording, SpeechLang: "zh", Translate: "en"}
 	state := buildMeetingOverlayViewState(translator, s, false, 0)
-	if state.ModeTitle != "Microphone only · Chinese" || state.TargetTitle != "→ English" {
-		t.Fatalf("bar reads %q %q", state.ModeTitle, state.TargetTitle)
-	}
-	for _, option := range state.Modes {
-		if option.Title == "Subtitles" {
-			t.Fatalf("the source menu still offers %+v", option)
-		}
+	card := s
+	card.Presenting = false
+	plain := buildMeetingOverlayViewState(translator, card, false, 0)
+	if state.ModeTitle != plain.ModeTitle || !reflect.DeepEqual(state.Modes, plain.Modes) || state.TargetTitle != "→ English" {
+		t.Fatalf("captions' bar %q %+v %q, the card's %q %+v", state.ModeTitle, state.Modes, state.TargetTitle, plain.ModeTitle, plain.Modes)
 	}
 	if state.ProblemText != "" {
 		t.Fatalf("a talk on the microphone warns %q", state.ProblemText)
@@ -144,11 +145,6 @@ func TestPresentationOverlayNamesSourceAndLanguages(t *testing.T) {
 	s.Mode = meeting.ModeSubtitles
 	if got := buildMeetingOverlayViewState(translator, s, false, 0).ProblemText; got != "Captions hear only system audio, not the microphone." {
 		t.Fatalf("system audio only warns %q", got)
-	}
-	s.Mode = meeting.ModeRecording
-	s.SpeechLang = ""
-	if got := buildMeetingOverlayViewState(translator, s, false, 0).ModeTitle; got != "Microphone only · Automatic" {
-		t.Fatalf("detected language reads %q", got)
 	}
 }
 
@@ -231,9 +227,9 @@ func TestStartMeetingIsUnchangedByCaptions(t *testing.T) {
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
 
-// 12-15: captions had no entry of their own: Start captions opens a
-// meeting as captions with Presentation captions off.
-func TestStartCaptionsShowsCaptions(t *testing.T) {
+// 12-16: captions had a Start button of their own beside Start meeting.
+// They are the meeting's other view: the card turns them on and off.
+func TestCardTurnsCaptionsOnAndOff(t *testing.T) {
 	const raw = "um welcome everyone"
 	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
@@ -241,8 +237,15 @@ func TestStartCaptionsShowsCaptions(t *testing.T) {
 		m.Mode, m.TranslateTarget = "recording", "zh-Hans"
 		m.NoFinalPass, m.NoAutoSummary = true, true
 	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: raw, final: raw}}, chat))
-	s.startCaptions()
-	s.pump("captions from Start captions", func() bool { return s.meetSnap.Presenting && len(s.meetOvView.Rows) > 0 })
+	s.startMeeting()
+	s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
+	if s.meetSnap.Presenting {
+		t.Fatal("Start meeting opened captions")
+	}
+	s.toggleMeetingCaptions(s.meetSnap.ID)
+	s.pump("captions from the card", func() bool { return s.meetSnap.Presenting && len(s.meetOvView.Rows) > 0 })
+	s.toggleMeetingCaptions(s.meetSnap.ID)
+	s.pump("the card again", func() bool { return !s.meetSnap.Presenting && !s.meetOvView.Presenting })
 	s.meetingFinish()
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
@@ -446,5 +449,32 @@ func TestCaptionBandSameLinesSameHeight(t *testing.T) {
 	}
 	if top.H == 0 || bottom.H == 0 {
 		t.Fatalf("text not shown: %+v %+v", top, bottom)
+	}
+}
+
+// The card's captions button is the one way to captions, and the band's bar
+// carries it too, to go back.
+func TestCardCaptionsButton(t *testing.T) {
+	for fixture, label := range map[string]string{"en/state-recording-meeting": "Show captions"} {
+		host, err := loadMeetingDemoHost("testdata/meeting")
+		if err != nil {
+			t.Fatal(err)
+		}
+		selectMeetingDemoFixture(t, host, fixture)
+		tester := newMeetingDemoTester(t, host)
+		if err := tester.ClickControl(label); err != nil {
+			t.Fatalf("%s: %v (controls %q)", label, err, tester.AccessLabels())
+		}
+		if want := []string{"toggleMeetingCaptions fixture-live"}; !slices.Equal(host.calls, want) {
+			t.Fatalf("calls %q, want %q", host.calls, want)
+		}
+	}
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true, Translate: "en",
+		Captions: []meeting.Caption{{ID: "1", Text: "你好", Translation: "Hello"}}}
+	a.syncMeetingOverlay()
+	tt, _ := hoverBand(a)
+	if !slices.Contains(tt.AccessLabels(), "Show transcript") {
+		t.Fatalf("the band's bar has no way back: %q", tt.AccessLabels())
 	}
 }

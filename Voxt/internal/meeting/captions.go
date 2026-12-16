@@ -39,9 +39,11 @@ func (m *Manager) startCaptions(ctx context.Context) error {
 		return ErrCaptionModel
 	}
 	jobs := make(chan captionJob, maxTranslateScheduledBatch)
+	ctx, stop := context.WithCancel(ctx)
 	m.mu.Lock()
-	m.captions = jobs
-	// Off in settings, captions still come from Start captions: 3 s phrases.
+	m.captions, m.captionStop = jobs, stop
+	go m.logCaptionDiag(ctx, m.id)
+	// Off in settings, captions still have 3 s phrases.
 	m.captionLimit = time.Duration(cmp.Or(settings.PresentationSeconds, 3)) * time.Second
 	m.mu.Unlock()
 	go func() {
@@ -142,10 +144,55 @@ func (m *Manager) startCaptionWork(ctx context.Context, req StartRequest, id str
 	if req.CaptionTarget == "" {
 		return nil
 	}
-	if err := m.startCaptions(ctx); err != nil {
+	return m.startCaptions(ctx)
+}
+
+func (m *Manager) currentCaptionLimit() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.captionLimit
+}
+
+// SetPresenting turns captions on (target, the language they translate
+// into) or off ("") while meeting id runs: the card and the band are one
+// meeting's two views. Running tracks take the phrase limit at their next
+// chunk (Live.LimitNow); off, the transcript translates as it did before.
+func (m *Manager) SetPresenting(id, target, main string) error {
+	m.mu.Lock()
+	err := m.requireID(id)
+	if err == nil && m.state != StateRecording && m.state != StatePaused {
+		err = errors.New("meeting: not active")
+	}
+	on, runCtx := m.snap.Presenting, m.runCtx
+	m.mu.Unlock()
+	if err != nil || on == (target != "") {
 		return err
 	}
-	go m.logCaptionDiag(ctx, id)
+	if target != "" {
+		if err := m.startCaptions(runCtx); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	if m.id != id {
+		m.mu.Unlock()
+		return ErrNoMeeting
+	}
+	if target != "" {
+		m.plain = [2]string{m.snap.Translate, m.translateMain}
+		m.snap.Captions, m.snap.CaptionMissed = nil, false // the transcript's lines were never captions
+		m.snap.Presenting, m.snap.Translate, m.translateMain = true, target, main
+		m.translator = nil // each caption is translated with its edit
+	} else {
+		m.captionStop()
+		m.snap.Presenting, m.captions, m.captionLimit, m.speechLangSet = false, nil, 0, false
+		m.snap.Translate, m.translateMain = m.plain[0], m.plain[1]
+		m.initTranslator()
+		m.refreshTranslatorTarget()
+	}
+	s := m.snap
+	m.mu.Unlock()
+	m.notify(s)
 	return nil
 }
 

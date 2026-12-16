@@ -169,7 +169,7 @@ func TestCaptionsKeepTheLatestPastTheLimit(t *testing.T) {
 	}
 }
 
-// Start captions works with Presentation captions off: phrases of 3 s.
+// Captions work with Presentation captions off: phrases of 3 s.
 func TestCaptionsDefaultToThreeSeconds(t *testing.T) {
 	chat := captionChat(func(context.Context, llm.Request) (llm.Response, error) { return llm.Response{}, nil })
 	m := NewManager(Config{LLM: func(context.Context, string) (SummaryChat, error) { return chat, nil }})
