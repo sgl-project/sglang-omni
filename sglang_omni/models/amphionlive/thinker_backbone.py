@@ -155,6 +155,7 @@ class AmphionLiveQwen35ForCausalLM(DecodeEmbeddingBufferMixin, Qwen3_5ForCausalL
         forward_batch: ForwardBatch,
         input_embeds: torch.Tensor | None = None,
         pp_proxy_tensors: PPProxyTensors | None = None,
+        get_embedding: bool = False,
         input_embeds_are_projected: bool | None = None,
         omni_prefill_rids: list[str] | tuple[str, ...] | None = None,
     ) -> LogitsProcessorOutput | torch.Tensor | PPProxyTensors:
@@ -167,6 +168,7 @@ class AmphionLiveQwen35ForCausalLM(DecodeEmbeddingBufferMixin, Qwen3_5ForCausalL
             input_embeds=self.select_input_embeddings(
                 input_ids, forward_batch, input_embeds
             ),
+            get_embedding=get_embedding,
             pp_proxy_tensors=pp_proxy_tensors,
         )
 
