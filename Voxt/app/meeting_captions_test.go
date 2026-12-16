@@ -216,9 +216,9 @@ func TestStartCaptionsShowsCaptions(t *testing.T) {
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
 
-// The caption band keeps the height of its tallest pair in a meeting, so a
-// short line after a long one does not make the window jump.
-func TestCaptionBandDoesNotShrink(t *testing.T) {
+// 12-16 on the real app: one long caption kept the band tall, with wide
+// empty margins, for the rest of the talk. The band fits the caption it shows.
+func TestCaptionBandFitsItsCaption(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	long := strings.Repeat("a long sentence the speaker keeps going with ", 6)
 	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true,
@@ -227,26 +227,44 @@ func TestCaptionBandDoesNotShrink(t *testing.T) {
 	tall := a.meetingOverlayModel().Layout.Height
 	a.meetSnap.Captions = append(a.meetSnap.Captions, meeting.Caption{ID: "2", Text: "Short.", Translation: "短。"})
 	a.syncMeetingOverlay()
-	if got := a.meetingOverlayModel().Layout.Height; got != tall {
-		t.Fatalf("band went from %d to %d high", tall, got)
+	short := a.meetingOverlayModel().Layout.Height
+	if want := captionBandHeight(a.meetOvView.Rows, captionDefaultW, captionFull) + 2*layout.Pad; short >= tall || short != want {
+		t.Fatalf("a short caption after a long one: %d high, want %d (long %d)", short, want, tall)
 	}
-	a.meetSnap = meeting.Snapshot{ID: "next", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true,
-		Captions: []meeting.Caption{{ID: "3", Text: "Short.", Translation: "短。"}}}
+}
+
+// 12-16: the band's edges moved only its width; a dragged height snapped
+// back. It resizes as other cards do, and a taller band keeps its height.
+func TestCaptionBandResizesFromItsEdges(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true,
+		Captions: []meeting.Caption{{ID: "1", Text: "Short.", Translation: "短。"}}}
 	a.syncMeetingOverlay()
-	if got := a.meetingOverlayModel().Layout.Height; got >= tall {
-		t.Fatalf("the next meeting kept the last one's height %d", got)
+	before := a.meetingOverlayModel().Layout
+	a.resizeMeetingCard(cardEdgeRight|cardEdgeBottom, -200, 60)
+	a.endMeetingCardResize()
+	after := a.meetingOverlayModel().Layout
+	if after.Width != before.Width-200 || after.Height != before.Height+60 {
+		t.Fatalf("dragged by -200x60: %+v, from %+v", after, before)
 	}
-	// Review of #5312: a band made wider kept the height of its narrow lines.
-	a.meetSnap.Captions = []meeting.Caption{{ID: "4", Text: long, Translation: long}}
-	a.prefs.Features.CardFrames = map[string]settings.CardFrame{"presentation": {W: 600, H: 1}}
-	a.syncMeetingOverlay()
-	narrow := a.meetingOverlayModel().Layout.Height
-	a.meetSnap.Captions = append(a.meetSnap.Captions, meeting.Caption{ID: "5", Text: "Short.", Translation: "短。"})
-	a.prefs.Features.CardFrames["presentation"] = settings.CardFrame{W: 1400, H: 1}
-	a.syncMeetingOverlay()
-	if got := a.meetingOverlayModel().Layout.Height; got >= narrow {
-		t.Fatalf("widened band stayed %d high (narrow %d)", got, narrow)
+	a.resizeMeetingCard(cardEdgeTop, 0, 5000)
+	if l := a.meetingOverlayModel().Layout; l.Height != captionBandHeight(a.meetOvView.Rows, after.Width-2*layout.Pad, captionFull)+2*layout.Pad {
+		t.Fatalf("dragged past the smallest: %+v", l)
 	}
+}
+
+// hoverBand points at the middle of the band and draws it at the size the
+// hover gives it.
+func hoverBand(a *app) (*ui.Tester, meetingOverlayModel) {
+	model := a.meetingOverlayModel()
+	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
+	frames(tt)
+	tt.Move(float32(model.Layout.Width)/2, float32(model.Layout.Height)/2)
+	frames(tt)
+	model = a.meetingOverlayModel()
+	tt.SetSize(model.Layout.Width, model.Layout.Height)
+	frames(tt)
+	return tt, model
 }
 
 // Before the first caption the band is short; a warning shown on hover
@@ -255,11 +273,7 @@ func TestCaptionBandFitsItsWarning(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true}
 	a.syncMeetingOverlay()
-	model := a.meetingOverlayModel()
-	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
-	frames(tt)
-	tt.Move(float32(model.Layout.Width)/2, float32(model.Layout.Height)/2)
-	frames(tt)
+	tt, model := hoverBand(a)
 	r, ok := tt.Find("Captions hear only system audio, not the microphone.")
 	if !ok {
 		t.Fatalf("no warning on hover: %q", tt.Texts())
@@ -299,22 +313,44 @@ func TestCaptionBandSaysPaused(t *testing.T) {
 	}
 }
 
-// 12-15: over the captions the hover bar left half a line showing under it.
-// It takes their place, inside the band.
-func TestCaptionBandHoverShowsBarNotHalfALine(t *testing.T) {
+// 12-16 on the real app: on hover the bar took the captions' place in a
+// band kept tall, half of it empty. The bar goes above the captions, which
+// stay in sight, and the band grows by the bar only.
+func TestCaptionBandHoverKeepsTheCaptions(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true, Translate: "zh-Hans",
 		Captions: []meeting.Caption{{ID: "1", Text: "Everything runs here.", Translation: "一切都在这里运行。"}}}
 	a.syncMeetingOverlay()
+	idle := a.meetingOverlayModel().Layout.Height
+	tt, model := hoverBand(a)
+	if model.Layout.Height != idle+captionBarH {
+		t.Fatalf("hovered band %d high, want %d", model.Layout.Height, idle+captionBarH)
+	}
+	bar, ok := tt.Find("Translate into")
+	text, shown := tt.Find("一切都在这里运行。")
+	if !ok || !shown || bar.Y+bar.H > text.Y || text.Y+text.H > float32(model.Layout.Height-layout.Pad) {
+		t.Fatalf("bar %+v (%v), caption %+v (%v) in a band %d high", bar, ok, text, shown, model.Layout.Height)
+	}
+}
+
+// 12-16: collapsed, the band showed no captions. It is a narrow band in
+// smaller type, the collapsed controls above it on hover.
+func TestCaptionBandCollapsedShowsCaptions(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true, Translate: "zh-Hans",
+		Captions: []meeting.Caption{{ID: "1", Text: "Everything runs here.", Translation: "一切都在这里运行。"}}}
+	a.setMeetingOverlayCollapsed(true)
 	model := a.meetingOverlayModel()
+	if model.Layout.Width != captionCompactW+2*layout.Pad || model.ShowExpanded {
+		t.Fatalf("collapsed band: %+v", model)
+	}
 	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
 	frames(tt)
-	tt.Move(float32(model.Layout.Width)/2, float32(model.Layout.Height)/2)
-	frames(tt)
-	if tt.HasText("一切都在这里运行。") {
-		t.Fatal("the caption shows under the hover bar")
+	if !tt.HasText("Everything runs here.") || !tt.HasText("一切都在这里运行。") {
+		t.Fatalf("collapsed band shows %q", tt.Texts())
 	}
-	if r, ok := tt.Find("Translate into"); !ok || r.Y < float32(layout.Pad) {
-		t.Fatalf("bar at %+v (shown %v), above the band", r, ok)
+	tt, model = hoverBand(a)
+	if !tt.HasText("一切都在这里运行。") || model.Layout.Width != captionCompactW+2*layout.Pad {
+		t.Fatalf("hovered collapsed band shows %q at %+v", tt.Texts(), model.Layout)
 	}
 }

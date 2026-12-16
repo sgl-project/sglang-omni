@@ -401,6 +401,7 @@ func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
 func (host *meetingDemoHost) endMeetingCardResize() {
 	host.record("endMeetingCardResize")
 }
+func (host *meetingDemoHost) hoverMeetingCaptions() {}
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {
 		menu = meetingMenuNone

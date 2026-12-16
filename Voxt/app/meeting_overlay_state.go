@@ -58,7 +58,7 @@ type meetingOverlayViewState struct {
 	Rows             []meetingOverlayTranscriptRow `json:"rows"`
 	Modes            []meetingModeOptionState      `json:"modes"`
 	Presenting       bool                          `json:"presenting,omitempty"`
-	CaptionFloor     int                           `json:"caption_floor,omitempty"`
+	CaptionHover     bool                          `json:"caption_hover,omitempty"`
 	// TargetTitle ("→ Chinese") opens Targets while it translates: the language changes in the card.
 	TargetTitle string                   `json:"target_title,omitempty"`
 	Targets     []meetingModeOptionState `json:"targets,omitempty"`

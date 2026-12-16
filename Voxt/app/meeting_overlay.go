@@ -27,12 +27,9 @@ type meetingOverlayLocalUI struct {
 	// else above it.
 	endBelow bool
 	resizing bool
-	// captionFloor is the tallest caption band of captionMeeting so far at
-	// captionWidth: the band does not shrink, so it does not jump from line
-	// to line, until it is resized.
-	captionFloor   int
-	captionMeeting string
-	captionWidth   int
+	// captionHover: the pointer is over the caption band, which then shows
+	// its controls above the captions.
+	captionHover bool
 }
 
 type meetingOverlayAnimation struct {
@@ -89,9 +86,10 @@ func meetingOverlayView(
 		if model.ShowExpanded {
 			face.Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border)
 		}
-		captions := state.Presenting && model.ShowExpanded && !model.ShowAsking && !model.ShowFinishing
+		captions := model.Captions
 		if captions {
-			face.Padding(captionPadY-layout.Border, captionPadX-layout.Border)
+			_, size := captionBandWidth(state)
+			face.Padding(captionPadY-layout.Border, float32(size.padX)-layout.Border)
 		}
 		if model.AskingCard {
 			face.Padding(0, meetingOvAskPadX-layout.Border)
@@ -272,11 +270,14 @@ func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meet
 		meetingOverlayMenu(c, state, actions, local)
 		return
 	}
-	if hovered { // the bar in place of the captions: over them it cut a line in half
-		meetingOverlayBar(c, state, model, actions, local)
-		meetingOverlayProblem(c, state.ProblemText, true)
-		return
+	if hovered != local.captionHover { // the band grows by the bar (captionHoverH)
+		local.captionHover = hovered
+		actions.hoverMeetingCaptions()
 	}
+	if state.CaptionHover { // above the captions: the audience still reads them
+		meetingOverlayBar(c, state, model, actions, local)
+	}
+	_, size := captionBandWidth(state)
 	ui.Column(c.Key("mt-captions")).Grow(1).MinHeight(0).Justify(ui.Center).AlignItems(ui.Center).Gap(captionLineGap).Children(func() {
 		if len(state.Rows) == 0 {
 			if !state.Paused { // paused, it is not listening; Paused says so
@@ -285,12 +286,16 @@ func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meet
 			return
 		}
 		row := state.Rows[len(state.Rows)-1]
-		readingFont(ui.Text(c, row.Text).FontSize(layout.CaptionSourceSize).FontWeight(readingWeight(font, 600)).TextColor(ovText(c)).TextAlign(ui.Center), font)
+		readingFont(ui.Text(c, row.Text).FontSize(size.source).FontWeight(readingWeight(font, 600)).TextColor(ovText(c)).TextAlign(ui.Center), font)
 		if row.Translation != "" && row.Translation != row.Text {
-			readingFont(ui.Text(c, row.Translation).FontSize(layout.CaptionTranslationSize).TextColor(ovText(c)).TextAlign(ui.Center), font)
+			readingFont(ui.Text(c, row.Translation).FontSize(size.translation).TextColor(ovText(c)).TextAlign(ui.Center), font)
 		}
 	})
-	if state.ProblemText != "" {
+	if state.CaptionHover {
+		meetingOverlayProblem(c, state.ProblemText, true)
+		return
+	}
+	if state.ProblemText != "" && !state.Collapsed { // collapsed, the text fills the corner
 		// A warning stays in sight as a mark in the corner; the bar spells it out.
 		ui.Icon(c, icons.DangerTriangle.Linear).Size(14, 14).TextColor(mtWarn).Absolute().Left(captionMarkInset).Top(captionMarkInset).Tooltip(state.ProblemText)
 	}

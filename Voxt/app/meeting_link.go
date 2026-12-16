@@ -154,7 +154,7 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 	prev := a.meetSnap
 	a.meetSnap = s
 	if s.ID != prev.ID && (s.Presenting || prev.Presenting) {
-		a.meetOvUI.collapsed = false
+		a.meetOvUI.collapsed, a.meetOvUI.captionHover = false, false
 	}
 	if s.ID != prev.ID || s.State != prev.State {
 		a.meetOvUI.menu = meetingMenuNone // a menu for the state it opened in

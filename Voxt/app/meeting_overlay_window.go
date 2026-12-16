@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -58,14 +57,7 @@ func (a *app) rebuildMeetingOverlay() {
 	} else {
 		a.meetOvView.Frame = settings.CardFrame{}
 	}
-	if snap.Presenting {
-		width := cmp.Or(a.meetOvView.Frame.W, captionDefaultW)
-		if a.meetOvUI.captionMeeting != snap.ID || a.meetOvUI.captionWidth != width {
-			a.meetOvUI.captionMeeting, a.meetOvUI.captionWidth, a.meetOvUI.captionFloor = snap.ID, width, 0
-		}
-		a.meetOvUI.captionFloor = max(a.meetOvUI.captionFloor, captionBandHeight(a.meetOvView.Rows, width))
-		a.meetOvView.CaptionFloor = a.meetOvUI.captionFloor
-	}
+	a.meetOvView.CaptionHover = snap.Presenting && a.meetOvUI.captionHover
 	if a.meetOvResize.edges != 0 {
 		a.meetOvView.Frame = a.meetOvResize.frame
 	}
@@ -184,6 +176,8 @@ func (a *app) applyMeetingOverlayProtection() {
 	}
 }
 
+func (a *app) hoverMeetingCaptions() { a.syncMeetingOverlay() }
+
 func (a *app) toggleMeetingMenu(menu meetingMenu) {
 	if a.meetOvUI.menu == menu {
 		menu = meetingMenuNone
@@ -221,9 +215,13 @@ func (c meetingCardWindow) face() (mygo.Rectangle, int, int) {
 		window = c.meetOvWin.ContentBounds()
 	}
 	_, height := meetingOverlayFace(model)
-	return window, l.Width - 2*layout.Pad, height
+	// The band's own height: the hover bar comes and goes over it.
+	return window, l.Width - 2*layout.Pad, height - captionHoverH(c.meetOvView)
 }
-func (meetingCardWindow) minFace() (int, int) {
+func (c meetingCardWindow) minFace() (int, int) {
+	if c.meetSnap.Presenting { // a band of one line
+		return captionCompactW, layout.CardHeadH + 2*captionPadY
+	}
 	return meetingOvWidths[0], meetingOvChrome + cardResizeBodyMin
 }
 func (c meetingCardWindow) sizeKey() string {

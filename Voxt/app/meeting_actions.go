@@ -45,6 +45,9 @@ type meetingOverlayActions interface {
 	meetingSetTargetID(languageCode string)
 	copyLiveMeetingTranscript()
 	toggleMeetingMenu(menu meetingMenu)
+	// hoverMeetingCaptions: the pointer entered or left the caption band
+	// (meetingOverlayLocalUI.captionHover).
+	hoverMeetingCaptions()
 	setMeetingOverlayCollapsed(collapsed bool)
 	// resizeMeetingCard follows a press on the card's edges, and
 	// endMeetingCardResize saves the size when it lets go (card.go).
@@ -78,6 +81,7 @@ func (o meetingOverlayAfterFrame) meetingSetTargetID(code string) {
 func (o meetingOverlayAfterFrame) copyLiveMeetingTranscript() {
 	o.a.post(o.a.copyLiveMeetingTranscript)
 }
+func (o meetingOverlayAfterFrame) hoverMeetingCaptions() { o.a.post(o.a.hoverMeetingCaptions) }
 func (o meetingOverlayAfterFrame) toggleMeetingMenu(menu meetingMenu) {
 	o.a.post(func() { o.a.toggleMeetingMenu(menu) })
 }
