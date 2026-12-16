@@ -30,6 +30,7 @@ SUBMIT_TOOL_NAME = "submit_findings"
 MAX_TOOL_RESULT_CHARACTERS = 6000
 MIN_USEFUL_TOOL_RESULT_BYTES = 512
 DEFAULT_READ_LINE_COUNT = 200
+MAX_GREP_PREVIEW_CHARACTERS = 240
 DEFAULT_GREP_MATCH_LIMIT = 25
 MAX_GREP_MATCH_LIMIT = 100
 MAX_GREP_SUMMARY_FILE_COUNT = 10
@@ -57,7 +58,8 @@ TOOL_DEFINITIONS = [
             name="read_file",
             description=(
                 "Read lines of a file at the reviewed commit "
-                "(1-based, inclusive; defaults to 200 lines)."
+                "(1-based, inclusive; up to 200 lines by default). "
+                "Use 1-based start_column to resume a partial first line."
             ),
             parameters={
                 "type": "object",
@@ -65,6 +67,7 @@ TOOL_DEFINITIONS = [
                     "path": {"type": "string"},
                     "start_line": {"type": "integer"},
                     "end_line": {"type": "integer"},
+                    "start_column": {"type": "integer", "minimum": 1},
                 },
                 "required": ["path"],
             },
@@ -76,7 +79,8 @@ TOOL_DEFINITIONS = [
             description=(
                 "git grep -n -E at the reviewed commit. Returns up to limit matches "
                 "(default 25) plus per-file counts when truncated. Use path, "
-                "files_only, or offset to narrow or paginate."
+                "files_only, or offset to narrow or paginate. "
+                "Use read_file for full lines ending in …."
             ),
             parameters={
                 "type": "object",
@@ -170,6 +174,7 @@ class ReadFileArguments(BaseModel):
     path: str
     start_line: int | None = None
     end_line: int | None = None
+    start_column: int = Field(default=1, ge=1)
 
 
 class GrepArguments(BaseModel):
@@ -315,19 +320,41 @@ class RepositoryTools:
             else start_line + DEFAULT_READ_LINE_COUNT - 1
         )
         end_line = min(total_line_count, max(start_line, requested_end_line))
-        numbered = "\n".join(
-            f"{number}\t{lines[number - 1]}"
-            for number in range(start_line, end_line + 1)
-        )
-        header = (
-            f"{arguments.path} ({total_line_count} lines), "
-            f"showing {start_line}-{end_line}"
-        )
-        if end_line < total_line_count:
-            header += f" (call read_file with start_line={end_line + 1} for more)"
-        else:
-            pass
-        return f"{header}\n{numbered}"
+        prefix = f"{arguments.path} ({total_line_count} lines), showing {start_line}-"
+        numbered_lines: list[str] = []
+        body_length = 0
+        for number in range(start_line, end_line + 1):
+            line = lines[number - 1]
+            if number == start_line:
+                line = line[arguments.start_column - 1 :]
+            else:
+                pass
+            numbered_line = f"{number}\t{line}"
+            header = f"{prefix}{number}"
+            if number < total_line_count:
+                header += f" (call read_file with start_line={number + 1} for more)"
+            else:
+                pass
+            body_length += len(numbered_line) + 1
+            if len(header) + body_length <= MAX_TOOL_RESULT_CHARACTERS:
+                page_header = header
+                numbered_lines.append(numbered_line)
+            elif numbered_lines:
+                break
+            else:
+                # Reserve space for the widest possible continuation column.
+                continuation = f"{prefix}{number} (partial line; call read_file with start_line={number}, start_column="
+                available = MAX_TOOL_RESULT_CHARACTERS - len(
+                    f"{continuation}{len(lines[number - 1]) + 1})\n{number}\t"
+                )
+                if available <= 0:
+                    return "error: path too long for read_file"
+                else:
+                    return (
+                        f"{continuation}{arguments.start_column + available})\n"
+                        f"{number}\t{line[:available]}"
+                    )
+        return "\n".join([page_header, *numbered_lines])
 
     def grep(self, arguments: GrepArguments) -> str:
         command = [
@@ -351,7 +378,7 @@ class RepositoryTools:
             pass
         commit_prefix = f"{self.commit_sha}:"
         match_lines = [
-            line.removeprefix(commit_prefix) for line in raw_output.splitlines() if line
+            line.removeprefix(commit_prefix) for line in raw_output.split("\n") if line
         ]
         if not match_lines:
             return "(no matches)"
@@ -386,72 +413,78 @@ class RepositoryTools:
         )
         total_match_count = len(match_lines)
         total_file_count = len(ranked_files)
+        page = slice(arguments.offset, arguments.offset + arguments.limit)
         if arguments.files_only:
-            page_files = ranked_files[
-                arguments.offset : arguments.offset + arguments.limit
+            total_count = total_file_count
+            page_lines = [
+                f"{file_path} ({match_count} matches)"
+                for file_path, match_count in ranked_files[page]
             ]
-            if not page_files:
-                headers.append(
-                    f"[files_only: {total_match_count} matches across {total_file_count} files; "
-                    f"offset {arguments.offset} is past the end]"
-                )
-                return "\n".join(headers)
-            else:
-                start_index = arguments.offset + 1
-                end_index = arguments.offset + len(page_files)
+        else:
+            total_count = total_match_count
+            page_lines = []
+            for match_line in match_lines[page]:
+                file_path, line_number, content = match_line.split(":", 2)
+                if len(content) > MAX_GREP_PREVIEW_CHARACTERS:
+                    content = content[: MAX_GREP_PREVIEW_CHARACTERS - 1] + "…"
+                    match_line = f"{file_path}:{line_number}:{content}"
+                else:
+                    pass
+                page_lines.append(match_line)
+        if not page_lines:
+            mode = "files_only: " if arguments.files_only else ""
+            headers.append(
+                f"[{mode}{total_match_count} matches across {total_file_count} files; "
+                f"offset {arguments.offset} is past the end]"
+            )
+            return "\n".join(headers)
+        else:
+            pass
+
+        summary_entries = [
+            f"{file_path} ({match_count})"
+            for file_path, match_count in ranked_files[:MAX_GREP_SUMMARY_FILE_COUNT]
+        ]
+        hidden_file_count = total_file_count - len(summary_entries)
+        if hidden_file_count > 0:
+            summary_entries.append(f"+{hidden_file_count} more files")
+        else:
+            pass
+        start_index = arguments.offset + 1
+        while True:
+            end_index = arguments.offset + len(page_lines)
+            if arguments.files_only:
                 header = (
                     f"[files_only: showing files {start_index}-{end_index} of {total_file_count} "
                     f"({total_match_count} total matches)"
                 )
-                if end_index < total_file_count:
+                if end_index < total_count:
                     header += f"; call grep with offset={end_index} for more]"
                 else:
                     header += "]"
-                headers.append(header)
-                file_lines = [
-                    f"{file_path} ({match_count} matches)"
-                    for file_path, match_count in page_files
-                ]
-                return "\n".join([*headers, *file_lines])
-        else:
-            page_lines = match_lines[
-                arguments.offset : arguments.offset + arguments.limit
-            ]
-            if not page_lines:
-                headers.append(
-                    f"[{total_match_count} matches across {total_file_count} files; "
-                    f"offset {arguments.offset} is past the end]"
-                )
-                return "\n".join(headers)
-            else:
-                pass
-            is_paginated = arguments.offset > 0 or len(page_lines) < total_match_count
-            if is_paginated:
-                start_index = arguments.offset + 1
-                end_index = arguments.offset + len(page_lines)
-                summary_entries = [
-                    f"{file_path} ({match_count})"
-                    for file_path, match_count in ranked_files[
-                        :MAX_GREP_SUMMARY_FILE_COUNT
-                    ]
-                ]
-                hidden_file_count = total_file_count - len(summary_entries)
-                if hidden_file_count > 0:
-                    summary_entries.append(f"+{hidden_file_count} more files")
-                else:
-                    pass
-                guidance = "narrow with path or pattern, set files_only=true"
-                if end_index < total_match_count:
-                    guidance += f", or pass offset={end_index}"
-                else:
-                    pass
-                headers.append(
+            elif len(page_lines) < total_count:
+                header = (
                     f"[showing matches {start_index}-{end_index} of {total_match_count} "
-                    f"across {total_file_count} files: {', '.join(summary_entries)}; {guidance}]"
+                    f"across {total_file_count} files: {', '.join(summary_entries)}; "
+                    "narrow with path or pattern, set files_only=true"
                 )
+                if end_index < total_count:
+                    header += f", or pass offset={end_index}]"
+                else:
+                    header += "]"
             else:
-                pass
-            return "\n".join([*headers, *page_lines])
+                header = ""
+            result = "\n".join(filter(None, [*headers, header, *page_lines]))
+            if len(result) <= MAX_TOOL_RESULT_CHARACTERS:
+                return result
+            elif len(page_lines) > 1:
+                page_lines.pop()
+            elif headers:
+                headers.clear()
+            elif summary_entries:
+                summary_entries.clear()
+            else:
+                return "error: path too long for grep"
 
     def list_directory(self, arguments: ListDirectoryArguments) -> str:
         directory = arguments.path.removeprefix("./").strip("/")

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -726,6 +727,49 @@ def test_tool_reviewer_reminds_then_forces_submission_on_the_last_round(
     ]
     assert "pkg/config.py:1:cache_size = 512" in tool_results[0]
     assert tool_results[0].endswith("[turn 1/4]")
+
+
+def test_long_lines_resume_at_first_unread_position(tmp_path: Path) -> None:
+    """Clipping after pagination skipped lines and matches advertised as visible."""
+    repository = tmp_path / "repo"
+    start_repository(repository)
+    path = "guide.md"
+    lines = [f"match {index} " + "字" * 400 for index in range(25)]
+    lines.insert(16, "x" * 8000)
+    write_file(repository, path, "\n".join(lines))
+    tools = RepositoryTools(
+        repository=repository, commit_sha=commit_all(repository, "long lines")
+    )
+    arguments: dict[str, str | int] = {"path": path}
+    recovered: dict[int, str] = {}
+    for _ in range(len(lines)):
+        page = tools.run("read_file", json.dumps(arguments))
+        assert len(page) <= agent.MAX_TOOL_RESULT_CHARACTERS
+        header, *body = page.splitlines()
+        for numbered_line in body:
+            number, content = numbered_line.split("\t", 1)
+            recovered[int(number)] = recovered.get(int(number), "") + content
+        continuation = re.findall(r"(start_line|start_column)=(\d+)", header)
+        if not continuation:
+            break
+        else:
+            arguments = {
+                "path": path,
+                **{key: int(value) for key, value in continuation},
+            }
+    assert recovered == dict(enumerate(lines, 1))
+
+    first = tools.run("grep", '{"pattern":"match"}')
+    assert len(first) <= agent.MAX_TOOL_RESULT_CHARACTERS
+    offset = len(first.splitlines()) - 1
+    assert 0 < offset < 25
+    assert f"offset={offset}]" in first
+    second = tools.run("grep", json.dumps({"pattern": "match", "offset": offset}))
+    matches = first.splitlines()[1:] + second.splitlines()[1:]
+    assert [line.split(":")[1] for line in matches] == [
+        str(number) for number, line in enumerate(lines, 1) if "match" in line
+    ]
+    assert all(line.endswith("…") for line in matches)
 
 
 def test_grep_summarizes_paginates_and_lists_files(tmp_path: Path) -> None:
