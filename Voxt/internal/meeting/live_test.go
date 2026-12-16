@@ -695,3 +695,102 @@ func TestLiveKeepStream(t *testing.T) {
 		t.Fatalf("streams %d, want the first kept", n)
 	}
 }
+
+// endingStreamer opens streams that say nothing until told; end ends one by
+// itself, as when voxtnew-ane exits.
+type endingStreamer struct {
+	streams   []chan asr.Event
+	failOpens int  // Opens that fail next
+	broken    bool // Send fails, as on a pipe to a process that exited
+}
+
+func (f *endingStreamer) Caps() asr.Caps { return asr.Caps{Stream: true} }
+
+func (f *endingStreamer) Open(context.Context, asr.StreamRequest) (asr.Stream, error) {
+	if f.failOpens > 0 {
+		f.failOpens--
+		return nil, &asr.Error{Kind: asr.KindServer, Detail: "exited"}
+	}
+	ch := make(chan asr.Event, 4)
+	f.streams = append(f.streams, ch)
+	return endingStream{ch, f}, nil
+}
+
+func (f *endingStreamer) end(i int) { f.streams[i] <- asr.Event{Kind: asr.EventError} }
+
+type endingStream struct {
+	ch chan asr.Event
+	f  *endingStreamer
+}
+
+func (s endingStream) Send([]byte) error {
+	if s.f.broken {
+		return &asr.Error{Kind: asr.KindServer, Detail: "broken pipe"}
+	}
+	return nil
+}
+
+func (s endingStream) Finish() error            { close(s.ch); return nil }
+func (s endingStream) Close()                   {}
+func (s endingStream) Events() <-chan asr.Event { return s.ch }
+
+// TestLiveReopensAKeptStreamThatEnded: a merged stream that ends by itself
+// (or whose Send fails) is reopened, after a second, then after twice as long
+// while the new ones end, or fail to open, before saying anything; meanwhile
+// the audio's time passes, so the new stream starts where it is.
+func TestLiveReopensAKeptStreamThatEnded(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_700_000_000, 0)
+	f := &endingStreamer{}
+	l := &Live{Clock: func() time.Time { return now }, Streamer: f, KeepStream: true, PieceCommits: true}
+	if err := l.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chunk := 100 * time.Millisecond
+	push := func(wait time.Duration) {
+		now = now.Add(wait)
+		if err := l.Push(ctx, speechPCM(chunk, asr.SampleRate)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(streams int, at time.Duration) {
+		t.Helper()
+		if len(f.streams) != streams || l.timeline != at {
+			t.Fatalf("%d streams at %v, want %d at %v", len(f.streams), l.timeline, streams, at)
+		}
+	}
+	f.end(0)
+	push(0)
+	push(0)
+	expect(1, 2*chunk)
+	push(time.Second)
+	expect(2, 3*chunk)
+	if l.streamAt != 2*chunk {
+		t.Fatalf("the reopened stream starts at %v, want %v", l.streamAt, 2*chunk)
+	}
+	f.end(1)
+	push(0)
+	push(time.Second)
+	expect(2, 5*chunk)
+	push(time.Second)
+	expect(3, 6*chunk)
+	f.streams[2] <- asr.Event{Kind: asr.EventPiece, Text: "hello", Result: asr.Result{Duration: chunk}}
+	f.end(2)
+	push(0)
+	push(time.Second)
+	expect(4, 8*chunk)
+	f.failOpens = 1
+	f.end(3)
+	push(0)
+	push(2 * time.Second) // the Open fails: 4 s to the next
+	push(2 * time.Second)
+	expect(4, 11*chunk)
+	push(2 * time.Second)
+	expect(5, 12*chunk)
+	f.broken = true
+	push(0)
+	if l.stream != nil {
+		t.Fatal("a stream whose Send fails is kept")
+	}
+	expect(5, 13*chunk)
+}

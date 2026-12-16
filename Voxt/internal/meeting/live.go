@@ -13,6 +13,10 @@ const (
 	stalePartialLive  = 30 * time.Second
 	phraseStartHold   = 2 * time.Second
 	defaultLiveRateHz = 16000
+	// A kept stream that ended by itself is reopened after reopenFirst,
+	// doubling while new ones end before saying anything, up to reopenMax.
+	reopenFirst = time.Second
+	reopenMax   = 30 * time.Second
 )
 
 // Live runs one meeting track's streaming ASR with Committer and stream rotation (design C1 §4.7).
@@ -33,7 +37,8 @@ type Live struct {
 	// sentence and may reword it, so committing at pauses could repeat text.
 	PieceCommits bool
 	// KeepStream: never reopen the stream for age or stale partials (a
-	// merged stream, which voxtnew-ane cuts into sentences itself).
+	// merged stream, which voxtnew-ane cuts into sentences itself), only
+	// once it ended by itself (voxtnew-ane exited).
 	KeepStream bool
 
 	committer   Committer
@@ -47,8 +52,12 @@ type Live struct {
 	// lang is the language the last Final heard, for the next stream when
 	// Req has no hint: its live text then stays in the meeting's language (#3981).
 	lang string
-	// reopen: a rotation's Open failed; the next Push tries again.
-	reopen bool
+	// reopen: a rotation's Open failed, or a kept stream ended; a Push from
+	// reopenAt on tries again. ended counts kept streams that ended in a row
+	// without saying anything.
+	reopen   bool
+	reopenAt time.Time
+	ended    int
 	// streamAt is where the stream starts on the track; pieceText and
 	// pieceEnd are its pieces' text so far and where they end.
 	streamAt  time.Duration
@@ -122,16 +131,32 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 		if !l.reopen {
 			return nil
 		}
-		if err := l.open(ctx); err != nil {
-			return err
+		if !l.Clock().Before(l.reopenAt) {
+			if err := l.open(ctx); err != nil {
+				if !l.KeepStream {
+					return err
+				}
+				l.backoff()
+			}
+		}
+		if l.stream == nil { // the audio until it reopens is not recognised, but its time passes
+			l.pass(pcm)
+			return nil
 		}
 	}
 	if err := l.stream.Send(send); err != nil {
-		return err
+		if !l.KeepStream {
+			return err
+		}
+		l.lose() // its process is gone
+		l.pass(pcm)
+		return nil
 	}
 	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)
-	l.drainEvents()
+	if l.drainEvents() && l.KeepStream {
+		l.lose()
+	}
 	speaking, silence := l.Speech.Push(pcm)
 	if l.committer.Live() == "" {
 		if speaking && !l.wasSpeaking {
@@ -233,12 +258,14 @@ func (l *Live) rotate(ctx context.Context, immediate, commitFinal bool) error {
 	return nil
 }
 
-func (l *Live) drainEvents() {
+// drainEvents handles the stream's events so far; true when it ended by
+// itself (an error, or the process exited).
+func (l *Live) drainEvents() bool {
 	for {
 		select {
 		case ev, ok := <-l.stream.Events():
 			if !ok {
-				return
+				return true
 			}
 			switch ev.Kind {
 			case asr.EventPartial:
@@ -248,15 +275,40 @@ func (l *Live) drainEvents() {
 				}
 				l.lastPartial = l.Clock()
 				l.gotPartial = true
+				l.ended = 0
 			case asr.EventPiece:
 				l.piece(ev.Text, l.streamAt+ev.Result.Duration, ev.Result.Segments)
+				l.ended = 0
 			case asr.EventFinal, asr.EventError:
-				return
+				return true
 			}
 		default:
-			return
+			return false
 		}
 	}
+}
+
+// lose lets go of a kept stream that ended by itself, its open sentence
+// unsaid, and reopens it at a later Push.
+func (l *Live) lose() {
+	l.stream.Close()
+	l.stream = nil
+	l.committer.committed, l.committer.cumulative = "", ""
+	l.liveSpeaker = ""
+	l.reopen = true
+	l.backoff()
+}
+
+// backoff sets when a kept stream is reopened next.
+func (l *Live) backoff() {
+	l.reopenAt = l.Clock().Add(min(reopenMax, reopenFirst<<min(l.ended, 5)))
+	l.ended++
+}
+
+// pass lets the time of audio no stream got pass.
+func (l *Live) pass(pcm []byte) {
+	l.timeline += pcmDuration(pcm)
+	l.Speech.Push(pcm)
 }
 
 func (l *Live) stalePartial(speaking bool) bool {

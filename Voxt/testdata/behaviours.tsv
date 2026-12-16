@@ -232,6 +232,7 @@ Power-saving meeting mode keeps the merged stream when a track is lost	L	TestLos
 Power-saving meeting mode keeps the merged stream when a track is lost	L	TestReconnectedSystemAudioRejoinsTheMergedStream	none
 Power-saving meeting mode keeps the merged stream when a track is lost	L	TestMixerGoesOnAtOnceWithoutALostTrack	none
 Power-saving meeting mode ends the merged stream once when a pause and the end overlap	L	TestPauseAndFinishEndTheMergedStreamOnce	none
+Power-saving meeting mode reopens the merged stream after voxtnew-ane exits	L	TestLiveReopensAKeptStreamThatEnded	The open sentence when it exits is lost; the final pass has it unless Keep the live transcript is on
 Power-saving meeting mode keeps the merged stream across modes	L	TestMixerOnlyWaitsForTheModesTracks	none
 Power-saving meeting mode keeps the merged stream across modes	L	TestMixerDropsATrackTheModeStops	none
 Power-saving meeting mode keeps the merged stream across modes	L	TestLiveTellsAReopenedStreamItsChannels	none
