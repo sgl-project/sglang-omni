@@ -391,7 +391,13 @@ def test_only_a_leading_supplement_forwards_the_current_words_once() -> None:
     talk = with_earlier_result().user("Write these notes in English")
     assert not talk.sent and "answer_task" not in talk.withheld
     update = ANSWER.model_copy(
-        update={"arguments": {"kind": "supplement", "text": "wrong"}}
+        update={
+            "arguments": {
+                "kind": "supplement",
+                "text": "wrong",
+                "task_words": ["Write these notes in English"],
+            }
+        }
     )
     talk.model(update, update.model_copy(update={"id": "repeat"}))
     assert talk.sent == [
@@ -412,7 +418,9 @@ def test_recall_does_not_answer_a_question_arriving_mid_reply() -> None:
     assert not talk.sent and "Which language?" in talk.prompt
     talk.model(say("Which language?"))
     talk.user("English").model(
-        ANSWER.model_copy(update={"arguments": {"kind": "answer"}})
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "answer", "task_words": ["English"]}}
+        )
     )
     assert talk.sent == [
         {"type": "answer", "id": "t1", "question": "q2", "text": "English"}
@@ -429,7 +437,9 @@ def test_only_an_explicit_update_can_cross_a_new_question(kind: str) -> None:
     talk.take(
         news({"type": "ask", "id": "t1", "question": "q2", "text": "Which language?"})
     )
-    talk.model(ANSWER.model_copy(update={"arguments": {"kind": kind}}))
+    talk.model(
+        ANSWER.model_copy(update={"arguments": {"kind": kind, "task_words": [words]}})
+    )
     expected = [{"type": "supplement", "id": "t1", "question": "q2", "text": words}]
     assert talk.sent == (expected if kind == "supplement" else [])
     talk.model(say("OK"))
@@ -444,6 +454,187 @@ def test_an_update_cannot_switch_to_another_task() -> None:
     )
     talk.model(ANSWER.model_copy(update={"arguments": {"kind": "supplement"}}))
     assert not talk.sent
+
+
+@pytest.mark.parametrize(
+    "message,parts,expected",
+    [
+        (
+            "只留两列，第一项呢？另外，用英文写。",
+            ["只留两列", "用英文写"],
+            "只留两列\n用英文写。",
+        ),
+        (
+            "第一项呢？不要删原表，只隐藏。",
+            ["不要删原表，只隐藏。"],
+            "不要删原表，只隐藏。",
+        ),
+        (
+            "上一项有几行？第二项只保留两列。",
+            ["第二项只保留两列"],
+            "第二项只保留两列。",
+        ),
+        (
+            "Keep two columns. What was the earlier result?",
+            ["Keep two columns."],
+            "Keep two columns.",
+        ),
+        (
+            "只留两列，第一张表呢？再按日期排序。",
+            ["只留两列", "再按日期排序。"],
+            "只留两列\n再按日期排序。",
+        ),
+    ],
+)
+def test_recall_and_changes_in_one_turn(message, parts, expected):
+    """A recall used to ride along with a change to the active task."""
+    talk = with_earlier_result().user(message)
+    change = ANSWER.model_copy(
+        update={"arguments": {"kind": "supplement", "task_words": parts}}
+    )
+    talk.model(change, change.model_copy(update={"id": "duplicate"}))
+    assert talk.sent == [{"type": "say", "id": "t1", "text": expected}]
+    prompt = next(chunk for chunk in talk.outputs if chunk.format == MESSAGES)
+    assert any("earlier" in m.content for m in messages_of(prompt) if m.role == "tool")
+    talk.model(say(DONE["text"]))
+    assert not talk.sent and talk.prompt is None
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        None,
+        [],
+        [""],
+        "English",
+        ["French"],
+        ["English", "English"],
+        ["English", "Use"],
+        [3],
+    ],
+)
+def test_an_unverified_selection_cannot_forward_the_whole_turn(parts):
+    """Missing, invented and reordered words must not turn a recall into an instruction."""
+    talk = with_earlier_result().user("How did the first task end? Use English")
+    talk.model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": parts}}
+        )
+    )
+    assert not talk.sent and "answer_task" in talk.withheld
+    assert "not sent" in talk.prompt
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["删原表，只隐藏。"],
+        ["只隐藏。"],
+        ["不要删原表"],
+        ["不要删原表，只隐藏。", "只隐藏。"],
+        ["第一项呢？不要删原表，只隐藏。"],
+        ["第一项呢"],
+    ],
+)
+def test_a_mixed_reply_cannot_drop_a_condition_or_send_the_old_question(parts):
+    talk = with_earlier_result().user("第一项呢？不要删原表，只隐藏。")
+    talk.model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": parts}}
+        )
+    )
+    assert not talk.sent and "not sent" in talk.prompt
+
+
+@pytest.mark.parametrize("arrival", ["before", "during"])
+def test_mixed_update_stays_with_its_question(arrival):
+    talk = with_earlier_result()
+    question = news(
+        {"type": "ask", "id": "t1", "question": "q2", "text": "Which city?"}
+    )
+    if arrival == "before":
+        talk.take(question).model(say("Which city?"))
+    else:
+        pass
+    talk.user("第一项结果呢？用英文写。")
+    if arrival == "during":
+        talk.take(question)
+    else:
+        pass
+    talk.model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": ["用英文写。"]}}
+        )
+    )
+    assert talk.sent == [
+        {"type": "supplement", "id": "t1", "question": "q2", "text": "用英文写。"}
+    ]
+    talk.model(say(DONE["text"]))
+    if arrival == "during":
+        talk.model(say("Which city?"))
+    else:
+        pass
+    talk.user("杭州，第一项还有什么？").model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "answer", "task_words": ["杭州"]}}
+        )
+    )
+    assert talk.sent == [
+        {"type": "answer", "id": "t1", "question": "q2", "text": "杭州"}
+    ]
+    assert talk.prompt and "earlier" in talk.prompt
+    talk.model(say("That's all."))
+    assert not talk.sent and talk.prompt is None
+
+
+def test_a_queued_change_leaves_the_actual_question_for_speech() -> None:
+    talk = with_earlier_result()
+    question = {"type": "ask", "id": "t1", "question": "q2", "text": "Language?"}
+    talk.take(news(question)).model(say("Language?"))
+    talk.user("第一张表有多少行？另外，第二张表只留前两列。")
+    talk.model(
+        ANSWER.model_copy(
+            update={
+                "arguments": {
+                    "kind": "supplement",
+                    "task_words": ["第二张表只留前两列"],
+                }
+            }
+        )
+    )
+    assert talk.sent == [
+        {
+            "type": "supplement",
+            "id": "t1",
+            "text": "第二张表只留前两列。",
+            "question": "q2",
+        }
+    ]
+    prompt = next(chunk for chunk in talk.outputs if chunk.format == MESSAGES)
+    result = json.loads(messages_of(prompt)[-1].content)
+    assert result["earlier question"] == "第一张表有多少行？"
+    assert "第二张表" not in result["say now"]
+    assert "answer_task" in talk.withheld
+    talk.model(say(DONE["text"]))
+    assert not talk.sent and talk.prompt is None
+
+
+def test_a_trailing_question_cannot_hide_a_second_change() -> None:
+    assert dialog.selected_task_words(
+        "保留标题，按日期排序。第一项呢？", ["保留标题"]
+    ) == ("", "")
+
+
+def test_mixed_turn_already_spoken_does_not_request_another_reading():
+    talk = with_earlier_result().user("What was the first result? Keep two columns.")
+    update = ANSWER.model_copy(
+        update={
+            "arguments": {"kind": "supplement", "task_words": ["Keep two columns."]}
+        }
+    )
+    talk.model(update, say(DONE["text"]))
+    assert talk.sent == [{"type": "say", "id": "t1", "text": "Keep two columns."}]
+    assert talk.spoken == [DONE["text"]] and talk.prompt is None
 
 
 def test_review_readback_cannot_acknowledge_an_earlier_result() -> None:

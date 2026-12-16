@@ -141,7 +141,7 @@ session_nodes:
           required:
             - task
       - name: answer_task
-        description: Choose an action for a pending question. Without a question, use supplement only for an explicit change to the current task. Answer questions about earlier work directly with tts_start.
+        description: Choose an action for a pending question. Without a question, use supplement only for an explicit change to the current task. When the user also asks about earlier work, submit only the current change or answer first, then speak about earlier work.
         parameters:
           type: object
           properties:
@@ -149,7 +149,11 @@ session_nodes:
               type: string
               enum: [answer, supplement, wait, stop]
               description: "answer resolves the question or delegates the choice. supplement adds a requirement without answering. wait keeps the question open. stop cancels the task."
-          required: [kind]
+            task_words:
+              type: array
+              items: {type: string}
+              description: "For answer or supplement, quote only the user's current-task words verbatim, in order. Exclude questions about other work. Keep all conditions and negations. For wait or stop return an empty list."
+          required: [kind, task_words]
       - name: stop_task
         description: Stop the running task because the user just told you to stop or cancel it.
         parameters:

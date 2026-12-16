@@ -325,6 +325,77 @@ def joined(earlier: str, text: str) -> str:
     return text if earlier in ("", text) else f"{earlier}\n{text}"
 
 
+TASK_WORDS_NOTE = (
+    "同时要求停止当前任务时，优先停止，选 stop，绝不能把停止当成补充。"
+    "只有追问旧结果时，绝不把它当成当前任务的回答或补充。"
+    "如果同一句还补充当前任务或回答当前问题，先调用 answer_task，再口头回答旧结果。"
+    "task_words 按原顺序逐字摘录当前任务的完整要求或答案，包含连接词、否定、条件和所有修改，不改写。"
+    "只去掉追问旧结果的部分。追问在中间时，前后两段分别摘录。"
+    "例如“昨天的结果呢？另外，新稿不要删标题。”只摘录“另外，新稿不要删标题。”"
+)
+
+
+def selected_task_words(text: str, parts: object) -> tuple[str, str]:
+    """Split this turn into ordered, verbatim task clauses and the question left to answer."""
+    if not isinstance(parts, list) or not parts:
+        return "", ""
+    else:
+        cursor = 0
+        selected = []
+        gaps = []
+    separators = " ，,。.!！;；\n"
+    for part in parts:
+        if not isinstance(part, str) or not any(c.isalnum() for c in part):
+            return "", ""
+        else:
+            quote = part.strip()
+            start = text.find(quote, cursor)
+        if start < 0:
+            return "", ""
+        else:
+            gaps.append(text[cursor:start])
+            cursor = start + len(quote)
+        if re.search(r"[?？]", quote):
+            # A single choice may itself be a question, e.g. "How about Friday?"
+            if (
+                len(parts) == 1
+                and quote == text
+                and not re.search(r"[?？].*\w|[，,。!！;；].*[?？]", text, re.S)
+            ):
+                return text, ""
+            else:
+                return "", ""
+        elif (
+            cursor < len(text)
+            and quote[-1] not in separators
+            and text[cursor] not in separators
+        ):
+            return "", ""
+        else:
+            selected.append(text[start:cursor])
+    tail = text[cursor:]
+    if not tail.strip(separators):
+        selected[-1] += tail
+    else:
+        gaps.append(tail)
+    questions = []
+    for gap in gaps:
+        # The model can omit a discourse marker, but not a separate condition.
+        gap = re.sub(
+            r"(?:^|(?<=[?？]))\s*(?:另外|对了|还有|also|and)\s*$",
+            "",
+            gap.strip(separators),
+            flags=re.I,
+        )
+        if not gap:
+            continue
+        elif not gap.endswith(("?", "？")) or re.search(r"[。!！;；]|\.\s", gap):
+            return "", ""
+        else:
+            questions.append(gap)
+    return "\n".join(selected), "\n".join(questions)
+
+
 @dataclass(kw_only=True)
 class TaskQuestion:
     text: str
@@ -998,7 +1069,8 @@ class Dialog(StreamComponent):
         elif spoken is None:
             # An answer needs no spoken confirmation. A stop waits for the computer.
             self.should_follow_up = self.tasks.stop_entry is None and (
-                self.config.answer_task_tool not in names
+                self.should_follow_up
+                or self.config.answer_task_tool not in names
                 or (
                     self.config.classify_task_replies
                     and self.tasks.running is not None
@@ -1010,6 +1082,7 @@ class Dialog(StreamComponent):
             )
             self.end_silent_inference()
         else:
+            self.should_follow_up = False
             self.speak(spoken, is_truncated)
 
     def announce_turn(self) -> None:
@@ -1356,74 +1429,81 @@ class Dialog(StreamComponent):
             answer = {"status": "failed", "error": "not possible in this reply"}
         elif self.is_stop(call):
             answer = self.stop_task()
-        elif (
-            call.name == self.config.answer_task_tool
-            and self.tasks.running is not None
-            and self.tasks.running.pending_update
-        ):
-            task = self.tasks.running
-            if (
-                isinstance(call.arguments, dict)
-                and call.arguments.get("kind") == "supplement"
-            ):
-                if task.question is None:
-                    self.call_task("say", task.id, text=task.pending_update)
-                    task.is_due = False
-                else:
-                    self.call_task(
-                        "supplement",
-                        task.id,
-                        question=task.question.question_id,
-                        text=task.pending_update,
-                    )
-                answer = {
-                    "status": "sent",
-                    "say now": "Briefly acknowledge the change.",
-                }
-            else:
-                answer = {
-                    "status": "not sent",
-                    "say now": "Answer from the conversation.",
-                }
-            self.tasks.may_act = False
         elif call.name == self.config.answer_task_tool:
             task = self.tasks.running
-            assert task is not None and task.question is not None
-            question = task.question
+            assert task is not None
             args = call.arguments if isinstance(call.arguments, dict) else {}
             kind = args.get("kind") if self.config.classify_task_replies else "answer"
-            if kind not in ("answer", "supplement", "wait"):
-                answer = {
-                    "status": "failed",
-                    "error": "Choose answer, supplement, wait or stop.",
-                }
-            else:
-                if kind == "wait":
-                    answer = {
-                        "status": "waiting",
-                        "say now": "Reply to the user. Leave the task question open.",
-                    }
-                else:
-                    fields = (
-                        {"question": question.question_id}
-                        if question.question_id
-                        else {}
-                    )
-                    self.call_task(kind, task.id, text=question.user_reply, **fields)
-                    if kind == "answer":
-                        task.question = None
-                        answer = {"status": "sent"}
-                    else:
-                        answer = {
-                            "status": "waiting",
-                            "say now": "Briefly acknowledge the change. Do not repeat the question.",
-                        }
-                question.user_reply = ""
-                self.tasks.may_act = False
+            answer = self.reply_to_task(task, kind, args.get("task_words"))
         else:
             answer = self.start_task(call)
         self.messages.append(tool_message(call.id, answer))
         return True
+
+    def reply_to_task(self, task: Task, kind: object, parts: object) -> dict[str, str]:
+        # A question arriving during classification can accept a supplement,
+        # but these words were spoken before it and cannot answer it.
+        question = task.question
+        if task.pending_update:
+            text = task.pending_update
+            if kind != "supplement":
+                kind = "wait"
+            else:
+                pass
+        elif question is not None:
+            text = question.user_reply
+        else:
+            raise AssertionError("No user words available for this task")
+        if kind not in ("answer", "supplement", "wait"):
+            return {
+                "status": "failed",
+                "error": "Choose answer, supplement, wait or stop.",
+            }
+        else:
+            self.tasks.may_act = False
+            if question is not None:
+                question.user_reply = ""
+            else:
+                pass
+        if kind == "wait":
+            return {
+                "status": "waiting",
+                "say now": "Reply to the user. Leave any task question open.",
+            }
+        elif self.tasks.has_prior_result and self.config.classify_task_replies:
+            words, earlier = selected_task_words(text, parts)
+        else:
+            words, earlier = text, ""
+        if not words:
+            return {
+                "status": "not sent",
+                "say now": "Ask the user to repeat just the change or answer for the current task. Nothing was sent.",
+            }
+        elif question is None:
+            self.call_task("say", task.id, text=words)
+            task.is_due = False
+        else:
+            fields = {"question": question.question_id} if question.question_id else {}
+            self.call_task(kind, task.id, text=words, **fields)
+            if kind == "answer":
+                task.question = None
+            else:
+                pass
+        if earlier:
+            # A generic acknowledgement can leave the spoken half of a mixed turn unanswered.
+            self.should_follow_up = True
+            return {
+                "status": "sent",
+                "earlier question": earlier,
+                "say now": "Answer the earlier question from the conversation once. Do not repeat or acknowledge the current request.",
+            }
+        elif kind == "answer":
+            return {"status": "sent"}
+        else:
+            return {
+                "status": "waiting" if question else "sent",
+                "say now": "Briefly acknowledge the change. Do not repeat the question.",
+            }
 
     def start_task(self, call: ToolCall) -> dict[str, str | bool]:
         talk = self.tasks
@@ -1765,6 +1845,7 @@ class Dialog(StreamComponent):
                     "只是让你稍等、闲聊、追问其他任务的结果、反问、要求先看内容或比较选项，还没做决定，选 wait。"
                     "用户给出选择、偏好、范围或让你决定，选 answer。用问句表达选择或同时补充要求也算。"
                     "没回答问题，只要求增删或修改任务内容，选 supplement。拿不准就选 wait。"
+                    + (TASK_WORDS_NOTE if self.tasks.has_prior_result else "")
                 )
             else:
                 pass
@@ -1784,6 +1865,7 @@ class Dialog(StreamComponent):
                 "For questions about earlier work, answer from the conversation once. For questions about current progress, use the last update. "
                 f"Only for an explicit change to the current task, call {self.config.answer_task_tool} first with kind supplement to send the user's exact words. "
                 f"To cancel this task call {self.config.stop_task_tool}. If unsure which task the user means, ask without forwarding."
+                + TASK_WORDS_NOTE
             )
         else:
             # Profiles without an answer tool forward replies directly.
