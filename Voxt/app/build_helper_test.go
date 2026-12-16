@@ -84,9 +84,8 @@ echo ane > "$FAKE_SWIFT_PRODUCTS/voxtnew-ane"
 				}
 			}
 			outDir := filepath.Join(root, "staged")
-			command := exec.Command("bash", filepath.Join(root, "scripts/build-helper.sh"), "--out", outDir)
-			command.Env = append(os.Environ(),
-				"PATH="+fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			command := shellWithFakeBin("bash", fakeBinDir, filepath.Join(root, "scripts/build-helper.sh"), "--out", outDir)
+			command.Env = append(command.Env,
 				"FAKE_SWIFT_PRODUCTS="+productDir,
 				"FAKE_CODESIGN_LOG="+codesignLogPath,
 				"FAKE_SWIFT_LOG="+swiftLogPath)
@@ -112,8 +111,13 @@ echo ane > "$FAKE_SWIFT_PRODUCTS/voxtnew-ane"
 			if err != nil {
 				t.Fatalf("codesign did not run: %v\n%s", err, output)
 			}
+			stagedDirOut, err := exec.Command("bash", "-c", "cd \"$1\" && pwd", "bash", outDir).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stagedDir := strings.TrimSpace(string(stagedDirOut))
 			for _, name := range []string{"voxtnew-helper", "voxtnew-ane"} {
-				if !strings.Contains(string(codesignLog), filepath.Join(outDir, name)) {
+				if !strings.Contains(string(codesignLog), stagedDir+"/"+name) {
 					t.Fatalf("codesign did not sign the staged %s:\n%s", name, codesignLog)
 				}
 			}

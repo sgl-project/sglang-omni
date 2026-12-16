@@ -130,3 +130,16 @@ func (m *Manager) startCaptionState(req StartRequest) {
 		m.initTranslator()
 	}
 }
+
+// startCaptionWork starts meeting id's caption worker and its diagnostics
+// log when req asks for captions.
+func (m *Manager) startCaptionWork(ctx context.Context, req StartRequest, id string) error {
+	if req.CaptionTarget == "" {
+		return nil
+	}
+	if err := m.startCaptions(ctx); err != nil {
+		return err
+	}
+	go m.logCaptionDiag(ctx, id)
+	return nil
+}
