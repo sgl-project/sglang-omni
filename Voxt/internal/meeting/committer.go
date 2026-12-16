@@ -78,7 +78,8 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 		if cut := clauseEnd(tail); cut > 0 && strings.HasSuffix(cum, tail) {
 			seg := Segment{Text: strings.TrimSpace(tail[:cut]), Start: c.phraseStart, End: now}
 			c.committed = cum[:len(cum)-len(tail)+cut]
-			c.frozen = false
+			// The model may still reword the sentence just cut, as after a pause.
+			c.frozen = true
 			c.phraseStart = now
 			return seg, true
 		}
@@ -163,7 +164,8 @@ func uncommittedSuffix(cumulative, committed string) string {
 
 // clauseEnd is the offset just after s's last sentence end, else its last
 // clause break; 0 when there is none before the end of s. ASCII marks count
-// only before a space, so "3.5" and a partial's closing full stop do not.
+// only before a space, so "3.5" and a partial's closing full stop do not,
+// nor the full stop of an abbreviation ("Dr. Lee", "the U.S. market").
 func clauseEnd(s string) int {
 	var sentence, clause int
 	for i, r := range s {
@@ -173,6 +175,7 @@ func clauseEnd(s string) int {
 		}
 		spaced := s[end] == ' '
 		switch {
+		case r == '.' && spaced && abbreviation(s[:i]):
 		case strings.ContainsRune("。？！；", r), strings.ContainsRune(".?!;", r) && spaced:
 			sentence = end
 		case strings.ContainsRune("，、：", r), strings.ContainsRune(",:", r) && spaced:
@@ -183,6 +186,20 @@ func clauseEnd(s string) int {
 		return sentence
 	}
 	return clause
+}
+
+// abbreviation is whether the word that ends before a full stop is a
+// single letter ("U.S", "J") or a title.
+func abbreviation(before string) bool {
+	word := before[strings.LastIndexAny(before, " .")+1:]
+	if utf8.RuneCountInString(word) == 1 {
+		return unicode.IsLetter([]rune(word)[0])
+	}
+	switch strings.ToLower(word) {
+	case "dr", "mr", "mrs", "ms", "prof", "st", "vs":
+		return true
+	}
+	return false
 }
 
 func trimLeadPunct(s string) string {

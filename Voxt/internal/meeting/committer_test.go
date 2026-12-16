@@ -213,12 +213,32 @@ func TestCaptionCutsAtPunctuation(t *testing.T) {
 	}
 }
 
+// Review of #5312: after a cut at punctuation the model reworded the cut
+// sentence, and the next caption repeated it ("15 speakers. They come…").
+func TestCaptionCutThenReworded(t *testing.T) {
+	limit := 3 * time.Second
+	c := Committer{captionLimit: limit}
+	c.BeginPhrase(0)
+	c.Partial("We have fifteen speakers. They come from")
+	if seg, ok := c.Tick(limit, 0); !ok || seg.Text != "We have fifteen speakers." {
+		t.Fatalf("first: got %q ok=%v", seg.Text, ok)
+	}
+	c.Partial("We have 15 speakers. They come from Asia and Europe. Next")
+	if seg, ok := c.Tick(2*limit, 0); !ok || seg.Text != "They come from Asia and Europe." {
+		t.Fatalf("second: got %q ok=%v", seg.Text, ok)
+	}
+}
+
 func TestClauseEnd(t *testing.T) {
 	for in, want := range map[string]string{
-		"它就是因为。所以我们，":     "它就是因为。",
-		"版本 3.5 很快，但是":    "版本 3.5 很快，",
-		"so I think the.": "",
-		"no marks at all": "",
+		"它就是因为。所以我们，":                      "它就是因为。",
+		"版本 3.5 很快，但是":                     "版本 3.5 很快，",
+		"so I think the.":                  "",
+		"I spoke to Dr. Lee about":         "",
+		"The U.S. market is growing, and":  "The U.S. market is growing,",
+		"Ask Mr. Smith. He knows, I think": "Ask Mr. Smith.",
+		"Plan B. That one":                 "",
+		"no marks at all":                  "",
 	} {
 		if got := in[:clauseEnd(in)]; got != want {
 			t.Errorf("clauseEnd(%q) = %q, want %q", in, got, want)
