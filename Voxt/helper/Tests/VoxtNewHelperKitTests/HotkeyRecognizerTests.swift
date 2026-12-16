@@ -119,6 +119,54 @@ final class HotkeyRecognizerTests: XCTestCase {
         XCTAssertEqual(run(c, [(0, 54, rcmd), (60, 54, 0)]), ["rc:trigger"])
     }
 
+    func testLongPressReleaseAfterBindingsChange() {
+        let hold = Binding(id: "transcribe/0", modifiers: [.command: .right], behavior: .longPress)
+        let changed = Binding(id: hold.id, modifiers: [.command: .left], behavior: .longPress)
+        let finish = Binding(id: "finish", modifiers: [:], key: 36, behavior: .tap)
+
+        for (bindings, expected) in [([hold], [Phase.up]), ([finish, hold], [.up]),
+                                     ([finish], []), ([finish, changed], [])] {
+            var r = HotkeyRecognizer(config: HotkeyConfig(bindings: [hold], longPressMs: 300))
+            _ = r.handle(.flagsChanged(keyCode: 54, flags: rcmd, t: 0))
+            XCTAssertEqual(r.tick(now: 300).map(\.phase), [.down])
+
+            r.configure(HotkeyConfig(bindings: bindings, active: true, generation: 1))
+            let release = r.handle(.flagsChanged(keyCode: 54, flags: 0, t: 800)).events
+            XCTAssertEqual(release.map(\.phase), expected)
+            if expected == [.up] {
+                XCTAssertEqual(release.first?.binding, hold.id)
+                XCTAssertEqual(release.first?.heldMs, 800)
+            }
+        }
+    }
+
+    func testKeyAndMouseLongPressReleaseAfterBindingsChange() {
+        let key = Binding(id: "transcribe/0", modifiers: [:], key: 9, behavior: .longPress)
+        let mouse = Binding(id: "translate/0", modifiers: [:], button: 2, behavior: .longPress)
+        let changedMouse = Binding(id: mouse.id, modifiers: [:], button: 4, behavior: .longPress)
+        let finish = Binding(id: "finish", modifiers: [:], key: 36, behavior: .tap)
+
+        for binding in [mouse, changedMouse] {
+            var r = HotkeyRecognizer(config: HotkeyConfig(bindings: [key, mouse]))
+            XCTAssertEqual(r.handle(.keyDown(keyCode: 9, flags: 0, isRepeat: false, t: 0)).events.map(\.phase), [.down])
+            XCTAssertEqual(r.handle(.mouseDown(button: 2, flags: 0, t: 10)).events.map(\.phase), [.down])
+            r.configure(HotkeyConfig(bindings: [finish, key, binding], active: true, generation: 1))
+
+            let keyUp = r.handle(.keyUp(keyCode: 9, flags: 0, t: 800))
+            XCTAssertTrue(keyUp.swallow)
+            XCTAssertEqual(keyUp.events.map(\.phase), [.up])
+            XCTAssertEqual(keyUp.events.first?.binding, key.id)
+            XCTAssertEqual(keyUp.events.first?.heldMs, 800)
+            let mouseUp = r.handle(.mouseUp(button: 2, t: 900))
+            XCTAssertTrue(mouseUp.swallow)
+            XCTAssertEqual(mouseUp.events.map(\.phase), binding == mouse ? [.up] : [])
+            if binding == mouse {
+                XCTAssertEqual(mouseUp.events.first?.binding, mouse.id)
+                XCTAssertEqual(mouseUp.events.first?.heldMs, 890)
+            }
+        }
+    }
+
     /// hotkey.configure requests run on their own tasks and can land out
     /// of order: an older configuration arriving last must change nothing.
     func testConfigureKeepsTheNewestGeneration() {
