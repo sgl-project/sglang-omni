@@ -385,3 +385,33 @@ func TestCaptionBandCollapsedShowsCaptions(t *testing.T) {
 		t.Fatalf("hovered collapsed band shows %q at %+v", tt.Texts(), model.Layout)
 	}
 }
+
+// Review of #5312: collapsed in Meeting mode, the band's Pause, End and
+// Expand fell outside it; with a short caption, Cancel meeting's dialog
+// lost its buttons. Each control is in the window, at its size.
+func TestCaptionBandKeepsItsButtonsInSight(t *testing.T) {
+	inside := func(tt *ui.Tester, model meetingOverlayModel, labels ...string) {
+		t.Helper()
+		for _, label := range labels {
+			r, ok := tt.Find(label)
+			if !ok || r.W == 0 || r.H == 0 || r.X+r.W > float32(model.Layout.Width) || r.Y+r.H > float32(model.Layout.Height) {
+				t.Errorf("%s at %+v in %dx%d", label, r, model.Layout.Width, model.Layout.Height)
+			}
+		}
+	}
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeMeeting, Presenting: true, Translate: "zh-Hans",
+		Captions: []meeting.Caption{{ID: "1", Text: "Short.", Translation: "短。"}}}
+	a.setMeetingOverlayCollapsed(true)
+	tt, model := hoverBand(a)
+	inside(tt, model, "Pause meeting", "End meeting", "Expand")
+	b, _, _ := newTestApp(t)
+	b.meetSnap = a.meetSnap
+	b.meetSnap.Mode = meeting.ModeRecording
+	b.setMeetingOverlayCollapsed(false)
+	b.requestMeetingDiscard()
+	model = b.meetingOverlayModel()
+	tt = ui.NewTester(b.meetingOverlayView, model.Layout.Width, model.Layout.Height)
+	frames(tt)
+	inside(tt, model, "Keep recording", "Cancel meeting")
+}

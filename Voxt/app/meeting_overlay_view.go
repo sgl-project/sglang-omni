@@ -114,6 +114,7 @@ const (
 	captionCompactW          = 440 // the collapsed controls fit above the text
 	captionMarkInset         = 10  // corner marks clear the band's rounded corner
 	captionBarH              = layout.CardHeadH + 4*captionLineGap
+	captionAbandonH          = 180 // Cancel meeting's dialog, its buttons in sight
 )
 
 // captionType is a band's type sizes and side margin; collapsed, the

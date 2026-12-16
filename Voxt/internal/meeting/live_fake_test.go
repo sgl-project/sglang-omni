@@ -16,11 +16,21 @@ type liveFakeStreamer struct {
 	partial string // partial text each Send reports; "" means "line"
 	endAll  bool   // every stream has ended as it opens
 	heard   string // the language each Final reports
+	refuse  bool   // every Open after the first fails
 }
 
 func (f *liveFakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true} }
 
 func (f *liveFakeStreamer) Open(_ context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	f.mu.Lock()
+	refused := f.refuse && len(f.streams) > 0
+	if refused {
+		f.reqs = append(f.reqs, req)
+	}
+	f.mu.Unlock()
+	if refused {
+		return nil, &asr.Error{Kind: asr.KindProtocol, Detail: "refused"}
+	}
 	s := &liveFakeStream{events: make(chan asr.Event, 8), partial: f.partial, heard: f.heard}
 	if f.endAll {
 		s.done = true

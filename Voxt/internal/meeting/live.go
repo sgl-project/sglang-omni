@@ -141,11 +141,20 @@ func (l *Live) PushStereo(ctx context.Context, stereo, mono []byte) error {
 }
 
 func (l *Live) push(ctx context.Context, send, pcm []byte) error {
+	// Before any reopen below: a stream down when the language changed
+	// reopens in the new one.
+	if l.LangNow != nil {
+		if lang := l.LangNow(); lang != l.Req.Lang {
+			l.Req.Lang = lang
+			l.rotateDue, l.langChanged = true, true
+		}
+	}
 	if l.stream == nil {
 		if !l.reopen {
 			return nil
 		}
-		if l.KeepStream || l.Clock().Before(l.reopenAt) {
+		// Captions wait between failed reopens too, and the audio's time passes.
+		if l.KeepStream || l.ReopenEnded || l.Clock().Before(l.reopenAt) {
 			if !l.reopenKept(ctx, pcm) { // live_keep.go
 				return nil
 			}
@@ -170,15 +179,11 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 				l.pass(pcm)
 				return err
 			}
-			return errors.Join(err, l.rotate(ctx, true, true))
+			rerr := l.rotate(ctx, true, true)
+			l.pass(pcm) // no stream heard this chunk; its time passes
+			return errors.Join(err, rerr)
 		}
 		return err
-	}
-	if l.LangNow != nil {
-		if lang := l.LangNow(); lang != l.Req.Lang {
-			l.Req.Lang = lang
-			l.rotateDue, l.langChanged = true, true
-		}
 	}
 	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)
@@ -385,7 +390,7 @@ func (l *Live) piece(text string, end time.Duration, speakers []asr.SpeakerSegme
 }
 
 func (l *Live) LiveText() string {
-	if l.Speech != nil && !l.Speech.SpokeSince(l.committer.phraseStart) {
+	if l.Speech != nil && !l.Speech.SpokeSince(l.committer.start()) {
 		return ""
 	}
 	return l.committer.Live()

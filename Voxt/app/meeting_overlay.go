@@ -184,7 +184,10 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 			}
 		} else {
 			// Align the text's visible strokes with the waveform and SVG centers.
-			cardHead(c, state.ModeTitle).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)
+			title := cardHead(c, state.ModeTitle).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)
+			if model.Captions { // the band is narrower: the title gives way, the buttons stay
+				title.Shrink(1).MinWidth(0).Ellipsis("…").Tooltip(state.ModeTitle)
+			}
 		}
 		if state.Paused {
 			cardNote(c, i18n.T("Paused")).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)

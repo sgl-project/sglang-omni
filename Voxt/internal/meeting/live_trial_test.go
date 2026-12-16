@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,5 +189,99 @@ func TestLiveOrdinaryMeetingKeepsItsEndedStream(t *testing.T) {
 	defer fs.mu.Unlock()
 	if len(fs.streams) != 1 {
 		t.Fatalf("an ordinary meeting opened %d streams", len(fs.streams))
+	}
+}
+
+// Review of #5312: a caption cut at a comma lost the rest of its sentence
+// once the speaker stopped, as if the rest were words over silence.
+func TestCaptionCutKeepsTheRestOfTheSentence(t *testing.T) {
+	for _, text := range []string{"我们周五发布，不是今天。", "We ship on Friday, not today."} {
+		fs := &liveFakeStreamer{partial: text}
+		clk := &tickingClock{t: time.Unix(0, 0)}
+		var got []string
+		live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil),
+			committer: Committer{captionLimit: 3 * time.Second}, OnCommit: func(s Segment) { got = append(got, s.Text) }}
+		ctx := context.Background()
+		if err := live.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		push := func(pcm func(time.Duration, int) []byte, n int) {
+			for range n {
+				clk.advance(100 * time.Millisecond)
+				if err := live.Push(ctx, pcm(100*time.Millisecond, 16000)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		push(speechPCM, 27)
+		push(silencePCM, 30)
+		if strings.Join(got, "") != strings.ReplaceAll(text, ", ", ",") && strings.Join(got, " ") != text {
+			t.Errorf("%q committed as %q", text, got)
+		}
+	}
+}
+
+// Review of #5312: once its stream ended, a server that refused every new
+// one got an Open at each chunk (90 in 10 s), and the audio's time stood still.
+func TestLiveWaitsWhileTheServerRefusesNewStreams(t *testing.T) {
+	fs := &liveFakeStreamer{refuse: true}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), ReopenEnded: true}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(time.Minute)
+	ended := fs.streams[0]
+	ended.mu.Lock()
+	ended.done = true
+	close(ended.events)
+	ended.mu.Unlock()
+	start := live.timeline
+	for range 100 {
+		clk.advance(100 * time.Millisecond)
+		_ = live.Push(ctx, speechPCM(100*time.Millisecond, 16000))
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if n := len(fs.reqs); n > 6 {
+		t.Fatalf("%d opens in 10 s of audio", n)
+	}
+	if got := live.timeline - start; got != 10*time.Second {
+		t.Fatalf("timeline moved %v, want 10s", got)
+	}
+}
+
+// Review of #5312: the language changed while the stream was down; the
+// first stream reopened in the old one.
+func TestLiveReopensInTheLanguageChosenWhileDown(t *testing.T) {
+	fs := &liveFakeStreamer{endAll: true}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	lang := "en"
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000, Lang: "en"}, Speech: NewSpeech(16000, nil),
+		ReopenEnded: true, LangNow: func() string { return lang }}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(100 * time.Millisecond)
+	_ = live.Push(ctx, speechPCM(100*time.Millisecond, 16000)) // ends at once: waits 1 s
+	fs.mu.Lock()
+	before := len(fs.reqs)
+	fs.mu.Unlock()
+	lang = "zh"
+	for range 30 {
+		clk.advance(100 * time.Millisecond)
+		_ = live.Push(ctx, speechPCM(100*time.Millisecond, 16000))
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.reqs) == before {
+		t.Fatal("no stream reopened")
+	}
+	for _, r := range fs.reqs[before:] {
+		if r.Lang != "zh" {
+			t.Fatalf("reopened with %+v after the change to zh", fs.reqs[before:])
+		}
 	}
 }

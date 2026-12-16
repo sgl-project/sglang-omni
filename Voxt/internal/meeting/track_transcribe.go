@@ -349,7 +349,7 @@ func (tr *trackTranscriber) updateLive(text string) {
 		return
 	}
 	if src == SourceSystem {
-		m.snap.LiveSystemStart = tr.timeBase + tr.live.committer.phraseStart
+		m.snap.LiveSystemStart = tr.timeBase + tr.live.committer.start()
 		m.snap.LiveSystemEnd = tr.timeBase + tr.live.timeline
 	}
 	live := map[Source]string{} // a new map: snapshots handed out keep theirs

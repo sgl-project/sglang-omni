@@ -22,6 +22,19 @@ type Committer struct {
 	phraseStart  time.Duration
 	captionLimit time.Duration
 	frozen       bool
+	// heardFrom: after a cut at punctuation (cut), the rest was heard from
+	// here, before phraseStart; its segment starts here, or a speaker who
+	// stopped right after the cut would lose it as words over silence.
+	heardFrom time.Duration
+	cut       bool
+}
+
+// start is where the uncommitted text was heard from.
+func (c *Committer) start() time.Duration {
+	if c.cut {
+		return c.heardFrom
+	}
+	return c.phraseStart
 }
 
 // Partial records the latest cumulative hypothesis from EventPartial.
@@ -53,7 +66,7 @@ func (c *Committer) Live() string {
 
 // BeginPhrase marks the timeline start of the current uncommitted phrase.
 func (c *Committer) BeginPhrase(at time.Duration) {
-	c.phraseStart = at
+	c.phraseStart, c.cut = at, false
 }
 
 // Tick commits at a pause or at the segment limit (8 s outside presentations).
@@ -76,10 +89,11 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 		// breath (a 12-15 trial cut "the first." off its sentence); the rest opens the next one.
 		cum := strings.TrimSpace(c.cumulative)
 		if cut := clauseEnd(tail); cut > 0 && strings.HasSuffix(cum, tail) {
-			seg := Segment{Text: strings.TrimSpace(tail[:cut]), Start: c.phraseStart, End: now}
+			seg := Segment{Text: strings.TrimSpace(tail[:cut]), Start: c.start(), End: now}
 			c.committed = cum[:len(cum)-len(tail)+cut]
 			// The model may still reword the sentence just cut, as after a pause.
 			c.frozen = true
+			c.heardFrom, c.cut = seg.Start, true
 			c.phraseStart = now
 			return seg, true
 		}
@@ -94,13 +108,13 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 	}
 	seg := Segment{
 		Text:  tail,
-		Start: c.phraseStart,
+		Start: c.start(),
 		End:   now,
 		Final: false,
 	}
 	c.committed = c.cumulative
 	c.frozen = paused && c.captionLimit > 0
-	c.phraseStart = now
+	c.phraseStart, c.cut = now, false
 	return seg, true
 }
 
@@ -117,12 +131,12 @@ func (c *Committer) Final(text string, now time.Duration) (Segment, bool) {
 	}
 	seg := Segment{
 		Text:  tail,
-		Start: c.phraseStart,
+		Start: c.start(),
 		End:   now,
 		Final: true,
 	}
 	c.committed = c.cumulative
-	c.phraseStart = now
+	c.phraseStart, c.cut = now, false
 	return seg, true
 }
 
@@ -134,7 +148,7 @@ func (c *Committer) Piece(text string, start, end time.Duration) (Segment, bool)
 	if !strings.HasPrefix(strings.TrimSpace(c.cumulative), strings.TrimSpace(text)) {
 		c.cumulative = text
 	}
-	c.phraseStart = end
+	c.phraseStart, c.cut = end, false
 	if tail == "" {
 		return Segment{}, false
 	}

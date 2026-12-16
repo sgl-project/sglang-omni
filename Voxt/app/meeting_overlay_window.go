@@ -66,6 +66,9 @@ func (a *app) rebuildMeetingOverlay() {
 		menu = meetingMenuEnd // End's bubble: the window makes room for it
 	}
 	a.meetOvModel = meetingOverlayLayoutModel(a.meetOvView, menu)
+	if a.meetOvUI.abandon && a.meetOvModel.Captions { // the band is shorter than Cancel's dialog
+		a.meetOvModel.Layout.Height = max(a.meetOvModel.Layout.Height, captionAbandonH)
+	}
 }
 
 func (a *app) meetingOverlayStyle(model meetingOverlayModel) meetingOverlayFaceStyle {
