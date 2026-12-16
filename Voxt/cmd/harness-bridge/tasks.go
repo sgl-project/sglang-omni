@@ -21,6 +21,7 @@ type tasks struct {
 	cfg harness.Config
 
 	mu      sync.Mutex
+	closed  bool // explicit bridge shutdown, never a temporary disconnect
 	talks   map[string]*talk
 	all     map[string]*task
 	order   []string
@@ -68,6 +69,9 @@ func newTasks(cfg harness.Config) *tasks {
 func (t *tasks) take(o order) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.closed {
+		return
+	}
 	defer t.touch()
 	one := t.all[o.ID]
 	queued := one != nil && o.Type != "answer" && slices.ContainsFunc(one.talk.next, o.same)
@@ -247,7 +251,7 @@ func (t *tasks) open(cfg harness.Config) *talk {
 				return
 			}
 			t.mu.Lock()
-			if one.now != nil && one.now.pending == nil {
+			if !t.closed && one.now != nil && one.now.pending == nil {
 				t.follow(one, one.dsh.Snapshot())
 			}
 			t.mu.Unlock()
@@ -490,6 +494,9 @@ func (t *tasks) setLink(out chan<- news) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	was := t.out != nil
+	if t.closed {
+		return was
+	}
 	t.out = out
 	if t.cfg.Approve && out != nil {
 		t.send(news{Type: "review_mode"})
@@ -552,10 +559,23 @@ func (t *tasks) state() (any, <-chan struct{}) {
 
 func (t *tasks) close() {
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return
+	}
+	t.closed, t.out = true, nil
 	var all sync.WaitGroup
 	for _, one := range t.talks {
+		// A late snapshot must not start a queued turn after Session.Close.
+		close(one.over)
+		one.next = nil
+		if one.now != nil {
+			one.now.Review, one.now.pending = nil, nil
+			one.now = nil
+		}
 		all.Go(one.dsh.Close)
 	}
+	t.touch()
 	t.mu.Unlock()
 	all.Wait()
 }

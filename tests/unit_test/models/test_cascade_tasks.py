@@ -1114,16 +1114,38 @@ async def test_a_task_the_computer_no_longer_knows_ends(port):
     node = Node(port)
     async with Computer(port) as computer:
         node.sends(**START_MESSAGE)
-        started = await computer.hears(confirms=False)
+        assert (await computer.hears(confirms=False))["type"] == "start"
     async with Computer(port) as computer:
-        # A start that may not have arrived goes first, so its task is known when asked about.
-        assert await computer.hears() == {k: started[k] for k in started if k != "mid"}
+        # The old process may already have acted before its receipt was lost.
         assert await computer.hears() == {"type": "running", "id": "t1"}
+        assert not task_link.LINK.unconfirmed
     async with Computer(port) as computer:
         assert await computer.hears() == {"type": "running", "id": "t1"}
         lost = {**DONE, "state": "failed"}
         await computer.says(**lost)
         assert await node.news() == lost
+    await node.close()
+
+
+@linked
+async def test_a_lost_start_receipt_does_not_drop_a_pending_stop(port):
+    node = Node(port)
+    async with Computer(port) as computer:
+        node.sends(**START_MESSAGE)
+        assert (await computer.hears(confirms=False))["type"] == "start"
+        node.sends(type="stop", id="t1")
+        stop = await computer.hears(confirms=False)
+        assert stop["type"] == "stop"
+    async with Computer(port) as computer:
+        assert await computer.hears(confirms=False) == stop
+        await computer.says(type="got", mid=stop["mid"])
+        assert await computer.hears() == {"type": "running", "id": "t1"}
+        await computer.says(**STOPPED)
+        assert (await computer.hears())["type"] == "ack"
+        report = await node.news()
+        if report["type"] == "stop_pending":
+            report = await node.news()
+        assert report == STOPPED
     await node.close()
 
 

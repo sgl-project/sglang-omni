@@ -3,7 +3,7 @@
 
 One server serves one user: the link and its tasks are shared by every session, so a session takes over what the one before it left. The port is open to this machine only; the computer reaches it over ssh.
 
-On reconnect, replay commands missing a got receipt and results missing an ack. When a command arrives too late, taken=false routes the user's words back to the dialog.
+On reconnect, query unattended starts, replay other commands missing a got receipt and resend results missing an ack. When a command arrives too late, taken=false routes the user's words back to the dialog.
 """
 
 import asyncio
@@ -116,9 +116,12 @@ class Link:
             before.transport.abort()
         else:
             pass
-        # Reuse message IDs so the computer can discard duplicates.
-        for _, message in list(self.unconfirmed.values()):
-            await self.transmit(message)
+        # A restarted bridge has lost its receipt cache. Probe unattended starts below.
+        for mid, (_, message) in list(self.unconfirmed.items()):
+            if message["type"] == "start":
+                self.unconfirmed.pop(mid, None)
+            else:
+                await self.transmit(message)
         # A computer that was restarted answers with an end for a task it does not know.
         for task in list(self.tasks.values()):
             if task.end is None:
