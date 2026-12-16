@@ -168,6 +168,9 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 			width = state.Frame.W
 		}
 		height := max(captionBandHeight(state.Rows, width), state.CaptionFloor)
+		if problem { // the hover bar spells the warning out under itself
+			height = max(height, layout.CardHeadH+meetingOvProblemH+2*captionPadY)
+		}
 		if menu != meetingMenuNone && menu != meetingMenuEnd {
 			height = layout.CardHeadH + captionLineGap*4 + menuHeight(menu, state) + 2*captionPadY
 		}

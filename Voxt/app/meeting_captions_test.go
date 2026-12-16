@@ -241,3 +241,23 @@ func TestCaptionBandDoesNotShrink(t *testing.T) {
 		t.Fatalf("the next meeting kept the last one's height %d", got)
 	}
 }
+
+// Before the first caption the band is short; a warning shown on hover
+// still fits in it.
+func TestCaptionBandFitsItsWarning(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true}
+	a.syncMeetingOverlay()
+	model := a.meetingOverlayModel()
+	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
+	frames(tt)
+	tt.Move(float32(model.Layout.Width)/2, float32(model.Layout.Height)/2)
+	frames(tt)
+	r, ok := tt.Find("Captions hear only system audio, not the microphone.")
+	if !ok {
+		t.Fatalf("no warning on hover: %q", tt.Texts())
+	}
+	if bottom := r.Y + r.H; bottom > float32(model.Layout.Height-layout.Pad) {
+		t.Fatalf("warning ends at %v, past the band's %d", bottom, model.Layout.Height-layout.Pad)
+	}
+}
