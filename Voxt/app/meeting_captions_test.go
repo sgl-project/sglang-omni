@@ -261,3 +261,23 @@ func TestCaptionBandFitsItsWarning(t *testing.T) {
 		t.Fatalf("warning ends at %v, past the band's %d", bottom, model.Layout.Height-layout.Pad)
 	}
 }
+
+// A paused talk keeps its last caption up, marked Paused.
+func TestCaptionBandSaysPaused(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StatePaused, Mode: meeting.ModeRecording, Presenting: true,
+		Captions: []meeting.Caption{{ID: "1", Text: "Welcome.", Translation: "欢迎。"}}}
+	a.syncMeetingOverlay()
+	model := a.meetingOverlayModel()
+	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
+	frames(tt)
+	if !tt.HasText("Paused") || !tt.HasText("Welcome.") {
+		t.Fatalf("paused band shows %q", tt.Texts())
+	}
+	a.meetSnap.State = meeting.StateRecording
+	a.syncMeetingOverlay()
+	frames(tt)
+	if tt.HasText("Paused") {
+		t.Fatal("Paused while recording")
+	}
+}
