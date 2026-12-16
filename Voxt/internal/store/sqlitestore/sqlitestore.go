@@ -25,7 +25,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -150,15 +149,11 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, fmt.Errorf("sqlitestore: %s has schema version %d, newer than this app's %d: %w", path, v, latest, core.ErrUnsupported)
 	}
 	if v < latest && v > 0 {
-		// Close first, so the WAL is checkpointed into the file we copy.
-		if err := db.Close(); err != nil {
-			return nil, err
-		}
-		if err := copyFile(path, fmt.Sprintf("%s.bak-%d", path, v)); err != nil {
+		// Another connection may hold a WAL reader across this upgrade.
+		// Closing just our handle cannot guarantee a checkpoint.
+		if err := backupBeforeMigration(ctx, path, v); err != nil {
+			db.Close()
 			return nil, fmt.Errorf("sqlitestore: backup before migrating: %w", err)
-		}
-		if db, err = openDB(ctx, path); err != nil {
-			return nil, err
 		}
 	}
 	for _, m := range migrations[v:] {
@@ -204,32 +199,6 @@ func userVersion(ctx context.Context, db *sqlite.DB) (int, error) {
 		return 0, errors.New("sqlitestore: no user_version")
 	}
 	return int(asInt(rows.Values[0][0])), nil
-}
-
-// copyFile copies src to dst through a temporary file, synced before the rename.
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	tmp := dst + ".tmp"
-	out, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	if err == nil {
-		err = out.Sync()
-	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dst)
 }
 
 // Path is the database file.
