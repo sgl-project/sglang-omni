@@ -345,6 +345,9 @@ func (host *meetingDemoHost) meetingReprocessSpeech(id string) {
 	host.record("meetingReprocessSpeech %s", id)
 }
 func (host *meetingDemoHost) meetingCorrect(id string) { host.record("meetingCorrect %s", id) }
+func (host *meetingDemoHost) meetingFillSpeakers(id string) {
+	host.record("meetingFillSpeakers %s", id)
+}
 func (host *meetingDemoHost) showMeetingInFinder(id string) {
 	host.record("showMeetingInFinder %s", id)
 }

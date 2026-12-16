@@ -16,14 +16,15 @@ import (
 // VoiceModel contains only verified model weights. Each call starts a new
 // encoder and builds a new set of voices; no meeting data survives in it.
 type VoiceModel struct {
-	consent context.Context
-	revoke  context.CancelFunc
-	encode  func(context.Context, [][]byte) ([]voiceVector, error)
+	independentChinese bool
+	consent            context.Context
+	revoke             context.CancelFunc
+	encode             func(context.Context, [][]byte) ([]voiceVector, error)
 }
 
 // OpenVoiceModel accepts the same 3D-Speaker export as audio/speaker_embedding.py.
 // Pass exactly the bytes checked here, not a path that can change later.
-func OpenVoiceModel(helper, path string) (*VoiceModel, error) {
+func OpenVoiceModel(helper, path string, independentChinese bool) (*VoiceModel, error) {
 	const size = 28281164
 	const digest = "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2"
 	if _, err := exec.LookPath(helper); err != nil {
@@ -38,12 +39,14 @@ func OpenVoiceModel(helper, path string) (*VoiceModel, error) {
 		return nil, err
 	}
 	defer f.Close()
-	model, err := io.ReadAll(io.LimitReader(f, size+1))
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(model)) != digest {
+	model := make([]byte, size+1)
+	n, err := io.ReadFull(f, model)
+	model = model[:n]
+	if err != io.ErrUnexpectedEOF || n != size || fmt.Sprintf("%x", sha256.Sum256(model)) != digest {
 		return nil, errors.New("unexpected voice model checksum")
 	}
 	consent, revoke := context.WithCancel(context.Background())
-	return &VoiceModel{consent, revoke, func(ctx context.Context, groups [][]byte) ([]voiceVector, error) {
+	return &VoiceModel{independentChinese: independentChinese, consent: consent, revoke: revoke, encode: func(ctx context.Context, groups [][]byte) ([]voiceVector, error) {
 		return encodeVoices(ctx, helper, model, groups)
 	}}, nil
 }

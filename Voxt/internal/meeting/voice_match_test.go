@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,8 +22,8 @@ func TestVoiceAssignmentIsOneToOne(t *testing.T) {
 	// Voice 1 can use either center, voice 2 can use only the first.
 	centers := []voiceVector{{1}, {0, 1}}
 	local := []voiceVector{{0.8, 0.6 + 0.01}, {1}}
-	got := assignVoices(local, centers)
-	if got != [8]int{2, 1} || assignVoices(local, centers[:1]) != [8]int{0, 1} {
+	got := assignVoices(local, centers, nil)
+	if !slices.Equal(got, []int{2, 1}) || !slices.Equal(assignVoices(local, centers[:1], nil), []int{0, 1}) {
 		t.Fatalf("wrong global assignment: %v", got)
 	}
 }
@@ -32,9 +33,9 @@ func TestVoiceMatchingBoundaries(t *testing.T) {
 		{Source: SourceMic, Speaker: "me", End: 10 * time.Second},
 		{Source: SourceSystem, Speaker: "s1", End: time.Second},
 		{Source: SourceSystem, Speaker: "s1", Start: time.Second, End: 2 * time.Second},
-		{Source: SourceSystem, Speaker: "s2", End: time.Second},
+		{Source: SourceSystem, Speaker: "s2", Start: 2 * time.Second, End: 3 * time.Second},
 		{Source: SourceSystem, Speaker: "s2", mtdChunk: 1, Start: 3 * time.Second, End: 18 * time.Second},
-		{Source: SourceSystem, mtdChunk: 1, End: 20 * time.Second},
+		{Source: SourceSystem, mtdChunk: 1, Start: 18 * time.Second, End: 20 * time.Second},
 	}
 	pcm := make([]byte, 20*asr.BytesPerSecond)
 	permission, revoke := context.WithCancel(t.Context())
@@ -413,6 +414,9 @@ func TestVoiceMatchingReprocess(t *testing.T) {
 				if err := m.Reprocess(ctx, mt.ID); err != nil {
 					t.Fatal(err)
 				}
+				if pass == 0 && (len(d.requests) != 2 || !strings.Contains(d.requests[1].Prompt, "earlier part") || !strings.Contains(d.requests[1].Prompt, "second turn")) {
+					t.Fatal("voice matching must preserve the original MOSS transcript context")
+				}
 				saved, rows, err := repo.Meeting(ctx, mt.ID)
 				remote := labeledSystemTrack(rows)
 				if err != nil || len(remote) != 4 || pass > 0 && !maps.Equal(speakerNames(saved.Speakers), names) {
@@ -519,7 +523,7 @@ func TestVoiceModelRejectsWrongWeights(t *testing.T) {
 	if err := os.Truncate(path, 28281164); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenVoiceModel(os.Args[0], path); err == nil {
+	if _, err := OpenVoiceModel(os.Args[0], path, false); err == nil {
 		t.Fatal("accepted unverified model")
 	}
 }

@@ -38,7 +38,7 @@ func TestDiarizeTrackChunksAndCarriesSpeakers(t *testing.T) {
 	rate := asr.SampleRate
 	pcm := make([]byte, rate*200*2) // 200 s
 	speech := []vad.Segment{{Start: 0, End: rate * 200}}
-	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, nil)
+	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestDiarizeTrackDropsOverlapRepeat(t *testing.T) {
 	rate := asr.SampleRate
 	pcm := make([]byte, rate*200*2) // 200 s
 	speech := []vad.Segment{{Start: 0, End: rate * 200}}
-	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, nil)
+	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestDiarizeTrackAnchorsRenumberedSpeaker(t *testing.T) {
 	rate := asr.SampleRate
 	pcm := make([]byte, rate*200*2) // 200 s
 	speech := []vad.Segment{{Start: 0, End: rate * 200}}
-	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, nil)
+	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestDiarizeTrackKeepsDisplacedVoiceDistinct(t *testing.T) {
 	}}
 	rate := asr.SampleRate
 	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate,
-		make([]byte, rate*300*2), []vad.Segment{{End: rate * 300}}, nil)
+		make([]byte, rate*300*2), []vad.Segment{{End: rate * 300}}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestDiarizeTrackAnchorsOnlyTheRepeatedAudio(t *testing.T) {
 			}}
 			rate := asr.SampleRate
 			segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate,
-				make([]byte, rate*130*2), []vad.Segment{{End: rate * 130}}, nil)
+				make([]byte, rate*130*2), []vad.Segment{{End: rate * 130}}, false, nil)
 			if err != nil || len(segs) != len(prior)+1 {
 				t.Fatalf("got %d segments: %v", len(segs), err)
 			}
@@ -259,7 +259,7 @@ func TestDiarizeTrackPacksPausesToTheCap(t *testing.T) {
 	for len(d.results) < len(speech) {
 		d.results = append(d.results, asr.Result{Segments: []asr.SpeakerSegment{{End: time.Second, Speaker: "S01", Text: "hi"}}})
 	}
-	if _, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, nil); err != nil {
+	if _, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, speech, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.requests) != 3 {
@@ -300,7 +300,7 @@ func TestFinalPassCollapsesRepeatedText(t *testing.T) {
 			{Start: 0, End: time.Second, Speaker: "S01", Text: repeated},
 		}},
 	}}
-	segments, err = diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, make([]byte, rate*2), []vad.Segment{{Start: 0, End: rate}}, nil)
+	segments, err = diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, make([]byte, rate*2), []vad.Segment{{Start: 0, End: rate}}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestUnlabeledDiarizerFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &seqDiarizer{results: []asr.Result{{Text: tc.text}}}
-			segments, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, make([]byte, rate*2), []vad.Segment{{Start: 0, End: rate}}, nil)
+			segments, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, make([]byte, rate*2), []vad.Segment{{Start: 0, End: rate}}, false, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
@@ -232,7 +233,9 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 				return nil, err
 			}
 			if d != nil {
-				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script}, req, rate, pcm, speech, onProgress)
+				independent := voices != nil && voices.model != nil && voices.model.independentChinese &&
+					voices.model.consent.Err() == nil && rate == asr.SampleRate && ts.kept == nil && lang.Canonical(req.Lang) == "zh"
+				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script}, req, rate, pcm, speech, independent, onProgress)
 				if err != nil {
 					return nil, err
 				}
@@ -243,7 +246,11 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 					segs = []Segment{}
 				}
 				if voices != nil && voices.model != nil && rate == asr.SampleRate {
-					voices.labels, err = voices.model.match(ctx, segs, pcm)
+					match := voices.model.match
+					if independent {
+						match = voices.model.matchIndependent
+					}
+					voices.labels, err = match(ctx, segs, pcm)
 					if err != nil && cfg.Warn != nil && voices.model.consent.Err() == nil {
 						cfg.Warn("Voice matching failed. Kept the original speaker labels.")
 					}
@@ -283,11 +290,9 @@ const diarizeChunkMax = 2 * time.Minute
 // replaces it, and the format must stay).
 const mossPrompt = "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
 
-// diarizeTrack transcribes the track with MTD in chunks, each request
-// after the first carrying the last labeled lines, so a voice keeps its
-// number across the boundaries (the native decoder starts its labels
-// over per chunk).
-func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileRequest, rate int, pcm []byte, speech []vad.Segment, onProgress func(float64)) ([]Segment, error) {
+// Independent Chinese windows leave cross-window identity to overlap
+// anchors and the local matcher. Both modes decode each window once.
+func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileRequest, rate int, pcm []byte, speech []vad.Segment, independent bool, onProgress func(float64)) ([]Segment, error) {
 	p := DefaultChunkParams()
 	p.Rate = rate
 	p.MaxDur = diarizeChunkMax
@@ -297,7 +302,7 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	p.PauseMin = diarizeChunkMax
 	chunks := PlanChunks(speech, len(pcm)/2, p)
 	var out []Segment
-	var carry string
+	var carry strings.Builder
 	var covered time.Duration // the earlier chunks returned audio up to here
 	var prevText string       // the last emitted line, for the straddling one
 	var tail []labeledLine    // the trailing emitted lines, for speaker anchors
@@ -313,8 +318,10 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		if req.Prompt != "" {
 			sub.Prompt += "\n" + req.Prompt
 		}
-		if carry != "" {
-			sub.Prompt += "\nThis recording's earlier part ended with these labeled segments; the same voices keep their labels:\n" + carry
+		if carry.Len() > 0 {
+			prior := []rune(carry.String())
+			prior = prior[max(0, len(prior)-300):]
+			sub.Prompt += "\nThis recording's earlier part ended with these labeled segments; the same voices keep their labels:\n" + string(prior)
 		}
 		res, err := d.Diarize(ctx, sub)
 		if err != nil {
@@ -325,10 +332,13 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		// returned; the model numbers what it hears there over, and the
 		// repeated lines anchor its numbers to the earlier ones.
 		anchors := anchorSpeakers(res.Segments, window.start, covered, tail)
+		if independent && i > 0 {
+			anchors = isolateWindowSpeakers(res.Segments, anchors, used)
+		}
 		separateSpeakerAnchors(res.Segments, anchors, used)
 		tail = tail[:0] // Only adjacent requests share audio.
 		marked := 0
-		carry = ""
+		carry.Reset()
 		for _, part := range res.Segments {
 			text := sanitizeSegmentText(part.Text, req, false)
 			if text == "" {
@@ -363,7 +373,9 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 				if len(tail) > 8 {
 					tail = tail[len(tail)-8:]
 				}
-				carry += "[" + mtdLabel(speaker) + "] " + text + "\n"
+				if !independent && i+1 < len(chunks) {
+					carry.WriteString("[" + mtdLabel(speaker) + "] " + text + "\n")
+				}
 			}
 		}
 		if marked == 0 && strings.TrimSpace(res.Text) != "" {
@@ -373,9 +385,6 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 				out = append(out, Segment{ID: core.NewID(time.Now()), Source: src, Start: window.start, End: window.start + asr.Duration(sub.Audio, rate), Text: text, Final: true})
 			}
 		}
-		if runes := []rune(carry); len(runes) > 300 { // the last lines, at most a screen
-			carry = string(runes[len(runes)-300:])
-		}
 		covered = window.end
 		needTrim = true
 	}
@@ -383,61 +392,6 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 		onProgress(1)
 	}
 	return out, nil
-}
-
-// labeledLine uses recording time, not the current request's clock.
-type labeledLine struct {
-	words      []string
-	speaker    string
-	start, end time.Duration
-}
-
-// anchorSpeakers maps a chunk's labels to the earlier chunks' speakers.
-// The model numbers the voices it hears from scratch, so a line it
-// repeated from the previous chunk's audio (ending at or before covered)
-// names the same voice under whatever number this chunk gave it.
-func anchorSpeakers(parts []asr.SpeakerSegment, offset, covered time.Duration, tail []labeledLine) map[string]string {
-	if offset >= covered || len(tail) == 0 {
-		return nil
-	}
-	anchors := map[string]string{}
-	for _, part := range parts {
-		local := mtdSpeaker(part.Speaker)
-		if local == "" || part.End <= max(0, part.Start) || part.End > covered-offset {
-			continue
-		}
-		words := echoWords(part.Text)
-		if len(words) < 2 {
-			continue // a one-word line anchors nothing: too many voices say it
-		}
-		start, end := offset+max(0, part.Start), offset+part.End
-		for _, line := range tail {
-			// A common phrase elsewhere in the transcript is not a repeat.
-			if min(end, line.end) <= max(start, line.start) {
-				continue
-			}
-			if line.speaker == "" || len(line.words) < 2 || !sameWords(line.words, words) {
-				continue
-			}
-			if prior, ok := anchors[local]; ok && prior != line.speaker {
-				anchors[local] = "" // Conflicting repeats cannot identify this voice.
-				break
-			}
-			anchors[local] = line.speaker
-		}
-	}
-	return anchors
-}
-
-// sameWords says two lines match: equal, or the shorter a prefix of the
-// longer (a cut can clip the repeated line).
-func sameWords(a, b []string) bool {
-	for i := 0; i < len(a) && i < len(b); i++ {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func transcribeChunks(ctx context.Context, src Source, ft asr.FileTranscriber, req asr.FileRequest, rate int, pcm []byte, chunks []Chunk, onProgress func(float64)) ([]Segment, error) {

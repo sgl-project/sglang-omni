@@ -220,6 +220,8 @@ Meeting speaker process budgets	L	TestClientFramesAndCancellation	none
 Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSRestartsNumbering	A matching number alone cannot establish identity
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
+Fill missing speaker labels in a saved recording	L	TestFillSpeakerLabelsWithoutRetranscription	Review the native permission and preview dialogs on a Mac
+Review short speaker suggestions individually	L	TestShortSpeakerRequiresIndividualApproval	Verify that Return skips a short line and Cancel discards the whole review on Mac
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
 Power-saving meeting mode on the Neural Engine	L	TestMeetingANESetup	none
 Power-saving meeting mode on the Neural Engine	L	TestPowerSavingRow	none
@@ -241,3 +243,4 @@ Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingSwitch
 Power-saving meeting live text ends with its stream	L	TestMergedStreamEndClearsLiveText	none
 Power-saving meeting Keep the live transcript retries a refused save	L	TestKeepLiveRetriesAfterAConcurrentEdit	none
 Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
+Independent segments for Chinese MOSS meetings	L	TestIndependentVoiceWindows	Compare generated wording and short turns on independent meetings before making this the default

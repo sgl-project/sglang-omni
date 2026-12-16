@@ -12,15 +12,24 @@ func voiceConsent(parent *mygo.Window) mygo.MessageOptions {
 	return mygo.MessageOptions{
 		Parent: parent, Type: mygo.MessageWarning,
 		Message:       i18n.T("Allow voiceprint matching until you quit Voxt?"),
-		Detail:        i18n.T("For each eligible MOSS final pass, including re-transcription, Voxt compares remote voices on this Mac. Voiceprints may be regulated biometric data. Check local law and obtain any required consent before each meeting. Voxt does not upload or save voiceprints or compare people across meetings. Speaker numbers are saved with the transcript and may be wrong. Turning this off does not undo saved labels."),
+		Detail:        i18n.T("For each eligible MOSS final pass, including re-transcription, Voxt compares remote voices on this Mac. Voiceprints may be regulated biometric data. Check local law and obtain any required consent before each meeting. Voxt does not upload or save voiceprints or compare people across meetings. Speaker numbers are saved with the transcript and may be wrong. Turning this off does not undo saved labels.") + "\n\n" + i18n.T("Independent segments can recover missing speaker labels in Chinese meetings. Each segment is transcribed once without the preceding transcript, so wording may change."),
 		CheckboxLabel: i18n.T("I have permission to process these voices."),
-		Buttons:       []string{i18n.T("Cancel"), i18n.T("Choose local model…")},
+		Buttons:       []string{i18n.T("Cancel"), i18n.T("Choose local model…"), i18n.T("Independent segments…")},
 		DefaultButton: 0, CancelButton: 0,
 	}
 }
 
 func voicePermission(result mygo.MessageResult, err error) bool {
 	return err == nil && result.Button == 1 && result.CheckboxChecked
+}
+
+// The extra choice belongs only to initial setup. Confirmation dialogs
+// for editing an existing transcript still accept only button 1.
+func voiceSetupChoice(result mygo.MessageResult, err error) (allowed, independent bool) {
+	if result.Button == 2 && result.CheckboxChecked && err == nil {
+		return true, true
+	}
+	return voicePermission(result, err), false
 }
 
 // Consent is deliberately absent from persisted and imported preferences.
@@ -48,7 +57,8 @@ func (a *app) setVoiceMatching(enabled bool) {
 		Filters:     []mygo.FileFilter{{Name: "ONNX", Extensions: []string{"onnx"}}},
 	}
 	a.async(func() {
-		if !voicePermission(mygo.Dialog.Message(consent)) {
+		allowed, independent := voiceSetupChoice(mygo.Dialog.Message(consent))
+		if !allowed {
 			return
 		}
 		files, err := mygo.Dialog.Open(picker)
@@ -58,7 +68,7 @@ func (a *app) setVoiceMatching(enabled bool) {
 		var model *meeting.VoiceModel
 		if err == nil && len(files) == 1 {
 			if bin, locateErr := omniLocate(); locateErr == nil {
-				model, err = meeting.OpenVoiceModel(filepath.Join(filepath.Dir(bin), "meeting_voice_encoder"), files[0])
+				model, err = meeting.OpenVoiceModel(filepath.Join(filepath.Dir(bin), "meeting_voice_encoder"), files[0], independent)
 			}
 		}
 		a.post(func() {
