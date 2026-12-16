@@ -9,6 +9,7 @@ from scipy.signal import resample_poly
 
 from sglang_omni.models.speech_video_common.session import (
     ChunkGeometry,
+    ChunkInput,
     ChunkRenderer,
     RendererState,
     SpeechVideoHooks,
@@ -298,6 +299,84 @@ def test_a_full_duplex_models_speech_and_the_user_are_heard_over_the_same_window
     # Note (Junnan Li): The middle of each unit is past the resampling filter's reach of its edges.
     middles = renderer.speeches[0][1600 + 640 :: 1280]
     assert np.allclose(middles, np.array([100, 200, 300]) / 32768, atol=2e-4)
+
+
+class BatchRenderer(ListeningRenderer):
+    max_batch_size = 4
+
+    def __init__(self, broken_level: float | None = None) -> None:
+        super().__init__()
+        self.broken_level = broken_level
+        self.batches: list[int] = []
+        self.first_started = threading.Event()
+        self.proceed = threading.Event()
+
+    def render_batch(self, chunks: list[ChunkInput]):
+        self.batches.append(len(chunks))
+        return [self.draw(chunk.state, chunk.speech, chunk.listen) for chunk in chunks]
+
+    def render_listening(self, state, speech, listen):
+        self.first_started.set()
+        assert self.proceed.wait(WAIT_S)
+        return self.draw(state, speech, listen)
+
+    def draw(self, state, speech, listen):
+        if self.broken_level is not None and np.isclose(
+            listen.max(), self.broken_level
+        ):
+            raise RuntimeError("broken chunk")
+        else:
+            return super().render_listening(state, speech, listen)
+
+
+def batch_sessions(renderer: BatchRenderer) -> list[Session]:
+    """Three Sessions whose chunks come ready while the first one's renders, each with a user of its own level."""
+    hooks = SpeechVideoHooks(
+        renderer,
+        SPEECH_RATE_HZ,
+        render_lead_ms=80,
+        max_output_lead_ms=1000,
+        clock=lambda: 100.0,
+    )
+    sessions = [Session(hooks, name) for name in ("a", "b", "c")]
+    sessions[0].user(0, 20)
+    assert renderer.first_started.wait(WAIT_S)
+    for index, session in enumerate(sessions[1:], start=2):
+        session.user(0, 300, level=1000 * index, eos=True)
+    return sessions
+
+
+def test_chunks_of_sessions_ready_together_render_in_one_batch():
+    renderer = BatchRenderer()
+    first, *others = batch_sessions(renderer)
+    renderer.proceed.set()
+    first.wait_outputs(5)
+    for session in others:
+        session.wait_outputs(10)
+        assert [chunk.payload for chunk in session.outputs[:10]] == [
+            f"c{chunk}:{k}".encode() for chunk in range(2) for k in range(5)
+        ]
+    assert renderer.batches[0] == 2
+    for session in (first, *others):
+        session.hooks.close(session.identity)
+
+
+def test_a_chunk_that_fails_in_a_batch_fails_only_its_own_session():
+    renderer = BatchRenderer(broken_level=3000 / 32768)
+    first, healthy, broken = batch_sessions(renderer)
+    failures = []
+    failed = threading.Event()
+    broken.hooks.attach_output_error_handler(
+        broken.identity, lambda error: (failures.append(str(error)), failed.set())
+    )
+    renderer.proceed.set()
+    first.wait_outputs(5)
+    healthy.wait_outputs(10)
+    assert failed.wait(WAIT_S)
+    assert failures == ["broken chunk"]
+    assert len(broken.outputs) == 5
+    for session in (first, healthy, broken):
+        session.hooks.close(session.identity)
 
 
 def test_the_user_audio_heard_in_pieces_and_trimmed_is_the_whole_audio_resampled_once():

@@ -157,6 +157,15 @@ class SessionSettings:
         return cls(image=image, prompt=prompt, seed=seed, **names, **numbers)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ChunkInput:
+    """What one chunk renders from; listen is None for a renderer whose geometry does not listen."""
+
+    state: RendererState
+    speech: np.ndarray
+    listen: np.ndarray | None
+
+
 class ChunkRenderer:
     """One model's renderer behind the speech video session."""
 
@@ -165,6 +174,8 @@ class ChunkRenderer:
     # note (ratish): False for a model that keeps its own memory of the chunks before, which a state handed back cannot restore.
     can_render_again: bool = True
     avatar_settings: tuple[AvatarSetting, ...] = ()
+    # Note (Junnan Li): Above 1, the chunks of different Sessions that are ready together render in one render_batch.
+    max_batch_size: int = 1
 
     def create_state(self) -> RendererState:
         """The state a Session's first chunk renders from."""
@@ -190,6 +201,12 @@ class ChunkRenderer:
         self, state: RendererState, speech: np.ndarray, listen: np.ndarray
     ) -> tuple[RendererState, list[bytes]]:
         """As render, for a renderer whose geometry listens, with the listen_samples of the user's audio that end a render lead before the chunk, or with the chunk's own window of it beside a full-duplex model."""
+        raise NotImplementedError
+
+    def render_batch(
+        self, chunks: list[ChunkInput]
+    ) -> list[tuple[RendererState, list[bytes]]]:
+        """As render or render_listening, for chunks of different Sessions at once."""
         raise NotImplementedError
 
 
@@ -799,43 +816,91 @@ class SpeechVideoHooks(SessionHooks):
     def renders_from(self, work: ChunkWork) -> RendererState:
         return work.session.prepared.result() if work.state is PREPARING else work.state
 
-    def render_sessions(self) -> None:
-        while (work := self.take_work()) is not None:
-            try:
-                state = self.renders_from(work)
-                if work.listen is None:
-                    state, jpegs = self.renderer.render(state, work.speech)
+    def take_works(self) -> list[ChunkWork]:
+        """The next chunk and, up to the renderer's batch size, the other Sessions' that are ready too; empty once no Session is open."""
+        work = self.take_work()
+        if work is None:
+            return []
+        else:
+            works = [work]
+        with self.lock:
+            while (
+                len(works) < self.renderer.max_batch_size
+                and (work := self.next_work()) is not None
+            ):
+                works.append(work)
+        return works
+
+    def render_chunk(self, work: ChunkWork) -> tuple[RendererState, list[bytes]]:
+        state = self.renders_from(work)
+        if work.listen is None:
+            return self.renderer.render(state, work.speech)
+        else:
+            return self.renderer.render_listening(state, work.speech, work.listen)
+
+    def publish(
+        self,
+        work: ChunkWork,
+        render: Callable[[ChunkWork], tuple[RendererState, list[bytes]]],
+    ) -> None:
+        try:
+            state, jpegs = render(work)
+            with self.lock:
+                if self.is_open(work):
+                    for index, turn in enumerate(work.turns):
+                        self.emit_frame(
+                            work.session,
+                            work.start + index * self.frame_samples,
+                            turn,
+                            jpegs[index],
+                        )
                 else:
-                    state, jpegs = self.renderer.render_listening(
-                        state, work.speech, work.listen
+                    pass
+                work.session.state = state
+                work.session.is_rendering = False
+                if self.is_open(work):
+                    self.advance(work.session)
+                else:
+                    pass
+                self.wake.notify_all()
+        # Note (Junnan Li): One thread renders every Session, so an error fails the Session of its chunk and the thread serves the others.
+        except Exception as error:
+            # note (ratish): Only the error's text leaves the stage with the failed Session, so its traceback is logged here.
+            logger.exception(f"a chunk of {work.session_identity} failed")
+            self.fail_session(work, error)
+
+    def render_together(
+        self, works: list[ChunkWork]
+    ) -> list[tuple[RendererState, list[bytes]]] | None:
+        try:
+            return self.renderer.render_batch(
+                [
+                    ChunkInput(
+                        state=self.renders_from(work),
+                        speech=work.speech,
+                        listen=work.listen,
                     )
-                with self.lock:
-                    if self.is_open(work):
-                        for index, turn in enumerate(work.turns):
-                            self.emit_frame(
-                                work.session,
-                                work.start + index * self.frame_samples,
-                                turn,
-                                jpegs[index],
-                            )
-                    else:
-                        pass
-                    work.session.state = state
-                    work.session.is_rendering = False
-                    if self.is_open(work):
-                        self.advance(work.session)
-                    else:
-                        pass
-                    self.wake.notify_all()
-            # Note (Junnan Li): One thread renders every Session, so an error fails the Session of its chunk and the thread serves the others.
-            except Exception as error:
-                # note (ratish): Only the error's text leaves the stage with the failed Session, so its traceback is logged here.
-                logger.exception(f"a chunk of {work.session_identity} failed")
-                self.fail_session(work, error)
+                    for work in works
+                ]
+            )
+        # Note (Junnan Li): An error of a batch does not say whose chunk raised it, so each renders alone and only that Session fails.
+        except Exception:
+            logger.exception(f"a batch of {len(works)} chunks failed")
+            return None
+
+    def render_sessions(self) -> None:
+        while works := self.take_works():
+            rendered = self.render_together(works) if len(works) > 1 else None
+            for index, work in enumerate(works):
+                if rendered is None:
+                    self.publish(work, self.render_chunk)
+                else:
+                    self.publish(work, lambda _, index=index: rendered[index])
 
 
 __all__ = [
     "ChunkGeometry",
+    "ChunkInput",
     "ChunkRenderer",
     "RendererState",
     "SessionSettings",
