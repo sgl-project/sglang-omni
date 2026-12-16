@@ -13,6 +13,16 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Power-saving meeting mode** (experimental, Settings → Experimental → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, 2.3 GB, recommended; or Nano, 0.5 GB) instead of the GPU speech model, and Nemotron 3 tells speakers apart in every mode with system audio, keeping their numbers across mode changes, without the dictionary; the switch cannot be changed during a meeting, and Reprocess with the speech model in a meeting's ••• menu recognises it again.
 
 ### Changed
+- **Remote language models with a key: the Model menu lists the service's models** (#5209): the menu of OpenAI, Anthropic and the other services with a key showed only the names built into Voxt, so a newer model had to be typed under "Other model…". With a key typed or saved, Voxt now asks the service which models it has and lists the ones that chat, the newest first. With no key, or no answer, the menu is the built-in list.
+
+### 中文
+
+#### 变更
+- **带 key 的远程语言模型：“模型”菜单列出服务商现有的模型**（#5209）：OpenAI、Anthropic 等带 key 的服务，菜单里以前只有 Voxt 内置的几个名字，新模型要在“其他模型…”里手打。现在只要输入或保存了 key，Voxt 会向服务商要模型列表，只留能聊天的模型，新的排在前面。没有 key 或没拿到列表时，菜单还是内置的名字。
+
+## [Unreleased]
+
+### Changed
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
 ### Fixed

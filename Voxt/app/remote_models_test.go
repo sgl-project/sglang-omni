@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -146,5 +149,137 @@ func TestSavedOllamaSetupMenuIsTheServersModels(t *testing.T) {
 	click(t, tt, "Test connection")
 	if d.test.res.Err != nil || !hasPrefix(tt, "Connection OK") {
 		t.Errorf("test connection: %v %q", d.test.res.Err, firstTexts(tt))
+	}
+}
+
+// TestKeyedServiceModelMenuListsServer: a service that needs a key
+// (OpenAI) is asked for its models when its dialog opens with a saved
+// key, and the Model menu is the answer; with no key it is not asked and
+// the menu is the preset's.
+func TestKeyedServiceModelMenuListsServer(t *testing.T) {
+	keys := &memKeys{m: map[string]string{}}
+	useKeys(t, keys)
+	var mu sync.Mutex
+	var asked []string // the key of each request
+	runListModels = func(_ context.Context, p settings.Provider, key string, _ *http.Client) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, p.ID+" "+key)
+		return []string{"gpt-6.1-sol", "gpt-5.2"}, nil
+	}
+	t.Cleanup(func() { runListModels = failListModels })
+	a, _, tt := newTestApp(t)
+	a.navigate(remotePath)
+	frames(tt)
+	preset := lookupService(local.LLM, "openai").models
+
+	a.openProviderDialog(local.LLM, "openai")
+	frames(tt)
+	if got := a.provDlg.modelOptions(preset); len(asked) != 0 || !slices.Equal(got, append(slices.Clone(preset), otherModel())) {
+		t.Errorf("with no key: asked %d times, menu %q", len(asked), got)
+	}
+	a.provDlg = providerDialog{}
+
+	if err := keys.Set(providers.Account(local.LLM, "openai"), "", "sk-saved"); err != nil {
+		t.Fatal(err)
+	}
+	a.openProviderDialog(local.LLM, "openai")
+	frames(tt)
+	if !slices.Equal(asked, []string{"openai sk-saved"}) {
+		t.Errorf("with a saved key: asked %q", asked)
+	}
+	if got, want := a.provDlg.modelOptions(preset), []string{"gpt-6.1-sol", "gpt-5.2", "gpt-4.1-mini", otherModel()}; !slices.Equal(got, want) {
+		t.Errorf("menu %q, want %q", got, want)
+	}
+}
+
+// staleKeyring fires a hook once inside Get, so a test can run a
+// re-entrant discovery while an older one is still reading the keychain.
+type staleKeyring struct {
+	memKeys
+	beforeGet func()
+}
+
+func (k *staleKeyring) Get(account string) (string, error) {
+	if k.beforeGet != nil {
+		hook := k.beforeGet
+		k.beforeGet = nil
+		hook()
+	}
+	return k.memKeys.Get(account)
+}
+
+// TestStaleDiscoveryCompletionIsRejected: an older discovery whose
+// keychain read returns after a newer discovery filled the Model menu
+// must not touch it — not with no key, not with an error, not with an
+// empty answer. Only the dialog's latest listModels call may answer.
+func TestStaleDiscoveryCompletionIsRejected(t *testing.T) {
+	for _, stale := range []struct {
+		name   string
+		saved  string // the older call's saved key, "": none
+		models []string
+		err    error
+	}{
+		{"no-key", "", nil, nil},
+		{"error", "sk-old", nil, errors.New("offline")},
+		{"empty", "sk-old", []string{}, nil},
+	} {
+		t.Run(stale.name, func(t *testing.T) {
+			acct := providers.Account(local.LLM, "openai")
+			keys := &staleKeyring{memKeys: memKeys{m: map[string]string{}}}
+			useKeys(t, &keys.memKeys)
+			if stale.saved != "" {
+				if err := keys.Set(acct, "", stale.saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runListModels = func(_ context.Context, _ settings.Provider, key string, _ *http.Client) ([]string, error) {
+				if key == "sk-test" {
+					return []string{"fresh-chat"}, nil
+				}
+				return stale.models, stale.err
+			}
+			t.Cleanup(func() { runListModels = failListModels })
+			a, _, _ := newTestApp(t)
+			a.keys = keys
+			a.keyMasks[acct] = ""
+			keys.beforeGet = func() {
+				a.provDlg.key = "sk-test"
+				a.listModels()
+			}
+
+			a.openProviderDialog(local.LLM, "openai")
+
+			if got, want := a.provDlg.served, []string{"fresh-chat"}; !slices.Equal(got, want) {
+				t.Errorf("stale %s completion replaced the newer discovery: served %q, want %q", stale.name, got, want)
+			}
+		})
+	}
+}
+
+// TestChatGPTDialogDoesNotDiscoverModels: a saved ChatGPT sign-in must not
+// leak its credential to the OpenAI-compatible model-discovery request.
+func TestChatGPTDialogDoesNotDiscoverModels(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{"llm.codex": signedInItem(t)}})
+	var mu sync.Mutex
+	calls := 0
+	runListModels = func(_ context.Context, _ settings.Provider, _ string, _ *http.Client) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		return []string{"unexpected-model"}, nil
+	}
+	t.Cleanup(func() { runListModels = failListModels })
+	a, _, tt := newTestApp(t)
+	a.navigate(remotePath)
+	frames(tt)
+
+	a.openProviderDialog(local.LLM, providers.ChatGPT)
+	frames(tt)
+	mu.Lock()
+	got := calls
+	mu.Unlock()
+	if got != 0 {
+		t.Errorf("model discovery ran %d times with a saved Codex sign-in", got)
 	}
 }
