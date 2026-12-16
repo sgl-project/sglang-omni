@@ -36,7 +36,7 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 		add(item.id, item.title(), tone)
 	}
 	if a.panel.draft && a.tasks.to == "" {
-		add("", i18n.T("Task"), "")
+		add("", i18n.T("New task"), "")
 	}
 	return chips
 }

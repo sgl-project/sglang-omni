@@ -170,6 +170,9 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 			}
 		})
 		taskTurns(c, task)
+		for _, said := range task.Words {
+			ui.Text(c, said).FontWeight(600).Selectable()
+		}
 		taskCardBody(c, task, actions, local, false, 0, nil)
 		taskCardFoot(c, task, &state.taskDraftViewState, actions, local, false)
 	})

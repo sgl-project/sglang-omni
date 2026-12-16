@@ -108,3 +108,4 @@ report	fix	symptom	level	check
 #5289	#5289	Details shows raw commands or opens with no steps	L	TestTaskProgress
 #5289	#5289	Stop and resume add generated instructions to the conversation	L	TestTasksPageStops
 #5289	#5289	After the default folder changes, a follow-up hides the folder the task still uses	L	TestTaskPanelFolderAfterDirectorySwitch
+#5289	#5289	Recording a new task leaves an oversized gap between the session row and Send	L	TestTaskPanelCompactDraft

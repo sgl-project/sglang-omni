@@ -146,9 +146,13 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 	}
 	state := buildTaskPanelViewState(translator, in)
 	if in.Open {
+		if in.Draft.Voice != nil && in.Draft.Voice.Recording && !a.sess.StartedAt.IsZero() {
+			state.Ticking = true
+			state.Draft.Elapsed = clock(max(now.Sub(a.sess.StartedAt), 0))
+		}
 		state.Draft.Folder = ""
 		if in.Current == "" {
-			state.Draft.Folder = translator.T("Task folder: %s", homeShort(a.tasksDir(), a.homeDir))
+			state.Draft.Folder = homeShort(a.tasksDir(), a.homeDir)
 		} else if item := a.task(in.Current); item != nil && item.dir != "" && item.dir != a.tasksDir() {
 			state.Draft.Folder = translator.T("Task folder: %s", homeShort(item.dir, a.homeDir))
 		}

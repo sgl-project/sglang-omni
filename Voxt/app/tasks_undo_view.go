@@ -9,10 +9,11 @@ import (
 )
 
 type undoLocalUI struct {
-	task  string
-	turn  time.Time
-	start int
-	file  undoFileViewState
+	task   string
+	turn   time.Time
+	start  int
+	file   undoFileViewState
+	reveal bool // scroll once when the file list or confirmation opens
 }
 
 func taskUndoBlock(c *ui.Context, task *taskViewState, actions tasksActions, local *undoLocalUI) {
@@ -34,7 +35,7 @@ func taskUndoBlock(c *ui.Context, task *taskViewState, actions tasksActions, loc
 	if linkButton(c.Key("undo-files"), title).AlignSelf(ui.Start).Clicked() {
 		*local = undoLocalUI{}
 		if !open {
-			local.task, local.turn = task.ID, turn
+			local.task, local.turn, local.reveal = task.ID, turn, true
 		}
 		return
 	}
@@ -50,9 +51,14 @@ func taskUndoBlock(c *ui.Context, task *taskViewState, actions tasksActions, loc
 			prompt = i18n.T("Restore %s from the backup?", file.Name)
 		}
 		ui.Text(c, prompt).FontSize(13)
-		ui.Row(c.Key("undo-confirm")).Gap(8).Children(func() {
+		buttons := ui.Row(c.Key("undo-confirm")).Gap(8)
+		if local.reveal {
+			buttons.ScrollIntoView()
+			local.reveal = false
+		}
+		buttons.Children(func() {
 			if ui.Button(c.Key("cancel"), i18n.T("Cancel")).Clicked() {
-				local.file = undoFileViewState{}
+				local.file, local.reveal = undoFileViewState{}, true
 			}
 			if ui.Button(c.Key("undo"), i18n.T("Undo")).Clicked() {
 				*local = undoLocalUI{}
@@ -69,11 +75,16 @@ func taskUndoBlock(c *ui.Context, task *taskViewState, actions tasksActions, loc
 	for i := local.start; i < end; i++ {
 		file := task.Undo[i]
 		label := taskFileKind(file.Kind) + " · " + file.Name
-		if linkButton(c.Key("undo-file-"+strconv.Itoa(i)), label).Clicked() {
-			local.file = file
+		choice := linkButton(c.Key("undo-file-"+strconv.Itoa(i)), label)
+		if i == local.start && local.reveal {
+			choice.ScrollIntoView()
+			local.reveal = false
+		}
+		if choice.Clicked() {
+			local.file, local.reveal = file, true
 		}
 	}
 	if len(task.Undo) > taskFilesMax && linkButton(c.Key("undo-next"), i18n.T("Next files")).Clicked() {
-		local.start = end % len(task.Undo)
+		local.start, local.reveal = end%len(task.Undo), true
 	}
 }

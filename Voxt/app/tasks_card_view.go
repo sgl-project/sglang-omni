@@ -48,8 +48,12 @@ func toneMark(c *ui.Context, k *tokens, tone string, size float32) {
 
 // taskCardHead is what the user asked and how the task is.
 func taskCardHead(c *ui.Context, task *taskViewState) {
-	k := tok(c.Theme())
 	ui.Text(c, task.Title).FontWeight(600).MaxLines(3).Ellipsis("…").Selectable().Shrink(0)
+	taskCardStatus(c, task)
+}
+
+func taskCardStatus(c *ui.Context, task *taskViewState) {
+	k := tok(c.Theme())
 	ui.Row(c.Key("status")).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 		toneMark(c, k, task.Tone, 13)
 		status := task.Status
@@ -85,9 +89,7 @@ const taskCardGap = 10
 // the keyboard, and current is the question the number keys answer.
 func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, keys bool, current int, tools func()) {
 	k := tok(c.Theme())
-	for _, said := range task.Words {
-		ui.Text(c, said).FontWeight(600).Selectable()
-	}
+
 	for i := range task.Asks {
 		if ask := &task.Asks[i]; len(ask.Questions) > 0 {
 			taskQuestionsBlock(c, task.ID, ask, actions, local, current, keys)
@@ -117,8 +119,15 @@ func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color,
 		ui.Text(c, answer.Lead).TextColor(color).Selectable()
 	}
 	if answer.Give != "" {
-		ui.Row(c.Key("reply")).AlignItems(ui.Start).Gap(6).Padding(10, 12).Radius(8).Background(tok(c.Theme()).Text3.Alpha(0.12)).Children(func() {
+		reply := ui.Row(c.Key("reply")).AlignItems(ui.Start).Gap(6)
+		if tools == nil {
+			reply.Padding(10, 12).Radius(8).Background(tok(c.Theme()).Text3.Alpha(0.12))
+		}
+		reply.Children(func() {
 			give := ui.Text(c.Key("give"), answer.Give).Grow(1).MinWidth(0).Selectable()
+			if tools != nil {
+				give.FontSize(15).TextColor(color)
+			}
 			if answer.Code {
 				give.Font("monospace").FontSize(12)
 			}

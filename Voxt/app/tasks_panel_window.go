@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	panelCardW    = 360
-	panelCardH    = 480
+	panelCardW    = 462
+	panelCardH    = 380
+	panelDraftH   = 196
 	panelCapsuleH = 36
 	panelCapsuleW = 300 // at most
 )
@@ -113,6 +114,9 @@ func (a *app) panelFace() (int, int) {
 			frame = pw.resize.frame
 		} else if frame.W == 0 || frame.H == 0 {
 			frame.W, frame.H = panelCardW, panelCardH
+			if a.panel.current == "" {
+				frame.H = panelDraftH
+			}
 		}
 		minW, minH := card.minFace()
 		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)

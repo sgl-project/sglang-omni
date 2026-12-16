@@ -13,8 +13,21 @@ func (c taskCardWindow) face() (mygo.Rectangle, int, int) {
 	w, h := c.panelFace()
 	return c.panelFrame(), w, h
 }
-func (taskCardWindow) minFace() (int, int) { return panelCardW, 360 }
-func (taskCardWindow) sizeKey() string     { return "task" }
+func (c taskCardWindow) minFace() (int, int) {
+	// Setup and consent need room even when the user saved a small draft.
+	if !c.prefs.Features.TaskTold || c.tasks.missing || c.tasks.noKey || c.tasks.setup.busy || c.tasks.problem != nil {
+		return 360, 480
+	}
+	if c.panel.current != "" {
+		return 360, 360
+	}
+	h := panelDraftH
+	if c.tasks.selection.Text != "" {
+		h += 64
+	}
+	return 360, h
+}
+func (taskCardWindow) sizeKey() string { return "task" }
 func (c taskCardWindow) placed(window mygo.Rectangle) {
 	w, h := c.panelFace()
 	anchor := layout.Frame(c.panel.win.area, c.prefs.Overlay, w, h)

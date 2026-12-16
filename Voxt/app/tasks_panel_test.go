@@ -47,7 +47,7 @@ func newPanelRig(t *testing.T) *panelRig {
 	r.tt = ui.NewTester(func(c *ui.Context) {
 		s := a.taskPanelModel(r.clock)
 		taskPanelView(c, &s, a, &a.tasksUI, taskPanelLook{Radius: 16, Alpha: 0.92})
-	}, 420, 640)
+	}, panelCardW+2*layout.Pad, 640)
 	r.tt.SetFocused(true) // the window's: whether the card has the keyboard is the panel's own
 	return r
 }
@@ -676,5 +676,36 @@ func TestTaskPanelScroll(t *testing.T) {
 	frames(r.tt)
 	if r.a.tasksUI.panelScroll.Y <= 0 || r.a.panelFrame() != frame {
 		t.Fatal("long answer did not scroll in a stable frame")
+	}
+}
+
+func TestTaskPanelCompactDraft(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setSessionsOn(true)
+	a.taskKeyPressed()
+	a.panelListen()
+	a.sess = session.Snapshot{ID: "first", Task: true, State: session.Recording, StartedAt: r.clock.Add(-8 * time.Second), Partial: "draft", Target: panelNotes}
+	frames(r.tt)
+	v := r.view()
+	if v.Height > 210 || !v.Ticking || r.has("Send") || a.tasksUI.draft != "" {
+		t.Fatalf("recording: %dx%d, %q", v.Width, v.Height, r.tt.Texts())
+	}
+	for _, width := range []int{panelCardW, 360} {
+		a.prefs.Features.CardFrames = map[string]settings.CardFrame{"task": {W: width, H: v.Height}}
+		r.tt.SetSize(width+2*layout.Pad, v.Height+2*layout.Pad)
+		frames(r.tt)
+		end, ok := r.tt.Find("Stop recording")
+		cancel, found := r.tt.Find("Cancel")
+		if !ok || !found || cancel.X+cancel.W > end.X || end.X+end.W > float32(width+layout.Pad) || end.Y+end.H > float32(v.Height+layout.Pad) {
+			t.Fatalf("recording controls at %d: cancel=%+v stop=%+v", width, cancel, end)
+		}
+	}
+	a.sess.State, a.sess.Result = session.Done, "draft"
+	a.sessionEnded(a.sess)
+	frames(r.tt)
+	send, ok := r.tt.Find("Send")
+	if !ok || send.Y+send.H > float32(v.Height+layout.Pad) || r.view().Height != v.Height || len(a.tasks.items) != 0 || a.tasksUI.draft != "draft" {
+		t.Fatalf("review: send=%+v, %q", send, r.tt.Texts())
 	}
 }

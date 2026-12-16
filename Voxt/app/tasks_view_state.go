@@ -51,6 +51,7 @@ type tasksViewState struct {
 type taskDraftViewState struct {
 	CanStop     bool            `json:"-"`
 	NewDraft    bool            `json:"new_draft,omitempty"`
+	Elapsed     string          `json:"-"`
 	LiveText    string          `json:"-"`
 	Voice       *cardVoiceState `json:"-"`
 	Recognizing bool            `json:"-"`

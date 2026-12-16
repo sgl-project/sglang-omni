@@ -67,7 +67,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 			}
 		} else {
 			face = overlaySurface(ui.Column(c.Key("panel-face")).Shrink(0), k, look.Radius, look.Alpha).Size(float32(state.Width), float32(state.Height)).
-				Padding(12, 14, 14, 14).Gap(10)
+				Padding(0, 18, 14, 18).Gap(10)
 			face.Children(func() {
 				panelCard(c, state, actions, local, k)
 				cardResizeEdges(c, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
@@ -147,14 +147,10 @@ type taskPanelAt struct {
 // panelCard is the open panel: its head, the tabs, and the draft of a new
 // task or a task's card, whose middle scrolls when it is long.
 func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens) {
-	ui.Row(c.Key("head")).DragWindow().Margin(-4, -6, 4, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		cardMark(c, tasksIcon, i18n.T("Task"), 1)
-		cardTitle(c, i18n.T("Task")).SingleLine()
-		ui.Spacer(c)
-		recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
-		if state.Card != nil && cardCapsule(c.Key("new"), i18n.T("New task"), "", !recording && !state.Draft.Sending) {
-			actions.newPanelTask()
-		}
+	recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
+	ui.Row(c.Key("head")).DragWindow().Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Icon(c, icons.VoxtTranscribe.Linear).Size(24, 24).TextColor(ovInk(c, 0.94)).Label(i18n.T("Task")).Shrink(0)
+		panelTabs(c, state, actions, local, k, recording)
 		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
 			actions.panelOpenMain()
 		}
@@ -162,9 +158,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			actions.panelFold()
 		}
 	})
-	if !sessionRow(c, state.Sessions, 0, actions, &local.sessions) {
-		panelTabs(c, state, actions, k)
-	}
+	ui.Box(c).Height(1).Margin(-10, -18, 2, -18).Background(ovCardRule(c)).Shrink(0)
 	task := state.Card
 	// On a request for a permission Esc is its "Don't allow".
 	asks := task != nil && !state.Drafting && len(task.Asks) > 0 && len(task.Asks[0].Questions) == 0
@@ -172,21 +166,19 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		actions.panelFold()
 	}
 	if task == nil {
-		ui.Spacer(c)
-		ui.Column(c.Key("new-task-context")).Gap(6).Children(func() {
-			ui.Text(c, i18n.T("New task")).FontWeight(600)
-			cardNote(c, state.Draft.Folder).SingleLine().Ellipsis("…").Tooltip(state.Draft.Folder).Selectable()
-			cardNote(c, i18n.T("macOS may show Voxt’s name when it blocks a task from reading another app’s data."))
-		})
 		draft := state.Draft
+		ui.Row(c.Key("new-task-context")).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(ovText2(c)).Shrink(0)
+			truncText(c, draft.Folder).FontSize(12).TextColor(ovText2(c)).Selectable()
+			infoTip(c.Key("info"), i18n.T("macOS may show Voxt’s name when it blocks a task from reading another app’s data.")).Shrink(0)
+		})
 		draft.Folder = ""
-		ui.Spacer(c)
 		taskDraftField(c, &draft, i18n.T("What should it do?"), actions, local, func() {
 			taskFollowUpControls(c, &draft, actions, local.draft)
 		})
 		return
 	}
-	taskCardHead(c, task)
+	taskCardStatus(c, task)
 	inline := state.Draft.To == task.ID && len(task.Asks) == 0
 	var tools func()
 	if inline && task.Give != "" {
@@ -209,16 +201,25 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		content.Children(func() {
 			// The turn of now is in sight as it begins, asks and ends, for
 			// Insert to take what the user sees; from there they scroll.
-			at := taskPanelAt{task.ID, task.Tone, taskTurns(c, task)}
+			uiTitle := panelRequest(c, task.Title, k)
+			now := taskTurns(c, task)
+			if len(task.Turns) > 0 {
+				now += uiTitle.Bounds().H + taskCardGap
+			}
+			at := taskPanelAt{task.ID, task.Tone, now}
 			if at != local.panelAt {
 				local.panelAt, local.panelScroll.Y = at, at.now
 				c.Invalidate()
+			}
+			for _, said := range task.Words {
+				panelRequest(c, said, k)
 			}
 			taskCardBody(c, task, actions, local, state.Focused && !state.Drafting, state.Question, tools)
 		})
 	})
 	if inline {
 		taskServicesBlock(c, task, actions)
+		ui.Box(c).Height(1).Background(ovCardRule(c)).Shrink(0)
 		taskDraftField(c, &state.Draft, i18n.T("Say or type it"), actions, local, func() {
 			taskFollowUpControls(c, &state.Draft, actions, local.draft)
 		})
@@ -247,11 +248,16 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		}
 	}
 	ready := draft.Ready && strings.TrimSpace(local.draft) != ""
-	lines := 8
+	var field ui.Element
 	if draft.Voice != nil {
-		lines = 3
+		field = ui.TextAreaBase(c.Key("draft"), &local.draft).FontSize(17).TextColor(ovCardText(c)).Lines(2, 3)
+		if draft.To == "" {
+			field.Grow(1).MinHeight(0)
+		}
+	} else {
+		field = ui.TextArea(c.Key("draft"), &local.draft).Lines(2, 8)
 	}
-	field := ui.TextArea(c.Key("draft"), &local.draft).Label(i18n.T("Task")).Placeholder(placeholder).Lines(2, lines).Disabled(draft.Sending)
+	field.Label(i18n.T("Task")).Placeholder(placeholder).Disabled(draft.Sending)
 	field.OnChange(func() { actions.editTaskDraft(draft.To) })
 	field.OnTextKey(func(key ui.TextKey) bool {
 		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
@@ -287,10 +293,10 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	taskFixLine(c, "send-problem", "", draft.Problem, actions)
 	ui.Row(c.Key("draft-foot")).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0).Children(func() {
 		left()
-		ui.Spacer(c)
 		if draft.Recognizing || draft.Voice != nil && draft.Voice.Recording {
 			return // Review the transcript before sending it.
 		}
+		ui.Spacer(c)
 		if draft.CanStop && strings.TrimSpace(local.draft) == "" {
 			if cardPrimary(c.Key("stop"), i18n.T("Stop"), i18n.T("Stop"), true) || c.Shortcut(ui.Cmd, ui.KeyPeriod) {
 				actions.stopTask(draft.To)
@@ -314,16 +320,21 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 		if draft.Recognizing {
 			cardNote(c, i18n.T("Transcribing…"))
 		} else if voice.Recording {
-			if cardCapsule(c.Key("stop-recording"), i18n.T("Stop recording"), "", true) {
-				actions.taskMicrophone()
+			if draft.Elapsed != "" {
+				statusDot(c, c.Theme().Accent)
+				ui.Text(c, draft.Elapsed).FontSize(13).FontFeatures("tnum").TextColor(c.Theme().Accent).Shrink(0)
 			}
 			cardWave(c, voice.Levels[:], voice.Wave, true, voice.Heard, voice.Motion, voice.Phase)
 		} else if cardMicrophone(c, voice, i18n.T("Record"), i18n.T("Stop recording")) {
 			actions.taskMicrophone()
 		}
 		if draft.Recognizing || voice.Recording {
+			ui.Spacer(c)
 			if linkButton(c.Key("cancel-voice"), i18n.T("Cancel")).Clicked() {
 				actions.cancelSession()
+			}
+			if voice.Recording && cardPrimary(c.Key("stop-recording"), i18n.T("Stop recording"), "", true) {
+				actions.taskMicrophone()
 			}
 			return
 		}
@@ -343,33 +354,80 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 	}
 }
 
-func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, k *tokens) {
-	if len(state.Tabs) == 0 {
-		return
-	}
-	locked := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
-	ui.ScrollHorizontal(c.Key("tabs")).Height(26).Shrink(0).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			for _, tab := range state.Tabs {
-				chip := ui.ButtonBase(c.Key("tab-"+tab.ID)).Disabled(locked).Height(24).Padding(0, 9).Radius(12).Label(tab.Text).MinWidth(0).Shrink(1)
-				background := ovInk(c, 0.06)
-				if tab.Current {
-					background = ovInk(c, 0.16)
+func panelRequest(c *ui.Context, text string, k *tokens) ui.Element {
+	return ui.Box(c).AlignSelf(ui.End).MaxWidthPercent(94).Padding(7, 12).Radius(12).Background(k.Accent.Alpha(0.13)).Children(func() {
+		ui.Text(c, text).FontSize(15).TextColor(k.Text).Selectable()
+	})
+}
+
+// The same session order and shortcuts as Rewrite, in the panel's title bar.
+func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, locked bool) {
+	ui.ScrollHorizontal(c.Key("tabs")).Height(48).Shrink(1).MinWidth(0).Label(i18n.T("Sessions")).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			tab := func(id int, title, tip, label string, current bool, tone string) bool {
+				button := ui.ButtonBase(c.Key(id)).Height(48).Padding(0, 6).Center().Shrink(0).Label(label).Checked(current).Tooltip(tip).Disabled(locked && !current)
+				if current && local.sessions.sessionShown != id {
+					local.sessions.sessionShown = id
+					button.ScrollIntoView()
 				}
-				chip.Background(background)
-				chip.Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						toneMark(c, k, tab.Tone, 12)
-						ui.Text(c, tab.Text).FontSize(11.5).TextColor(k.Text).SingleLine().Ellipsis("…").MaxWidth(96)
+				button.Children(func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						if tone == toneNeed || tone == toneFail {
+							toneMark(c, k, tone, 12)
+						}
+						name := ui.Text(c, title).FontSize(13).SingleLine().Ellipsis("…").MaxWidth(130).TextColor(ovText2(c))
+						if current {
+							name.FontWeight(600).TextColor(ovInk(c, 0.94))
+						}
 					})
+					if current {
+						ui.Box(c).Absolute().Left(5).Right(5).Bottom(0).Height(2).Radius(1).Background(k.Accent)
+					}
 				})
-				if chip.Clicked() {
-					actions.panelShowTask(tab.ID)
+				return !current && button.Clicked()
+			}
+			for i, chip := range state.Sessions {
+				title := chip.Title
+				if title == "" {
+					title = i18n.T("New session")
+				}
+				tip := chip.Full
+				if tip == "" {
+					tip = title
+				}
+				if tab(chip.ID, title, tip, i18n.T("Session %d", i+1), chip.Current, chip.Tone) {
+					if chip.Task {
+						actions.switchTaskSession(chip.TaskID)
+					} else {
+						actions.switchSession(chip.ID)
+					}
+				}
+			}
+			if len(state.Sessions) == 0 {
+				for i, t := range state.Tabs {
+					if tab(i+1, t.Text, t.Text, t.Text, t.Current, t.Tone) {
+						actions.panelShowTask(t.ID)
+					}
+				}
+				if state.Card == nil || len(state.Tabs) == 0 {
+					title := i18n.T("New task")
+					if state.Card != nil {
+						title = i18n.T("Task")
+					}
+					tab(-1, title, title, title, true, "")
 				}
 			}
 		})
 	})
-	if !state.Focused || locked || state.Drafting {
+	if state.Card != nil {
+		if cardIconButton(c.Key("new"), i18n.T("New task"), i18n.T("New task"), icons.Add, !locked && !state.Draft.Sending) {
+			actions.newPanelTask()
+		}
+	} else if len(state.Sessions) > 0 && cardIconButton(c.Key("new-session"), i18n.T("New session"), i18n.T("New session"), icons.Add, !locked && !state.Draft.Sending) {
+		actions.newSession()
+	}
+	ui.Spacer(c)
+	if len(state.Sessions) > 0 || !state.Focused || locked || state.Drafting {
 		return
 	}
 	for i, tab := range state.Tabs {
