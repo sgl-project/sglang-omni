@@ -109,6 +109,7 @@ const (
 	captionPadX, captionPadY = 20, 8
 	captionLineGap           = 2
 	captionDefaultW          = 960
+	captionMarkInset         = 10 // corner marks clear the band's rounded corner
 )
 
 // captionBandHeight fits the newest pair's lines (they wrap at width), and

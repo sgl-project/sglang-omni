@@ -285,10 +285,10 @@ func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meet
 	})
 	if state.ProblemText != "" && !hovered {
 		// A warning stays in sight as a mark in the corner; the bar spells it out.
-		ui.Icon(c, icons.DangerTriangle.Linear).Size(14, 14).TextColor(mtWarn).Absolute().Left(0).Top(0).Tooltip(state.ProblemText)
+		ui.Icon(c, icons.DangerTriangle.Linear).Size(14, 14).TextColor(mtWarn).Absolute().Left(captionMarkInset).Top(captionMarkInset).Tooltip(state.ProblemText)
 	}
 	if state.Paused && !hovered { // the last caption stays up; say it is not live
-		cardNote(c, i18n.T("Paused")).SingleLine().Absolute().Right(0).Top(0)
+		cardNote(c, i18n.T("Paused")).SingleLine().Absolute().Right(captionMarkInset).Top(captionMarkInset)
 	}
 	if hovered {
 		ui.Column(c.Key("mt-captions-bar")).Absolute().Left(-captionPadX+layout.Border).Right(-captionPadX+layout.Border).Top(-captionPadY+layout.Border).

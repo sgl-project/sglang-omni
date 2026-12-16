@@ -274,6 +274,10 @@ func TestCaptionBandSaysPaused(t *testing.T) {
 	if !tt.HasText("Paused") || !tt.HasText("Welcome.") {
 		t.Fatalf("paused band shows %q", tt.Texts())
 	}
+	// 12-15 on the real app: the corner marks sat on the band's rounded edge.
+	if r, _ := tt.Find("Paused"); r.Y < float32(layout.Pad+8) || r.X+r.W > float32(model.Layout.Width-layout.Pad-8) {
+		t.Fatalf("Paused at %+v, on the band's edge", r)
+	}
 	a.meetSnap.Captions = nil // paused before the first caption: not Listening…
 	a.syncMeetingOverlay()
 	frames(tt)
