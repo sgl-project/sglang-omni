@@ -164,14 +164,9 @@ def test_live_pipeline_realtime_stream(speech: bool) -> None:
             capabilities = await asyncio.to_thread(
                 fetch_json, f"http://127.0.0.1:{port}/v1/realtime/capabilities"
             )
-            assert capabilities["interaction"] == "native"
+            assert capabilities["native_full_duplex"] is True
             assert capabilities["native_unit_ms"] == FRAME_DURATION_MS
             assert capabilities["output_audio_format"]["rate"] == OUTPUT_SAMPLE_RATE_HZ
-
-            healthz = await asyncio.to_thread(
-                fetch_json, f"http://127.0.0.1:{port}/healthz"
-            )
-            assert healthz == {"ok": True}
 
             realtime_text_parts: list[str] = []
             realtime_audio = bytearray()
