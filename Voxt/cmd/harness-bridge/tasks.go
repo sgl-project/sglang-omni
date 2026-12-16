@@ -47,6 +47,7 @@ type task struct {
 	shown
 	talk    *talk
 	started time.Time
+	before  os.FileInfo
 	pending *order
 	// How much of the Session was told: things said, and the ask with
 	// the answers so far.
@@ -226,6 +227,7 @@ func (t *tasks) begin(one *task, o order) {
 	talk := one.talk
 	one.started = time.Now()
 	words, background := talk.words(o)
+	one.before = editTarget(t.cfg.Dir, words)
 	talk.now = one
 	_ = talk.dsh.Say(words, background) // it fails only while it is being stopped
 	for _, early := range one.early {
@@ -329,7 +331,7 @@ func (t *tasks) tell(one *task, now harness.Snapshot) {
 			return
 		}
 		one.said++
-		say, _ := harness.Split(said.Text)
+		say, _ := one.result(t.cfg.Dir, said.Text, now.Steps)
 		one.Line = t.public(say)
 		t.send(news{Type: "progress", ID: one.ID, Text: one.Line, Reply: said.Reply || waits && !one.waits})
 		one.waits = one.waits || waits
@@ -447,7 +449,7 @@ func (t *tasks) rest(one *task, now harness.Snapshot) {
 			cleanup = &stoppedPlan{Done: done, Total: len(now.Todos)}
 		}
 	default:
-		say, show = harness.Split(now.Result)
+		say, show = one.result(t.cfg.Dir, now.Result, now.Steps)
 	}
 	t.finish(one, state, say, show, cleanup)
 	one.talk.now = nil
