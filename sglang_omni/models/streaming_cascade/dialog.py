@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from pydantic import Field
 
+from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.streaming_cascade.base import (
     AssistantToolCall,
     ChatMessage,
@@ -109,6 +110,7 @@ CUT_SPEECH_NOTE = 'A tool result of {"status": "interrupted", "heard_prefix": ..
 FAILED_SPEECH_NOTE = 'A tool result of {"status": "failed", "heard_prefix": ...} means your speech broke off after the user heard heard_prefix; say only what comes after it.'
 # note (Jingwen): with thinking off Qwen3.8-27B called the speech tool in 12 of 24 first prompts without this and in 36 of 36 with it, and no prompt wording closed the gap. Every prompt uses it, so the model is never prompted once it has spoken for the utterance: with a silent tool or a silent action to choose instead, it repeated its answer after a completed speech in 10 of 49 and 22 of 50 samples.
 SPEECH_TOOL_CHOICE = "required"
+HISTORY_FULL = "conversation exceeds max_history_chars; open a new session"
 # A task runs while the conversation goes on. What it says reaches the model as a user message in brackets, which says that the user did not say it.
 MAX_TASK_TEXT_CHARS = 4000
 PROGRESS_NOTE = "[The background task {task} is still running: {text}. The user did not say this and has not heard it. Tell the user how it is going in one short sentence, and nothing that this does not say. Do not read out commands, code or file paths: say what is being done.]"
@@ -343,6 +345,8 @@ class Task:
     reply: str = ""
     is_due: bool = False
     told: str = ""
+    told_turn: int | None = None
+    told_complete: bool = False
     question: TaskQuestion | None = None
     awaiting_start: bool = False
     readback: str = ""
@@ -1478,9 +1482,23 @@ class Dialog(StreamComponent):
             talk.running.readback = ""
         elif kind == "end":
             state, shown = news["state"], news.get("shown")
-            if state == "waiting" and text and text == talk.running.told and not shown:
-                # The user already heard this result as a direct reply.
-                pass
+            task = talk.running
+            if (
+                state == "waiting"
+                and text
+                and text == task.told
+                and not shown
+                and (
+                    task.told_complete
+                    or (task.told_turn == self.reply_turn and self.reply is not None)
+                )
+            ):
+                # A final result can match an announcement still playing or subject to a late cut.
+                if not talk.has_unsaid_result:
+                    talk.result_turn = task.told_turn
+                    talk.has_unsaid_result = not task.told_complete
+                else:
+                    pass
             else:
                 text = text if state == "stopped" else joined(talk.running.reply, text)
                 self.keep_result(talk.running, state, text, bool(shown))
@@ -1578,6 +1596,10 @@ class Dialog(StreamComponent):
             talk.has_unsaid_result = False
         else:
             pass
+        if talk.running is not None and talk.running.told_turn == self.reply_turn:
+            talk.running.told_complete = complete
+        else:
+            pass
         question = talk.running.question if talk.running is not None else None
         if question is not None and question.delivery == "asking":
             question.delivery = "heard"
@@ -1642,6 +1664,8 @@ class Dialog(StreamComponent):
             talk.has_unsaid_result = True
         elif task is not None and (task.reply or task.is_due):
             template = REPLY_NOTE if task.reply else PROGRESS_NOTE
+            task.told_turn = self.turns + 1
+            task.told_complete = False
             task.told = task.progress = task.reply or task.progress
             note = template.format(task=task.text, text=task.told)
             task.reply, task.is_due = "", False
@@ -1749,14 +1773,16 @@ class Dialog(StreamComponent):
     def respond_to_waiting(self) -> None:
         assert self.emit is not None
         while self.can_start_reply and self.waiting:
-            turn, text, language, image_url, origin_group_id = self.waiting.popleft()
-            for output in self.respond(
+            turn, text, language, image_url, origin_group_id = self.waiting[0]
+            outputs = self.respond(
                 turn,
                 text,
                 language,
                 image_url,
                 origin_group_id=origin_group_id,
-            ):
+            )
+            self.waiting.popleft()
+            for output in outputs:
                 self.emit(output)
             if self.reply is not None and self.has_confirmed_automatic_input_after(
                 origin_group_id
@@ -1824,6 +1850,14 @@ class Dialog(StreamComponent):
             kept = content[:text_end].rstrip()
             complete = kept == content.rstrip()
             talk = self.tasks
+            if (
+                not complete
+                and talk.running is not None
+                and talk.running.told_turn == turn
+            ):
+                talk.running.told_complete = False
+            else:
+                pass
             if not complete and talk.result_turn == turn:
                 talk.has_unsaid_result = True
             else:
@@ -1976,7 +2010,7 @@ class Dialog(StreamComponent):
             history_chars + len(text) + self.config.max_text_chars
             > self.config.max_history_chars
         ):
-            return "conversation exceeds max_history_chars; open a new session"
+            return HISTORY_FULL
         else:
             return None
 
@@ -2000,6 +2034,8 @@ class Dialog(StreamComponent):
                 control_chunk(TURN_EMPTY, turn=turn),
                 *self.prefetch_withdrawal(turn),
             ]
+        elif refusal == HISTORY_FULL and self.config.start_task_tool:
+            raise ContextExhaustedError(f"{ContextExhaustedError.CODE}: {refusal}")
         elif refusal is not None:
             raise ValueError(refusal)
         else:

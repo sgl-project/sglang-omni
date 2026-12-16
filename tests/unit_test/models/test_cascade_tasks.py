@@ -14,6 +14,7 @@ import yaml
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.streaming_cascade import dialog, generators, task_link
 from sglang_omni.models.streaming_cascade.base import (
     control_chunk,
@@ -444,6 +445,42 @@ def test_an_old_result_waits_until_the_open_question_is_answered():
     assert talk.model(say("which city?")).prompt is None
     assert "has not heard how" in talk.user("A").prompt
     assert talk.model(ANSWER).sent == [{"type": "answer", "id": "t2", "text": "A"}]
+
+
+def test_task_history_overflow_keeps_the_unsent_request() -> None:
+    talk = working(max_history_chars=2000, max_text_chars=1000)
+    request = "x" * 999
+    with pytest.raises(ContextExhaustedError) as error:
+        talk.user(request)
+    assert ContextExhaustedError.matches(RuntimeError(str(error.value)))
+    assert talk.dialog.waiting[0][1] == request
+    assert not talk.sent and talk.prompt is None
+
+
+@pytest.mark.parametrize("end_timing", ["before_done", "before_cut", "after_cut"])
+def test_matching_final_result_survives_a_cut(end_timing: str) -> None:
+    talk = working()
+    talk.take(news({**DONE, "type": "progress", "reply": True}))
+    turn = talk.dialog.reply_turn
+    talk.take(tool_call_chunk([say(DONE["text"])], turn))
+    events = [
+        control_chunk(TURN_DONE, turn=turn),
+        control_chunk(TRUNCATE, turn=turn, t_ms=0),
+    ]
+    events.insert(
+        ["before_done", "before_cut", "after_cut"].index(end_timing), news(DONE)
+    )
+    for event in events:
+        talk.take(event)
+    if talk.prompt is None:
+        assert dialog.UNSAID_RESULT_NOTE in talk.user("what happened?").prompt
+    else:
+        assert DONE["text"] in talk.prompt
+    talk.model(say(DONE["text"]))
+    assert talk.prompt is None
+    assert dialog.UNSAID_RESULT_NOTE not in talk.user("thanks").prompt
+    record = dialog.chat_record(talk.dialog.messages, "tts_start")
+    assert [line["text"] for line in record].count(DONE["text"]) == 1
 
 
 def test_an_answer_the_task_rests_on_is_not_told_twice():

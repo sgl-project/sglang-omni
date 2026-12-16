@@ -461,7 +461,8 @@ function sessionListeners() {
     progress: renderHeard,
     played: renderHeard,
     drained: () => {},
-    warning: (message) => warn(message),
+    // note (Xinhao Tan): a fatal error ends the conversation, so its notice stays until the next one starts.
+    warning: (message) => warn(message, session.state === "error"),
   };
 }
 

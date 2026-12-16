@@ -435,3 +435,26 @@ test("the status counts a call up when the deployment sets no cap, and down to a
     assert.equal(socket.sent.some((event) => event.type === "session.close"), !isCallOpen);
   }
 });
+
+test("a fatal warning survives socket closure until the next connection, and ordinary warnings expire", async () => {
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null });
+  const { socket } = await firstSessionUpdate(app);
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 } } } } });
+  await app.settled();
+  await new Promise((resolve) => setImmediate(resolve));
+  app.run("timers = new Map(); setTimeout = (callback, delay) => { timers.set(callback, delay); return callback; }; clearTimeout = (id) => timers.delete(id)");
+  socket.receive({ type: "error", error: { code: "temporary", message: "retry" }, sglang: { fatal: false } });
+  await app.settled();
+  assert.equal(app.run("ui.warning.hidden"), false);
+  assert.equal(app.run("Array.from(timers.values()).includes(7000)"), true);
+  app.run("for (const callback of timers.keys()) callback(); timers.clear()");
+  assert.equal(app.run("ui.warning.hidden"), true);
+  socket.receive({ type: "error", error: { code: "internal", message: "session ended" }, sglang: { fatal: true } });
+  await app.settled();
+  await socket.close();
+  app.run("for (const callback of timers.keys()) callback(); timers.clear()");
+  assert.equal(app.run("ui.warning.hidden"), false);
+  assert.match(app.run("ui.warning.textContent"), /session ended/);
+  await app.connect();
+  assert.equal(app.run("ui.warning.hidden"), true);
+});

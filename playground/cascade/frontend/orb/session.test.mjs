@@ -322,6 +322,17 @@ function openGranted(interaction) {
   return { session, cancels: () => sent.filter((event) => event.type === "response.cancel").length };
 }
 
+test("a full conversation explains how to continue and keeps the original error for diagnostics", () => {
+  const warnings = [];
+  const session = new DuplexSession({ transport() {}, now: () => 0, listeners: { warning: (text) => warnings.push(text) } });
+  const error = { code: "context_exhausted", message: "conversation exceeds max_history_chars" };
+  session.handle({ type: "error", error, sglang: { fatal: true } });
+  assert.equal(session.state, "error");
+  assert.deepEqual(session.errors, [error]);
+  assert.match(warnings[0], /start a new conversation/i);
+  assert.doesNotMatch(warnings[0], /max_history_chars/);
+});
+
 test("a local interrupt cancels the open reply of a turn-based server only", () => {
   const { session, cancels } = openGranted("turn_based");
   session.cancelReply();

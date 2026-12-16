@@ -549,7 +549,10 @@ export class DuplexSession {
       this.state = "error";
       this.emit("state", this.state);
     }
-    this.emit("warning", `${error.code || "error"}: ${error.message || "unknown error"}`);
+    const message = error.code === "context_exhausted"
+      ? "This conversation is full. Start a new conversation and check any running tasks before repeating a request."
+      : `${error.code || "error"}: ${error.message || "unknown error"}`;
+    this.emit("warning", message);
   }
 
   fail(message) {
