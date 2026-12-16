@@ -16,6 +16,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 const endpointVersion = 1
@@ -26,16 +29,41 @@ type endpoint struct {
 	Token   string `json:"token"`
 }
 
+func isTransientWindowsFileError(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+}
+
+// retryWindowsFileOp retries brief Windows DELETE_PENDING or scanner-lock
+// errors (ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION) for up to 500ms.
+func retryWindowsFileOp(op func() error) error {
+	var err error
+	for attempt := range 25 {
+		err = op()
+		if err == nil || !isTransientWindowsFileError(err) {
+			return err
+		}
+		if attempt < 24 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	return err
+}
+
 // Listen makes a loopback listener and puts its address and a random access
 // token in path. The data folder's access controls protect the token just as
 // they protect the history database.
 func Listen(path string) (net.Listener, error) {
-	if _, err := os.Stat(path); err == nil {
-		if _, err := readEndpoint(path); err != nil {
-			return nil, fmt.Errorf("historyapi: not replacing %s: %w", path, err)
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return nil, fmt.Errorf("historyapi: not replacing %s: is a directory", path)
+	}
+	if err := retryWindowsFileOp(func() error {
+		_, err := readEndpoint(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("historyapi: not replacing %s: %w", path, err)
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -66,13 +94,18 @@ func Listen(path string) (net.Listener, error) {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Remove(path)
-		if os.IsNotExist(err) {
-			err = nil
-		}
+		err = retryWindowsFileOp(func() error {
+			rmErr := os.Remove(path)
+			if errors.Is(rmErr, os.ErrNotExist) {
+				return nil
+			}
+			return rmErr
+		})
 	}
 	if err == nil {
-		err = os.Rename(temporaryPath, path)
+		err = retryWindowsFileOp(func() error {
+			return os.Rename(temporaryPath, path)
+		})
 	}
 	if err != nil {
 		listener.Close()
@@ -105,15 +138,23 @@ func (listener *endpointListener) Close() error {
 	if !listener.unlinkOnClose {
 		return closeErr
 	}
-	current, err := readEndpoint(listener.path)
-	if err == nil && current.Token == listener.token {
-		err = os.Remove(listener.path)
-		if os.IsNotExist(err) {
-			err = nil
+	err := retryWindowsFileOp(func() error {
+		current, readErr := readEndpoint(listener.path)
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil
 		}
-	} else if os.IsNotExist(err) {
-		err = nil
-	}
+		if readErr != nil {
+			return readErr
+		}
+		if current.Token != listener.token {
+			return nil
+		}
+		rmErr := os.Remove(listener.path)
+		if errors.Is(rmErr, os.ErrNotExist) {
+			return nil
+		}
+		return rmErr
+	})
 	return errors.Join(closeErr, err)
 }
 
