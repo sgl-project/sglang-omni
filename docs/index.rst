@@ -212,6 +212,7 @@ Community & Resources
    cookbook/companies/openbmb.md
    cookbook/companies/openmoss.md
    cookbook/companies/qwen.md
+   cookbook/companies/sentipulse.md
    cookbook/companies/soul_ai_lab.md
    cookbook/companies/tencent.md
    cookbook/companies/zyphra.md
