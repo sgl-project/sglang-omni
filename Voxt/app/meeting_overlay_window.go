@@ -48,7 +48,7 @@ func (a *app) rebuildMeetingOverlay() {
 	card := meetingCardWindow{a}
 	frame := a.prefs.Features.CardFrames[card.sizeKey()]
 	if snap.Presenting && frame.W == 0 {
-		frame = settings.CardFrame{W: 960, H: meetingOvMaxFaceH}
+		frame = settings.CardFrame{W: 960, H: meetingOvCaptionH}
 	}
 	if frame.W > 0 && frame.H > 0 {
 		minW, minH := card.minFace()

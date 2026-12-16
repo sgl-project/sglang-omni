@@ -71,8 +71,9 @@ func TestPresentationDoesNotExposeDrafts(t *testing.T) {
 	}
 	s.Captions = []meeting.Caption{{ID: "a", Text: "Hello", Translation: "你好"}, {ID: "b", Text: "again", Translation: "又见面了"}}
 	rows := meetingOverlayRows(s)
-	if len(rows) != 2 || rows[0].Key != "a" || rows[0].Text != "Hello" || rows[1].Translation != "又见面了" {
-		t.Fatalf("published rows merged or changed: %+v", rows)
+	// Subtitles show the newest pair alone, unchanged.
+	if len(rows) != 1 || rows[0].Key != "b" || rows[0].Text != "again" || rows[0].Translation != "又见面了" {
+		t.Fatalf("want only the newest pair, unchanged: %+v", rows)
 	}
 	if msg := meetingStartProblem(meeting.ErrCaptionModel); strings.Contains(msg, "meeting:") || msg == "" {
 		t.Fatalf("missing setup guidance: %q", msg)
@@ -90,7 +91,11 @@ func TestPresentationFollowsNewestPair(t *testing.T) {
 		id := strconv.Itoa(i)
 		captions[i] = meeting.Caption{ID: id, Text: "Welcome to the conference, speaker " + id, Translation: "欢迎第 " + id + " 位演讲者"}
 	}
+	a.syncMeetingOverlay()
 	model := a.meetingOverlayModel()
+	if model.Layout.Height >= meetingOvMaxFaceH {
+		t.Fatalf("presentation overlay %d high, want a subtitle bar under %d", model.Layout.Height, meetingOvMaxFaceH)
+	}
 	tt := ui.NewTester(a.meetingOverlayView, model.Layout.Width, model.Layout.Height)
 	for _, rows := range [][]meeting.Caption{captions[:200], captions[1:]} {
 		a.meetSnap.Captions = rows
@@ -100,6 +105,12 @@ func TestPresentationFollowsNewestPair(t *testing.T) {
 		bottom, translated := tt.Find(last.Translation)
 		if !source || !translated || top.Y < 0 || top.Y+top.H > bottom.Y || bottom.Y+bottom.H > float32(model.Layout.Height) {
 			t.Fatalf("newest pair outside overlay: %+v / %+v in %+v", top, bottom, model.Layout)
+		}
+		if mid := top.X + top.W/2; top.X < float32(model.Layout.Width)/8 || mid < float32(model.Layout.Width)/2-8 || mid > float32(model.Layout.Width)/2+8 {
+			t.Fatalf("subtitle not centred: %+v in width %d", top, model.Layout.Width)
+		}
+		if _, older := tt.Find(rows[len(rows)-2].Text); older {
+			t.Fatal("an older pair shows beside the newest")
 		}
 		if _, visible := tt.Find("raw draft"); visible {
 			t.Fatal("raw draft visible beside the captions")

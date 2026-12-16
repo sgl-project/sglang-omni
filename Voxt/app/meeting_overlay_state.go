@@ -212,7 +212,9 @@ const meetingOverlayJoinGap = 2 * time.Second
 func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.Snapshot) []meetingOverlayTranscriptRow {
 	var rows []meetingOverlayTranscriptRow
 	if snapshot.Presenting {
-		for _, pair := range snapshot.Captions {
+		// Subtitles: the audience reads the newest pair only, as on a screen.
+		if n := len(snapshot.Captions); n > 0 {
+			pair := snapshot.Captions[n-1]
 			rows = append(rows, meetingOverlayTranscriptRow{
 				Key: pair.ID, Text: pair.Text, Translation: pair.Translation, Presentation: true,
 			})

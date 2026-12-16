@@ -316,10 +316,10 @@ func meetingOverlayTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow,
 // own on a turn's first line, a rule down the turn, and the text beside it.
 func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bool, font string) {
 	if row.Presentation {
-		ui.Column(c).Gap(4).Shrink(0).Children(func() {
-			readingFont(ui.Text(c, row.Text).FontSize(layout.CaptionSourceSize).FontWeight(readingWeight(font, 600)).TextColor(ovText(c)), font)
+		ui.Column(c).Gap(4).Shrink(0).AlignItems(ui.Center).Children(func() {
+			readingFont(ui.Text(c, row.Text).FontSize(layout.CaptionSourceSize).FontWeight(readingWeight(font, 600)).TextColor(ovText(c)).TextAlign(ui.Center), font)
 			if row.Translation != row.Text {
-				readingFont(ui.Text(c, row.Translation).FontSize(layout.CaptionTranslationSize).TextColor(ovText(c)), font)
+				readingFont(ui.Text(c, row.Translation).FontSize(layout.CaptionTranslationSize).TextColor(ovText(c)).TextAlign(ui.Center), font)
 			}
 		})
 		return

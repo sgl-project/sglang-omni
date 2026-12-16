@@ -101,6 +101,9 @@ func meetingOverlayEndFrame(at, area mygo.Rectangle, width, height int, open, wa
 
 var meetingOvWidths = [3]int{520, 600, 760}
 
+// meetingOvCaptionH fits one subtitle pair, each line wrapping once at most.
+const meetingOvCaptionH = meetingOvChrome + 2*layout.CaptionSourceSize + 2*layout.CaptionTranslationSize + 16
+
 const meetingOvChrome = layout.CardPadTop + layout.CardHeadH + layout.CardRuleTop + 1 + layout.CardRuleGap + layout.CardPadY
 
 type meetingOverlayLayout struct {
