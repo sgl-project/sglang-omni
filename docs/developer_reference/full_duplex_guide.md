@@ -331,6 +331,7 @@ The cascade composes independent speech recognition, language model and speech s
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
 | `qwen3-asr-qwen3-tts-base-clone-motion` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the `qwen3-asr-qwen3-tts-base-clone` directory, with ELLSA 2 body and face motion (`motion`, stage `ellsa2_motion`) | 1 | Alignment worker on 8010 |
+| `qwen3-asr-qwen3-tts-base-clone-sentiavatar` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the `qwen3-asr-qwen3-tts-base-clone` directory, with a `motion` node running the [`sentiavatar` stage](#stage-sentiavatar), SentiAvatar body and face motion in process, and publishing `bvh_motion` | 2: the services on GPU 0, the `sentiavatar` stage on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` (voice demo) | As above | As above | As above | 1: every model on GPU 0, {ref}`the speech models started before the language model <inkling-2-mini-on-one-gpu>` | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk` | As above | As above | As above, with a `speech_video` node running the [`speech_video` stage](#stage-speech_video), MuseTalk 1.5 in process, and publishing `jpeg_frame` | 2, as above, the `speech_video` stage on GPU 1 | Alignment worker on 8010 |
@@ -2171,6 +2172,25 @@ The stage runs SoulX-LiveAct (`Soul-AILab/LiveAct`, Apache-2.0) in its own proce
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact/launch.yaml \
   --liveact.factory.image /path/to/portrait.png --enable-realtime
 ```
+
+(stage-sentiavatar)=
+
+**Stage `sentiavatar`**
+
+Declared as `motion: {stages: [sentiavatar], inputs: ["input:pcm16", "tts:pcm_f32le", "tts:session", {kind: control, source: dialog, event: interrupt}]}` with `session_publish: {motion: [bvh_motion]}`; a GPU stage that animates a 63-joint character and its face from the agent's reply audio and publishes one pose per frame at 20 fps on the port `("motion", "bvh_motion", {"fps", "reply_media_wait_ms", "chunk_ms", "joints", "parents", "offsets", "up", "face", "features", "avatar_settings"})`, in chunks of 0.8 s. It places, renders ahead, interrupts and publishes as the [`speech_video` stage](#stage-speech_video) does, with a pose where that stage has a picture, so an empty payload keeps the previous pose; a reply's first chunk starts on the reply's first frame. Each frame is 307 little-endian float32 values: the root position in cm with y up, 63 unit quaternions (w, x, y, z) relative to the parent joint, and 52 face channels.
+
+The stage runs SentiAvatar (`Chuhaojin/SentiAvatar`) in its own process on the GPU of `stages.sentiavatar.gpu` (default 0). Its code and weights are under the SentiPulse Non-Commercial Source License v1.0, which forbids commercial use. Each chunk takes the steps of the authors' inference on a window of the reply audio: Chinese HuBERT features and their K-means tokens, a plan of one keyframe every 0.4 s from the motion LLM, the mask transformer between keyframes, and the body and face decoders. The motion LLM runs in an SGLang engine in child processes of the stage; one that dies ends the stage process. A Session sets the `seed` of its plans in its avatar; the other avatar fields are refused. The playground has no renderer for `bvh_motion`. [SentiAvatar](../cookbook/sentiavatar.md) covers the license, the output and launching the profile.
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `speech_sample_rate_hz` | integer > 0 | required | The rate of the speech node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `action_text` | string | `动作：说话` | The action label every plan reads. |
+| `temperature`, `top_p` | numbers | `0.2`, `0.2` | The plan's sampling. |
+| `lookahead_ms` | multiple of 400 | `400` | Reply audio after a chunk that its window reads. |
+| `render_lead_ms` | number ≥ 0 | `800` | How far past the frame the node has reached a reply starts. |
+| `tail_ms` | number ≥ 0 | `0` | Chunks keep rendering this long past a reply. |
+| `max_open_sessions` | integer ≥ 1 | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
+| `meta_dir` | string | none | A local copy of the authors' `motion_generation/meta` directory, read instead of the download from GitHub. |
 
 (compatibility-and-constraints)=
 

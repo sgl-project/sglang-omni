@@ -10,4 +10,5 @@ titlesonly: true
 
 ../ellsa2.md
 ../miburi.md
+../sentiavatar.md
 ```
