@@ -2950,7 +2950,7 @@ async def test_an_interrupt_drops_the_turn_output_the_client_has_not_taken():
 
 @pytest.mark.asyncio
 async def test_a_paced_speakers_readers_hear_its_audio_is_whole_before_its_held_turn_done():
-    """A paced node's turn.done waits in its pacer until the client has played the audio; reply.synthesized, sent before it, reaches the readers at once."""
+    """A paced node's readers get reply.synthesized right after its audio; its turn.done leaves the pacer only once the time its 100 ms of audio takes to play has passed."""
     runner = NodeOutputsRunner(
         [
             speaker_audio(1, 0),
@@ -2958,11 +2958,17 @@ async def test_a_paced_speakers_readers_hear_its_audio_is_whole_before_its_held_
             reply_output("session", {"type": "turn.done"}, 1),
         ]
     )
-    graph = paced_speaker_runtime(runner)
+    graph, _ = output_control_runtime(runner)
     await runner.route_graph_outputs(graph, "speaker")
-    assert [chunk.payload for _, chunk, _ in graph.inboxes["listener"].queued] == [
-        {"type": "reply.synthesized"}
-    ]
+    assert [
+        control_type(chunk) or chunk.format
+        for _, chunk, _ in graph.inboxes["listener"].queued
+    ] == ["pcm16", "reply.synthesized"]
+    pacer = graph.pacers["speaker"]
+    assert [
+        [control_type(output) or output.format for output, _ in pacer.release(now)]
+        for now in (0.0, 0.099, 0.101)
+    ] == [["pcm16"], [], [TURN_DONE]]
 
 
 QUEUED_AUDIO_OF_TURN_1 = (speaker_audio(1, 0), 0, "speaker")

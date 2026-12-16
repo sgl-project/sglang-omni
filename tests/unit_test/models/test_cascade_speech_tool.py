@@ -770,6 +770,7 @@ async def test_the_synthesizer_speaks_a_call_and_emits_its_text_before_the_audio
     formats = [control_type(output) or output.format for output in outputs]
     assert formats.index(TEXT_DELTA) < formats.index(PCM_F32)
     assert formats[-2:] == [REPLY_SYNTHESIZED, TURN_DONE]
+    assert formats.count(REPLY_SYNTHESIZED) == 1
     [text] = [output for output in outputs if output.format == TEXT_DELTA]
     assert (text.payload["text"], text.payload["language"], text.turn) == (
         "One. Two.",
