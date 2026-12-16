@@ -350,6 +350,16 @@ CORRELATIVE_REQUEST = re.compile(
 )
 
 
+# A question can lose its punctuation in speech recognition. A proposal
+# such as "How about Friday?" can still answer the current question.
+OPEN_QUESTION = re.compile(
+    r"^(?:who|what|when|where|why|which|how)\b(?!\s+about\b)"
+    r"|^(?:what|how)\s+about\b.*\b(?:task|result|progress|report|outcome)s?\b"
+    rf"|^{TASK_REFERENCE}.*吗$|(?:了吗|了没|了没有|是多少|是什么)$",
+    re.I,
+)
+
+
 def selected_task_words(text: str, parts: object) -> tuple[str, str]:
     """Split this turn into ordered, verbatim task clauses and the question left to answer."""
     if not isinstance(parts, list) or not parts:
@@ -371,17 +381,13 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
             gaps.append(text[cursor:start])
             cursor = start + len(quote)
         if any(
-            re.match(
-                r"\s*(?:what|how|where|when|which)\b.*\b(?:task|result|progress|report|outcome)s?\b",
-                clause,
-                re.I,
-            )
-            or (
+            (
                 EARLIER_QUERY.match(clause.strip())
-                and (
-                    re.search(r"[?？]", quote)
-                    or not CORRELATIVE_REQUEST.fullmatch(clause.strip())
-                )
+                or OPEN_QUESTION.search(clause.strip())
+            )
+            and (
+                re.search(r"[?？]", quote)
+                or not CORRELATIVE_REQUEST.fullmatch(clause.strip())
             )
             for clause in re.split(r"[，,。.!！;；?？\n]", quote)
         ):

@@ -681,6 +681,10 @@ def test_a_new_reviewed_file_request_can_delegate_the_question():
         "第二份报告的结论是什么？",
         "What was the result of the second task?",
         "How did the first task go.",
+        "What was the first one?",
+        "How did it go.",
+        "第二项做完了吗。",
+        "你刚才说的结果是多少？",
     ],
 )
 @pytest.mark.parametrize("kind", ["answer", "supplement"])
@@ -702,6 +706,13 @@ def test_recall_cannot_answer_or_change_an_open_task(words, kind):
     assert talk.sent == [
         {"type": "answer", "id": "t1", "question": "q2", "text": "杭州"}
     ]
+
+
+@pytest.mark.parametrize(
+    "words", ["How about Friday?", "苏州？", "杭州怎么样？", "苏州可以吗？"]
+)
+def test_a_proposed_choice_can_still_answer_a_question(words):
+    assert dialog.selected_task_words(words, [words]) == (words, "")
 
 
 @pytest.mark.parametrize("mark", ["。", "？", "，"])
