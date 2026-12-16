@@ -163,6 +163,7 @@ func main() {
 		a.openDictionarySocket() // dictionary_socket.go: `Voxt dictionary import`
 		a.announceURL = announce.URL
 		a.checkAnnouncements() // announcements.go
+		a.loadTransferPreferences()
 		mygo.App.OnSecondInstance(func([]string, string) { a.post(a.showMainWindow) })
 	})
 	mygo.App.OnQuit(func() {

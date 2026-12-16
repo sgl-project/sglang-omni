@@ -2,6 +2,8 @@
 
 Every setting on Voxt's pages is stored as data on this Mac. This page lists every one of them, where it is stored, which values and types it takes, and how to change one without breaking the app, so that an agent can change Voxt's configuration for you. The settings pages remain the safer way.
 
+To move preferences between computers, use [Settings transfer and sync](settings-transfer.md) in **Settings → Storage**. It can preview changes without replacing the receiving library.
+
 ## Where things are
 
 | What | Where |

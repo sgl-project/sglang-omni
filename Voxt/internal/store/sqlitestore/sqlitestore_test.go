@@ -121,7 +121,7 @@ func TestBackupBeforeMigrating(t *testing.T) {
 	// The backup is the database as it was, with its data.
 	migrations = saved
 	old := t.TempDir()
-	if err := copyFile(bak, filepath.Join(old, FileName)); err != nil {
+	if err := os.Rename(bak, filepath.Join(old, FileName)); err != nil {
 		t.Fatal(err)
 	}
 	b := openTest(t, old)

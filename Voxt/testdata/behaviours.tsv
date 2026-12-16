@@ -221,3 +221,18 @@ Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSR
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
+Selective settings import, preview and local undo	L	TestSettingsTransferUI	Native file pickers require a desktop
+Chinese settings conflict and restore controls	L	TestSettingsTransferChineseReview	none
+Encrypted settings exchange between clients	L	TestSettingsTransferClientExchange	none
+Folder sync, device selection and conflict review	L	TestSettingsTransferPeerCycle	A live cloud provider is checked separately
+Restart and removal of a saved sync password	L	TestSettingsTransferAuto	none
+Locked credential store leaves both sides unchanged	L	TestSettingsTransferLockedStore	none
+Storage operations and sync exclude each other	L	TestSettingsTransferStorageInterlock	none
+Shared folder and local library stay separate	L	TestSyncSeparationSurvivesStorageMoves	none
+Provider addresses cannot inherit existing credentials	L	TestGuardProviderUntilCommit	none
+Dictionary edits across named and legacy profiles	L	TestOlderDictionaryChoiceAndView	none
+Offline migration with an encrypted preview and rollback	L	TestCLIReviewEncryptedAndRollback	none
+Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSourceUntilLocalEdit	none
+Full library backup and replacement remain separate	L	TestStorageLibraryExportImport	none
+Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
+Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host

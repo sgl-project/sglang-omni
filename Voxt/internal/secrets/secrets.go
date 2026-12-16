@@ -82,6 +82,16 @@ func missing(err error) bool {
 	return errors.Is(err, ErrNoKeychain) || strings.Contains(err.Error(), "could not be found") || isExit(err, 44)
 }
 
+// Vacant checks for a missing item without reading its value. Only a
+// definite absence permits assigning a new address to an account.
+func (k Item) Vacant() bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	args := k.with("find-generic-password", "-s", k.Service, "-a", k.Account)
+	return isExit(exec.Command("/usr/bin/security", args...).Run(), 44)
+}
+
 // Get returns the secret saved, "" when there is none.
 func (k Item) Get() (string, error) {
 	out, err := security("", k.with("find-generic-password", "-s", k.Service, "-a", k.Account, "-w")...)
