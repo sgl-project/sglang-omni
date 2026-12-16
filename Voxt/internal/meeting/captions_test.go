@@ -24,8 +24,13 @@ func TestCaptionLimits(t *testing.T) {
 		if _, ok := c.Tick(limit-time.Millisecond, 0); ok {
 			t.Fatal("cut early", limit)
 		}
-		if line, ok := c.Tick(limit, 0); !ok || line.Text != "keep talking" {
-			t.Fatalf("cut at %s: %+v", limit, line)
+		// Without punctuation the cut waits up to twice the limit, within the 8 s cap.
+		hard := min(2*limit, max(limit, maximumLiveSegment))
+		if _, ok := c.Tick(hard-time.Millisecond, 0); ok && hard > limit {
+			t.Fatal("cut mid-clause before the hard limit", limit)
+		}
+		if line, ok := c.Tick(hard, 0); !ok || line.Text != "keep talking" {
+			t.Fatalf("cut at %s: %+v", hard, line)
 		}
 	}
 	c := Cutter{captionLimit: 3 * time.Second}

@@ -267,7 +267,7 @@ And their own fields:
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` | a language code or `""` for Automatic | Live translation target |
-| `features.meeting.presentationSeconds` | integer | `0` | `0` (off), `3`, `5`, or `8` seconds per phrase at most. When you start a meeting manually, the meeting language model edits and translates each phrase before it appears in the overlay. | Presentation captions |
+| `features.meeting.presentationSeconds` | integer | `0` | `0` (off), `3`, `5`, or `8`: the phrase length after which a caption ends at its last punctuation; without punctuation it ends at twice this length, at most 8 seconds. When you start a meeting manually, the meeting language model edits and translates each phrase before it appears in the overlay. | Presentation captions |
 | `features.meeting.liveSpeakers` | bool | `false` | `true` uses a local model to number remote voices while recording a meeting. This works independently of the MOSS setting below. | Live speaker labels |
 | `features.meeting.speakers` | bool | `false` | `true` numbers remote speakers after the meeting with MOSS-Transcribe-Diarize, independently of live labels; a document from before version 8 gets `true` | Speaker labels |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |

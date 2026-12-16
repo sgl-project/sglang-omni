@@ -71,6 +71,21 @@ func (c *Committer) Tick(now, silence time.Duration) (Segment, bool) {
 	if !paused && phrase < limit {
 		return Segment{}, false
 	}
+	if !paused && c.captionLimit > 0 {
+		// A caption ends at the last punctuation so far, not mid-clause; the rest opens the next one.
+		cum := strings.TrimSpace(c.cumulative)
+		if cut := clauseEnd(tail); cut > 0 && strings.HasSuffix(cum, tail) {
+			seg := Segment{Text: strings.TrimSpace(tail[:cut]), Start: c.phraseStart, End: now}
+			c.committed = cum[:len(cum)-len(tail)+cut]
+			c.frozen = false
+			c.phraseStart = now
+			return seg, true
+		}
+		// No mark yet: wait for one, at most twice the limit (within the 8 s cap).
+		if phrase < min(2*limit, max(limit, maximumLiveSegment)) {
+			return Segment{}, false
+		}
+	}
 	if !paused {
 		// The speaker is mid-sentence: drop the full stop the model puts on every partial (#3987).
 		tail = strings.TrimRight(tail, "。．.")
@@ -128,6 +143,30 @@ func uncommittedSuffix(cumulative, committed string) string {
 		i--
 	}
 	return trimLeadPunct(cumulative[i:])
+}
+
+// clauseEnd is the offset just after s's last sentence end, else its last
+// clause break; 0 when there is none before the end of s. ASCII marks count
+// only before a space, so "3.5" and a partial's closing full stop do not.
+func clauseEnd(s string) int {
+	var sentence, clause int
+	for i, r := range s {
+		end := i + utf8.RuneLen(r)
+		if end >= len(s) {
+			break
+		}
+		spaced := s[end] == ' '
+		switch {
+		case strings.ContainsRune("。？！；", r), strings.ContainsRune(".?!;", r) && spaced:
+			sentence = end
+		case strings.ContainsRune("，、：", r), strings.ContainsRune(",:", r) && spaced:
+			clause = end
+		}
+	}
+	if sentence > 0 {
+		return sentence
+	}
+	return clause
 }
 
 func trimLeadPunct(s string) string {

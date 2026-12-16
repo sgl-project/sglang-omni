@@ -173,3 +173,44 @@ func TestCommitterForcedCut(t *testing.T) {
 		t.Fatalf("live after forced cut %q", g)
 	}
 }
+
+func TestCaptionCutsAtPunctuation(t *testing.T) {
+	limit := 3 * time.Second
+	steps := []struct {
+		partial string
+		at      time.Duration
+		want    string // "" = no commit yet
+	}{
+		{"Let me show you some numbers. On a laptop, the first", limit, "Let me show you some numbers."},
+		{"Let me show you some numbers. On a laptop, the first words appear about", 2 * limit, "On a laptop,"},
+		// No mark yet: wait rather than cut mid-clause, up to twice the limit.
+		{"Let me show you some numbers. On a laptop, the first words appear about one second after", 3 * limit, ""},
+		{"Let me show you some numbers. On a laptop, the first words appear about one second after they", 4 * limit, "the first words appear about one second after they"},
+		{"Let me show you some numbers. On a laptop, the first words appear about one second after they are spoken. It costs 3.5", 5 * limit, "are spoken."},
+	}
+	c := Committer{captionLimit: limit}
+	c.BeginPhrase(0)
+	for _, s := range steps {
+		c.Partial(s.partial)
+		seg, ok := c.Tick(s.at, 0)
+		if ok != (s.want != "") || seg.Text != s.want {
+			t.Fatalf("at %v: got %q ok=%v, want %q", s.at, seg.Text, ok, s.want)
+		}
+	}
+	if got := c.Live(); got != "It costs 3.5" {
+		t.Fatalf("live %q", got)
+	}
+}
+
+func TestClauseEnd(t *testing.T) {
+	for in, want := range map[string]string{
+		"它就是因为。所以我们，":     "它就是因为。",
+		"版本 3.5 很快，但是":    "版本 3.5 很快，",
+		"so I think the.": "",
+		"no marks at all": "",
+	} {
+		if got := in[:clauseEnd(in)]; got != want {
+			t.Errorf("clauseEnd(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
