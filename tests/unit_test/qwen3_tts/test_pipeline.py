@@ -7223,6 +7223,41 @@ def vocoder_decode_frames(
         ({}, {"initial_codec_chunk_frames": 4}, True, True),
         ({}, {"initial_codec_chunk_frames": 0}, True, True),
         ({"stream_followup_stride": 12}, {}, False, True),
+        ({"stream_stride": 4, "initial_chunk_frames": 6}, {}, True, True),
+        ({"stream_stride": 4, "initial_chunk_frames": 6}, {}, False, True),
+        (
+            {"stream_stride": 4, "initial_chunk_frames": 6},
+            {"initial_codec_chunk_frames": 6},
+            True,
+            True,
+        ),
+        (
+            {"stream_stride": 4, "initial_chunk_frames": 6},
+            {"initial_codec_chunk_frames": 2},
+            True,
+            True,
+        ),
+        (
+            {"stream_stride": 4, "initial_chunk_frames": 6},
+            {"initial_codec_chunk_frames": None},
+            True,
+            True,
+        ),
+        ({"stream_stride": 4, "initial_chunk_frames": 4}, {}, True, True),
+        (
+            {"stream_stride": 4, "initial_chunk_frames": 4},
+            {"initial_codec_chunk_frames": 3},
+            True,
+            False,
+        ),
+        ({"stream_stride": 4, "initial_chunk_frames": 3}, {}, True, True),
+        ({"stream_stride": 4, "initial_chunk_frames": 3}, {}, True, False),
+        (
+            {"stream_stride": 4, "initial_chunk_frames": 3},
+            {"initial_codec_chunk_frames": 9},
+            True,
+            True,
+        ),
     ],
 )
 def test_qwen3_tts_stream_output_batches_rows_without_delaying_a_vocoder_decode(

@@ -2135,10 +2135,15 @@ class Qwen3TTSStreamCodeBatching:
     ) -> bool:
         """Whether the row that brings a stream to ``generated_frames`` goes out now:
         at every frame count where the vocoder may decode, and nowhere else."""
-        first = resolve_initial_codec_chunk_frames(
-            params,
-            steady_chunk_frames=self.max_first_chunk_frames,
-            default_frames=self.first_chunk_frames,
+        # note (ericligit05): as in the vocoder's latch, only a request's own width is clamped to the stride.
+        first = (
+            resolve_initial_codec_chunk_frames(
+                params,
+                steady_chunk_frames=self.max_first_chunk_frames,
+                default_frames=self.first_chunk_frames,
+            )
+            if INITIAL_CODEC_CHUNK_FRAMES_PARAM in params
+            else self.first_chunk_frames
         )
         # note (ericligit05): 0 asks for the steady stride from the start.
         first = first or self.max_first_chunk_frames
