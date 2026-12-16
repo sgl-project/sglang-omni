@@ -8,6 +8,7 @@ maxdepth: 1
 titlesonly: true
 ---
 
+../avatar_forcing.md
 ../ellsa2.md
 ../miburi.md
 ```

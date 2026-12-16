@@ -20,6 +20,10 @@ INKLING_PROFILE = (
     ROOT
     / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool/launch.yaml"
 )
+AVATAR_FORCING_PROFILE = (
+    ROOT
+    / "examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tts-tool-avatar-forcing/launch.yaml"
+)
 SPEECH_RATE_HZ = 24000
 AVATAR_FORCING_NODE = {
     "stages": [AVATAR_FORCING_STAGE],
@@ -103,6 +107,32 @@ def test_a_stage_without_a_whole_portrait_or_a_speech_sample_rate_fails_before_l
     image.write_bytes(whole[: len(whole) // 2])
     with pytest.raises(OSError, match="truncated"):
         stage.check_launch_inputs()
+
+
+def test_the_profile_is_the_inkling_profile_with_a_speech_video_node_on_the_stage():
+    avatar = yaml.safe_load(AVATAR_FORCING_PROFILE.read_text())
+    inkling = yaml.safe_load(INKLING_PROFILE.read_text())
+    stages = avatar.pop("stages")
+    stages.pop(AVATAR_FORCING_STAGE)
+    assert stages == inkling.pop("stages", {})
+    # Note (Junnan Li): The stage's own lead, a chunk and its default render lead.
+    assert avatar.pop("max_output_lead_ms") == 640 + 1280
+    assert avatar["session_nodes"].pop("speech_video") == AVATAR_FORCING_NODE
+    assert avatar["session_publish"].pop("speech_video") == [JPEG_FRAME]
+    assert avatar.pop("model_path") == str(
+        AVATAR_FORCING_PROFILE.parent.relative_to(ROOT)
+    )
+    inkling.pop("model_path")
+    assert avatar == inkling
+    config = ConfigManager.from_file(str(AVATAR_FORCING_PROFILE)).config
+    (port,) = config.session_ports().plugin_output
+    assert port.params["reply_media_wait_ms"] == 640 + 2240 + 1280
+
+
+def test_the_profiles_component_nodes_open_a_session_that_sets_an_avatar():
+    config = ConfigManager.from_file(str(AVATAR_FORCING_PROFILE)).config
+    settings = config.component_graph()
+    assert settings.apply({"avatar": {"prompt": "smile", "seed": 7}}) == settings
 
 
 def test_only_the_streaming_cascade_offers_the_stage():
