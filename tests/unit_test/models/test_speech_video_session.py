@@ -186,6 +186,26 @@ def test_while_the_agent_is_silent_the_node_publishes_held_frames_after_one_idle
     assert renderer.windows == []
 
 
+class PoseRenderer(ScriptedRenderer):
+    modality = "motion"
+    frame_format = "pose"
+
+
+def test_a_renderer_of_another_stream_publishes_its_held_and_rendered_frames_there():
+    renderer = PoseRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(500, turn=1)
+        session.wait_outputs(10)
+        assert {(chunk.modality, chunk.format) for chunk in session.outputs} == {
+            ("motion", "pose")
+        }
+    finally:
+        stop(session.hooks, renderer)
+
+
 class PicturedRenderer(ScriptedRenderer):
     def idle_picture_for(self, settings: SessionSettings) -> bytes:
         return IDLE if settings.prompt is None else settings.prompt.encode()

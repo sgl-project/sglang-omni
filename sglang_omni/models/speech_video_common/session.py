@@ -132,6 +132,9 @@ class ChunkRenderer:
 
     geometry: ChunkGeometry
     idle_picture: bytes
+    # Note (Junnan Li): A renderer whose frames are not pictures, such as a pose per frame, names its own stream; its frames are that format's bytes.
+    modality: str = VIDEO
+    frame_format: str = JPEG_FRAME
     # note (ratish): False for a model that keeps its own memory of the chunks before, which a state handed back cannot restore.
     can_render_again: bool = True
     avatar_settings: tuple[AvatarSetting, ...] = ()
@@ -517,12 +520,12 @@ class SpeechVideoHooks(SessionHooks):
         assert session.emit is not None
         session.emit(
             TimedChunk(
-                VIDEO,
+                self.renderer.modality,
                 start * 1000 / TIMELINE_RATE_HZ,
                 1000 / self.geometry.fps,
                 0,
                 jpeg,
-                format=JPEG_FRAME,
+                format=self.renderer.frame_format,
                 turn=turn,
             )
         )
