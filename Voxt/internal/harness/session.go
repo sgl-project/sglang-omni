@@ -33,6 +33,7 @@ type Session struct {
 	snap        Snapshot
 	jobs        []func()
 	running     bool // a goroutine does the jobs
+	closing     int  // pending Close calls, including a warm session with no turn
 	cancelStart context.CancelFunc
 	started     *process // the last one, from its start on
 
@@ -72,7 +73,13 @@ func New(cfg Config) *Session {
 
 // Start starts dsh before there is anything to say, which saves its
 // start (about a second) later. Say starts it too when it has to.
-func (s *Session) Start() { s.do(func() { _ = s.open() }) }
+func (s *Session) Start() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing == 0 && s.snap.State != Stopping {
+		s.doLocked(func() { _ = s.open() })
+	}
+}
 
 // Say gives dsh the user's words, as they are. background goes before
 // them ("" for none), as something to know and not to do: the chat so
@@ -90,7 +97,7 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.snap.State == Stopping {
+	if s.closing != 0 || s.snap.State == Stopping {
 		return ErrStopping
 	}
 	if s.snap.State.Busy() {
@@ -197,6 +204,10 @@ func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error
 func (s *Session) Stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.stopLocked()
+}
+
+func (s *Session) stopLocked() {
 	if !s.snap.State.Busy() || s.snap.State == Stopping {
 		return
 	}
@@ -230,26 +241,6 @@ func (s *Session) Stop() {
 			<-watched
 		}
 		s.stop(by, owned, scanErr, finish)
-	})
-}
-
-// Close ends dsh's process with all it started, and returns when it is
-// gone. The conversation is kept: a later Say starts dsh again and goes
-// on with it, as New does with its ID.
-func (s *Session) Close() {
-	s.wait(func() {
-		s.drop()
-		if p := s.p; p != nil {
-			s.p = nil
-			p.close()
-		}
-		for _, old := range s.retired {
-			_ = old.stopServices(nil, time.Now().Add(closeWait))
-		}
-		s.retired = nil
-		if s.Snapshot().State.Busy() {
-			s.rest(Stopped, "", nil)
-		}
 	})
 }
 

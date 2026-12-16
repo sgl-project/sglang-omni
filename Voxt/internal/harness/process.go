@@ -57,7 +57,7 @@ func (s *Session) open() error {
 		return nil
 	}
 	s.mu.Lock()
-	if s.snap.State == Stopping {
+	if s.closing != 0 || s.snap.State == Stopping {
 		s.mu.Unlock()
 		return ErrStopping
 	}
