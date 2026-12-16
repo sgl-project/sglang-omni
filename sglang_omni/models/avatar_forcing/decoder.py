@@ -80,7 +80,7 @@ class MemoryBlock(nn.Module):
 
 
 class FrameGrowth(nn.Module):
-    """Turns each frame into `growth` frames."""
+    """Turns each frame into growth frames."""
 
     def __init__(self, channels: int, growth: int) -> None:
         super().__init__()
