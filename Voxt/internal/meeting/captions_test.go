@@ -214,3 +214,16 @@ func TestCaptionGuards(t *testing.T) {
 		t.Fatalf("captions took an empty target: %v, %q", err, m.snap.Translate)
 	}
 }
+
+// The 12-16 trial: qwen3:4b answered a Chinese phrase with English in both
+// fields, and the band showed English only. The source line keeps the speech.
+func TestCaptionKeepsTheSourceLanguage(t *testing.T) {
+	chat := captionChat(func(context.Context, llm.Request) (llm.Response, error) {
+		return llm.Response{Text: `{"text":"I want to ask about the plugin you mentioned.","translation":"I want to ask about the plugin you mentioned."}`}, nil
+	})
+	job := captionJob{id: "1", text: "我想问一下，你说的那个插件，", target: "en", deadline: time.Now().Add(time.Second)}
+	c, ok := job.render(t.Context(), chat)
+	if !ok || c.Text != job.text || c.Translation != "I want to ask about the plugin you mentioned." {
+		t.Fatalf("caption %+v, ok %v", c, ok)
+	}
+}

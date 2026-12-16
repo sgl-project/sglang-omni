@@ -114,6 +114,11 @@ func (j captionJob) render(parent context.Context, chat TranslationChat) (Captio
 		return Caption{}, false
 	}
 	c.ID = j.id
+	if !compose.Written(j.text, j.target) && compose.Written(c.Text, j.target) {
+		// A small model translated the source line too (a 12-16 trial: a Chinese
+		// talk captioned in English only): the line shows what was said.
+		c.Text = j.text
+	}
 	c.Text = strings.Join(strings.Fields(c.Text), " ")
 	c.Translation = strings.Join(strings.Fields(c.Translation), " ")
 	return c, c.Text != "" && c.Translation != ""
