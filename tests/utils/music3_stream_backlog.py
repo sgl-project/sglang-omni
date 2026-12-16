@@ -279,13 +279,11 @@ def summarize(
             last_start_s = event.time_s
         waiting_windows = emitted_count - started_count
         if waiting_windows > peak_windows:
-            peak_windows, peak_frames, peak_s = (
-                waiting_windows,
-                waiting_frames,
-                event.time_s,
-            )
+            peak_windows, peak_s = waiting_windows, event.time_s
         else:
             pass
+        # A request's last window is shorter, so the most frames can wait at another moment than the most windows.
+        peak_frames = max(peak_frames, waiting_frames)
         gpu_used_mib = min(
             gpu_samples, key=lambda sample: abs(sample[0] - event.time_s)
         )[1]
