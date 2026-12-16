@@ -258,3 +258,33 @@ test("a response for an obsolete review does not disturb its replacement", async
   assert.deepEqual(page.warnings, []);
   assert.equal(!!controls.children[0].disabled, false);
 });
+
+test("a stream outage does not imply a stop, and a lost active task needs a check before retry", async (context) => {
+  const page = createTasks({ ok: true });
+  context.after(page.restore);
+  page.push({ state: "working" }, { state: "working" });
+  await page.button().click();
+  page.streams[0].onerror();
+  assert.match(page.tasks.notice, /may still be running/);
+  page.tasks.receive({ connected: false, tasks: [...page.tasks.snapshot.values()] });
+  assert.match(page.tasks.notice, /reconnecting/);
+  assert.equal(page.warnings.length, 0);
+  page.streams[0].onerror();
+  page.push();
+  assert.equal(page.tasks.notice, "");
+  assert.equal(page.warnings.length, 1);
+  assert.match(page.warnings[0], /before retrying/);
+  page.push();
+  assert.equal(page.warnings.length, 1);
+});
+
+test("a confirmed result after a stream outage needs no missing-task warning", (context) => {
+  const page = createTasks({ ok: true });
+  context.after(page.restore);
+  page.push({ state: "working" });
+  page.streams[0].onerror();
+  page.push({ state: "waiting", line: "Saved" });
+  assert.equal(page.line(), "Saved");
+  page.push();
+  assert.deepEqual(page.warnings, []);
+});

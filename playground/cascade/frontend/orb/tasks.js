@@ -43,8 +43,8 @@ export class Tasks {
   }
 
   get notice() {
-    if (this.live === false) return "The task helper is not running, so it can only chat";
-    if (this.connected === false) return "The task helper is reconnecting; tasks keep going";
+    if (this.live === false) return "Task updates are unavailable. Tasks may still be running.";
+    if (this.connected === false) return "The task helper is reconnecting. Tasks may still be running.";
     return "";
   }
 
@@ -71,12 +71,18 @@ export class Tasks {
       this.rows.set(task.id, { row, task, progress, since: known && !end ? known.since : this.receivedAt });
       this.fill(task.id);
     }
+    let missing = false;
     for (const [id, entry] of this.rows) {
       if (this.snapshot.has(id)) continue;
       this.stopping.delete(id);
       if (entry.task.state in ENDED) entry.over = true;
-      else this.leave(id);
+      else {
+        // A restarted helper can lose a running task without reporting its outcome.
+        missing = true;
+        this.leave(id);
+      }
     }
+    if (missing) this.warn("Task status lost. Check your work before retrying.");
     this.tick();
   }
 
