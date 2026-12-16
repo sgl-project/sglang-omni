@@ -15,8 +15,15 @@ const saltSize = 16
 
 var ErrPassword = errors.New("password required or authentication failed")
 
+// ValidPassword keeps files and sync credentials usable by both the desktop
+// and single-line CLI input. Embedded and surrounding spaces are significant.
+func ValidPassword(password []byte) bool {
+	return len(password) >= 8 && len(password) <= 1024 && len(bytes.TrimSpace(password)) > 0 &&
+		!bytes.ContainsAny(password, "\x00\r\n")
+}
+
 func keyFor(password, salt []byte) ([]byte, error) {
-	if len(password) < 8 || len(password) > 1024 {
+	if !ValidPassword(password) {
 		return nil, ErrPassword
 	}
 	return pbkdf2.Key(sha256.New, string(password), salt, 600000, 32)

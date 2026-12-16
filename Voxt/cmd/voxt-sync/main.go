@@ -239,7 +239,8 @@ func (a args) password(stdin io.Reader) ([]byte, error) {
 	}
 	p := []byte(strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"))
 	clear(b)
-	if len(p) < 8 || len(p) > 1024 || strings.ContainsAny(string(p), "\x00\r\n") {
+	if !transfer.ValidPassword(p) {
+		clear(p)
 		return nil, transfer.ErrPassword
 	}
 	return p, nil

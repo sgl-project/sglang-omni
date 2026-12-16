@@ -108,7 +108,7 @@ func TestCLIRejectsUnsafeOperations(t *testing.T) {
 			t.Fatal("accepted invalid options", bad)
 		}
 	}
-	for _, s := range []string{"", "1234567", "abcdefgh\nmore", "abcdefgh\x00x", strings.Repeat("a", 1025)} {
+	for _, s := range []string{"", "1234567", "        ", "abcdefgh\nmore", "abcdefgh\x00x", strings.Repeat("a", 1025)} {
 		if _, err := (args{passwordFile: "-"}).password(strings.NewReader(s)); err == nil {
 			t.Fatal("weak or ambiguous password accepted")
 		}

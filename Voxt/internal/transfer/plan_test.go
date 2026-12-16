@@ -309,8 +309,10 @@ func TestProtocolAuthentication(t *testing.T) {
 	if _, err := Decode(buf, password); !errors.Is(err, ErrPassword) {
 		t.Fatal(err)
 	}
-	if _, err := Encode(doc, []byte("short")); !errors.Is(err, ErrPassword) {
-		t.Fatal(err)
+	for _, invalid := range []string{"short", "         ", "password\nsecond line", "password\x00"} {
+		if _, err := Encode(doc, []byte(invalid)); !errors.Is(err, ErrPassword) {
+			t.Fatal("accepted an invalid password", err)
+		}
 	}
 	raw := marshal(doc)
 	for _, extra := range []string{`"formatVersion":1,`, `"unknown":true,`} {
