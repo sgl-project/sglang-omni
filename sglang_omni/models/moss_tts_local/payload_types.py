@@ -21,7 +21,7 @@ def moss_tts_local_special_token_defaults(
     """Default special-token ids for MOSS-TTS-Local-Transformer-v1.5.
 
     These differ from the MOSS Delay family: the Local release introduces
-    dedicated ``<|audio_start|>``/``<|audio_end|>`` tokens and reuses the
+    dedicated <|audio_start|>/<|audio_end|> tokens and reuses the
     Qwen vision/video pad ids as the user/assistant audio slot tokens.
     """
     return (

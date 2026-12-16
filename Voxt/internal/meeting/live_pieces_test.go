@@ -49,7 +49,7 @@ func TestTrackPiecesReachTheMeeting(t *testing.T) {
 	l := m.startLivePieces("m1", ModeRecording)
 	m.cfg.livePieces = l
 	ctx := context.Background()
-	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job")
+	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestLivePiecesLeaveTheRestToTheFinalPass(t *testing.T) {
 		t.Fatalf("the final pass scanned the pieces' audio for speech: %+v", ts.speech)
 	}
 	head, after := l.take(SourceMic, ts.speech)
-	segs, err := finalizeTrack(ctx, m.cfg, dir, SourceMic, ts, false, head, after, nil)
+	segs, err := finalizeTrack(ctx, m.cfg, dir, SourceMic, ts, false, head, after, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestPieceEchoDropped(t *testing.T) {
 	l := m.startLivePieces("m1", ModeRecording)
 	m.cfg.livePieces = l
 	ctx := context.Background()
-	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job")
+	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

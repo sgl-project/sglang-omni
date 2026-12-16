@@ -149,6 +149,7 @@ func (a *app) toast(msg string) {
 // library closes.
 func (a *app) quit() {
 	a.closeHistoryAccess() // history_access.go: the socket goes first
+	a.setVoiceMatching(false)
 	a.closeTranscribeSocket()
 	a.closeDictionarySocket()
 	if a.stopLearning != nil {
@@ -166,7 +167,8 @@ func (a *app) quit() {
 	if a.models != nil {
 		a.models.Close() // a download stops; what came is kept
 	}
-	a.closeOmni()   // models_omni.go: the speech models' servers
-	a.closeFamily() // family.go: the runtime file goes
+	a.closeOmni()       // models_omni.go: the speech models' servers
+	a.closeMeetingANE() // meeting_ane.go: voxtnew-ane
+	a.closeFamily()     // family.go: the runtime file goes
 	a.closeShell()
 }

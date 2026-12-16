@@ -97,12 +97,19 @@ func (a *app) modelsChanged() {
 			a.toast(i18n.T("%s is installed.", uitext.ModelName(id)))
 		}
 	}
+	if status := a.modelStatus[models.SpeakerDiarization]; a.enableSpeakersOnInstall && !status.Downloading {
+		a.enableSpeakersOnInstall = false
+		if status.Installed && status.Err == nil {
+			a.applyMeetingLiveSpeakers(true)
+		}
+	}
 	for id, s := range a.modelStatus {
 		if before[id].Installed != s.Installed {
 			a.storageInvalidated() // Settings → Storage measures again
 		}
 	}
 	a.checkModels()
+	a.meetingANEInstalled() // meeting_ane.go: load the chosen model once installed
 	if a.shownPath() == modelsPath {
 		a.readModelMemory() // models_memory.go: a deleted model was unloaded
 	}

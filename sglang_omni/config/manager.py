@@ -116,7 +116,7 @@ class ConfigManager:
         )
 
     def parse_extra_args(self, args: list[str]) -> list[tuple[str, str]]:
-        """Parse the CLI arguments into ordered ``(key, value)`` pairs.
+        """Parse the CLI arguments into ordered (key, value) pairs.
 
         Pairs, not a mapping: a flag written twice must survive parsing so the
         resolver can rule on it -- two equal values are harmless, two
@@ -217,7 +217,7 @@ def normalize_flag_key(key: str) -> str:
     """Strip the leading dashes and normalize the flag's first segment.
 
     Only the first dotted segment gets its dashes rewritten to underscores:
-    later segments can be document keys -- ``--stages.thinker.env.MY-FLAG``
+    later segments can be document keys -- --stages.thinker.env.MY-FLAG
     names an env var whose spelling must survive verbatim.
     """
     key = key.lstrip("-")

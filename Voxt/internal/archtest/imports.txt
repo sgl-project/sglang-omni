@@ -13,6 +13,7 @@ asr core
 asr lang
 asr vad
 asr/aliyun asr
+asr/ane asr
 asr/doubao asr
 asr/gemini asr
 asr/mimo asr
@@ -123,3 +124,8 @@ learn store
 learn compose
 learn llm
 learn local
+dictation speaker
+local speaker
+meeting speaker
+providers speaker
+speakerrt speaker

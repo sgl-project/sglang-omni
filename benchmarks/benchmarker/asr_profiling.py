@@ -4,9 +4,9 @@
 Small, dependency-light building blocks used by the ASR benchmarks:
 
 - request-profile control against the serve HTTP surface
-  (``/start_request_profile`` / ``/stop_request_profile``);
+  (/start_request_profile / /stop_request_profile);
 - stage/hop breakdown assembly from profiler event JSONL via
-  ``sglang_omni.profiler.views``;
+  sglang_omni.profiler.views;
 - background host-CPU / GPU utilization sampling around a benchmark pass.
   Environment fingerprints live in benchmarks.benchmarker.fingerprint.
 """
@@ -121,7 +121,7 @@ def build_stage_breakdown(
     """Summarize profiler event JSONL into stage and hop breakdowns.
 
     Requires the benchmark to run on the same host as the server, because
-    ``event_dir`` is a server-side path. Timelines are dropped by default to
+    event_dir is a server-side path. Timelines are dropped by default to
     keep result JSON small; breakdown rows carry count/total/avg/p50/p95/max.
     """
     report = build_report(event_dir)
@@ -266,7 +266,7 @@ class UtilizationSampler:
 
     CPU usage comes from /proc/stat deltas (Linux; None elsewhere) so the
     benchmark does not grow a psutil dependency. GPU stats come from a
-    best-effort ``nvidia-smi`` query and are empty when unavailable.
+    best-effort nvidia-smi query and are empty when unavailable.
     """
 
     gpu_ids: list[int] = field(default_factory=list)

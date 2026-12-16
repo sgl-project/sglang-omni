@@ -59,7 +59,8 @@ MAC_DIR=code/VoxtNew-xyz scripts/mac.sh 'VOXTNEW_EVAL=1 VOXTNEW_OMNI_RUNTIME=$HO
 The tests are:
 - `TestEvalASR`: `eval_asr_test.go`;
 - `TestEvalLongASR` (the long clips on the speech model): `eval_longasr_test.go`;
-- `TestEvalDictASR` (the dictionary's echo and worth on the speech models, #24; `VOXTNEW_EVAL_ASR` picks them): `eval_dictasr_test.go`, with the dictionaries in `eval_dict_test.go`.
+- `TestEvalDictASR` (the dictionary's echo and worth on the speech models, #24; `VOXTNEW_EVAL_ASR` picks them): `eval_dictasr_test.go`, with the dictionaries in `eval_dict_test.go`;
+- `TestEvalANE` (meetings on the Neural Engine, with `VOXTNEW_ANE_MODEL` and `voxtnew-ane` beside the helper: `scripts/build-helper.sh`): `eval_ane_test.go`.
 
 The language-model evals (TestEvalLLM, TestEvalGlossary, TestEvalLong, TestEvalRewrite, TestEvalDictLLM, and the whole sessions of TestEvalAppEnhancement and TestEvalDictionary) ran Voxt's own local language models in `voxtnew-llm`; they went with it. Their sections below are kept as the record of what was measured.
 
@@ -119,6 +120,32 @@ Terms written exactly, of the 10 in the `dict` clips:
 
 - **Long dictation waits.** The live session's Final runs again over all the audio (Voxt's "offline Final is authoritative", behavior.md 3.7). A 100-second dictation on `asr.accurate` therefore waits 8.6 s after Stop.
 - **Idle unload.** The 10-minute idle unload stays. A cold start costs 0.7–1.2 s, and it overlaps the user's speech, because the opener warms the model when the session starts.
+
+### Meetings on the Neural Engine (12-12, `TestEvalANE`)
+
+Cohere Transcribe 2 (Nano and 2B, int8 Core ML) in `voxtnew-ane`, M1 Max, macOS 27.2. The model takes no prompt, so no dictionary terms; the Qwen3-ASR numbers above had the dictionary as a context bias. On this synthetic set Nano and 2B are about as accurate; on a real Chinese meeting 2B is 3–4 points more accurate (voxt-echo-test `ane-eval/longform.sh`, 12-14), so 2B is the recommended model for power-saving meeting mode.
+
+Live meeting: the two long clips play at once, one per track, in real time through `meeting.Live`. Piece latency is the time from a piece's audio to the piece; Finish to last piece is the time from the stream's Finish to its last piece:
+
+| model | track | audio | error rate | pieces | piece latency, median / max | Finish to last piece | Neural Engine duty |
+|---|---|---|---|---|---|---|---|
+| Nano | long-zh | 95 s | 7.9% | 14 | 1.14 s / 4.92 s | 80 ms | 10.3% |
+| Nano | long-all | 104 s | 5.5% | 15 | 1.04 s / 4.72 s | 110 ms | 13.0% |
+| 2B | long-zh | 95 s | 7.1% | 14 | 1.06 s / 3.96 s | 250 ms | 22.8% |
+| 2B | long-all | 104 s | 8.4% | 16 | 1.1 s / 5.02 s | 160 ms | 18.7% |
+
+The final pass's file mode:
+
+| model | | zh-filler | zh-plain | en | mix | dict | dict2 | long | all |
+|---|---|---|---|---|---|---|---|---|---|
+| Nano | error rate | 4.2% | 0.0% | 1.4% | 11.4% | 15.3% | 13.2% | 7.3% | 7.8% |
+| Nano | time per clip, median | 173 ms | 202 ms | 113 ms | 202 ms | 147 ms | 118 ms | 2.03 s | |
+| 2B | error rate | 3.4% | 0.0% | 0.0% | 11.4% | 13.6% | 17.5% | 7.1% | 7.9% |
+| 2B | time per clip, median | 332 ms | 298 ms | 262 ms | 349 ms | 274 ms | 262 ms | 4.05 s | |
+
+- **Most errors are the dictionary's terms**: VoxtNew as "Vox2New" or "Voxnew", SGLang as "sg浪" or "S.G.Lang", Pixcall as "Pixcore", 陈喆 as 陈哲.
+- **A sentence cut at 10 s can repeat a phrase**: long-all's live text has "下周二呃不对" twice where the cut fell.
+- **The first load of a model folder** specialises it for the Neural Engine: 75 s for 2B, 29 s for Nano; later loads take about a second.
 
 ## Clean-up with the small language models
 
@@ -627,3 +654,9 @@ These sessions are sensitive to load. While two other threads ran their models o
 - Rewrite's tone and wording (TestEvalRewrite checks facts, language, length and form; the answers are read by hand).
 - Translation into languages other than English.
 - `TestMacE2EOmni` covers the live path with the real helper on the speech sample; scripts/mac-regress.sh runs it.
+
+### Live meeting speaker labels
+
+Build the independent runtime with `scripts/build-speaker.sh`. Install the pinned speaker model through Meetings settings, then run on a Mac before release:
+`VOXTNEW_EVAL=1 VOXTNEW_SPEAKER_RUNTIME="$PWD/resources/darwin-arm64/speaker/voxtnew-speaker" VOXTNEW_EVAL_OUT="$PWD/build/eval" go test -count=1 -timeout 2m -run '^TestEvalMeetingLiveSpeakers$' -v ./app`.
+It streams three synthetic voices with different utterances through the real audio-only runtime and writes `meeting-live-speakers.md`, including per-turn confident-frame coverage. Speech recognition, UI, screen capture and OCR are excluded. The four-voice probe merged two similar female voices; this smoke check does not close that quality gap. Follow `manual-test.md` for real meetings and complete-App memory/responsiveness checks.

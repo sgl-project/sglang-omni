@@ -303,7 +303,7 @@ def load_moss_processor_class(checkpoint: str) -> type:
     # Keep Hub repo IDs as repo IDs. Turning one into snapshot_download's
     # symlink-based cache directory makes recent Transformers releases treat
     # the blob targets as a local source tree. Relative imports are then
-    # resolved beside ``blobs/<hash>`` instead of beside the snapshot module.
+    # resolved beside blobs/<hash> instead of beside the snapshot module.
     processor_cls = get_class_from_dynamic_module(class_ref, checkpoint)
     if list(getattr(processor_cls, "attributes", [])) == [
         "feature_extractor",

@@ -34,6 +34,19 @@ type TrackASR struct {
 	// (asr.PieceCutter, with the Speech pieces rows); the final pass cuts
 	// each track the same way. Zero: the model has none, PlanChunks.
 	Pieces asr.Pieces
+	// SentencePieces: the stream ends each sentence with a piece, and each
+	// partial re-recognises the whole open sentence (voxtnew-ane). Live
+	// captions then commit at pieces (Live.PieceCommits).
+	SentencePieces bool
+	// OwnVAD: the recogniser runs its own VAD (Silero in voxtnew-ane). The
+	// track opens no VAD, and the final pass cuts the remaining audio by energy.
+	OwnVAD bool
+	// Stereo opens both tracks as one stream: microphone left, system audio
+	// right, aligned by the archive (mixer). Each piece carries a speaker.
+	// When set, the meeting recognises every mode there, with no echo to
+	// drop; a track the mode does not record, or whose capture was lost, is
+	// silence the stream does not analyse.
+	Stereo asr.Streamer
 }
 
 type trackTranscriber struct {
@@ -48,6 +61,10 @@ type trackTranscriber struct {
 	file     asr.FileTranscriber
 	fileReq  asr.FileRequest
 	silero   bool   // the live detector is Silero: it decides Quiet (noteSpeech)
+	mix      *mixer // set on the meeting's merged stream; receives audio of both tracks
+	// ending and ended: one stopTracksLocked ends the merged stream, others wait for it.
+	ending   bool // under Manager.mu
+	ended    chan struct{}
 	script   string // TrackASR.Script
 	pcmBytes int64
 	timeBase time.Duration
@@ -62,7 +79,9 @@ type trackTranscriber struct {
 	queueDur time.Duration
 }
 
-func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job string) (*trackTranscriber, error) {
+// newTrackTranscriber makes the transcriber for src. owner (nil in tests)
+// is set before any audio arrives, including audio from the mixer.
+func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job string, owner *track) (*trackTranscriber, error) {
 	if m.cfg.ASR == nil {
 		return nil, nil
 	}
@@ -70,9 +89,18 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	if err != nil {
 		return nil, err
 	}
-	tr := &trackTranscriber{mgr: m, src: src, job: job, script: ta.Script}
+	if ta.Stereo != nil {
+		return nil, m.openMerged(ctx, ta, owner)
+	}
+	return m.openTranscriber(ctx, ta, src, job, owner, false)
+}
+
+// openTranscriber makes src's transcriber, or with merged the meeting's
+// merged stream (TrackASR.Stereo).
+func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, job string, owner *track, merged bool) (*trackTranscriber, error) {
+	tr := &trackTranscriber{mgr: m, src: src, job: job, script: ta.Script, owner: owner}
 	vadStream := ta.VAD
-	if vadStream == nil {
+	if vadStream == nil && !ta.OwnVAD {
 		vadModel := ta.VADModel
 		if vadModel == nil {
 			vadModel = m.cfg.VAD
@@ -95,14 +123,20 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 			tr.closeVADStream()
 			return nil, fmt.Errorf("meeting: stream ASR missing for %s", src)
 		}
+		streamer := ta.Streamer
+		if merged {
+			streamer = ta.Stereo
+		}
 		live := &Live{
-			Clock:    m.cfg.Now,
-			Streamer: ta.Streamer,
-			Req:      ta.StreamReq,
-			Source:   src,
-			Speech:   NewSpeech(asr.SampleRate, vadStream),
-			OnCommit: tr.emit,
-			OnPiece:  tr.piece,
+			Clock:        m.cfg.Now,
+			Streamer:     streamer,
+			Req:          ta.StreamReq,
+			Source:       src,
+			Speech:       NewSpeech(asr.SampleRate, vadStream),
+			OnCommit:     tr.emit,
+			OnPiece:      tr.piece,
+			PieceCommits: ta.SentencePieces,
+			KeepStream:   merged,
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()
@@ -121,7 +155,9 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 		tr.wg.Add(1)
 		go tr.fileWorker(ctx)
 	}
-	tr.refreshTimeBase()
+	if !merged { // the merged stream's starts at its first frame (mergedPush)
+		tr.refreshTimeBase()
+	}
 	return tr, nil
 }
 
@@ -139,7 +175,7 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 		if tr.silero && tr.live.spoke() != was {
 			tr.mgr.noteSpeech()
 		}
-		tr.mgr.updateLive(tr.src, inScript(tr.live.LiveText(), "", tr.script), tr.owner)
+		tr.updateLive(inScript(tr.live.LiveText(), "", tr.script))
 		return nil
 	}
 	for _, u := range tr.cutter.Push(pcm) {
@@ -164,8 +200,11 @@ func (tr *trackTranscriber) closeVADStream() {
 
 func (tr *trackTranscriber) finish(ctx context.Context) error {
 	defer tr.closeVADStream()
+	if tr.mix != nil {
+		defer tr.closeMix()() // mix.go
+	}
 	if tr.live != nil {
-		tr.mgr.updateLive(tr.src, "", tr.owner)
+		tr.updateLive("")
 		return tr.live.Finish(ctx)
 	}
 	for _, u := range tr.cutter.Flush() {
@@ -290,11 +329,16 @@ func (tr *trackTranscriber) transcribeFile(ctx context.Context, u Utterance) {
 	tr.mgr.commitSegment(seg, tr.owner)
 }
 
-func (m *Manager) updateLive(src Source, text string, expected *track) {
+func (tr *trackTranscriber) updateLive(text string) {
+	m, src := tr.mgr, tr.src
 	m.mu.Lock()
-	if expected != nil && m.tracks[src] != expected {
+	if tr.owner != nil && m.tracks[src] != tr.owner {
 		m.mu.Unlock()
 		return
+	}
+	if src == SourceSystem {
+		m.snap.LiveSystemStart = tr.timeBase + tr.live.committer.phraseStart
+		m.snap.LiveSystemEnd = tr.timeBase + tr.live.timeline
 	}
 	live := map[Source]string{} // a new map: snapshots handed out keep theirs
 	for k, v := range m.snap.Live {
@@ -325,10 +369,14 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		return
 	}
 	// The system track may not have committed this speech yet: its live text counts too.
-	if seg.Source == SourceMic && isEcho(seg.Text, systemTextNear(m.snap.Segments, seg.Start, seg.End)+m.snap.Live[SourceSystem]) {
+	// Skip the echo check for merged lines: the system live text contains this line.
+	if seg.Source == SourceMic && m.merged == nil && isEcho(seg.Text, systemTextNear(m.snap.Segments, seg.Start, seg.End)+m.snap.Live[SourceSystem]) {
 		m.mu.Unlock()
 		m.noteMicText() // the microphone works; it heard the speakers
 		return
+	}
+	if seg.Source == SourceSystem && seg.Speaker == "" && !m.snap.SpeakerFailed {
+		seg.Speaker, _ = m.acoustic.labelFor(seg.Start, seg.End)
 	}
 	idx := m.segIdx
 	m.segIdx++
@@ -357,10 +405,30 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		defer m.segWrites.Done()
 		ctx := context.Background()
 		_ = m.cfg.Store.AppendSegments(ctx, seq, []store.MeetingSegment{seg.Row()})
+		// Audio classification can finish while the first insert is in
+		// flight. Recheck after it so an earlier UPDATE cannot be lost.
+		m.mu.Lock()
+		labels := map[int]string{}
+		if m.seq == seq {
+			for _, current := range m.snap.Segments {
+				if current.StoreIdx == seg.StoreIdx && current.confirmedSpeaker() != "" {
+					labels[current.StoreIdx] = current.Speaker
+				}
+			}
+		}
+		m.mu.Unlock()
+		m.writeSpeakerLabels(seq, labels)
 		if tr != nil && strings.TrimSpace(target) != "" {
 			tr.Enqueue([]Segment{seg})
 		}
 	}()
+}
+
+func (s Segment) confirmedSpeaker() string {
+	if strings.HasPrefix(s.Speaker, "~") {
+		return "" // A preview belongs to the snapshot, never the transcript.
+	}
+	return s.Speaker
 }
 
 // Row is the line as the store keeps it.
@@ -368,7 +436,7 @@ func (s Segment) Row() store.MeetingSegment {
 	return store.MeetingSegment{
 		Idx:     s.StoreIdx,
 		Source:  toSegmentSource(s.Source),
-		Speaker: s.Speaker,
+		Speaker: s.confirmedSpeaker(),
 		StartMS: s.Start.Milliseconds(),
 		EndMS:   s.End.Milliseconds(),
 		Text:    s.Text,

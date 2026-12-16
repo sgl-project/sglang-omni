@@ -4,7 +4,7 @@
 This is the host-memory transport: it carries CPU tensors between same-node
 processes. GPU-to-GPU edges go through the cuda_ipc relay (NVLink), so the
 transport router only selects shm for host-resident data and always builds it
-with ``device="cpu"``. Buffers therefore arrive here already on the host.
+with device="cpu". Buffers therefore arrive here already on the host.
 """
 from __future__ import annotations
 

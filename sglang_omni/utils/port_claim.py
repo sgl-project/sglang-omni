@@ -27,7 +27,7 @@ def claim_tcp_port(
     base_port: int = NCCL_PORT_BASE,
     span: int = NCCL_PORT_SPAN,
 ) -> int:
-    """Return a port in ``[base_port, base_port + span)`` that this process owns."""
+    """Return a port in [base_port, base_port + span) that this process owns."""
     if span <= 0:
         raise ValueError(f"span must be positive, got {span}")
     else:
