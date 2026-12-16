@@ -3,6 +3,9 @@
 
 import base64
 import json
+import os
+import ssl
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +19,46 @@ from sglang_omni.models.streaming_cascade.config import StreamingCascadePipeline
 
 SPEECH_SAMPLES = np.array([0, 16384, -16384], dtype="<i2")
 CHAT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
+
+
+@pytest.fixture(scope="session")
+def task_identity(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("task-link")
+    key = folder / "pair.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key),
+            "-out",
+            str(key),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        yield str(key)
+    finally:
+        key.unlink(missing_ok=True)
+
+
+def task_tls():
+    pairing = os.environ["SGLANG_TASK_PEM"]
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=pairing)
+    context.load_cert_chain(pairing)
+    return context
 
 
 @pytest.fixture

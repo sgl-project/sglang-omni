@@ -228,6 +228,8 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--tasks", help="harness bridge, e.g. http://127.0.0.1:8801")
     args = parser.parse_args()
+    if args.tasks and args.host not in ("127.0.0.1", "localhost"):
+        parser.error("--tasks requires a local --host (127.0.0.1 or localhost)")
     app = create_app(args.api_base.rstrip("/"), args.tasks)
     # An open page keeps its stream of tasks open; quitting does not wait a minute for it.
     patience = 1 if args.tasks else 60

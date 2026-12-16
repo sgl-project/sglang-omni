@@ -337,16 +337,16 @@ TASK_WORDS_NOTE = (
 
 # Without a question mark, only recognize a short, standalone recall clause.
 # Never guess where to split unpunctuated speech or remove an extra condition.
+TASK_REFERENCE = r"(?:(?:第[零〇一二三四五六七八九十百两0-9]+|上一)(?:个任务|项任务|项|张表|份报告|份|个)|[甲乙丙丁]表)"
 EARLIER_QUERY = re.compile(
-    r"(?:请问|那)?(?:(?:第一|上一)(?:个任务|项任务|项|张表|份报告|份|个)|[甲乙丙丁]表)"
+    rf"(?:请问|那)?{TASK_REFERENCE}"
     r"(?:的)?(?:结果|进展|进度|结论)?(?:统计了几行|统计了多少行|有几行|有多少行|多少行|怎么样了?|如何|是什么|呢)"
 )
 
 
 # Repeated question words can specify a quantity or content in one instruction.
 CORRELATIVE_REQUEST = re.compile(
-    r"(?:[甲乙丙丁]表|(?:第一|上一)(?:项任务|项|张表|份报告|份|个任务|个))"
-    r"(?:的)?(?:结果|结论)?(?:有(几行|多少行)\s*就保留\1|是什么\s*就写什么)"
+    rf"{TASK_REFERENCE}(?:的)?(?:结果|结论)?(?:有(几行|多少行)\s*就保留\1|是什么\s*就写什么)"
 )
 
 
@@ -371,10 +371,17 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
             gaps.append(text[cursor:start])
             cursor = start + len(quote)
         if any(
-            EARLIER_QUERY.match(clause.strip())
-            and (
-                re.search(r"[?？]", quote)
-                or not CORRELATIVE_REQUEST.fullmatch(clause.strip())
+            re.match(
+                r"\s*(?:what|how|where|when|which)\b.*\b(?:task|result|progress|report|outcome)s?\b",
+                clause,
+                re.I,
+            )
+            or (
+                EARLIER_QUERY.match(clause.strip())
+                and (
+                    re.search(r"[?？]", quote)
+                    or not CORRELATIVE_REQUEST.fullmatch(clause.strip())
+                )
             )
             for clause in re.split(r"[，,。.!！;；?？\n]", quote)
         ):

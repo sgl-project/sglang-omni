@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 )
@@ -71,7 +70,7 @@ func (t *tasks) page() http.Handler {
 		// Any page the user opens can send requests to a port of this Mac.
 		host, _, _ := strings.Cut(r.Host, ":")
 		origin := r.Header.Get("Origin")
-		if host != "127.0.0.1" && host != "localhost" || origin != "" && !slices.Contains([]string{"http://127.0.0.1:8799", "http://localhost:8799"}, origin) {
+		if host != "127.0.0.1" && host != "localhost" || origin != "" && origin != "http://"+r.Host {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}

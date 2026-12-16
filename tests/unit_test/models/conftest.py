@@ -5,6 +5,7 @@ from tests.unit_test.fixtures.cascade_backends import backend_requests  # noqa: 
 from tests.unit_test.fixtures.cascade_backends import (  # noqa: F401
     backends,
     realtime_transcription_server,
+    task_identity,
     tentative_tts_gate,
     transcription_session_server,
 )

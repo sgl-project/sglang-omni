@@ -155,6 +155,7 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     drop_quiet_start: bool = False
     sentence_pause_ms: float = Field(default=0, ge=0)
     skip_screen_blocks: bool = False
+    speak_row_counts: bool = False
     api_key_env: str = "OPENAI_API_KEY"
 
 
@@ -398,7 +399,7 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
             if language == "English":
                 # Note (ruoyu): A Base voice cloned from a Chinese reference read the digits of English sentences as Chinese numerals in 12 of 50 takes and the same numbers written as words in 0 of 50; the aligner reads the digits with the same words.
                 body["input"] = spoken_text(sentence, language)[0]
-            elif language == "Chinese":
+            elif language == "Chinese" and self.config.speak_row_counts:
                 body["input"] = spoken_rows(sentence)
             else:
                 pass

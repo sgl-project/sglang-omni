@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import runpy
+import sys
 from pathlib import Path
 
 import pytest
@@ -39,6 +41,20 @@ def harness_bridge(requests: list[str]) -> TestServer:
     application = web.Application()
     application.router.add_route("*", "/{path:.*}", serve)
     return TestServer(application)
+
+
+def test_task_page_requires_local_listener(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys, "argv", ["app.py", "--host", "0.0.0.0", "--tasks", "http://127.0.0.1:8801"]
+    )
+    monkeypatch.setattr(
+        web,
+        "run_app",
+        lambda *args, **kwargs: pytest.fail("started a public task page"),
+    )
+    with pytest.raises(SystemExit):
+        runpy.run_path(str(CASCADE / "app.py"), run_name="__main__")
+    assert "--tasks requires a local --host" in capsys.readouterr().err
 
 
 @pytest.mark.asyncio

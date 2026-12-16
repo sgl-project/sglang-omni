@@ -9,6 +9,8 @@ On reconnect, query unattended starts, replay other commands missing a got recei
 import asyncio
 import json
 import logging
+import os
+import ssl
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -97,10 +99,19 @@ class Link:
 
     async def open(self, port: int) -> None:
         if self.server is None:
+            identity = os.environ.get("SGLANG_TASK_PEM")
+            if not identity:
+                raise ValueError("Set SGLANG_TASK_PEM to the private task pairing file")
+            else:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(identity)
+            context.load_verify_locations(cafile=identity)
+            context.verify_mode = ssl.CERT_REQUIRED
             self.server = await serve(
                 self.receive,
                 "127.0.0.1",
                 port,
+                ssl=context,
                 origins=[None],
                 max_size=MAX_MESSAGE_BYTES,
             )

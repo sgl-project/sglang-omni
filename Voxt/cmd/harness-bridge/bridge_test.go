@@ -47,7 +47,7 @@ type server struct {
 
 func newServer(t *testing.T) *server {
 	s := &server{T: t, conns: make(chan *websocket.Conn)}
-	far := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	far := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/key/tasks" {
 			t.Errorf("asked for %s", r.URL.Path)
 		}
@@ -61,7 +61,7 @@ func newServer(t *testing.T) *server {
 	}
 	s.tasks = newTasks(harness.Config{Command: []string{os.Args[0]}, Home: t.TempDir(), Dir: t.TempDir(), Aloud: true, Env: []string{fakedsh.Env + "=1"}})
 	ctx, stop := context.WithCancel(context.Background())
-	go s.tasks.connect(ctx, address)
+	go s.tasks.connect(ctx, address, far.Client())
 	s.conn = <-s.conns
 	t.Cleanup(func() {
 		stop()
@@ -567,7 +567,7 @@ func TestPage(t *testing.T) {
 	if a, b := post("http://elsewhere.example", ""), post("", "elsewhere.example:8801"); a != 403 || b != 403 {
 		t.Errorf("another page was let in: %d, %d", a, b)
 	}
-	if got := post("http://127.0.0.1:8799", ""); got != 204 {
+	if got := post(page.URL, ""); got != 204 {
 		t.Errorf("our page: %d", got)
 	}
 	see("stopped", func() bool { return now.Tasks[0].State == "stopped" })
@@ -610,7 +610,7 @@ func desktopFixture(t *testing.T) string {
 // too.
 func TestEndsWithTheTerminal(t *testing.T) {
 	came := make(chan bool, 1)
-	far := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	far := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c, err := websocket.Accept(w, r, nil); err == nil {
 			came <- true
 			_, _, _ = c.Read(context.Background())
@@ -624,7 +624,7 @@ func TestEndsWithTheTerminal(t *testing.T) {
 	bridge := exec.Command(os.Args[0], "-address", address, "-dir", t.TempDir(), "-home", t.TempDir(), "-listen", "127.0.0.1:0")
 	var said strings.Builder
 	bridge.Stderr = &said
-	bridge.Env = append(os.Environ(), asBridge+"="+desktopFixture(t))
+	bridge.Env = append(os.Environ(), asBridge+"="+desktopFixture(t), "SGLANG_TASK_PEM="+testIdentity(t, far))
 	if err := bridge.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -736,7 +736,7 @@ func TestClosedOpensNoApp(t *testing.T) {
 func TestAddress(t *testing.T) {
 	for address, ok := range map[string]bool{
 		"https://far.example/secret\n": true, "wss://far.example/secret/": true,
-		"http://127.0.0.1:8799/secret": true, "ws://localhost/secret": true, "http://[::1]:80/secret": true,
+		"http://127.0.0.1:8799/secret": false, "ws://localhost/secret": false, "http://[::1]:80/secret": false,
 		"http://far.example/secret": false, "ws://far.example/secret": false, "http://127.0.0.1.far.example/secret": false,
 		"far.example/secret": false, "https://far.example/secret%zz": false, "": false,
 	} {

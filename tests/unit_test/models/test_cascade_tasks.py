@@ -4,7 +4,9 @@
 import asyncio
 import base64
 import json
+import os
 import socket
+import ssl
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,7 +14,7 @@ import httpx
 import pytest
 import yaml
 from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.streaming_cascade import dialog, generators, task_link
@@ -49,6 +51,7 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.proto.tools import ToolCall, tool_call_chunk, tool_calls_of
+from tests.unit_test.fixtures.cascade_backends import task_tls
 from tests.unit_test.fixtures.cascade_fakes import build, drain
 
 START = ToolCall(id="t1", name="start_task", arguments={"task": "make notes"})
@@ -668,6 +671,37 @@ def test_a_new_reviewed_file_request_can_delegate_the_question():
     assert len(talk.sent) == 1
     chat = talk.sent[0]["chat"]
     assert chat[-1]["text"] == words and chat[-2]["role"] == "assistant"
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "第二项任务的结果呢",
+        "第3项统计了几行。",
+        "第二份报告的结论是什么？",
+        "What was the result of the second task?",
+        "How did the first task go.",
+    ],
+)
+@pytest.mark.parametrize("kind", ["answer", "supplement"])
+def test_recall_cannot_answer_or_change_an_open_task(words, kind):
+    talk = with_earlier_result()
+    talk.take(
+        news({"type": "ask", "id": "t1", "question": "q2", "text": "城市？"})
+    ).model(say("城市？"))
+    talk.user(words).model(
+        ANSWER.model_copy(update={"arguments": {"kind": kind, "task_words": [words]}})
+    )
+    assert not talk.sent and "not sent" in talk.prompt
+    talk.model(say("请单独回答城市。"))
+    talk.user("杭州").model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "answer", "task_words": ["杭州"]}}
+        )
+    )
+    assert talk.sent == [
+        {"type": "answer", "id": "t1", "question": "q2", "text": "杭州"}
+    ]
 
 
 @pytest.mark.parametrize("mark", ["。", "？", "，"])
@@ -1753,6 +1787,16 @@ def test_only_a_leading_task_call_can_pass_the_start_check():
     assert len(model.requests) == 1
 
 
+@pytest.mark.parametrize(
+    "reply,expected",
+    [("Yes.", True), (" NO ", False), ("yes, but", None), ("not yes", None)],
+)
+def test_english_task_check_accepts_only_a_complete_decision(reply, expected):
+    assert (
+        asyncio.run(Checked(reply).node.is_work_asked("Did the user ask?")) is expected
+    )
+
+
 @pytest.mark.parametrize("reason", ["length", "tool_calls"])
 def test_an_incomplete_yes_cannot_authorize_a_task(reason):
     model = Checked()
@@ -1875,10 +1919,10 @@ class Computer:
     """The user's computer at the other end of the link."""
 
     def __init__(self, port: int) -> None:
-        self.address = f"ws://127.0.0.1:{port}/tasks"
+        self.address = f"wss://127.0.0.1:{port}/tasks"
 
     async def __aenter__(self) -> "Computer":
-        self.socket = await connect(self.address)
+        self.socket = await connect(self.address, ssl=task_tls())
         return self
 
     async def __aexit__(self, *_: object) -> None:
@@ -1898,7 +1942,8 @@ class Computer:
 
 
 @pytest.fixture
-def port(monkeypatch) -> int:
+def port(monkeypatch, task_identity) -> int:
+    monkeypatch.setenv("SGLANG_TASK_PEM", task_identity)
     monkeypatch.setattr(task_link, "LINK", task_link.Link())
     for name, seconds in (
         ("CONNECT_WAIT_S", 0.05),
@@ -1958,11 +2003,30 @@ def linked(test):
 START_MESSAGE = {"type": "start", "id": "t1", "task": "make notes", "chat": []}
 
 
+def test_task_link_requires_pairing(monkeypatch):
+    monkeypatch.delenv("SGLANG_TASK_PEM", raising=False)
+    with pytest.raises(ValueError, match="SGLANG_TASK_PEM"):
+        asyncio.run(task_link.Link().open(0))
+
+
+@linked
+async def test_unpaired_client_does_not_replace_the_connected_computer(port):
+    async with Computer(port) as computer:
+        context = ssl.create_default_context(cafile=os.environ["SGLANG_TASK_PEM"])
+        with pytest.raises((OSError, InvalidHandshake, ConnectionClosed, EOFError)):
+            async with connect(computer.address, ssl=context):
+                pytest.fail("accepted a connection without a client certificate")
+        await computer.says(**DONE)
+        assert await computer.hears() == {"type": "ack", "id": "t1"}
+
+
 @linked
 async def test_a_web_page_cannot_replace_the_computer(port):
     async with Computer(port) as computer:
         with pytest.raises(InvalidStatus) as rejected:
-            async with connect(computer.address, origin="https://example.org"):
+            async with connect(
+                computer.address, ssl=task_tls(), origin="https://example.org"
+            ):
                 pytest.fail("accepted a browser connection")
         assert rejected.value.response.status_code == 403
         await computer.says(**DONE)

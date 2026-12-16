@@ -585,9 +585,20 @@ An empty field falls back to the deployment's default, which lives here:
 
 Ask for a task by voice and keep talking while [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) (dsh) works on your Mac. The browser shows progress and results. You can copy code and stop a task from its card.
 
-Use one server per user. The Mac connects to the server over SSH. The conversation and files dsh reads are sent to DeepSeek. Use a dedicated work folder. By default, dsh can change or delete files in that folder without asking.
+Use a dedicated server per user. The Mac connects over SSH. The task connection also requires a private pairing file on both ends. This pairing covers the task port only. Keep the voice server private. The conversation and files dsh reads are sent to DeepSeek. Use a dedicated work folder. By default, dsh can change or delete files in that folder without asking.
 
-**On the server**, install the chat service as for {ref}`Inkling-2-Mini <inkling-2-mini-the-default-chat-model>`, start the alignment worker on port 8010, then start the cascade:
+**On the server**, generate one short-lived pairing file per Mac in a private directory. Keep the key outside the work folder, source tree and Harness home. Replace the pair on both ends when it expires. In the same shell, run the following commands.
+
+```bash
+export SGLANG_TASK_PEM="$HOME/.sglang-task.pem"
+(umask 077
+  openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=localhost \
+    -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
+    -keyout "$SGLANG_TASK_PEM" -out "$SGLANG_TASK_PEM"
+)
+```
+
+Install the chat service as for {ref}`Inkling-2-Mini <inkling-2-mini-the-default-chat-model>`, start the alignment worker on port 8010, then start the cascade:
 
 ```bash
 sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-mini-vivian-tasks/launch.yaml --enable-realtime --host 127.0.0.1 --port 8765
@@ -606,7 +617,10 @@ ssh -N -o ExitOnForwardFailure=yes -L 8765:127.0.0.1:8765 -L 30082:127.0.0.1:300
 ```bash
 task_dir="$(mktemp -d "$HOME/dsh-test.XXXXXXXX")"
 mkdir "$task_dir/home" "$task_dir/work"
-echo http://127.0.0.1:30082 > "$task_dir/server-address"
+export SGLANG_TASK_PEM="$task_dir/pair.pem"
+scp USER@SERVER:.sglang-task.pem "$SGLANG_TASK_PEM"
+chmod 600 "$SGLANG_TASK_PEM"
+echo https://127.0.0.1:30082 > "$task_dir/server-address"
 (cd Voxt && go build -o "$task_dir/harness-bridge" ./cmd/harness-bridge)
 touch "$task_dir/home/.credentials.yaml"
 chmod 600 "$task_dir/home/.credentials.yaml"

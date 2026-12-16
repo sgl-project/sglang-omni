@@ -32,7 +32,7 @@ func main() {
 }
 
 func run(roots ...string) {
-	address := flag.String("address", "", "file with the server's address, read at each connection: it is a secret")
+	address := flag.String("address", "", "file with the HTTPS task address, read at each connection")
 	backups := flag.String("backup-dir", "", "save a ZIP before each turn outside -dir and -home (optional, 256 MiB per turn, 1 GiB total)")
 	dir := flag.String("dir", "", "folder dsh works in")
 	home := flag.String("home", "", "folder where dsh keeps its sign-in and its conversations")
@@ -44,8 +44,12 @@ func run(roots ...string) {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if *review && !localReviewAddress(*listen) {
-		log.Fatal("-review requires a local -listen address such as 127.0.0.1:8801")
+	if !localReviewAddress(*listen) {
+		log.Fatal("tasks require a local -listen address such as 127.0.0.1:8801")
+	}
+	client, err := taskClient(os.Getenv("SGLANG_TASK_PEM"))
+	if err != nil {
+		log.Fatal(err)
 	}
 	cfg, err := config(*dir, *home, *confine, roots...)
 	if err != nil {
@@ -66,7 +70,7 @@ func run(roots ...string) {
 			log.Fatal(err)
 		}
 	}()
-	tasks.connect(ctx, *address)
+	tasks.connect(ctx, *address, client)
 	_ = page.Close()
 	tasks.close()
 }

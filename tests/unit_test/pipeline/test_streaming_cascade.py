@@ -51,6 +51,7 @@ from sglang_omni.scheduling.session import (
     NODE_STAGE_MAX_OPEN_SESSIONS,
     SessionScheduler,
 )
+from tests.unit_test.fixtures.cascade_backends import task_tls
 from tests.unit_test.fixtures.session_pipeline import LoudnessDetector, wait_until
 
 
@@ -825,7 +826,10 @@ def with_tasks(config, port: int):
 @pytest.mark.parametrize("backends", ["speech_tool"], indirect=True)
 async def test_a_task_the_last_session_left_neither_ends_the_next_one_nor_blocks_it(
     backends,
+    monkeypatch,
+    task_identity,
 ):
+    monkeypatch.setenv("SGLANG_TASK_PEM", task_identity)
     config, _, _, messages = backends
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
@@ -848,7 +852,7 @@ async def test_a_task_the_last_session_left_neither_ends_the_next_one_nor_blocks
         return order["id"]
 
     try:
-        async with connect(f"ws://127.0.0.1:{port}/tasks") as computer:
+        async with connect(f"wss://127.0.0.1:{port}/tasks", ssl=task_tls()) as computer:
             first = await open_session()
             task = await started(first)
             await first.close()

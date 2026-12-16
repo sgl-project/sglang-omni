@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log"
-	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -71,11 +73,34 @@ type news struct {
 	Cleanup  *stoppedPlan `json:"cleanup,omitempty"`
 }
 
+// Only the paired certificate is trusted, even for a connection forwarded over SSH.
+func taskClient(path string) (*http.Client, error) {
+	if path == "" {
+		return nil, errors.New("set SGLANG_TASK_PEM to the private task pairing file")
+	}
+	pair, err := tls.LoadX509KeyPair(path, path)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	transport := &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, Certificates: []tls.Certificate{pair},
+	}}
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}, nil
+}
+
 // connect keeps a connection to the server until ctx ends.
-func (t *tasks) connect(ctx context.Context, address string) {
+func (t *tasks) connect(ctx context.Context, address string, client *http.Client) {
 	first := true // a server that stays away is told of once
 	for ctx.Err() == nil {
-		err := t.serve(ctx, address)
+		err := t.serve(ctx, address, client)
 		if was := t.setLink(nil); was || first {
 			log.Printf("not connected: %v", err)
 		}
@@ -88,7 +113,7 @@ func (t *tasks) connect(ctx context.Context, address string) {
 }
 
 // serve takes the server's orders until the connection ends.
-func (t *tasks) serve(ctx context.Context, address string) error {
+func (t *tasks) serve(ctx context.Context, address string, client *http.Client) error {
 	raw, err := os.ReadFile(address)
 	if err != nil {
 		return err
@@ -101,7 +126,7 @@ func (t *tasks) serve(ctx context.Context, address string) error {
 	defer cancel()
 	dialing, dialed := context.WithTimeout(ctx, 15*time.Second)
 	defer dialed()
-	c, _, err := websocket.Dial(dialing, server.String(), nil) // it takes http(s) for ws(s)
+	c, _, err := websocket.Dial(dialing, server.String(), &websocket.DialOptions{HTTPClient: client})
 	if err != nil {
 		return hide(err, server)
 	}
@@ -140,15 +165,13 @@ func (t *tasks) serve(ctx context.Context, address string) error {
 	}
 }
 
-// parse is the server's address, which lets anyone in: no error repeats
-// it, and it goes over the network encrypted only.
+// parse requires TLS even on a forwarded loopback connection.
 func parse(address string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(address), "/") + "/tasks")
 	if err != nil {
 		return nil, errors.New("the server's address cannot be read")
 	}
-	here := u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()
-	if u.Host == "" || u.Scheme != "https" && u.Scheme != "wss" && !here {
+	if u.Host == "" || u.Scheme != "https" && u.Scheme != "wss" {
 		return nil, errors.New("the server's address must begin with https:// or wss://")
 	}
 	return u, nil

@@ -163,6 +163,7 @@ session_nodes:
       reasoning_effort: 0.1
   tts:
     kind: openai_speech
+    speak_row_counts: true
     inputs:
       - "dialog:tool_call"
       - "input:session"

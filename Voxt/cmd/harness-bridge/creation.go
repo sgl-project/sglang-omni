@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
@@ -22,19 +23,24 @@ func unconfirmedFile(dir string, now harness.Snapshot) bool {
 			continue
 		}
 		switch step.Tool {
-		case "write":
+		case "write", "apply_patch":
 			var arg struct {
-				Path string `json:"file_path"`
+				Path  string `json:"file_path"`
+				Patch string `json:"input"`
 			}
-			if json.Unmarshal([]byte(step.Input), &arg) != nil || arg.Path == "" {
+			if json.Unmarshal([]byte(step.Input), &arg) != nil {
 				continue
 			}
-			name := arg.Path
-			if !filepath.IsAbs(name) {
-				name = filepath.Join(dir, name)
+			if step.Tool == "write" {
+				if regularOutput(dir, arg.Path) {
+					return false
+				}
+				continue
 			}
-			if info, err := os.Lstat(name); err == nil && info.Mode().IsRegular() {
-				return false
+			for line := range strings.SplitSeq(arg.Patch, "\n") {
+				if name, add := strings.CutPrefix(line, "*** Add File: "); add && regularOutput(dir, strings.TrimSpace(name)) {
+					return false
+				}
 			}
 		case "bash", "edit":
 			// Another tool can create or move the output. Do not infer failure.
@@ -42,4 +48,15 @@ func unconfirmedFile(dir string, now harness.Snapshot) bool {
 		}
 	}
 	return true
+}
+
+func regularOutput(dir, name string) bool {
+	if name == "" {
+		return false
+	}
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(dir, name)
+	}
+	info, err := os.Lstat(name)
+	return err == nil && info.Mode().IsRegular()
 }

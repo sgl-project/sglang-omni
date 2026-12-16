@@ -4713,6 +4713,18 @@ async def test_clearing_the_dialog_language_reaches_the_synthesizer(utterances, 
 
 
 @pytest.mark.asyncio
+async def test_spoken_row_counts_are_opt_in():
+    text = "第一项统计的是 3 行。"
+    for options, expected in [
+        ({}, text),
+        ({"speak_row_counts": True}, "第一项统计的是 三行。"),
+    ]:
+        assert await spoken_requests(
+            {"language": "auto", **options}, [text_chunk(text, 1, "Chinese")]
+        ) == [("Chinese", expected)]
+
+
+@pytest.mark.asyncio
 async def test_openai_speech_keeps_the_digits_of_a_chinese_sentence_in_an_english_session():
     deltas = [
         text_chunk("This year is 2024. ", 1, "English"),

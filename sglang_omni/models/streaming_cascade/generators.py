@@ -435,7 +435,8 @@ class OpenAIChatGenerator(Replier):
             logger.warning(f"no task is started, its check failed: {error!r}")
             return None
         else:
-            return {"有": True, "没有": False}.get(answer.strip(" \n。."))
+            decision = answer.strip().rstrip("。.").strip().casefold()
+            return {"有": True, "没有": False, "yes": True, "no": False}.get(decision)
 
     def request_body(
         self,
