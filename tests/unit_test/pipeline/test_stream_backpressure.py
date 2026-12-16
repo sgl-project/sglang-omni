@@ -13,6 +13,7 @@ import pytest
 import torch
 
 import sglang_omni.platforms as platforms
+from sglang_omni.config.schema import ProcessConfig
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
 from sglang_omni.pipeline.stage.runtime import (
     _OUTBOX_DRAIN_BATCH_SIZE,
@@ -566,3 +567,37 @@ async def test_limited_producer_stage_waits_for_a_slow_consumer(
     assert report["peak_queued_chunks"] <= (
         max_unconsumed_chunks + concurrent_requests + _OUTBOX_DRAIN_BATCH_SIZE
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replicated_stage", "requests_a_producer_awaits", "chunks_a_consumer_takes"),
+    [(PRODUCER_STAGE, 2, 4 * 64), (CONSUMER_STAGE, 4, 2 * 64)],
+    ids=["replicated_producer", "replicated_consumer"],
+)
+async def test_pipeline_with_a_stream_limit_serves_every_request_when_a_stage_is_replicated(
+    tmp_path: Path,
+    replicated_stage: str,
+    requests_a_producer_awaits: int,
+    chunks_a_consumer_takes: int,
+) -> None:
+    """A pipeline that ships a limit starts and serves every request with either stage replicated, where the limit is not applied; refused, the launch fails, and applied to a replicated producer, the limit is never released."""
+    config = stream_backlog_pipeline(
+        base_path=str(tmp_path),
+        is_same_process=False,
+        concurrent_requests=requests_a_producer_awaits,
+        chunk_bytes=CHUNK_BYTES,
+        chunks_per_request=64,
+        step_interval_s=0.0,
+        chunk_service_s=0.001,
+        should_consumer_await_stream_end=False,
+        max_unconsumed_chunks=8,
+    )
+    config = config.model_copy(
+        update={"processes": {replicated_stage: ProcessConfig(num_replicas=2)}}
+    )
+
+    # Four requests are bound round robin, two to each replica.
+    report = await measure_stream_backlog(config, concurrent_requests=4, timeout_s=60.0)
+
+    assert report["consumed_chunks"] == chunks_a_consumer_takes
