@@ -37,6 +37,7 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.proto.streams import INTERRUPT, control_type
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.utils.device import resolve_concrete_device
 
 
 @dataclass(kw_only=True)
@@ -271,11 +272,12 @@ def create_speech_vocoder(
     output_sample_rate_hz: int,
 ) -> SpeechVocoder:
     """Decode one patch per step, including silent history that is never played."""
+    target = resolve_concrete_device(device, gpu_id)
     talker, _, _ = resolve_amphionlive_talker_assets(model_path)
     vocoder = create_vocoder_executor(
         str(talker),
-        device=device,
-        gpu_id=gpu_id,
+        device=target.type,
+        gpu_id=target.index,
         optimize=enable_cuda_graph,
         enable_streaming_audio_vae_cuda_graph=enable_cuda_graph,
         enable_incremental_audio_vae=enable_incremental_audio_vae,
