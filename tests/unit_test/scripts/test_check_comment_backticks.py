@@ -9,6 +9,7 @@ import pytest
 
 from scripts.check_comment_backticks import (
     REPO_ROOT,
+    check_file,
     check_source,
     format_violation,
     is_in_scope,
@@ -140,16 +141,68 @@ def test_cli_reports_agents_md_and_nonzero_exit_on_violation(
     assert "bad_comment.py:1:9:" in captured.err
 
 
-def test_cli_returns_parse_error_exit_code_on_invalid_python(
+@pytest.mark.parametrize(
+    "raw_bytes, expected",
+    [
+        (b"\xef\xbb\xbf# Clean UTF-8 BOM comment.\n", []),
+        (b"\xef\xbb\xbf# UTF-8 BOM with `backtick`.\n", [(1, 18, "comment")]),
+        (b'\xef\xbb\xbf"""UTF-8 BOM `doc`."""\n', [(1, 14, "docstring")]),
+        (b"# -*- coding: latin-1 -*-\n# caf\xe9 plain comment.\n", []),
+        (
+            b"# -*- coding: latin-1 -*-\n# caf\xe9 `backtick`\n",
+            [(2, 8, "comment")],
+        ),
+        (
+            b'# -*- coding: latin-1 -*-\nlabel = "caf\xe9"; """doc `x`"""\n',
+            [(2, 24, "docstring")],
+        ),
+    ],
+)
+def test_check_file_handles_utf8_bom_and_pep263_encodings(
+    tmp_path: Path, raw_bytes: bytes, expected: list[tuple[int, int, str]]
+) -> None:
+    sample_file = tmp_path / "encoded.py"
+    sample_file.write_bytes(raw_bytes)
+
+    violations = check_file(sample_file)
+
+    assert [
+        (violation.line_number, violation.column, violation.kind)
+        for violation in violations
+    ] == expected
+
+
+@pytest.mark.parametrize(
+    "filename, payload, expected_error",
+    [
+        ("broken.py", b"def broken(:  # `bad`\n", "failed to parse"),
+        (
+            "bad_cookie.py",
+            b"# -*- coding: nonexistent_encoding_xyz -*-\n# `bad`\n",
+            "failed to parse",
+        ),
+        (
+            "bad_utf8.py",
+            b"# line 1\n# line 2\n# \xff\xfe `bad`\n",
+            "failed to read",
+        ),
+        ("missing.py", None, "failed to read"),
+    ],
+)
+def test_cli_returns_exit_code_2_on_parse_encoding_or_missing_file_errors(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    filename: str,
+    payload: bytes | None,
+    expected_error: str,
 ) -> None:
-    broken_file = tmp_path / "broken.py"
-    broken_file.write_text("def broken(:  # `bad`\n", encoding="utf-8")
+    target_file = tmp_path / filename
+    if payload is not None:
+        target_file.write_bytes(payload)
     monkeypatch.setattr("scripts.check_comment_backticks.LINTED_ROOTS", (tmp_path,))
 
-    exit_code = main([str(broken_file)])
+    exit_code = main([str(target_file)])
     captured = capsys.readouterr()
     assert exit_code == 2
-    assert "failed to parse" in captured.err
+    assert expected_error in captured.err

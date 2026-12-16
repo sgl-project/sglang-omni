@@ -202,7 +202,8 @@ def check_source(path: Path, source: str) -> list[Violation]:
 
 
 def check_file(path: Path) -> list[Violation]:
-    source = path.read_text(encoding="utf-8")
+    with tokenize.open(path) as source_file:
+        source = source_file.read()
     return check_source(path, source)
 
 
@@ -238,7 +239,10 @@ def run_check(paths: list[Path]) -> int:
     for path in paths:
         try:
             violations.extend(check_file(path))
-        except (SyntaxError, tokenize.TokenError) as error:
+        except (OSError, UnicodeError) as error:
+            print(f"{path}: failed to read: {error}", file=sys.stderr)
+            return 2
+        except (SyntaxError, ValueError, tokenize.TokenError) as error:
             print(f"{path}: failed to parse: {error}", file=sys.stderr)
             return 2
         else:
