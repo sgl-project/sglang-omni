@@ -265,6 +265,9 @@ And their own fields:
 | `features.meeting.noDetect` | bool | `false` | | Detect meetings (the switch is on while this is `false`). The detected-meeting card’s “Don't remind me again” saves `true`; enable this switch again to restore detection |
 | `features.meeting.autoStart` | bool | `false` | | Start recording automatically (shown while Detect meetings is on; also set by the card's menu). Feishu/Lark, DingTalk, WeCom, Slack and Discord always require confirmation after two minutes of microphone use because they can also record voice messages |
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
+| `features.meeting.powerSaving` | bool | `false` | `true` recognises meetings on the Neural Engine with Cohere Transcribe 2 instead of the speech model, with Nemotron 3 telling speakers apart. It can be set only once the chosen model and Nemotron 3 are downloaded and loaded, not during a meeting, and turns off when that model is deleted | Settings → Experimental → Power-saving meeting mode |
+| `features.meeting.powerSavingModel` | string | `""` | `ane.cohere-2b`, `ane.cohere-nano`; `""` = 2B. Locked while Power-saving meeting mode is on | Settings → Experimental → Power-saving meeting mode → Model |
+| `features.meeting.powerSavingLiveOnly` | bool | `false` | `true` keeps a power-saving meeting's live transcript when it ends, with no final pass (Reprocess transcript still runs one) | Settings → Experimental → Power-saving meeting mode → Keep the live transcript |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
 | `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
 | `features.meeting.liveSpeakers` | bool | `false` | `true` uses a local model to number remote voices while recording a meeting. This works independently of the MOSS setting below. | Live speaker labels |

@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -22,6 +23,8 @@ type settingsExperimentalViewState struct {
 	SessionsUnsaved bool `json:"sessions_unsaved,omitempty"`
 	// Tuning: the thresholds of settings.Tuning (settings_tuning_state.go).
 	Tuning []tuningGroupViewState `json:"tuning"`
+	// PowerSaving is Power-saving meeting mode's row (meeting_ane.go).
+	PowerSaving powerSavingViewState `json:"power_saving"`
 }
 
 type settingsExperimentalStateInput struct {
@@ -29,6 +32,15 @@ type settingsExperimentalStateInput struct {
 	HelperRecordsKeys bool
 	KeepHistory       bool
 	Tuning            settings.Tuning
+	// PowerSaving: the Neural Engine models' downloads, the chosen one's
+	// first load, and whether this build has voxtnew-ane.
+	ANEStatus map[string]models.Status
+	ANEWarm   aneWarm
+	ANEBin    bool
+	// ANESpeakers: the loaded engine has Nemotron 3.
+	ANESpeakers bool
+	// MeetingActive: a meeting is on, so Power-saving's switch waits for it to end.
+	MeetingActive bool
 }
 
 func buildSettingsExperimentalViewState(translator *i18n.Translator, input settingsExperimentalStateInput) settingsExperimentalViewState {
@@ -36,6 +48,7 @@ func buildSettingsExperimentalViewState(translator *i18n.Translator, input setti
 		SessionsOn:      input.Features.SessionsOn,
 		SessionsUnsaved: input.Features.SessionsOn && !input.KeepHistory,
 		Tuning:          buildTuningViewState(translator, input.Tuning),
+		PowerSaving:     buildPowerSavingViewState(translator, input),
 	}
 	for i, id := range hotkey.Sessions {
 		if id != hotkey.SessionNext {
