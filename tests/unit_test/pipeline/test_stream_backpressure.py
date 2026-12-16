@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import queue
+import threading
 from collections import deque
 from pathlib import Path
 
@@ -87,6 +88,9 @@ class WaitingProducerScheduler(FakeScheduler):
     """A producer scheduler that accepts its stage's stream backlog limit."""
 
     stream_backlog_limit: StreamBacklogLimit | None = None
+
+    def limit_stream_backlog(self, backlog_limit: StreamBacklogLimit) -> None:
+        self.stream_backlog_limit = backlog_limit
 
 
 def make_stream_pair(
@@ -173,6 +177,23 @@ async def take_stream_chunks(consumer: Stage, chunk_count: int) -> None:
     consumer.end_outbox_drain()
     async with asyncio.timeout(DELIVERY_TIMEOUT_S):
         await consumer.drain_outbox_external()
+
+
+async def run_consumer_scheduler(consumer: Stage) -> list[OutgoingMessage]:
+    """Run the consumer's scheduler loop over its inbox, route what it reported, and return those reports."""
+    scheduler = consumer.scheduler
+    scheduler_thread = threading.Thread(target=scheduler.start)
+    scheduler_thread.start()
+    async with asyncio.timeout(DELIVERY_TIMEOUT_S):
+        while not scheduler.inbox.empty():
+            await asyncio.sleep(0.005)
+    scheduler.stop()
+    scheduler_thread.join()
+    reports = list(scheduler.outbox.queue)
+    consumer.end_outbox_drain()
+    async with asyncio.timeout(DELIVERY_TIMEOUT_S):
+        await consumer.drain_outbox_external()
+    return reports
 
 
 def queued_chunk_bytes(inbox: queue.Queue[IncomingMessage]) -> int:
@@ -401,7 +422,7 @@ def test_producer_stage_counts_chunks_until_the_consumer_scheduler_takes_them(
 
 
 def test_producer_stage_uncounts_an_ended_request() -> None:
-    """An aborted request stops counting at once and a chunk sent after the abort is not counted, a request the producer finished keeps counting until its chunks are taken, and a late report for either changes nothing else."""
+    """An aborted request stops counting at once, also when the producer had finished it and the consumer drops its chunks unreported; a finished request counts until its chunks are taken; a late chunk or report of an aborted request changes nothing."""
 
     async def run() -> None:
         producer, consumer = make_stream_pair(
@@ -411,18 +432,30 @@ def test_producer_stage_uncounts_an_ended_request() -> None:
         await deliver_stream(
             producer,
             consumer,
-            stream_messages(["request-aborted", "request-finished"], 3, CHUNK_BYTES),
+            stream_messages(
+                ["request-aborted", "request-finished", "request-cancelled"],
+                3,
+                CHUNK_BYTES,
+            ),
         )
 
+        # The consumer has not seen this abort yet, so it still takes and reports the chunks.
         producer.on_abort("request-aborted")
-        producer.clear_request_state("request-finished")
         # A send scheduled before the abort numbers its chunk after it.
         producer.number_stream_chunk("request-aborted", CONSUMER_STAGE, None)
+        producer.clear_request_state("request-finished")
+        # The producer has finished this request when its client cancels, and the abort reaches both stages.
+        producer.clear_request_state("request-cancelled")
+        producer.on_abort("request-cancelled")
+        consumer.on_abort("request-cancelled")
 
         assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 3}
 
-        await take_stream_chunks(consumer, 6)
+        reports = await run_consumer_scheduler(consumer)
 
+        assert sorted(report.request_id for report in reports) == (
+            ["request-aborted"] * 3 + ["request-finished"] * 3
+        )
         assert backlog_limit.unconsumed_chunks == {CONSUMER_STAGE: 0}
         assert backlog_limit.unconsumed_chunks_by_request == {CONSUMER_STAGE: {}}
 
@@ -486,6 +519,19 @@ def test_stage_refuses_a_stream_limit_its_scheduler_cannot_honour(
     """A limit whose producer cannot wait, or whose consumer cannot report, fails at startup; started, it would stall the producer or bound nothing."""
     with pytest.raises(TypeError, match="scheduler"):
         make_stage(scheduler=FakeScheduler(), **stage_arguments)
+
+
+def test_stage_refuses_a_stream_limit_under_overlap_scheduling() -> None:
+    """The overlap loop never waits for stream consumers, so a limit on a stage that runs it fails at startup instead of bounding nothing."""
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.inbox = queue.Queue()
+    scheduler.outbox = queue.Queue()
+    scheduler.enable_overlap = True
+
+    with pytest.raises(ValueError, match="overlap scheduling"):
+        make_stage(
+            scheduler=scheduler, max_unconsumed_stream_chunks={CONSUMER_STAGE: 4}
+        )
 
 
 @pytest.mark.asyncio

@@ -190,7 +190,9 @@ No transport makes a stream producer wait for its consumer. A relay acknowledges
 
 The count can pass the limit by what one scheduler step emits plus one outbox drain batch. Chunks are counted, not bytes, so the right limit depends on the edge's chunk size and is set per model.
 
-A limit needs a producing scheduler that can wait (`OmniScheduler` in its normal and async decode loops) and a consuming scheduler that reports (`StreamingSimpleScheduler` and its subclasses, which report when a chunk leaves the inbox). A stage whose scheduler can do neither fails at startup. Tensor parallelism on the producer, replicated stages on either end, and overlap scheduling are not supported.
+A limit needs a producing scheduler that can wait (`OmniScheduler` in its normal and async decode loops) and a consuming scheduler that reports (`StreamingSimpleScheduler` and its subclasses, which report when a chunk leaves the inbox). Everything else is refused, when the config is validated or when the stage starts: a scheduler that cannot do its part, overlap scheduling or tensor parallelism on the producer, and a replicated stage on either end.
+
+The limit bounds the chunks waiting in the consumer's inbox. A consumer that takes each chunk as it arrives and holds it until a later decode has already reported it, so the limit does not bound what that consumer holds.
 
 ## Relay Interface
 

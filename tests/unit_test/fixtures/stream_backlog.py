@@ -266,6 +266,9 @@ class PacedStreamProducer:
         self.emit_started_s = 0.0
         self.peak_outbox_messages = 0
 
+    def limit_stream_backlog(self, backlog_limit: StreamBacklogLimit) -> None:
+        self.stream_backlog_limit = backlog_limit
+
     def warm_up_serving_thread(self) -> None:
         pass
 

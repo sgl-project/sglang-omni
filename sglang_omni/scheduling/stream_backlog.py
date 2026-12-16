@@ -15,6 +15,9 @@ class StreamBacklogLimit:
     """
 
     def __init__(self, max_unconsumed_chunks: dict[str, int]) -> None:
+        assert all(
+            max_chunks > 0 for max_chunks in max_unconsumed_chunks.values()
+        ), f"A limit below one chunk would hold the producer for good: {max_unconsumed_chunks}"
         self.max_unconsumed_chunks = dict(max_unconsumed_chunks)
         self.lock = threading.Lock()
         self.chunks_uncounted = threading.Condition(self.lock)

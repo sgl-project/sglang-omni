@@ -5390,12 +5390,6 @@ class OmniScheduler(Generic[RequestDataT]):
         A decode batch under async_decode_min_batch_size is consumed right after its launch. A prefill is consumed before the next batch is chosen while fewer than prefill_drain_below_batch_size requests are decoding.
         """
         self.enable_skip_finishing_decode = True
-        if self.stream_backlog_limit is not None:
-            raise NotImplementedError(
-                "max_unconsumed_stream_chunks is not supported with overlap scheduling"
-            )
-        else:
-            pass
         while self.running:
             self.increment_scheduler_iterations()
             self.process_admin_requests()
@@ -5910,6 +5904,15 @@ class OmniScheduler(Generic[RequestDataT]):
                 self.self_check_during_busy()
             else:
                 pass
+
+    def limit_stream_backlog(self, backlog_limit: StreamBacklogLimit) -> None:
+        """Wait on the stage's limit before each step. Overlap scheduling submits a round before it consumes the last, and its loop has no such wait."""
+        if self.enable_overlap:
+            raise ValueError(
+                "max_unconsumed_stream_chunks is not supported with overlap scheduling"
+            )
+        else:
+            self.stream_backlog_limit = backlog_limit
 
     def wait_for_stream_consumers(self) -> bool:
         """Launch no step while a stream target holds its limit of unconsumed chunks; whether this pass waited.

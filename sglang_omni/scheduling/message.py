@@ -94,7 +94,9 @@ class ResultOwningScheduler(StageScheduler, Protocol):
 class StreamBacklogLimitedScheduler(StageScheduler, Protocol):
     """A scheduler that launches no work while its stage's stream targets hold their limit of unconsumed chunks."""
 
-    stream_backlog_limit: StreamBacklogLimit | None
+    def limit_stream_backlog(self, backlog_limit: StreamBacklogLimit) -> None:
+        """Wait on this limit from now on, or raise where the scheduler's loop cannot wait."""
+        ...
 
 
 @runtime_checkable

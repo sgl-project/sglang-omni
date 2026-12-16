@@ -222,7 +222,7 @@ class Stage:
             self.stream_backlog_limit = None
         elif isinstance(scheduler, StreamBacklogLimitedScheduler):
             self.stream_backlog_limit = StreamBacklogLimit(max_unconsumed_stream_chunks)
-            scheduler.stream_backlog_limit = self.stream_backlog_limit
+            scheduler.limit_stream_backlog(self.stream_backlog_limit)
         else:
             raise TypeError(
                 f"Stage {name!r} limits its unconsumed stream chunks, but its scheduler cannot wait for its stream consumers"
