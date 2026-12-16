@@ -2204,6 +2204,13 @@ async def speech_audio_response(
     output_sample_rate: int | None = None,
 ) -> StreamingResponse:
     """Stream PCM/WAV bytes or SSE after the first audio sets the headers."""
+    gen_req = replace(
+        gen_req,
+        metadata={
+            **gen_req.metadata,
+            "accept_pcm16": output_sample_rate is None and speed == 1.0,
+        },
+    )
     audio_stream = SpeechAudioStream(output_sample_rate=output_sample_rate, speed=speed)
     stream_outcome = SpeechStreamOutcome(
         request_id=request_id, finish_reason=UNKNOWN_FINISH_REASON
