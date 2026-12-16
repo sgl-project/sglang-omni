@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Pure-torch top-k/top-p renorm fallbacks for platforms without ``sgl_kernel``."""
+"""Pure-torch top-k/top-p renorm fallbacks for platforms without sgl_kernel."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import torch
 
 
 def top_k_renorm_prob(probs: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
-    """torch fallback for ``sgl_kernel.top_k_renorm_prob`` (Ascend NPU).
+    """torch fallback for sgl_kernel.top_k_renorm_prob (Ascend NPU).
 
     Zero entries below each row's k-th largest value, then renormalize.
     """
@@ -24,7 +24,7 @@ def top_k_renorm_prob(probs: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
 
 
 def top_p_renorm_prob(probs: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-    """torch fallback for ``sgl_kernel.top_p_renorm_prob`` (Ascend NPU).
+    """torch fallback for sgl_kernel.top_p_renorm_prob (Ascend NPU).
 
     Nucleus filtering (always keeps the highest-probability token).
     """

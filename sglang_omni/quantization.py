@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SGLang-Omni quantization glue for SGLang-owned quantization.
 
-SGLang owns quantization end-to-end: it parses `quantization_config`,
+SGLang owns quantization end-to-end: it parses quantization_config,
 constructs quantized layers, and executes post-load hooks. This module only
 provides the Qwen3-Omni-specific compatibility SGLang cannot infer by itself:
 stage-local AutoRound config normalization and FP8 scale preprocessing for
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 else:
     pass
 
-# A weight preprocessor maps `(target_name, loaded_weight) -> loaded_weight`.
+# A weight preprocessor maps (target_name, loaded_weight) -> loaded_weight.
 WeightPreprocessor = Callable[[str, "torch.Tensor"], "torch.Tensor"]
 
 _QUANT_METADATA_KEYS: tuple[str, ...] = ("quantization_config", "compression_config")
@@ -70,7 +70,7 @@ def to_mutable_dict(quant_config: object, metadata_key: str) -> dict[str, object
 
 
 def read_metadata(node: object, key: str) -> object:
-    """Read `key` off an object- or dict-shaped config node, or `None`."""
+    """Read key off an object- or dict-shaped config node, or None."""
     if isinstance(node, dict):
         return node.get(key)
     else:
@@ -79,7 +79,7 @@ def read_metadata(node: object, key: str) -> object:
 
 
 def resolve_quant_config(config: PretrainedConfig | None) -> dict[str, object] | None:
-    """Extract a `quantization_config` dict from a root or sub-model config."""
+    """Extract a quantization_config dict from a root or sub-model config."""
     visited: set[int] = set()
 
     def _search(node: object) -> dict[str, object] | None:
@@ -108,7 +108,7 @@ def resolve_quant_config(config: PretrainedConfig | None) -> dict[str, object] |
 
 
 def quant_method_name(quant_dict: dict[str, object] | None) -> str | None:
-    """Return the checkpoint's normalized quantization method name, or `None`."""
+    """Return the checkpoint's normalized quantization method name, or None."""
     if not quant_dict:
         return None
     else:
@@ -138,7 +138,7 @@ def convert_fp8_weight_scale_inv(
     target_name: str,
     loaded_weight: "torch.Tensor",
 ) -> "torch.Tensor":
-    """Reciprocate a `weight_scale_inv` tensor into the SGLang runtime scale."""
+    """Reciprocate a weight_scale_inv tensor into the SGLang runtime scale."""
     if not target_name.endswith("weight_scale_inv"):
         return loaded_weight
     else:
@@ -218,7 +218,7 @@ def strip_stage_prefix(pattern: str, plain_prefix: str, escaped_prefix: str) -> 
 def normalize_extra_config_keys(
     quant_config: dict[str, object], stage_prefix: str
 ) -> bool:
-    """Strip `stage_prefix` from the leading edge of every regex key."""
+    """Strip stage_prefix from the leading edge of every regex key."""
     extra_config = quant_config.get("extra_config")
     if not (isinstance(extra_config, dict) and extra_config):
         return False
@@ -245,7 +245,7 @@ def normalize_extra_config_keys(
 def normalize_block_name_to_quantize(
     quant_config: dict[str, object], stage_prefix: str
 ) -> bool:
-    """Strip `stage_prefix` from every entry of `block_name_to_quantize`."""
+    """Strip stage_prefix from every entry of block_name_to_quantize."""
     blocks = quant_config.get("block_name_to_quantize")
     if isinstance(blocks, str):
         block_list = [b.strip() for b in blocks.split(",") if b.strip()]
@@ -278,9 +278,9 @@ def normalize_block_name_to_quantize(
 def load_writable_quant_config(
     hf_config: PretrainedConfig,
 ) -> tuple[object, str, dict[str, object], bool] | None:
-    """Return `(owner, metadata_key, quant_config, needs_writeback)` for the
-    quant metadata discovered on `hf_config` or a nested stage sub-config,
-    or `None` if none is found."""
+    """Return (owner, metadata_key, quant_config, needs_writeback) for the
+    quant metadata discovered on hf_config or a nested stage sub-config,
+    or None if none is found."""
     visited: set[int] = set()
 
     def _search(node: object) -> tuple[object, str, dict[str, object], bool] | None:

@@ -2,8 +2,8 @@
 """Serve the native SGLang media routes of a generation stage from that stage.
 
 A pipeline whose generation stage runs native multimodal_gen lists
-ROUTE_PREFIXES in that stage's ``http_routes``, and the stage's scheduler
-returns a :class:`NativeMediaApp` from ``http_app()``. The routes then run in
+ROUTE_PREFIXES in that stage's http_routes, and the stage's scheduler
+returns a NativeMediaApp from http_app(). The routes then run in
 the generation stage process, which already holds the native runtime, start
 with the stage, and send requests straight to the native scheduler the stage
 owns. The Omni HTTP process relays them (sglang_omni.serve.stage_routes) and
@@ -67,7 +67,7 @@ EXTRA_CONTAINERS = frozenset({"extra_args", "extra_body", "extra_json", "extra_p
 
 
 def claim_native_port(avoid: set[int]) -> int:
-    """A port claimed across processes for this one, outside ``avoid``.
+    """A port claimed across processes for this one, outside avoid.
 
     A port read free and released is not reserved: on a busy host any
     process, outgoing connections included, can take it before native's
@@ -83,7 +83,7 @@ def claim_native_port(avoid: set[int]) -> int:
 
 
 def claim_native_ports(count: int, avoid: set[int]) -> int:
-    """The first of ``count`` consecutive ports claimed for this process.
+    """The first of count consecutive ports claimed for this process.
 
     Claims count up from the bottom of their range, so a run cut short by a
     port another process holds starts again after it. Ports passed over stay
