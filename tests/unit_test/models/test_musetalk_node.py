@@ -11,7 +11,7 @@ from PIL import Image
 
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.schema import PipelineConfig, ServiceConfig
-from sglang_omni.models.musetalk.node import SPEECH_VIDEO_STAGE
+from sglang_omni.models.musetalk.node import SPEECH_VIDEO_STAGE, SpeechVideoFactoryArgs
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.proto.session import ControlEdge
@@ -56,6 +56,13 @@ SPEECH_VIDEO_FACTORY = {
     "chunk_ms": 200,
     "render_lead_ms": 130,
 }
+
+
+def test_idle_motion_is_opt_in():
+    assert SpeechVideoFactoryArgs().idle_mode == "hold"
+    assert SpeechVideoFactoryArgs(idle_mode="loop").idle_mode == "loop"
+    with pytest.raises(ValueError, match="idle_mode"):
+        SpeechVideoFactoryArgs(idle_mode="invalid")
 
 
 def profile_with_speech_video(tmp_path: Path, factory: dict) -> Path:

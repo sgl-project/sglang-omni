@@ -144,6 +144,10 @@ class ChunkRenderer:
         """The picture a Session shows until its first reply."""
         return self.idle_picture
 
+    def advance_idle(self, state: RendererState) -> tuple[RendererState, bytes]:
+        """Advance one silent frame under the session lock. Return cached bytes or hold."""
+        return state, b""
+
     def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
         """The state a Session's first chunk renders from, for its settings; a renderer that prepares it on its device completes the Future there, and the Session's chunks wait for it, its open does not."""
         prepared: Future[RendererState] = Future()
@@ -480,8 +484,7 @@ class SpeechVideoHooks(SessionHooks):
         while session.cursor < session.user_end and not self.speaks(
             session, session.cursor
         ):
-            self.emit_frame(session, session.cursor, None, b"")
-            session.cursor += self.frame_samples
+            self.emit_idle(session)
         upcoming = min(
             (
                 reply.start
@@ -500,10 +503,15 @@ class SpeechVideoHooks(SessionHooks):
             is None
         ):
             while session.cursor < upcoming:
-                self.emit_frame(session, session.cursor, None, b"")
-                session.cursor += self.frame_samples
+                self.emit_idle(session)
         else:
             pass
+
+    def emit_idle(self, session: SpeechSession) -> None:
+        assert session.cursor is not None
+        session.state, jpeg = self.renderer.advance_idle(session.state)
+        self.emit_frame(session, session.cursor, None, jpeg)
+        session.cursor += self.frame_samples
 
     def emit_frame(
         self, session: SpeechSession, start: int, turn: int | None, jpeg: bytes

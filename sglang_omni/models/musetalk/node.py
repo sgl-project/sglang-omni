@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from sglang_omni.config.schema import FactoryArgs
@@ -31,6 +33,7 @@ def render_lead_or_chunk_ms(chunk_ms: float, render_lead_ms: float | None) -> fl
 
 class SpeechVideoFactoryArgs(FactoryArgs):
     avatar_dir: str | None = None
+    idle_mode: Literal["hold", "loop"] = "hold"
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
     input_sample_rate_hz: int | None = Field(default=None, gt=0)
     width: int | None = Field(default=None, ge=16)

@@ -199,3 +199,43 @@ def test_the_renderer_draws_a_chunk_of_jpegs_and_fades_a_sessions_first_chunk_in
     idle = np.asarray(Image.open(io.BytesIO(renderer.idle_picture)), dtype=float)
     assert idle[30:40, 25:40].mean() < faces[0] < faces[2] < faces[3]
     assert later[1] == first[4]
+
+
+def test_loop_shares_cached_frames_and_keeps_the_pose_across_speech(tmp_path: Path):
+    write_avatar(tmp_path, frames=4)
+    model = StubModel()
+    avatar = PreparedAvatar.load(tmp_path, 64)
+    renderer = MuseTalkRenderer(model, avatar, GEOMETRY, idle_mode="loop")
+    try:
+        state = renderer.create_state()
+        for index in range(6):
+            state, jpeg = renderer.advance_idle(state)
+            assert jpeg == renderer.encode(avatar.frames[index % 4])
+        _, other = renderer.advance_idle(renderer.create_state())
+        assert other == renderer.idle_picture
+        assert not model.calls
+
+        speech = np.ones(GEOMETRY.window_samples, dtype=np.float32)
+        state, pictures = renderer.render(state, speech)
+        assert state.first_frame == 2 + GEOMETRY.chunk_frames
+        assert len(pictures) == GEOMETRY.chunk_frames
+        assert len(model.calls) == 1
+        _, resumed = renderer.advance_idle(state)
+        assert resumed == renderer.encode(avatar.frames[state.first_frame % 4])
+        assert len(model.calls) == 1
+    finally:
+        renderer.device_thread.shutdown()
+        renderer.pool.shutdown()
+
+
+def test_loop_holds_a_prepared_still_portrait(tmp_path: Path):
+    write_avatar(tmp_path)
+    avatar = PreparedAvatar.load(tmp_path, 64)
+    avatar.frames[1] = avatar.frames[0].copy()
+    renderer = MuseTalkRenderer(StubModel(), avatar, GEOMETRY, idle_mode="loop")
+    try:
+        state = renderer.create_state()
+        assert renderer.advance_idle(state) == (state, b"")
+    finally:
+        renderer.device_thread.shutdown()
+        renderer.pool.shutdown()

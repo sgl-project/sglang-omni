@@ -100,7 +100,13 @@ python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090
 
 Once the terminal prints `Running on`, open <http://localhost:8090> and click **Start talking**. If the server is remote, first run `ssh -N -L 8090:127.0.0.1:8090 USER@SERVER` on your own machine; open the page through `localhost`, or the browser will not grant microphone access.
 
-The playground draws the `jpeg_frame` stream in place of the orb. While the agent is silent the portrait holds its idle picture; when a reply starts, the page holds the reply's audio until its first frame is due, so voice and mouth start together. Speak over a reply to interrupt it: the audio stops, the reply's frames the page has not shown are dropped, and the frames rendered past the cut close the mouth.
+The playground draws the `jpeg_frame` stream in place of the orb. By default the portrait holds still while listening. When a reply starts, the page holds the reply's audio until its first frame is due, so voice and mouth start together. Speak over a reply to interrupt it: the audio stops, the reply's frames the page has not shown are dropped, and the frames rendered past the cut close the mouth.
+
+### Keep a video avatar moving while listening
+
+Prepare a short 25 FPS clip of the subject listening with their mouth closed. Add `--speech_video.factory.idle_mode loop` to the launch command. While microphone audio arrives, the stage plays the prepared frames in their existing forward and reverse order. Speech starts at the current pose. The original clip supplies the motion, including any mouth movement, so choose a quiet clip. A single portrait stays still.
+
+The renderer encodes the listening frames once at startup and shares them across sessions. Each session has its own playback position. Looping adds host memory for the JPEGs and sends pictures at 25 FPS while listening. It does not run the lip model during idle playback.
 
 ## Stage options
 
@@ -110,6 +116,7 @@ Set these under `stages.speech_video` in `launch.yaml`, or on the command line a
 |---|---|---|---|
 | `avatar_dir` | required | none | The prepared avatar directory. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `idle_mode` | `hold` | `hold` | Use `loop` to play a prepared video while listening. |
 | `chunk_ms` | `200` | `200` | Audio per render call; a whole number of 40 ms frames. |
 | `render_lead_ms` | `chunk_ms` | `80` | How far past the current frame a reply starts, which gives its first chunk time to render. |
 | `tail_ms` | `0` | `200` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
