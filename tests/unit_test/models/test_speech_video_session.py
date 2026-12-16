@@ -956,3 +956,135 @@ def test_a_first_chunk_rendered_again_after_an_interrupt_renders_from_the_prepar
         assert not renderer.windows[1].any()
     finally:
         stop(session.hooks, renderer)
+
+
+class PipelinedRenderer(ScriptedRenderer):
+    """A renderer with two chunks in flight, whose chunks' frames come back when the test finishes them."""
+
+    depth = 2
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pending: list[tuple[int, Future[list[bytes]]]] = []
+        self.submitted = threading.Condition()
+
+    def submit(
+        self, state: RendererState, speech: np.ndarray
+    ) -> tuple[ScriptedState, Future[list[bytes]]]:
+        assert isinstance(state, ScriptedState)
+        self.windows.append(speech.copy())
+        self.first_frames.append(state.first_frame)
+        frames: Future[list[bytes]] = Future()
+        with self.submitted:
+            self.pending.append((len(self.windows), frames))
+            self.submitted.notify_all()
+        return (
+            ScriptedState(first_frame=state.first_frame + GEOMETRY.chunk_frames),
+            frames,
+        )
+
+    def wait_submitted(self, count: int) -> None:
+        with self.submitted:
+            assert self.submitted.wait_for(
+                lambda: len(self.pending) >= count, timeout=WAIT_S
+            )
+
+    def finish(self, index: int) -> None:
+        call, frames = self.pending[index]
+        frames.set_result(
+            [f"w{call}:{k}".encode() for k in range(GEOMETRY.chunk_frames)]
+        )
+
+
+@pytest.fixture
+def pipelined():
+    renderer = PipelinedRenderer()
+    session = Session(video_hooks(renderer))
+    yield renderer, session
+    stop(session.hooks, renderer)
+
+
+def test_a_pipelined_renderer_has_up_to_its_depth_of_chunks_in_flight_and_their_frames_go_out_in_order(
+    pipelined,
+):
+    renderer, session = pipelined
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(2000, turn=1)
+    renderer.wait_submitted(2)
+    assert len(renderer.pending) == 2
+    assert renderer.first_frames == [0, 5]
+    renderer.finish(1)
+    renderer.finish(0)
+    session.wait_outputs(15)
+    assert session.timeline()[5:15] == [
+        (200 + 40 * k, None if k < 2 else 1) for k in range(10)
+    ]
+    assert [chunk.payload for chunk in session.outputs[5:15]] == [
+        f"w{call}:{k}".encode() for call in (1, 2) for k in range(5)
+    ]
+    renderer.wait_submitted(3)
+
+
+def test_an_interrupt_drops_the_frames_of_the_chunks_in_flight_it_cuts_and_renders_them_again(
+    pipelined,
+):
+    """The chunks in flight when an interrupt cuts them are not published when they come back; the cut chunk renders again from its state."""
+    renderer, session = pipelined
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(2000, turn=1)
+    renderer.wait_submitted(2)
+    session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+    renderer.finish(0)
+    renderer.finish(1)
+    renderer.wait_submitted(3)
+    assert renderer.first_frames == [0, 5, 0]
+    assert not renderer.windows[2].any()
+    renderer.finish(2)
+    session.wait_outputs(10)
+    assert session.timeline()[5:10] == [(200 + 40 * k, None) for k in range(5)]
+    assert [chunk.payload for chunk in session.outputs[5:]] == [
+        f"w3:{k}".encode() for k in range(5)
+    ]
+
+
+class GoingOnPipelinedRenderer(PipelinedRenderer):
+    can_render_again = False
+
+
+def test_an_interrupt_drops_the_chunks_in_flight_past_where_a_renderer_that_cannot_render_again_goes_on():
+    """The chunk in flight before the first frame still in time is published, the one after it is dropped, and the next chunk goes on from the state the renderer has now."""
+    renderer = GoingOnPipelinedRenderer()
+    session = Session(video_hooks(renderer))
+    try:
+        session.user(0)
+        session.wait_outputs(5)
+        session.speech(2000, turn=1)
+        renderer.wait_submitted(2)
+        session.user(200, ms=120)
+        session.hooks.control(session.identity, control_chunk(INTERRUPT, turn=1))
+        renderer.finish(0)
+        renderer.finish(1)
+        renderer.wait_submitted(3)
+        assert renderer.first_frames == [0, 5, 10]
+        renderer.finish(2)
+        session.wait_outputs(15)
+        assert session.timeline()[10:] == [(400 + 40 * k, None) for k in range(5)]
+        assert [chunk.payload for chunk in session.outputs[5:]] == [
+            f"w{call}:{k}".encode() for call in (1, 3) for k in range(5)
+        ]
+    finally:
+        stop(session.hooks, renderer)
+
+
+def test_a_chunk_a_pipelined_renderer_fails_fails_its_session(pipelined):
+    renderer, session = pipelined
+    session.user(0)
+    session.wait_outputs(5)
+    session.speech(500, turn=1)
+    renderer.wait_submitted(1)
+    renderer.pending[0][1].set_exception(RuntimeError("out of memory"))
+    session.wait_for(lambda: session.errors)
+    assert str(session.errors[0]) == "out of memory"
+    assert len(session.outputs) == 5

@@ -5,6 +5,7 @@ import logging
 import math
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field
@@ -135,6 +136,8 @@ class ChunkRenderer:
     # note (ratish): False for a model that keeps its own memory of the chunks before, which a state handed back cannot restore.
     can_render_again: bool = True
     avatar_settings: tuple[AvatarSetting, ...] = ()
+    # Note (Junnan Li): A renderer that starts a chunk before the frames of the chunks before it are back implements submit and sets its depth, the most chunks it has in flight, above one.
+    depth: int = 1
 
     def create_state(self) -> RendererState:
         """The state a Session's first chunk renders from."""
@@ -154,6 +157,12 @@ class ChunkRenderer:
         self, state: RendererState, speech: np.ndarray
     ) -> tuple[RendererState, list[bytes]]:
         """A chunk's frames as JPEG bytes, and the state the Session's next chunk renders from."""
+        raise NotImplementedError
+
+    def submit(
+        self, state: RendererState, speech: np.ndarray
+    ) -> tuple[RendererState, Future[list[bytes]]]:
+        """Start a chunk without waiting for it: the state the Session's next chunk renders from, and the Future of the chunk's frames as JPEG bytes."""
         raise NotImplementedError
 
 
@@ -184,6 +193,8 @@ class SpeechSession:
     should_close_mouth: bool = False
     # note (ratish): A failed preparation, kept until the Session's next append: the scheduler drops an error while no reader has attached, and an append comes after the reader.
     unreported_error: BaseException | None = None
+    # Note (Junnan Li): The Session's chunks a pipelined renderer has not returned yet; an interrupt takes the chunks it cuts out, so their frames are dropped when they come.
+    in_flight: list[ChunkWork] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -240,7 +251,13 @@ class SpeechVideoHooks(SessionHooks):
             self.sessions[session_identity] = session
             if self.thread is None:
                 self.thread = threading.Thread(
-                    target=self.render_sessions, name="speech-video", daemon=True
+                    target=(
+                        self.render_sessions
+                        if self.renderer.depth == 1
+                        else self.pipeline_sessions
+                    ),
+                    name="speech-video",
+                    daemon=True,
                 )
                 self.thread.start()
             else:
@@ -444,6 +461,9 @@ class SpeechVideoHooks(SessionHooks):
             session.history = []
             session.should_close_mouth = was_on_screen
             self.place(session)
+        session.in_flight = [
+            work for work in session.in_flight if work.start < session.cursor
+        ]
 
     def user_position(self, session: SpeechSession) -> int:
         # note (ratish): Between packets the user's audio runs on with the clock, so a stalled uplink does not stop a reply's picture.
@@ -473,7 +493,12 @@ class SpeechVideoHooks(SessionHooks):
             return
         else:
             self.place(session)
-        if session.error is not None or session.is_rendering or session.emit is None:
+        if (
+            session.error is not None
+            or session.is_rendering
+            or session.in_flight
+            or session.emit is None
+        ):
             return
         else:
             self.apply_interrupts(session)
@@ -672,6 +697,102 @@ class SpeechVideoHooks(SessionHooks):
                 # note (ratish): Only the error's text leaves the stage with the failed Session, so its traceback is logged here.
                 logger.exception(f"a chunk of {work.session_identity} failed")
                 self.fail_session(work, error)
+
+    def next_submission(self) -> ChunkWork | None:
+        for session_identity, session in list(self.sessions.items()):
+            if (
+                session.cursor is None
+                or session.error is not None
+                or not session.prepared.done()
+            ):
+                continue
+            else:
+                work = self.next_chunk(session_identity, session)
+            if work is None:
+                continue
+            else:
+                self.sessions[session_identity] = self.sessions.pop(session_identity)
+                session.in_flight.append(work)
+                return work
+        return None
+
+    def wake_renderer(self, frames: Future[list[bytes]]) -> None:
+        with self.lock:
+            self.wake.notify_all()
+
+    def publish(self, work: ChunkWork, jpegs: list[bytes]) -> None:
+        session = work.session
+        if self.is_open(work) and any(entry is work for entry in session.in_flight):
+            session.in_flight = [
+                entry for entry in session.in_flight if entry is not work
+            ]
+            for index, turn in enumerate(work.turns):
+                self.emit_frame(
+                    session, work.start + index * self.frame_samples, turn, jpegs[index]
+                )
+            self.advance(session)
+        else:
+            pass
+
+    def pipeline_sessions(self) -> None:
+        # Note (Junnan Li): The renderer returns chunks in the order they were submitted, so the oldest one's frames go out first and a Session's frames stay in timeline order.
+        in_flight: deque[tuple[ChunkWork, Future[list[bytes]]]] = deque()
+        while True:
+            submitted: list[Future[list[bytes]]] = []
+            failed: list[tuple[ChunkWork, BaseException]] = []
+            published = False
+            with self.lock:
+                while (
+                    len(in_flight) < self.renderer.depth
+                    and (work := self.next_submission()) is not None
+                ):
+                    try:
+                        work.session.state, frames = self.renderer.submit(
+                            self.renders_from(work), work.speech
+                        )
+                    except Exception as error:
+                        failed.append((work, error))
+                    else:
+                        in_flight.append((work, frames))
+                        submitted.append(frames)
+                while in_flight and in_flight[0][1].done():
+                    work, frames = in_flight.popleft()
+                    published = True
+                    try:
+                        self.publish(work, frames.result())
+                    except Exception as error:
+                        failed.append((work, error))
+                failing = []
+                for work, error in failed:
+                    if self.is_open(work) and work.session.error is None:
+                        work.session.error = error
+                        work.session.in_flight = []
+                        failing.append((work, error))
+                    else:
+                        pass
+                if not self.sessions:
+                    self.thread = None
+                    return
+                elif not (submitted or failed or published):
+                    lead_waits = [
+                        self.lead_wait_s(session)
+                        for session in self.sessions.values()
+                        if session.cursor is not None and not session.user_ended
+                    ]
+                    self.wake.wait(
+                        min((wait for wait in lead_waits if wait > 0), default=None)
+                    )
+                else:
+                    pass
+            # Note (Junnan Li): A Future already done runs a callback as it is added, so the callback, which takes the lock, is added after it.
+            for frames in submitted:
+                frames.add_done_callback(self.wake_renderer)
+            for work, error in failing:
+                logger.error(
+                    f"a chunk of {work.session_identity} failed", exc_info=error
+                )
+                assert work.session.fail is not None
+                work.session.fail(error)
 
 
 __all__ = [
