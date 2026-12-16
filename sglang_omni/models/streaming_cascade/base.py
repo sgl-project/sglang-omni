@@ -6,6 +6,7 @@ import math
 import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
+from dataclasses import asdict, dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -17,11 +18,17 @@ from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
     CONTROL,
+    EARLY_TRANSCRIPT,
+    EARLY_TRANSCRIPT_WITHDRAWN,
     INTERRUPT,
     MESSAGES,
+    PAUSE_COMPLETE,
     PCM16,
     PCM_F32,
+    PREFETCH,
     SESSION_CONTROL,
+    SESSION_CONTROL_INTERNAL,
+    TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
     TEXT,
     TEXT_DELTA,
     TRANSCRIPT,
@@ -74,7 +81,7 @@ class StreamComponent:
         return True
 
     def place(self, settings: "ComponentGraphConfig", name: str) -> None:
-        """Learn what the graph around this node, named `name`, provides; a kind that needs nothing of it ignores it."""
+        """Learn what the graph around this node, named name, provides; a kind that needs nothing of it ignores it."""
 
     def state_bytes(self) -> int:
         return 0
@@ -130,16 +137,86 @@ def with_language(
         return {**payload, "language": language}
 
 
+@dataclass(frozen=True, kw_only=True)
+class SpeakerSegment:
+    """Words of one speaker in an utterance, from start_ms to end_ms."""
+
+    speaker: str
+    start_ms: float
+    end_ms: float
+    text: str
+
+
 def transcript_chunk(
-    text: str, is_final: bool, language: str | None = None
+    text: str,
+    is_final: bool,
+    language: str | None = None,
+    segments: list[SpeakerSegment] | None = None,
 ) -> TimedChunk:
+    payload = with_language({"text": text, "is_final": is_final}, language)
     return TimedChunk(
         TRANSCRIPT,
         0,
         0,
         0,
-        with_language({"text": text, "is_final": is_final}, language),
+        (
+            payload
+            if segments is None
+            else {**payload, "segments": [asdict(segment) for segment in segments]}
+        ),
         format=TRANSCRIPT_FORMAT,
+    )
+
+
+def early_transcript_chunk(
+    text: str, language: str | None = None, image: bytes | None = None
+) -> TimedChunk:
+    payload = with_language({"type": EARLY_TRANSCRIPT, "text": text}, language)
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        payload if image is None else {**payload, "image": image},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def early_transcript_withdrawn_chunk() -> TimedChunk:
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        {"type": EARLY_TRANSCRIPT_WITHDRAWN},
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def pause_complete_chunk(pause_ms: float, silence_duration_ms: int) -> TimedChunk:
+    """The mark for the speech.paused whose t_ms is pause_ms, which a control edge takes to the VAD."""
+    return TimedChunk(
+        CONTROL,
+        pause_ms,
+        0,
+        0,
+        {
+            "type": PAUSE_COMPLETE,
+            "t_ms": pause_ms,
+            "silence_duration_ms": silence_duration_ms,
+        },
+        format=SESSION_CONTROL_INTERNAL,
+    )
+
+
+def prefetch_chunk(messages_chunk: TimedChunk) -> TimedChunk:
+    return TimedChunk(
+        CONTROL,
+        0,
+        0,
+        0,
+        {**messages_chunk.payload, "type": PREFETCH},
+        format=SESSION_CONTROL_INTERNAL,
     )
 
 
@@ -163,12 +240,17 @@ def messages_chunk(
     turn: int,
     language: str | None = None,
     tool_choice: str | None = None,
+    origin_group_id: int | None = None,
 ) -> TimedChunk:
     payload = with_language(
         {"messages": [message_dict(message) for message in messages]}, language
     )
     if tool_choice is not None:
         payload["tool_choice"] = tool_choice
+    else:
+        pass
+    if origin_group_id is not None:
+        payload[TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID] = origin_group_id
     else:
         pass
     return TimedChunk(
@@ -210,14 +292,16 @@ def audio_bytes(chunk: TimedChunk) -> bytes:
 
 
 def messages_of(chunk: TimedChunk) -> list[ChatMessage]:
-    if chunk.format != MESSAGES or not isinstance(chunk.payload, dict):
-        raise ValueError("generator input must be messages chunks")
+    if (chunk.format != MESSAGES and control_type(chunk) != PREFETCH) or not isinstance(
+        chunk.payload, dict
+    ):
+        raise ValueError("generator input must be messages chunks or their prefetch")
     else:
         return [ChatMessage.model_validate(item) for item in chunk.payload["messages"]]
 
 
 async def iterate(queue: asyncio.Queue[TimedChunk | None]) -> AsyncIterator[TimedChunk]:
-    """Chunks from `queue` until a None marks the end."""
+    """Chunks from queue until a None marks the end."""
     while (chunk := await queue.get()) is not None:
         yield chunk
 
@@ -225,7 +309,7 @@ async def iterate(queue: asyncio.Queue[TimedChunk | None]) -> AsyncIterator[Time
 async def streamed(
     work: Callable[[ChunkEmitter], Awaitable[None]],
 ) -> AsyncIterator[TimedChunk]:
-    """Yield what `work` emits while it runs, then raise what it raised."""
+    """Yield what work emits while it runs, then raise what it raised."""
     outputs: asyncio.Queue[TimedChunk] = asyncio.Queue()
     task = asyncio.ensure_future(work(outputs.put_nowait))
     getter: asyncio.Future[TimedChunk] | None = None
@@ -271,7 +355,7 @@ async def stop_running(tasks: Iterable[asyncio.Task[None] | None]) -> None:
 class Replies:
     """The one reply task a node runs beside its input reader.
 
-    `interrupted` holds the turns whose late chunks the node drops; a turn
+    interrupted holds the turns whose late chunks the node drops; a turn
     leaves it when its turn.done arrives or a later reply starts.
     """
 
@@ -313,7 +397,7 @@ ChunkHandler = Callable[[TimedChunk, Replies], Awaitable[None]]
 
 
 class Replier(StreamComponent):
-    """A node that runs one reply task beside its input reader; an `interrupt` control cancels the reply of its turn."""
+    """A node that runs one reply task beside its input reader; an interrupt control cancels the reply of its turn."""
 
     def __init__(self) -> None:
         self.replies = Replies()
@@ -336,7 +420,7 @@ async def replying(
     A failed reply fails the node at once; a reply cancelled by an interrupt
     control ends quietly; the end of the input waits for the running reply.
     The next input is requested only after the current chunk is handled, so
-    work in `handle` counts as unprocessed input of the node.
+    work in handle counts as unprocessed input of the node.
     """
     pending: asyncio.Task[TimedChunk | None] = asyncio.ensure_future(
         anext(inputs, None)
@@ -382,7 +466,7 @@ async def texts(inputs: AsyncIterator[TimedChunk]) -> AsyncIterator[str]:
 
 
 def first_sentence_end(text: str, is_complete: bool) -> int | None:
-    """Where the first sentence of `text` ends: after a whole word with terminal punctuation, after a run of CJK terminal punctuation that something follows, at the end of a line, or at the end of a complete text; None while it may still grow."""
+    """Where the first sentence of text ends: after a whole word with terminal punctuation, after a run of CJK terminal punctuation that something follows, at the end of a line, or at the end of a complete text; None while it may still grow."""
     ends = [len(text)] if is_complete else []
     word = next(
         (
@@ -410,7 +494,7 @@ def first_sentence_end(text: str, is_complete: bool) -> int | None:
 
 
 def sentence_end(text: str, max_words: int, *, is_complete: bool = False) -> int | None:
-    """Where the first span of `text` sent in one speech request ends; None while it may still grow.
+    """Where the first span of text sent in one speech request ends; None while it may still grow.
 
     A sentence of at most max_words words is one span. A longer one is cut
     so every span holds at most max_words words and at least half as many,
@@ -469,7 +553,7 @@ def blank_screen_blocks(text: str) -> str:
 
 
 class ComponentConfig(BaseModel):
-    """Common base for component options; `kind` selects the implementation."""
+    """Common base for component options; kind selects the implementation."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -483,7 +567,7 @@ def bearer_headers(api_key_env: str) -> dict[str, str]:
 
 
 async def probe_models(url: str, timeout_s: float, api_key_env: str) -> None:
-    """Require `GET url` to answer 200."""
+    """Require GET url to answer 200."""
     async with httpx.AsyncClient(
         timeout=min(timeout_s, PROBE_TIMEOUT_S),
         headers=bearer_headers(api_key_env),

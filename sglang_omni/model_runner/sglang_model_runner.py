@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import copy
 import dataclasses
 import logging
@@ -122,8 +121,8 @@ def is_serving_stack_import_error(error: ImportError) -> bool:
 class OmniKVCacheConfigurator(KVCacheConfigurator):
     """KV-cache configurator that honors an Omni colocated-stage memory budget.
 
-    ``super()`` is deliberately spelled out below: ``@dataclass(slots=True)``
-    rebuilds the class object, which leaves the zero-arg ``super()`` closure
+    super() is deliberately spelled out below: @dataclass(slots=True)
+    rebuilds the class object, which leaves the zero-arg super() closure
     cell pointing at the pre-rebuild class.
     """
 
@@ -139,12 +138,12 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
         another process can change global free memory while this process is
         loading weights, making the global delta too small or negative.
 
-        When ``kv_cache_bytes`` is declared it is authoritative: it becomes the
+        When kv_cache_bytes is declared it is authoritative: it becomes the
         KV pool budget directly, with an explicit free-memory check so an
         over-committed card fails with actionable numbers instead of a bare
         CUDA OOM during pool allocation. The check covers pool allocation only;
         later capture-time pressure is handled by the post-capture guard.
-        ``kv_cache_bytes`` is a per-rank pool size: every TP rank's engine
+        kv_cache_bytes is a per-rank pool size: every TP rank's engine
         allocates the full amount on its assigned GPU.
 
         When a stage total-memory budget is provided, compute cache headroom as
@@ -464,7 +463,7 @@ class SGLModelRunner(ModelRunner):
     def _extend_forward_kwargs(self, forward_batch, pp_proxy_tensors):
         """Expose Omni's private prefill sidecar after graph admission.
 
-        Upstream owns ``mm_inputs`` and the official ``input_embeds`` batch
+        Upstream owns mm_inputs and the official input_embeds batch
         field. Keeping both untouched during admission preserves their
         contracts; model kwargs are the supported late-bound transport used by
         both eager execution and breakable prefill graph capture/replay.
@@ -636,9 +635,6 @@ class SGLModelRunner(ModelRunner):
         deferred graph-capture call sites, so finalize here at the common
         capture boundary instead of relying on every stage to mirror the
         scheduler's post-capture hook.
-
-        On XPU the capture is wrapped to pin SDPA, which the engines reach through
-        model code SGLang's capture does not wrap.
         """
         record = self.weight_share_record
         if record is not None:
@@ -649,12 +645,7 @@ class SGLModelRunner(ModelRunner):
             pass
         install_prefill_runner_dispatch()
 
-        with contextlib.ExitStack() as pins:
-            if current_platform.is_xpu():
-                pins.enter_context(current_platform.graph_capture_attention())
-            else:
-                pass
-            result = super().init_cuda_graphs(capture_decode_cuda_graph)
+        result = super().init_cuda_graphs(capture_decode_cuda_graph)
         if self.token_to_kv_pool.post_capture_active:
             self.post_capture_resize_kv_pool()
         else:
@@ -666,7 +657,7 @@ class SGLModelRunner(ModelRunner):
 
         Upstream's post-capture sizing re-derives the pool from live free
         memory, which can only shrink the pool below the declared
-        ``kv_cache_bytes`` when capture-time allocations ate into it. A byte
+        kv_cache_bytes when capture-time allocations ate into it. A byte
         budget is authoritative, so a shrink must fail loudly instead of
         serving with a silently clamped pool.
         """
@@ -829,12 +820,14 @@ class SGLModelRunner(ModelRunner):
             "Qwen3ASRForConditionalGeneration": "sglang_omni.models.qwen3_asr.sglang_model:Qwen3ASRForConditionalGeneration",
             "FunAsrNanoForConditionalGeneration": "sglang_omni.models.fun_asr.sglang_model:FunAsrNanoForConditionalGeneration",
             "ArkasrForConditionalGeneration": "sglang_omni.models.arkasr.sglang_model:ArkasrForConditionalGeneration",
+            "CohereAsrV2ForConditionalGeneration": "sglang_omni.models.cohere_asr_v2.sglang_model:CohereAsrV2ForConditionalGeneration",
             "HYV3SpeechForCausalLM": "sglang_omni.models.hy_simulmt.sglang_model:HYV3SpeechForCausalLM",
             "NemotronTranscribeForConditionalGeneration": "sglang_omni.models.nemotron_transcribe.sglang_model:NemotronTranscribeForConditionalGeneration",
             "DotsTTSForConditionalGeneration": "sglang_omni.models.dots_tts.sglang_model:DotsTTSSGLangModel",
             "YuE2ForCausalLM": "sglang_omni.models.yue2.sglang_model:Yue2ARForCausalLM",
             "FunCosyVoice3SGLangModel": "sglang_omni.models.fun_cosyvoice3.sglang_model:FunCosyVoice3SGLangModel",
             "FunCosyVoice3DSparkDraftModel": "sglang_omni.models.fun_cosyvoice3.dspark_draft:FunCosyVoice3DSparkDraftModel",
+            "GPTSoVITSTextToSemanticModel": "sglang_omni.models.gpt_sovits.sglang_model:GPTSoVITSTextToSemanticModel",
             "NemotronVoiceChatForCausalLM": "sglang_omni.models.nemotron_voicechat.thinker:NemotronVoiceChatForCausalLM",
             "NemotronVoiceChatTalker": "sglang_omni.models.nemotron_voicechat.talker:NemotronVoiceChatTalker",
             "PersonaPlexForCausalLM": "sglang_omni.models.personaplex.sglang_model:PersonaPlexForCausalLM",

@@ -2,6 +2,7 @@
 """Cascade components expanded into CPU stages of the coordinator Session graph."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import ClassVar
 
 from pydantic import (
@@ -24,6 +25,16 @@ from sglang_omni.config.session_audio import (
     StageGroup,
     validate_fused_endpoint_graph,
 )
+from sglang_omni.models.flashhead.node import (
+    FLASHHEAD_STAGE,
+    FlashHeadStageConfig,
+    flashhead_stage,
+)
+from sglang_omni.models.liveact.node import (
+    LIVEACT_STAGE,
+    LiveActStageConfig,
+    liveact_stage,
+)
 from sglang_omni.models.musetalk.node import (
     SPEECH_VIDEO_STAGE,
     SpeechVideoStageConfig,
@@ -33,6 +44,7 @@ from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
 )
+from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
 from sglang_omni.models.streaming_cascade.base import ComponentConfig
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.dialog import DialogConfig
@@ -48,6 +60,8 @@ from sglang_omni.proto.session import (
     DataEdge,
     SessionGraph,
     SessionNode,
+    TentativeBargeInSources,
+    TentativeBargeInSourcesResolver,
     parse_input,
 )
 from sglang_omni.proto.streams import (
@@ -57,14 +71,19 @@ from sglang_omni.proto.streams import (
     IMAGE_FRAME,
     INTERRUPT,
     MESSAGES,
+    PAUSE_COMPLETE,
     PCM16,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    SEGMENTATION_MODE,
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_STARTED,
+    SPEECH_STOPPED,
     TEXT_DELTA,
     TOOL_CALL,
+    TRANSCRIPT_FORMAT,
     TRUNCATE,
     AudioPort,
     ImagePort,
@@ -81,8 +100,11 @@ SAMPLING_FIELDS = {
     "temperature": "temperature",
     "max_new_tokens_per_unit": "max_tokens",
 }
-# `turn_detection` belongs to the VAD node of the Session; the cascade takes the key and changes nothing.
-UPDATE_KEYS = frozenset({"nodes", "instructions", "sampling", "turn_detection"})
+# turn_detection belongs to the VAD node of the Session; the cascade takes the key and changes nothing.
+# note (ratish): avatar belongs to the Session's talking-head node, which reads it at open; the cascade takes the key and changes nothing.
+UPDATE_KEYS = frozenset(
+    {"nodes", "instructions", "sampling", "turn_detection", "avatar"}
+)
 
 
 def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[str]:
@@ -94,8 +116,8 @@ def component_input_formats(source: str, consumes: frozenset[str]) -> frozenset[
 class CascadeSessionNodeConfig(SessionNodeConfig):
     """One node of the Session graph and the sources it reads.
 
-    A node is a stage route (`stages`) or a node of a `kind` the pipeline's
-    CPU stage runs, with that kind's options beside `kind`.
+    A node is a stage route (stages) or a node of a kind the pipeline's
+    CPU stage runs, with that kind's options beside kind.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -124,7 +146,7 @@ class CascadeSessionNodeConfig(SessionNodeConfig):
 
     @property
     def sources(self) -> frozenset[str]:
-        """The nodes, or `input`, this node reads data or controls from."""
+        """The nodes, or input, this node reads data or controls from."""
         return frozenset(
             parse_input(entry if isinstance(entry, str) else entry.source)[0]
             for entry in self.inputs
@@ -132,7 +154,7 @@ class CascadeSessionNodeConfig(SessionNodeConfig):
 
 
 class NodeSettings(BaseModel):
-    """One node: `{"name", "inputs", "kind", ...options}` in JSON."""
+    """One node: {"name", "inputs", "kind", ...options} in JSON."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -232,7 +254,7 @@ class NodeSettings(BaseModel):
 def unusable_inputs(
     node: NodeSettings, produced: dict[str, frozenset[str]]
 ) -> list[str]:
-    """`node:format` inputs whose source does not produce or node not consume the format."""
+    """node:format inputs whose source does not produce or node not consume the format."""
     unusable = []
     for entry in node.data_inputs:
         source, format = parse_input(entry)
@@ -244,6 +266,19 @@ def unusable_inputs(
         else:
             pass
     return unusable
+
+
+def reliable_session_data_route(
+    graph: SessionGraph, consumer: str, source: str, format: str
+) -> bool:
+    node = graph.nodes[consumer]
+    edges = node.edges()
+    accepted_formats = edges.get(source)
+    return (
+        source in edges
+        and (accepted_formats is None or format in accepted_formats)
+        and node.bound(source).overflow == "block"
+    )
 
 
 class ComponentGraphConfig(BaseModel):
@@ -487,7 +522,7 @@ class ComponentGraphConfig(BaseModel):
                 pass
 
     def interrupt_takers(self, name: str) -> list[NodeSettings]:
-        """The nodes that take node `name`'s interrupt on a control edge."""
+        """The nodes that take node name's interrupt on a control edge."""
         return [
             other
             for other in self.nodes
@@ -498,7 +533,7 @@ class ComponentGraphConfig(BaseModel):
         ]
 
     def delivery_reporters(self, name: str) -> list[str]:
-        """The nodes whose reply.delivered reaches node `name` after it interrupts a reply: each publishes audio, takes that interrupt on a control edge, and is a node whose session `name` reads."""
+        """The nodes whose reply.delivered reaches node name after it interrupts a reply: each publishes audio, takes that interrupt on a control edge, and is a node whose session name reads."""
         node = self.node(name)
         return [
             other.name
@@ -528,13 +563,43 @@ class ComponentGraphConfig(BaseModel):
     def node(self, name: str) -> NodeSettings:
         return next(node for node in self.nodes if node.name == name)
 
+    def supports_tentative_barge_in_contract(
+        self, reply_owner: str, transcript_source: str
+    ) -> bool:
+        """Whether effective component settings retain admitted recovery roles."""
+        dialog = self.node(reply_owner)
+        if (
+            dialog.component.kind != "dialog"
+            or self.node(transcript_source).component.kind != "openai_transcription"
+        ):
+            return False
+        else:
+            pass
+        return self.transcript_sources(reply_owner) == [transcript_source]
+
+    def transcript_sources(
+        self,
+        consumer: str,
+        edges: Mapping[str, frozenset[str] | None] | None = None,
+    ) -> list[str]:
+        """The transcript producers accepted by this consumer's declared edges."""
+        consumer_edges = self.node(consumer).edges() if edges is None else edges
+        produced = self.produced_formats()
+        transcript_sources = [
+            source
+            for source, accepted in consumer_edges.items()
+            if (accepted is None or TRANSCRIPT_FORMAT in accepted)
+            and TRANSCRIPT_FORMAT in produced.get(source, frozenset())
+        ]
+        return transcript_sources
+
     def apply(self, update: Mapping[str, object]) -> "ComponentGraphConfig":
         """Merge a realtime-standard update into these settings.
 
-        `instructions`, `sampling` and `turn_detection` reach every node with
-        the matching option. `nodes` maps a node name to options: an entry
-        without `kind`, or with the current kind, changes only the listed
-        options; a different `kind` replaces the component. Names and inputs
+        instructions, sampling and turn_detection reach every node with
+        the matching option. nodes maps a node name to options: an entry
+        without kind, or with the current kind, changes only the listed
+        options; a different kind replaces the component. Names and inputs
         cannot change.
         """
         unknown = set(update) - UPDATE_KEYS
@@ -679,11 +744,15 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             NEMOTRON_ASR_MODEL_PATH,
         ),
         StageGroup(lambda: [speech_video_stage()], None, None),
+        StageGroup(lambda: [flashhead_stage()], None, None),
+        StageGroup(lambda: [liveact_stage()], None, None),
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **AudioSessionPipelineConfig.stage_config_types,
         **Nemotron3_5ASRPipelineConfig.stage_config_types,
         SPEECH_VIDEO_STAGE: SpeechVideoStageConfig,
+        FLASHHEAD_STAGE: FlashHeadStageConfig,
+        LIVEACT_STAGE: LiveActStageConfig,
     }
     timeout_s: float = Field(default=120, gt=0, allow_inf_nan=False)
     max_sessions: int = Field(default=NODE_STAGE_MAX_OPEN_SESSIONS, ge=1)
@@ -742,7 +811,30 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             pass
         graph = self.session_graph()
         validate_fused_endpoint_graph(graph)
+        self.check_pause_marks()
         return self
+
+    def check_pause_marks(self) -> None:
+        """A recognizer's turn_end_judge ends a turn early only when a control edge takes its speech.pause.complete to the vad node, and that edge carries nothing without the judge, so a profile with one of them fails at load instead of changing nothing."""
+        judges = {
+            name
+            for name, node in self.session_nodes.items()
+            if node.options.get("turn_end_judge") is not None
+        }
+        marked = {
+            entry.source
+            for node in self.session_nodes.values()
+            if node.stages == [VAD_STAGE]
+            for entry in node.inputs
+            if isinstance(entry, SessionControlEdgeConfig)
+            and entry.event == PAUSE_COMPLETE
+        }
+        if judges != marked:
+            raise ValueError(
+                f"nodes {sorted(judges)} set turn_end_judge, but the vad node takes {PAUSE_COMPLETE} on a control edge from {sorted(marked)}; each needs the other"
+            )
+        else:
+            pass
 
     def session_graph(self) -> SessionGraph:
         """Expand component shorthands without adding another router or host node."""
@@ -792,9 +884,24 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                     if isinstance(entry, SessionControlEdgeConfig)
                 ),
             )
-        return SessionGraph(
+        reply_owners = [
+            name
+            for name, node in self.session_nodes.items()
+            if node.kind and COMPONENTS.kind(node.kind).opens_turns
+        ]
+        reply_owner = (
+            reply_owners[0]
+            if len(reply_owners) == 1
+            and any(
+                AUDIO_FORMATS & set(formats)
+                for formats in self.session_publish.values()
+            )
+            else None
+        )
+        graph = SessionGraph(
             shared_timeline=True,
             nodes=nodes,
+            reply_owner=reply_owner,
             publish={
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
@@ -802,6 +909,123 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
                 (name, port.format) for name, port in self.published_plugin_ports()
             ),
         )
+        return replace(
+            graph,
+            tentative_barge_in_sources=self.tentative_barge_in_sources(graph),
+        )
+
+    def tentative_barge_in_sources(
+        self, graph: SessionGraph
+    ) -> TentativeBargeInSources | None:
+        boundary_sources = [
+            name
+            for name, node in self.session_nodes.items()
+            if node.kind is None
+            and {VAD_STAGE, TURN_DETECTION_STAGE}.intersection(node.stages or ())
+        ]
+        dialog_nodes = [
+            name for name, node in self.session_nodes.items() if node.kind == "dialog"
+        ]
+        audio_sources = {
+            name
+            for name, formats in graph.publish.items()
+            if AUDIO_FORMATS.intersection(formats)
+        }
+        published_formats = {
+            format for formats in graph.publish.values() for format in formats
+        }
+        supported_published_formats = AUDIO_FORMATS | {
+            SESSION_CONTROL,
+            TEXT_DELTA,
+            TRANSCRIPT_FORMAT,
+        }
+        if (
+            len(boundary_sources) != 1
+            or len(dialog_nodes) != 1
+            or graph.reply_owner != dialog_nodes[0]
+            or not audio_sources
+            or graph.plugin_streams
+            or not published_formats <= supported_published_formats
+        ):
+            return None
+        else:
+            pass
+        boundary_source = boundary_sources[0]
+        dialog = dialog_nodes[0]
+        components = self.component_graph()
+        transcript_sources = components.transcript_sources(
+            dialog, graph.nodes[dialog].edges()
+        )
+        if len(transcript_sources) != 1:
+            return None
+        else:
+            pass
+        transcript_source = transcript_sources[0]
+        transcript_node = self.session_nodes.get(transcript_source)
+        required_routes = (
+            (transcript_source, boundary_source, SESSION_CONTROL),
+            (dialog, boundary_source, SESSION_CONTROL),
+            (dialog, transcript_source, TRANSCRIPT_FORMAT),
+        )
+        diverted_events = (
+            (boundary_source, SPEECH_STARTED),
+            (boundary_source, SPEECH_STOPPED),
+            (transcript_source, TRANSCRIPT_FORMAT),
+        )
+        if (
+            transcript_node is None
+            or transcript_node.kind != "openai_transcription"
+            or any(
+                not reliable_session_data_route(graph, consumer, source, format)
+                for consumer, source, format in required_routes
+            )
+            or any(
+                graph.control_targets(source, event)
+                for source, event in diverted_events
+            )
+        ):
+            return None
+        else:
+            pass
+        if TURN_DETECTION_STAGE in graph.nodes[boundary_source].stages and (
+            not reliable_session_data_route(
+                graph, transcript_source, boundary_source, SESSION_CONTROL_INTERNAL
+            )
+            or graph.control_targets(boundary_source, SEGMENTATION_MODE)
+        ):
+            return None
+        else:
+            pass
+        interrupt_targets = {
+            target for target, _ in graph.control_targets(dialog, INTERRUPT)
+        }
+        if not audio_sources <= interrupt_targets:
+            return None
+        else:
+            return TentativeBargeInSources(boundary_source, transcript_source)
+
+    def tentative_barge_in_sources_resolver(
+        self,
+    ) -> TentativeBargeInSourcesResolver:
+        return self.resolve_tentative_barge_in_sources
+
+    def resolve_tentative_barge_in_sources(
+        self, graph: SessionGraph, params: Mapping[str, object]
+    ) -> TentativeBargeInSources | None:
+        """Keep recovery enabled only while its effective ASR and reply owner are supported."""
+        sources = graph.tentative_barge_in_sources
+        reply_owner = graph.reply_owner
+        if sources is None or reply_owner is None:
+            return None
+        else:
+            pass
+        settings = self.component_graph().apply(params)
+        if not settings.supports_tentative_barge_in_contract(
+            reply_owner, sources.transcript_source
+        ):
+            return None
+        else:
+            return sources
 
     def component_graph(self) -> ComponentGraphConfig:
         """Validate component options, formats and publication at configuration time."""
@@ -840,7 +1064,7 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             }
         elif stage_name in {VAD_STAGE, TURN_DETECTION_STAGE}:
             return {"max_open_sessions": self.max_sessions}
-        elif stage_name == SPEECH_VIDEO_STAGE:
+        elif isinstance(self.stage_named(stage_name), ChunkRendererStageConfig):
             return {
                 "max_output_lead_ms": self.max_output_lead_ms,
             }
@@ -852,10 +1076,13 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
     ) -> SessionPorts | None:
         if node.kind is not None:
             return self.component_graph().ports(self.unit_ms)
-        elif node.stages[0] == SPEECH_VIDEO_STAGE:
-            return self.stage_named(SPEECH_VIDEO_STAGE).session_ports()
         else:
-            return super().node_ports(name, node)
+            # note (ratish): A stage that renders a reply's picture is known by its config's type, so a model that adds one changes no branch here.
+            stage = self.stage_named(node.stages[0])
+            if isinstance(stage, ChunkRendererStageConfig):
+                return stage.session_ports()
+            else:
+                return super().node_ports(name, node)
 
 
 EntryClass = StreamingCascadePipelineConfig

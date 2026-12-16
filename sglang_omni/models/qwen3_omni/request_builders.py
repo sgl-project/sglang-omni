@@ -129,7 +129,7 @@ class TalkerSamplingConfig(OptionalTalkerSamplingConfig):
 
 
 def resolve_seed(params: Mapping[str, object]) -> int | None:
-    """Resolve random seed from request params (accepts both ``seed`` and ``sampling_seed``)."""
+    """Resolve random seed from request params (accepts both seed and sampling_seed)."""
     for key in ("seed", "sampling_seed"):
         value = params.get(key)
         if value is not None:
@@ -642,8 +642,8 @@ def extract_thinker_model_inputs(
 ) -> dict[str, object]:
     """Return the model input payload without confusing an empty payload for absence.
 
-    ``merge_for_thinker`` always emits ``model_inputs``.  In particular, a
-    genuine text only request carries ``{"model_inputs": {}}``.  Only legacy
+    merge_for_thinker always emits model_inputs.  In particular, a
+    genuine text only request carries {"model_inputs": {}}.  Only legacy
     payloads that omit that key should fall back to the historical flat shape.
     """
     if "model_inputs" in thinker_inputs:
@@ -852,6 +852,7 @@ def build_sglang_thinker_request(
         top_k=top_k,
         min_p=min_p,
         repetition_penalty=repetition_penalty,
+        presence_penalty=params.get("presence_penalty", 0.0),
         stop=stop,
         stop_token_ids=stop_token_ids,
         sampling_seed=seed,

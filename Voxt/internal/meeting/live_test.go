@@ -1,6 +1,7 @@
 package meeting
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"sync"
@@ -14,17 +15,19 @@ type liveFakeStreamer struct {
 	mu      sync.Mutex
 	streams []*liveFakeStream
 	partial string // partial text each Send reports; "" means "line"
+	reqs    []asr.StreamRequest
 }
 
 func (f *liveFakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true} }
 
-func (f *liveFakeStreamer) Open(context.Context, asr.StreamRequest) (asr.Stream, error) {
+func (f *liveFakeStreamer) Open(_ context.Context, req asr.StreamRequest) (asr.Stream, error) {
 	s := &liveFakeStream{events: make(chan asr.Event, 8), partial: f.partial}
 	if s.partial == "" {
 		s.partial = "line"
 	}
 	f.mu.Lock()
 	f.streams = append(f.streams, s)
+	f.reqs = append(f.reqs, req)
 	f.mu.Unlock()
 	return s, nil
 }
@@ -36,6 +39,7 @@ type liveFakeStream struct {
 	done    bool
 	events  chan asr.Event
 	partial string
+	final   string // the Final's text; "" means "line"
 }
 
 func (s *liveFakeStream) Send(pcm []byte) error {
@@ -59,7 +63,8 @@ func (s *liveFakeStream) Finish() error {
 		return nil
 	}
 	s.done = true
-	s.events <- asr.Event{Kind: asr.EventFinal, Text: "line", Result: asr.Result{Text: "line"}}
+	final := cmp.Or(s.final, "line")
+	s.events <- asr.Event{Kind: asr.EventFinal, Text: final, Result: asr.Result{Text: final}}
 	close(s.events)
 	return nil
 }
@@ -409,6 +414,9 @@ func TestLiveDropsWordsForSilence(t *testing.T) {
 		if err := live.Push(ctx, tc.audio); err != nil {
 			t.Fatal(err)
 		}
+		if text := live.LiveText(); (text != "") != (tc.want > 0) {
+			t.Errorf("%s: live preview %q, want speech present %v", tc.name, text, tc.want > 0)
+		}
 		if err := live.Finish(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -588,4 +596,201 @@ func TestRepeatedBlipsDoNotPinPhraseStart(t *testing.T) {
 	if len(got) != 1 || got[0].Text != "The reply" || got[0].Start < 19*time.Second {
 		t.Fatalf("phrase start pinned at the first blip: %+v", got)
 	}
+}
+
+func piece(text string, covered time.Duration) asr.Event {
+	return asr.Event{Kind: asr.EventPiece, Text: text, Result: asr.Result{Duration: covered}}
+}
+
+// TestLivePieceLines: the stream's pieces become lines over the audio each
+// covers, and its Final's rest the line up to where its audio ends; the
+// next stream's lines start there, and a looping stream's rest is left out.
+func TestLivePieceLines(t *testing.T) {
+	fs := &liveFakeStreamer{}
+	var got []Segment
+	live := Live{Clock: time.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Source: SourceMic,
+		OnPiece: func(s Segment) { got = append(got, s) }}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Each piece comes after the speech it covers: words over silence make no line.
+	if err := live.Push(ctx, speechPCM(30*time.Second, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[0].events <- piece("one", 20*time.Second)
+	fs.streams[0].events <- piece("one two", 28*time.Second)
+	fs.streams[0].final = "one two three"
+	if err := live.rotate(ctx, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Push(ctx, speechPCM(10*time.Second, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[1].events <- piece("four", 10*time.Second)
+	fs.streams[1].final = "four five"
+	if err := live.rotate(ctx, true, false); err != nil { // it looped
+		t.Fatal(err)
+	}
+	s := time.Second
+	want := []Segment{{Start: 0, End: 20 * s, Text: "one"}, {Start: 20 * s, End: 28 * s, Text: "two"},
+		{Start: 28 * s, End: 30 * s, Text: "three"}, {Start: 30 * s, End: 40 * s, Text: "four"}}
+	if len(got) != len(want) {
+		t.Fatalf("lines %+v, want %+v", got, want)
+	}
+	for i, w := range want {
+		if g := got[i]; g.Start != w.Start || g.End != w.End || g.Text != w.Text || g.Source != SourceMic || !g.Final {
+			t.Errorf("line %d: %+v, want %+v", i, g, w)
+		}
+	}
+}
+
+// TestLivePieceOverSilenceHasNoWords: a piece whose words came while the
+// speech model heard no one (#4683) goes on as an empty piece, as emit
+// drops such a phrase, and makes no line.
+func TestLivePieceOverSilenceHasNoWords(t *testing.T) {
+	const rate = 16000
+	fs := &liveFakeStreamer{}
+	var got []Segment
+	live := Live{Clock: time.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: rate}, Source: SourceMic,
+		Speech: NewSpeech(rate, &fixedProbModel{prob: 0.05}), OnPiece: func(s Segment) { got = append(got, s) }}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs.streams[0].events <- piece("Thanks for watching", 3*time.Second)
+	if err := live.Push(ctx, speechPCM(4*time.Second, rate)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Text != "" || got[0].End != 3*time.Second {
+		t.Fatalf("pieces %+v, want one empty piece to 3 s", got)
+	}
+}
+
+// TestLiveKeepStream: a stream that numbers its speakers (KeepStream) is
+// not reopened after ten minutes, nor while speech gets no partials.
+func TestLiveKeepStream(t *testing.T) {
+	fs := &liveFakeStreamer{}
+	clk := &tickingClock{t: time.Unix(0, 0)}
+	live := Live{Clock: clk.Now, Streamer: fs, Req: asr.StreamRequest{SampleRate: 16000}, Speech: NewSpeech(16000, nil), KeepStream: true}
+	ctx := context.Background()
+	if err := live.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 660 {
+		clk.advance(time.Second)
+		if err := live.Push(ctx, speechPCM(time.Second, 16000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk.advance(stalePartialLive + time.Second)
+	live.gotPartial = false
+	if err := live.Push(ctx, speechPCM(time.Second, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Push(ctx, silencePCM(time.Second, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fs.streams); n != 1 {
+		t.Fatalf("streams %d, want the first kept", n)
+	}
+}
+
+// endingStreamer opens streams that say nothing until told; end ends one by
+// itself, as when voxtnew-ane exits.
+type endingStreamer struct {
+	streams   []chan asr.Event
+	failOpens int  // Opens that fail next
+	broken    bool // Send fails, as on a pipe to a process that exited
+}
+
+func (f *endingStreamer) Caps() asr.Caps { return asr.Caps{Stream: true} }
+
+func (f *endingStreamer) Open(context.Context, asr.StreamRequest) (asr.Stream, error) {
+	if f.failOpens > 0 {
+		f.failOpens--
+		return nil, &asr.Error{Kind: asr.KindServer, Detail: "exited"}
+	}
+	ch := make(chan asr.Event, 4)
+	f.streams = append(f.streams, ch)
+	return endingStream{ch, f}, nil
+}
+
+func (f *endingStreamer) end(i int) { f.streams[i] <- asr.Event{Kind: asr.EventError} }
+
+type endingStream struct {
+	ch chan asr.Event
+	f  *endingStreamer
+}
+
+func (s endingStream) Send([]byte) error {
+	if s.f.broken {
+		return &asr.Error{Kind: asr.KindServer, Detail: "broken pipe"}
+	}
+	return nil
+}
+
+func (s endingStream) Finish() error            { close(s.ch); return nil }
+func (s endingStream) Close()                   {}
+func (s endingStream) Events() <-chan asr.Event { return s.ch }
+
+// TestLiveReopensAKeptStreamThatEnded: a merged stream that ends by itself
+// (or whose Send fails) is reopened, after a second, then after twice as long
+// while the new ones end, or fail to open, before saying anything; meanwhile
+// the audio's time passes, so the new stream starts where it is.
+func TestLiveReopensAKeptStreamThatEnded(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_700_000_000, 0)
+	f := &endingStreamer{}
+	l := &Live{Clock: func() time.Time { return now }, Streamer: f, KeepStream: true, PieceCommits: true}
+	if err := l.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chunk := 100 * time.Millisecond
+	push := func(wait time.Duration) {
+		now = now.Add(wait)
+		if err := l.Push(ctx, speechPCM(chunk, asr.SampleRate)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(streams int, at time.Duration) {
+		t.Helper()
+		if len(f.streams) != streams || l.timeline != at {
+			t.Fatalf("%d streams at %v, want %d at %v", len(f.streams), l.timeline, streams, at)
+		}
+	}
+	f.end(0)
+	push(0)
+	push(0)
+	expect(1, 2*chunk)
+	push(time.Second)
+	expect(2, 3*chunk)
+	if l.streamAt != 2*chunk {
+		t.Fatalf("the reopened stream starts at %v, want %v", l.streamAt, 2*chunk)
+	}
+	f.end(1)
+	push(0)
+	push(time.Second)
+	expect(2, 5*chunk)
+	push(time.Second)
+	expect(3, 6*chunk)
+	f.streams[2] <- asr.Event{Kind: asr.EventPiece, Text: "hello", Result: asr.Result{Duration: chunk}}
+	f.end(2)
+	push(0)
+	push(time.Second)
+	expect(4, 8*chunk)
+	f.failOpens = 1
+	f.end(3)
+	push(0)
+	push(2 * time.Second) // the Open fails: 4 s to the next
+	push(2 * time.Second)
+	expect(4, 11*chunk)
+	push(2 * time.Second)
+	expect(5, 12*chunk)
+	f.broken = true
+	push(0)
+	if l.stream != nil {
+		t.Fatal("a stream whose Send fails is kept")
+	}
+	expect(5, 13*chunk)
 }

@@ -33,6 +33,11 @@ from sglang_omni.models.streaming_cascade.recognizers import (
 from sglang_omni.models.streaming_cascade.running_transcript import (
     RunningTranscriptConfig,
 )
+from sglang_omni.models.streaming_cascade.speaker_transcription import (
+    SpeakerTranscriptionRecognizer,
+    SpeakerTranscriptionRecognizerConfig,
+    probe_speaker_transcription,
+)
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,
     OpenAISpeechSynthesizerConfig,
@@ -63,13 +68,13 @@ OptionalFormats = frozenset[str] | Callable[["ComponentConfig"], frozenset[str]]
 
 @dataclass(frozen=True)
 class ComponentKind:
-    """A registered kind. `build` is a constructor or its import path.
+    """A registered kind. build is a constructor or its import path.
 
-    `opens_turns` marks a kind that numbers turns with turn.queued and
-    `ends_turns` one whose turn.done ends a reply. `optional` names consumed
+    opens_turns marks a kind that numbers turns with turn.queued and
+    ends_turns one whose turn.done ends a reply. optional names consumed
     formats a node runs without, as a set or as a function of the node's
-    config. `probe` checks at startup that the service a configured node uses
-    answers. `reads_events` names the control events the kind reads among
+    config. probe checks at startup that the service a configured node uses
+    answers. reads_events names the control events the kind reads among
     its data inputs, which a control edge taking them from the same source
     would divert.
     """
@@ -183,6 +188,14 @@ COMPONENTS.register(
     produces=frozenset({TRANSCRIPT_FORMAT}),
     optional=frozenset({IMAGE_FRAME}),
     probe=probe_openai_service,
+)
+COMPONENTS.register(
+    SpeakerTranscriptionRecognizerConfig,
+    SpeakerTranscriptionRecognizer,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
+    produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
+    probe=probe_speaker_transcription,
 )
 
 

@@ -3,6 +3,8 @@ package meeting
 import (
 	"context"
 	"fmt"
+	"slices"
+	"time"
 )
 
 // SetMode switches the meeting to mode without resetting the timeline:
@@ -32,11 +34,13 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		return nil
 	}
 	runCtx := m.runCtx
+	m.nextMode = mode
 	m.mu.Unlock()
 	added, dropped := sourcesToAdd(old, next), sourcesToAdd(next, old)
 	for _, src := range added {
 		if se := m.runTrack(runCtx, src, m.audioFor(src)); se != nil {
 			m.mu.Lock()
+			m.nextMode = ""
 			m.dropTracksLocked(added)
 			m.mu.Unlock()
 			return se
@@ -46,6 +50,7 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.modeStarted()
 	}
 	m.mu.Lock()
+	m.nextMode = ""
 	if m.id == id && m.state == StatePaused {
 		// Paused while the tracks started: Pause stopped them, and Resume
 		// starts the new mode's, as when SetMode found it paused.
@@ -66,9 +71,19 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not active")
 	}
+	changeSpeakers := m.mode.Diarize() != mode.Diarize()
 	m.mode = mode
 	m.snap.Mode = mode
+	if changeSpeakers {
+		m.switchSpeakerModeLocked()
+	}
 	m.dropTracksLocked(dropped)
+	if mix := m.mix; mix != nil {
+		// The merged stream goes on with the tracks the mode records.
+		m.mu.Unlock()
+		mix.setTracks(slices.Contains(next, SourceMic), slices.Contains(next, SourceSystem))
+		m.mu.Lock()
+	}
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s)
@@ -82,6 +97,14 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 // they stop.
 func (m *Manager) dropTracksLocked(sources []Source) {
 	m.stopTracksLocked(sources)
+	if voice := m.voice; voice != nil && slices.Contains(sources, SourceSystem) {
+		// A pause keeps the worker alive: queued frames can still arrive after the wait.
+		m.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = voice.drain(ctx)
+		cancel()
+		m.mu.Lock()
+	}
 	for _, src := range sources {
 		if tr := m.tracks[src]; tr != nil && tr.stopping { // not one reopened meanwhile
 			delete(m.tracks, src)

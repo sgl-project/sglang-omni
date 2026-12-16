@@ -24,7 +24,11 @@ from sglang_omni.models.vad.session import (
     turn_detection_config,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    SessionIdentity,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     AUDIO,
     COMMIT,
@@ -37,6 +41,8 @@ from sglang_omni.proto.streams import (
     SESSION_CONTROL,
     SESSION_CONTROL_INTERNAL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
+    SPEECH_STARTED,
+    SPEECH_STOPPED,
     control_type,
 )
 from sglang_omni.scheduling.session import (
@@ -132,6 +138,9 @@ class TurnDetectionHooks(SessionHooks):
         self.sessions[session_identity] = TurnSession(
             detector_session=DetectorSession(
                 detector=self.new_detector(detector_config),
+                tentative_barge_in=(
+                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY) is not None
+                ),
                 is_enabled=mode is not None,
             ),
             mode=mode,
@@ -252,7 +261,9 @@ class TurnDetectionHooks(SessionHooks):
                 end_byte = start_byte + slice_sample_count * 2
                 pcm_slice = chunk.payload[start_byte:end_byte]
                 consumed_before = session.detector_session.detector.samples_consumed
-                boundaries = session.detector_session.process_pcm(pcm_slice)
+                boundaries = session.detector_session.process_pcm(
+                    pcm_slice, is_turn_open=session.is_open
+                )
                 session.audio_received_sample_count += slice_sample_count
                 assert session.detector_session.origin_ms is not None
                 audio_slice = TimedChunk(
@@ -269,9 +280,13 @@ class TurnDetectionHooks(SessionHooks):
                 pending_audio.append(audio_slice)
                 byte_offset = end_byte
                 if session.detector_session.detector.samples_consumed > consumed_before:
-                    for started, boundary_time_ms in boundaries:
+                    for event, boundary_time_ms in boundaries:
+                        assert event in (
+                            SPEECH_STARTED,
+                            SPEECH_STOPPED,
+                        ), "the turn detection stage reports no speech pause"
                         boundary = self.append_boundary(
-                            session, started, boundary_time_ms
+                            session, event == SPEECH_STARTED, boundary_time_ms
                         )
                         if boundary is not None:
                             self.emit_audio_span(pending_audio, context)
@@ -425,14 +440,14 @@ class TurnDetectionHooks(SessionHooks):
                 session.is_open = True
                 session.turn_start_ms = t_ms
                 session.clear_pause()
-                return boundary_chunk(True, t_ms)
+                return session.detector_session.speech_started_chunk(t_ms)
             else:
                 session.clear_pause()
                 return None
         elif session.mode == SERVER_VAD:
             session.is_open = False
             session.clear_pause()
-            return boundary_chunk(False, t_ms)
+            return boundary_chunk(SPEECH_STOPPED, t_ms)
         elif session.mode == SEMANTIC_VAD and session.is_open:
             session.pause_start_ms = t_ms
             assert session.policy is not None
@@ -505,7 +520,7 @@ class TurnDetectionHooks(SessionHooks):
         )
         session.is_open = False
         session.clear_pause()
-        return boundary_chunk(False, boundary_time_ms)
+        return boundary_chunk(SPEECH_STOPPED, boundary_time_ms)
 
 
 def create_scheduler(
@@ -516,6 +531,7 @@ def create_scheduler(
     prefix_padding_ms: int = VADConfig.prefix_padding_ms,
     silence_duration_ms: int = VADConfig.silence_duration_ms,
     background_margin_db: float | None = VADConfig.background_margin_db,
+    min_speech_duration_ms: int = VADConfig.min_speech_duration_ms,
     max_open_sessions: int = NODE_STAGE_MAX_OPEN_SESSIONS,
     max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
 ) -> SessionScheduler:
@@ -524,6 +540,7 @@ def create_scheduler(
         prefix_padding_ms=prefix_padding_ms,
         silence_duration_ms=silence_duration_ms,
         background_margin_db=background_margin_db,
+        min_speech_duration_ms=min_speech_duration_ms,
     )
     return SessionScheduler(
         TurnDetectionHooks(SmartTurnEOU.load(model_path), eagerness, vad_config),

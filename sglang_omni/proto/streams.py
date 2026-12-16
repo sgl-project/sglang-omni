@@ -17,7 +17,8 @@ TOOL = "tool"
 
 PCM16 = "pcm16"  # bytes, signed 16-bit little-endian mono at the port's rate
 PCM_F32 = "pcm_f32le"  # bytes, float32 little-endian mono at the port's rate
-AUDIO_FORMATS = frozenset({PCM16, PCM_F32})
+PCM16_STEREO = "pcm16_stereo"  # bytes, interleaved left/right signed 16-bit little-endian at the port's rate
+AUDIO_FORMATS = frozenset({PCM16, PCM_F32, PCM16_STEREO})
 IMAGE_FRAME = "image_frame"  # bytes, one JPEG or PNG camera frame at its unit's time
 PCM16_BYTES_PER_SAMPLE = 2
 SESSION_INPUT_SAMPLE_RATE_HZ = 16000
@@ -29,7 +30,7 @@ TEXT_DELTA = "text_delta"
 MESSAGES = "messages"
 # {"text": str, "full_text": str, "is_first_output": bool}; an ASR stage's one running text
 RUNNING_TEXT = "text"
-# {"text": str, "is_final": bool, "language"?: str, "image"?: bytes}; a final one may carry its utterance's camera frame
+# {"text": str, "is_final": bool, "language"?: str, "image"?: bytes, "segments"?: [{"speaker": str, "start_ms": float, "end_ms": float, "text": str}, ...]}; a final one may carry its utterance's camera frame; segments are on the session clock
 TRANSCRIPT_FORMAT = "transcript"
 # {"calls": [{"id": str, "name": str, "arguments": object}, ...], "language"?: str}
 TOOL_CALL = "tool_call"
@@ -40,17 +41,48 @@ SESSION_CONTROL_INTERNAL = (
     "session_internal"  # a control routed between graph nodes, not published
 )
 SEGMENTATION_MODE = "segmentation.mode"  # set whether speech events gate PCM
-# `turn_detection.type` of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
+# turn_detection.type of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
 SERVER_VAD = "server_vad"
 SEMANTIC_VAD = "semantic_vad"
 
 COMMIT = "commit"  # the utterance ends here
 CONFIGURE = "configure"  # settings change; answered with CONFIGURED
 INTERRUPT = "interrupt"  # stop the reply of the chunk's turn, or the open reply
+YIELD_OUTPUT = "yield_output"
+RESUME_OUTPUT = "resume_output"
+REPLY_RETIRED = "reply.retired"
 # {"t_ms": float}; the listener heard the interrupted reply up to here
 TRUNCATE = "truncate"
 SPEECH_STARTED = "speech.started"  # {"t_ms": float}
 SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
+SPEECH_ID = "speech_id"
+TENTATIVE_BARGE_IN_SPEECH_IDS = "_omni_tentative_barge_in_speech_ids"
+TENTATIVE_BARGE_IN_GROUP_ID = "_omni_tentative_barge_in_group_id"
+TENTATIVE_BARGE_IN_GROUP_COMPLETE = "_omni_tentative_barge_in_group_complete"
+TENTATIVE_BARGE_IN_REPLY_TURN = "_omni_tentative_barge_in_reply_turn"
+TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID = "_omni_tentative_barge_in_origin_group_id"
+TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
+    {
+        SPEECH_ID,
+        TENTATIVE_BARGE_IN_SPEECH_IDS,
+        TENTATIVE_BARGE_IN_GROUP_ID,
+        TENTATIVE_BARGE_IN_GROUP_COMPLETE,
+        TENTATIVE_BARGE_IN_REPLY_TURN,
+        TENTATIVE_BARGE_IN_ORIGIN_GROUP_ID,
+    }
+)
+# {"t_ms": float, "silence_duration_ms": int}, internal: the speech fell silent for the VAD's pause_duration_ms, short of its speech.stopped, which follows after silence_duration_ms of silence unless a mark shortens it
+SPEECH_PAUSED = "speech.paused"
+# {"t_ms": float}, internal: the speech went on after a speech.paused
+SPEECH_RESUMED = "speech.resumed"
+# {"t_ms": float, "silence_duration_ms": int}, internal: the utterance up to the speech.paused with this t_ms reads as the user's whole turn, so that pause may end it after silence_duration_ms of silence
+PAUSE_COMPLETE = "speech.pause.complete"
+# {"text": str, "language"?: str}, internal: the transcript of the utterance up to its speech.paused
+EARLY_TRANSCRIPT = "transcript.early"
+# internal: the speech went on after the speech.paused whose transcript.early went out, so that text is not the utterance's
+EARLY_TRANSCRIPT_WITHDRAWN = "transcript.early.withdrawn"
+# {"messages": [...], "language"?: str, "tool_choice"?: str}, internal: the messages chunk the dialog sends if the early transcript is final, so a generator may start it early
+PREFETCH = "messages.prefetch"
 TURN_QUEUED = "turn.queued"  # an utterance waits for its reply
 TURN_STARTED = "turn.started"  # a reply begins
 TURN_DONE = "turn.done"  # the reply and its audio are complete
@@ -102,8 +134,15 @@ def control_type(chunk: TimedChunk | OutputChunk) -> str | None:
         )
 
 
+def is_presentation_chunk(output: OutputChunk) -> bool:
+    """Whether a published output carries reply audio or its terminal marker."""
+    return (output.kind == "data" and output.format in AUDIO_FORMATS) or (
+        control_type(output) == TURN_DONE
+    )
+
+
 def edge_event(chunk: TimedChunk) -> str | None:
-    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as `tool_response`."""
+    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as tool_response."""
     if chunk.format in (SESSION_CONTROL, SESSION_CONTROL_INTERNAL):
         return control_type(chunk)
     else:
@@ -153,7 +192,7 @@ class ImagePort:
 
 @dataclass(frozen=True)
 class PluginPort:
-    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their `params`."""
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their params."""
 
     modality: str
     format: str
@@ -170,7 +209,7 @@ class PluginPort:
 
 @dataclass(frozen=True)
 class SessionPorts:
-    """What a pipeline's Session accepts and produces; `input` is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the `turn_detection.type` values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
+    """What a pipeline's Session accepts and produces; input is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the turn_detection.type values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
 
     input: tuple[AudioPort | ImagePort, ...]
     output: AudioPort | None

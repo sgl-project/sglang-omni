@@ -9,7 +9,6 @@ from collections.abc import Callable
 import torch
 from torch import Tensor
 
-from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import DeviceGraphBackend
 
 logger = logging.getLogger(__name__)
@@ -68,12 +67,7 @@ class RVQDepthCudaGraphRunner:
         )
         replay = torch.zeros((), device=self.device, dtype=torch.bool)
 
-        # Note (polisettyvarma): The depth decoder's attention must reach a capturable kernel:
-        # XPU's default SDPA path enqueues work on events the graph cannot own.
-        with (
-            self.device_module.device(self.device),
-            current_platform.graph_capture_attention(),
-        ):
+        with self.device_module.device(self.device):
             for _ in range(_WARMUP_REPLAYS):
                 self.forward(hidden, c0, seeds, positions, forced, replay)
             self.device_module.synchronize(self.device)

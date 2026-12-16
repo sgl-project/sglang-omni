@@ -1,5 +1,7 @@
 package settings
 
+import "encoding/json"
+
 // Tuning holds the thresholds of the speech pieces, the clean-up and the
 // meeting correction (Settings → Experimental). A zero field is Voxt's own value, the constant in the code that
 // reads it, so that a document without them needs no migration and the
@@ -44,12 +46,33 @@ type CleanTuning struct {
 
 // MeetingTuning: the meeting correction and summary.
 type MeetingTuning struct {
-	CorrectBatchLines  int    `json:"correctBatchLines,omitempty"`  // 250
-	CorrectBatchRunes  int    `json:"correctBatchRunes,omitempty"`  // 20,000
 	CorrectThinking    string `json:"correctThinking,omitempty"`    // "" = "low"
-	CorrectTurns       bool   `json:"correctTurns,omitempty"`       // earlier batches as turns
-	SummaryWindowRunes int    `json:"summaryWindowRunes,omitempty"` // 12,000
+	SummaryWindowWords int    `json:"summaryWindowWords,omitempty"` // 3,000 words
 	OverlapOnLocalLLM  bool   `json:"overlapOnLocalLLM,omitempty"`  // correct during the final pass with a model on this Mac
+	AfterStop          bool   `json:"afterStop,omitempty"`          // recognise, correct and summarise only once the meeting ends
+	SummaryChars       int    `json:"summaryChars,omitempty"`       // the summary's most characters; 0: 1,200 per 20 minutes, 1,200 to 3,600
+	SummaryInWindows   bool   `json:"summaryInWindows,omitempty"`   // summarise in windows even when the model takes the whole meeting
+	SummaryLive        string `json:"summaryLive,omitempty"`        // while it records: "" nothing, "warm", "notes", "append" (meeting/summary_live.go)
+	SummaryLiveMinutes int    `json:"summaryLiveMinutes,omitempty"` // a part summarised while it records (10 minutes)
+}
+
+// UnmarshalJSON reads a summary chunk size set in characters, as the
+// beta that counted them saved it (summaryWindowRunes), as a quarter as
+// many words: its 12,000 characters are today's 3,000 words.
+func (m *MeetingTuning) UnmarshalJSON(b []byte) error {
+	type plain MeetingTuning
+	var v struct {
+		plain
+		Runes int `json:"summaryWindowRunes"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*m = MeetingTuning(v.plain)
+	if m.SummaryWindowWords == 0 && v.Runes > 0 {
+		m.SummaryWindowWords = max(v.Runes/4, 500)
+	}
+	return nil
 }
 
 // Or is v when it is set (above zero), else def: a Tuning field's value.

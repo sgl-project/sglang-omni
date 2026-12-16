@@ -25,9 +25,10 @@ class TranscriptionWarmupRequest:
     max_new_tokens: int
 
 
-def warmup_tone_wav_bytes() -> bytes:
-    """One second of a 16 kHz tone as a PCM 16 WAV file."""
-    sample_times_s = np.arange(WARMUP_AUDIO_SAMPLE_RATE) / WARMUP_AUDIO_SAMPLE_RATE
+def warmup_tone_wav_bytes(*, duration_seconds: float = 1.0) -> bytes:
+    """A 16 kHz tone as a PCM16 WAV file."""
+    samples = int(WARMUP_AUDIO_SAMPLE_RATE * duration_seconds)
+    sample_times_s = np.arange(samples) / WARMUP_AUDIO_SAMPLE_RATE
     tone = WARMUP_TONE_AMPLITUDE * np.sin(2 * np.pi * WARMUP_TONE_HZ * sample_times_s)
     wav_buffer = io.BytesIO()
     soundfile.write(

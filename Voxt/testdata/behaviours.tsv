@@ -11,7 +11,10 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPie
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTurnsBounded	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesAlone	none
+Tuning the meeting summary, also while it records	L	TestSummaryWhileRecording	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
@@ -31,7 +34,18 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrecti
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsTogether	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPlanPiecesAsDictation	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalizeCutsAsDictation	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSystemTrackLiveWithoutMTD	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecePunctuationOnlyDropped	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFinalPassLogsItsSteps	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLiveSystemTrackSkipsMTD	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesForMeetings	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesLeaveTheRestToTheFinalPass	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePieceLines	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestTrackPiecesReachTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesPlacedInTheArchive	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesStopAtAGap	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesOff	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestFeedCorrection	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanWhenShortNames	none
 Language model output limit and warm-up	L	TestOutputPerInput	none
@@ -77,6 +91,7 @@ Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
 Meeting speakers and clean-up	L	TestCorrectTranscript	none
+Meeting speakers and clean-up	L	TestMeetingSpeakerLabelsOffByDefault	none
 Meeting speakers and clean-up	E	TestEvalMTDSpeakers	none
 Meeting detection	L	TestMeetingDetectedAsksOnce	Which real apps hold the microphone during a meeting is checked by hand only
 Meeting detection	L	TestMeetingDetectedInBrowser	Reading a real browser's tab is checked by hand only
@@ -101,6 +116,7 @@ Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessR
 Local speech models	L	TestKeepIdle	none
 Local speech models	L	TestModelsPageMatchesCatalogue	none
 Local speech models	L	TestModelsMemory	none
+Local speech models	L	TestModelsViewStateNoRuntime	none
 Local speech models	M	TestMacE2EOmni	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechUpload	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechStreaming	none
@@ -133,6 +149,7 @@ Opening at each start of the app	L	TestOpeningPlaysAtEachStart	A real quit and r
 Opening at each start of the app	L	TestOpeningOff	none
 Opening at each start of the app	L	TestOpeningLength	none
 Settings and appearance	L	TestWindowTransparencySettings	none
+Settings and appearance	L	TestAppearanceFont	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestFeaturePagesInSidebar	none
@@ -165,4 +182,65 @@ Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom mi
 Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
 Meeting detection	L	TestMeetingsHintWithPendingCard	none
 Meeting detection	L	TestMeetingDetectOff	none
-Meeting summary types out	L	TestMeetingSummaryTypesOutOnce	The pace is checked on screenshots only
+Meeting summary shows as it is written	L	TestMeetingSummaryDraftShows	The fade-in is checked on screenshots only
+Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryPendingShowsTheTimer	The spinner and the ticking are checked on screenshots only
+Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
+Meeting detail shows the work left and how long it has taken	L	TestSummaryStreamsItsDraft	none
+Meeting detail shows the work left and how long it has taken	L	TestPartialSummary	none
+Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryDraftShows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWholeMeetingInOneRequest	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryFallsBackToWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryJoinReadsPartsAsText	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLocalModelGoesByWindows	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryTakesTheLastWord	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryDropsRepeatedTodos	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryLengthFollowsTheMeeting	none
+Tuning the speech pieces, the clean-up and the meeting correction	L	TestSummaryWindowsWriteShort	none
+Live meeting speaker labels	L	TestManagerSpeakersWhileRecording	none
+Live meeting speaker labels	E	TestEvalMeetingLiveSpeakers	Short similar female voices can merge; more real meetings needed
+Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
+Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
+Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
+Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Storage export privacy notice in both languages	L	TestStorageLibraryExportNotice	none
+Settings transfer controls, conflict review and stopping sync	L	TestSettingsTransferPanel	Native file pickers need a desktop
+Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
+Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
+Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none
+Meeting preview restarts after pause	L	TestLivePreviewCannotSpanPause	none
+Meeting speaker labels on unsure first lines	L	TestUnsureFramesDoNotHideAVoice	A voice the model splits in two keeps two numbers
+Meeting speaker names by hand	L	TestRenameSpeakersDuringAndAfter	none
+Meeting speaker names by hand	L	TestMeetingDemoActionControls	Not yet tried in a real meeting
+Meeting summary names in speaker colours	L	TestMeetingNamePartsColourSpeakers	A name the summary spells differently stays plain
+Meeting live previews require speech evidence	L	TestTrackOpensSpeechDetectorAndGuardsPreview	none
+Meeting file utterances require speech evidence	L	TestFileTrackRejectsNoiseBeforeRecognition	none
+Meeting speaker setup respects download and reuse intent	L	TestMeetingSpeakerDownloadIntent	none
+Meeting audio speakers bypass blocked ASR	L	TestCaptureFeedsSpeakersWhileASRSendIsBlocked	none
+Meeting speaker queue bounds	L	TestSpeakerQueueIsBoundedWhileModelLoads	none
+Meeting speaker process budgets	L	TestClientFramesAndCancellation	none
+Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSRestartsNumbering	A matching number alone cannot establish identity
+Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
+Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
+Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
+Power-saving meeting mode on the Neural Engine	L	TestMeetingANESetup	none
+Power-saving meeting mode on the Neural Engine	L	TestPowerSavingRow	none
+Power-saving meeting mode on the Neural Engine	L	TestMeetingDetailOffersSpeechModel	none
+Power-saving meeting mode on the Neural Engine	M	TestEvalANE	The download, Core ML's first compile and a real meeting's captions are checked by hand on a Mac
+Power-saving meeting mode on the Neural Engine	L	TestLiveCaptionsFollowSentencePieces	none
+Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingRunsOneSpeakerLabeller	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestSetModeKeepsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestLostSystemAudioKeepsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestReconnectedSystemAudioRejoinsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestMixerGoesOnAtOnceWithoutALostTrack	none
+Power-saving meeting mode ends the merged stream once when a pause and the end overlap	L	TestPauseAndFinishEndTheMergedStreamOnce	none
+Power-saving meeting mode reopens the merged stream after voxtnew-ane exits	L	TestLiveReopensAKeptStreamThatEnded	The open sentence when it exits is lost; the final pass has it unless Keep the live transcript is on
+Power-saving meeting mode keeps the merged stream across modes	L	TestMixerOnlyWaitsForTheModesTracks	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestMixerDropsATrackTheModeStops	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestLiveTellsAReopenedStreamItsChannels	none
+Power-saving meeting mode skips a channel without audio	L	TestChannels	none
+Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingSwitchWaitsForModel	none
+Power-saving meeting live text ends with its stream	L	TestMergedStreamEndClearsLiveText	none
+Power-saving meeting Keep the live transcript retries a refused save	L	TestKeepLiveRetriesAfterAConcurrentEdit	none
+Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
