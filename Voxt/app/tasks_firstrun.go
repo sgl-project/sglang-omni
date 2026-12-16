@@ -85,7 +85,7 @@ func taskInstallFits(dir, bin string) bool {
 // setUpHarness installs the desktop app or updates it with explicit consent.
 func (a *app) setUpHarness(action string) {
 	setup := &a.tasks.setup
-	if !a.prefs.Features.TasksOn || setup.busy {
+	if a.quitting || !a.prefs.Features.TasksOn || setup.busy {
 		return
 	}
 	expected := map[string]error{
@@ -116,12 +116,12 @@ func (a *app) setUpHarness(action string) {
 		// An old task card may still offer to install after the user installed the app.
 		bin, lookupErr := a.harnessBinary()
 		var err error
-		if lookupErr == expected {
+		if lookupErr == expected && ctx.Err() == nil {
 			harness.CleanInstallStaging(ctx, dir, bin)
-			if taskInstallFits(dir, bin) {
-				err = installHarness(ctx, dir, bin, progress)
-			} else {
+			if !taskInstallFits(dir, bin) {
 				err = errSetupDisk
+			} else if ctx.Err() == nil {
+				err = installHarness(ctx, dir, bin, progress)
 			}
 		}
 		if ctx.Err() != nil {

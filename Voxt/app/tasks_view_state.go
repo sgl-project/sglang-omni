@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -115,6 +116,9 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 	query, shown, older, fresh := strings.TrimSpace(in.Query), 0, 0, 0
 	for _, item := range in.Items {
 		s := item.Snapshot
+		if item.ID == in.To && s.State == harness.Stopping {
+			state.Ready = false
+		}
 		if s.State.Busy() || item.ID == in.To { // whole, at the top, whatever is searched
 			task := buildTaskViewState(translator, item)
 			task.Open = true

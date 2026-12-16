@@ -71,10 +71,12 @@ type taskItem struct {
 	context string
 	// Insert needs both the app and the helper’s original field and selection.
 	// Neither is saved with the task.
-	target    proto.App
-	field     string
-	inserting bool // Insert is on its way
-	sending   bool // the user's words are
+	target      proto.App
+	field       string
+	inserting   bool            // Insert is on its way
+	sending     bool            // the user's words are
+	sendStopped bool            // Stop took precedence before the words reached the runtime.
+	sleeping    <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
 	// something; asks tells whether it runs with Ask me first, and gone
 	// ends its watchTask.
@@ -144,6 +146,7 @@ type tasksModel struct {
 	selection taskSelection
 	target    proto.App
 	field     string
+	spoken    bool // even a missing input field supersedes the previous spoken target
 	// heardFor is the task the words being spoken now are for, as the
 	// shortcut was pressed.
 	heardFor      string
@@ -201,7 +204,7 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 		}
 	}
 	a.tasksUI.draft = strings.TrimSpace(draft + "\n" + text)
-	a.tasks.target, a.tasks.field = target, field
+	a.tasks.target, a.tasks.field, a.tasks.spoken = target, field, true
 	if selection = strings.TrimSpace(selection); selection != "" {
 		a.tasks.selection = taskSelection{Text: selection, App: target.Name}
 		if r := []rune(selection); len(r) > taskSelectionRunes {
@@ -366,6 +369,9 @@ func (a *app) tasksWatched() bool {
 
 func (a *app) stopTask(id string) {
 	if item := a.task(id); item != nil && item.run != nil {
+		if item.sending {
+			item.sendStopped = true
+		}
 		item.run.Stop()
 	}
 }

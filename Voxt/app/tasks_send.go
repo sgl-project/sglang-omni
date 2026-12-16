@@ -98,10 +98,13 @@ func taskNotStarted(err error) *taskFixViewState {
 // sendTask sends the draft: to the task it is for, or as a new one.
 func (a *app) sendTask() {
 	words := strings.TrimSpace(a.tasksUI.draft)
-	if words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
+	if a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
 	item := a.task(a.tasks.to)
+	if item != nil && item.snap.State == harness.Stopping {
+		return // keep the draft until the user chooses to resume
+	}
 	if item == nil {
 		item = &taskItem{id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
@@ -115,12 +118,12 @@ func (a *app) sendTask() {
 // that failed and one at rest since Ask me first was changed get a
 // conversation first, with the key and the settings of now.
 func (a *app) sayToTask(item *taskItem, words, context string) {
-	if !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
+	if a.quitting || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
 	a.tasks.sending, item.sending, a.tasks.problem = true, true, nil
 	private := !a.prefs.Privacy.KeepHistory
-	target, field := a.tasks.target, a.tasks.field
+	target, field, spoken := a.tasks.target, a.tasks.field, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
 	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
 	fresh := run == nil || item.snap.State == harness.Failed || item.asks != ask && !item.snap.State.Busy()
@@ -134,7 +137,13 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			}
 		}
 	}
+	sleeping := item.sleeping
 	a.async(func() {
+		// Idle cleanup may already be checking for services. Let it finish
+		// before starting a new turn on that conversation.
+		if sleeping != nil {
+			<-sleeping
+		}
 		var cfg harness.Config
 		var err error
 		if fresh {
@@ -148,6 +157,16 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			run.Close() // a conversation is in one process at a time
 		}
 		a.post(func() {
+			draft := a.tasks.sendingDraft
+			a.tasks.sending, item.sending = false, false
+			a.tasks.sendingDraft, a.tasks.sendingTo = "", ""
+			if a.quitting {
+				return
+			}
+			if item.sendStopped {
+				item.sendStopped = false
+				err = errTaskBlocked
+			}
 			if err == nil && fresh {
 				cfg.ID = id
 				a.leaveTaskRun(item)
@@ -161,13 +180,11 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				}
 				err = item.run.SayWithBackup(words, context, backupDir)
 			}
-			draft := a.tasks.sendingDraft
-			a.tasks.sending, item.sending = false, false
-			a.tasks.sendingDraft, a.tasks.sendingTo = "", ""
 			if err != nil {
 				// The first words are still in the draft. Retry them where the user sent them.
 				if draft != "" {
 					a.tasks.target, a.tasks.field, a.tasks.selection = target, field, selection
+					a.tasks.spoken = spoken
 					if a.tasks.heardFor == item.id {
 						a.tasks.heardFor = to
 					}
@@ -189,7 +206,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
 			a.tasks.items = slices.Insert(a.tasks.items, 0, item)
 			if draft != "" {
-				if target.PID != 0 {
+				if spoken || target.PID != 0 {
 					item.target, item.field = target, field
 				}
 				a.draftSent(draft)
@@ -304,15 +321,19 @@ func (a *app) coolTask(w taskRun) {
 func (a *app) sleepTasks() {
 	awake := 0
 	for _, item := range a.tasks.items { // the last spoken to first
-		if item.run == nil || item.snap.State.Busy() {
+		if item.run == nil || !item.atRest() || item.sleeping != nil {
 			continue
 		}
 		if awake++; awake > tasksAwake {
 			run := item.run
+			done := make(chan struct{})
+			item.sleeping = done
 			a.async(func() {
 				if !run.InUse() {
 					run.Close()
 				}
+				close(done)
+				a.post(func() { item.sleeping = nil })
 			})
 		}
 	}
@@ -325,6 +346,7 @@ func (a *app) draftSent(words string) {
 	if draft == words {
 		a.tasksUI.draft = ""
 		a.tasks.to, a.tasks.target, a.tasks.field = "", proto.App{}, ""
+		a.tasks.spoken = false
 		a.dropTaskSelection()
 	} else if rest, ok := strings.CutPrefix(draft, words+"\n"); ok {
 		a.tasksUI.draft = strings.TrimSpace(rest)
