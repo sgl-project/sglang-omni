@@ -123,7 +123,7 @@ def attention_backend_label(resolution: AttentionBackendResolution) -> str:
 
 
 def codec_autocast_enabled(device: torch.device, dtype: torch.dtype | None) -> bool:
-    """Whether the codec runs under compute-dtype autocast on ``device``."""
+    """Whether the codec runs under compute-dtype autocast on device."""
 
     if device.type in ("cuda", "xpu"):
         return dtype in (torch.float16, torch.bfloat16)
