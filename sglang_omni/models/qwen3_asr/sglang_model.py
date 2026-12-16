@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
@@ -22,7 +23,6 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3 import Qwen3Attention, Qwen3ForCausalLM
 from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeAudioEncoder
-from sglang.srt.utils import add_prefix
 
 from sglang_omni.models.qwen3_asr.encoder_npu_graph import Qwen3ASREncoderNpuGraphRunner
 from sglang_omni.platforms import current_platform
@@ -46,11 +46,13 @@ def fused_asr_forward_prepare_native(
     attention: Qwen3Attention,
     positions: torch.Tensor,
     hidden_states: torch.Tensor,
+    forward_batch: ForwardBatch,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if hidden_states.dtype != torch.bfloat16 or fused_qk_norm_rope is None:
         return attention._asr_unfused_forward_prepare_native(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             positions,
             hidden_states,
+            forward_batch,
         )
     else:
         pass
@@ -483,6 +485,19 @@ class Qwen3ASRForConditionalGeneration(nn.Module):
                 param = params_dict[name]
                 weight_loader = getattr(param, "weight_loader", default_weight_loader)
                 weight_loader(param, loaded_weight)
+
+        # params_dict holds the bf16 parameters. Drop it first, so the FP8 swap
+        # below can free them.
+        del params_dict
+
+        # note (emre570): the FP8 kernels import CuTe DSL, so they load only on NVIDIA SM120. ROCm gfx1200 also reports major 12.
+        if current_platform.is_cuda() and torch.cuda.get_device_capability()[0] == 12:
+            from sglang_omni.models.qwen3_asr.fp8_linear import install_fp8_linears
+
+            count = install_fp8_linears(self.language_model)
+            logger.info(f"Qwen3-ASR FP8 linears: {count} decoder linears")
+        else:
+            pass
 
 
 EntryClass = Qwen3ASRForConditionalGeneration

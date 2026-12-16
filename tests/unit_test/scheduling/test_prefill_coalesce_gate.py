@@ -60,6 +60,10 @@ def make_req(
 class StubScheduler:
     """The attribute surface get_new_batch_prefill touches."""
 
+    enable_plain_fallback = False
+    mixed_prefill_decode = False
+    get_coalesced_batch_prefill = OmniScheduler.get_coalesced_batch_prefill
+    align_mixed_prefill_plan = OmniScheduler.align_mixed_prefill_plan
     waiting_requests_allow_after_build_drain_hold = staticmethod(
         OmniScheduler.waiting_requests_allow_after_build_drain_hold
     )

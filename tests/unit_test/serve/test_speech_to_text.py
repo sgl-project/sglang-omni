@@ -8,10 +8,13 @@ import struct
 import wave
 from types import SimpleNamespace
 
+import av
+import numpy as np
 import pytest
 from fastapi import HTTPException
 
-from sglang_omni.serve import speech_to_text
+from sglang_omni.serve import speech_to_text, transcriptions
+from sglang_omni.serve.transcription_chunking import ChunkPlan, ChunkSpan
 
 
 def test_build_request_passes_a_set_repetition_penalty() -> None:
@@ -184,6 +187,49 @@ def test_av_duration_measures_a_container_whose_tags_are_not_utf8() -> None:
     assert speech_to_text.av_duration(upload) == pytest.approx(0.5)
 
 
+def test_av_duration_measures_the_audio_track_of_a_longer_video() -> None:
+    video_seconds, audio_seconds, sample_rate_hz = 45, 2, 16000
+    mp4_buffer = io.BytesIO()
+    with av.open(mp4_buffer, mode="w", format="mp4") as container:
+        video_stream = container.add_stream("mpeg4", rate=1)
+        video_stream.width, video_stream.height = 64, 64
+        video_stream.pix_fmt = "yuv420p"
+        audio_stream = container.add_stream("aac", rate=sample_rate_hz)
+        audio_stream.layout = "mono"
+        black_pixels = np.zeros((64, 64, 3), dtype=np.uint8)
+        for second in range(video_seconds):
+            video_frame = av.VideoFrame.from_ndarray(black_pixels, format="rgb24")
+            video_frame.pts = second
+            container.mux(video_stream.encode(video_frame))
+        container.mux(video_stream.encode())
+        silence = np.zeros((1, audio_seconds * sample_rate_hz), dtype=np.float32)
+        audio_frame = av.AudioFrame.from_ndarray(silence, format="fltp", layout="mono")
+        audio_frame.sample_rate, audio_frame.pts = sample_rate_hz, 0
+        container.mux(audio_stream.encode(audio_frame))
+        container.mux(audio_stream.encode())
+
+    assert speech_to_text.av_duration(mp4_buffer.getvalue()) == pytest.approx(
+        audio_seconds, abs=0.1
+    )
+
+
+def test_av_duration_falls_back_to_the_container_without_a_track_duration() -> None:
+    audio_seconds, sample_rate_hz = 3, 48000
+    webm_buffer = io.BytesIO()
+    with av.open(webm_buffer, mode="w", format="webm") as container:
+        audio_stream = container.add_stream("libopus", rate=sample_rate_hz)
+        audio_stream.layout = "mono"
+        silence = np.zeros((1, audio_seconds * sample_rate_hz), dtype=np.float32)
+        audio_frame = av.AudioFrame.from_ndarray(silence, format="fltp", layout="mono")
+        audio_frame.sample_rate, audio_frame.pts = sample_rate_hz, 0
+        container.mux(audio_stream.encode(audio_frame))
+        container.mux(audio_stream.encode())
+
+    assert speech_to_text.av_duration(webm_buffer.getvalue()) == pytest.approx(
+        audio_seconds, abs=0.1
+    )
+
+
 def test_probe_keeps_estimated_containers_on_av(monkeypatch) -> None:
     import soundfile
 
@@ -248,6 +294,42 @@ def test_verbose_response_uses_requested_task() -> None:
     )
 
     assert json.loads(response.body)["task"] == "translate"
+
+
+def test_text_response_drops_model_markers() -> None:
+    response = speech_to_text.assemble_speech_to_text_response(
+        text='What was that?\n||{"wer": 0.0, "ins": 0}',
+        response_format="text",
+        endpoint_path="/v1/audio/transcriptions",
+        task="transcribe",
+        language="en",
+        audio_bytes=b"not-a-real-audio-file",
+        architectures=["MiniCPMO"],
+        duration_s=1.0,
+    )
+
+    assert response.body == b"What was that?"
+
+
+def test_chunked_text_response_drops_model_markers() -> None:
+    plan = ChunkPlan(
+        sample_rate=16000,
+        duration_s=1.0,
+        spans=[
+            ChunkSpan(index=0, start_sample=0, end_sample=16000, start_s=0.0, end_s=1.0)
+        ],
+        waveform=np.zeros(16000, dtype=np.float32),
+    )
+    response = transcriptions.assemble_chunked_response(
+        text='What was that?\n||{"wer": 0.0, "ins": 0}',
+        response_format="text",
+        language="en",
+        plan=plan,
+        chunk_texts=['What was that?\n||{"wer": 0.0, "ins": 0}'],
+        architectures=["MiniCPMO"],
+    )
+
+    assert response.body == b"What was that?"
 
 
 class Upload:

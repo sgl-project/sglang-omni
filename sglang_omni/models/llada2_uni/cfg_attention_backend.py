@@ -13,7 +13,7 @@ from sglang.srt.layers.attention.flashinfer_backend import (
     PrefillMetadata,
 )
 from sglang.srt.layers.radix_attention import RadixAttention
-from sglang.srt.mem_cache.memory_pool import KVWriteLoc
+from sglang.srt.mem_cache.memory_pool import KVWriteLoc, window_write_locs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.model_runner import ModelRunner
 
@@ -40,6 +40,50 @@ class LLaDA2CFGFlashInferAttnBackend(FlashInferAttnBackend):
         )
         self.cfg_local_left_pad_active = False
         self.cfg_has_cached_prefix = False
+        self.cfg_replay_batch: ForwardBatch | None = None
+
+    def init_forward_metadata_out_graph(
+        self, forward_batch: ForwardBatch, in_capture: bool = False
+    ) -> None:
+        self.cfg_local_left_pad_active = False
+        batch = self.cfg_replay_batch
+        if in_capture or batch is None or not any(batch.dllm_left_pad_lens_cpu):
+            return super().init_forward_metadata_out_graph(forward_batch, in_capture)
+        else:
+            pass
+
+        bs = forward_batch.batch_size
+        prefix_lens = forward_batch.seq_lens - self.dllm_config.block_size
+        pad_lens = batch.dllm_left_pad_lens_cpu + [0] * (bs - batch.batch_size)
+        cached_pad_lens = torch.tensor(
+            pad_lens, dtype=prefix_lens.dtype, device=prefix_lens.device
+        )
+        paged_lens = prefix_lens - cached_pad_lens
+        num_cached_tokens = sum(
+            prefix - pad
+            for prefix, pad in zip(
+                batch.extend_prefix_lens_cpu,
+                batch.dllm_left_pad_lens_cpu,
+                strict=True,
+            )
+        )
+        updater = self.indices_updater_prefill
+        updater.call_begin_forward(
+            updater.prefill_wrappers_ragged[0],
+            self.prefill_cuda_graph_metadata[bs][0],
+            forward_batch.req_pool_indices,
+            paged_lens,
+            num_cached_tokens,
+            forward_batch.seq_lens,
+            prefix_lens,
+            cached_pad_lens,
+            updater.kv_indptr[0],
+            updater.qo_indptr[0],
+            not self.use_paged,
+            None,
+            fixed_split_size=self.prefill_split_tile_size,
+            plan=forward_batch.iteration_ids,
+        )
 
     def init_forward_metadata(self, forward_batch: ForwardBatch) -> None:
         self.cfg_local_left_pad_active = False
@@ -146,7 +190,7 @@ class LLaDA2CFGFlashInferAttnBackend(FlashInferAttnBackend):
                 False,
                 None,
                 fixed_split_size=self.prefill_split_tile_size,
-                plan=forward_batch.kv_loc_plan,
+                plan=forward_batch.iteration_ids,
             )
             cfg_prefill_wrapper.begin_forward(
                 qo_indptr,
@@ -166,7 +210,7 @@ class LLaDA2CFGFlashInferAttnBackend(FlashInferAttnBackend):
         else:
             self.cfg_local_left_pad_active = False
             prefill_indices_updater.call_begin_forward(
-                prefill_indices_updater.prefill_wrapper_ragged,
+                prefill_indices_updater.prefill_wrappers_ragged[0],
                 wrappers[0],
                 forward_batch.req_pool_indices,
                 paged_kernel_lens,
@@ -179,7 +223,7 @@ class LLaDA2CFGFlashInferAttnBackend(FlashInferAttnBackend):
                 True,
                 None,
                 fixed_split_size=self.prefill_split_tile_size,
-                plan=forward_batch.kv_loc_plan,
+                plan=forward_batch.iteration_ids,
             )
 
         self.forward_metadata = PrefillMetadata(
@@ -227,7 +271,7 @@ class LLaDA2CFGFlashInferAttnBackend(FlashInferAttnBackend):
                 0
             ].forward_return_lse(
                 q_view,
-                self.token_to_kv_pool.get_kv_buffer(layer.layer_id),
+                self.kv_layers.read(layer.layer_id).kv(),
                 causal=False,
                 sm_scale=layer.scaling,
                 logits_soft_cap=layer.logit_cap,
@@ -247,17 +291,18 @@ class LLaDA2CFGFlashInferAttnBackend(FlashInferAttnBackend):
                 logits_soft_cap=layer.logit_cap,
             )
         if save_kv_cache:
-            kv_cache_location = (
-                forward_batch.out_cache_loc
-                if not layer.is_cross_attention
-                else forward_batch.encoder_out_cache_loc
-            )
-            self.token_to_kv_pool.set_kv_buffer(  # noqa: leading-underscore  # SGLang API
+            self.kv_layers.layer(layer.layer_id).store(
                 layer,
-                KVWriteLoc(kv_cache_location, self.forward_metadata.swa_out_cache_loc),
+                KVWriteLoc.for_layer(
+                    forward_batch,
+                    layer,
+                    window_locs=window_write_locs(
+                        self.runner_ids, self.forward_metadata.swa_out_cache_loc
+                    ),
+                ),
                 k,
                 v,
-                *self._kv_write_scales(layer),
+                *self._kv_write_scales(layer),  # noqa: leading-underscore  # SGLang API
             )
         else:
             pass

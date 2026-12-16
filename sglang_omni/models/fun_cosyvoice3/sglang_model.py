@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 
 import torch
@@ -12,7 +13,7 @@ from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen2 import Qwen2ForCausalLM
-from sglang.srt.runtime_context import get_exec
+from sglang.srt.runtime_context import get_exec, get_model
 from torch import nn
 from transformers import Qwen2Config
 
@@ -143,7 +144,23 @@ class FunCosyVoice3SGLangModel(Qwen2ForCausalLM):
             )
         )
 
+    @property
+    def weight_update_blocked_reason(self) -> str | None:
+        if current_platform.is_cpu():
+            return "Fun-CosyVoice3 weight updates are disabled on CPU because AMX packs the backbone after the load and cannot restore it; restart the worker with new weights"
+        else:
+            return None
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
+        if current_platform.is_cpu():
+            # AMX packs the backbone right after this load and cannot unpack it, so the fine-tuned weights load with it.
+            llm_pt_path = os.path.join(
+                os.path.dirname(get_model().model_path), "llm.pt"
+            )
+            state_dict = torch.load(llm_pt_path, map_location="cpu", weights_only=True)
+            weights = [*weights, *state_dict.items()]
+        else:
+            pass
         backbone_weights = []
 
         for name, loaded_weight in weights:

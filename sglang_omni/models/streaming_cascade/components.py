@@ -33,11 +33,17 @@ from sglang_omni.models.streaming_cascade.recognizers import (
 from sglang_omni.models.streaming_cascade.running_transcript import (
     RunningTranscriptConfig,
 )
+from sglang_omni.models.streaming_cascade.speaker_transcription import (
+    SpeakerTranscriptionRecognizer,
+    SpeakerTranscriptionRecognizerConfig,
+    probe_speaker_transcription,
+)
 from sglang_omni.models.streaming_cascade.synthesizers import (
     OpenAISpeechSynthesizer,
     OpenAISpeechSynthesizerConfig,
 )
 from sglang_omni.proto.streams import (
+    IMAGE_FRAME,
     MESSAGES,
     PCM16,
     PCM_F32,
@@ -47,6 +53,7 @@ from sglang_omni.proto.streams import (
     RUNNING_TEXT,
     SESSION_CONTROL,
     TEXT_DELTA,
+    TOOL_CALL,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
 )
@@ -151,6 +158,7 @@ COMPONENTS = ComponentRegistry()
 
 
 RECOGNIZER_INPUTS = frozenset({PCM16, SESSION_CONTROL})
+UTTERANCE_RECOGNIZER_INPUTS = RECOGNIZER_INPUTS | {IMAGE_FRAME}
 COMPONENTS.register(
     RunningTranscriptConfig,
     "sglang_omni.models.streaming_cascade.running_transcript.build_running_transcript",
@@ -160,48 +168,61 @@ COMPONENTS.register(
 COMPONENTS.register(
     RealtimeTranscriptionRecognizerConfig,
     RealtimeTranscriptionRecognizer,
-    consumes=RECOGNIZER_INPUTS,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
     produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
     probe=probe_realtime_service,
 )
 COMPONENTS.register(
     StreamingTranscriptionRecognizerConfig,
     StreamingTranscriptionRecognizer,
-    consumes=RECOGNIZER_INPUTS,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
     produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
     probe=probe_realtime_service,
 )
 COMPONENTS.register(
     OpenAITranscriptionRecognizerConfig,
     OpenAITranscriptionRecognizer,
-    consumes=RECOGNIZER_INPUTS,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
     produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
     probe=probe_openai_service,
+)
+COMPONENTS.register(
+    SpeakerTranscriptionRecognizerConfig,
+    SpeakerTranscriptionRecognizer,
+    consumes=UTTERANCE_RECOGNIZER_INPUTS,
+    produces=frozenset({TRANSCRIPT_FORMAT}),
+    optional=frozenset({IMAGE_FRAME}),
+    probe=probe_speaker_transcription,
 )
 
 
 COMPONENTS.register(
     DialogConfig,
     Dialog,
-    consumes=frozenset({TRANSCRIPT_FORMAT, TEXT_DELTA, SESSION_CONTROL}),
-    produces=frozenset({MESSAGES, SESSION_CONTROL}),
+    consumes=frozenset({TRANSCRIPT_FORMAT, TEXT_DELTA, TOOL_CALL, SESSION_CONTROL}),
+    produces=frozenset({MESSAGES, TOOL_CALL, SESSION_CONTROL}),
     opens_turns=True,
+    optional=frozenset({TOOL_CALL}),
 )
 COMPONENTS.register(
     OpenAIChatGeneratorConfig,
     OpenAIChatGenerator,
     consumes=frozenset({MESSAGES}),
-    produces=frozenset({TEXT_DELTA, SESSION_CONTROL}),
+    produces=frozenset({TEXT_DELTA, TOOL_CALL, SESSION_CONTROL}),
     ends_turns=True,
     probe=probe_chat_service,
 )
 COMPONENTS.register(
     OpenAISpeechSynthesizerConfig,
     OpenAISpeechSynthesizer,
-    consumes=frozenset({TEXT_DELTA, SESSION_CONTROL}),
-    produces=frozenset({PCM_F32, SESSION_CONTROL}),
+    consumes=frozenset({TEXT_DELTA, TOOL_CALL, SESSION_CONTROL}),
+    produces=frozenset({PCM_F32, TEXT_DELTA, SESSION_CONTROL}),
     sample_rate_hz=SPEECH_SAMPLE_RATE_HZ,
     ends_turns=True,
+    optional=frozenset({TEXT_DELTA, TOOL_CALL}),
     probe=probe_openai_service,
 )
 COMPONENTS.register(

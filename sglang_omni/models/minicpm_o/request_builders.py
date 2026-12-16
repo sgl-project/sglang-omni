@@ -60,12 +60,17 @@ def build_encoder_request(
     else:
         pass
     cache_key = inputs.get("cache_key")
+    cached_result = inputs.get("cached_result")
     model_inputs = {
-        k: v for k, v in inputs.items() if k not in ("cache_key", "_active")
+        k: v
+        for k, v in inputs.items()
+        if k not in ("cache_key", "_active", "cached_result")
     }
     return EncoderRequestData(
         model_inputs=model_inputs,
         cache_key=str(cache_key) if cache_key is not None else None,
+        # A result resolved during preprocessing bypasses the forward the same way.
+        skip_result=cached_result if isinstance(cached_result, dict) else None,
     )
 
 
@@ -125,11 +130,11 @@ def build_sglang_thinker_request(
     request_id: str | None = None,
 ) -> SGLangARRequestData:
     """Build a thinker request with sampling parameters and media embeddings."""
-    from sglang.srt.managers.schedule_batch import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     from sglang_omni.scheduling.sglang_backend.request_data import (
         SGLangARRequestData,
+        ThinkerRequest,
         validate_prompt_token_ids,
     )
 
@@ -166,6 +171,7 @@ def build_sglang_thinker_request(
         top_k=params.get("top_k", -1),
         min_p=params.get("min_p", 0.0),
         repetition_penalty=params.get("repetition_penalty", 1.0),
+        presence_penalty=params.get("presence_penalty", 0.0),
         stop=params.get("stop") or [],
         stop_token_ids=params.get("stop_token_ids") or [],
         sampling_seed=resolve_sampling_seed(params),
@@ -184,7 +190,7 @@ def build_sglang_thinker_request(
         )
     else:
         pass
-    req = Req(
+    req = ThinkerRequest(
         rid=request_id or "req-0",
         origin_input_text="",
         origin_input_ids=input_ids.tolist(),
@@ -296,7 +302,7 @@ def build_thinker_stream_output(
     request_id: str, req_data: SGLangARRequestData, req_output: RequestOutput
 ) -> list[OutgoingMessage]:
     """Emit one token for streaming requests after a complete prefill or decode."""
-    if req_data.req.inflight_middle_chunks > 0 or req_output.data is None:
+    if req_output.data is None:
         return []
     else:
         pass

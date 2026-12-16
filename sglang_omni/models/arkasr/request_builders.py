@@ -35,6 +35,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
+from sglang_omni.utils.audio import audio_item_identity
 
 from .audio_lengths import arkasr_num_audio_tokens
 
@@ -203,7 +204,6 @@ def make_arkasr_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "feature_attention_mask": feature_attention_mask,
@@ -215,7 +215,7 @@ def make_arkasr_scheduler_adapters(
         )
         # scatter contract (same as qwen3_asr): replace <|audio|> placeholders
         # with the item's pad_value and record the span as inclusive offsets.
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         audio_start = input_ids.index(audio_token_id)
         input_ids = [
             audio_item.pad_value if tok == audio_token_id else tok for tok in input_ids
@@ -306,6 +306,7 @@ def make_arkasr_scheduler_adapters(
                 "duration_s": data.audio_duration_s,
                 "asr_latency_s": engine_time_s,
                 "usage": {"engine_time_s": engine_time_s},
+                "spec_tokens_details": data.spec_tokens_details,
                 "modality": "text",
             },
         )

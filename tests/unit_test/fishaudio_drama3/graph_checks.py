@@ -19,7 +19,6 @@ from sglang_omni.models.fishaudio_drama3.stream_windows import (
 from tests.unit_test.fishaudio_drama3.graph_fixtures import (
     CUDA_GRAPH_BATCH_SIZES,
     PREFILL_CUDA_GRAPH_PADDING_FACTOR,
-    PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
     GraphEngineRun,
     GraphForwardRecord,
     GraphRequestStep,
@@ -371,9 +370,11 @@ def replay_problems(pair: EnginePair) -> list[str]:
     ]
 
 
-def expected_prefill_bucket(token_count: int) -> int | None:
+def expected_prefill_bucket(
+    token_count: int, prefill_cuda_graph_token_counts: list[int]
+) -> int | None:
     fitting_buckets = [
-        bucket for bucket in PREFILL_CUDA_GRAPH_TOKEN_COUNTS if bucket >= token_count
+        bucket for bucket in prefill_cuda_graph_token_counts if bucket >= token_count
     ]
     if not fitting_buckets:
         return None
@@ -383,11 +384,13 @@ def expected_prefill_bucket(token_count: int) -> int | None:
         return min(fitting_buckets)
 
 
-def prefill_path_problems(run: GraphEngineRun) -> list[str]:
+def prefill_path_problems(
+    run: GraphEngineRun, prefill_cuda_graph_token_counts: list[int]
+) -> list[str]:
     problems = []
     for record in run.forwards:
         expected_bucket = (
-            expected_prefill_bucket(record.token_count)
+            expected_prefill_bucket(record.token_count, prefill_cuda_graph_token_counts)
             if record.is_extend and run.kind == "prefill_graph"
             else None
         )

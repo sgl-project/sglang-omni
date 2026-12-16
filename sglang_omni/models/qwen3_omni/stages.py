@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -1242,6 +1243,7 @@ def create_sglang_thinker_executor_from_config(
     total_gpu_memory_fraction: float | None = None,
     enable_async_decode: bool | None = None,
     async_decode_min_batch_size: int = 1,
+    prefill_drain_below_batch_size: int | None = None,
     prefill_coalesce_requests: int = 0,
     prefill_coalesce_wait_ms: float = 60.0,
     prefill_coalesce_when_idle: bool = False,
@@ -1283,8 +1285,6 @@ def create_sglang_thinker_executor_from_config(
         chunked_prefill_size=8192,
         sampling_backend="flashinfer" if current_platform.is_cuda() else "pytorch",
         cuda_graph_backend_prefill=prefill_graph_backend,
-        # note (Yuhao): a full prefix-cache hit leaves one prompt token, which bucket 4 pads past the replay limit.
-        prefill_extra_token_buckets=(1,),
     )
     overrides["tp_size"] = tp_size
     if execution_mode == "session":
@@ -1317,17 +1317,6 @@ def create_sglang_thinker_executor_from_config(
             raise ValueError(
                 "speculative thinker decoding needs enable_mixed_chunk off"
             )
-        elif speech_enabled:
-            # note (wilsonzheng0327): with speech output the thinker captures the
-            # talker's accept layer through the same layers_to_capture a draft sets,
-            # and sets it after the draft is built, so the draft would read the wrong
-            # hidden states. The speculative prefill also skips post_prefill, which
-            # stores the talker's multimodal prompt rows. Lifting this needs both
-            # captures side by side and the rows stored on the speculative prefill.
-            raise ValueError(
-                "speculative thinker decoding does not support speech output yet; "
-                "serve the thinker with --text-only"
-            )
         else:
             pass
         # note (wilsonzheng0327): the draft verifies whole blocks, so mixed prefill/decode batches stay disabled.
@@ -1347,8 +1336,20 @@ def create_sglang_thinker_executor_from_config(
         else:
             max_seq_len = max_seq_len or draft_context_length
 
+    # note (Zhenning Guo): async decode under a draft means speculative overlap, which is on by default for a DFlash request server; speculative sessions need synchronous decoding, and EAGLE3 overlap is unmeasured, so both keep it off.
     if enable_async_decode is None:
-        enable_async_decode = speculative_algorithm.is_none()
+        enable_async_decode = speculative_algorithm.is_none() or (
+            speculative_algorithm.is_dflash() and execution_mode == "request"
+        )
+    else:
+        pass
+    # note (Zhenning Guo): under overlap a prefill's first token otherwise waits for the verify round launched after it, so by default every prefill is drained, whatever the batch size.
+    if (
+        not speculative_algorithm.is_none()
+        and enable_async_decode
+        and prefill_drain_below_batch_size is None
+    ):
+        prefill_drain_below_batch_size = sys.maxsize
     else:
         pass
 
@@ -1437,6 +1438,7 @@ def create_sglang_thinker_executor_from_config(
         total_gpu_memory_fraction=effective_total_gpu_memory_fraction,
         enable_async_decode=enable_async_decode,
         async_decode_min_batch_size=async_decode_min_batch_size,
+        prefill_drain_below_batch_size=prefill_drain_below_batch_size,
         prefill_coalesce_requests=prefill_coalesce_requests,
         prefill_coalesce_wait_ms=prefill_coalesce_wait_ms,
         prefill_coalesce_when_idle=prefill_coalesce_when_idle,
@@ -1485,7 +1487,6 @@ def create_talker_ar_executor_from_config(
     total_gpu_memory_fraction: float | None = None,
     enable_partial_start: bool = False,
     partial_start_min_chunks: int = 5,
-    enable_talker_start_topology: bool = False,
     code2wav_in_process: bool = False,
     codec_coalesce_frames: int = 0,
     codec_coalesce_first_frames: int = 0,
@@ -1580,7 +1581,6 @@ def create_talker_ar_executor_from_config(
         total_gpu_memory_fraction=total_gpu_memory_fraction,
         enable_partial_start=enable_partial_start,
         partial_start_min_chunks=partial_start_min_chunks,
-        enable_talker_start_topology=enable_talker_start_topology,
         code2wav_in_process=code2wav_in_process,
         operator_selected_prefill_backend=operator_selected_prefill_backend(
             server_args_overrides

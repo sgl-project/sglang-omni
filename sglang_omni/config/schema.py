@@ -20,7 +20,9 @@ from sglang_omni.proto.session import (
     DataEdge,
     SessionGraph,
     SessionNode,
+    TentativeBargeInSourcesResolver,
 )
+from sglang_omni.speculative.draft_registry import DRAFT_REGISTRY
 
 if TYPE_CHECKING:
     from sglang_omni.serve.realtime.transcription_session import StreamingASRStrategy
@@ -194,28 +196,30 @@ class EngineArgs(BaseModel):
             pass
         if self.kv_cache_bytes is not None and self.mem_fraction_static is not None:
             raise ValueError(
-                "engine.kv_cache_bytes cannot be set together with engine.mem_fraction_static; if the fraction comes from the pipeline's built-in defaults, set mem_fraction_static: null on the same stage"
+                "engine.kv_cache_bytes cannot be set together with engine.mem_fraction_static; keep exactly one (set the other to null on the same stage if it comes from the pipeline's built-in defaults)"
             )
         else:
             pass
         if self.kv_cache_bytes is not None and self.max_total_tokens is not None:
             raise ValueError(
-                "engine.kv_cache_bytes cannot be set together with engine.max_total_tokens; both pin the generation stage's KV capacity, and the lower token cap silently shrinks the byte-derived pool"
+                "engine.kv_cache_bytes cannot be set together with engine.max_total_tokens; both pin the generation stage's KV capacity, and the lower token cap silently shrinks the byte-derived pool; keep exactly one (set the other to null on the same stage if it comes from the pipeline's built-in defaults)"
             )
         else:
             pass
 
     def overrides(self) -> dict[str, object]:
-        """Return the keys set on this block, declared and free-form alike.
+        """Return the server args this block sends, declared and free-form alike.
 
         A declared key left at ``None`` means "not set" and is omitted, so
         SGLang's own defaults stay in charge; free-form keys are always
         included because writing one is itself the intent. With
         disable_speculative_decoding set, the speculative_* keys are left out
-        whichever source wrote them.
+        whichever source wrote them. A separate draft pinned in the draft registry gets
+        its pinned revision when this block has no speculative_draft_model_revision
+        key, so a revision the block sets, None included, still wins.
         """
         extra = self.model_extra or {}
-        return {
+        overrides = {
             key: value
             for key, value in self.model_dump().items()
             if (value is not None or key in extra)
@@ -224,6 +228,24 @@ class EngineArgs(BaseModel):
                 self.disable_speculative_decoding and key.startswith("speculative_")
             )
         }
+        draft_model_path = overrides.get("speculative_draft_model_path")
+        pinned_revision = next(
+            (
+                draft.draft_model_revision
+                for draft in DRAFT_REGISTRY
+                if draft.draft_model_path == draft_model_path
+                and draft.draft_model_path != draft.model_path
+            ),
+            None,
+        )
+        if (
+            pinned_revision is not None
+            and "speculative_draft_model_revision" not in overrides
+        ):
+            overrides["speculative_draft_model_revision"] = pinned_revision
+        else:
+            pass
+        return overrides
 
 
 class FactoryArgs(BaseModel):
@@ -247,7 +269,9 @@ class FactoryArgs(BaseModel):
     max_batch_size: int | None = Field(default=None, ge=1)
     max_batch_wait_ms: float | None = Field(default=None, ge=0)
     enable_async_decode: bool | None = None
+    enable_plain_fallback: bool | None = None
     async_decode_min_batch_size: int | None = Field(default=None, ge=1)
+    prefill_drain_below_batch_size: int | None = Field(default=None, ge=0)
     prefill_coalesce_requests: int | None = Field(default=None, ge=0)
     prefill_coalesce_wait_ms: float | None = Field(default=None, gt=0)
     prefill_coalesce_when_idle: bool | None = None
@@ -255,6 +279,7 @@ class FactoryArgs(BaseModel):
     prefill_coalesce_after_builds_during_decode: bool | None = None
     request_build_max_workers: int | None = Field(default=None, ge=1)
     request_build_max_pending: int | None = Field(default=None, ge=1)
+    early_request_builds: bool | None = None
     encoder_mem_reserve: float | None = Field(default=None, ge=0, lt=1)
     enable_partial_start: bool | None = None
     partial_start_min_chunks: int | None = Field(default=None, ge=1)
@@ -427,6 +452,10 @@ class StageConfig(BaseModel):
         description="Per-replica total physical VRAM budget in bytes (weights, KV, activations); accepts an int or an exact binary-size string. Drives placement capacity checks and MPS preflight arithmetic, and unless enforce_total_reserve is false it is enforced at stage startup through a per-process torch allocator cap, so a stage that outgrows its budget fails itself instead of a co-tenant. The cap bounds torch allocations only; declared budgets need headroom above the measured model footprint.",
     )
     enforce_total_reserve: bool = True
+    torch_profiler_owner: bool = Field(
+        default=False,
+        description="Start and stop the process-wide torch profiler on this stage's scheduler thread, so a single-thread capture records model-execution CPU operators. Read only when SGLANG_TORCH_PROFILER_SCHEDULER_THREAD=1; at most one stage per OS process may set it.",
+    )
 
     @field_validator("total_reserve_bytes", mode="before")
     @classmethod
@@ -566,6 +595,12 @@ class StageConfig(BaseModel):
         else:
             pass
 
+    def check_launch_inputs(self) -> None:
+        """Check the files this stage's factory reads, before the pipeline's services start.
+
+        A stage type overrides this code-level hook and raises ValueError for a file its factory would refuse, because the factory runs only after every service has booted.
+        """
+
 
 class EngineStageConfig(StageConfig):
     """Stage whose factory drives an SGLang engine, so ``engine.*`` exists."""
@@ -639,6 +674,7 @@ class ResolvedAudioChunking:
     max_concurrent_chunks: int = 8
     max_concurrent_long_audio_requests: int = DEFAULT_MAX_CONCURRENT_LONG_AUDIO_REQUESTS
     condition_on_previous_text: bool = False
+    probe_wav_flac_duration_on_event_loop: bool = False
 
     @classmethod
     def disabled(cls) -> "ResolvedAudioChunking":
@@ -745,6 +781,7 @@ class PipelineConfig(BaseModel):
     required_speech_reference_count: ClassVar[int | None] = None
     speech_reference_text_required: ClassVar[bool] = False
     speech_reference_text_excludes_instructions: ClassVar[bool] = False
+    speech_request_validator_factory: ClassVar[str | None] = None
     additional_speech_languages: ClassVar[frozenset[str]] = frozenset()
     realtime_transcription: ClassVar[RealtimeTranscriptionConfig | None] = None
     realtime_deployment_factory: ClassVar[str | None] = None
@@ -760,6 +797,7 @@ class PipelineConfig(BaseModel):
     max_native_clip_s: ClassVar[float | None] = None
     min_tail_s: ClassVar[float] = 0.5
     condition_on_previous_text: ClassVar[bool] = False
+    probe_wav_flac_duration_on_event_loop: ClassVar[bool] = False
     max_speech_input_chars: ClassVar[int | None] = MAX_SPEECH_INPUT_CHARS
     # None accepts every speech request field and ignores unknown ones.
     supported_speech_fields: ClassVar[frozenset[str] | None] = None
@@ -794,8 +832,12 @@ class PipelineConfig(BaseModel):
         default=DEFAULT_IDLE_TIMEOUT_S, gt=0, allow_inf_nan=False
     )
     "Seconds without input or output before a shared realtime session closes."
+    ws_per_message_deflate: bool = False
+    "Whether the server offers permessage-deflate to websocket clients."
     services: list[ServiceConfig] = Field(default_factory=list)
-    "The services started in this order before the pipeline, each waited for until its /v1/models answers."
+    "The services started before the pipeline, with readiness dependencies from the startup policy."
+    service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
+    "Whether services may start concurrently when their GPU resources are disjoint."
 
     def model_dump(self, **kwargs: Unpack[ModelDumpOptions]) -> dict[str, object]:
         """Dump with each stage serialized by its runtime class.
@@ -903,6 +945,7 @@ class PipelineConfig(BaseModel):
             max_concurrent_chunks=policy.max_concurrent_chunks,
             max_concurrent_long_audio_requests=long_audio_requests,
             condition_on_previous_text=cls.condition_on_previous_text,
+            probe_wav_flac_duration_on_event_loop=cls.probe_wav_flac_duration_on_event_loop,
         )
 
     @classmethod
@@ -967,6 +1010,12 @@ class PipelineConfig(BaseModel):
                 name: tuple(formats) for name, formats in self.session_publish.items()
             },
         )
+
+    def tentative_barge_in_sources_resolver(
+        self,
+    ) -> TentativeBargeInSourcesResolver | None:
+        """Return the per-open resolver for an opt-in graph capability."""
+        return None
 
     @classmethod
     def process_local_edges(cls) -> frozenset[tuple[str, str]]:

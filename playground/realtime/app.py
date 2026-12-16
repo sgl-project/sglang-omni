@@ -15,15 +15,21 @@ import numpy as np
 import soundfile as sf
 import yaml
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
+from huggingface_hub import try_to_load_from_cache
 from PIL import Image
 from scipy.signal import resample_poly
 
 ROOT = Path(__file__).parent
 FRONTEND = ROOT / "frontend"
+DEFAULT_PRESET_ROOT = ROOT / "assets" / "minicpmo" / "presets"
 logger = logging.getLogger(__name__)
 REFERENCE_SAMPLE_RATE_HZ = 16000
 # Note (ruoyu): Deterministic and quick on MiniCPM-o, sent only where declared.
 WARMUP_SAMPLING = {"greedy": True, "force_listen_count": 0}
+SMPLX_REPO = "m-hamza-mughal/miburi-release-assets"
+SMPLX_FILE = "smplx_2020/smplx/SMPLX_NEUTRAL_2020.npz"
+# Note (Junnan Li): SMPL-X stores its 300 shape components before the expression ones, of which MIBURI drives the first 100.
+SMPLX_EXPRESSION_COMPONENTS = slice(300, 400)
 
 
 async def warmup(api_base: str) -> None:
@@ -179,7 +185,69 @@ def load_reference(relative_path: str) -> dict:
     }
 
 
-def create_app(api_base: str, model_name: str | None = None) -> web.Application:
+@lru_cache(maxsize=1)
+def smplx_body_asset(path: Path) -> bytes:
+    model = np.load(path)
+    template = model["v_template"].astype(np.float64)
+    expression_dirs = model["shapedirs"][:, :, SMPLX_EXPRESSION_COMPONENTS]
+    regressor = model["J_regressor"].astype(np.float64)
+    num_vertices, num_joints = model["weights"].shape
+    skin_vertices, skin_joints = np.nonzero(model["weights"])
+    # Note (Junnan Li): Each joint but the root has 9 pose-corrective components, one per entry of its rotation minus identity, and moves only the vertices near it.
+    pose_dirs = model["posedirs"].reshape(num_vertices, 3, num_joints - 1, 9)
+    pose_joints, pose_vertices = np.nonzero(np.abs(pose_dirs).max(axis=(1, 3)).T)
+    face_vertices = np.flatnonzero(np.abs(expression_dirs).max(axis=(1, 2)))
+    arrays = {
+        "template": template.astype("<f4"),
+        "faces": model["f"].astype("<u4"),
+        "parents": np.concatenate([[-1], model["kintree_table"][0, 1:]]).astype("<i4"),
+        "joints": (regressor @ template).astype("<f4"),
+        "joint_expression_dirs": np.einsum(
+            "jv,vcn->jcn", regressor, expression_dirs
+        ).astype("<f4"),
+        "skin_offsets": np.searchsorted(
+            skin_vertices, np.arange(num_vertices + 1)
+        ).astype("<u4"),
+        "skin_joints": skin_joints.astype("u1"),
+        "skin_weights": model["weights"][skin_vertices, skin_joints].astype("<f4"),
+        "pose_offsets": np.searchsorted(pose_joints, np.arange(num_joints)).astype(
+            "<u4"
+        ),
+        "pose_vertices": pose_vertices.astype("<u4"),
+        "pose_dirs": pose_dirs[pose_vertices, :, pose_joints, :].astype("<f4"),
+        "expression_vertices": face_vertices.astype("<u4"),
+        "expression_dirs": expression_dirs[face_vertices].astype("<f4"),
+    }
+    # Note (Junnan Li): Corrective and expression offsets travel as int16 scaled per row, which halves the download and stays within 1e-5 m of float32.
+    for name in ("pose_dirs", "expression_dirs"):
+        dirs = arrays.pop(name).reshape(
+            len(arrays[name.replace("dirs", "vertices")]), -1
+        )
+        scale = (np.abs(dirs).max(axis=1, keepdims=True) / 32767).astype("<f4")
+        arrays[name] = np.round(dirs / scale).astype("<i2")
+        arrays[f"{name}_scale"] = scale[:, 0]
+    header, chunks, offset = {}, [], 0
+    for name, array in arrays.items():
+        header[name] = {
+            "dtype": array.dtype.name,
+            "shape": list(array.shape),
+            "offset": offset,
+        }
+        data = array.tobytes()
+        chunks.append(data + bytes(-len(data) % 4))
+        offset += len(chunks[-1])
+    header_bytes = json.dumps(header).encode()
+    header_bytes += b" " * (-len(header_bytes) % 4)
+    return b"".join(
+        [np.uint32(len(header_bytes)).astype("<u4").tobytes(), header_bytes, *chunks]
+    )
+
+
+def create_app(
+    api_base: str,
+    model_name: str | None = None,
+    preset_root: Path = DEFAULT_PRESET_ROOT,
+) -> web.Application:
     app = web.Application()
 
     async def prepare(application: web.Application) -> None:
@@ -256,9 +324,7 @@ def create_app(api_base: str, model_name: str | None = None) -> web.Application:
     presets = {}
     for mode in ("audio_duplex", "omni"):
         presets[mode] = []
-        for path in sorted(
-            (ROOT / "assets" / "minicpmo" / "presets" / mode).glob("*.yaml")
-        ):
+        for path in sorted((preset_root / mode).glob("*.yaml")):
             preset = yaml.safe_load(path.read_text())
             reference_path = preset.pop("ref_audio_path", None)
             if reference_path:
@@ -289,8 +355,24 @@ def create_app(api_base: str, model_name: str | None = None) -> web.Application:
         reference = await asyncio.to_thread(load_reference, preset["ref_audio"]["path"])
         return web.json_response({"ref_audio": reference})
 
+    async def smplx_body(request: web.Request) -> web.Response:
+        path = try_to_load_from_cache(SMPLX_REPO, SMPLX_FILE)
+        if not isinstance(path, str):
+            return web.Response(
+                status=404,
+                text=f"no SMPL-X model; run `hf download {SMPLX_REPO} {SMPLX_FILE}` "
+                "(MPI SMPL-X license, non-commercial use only) and reload",
+            )
+        else:
+            return web.Response(
+                body=await asyncio.to_thread(smplx_body_asset, Path(path)),
+                content_type="application/octet-stream",
+                headers={"Cache-Control": "max-age=86400"},
+            )
+
     app.router.add_get("/orb", index)
     app.router.add_get("/api/presets", list_presets)
+    app.router.add_get("/api/smplx_body", smplx_body)
     app.router.add_get("/api/presets/{mode}/{preset_id}/audio", preset_audio)
     if model_name is not None:
 
@@ -318,9 +400,15 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--model-name", default=None)
+    parser.add_argument(
+        "--preset-root",
+        type=Path,
+        default=DEFAULT_PRESET_ROOT,
+        help="directory of <mode>/*.yaml presets, whose first is the page's default",
+    )
     args = parser.parse_args()
     web.run_app(
-        create_app(args.api_base.rstrip("/"), args.model_name),
+        create_app(args.api_base.rstrip("/"), args.model_name, args.preset_root),
         host=args.host,
         port=args.port,
     )

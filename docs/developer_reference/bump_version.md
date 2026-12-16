@@ -24,8 +24,7 @@ image for the tag to a digest; the size of the bump follows from whether
 torch, CUDA or Python moved, not from the SGLang version number.
 
 Omni mirrors these pins in `pyproject.toml`: `sglang`, `torch`,
-`torchvision`, `torchcodec`, `flashinfer_python[cu13]`, `flash-attn-4`,
-`kernels`, `numba`, `transformers`, and `torchaudio` when upstream moves it.
+`torchvision`, `torchcodec`, `flashinfer_python[cu13]`, `kernels`, `numba`, `transformers`, and `torchaudio` when upstream moves it.
 `sglang-kernel` is not pinned by Omni; it comes with the image. Every
 comment that says a pin matches the sglang stack marks a line to revisit.
 
@@ -38,7 +37,7 @@ The other places a version lives:
 | `docker/cpu.Dockerfile` | `SGLANG_IMAGE` (digest of the new tag's `-xeon` manifest) |
 | `docker/xpu.Dockerfile` | `SGLANG_XPU_BRANCH` (the tag); SGLang's XPU manifest pins the `sglang-kernel-xpu` wheel |
 | `pyproject_cpu.toml`, `pyproject_xpu.toml`, `scripts/cpu/install_cpu.sh`, `scripts/xpu/install_xpu.sh` | The verified SGLang tag; the provider pyprojects cannot pin `sglang` because every wheel pulls CUDA torch |
-| `docs/get_started/installation.md`, `docs/get_started/installation_cpu.md`, `docs/get_started/installation_xpu.md`, `docs/basic_usage/tts.md`, `docs/cookbook/*.md`, model READMEs | Version names in install instructions |
+| `docs/get_started/installation.md`, `docs/other_platforms/installation_cpu.md`, `docs/other_platforms/installation_xpu.md`, `docs/basic_usage/tts.md`, `docs/cookbook/*.md`, model READMEs | Version names in install instructions |
 | Comments in `sglang_omni/` | Never name a version; state the invariant the code relies on so the text survives the next bump |
 
 Search the tree for the old versions and the old image digest; the table is
@@ -166,11 +165,9 @@ that upstream no longer builds for its own models is a surface to re-check at
 every bump: its base-class contract moves with the one upstream does build.
 
 **The vendor layer.** `sglang_omni/vendor/sglang/layers.py` patches
-`RMSNorm.forward_cuda`, `models.py` patches `apply_qk_norm`, and
-`flashattention_backend.py` patches `FlashAttentionBackend.__init__` for
-DSpark drafts, installed by the bootstrap only when a DSpark draft is set;
-the module docstrings state what each patch does, and `models.py` and
-`flashattention_backend.py` the condition for removing it. Check that the wrapped upstream body still has the shape the
+`RMSNorm.forward_cuda` and `models.py` patches `apply_qk_norm`; the module
+docstrings state what each patch does, and `models.py` the condition for
+removing it. Check that the wrapped upstream body still has the shape the
 patch assumes (a dispatch rewrite upstream can route around a patched method
 without an error) and that `tests/unit_test/vendor/` still pins it.
 
@@ -292,7 +289,7 @@ that have cost time:
 
 ## The CI image
 
-GPU CI runs inside `hongccc/sglang-omni`, pinned by digest in every
+GPU CI runs inside `zhaochenyang20/sglang-omni`, pinned by digest in every
 workflow. The base image installs its Python with uv, so `/usr/bin/python3`
 is a wrapper for the `/opt/sglang` interpreter; the CI virtualenv is created
 from `/opt/sglang/bin/python3` with system site-packages and
@@ -330,6 +327,13 @@ the workflows. CI on the branch means nothing
 until the workflows point at the new image: on the old one the setup step
 installs the new torch into the virtualenv and nothing after that reflects
 the shipped stack.
+
+Omni CI takes its workflow files from `main`, so the bump's own pull request
+still starts the old image: its setup job stops at the check that Torch and
+FlashInfer come from the image, and every GPU stage is skipped. To run those
+stages on the new image before the merge, push the branch to this repository
+and start Omni CI on it by manual dispatch, with the CI labels in the
+`ci_labels` input. A dispatch reads the branch's workflow files.
 
 When only SGLang and the wheels it pins move (`sglang-kernel`,
 `sgl-deep-gemm`), the image stays. The setup step installs those pins into the
@@ -389,9 +393,11 @@ commits and image digests, sample counts and the profiler attribution for
 any delta outside noise. Measurements and inferences are labeled as what
 they are.
 
-Run CI with `run-all-ci`. A stage without a model label draws its model at
-random, so give each preset its own run on the new image before merge: keep
-`run-all-ci` and add one model label per stage, for example
+Run CI on every H100 model stage with
+`/tag-and-rerun-ci asr tts mps omni full-duplex cascaded`. A stage without a
+model label draws its model at random, so give each preset its own run on the
+new image before merge: keep those stage labels and add one model label per
+stage, for example
 `run-moss-tts-local-transformer-v1.5`, `run-fun-asr-nano-2512` and
 `run-minicpm-o-4.5`. The model labels within a stage are exclusive. The
 CI section of the pull request template lists every label.

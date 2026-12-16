@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import csv
@@ -14,12 +15,23 @@ from typing import Any
 
 import aiohttp
 
-from benchmarks.benchmarker.conditions import sampling_seed_field
-from benchmarks.benchmarker.data import RequestResult
-from benchmarks.benchmarker.runner import SendFn
+from benchmarks.benchmarker.conditions import (
+    fingerprint_fields,
+    sampling_seed_field,
+    warn_if_tail_percentile_is_thin,
+)
+from benchmarks.benchmarker.data import RequestResult, raise_for_status
+from benchmarks.benchmarker.runner import BenchmarkRunner, RunConfig, SendFn
 from benchmarks.benchmarker.utils import get_wav_duration, save_json_results
-from benchmarks.dataset.mmsu import MmsuSample, normalize_text
+from benchmarks.dataset.mmsu import MmsuSample, load_mmsu_samples, normalize_text
 from benchmarks.metrics.accuracy import INDEX_TO_LETTER, extract_answer_letter
+from benchmarks.metrics.mmsu import compute_mmsu_metrics
+from benchmarks.metrics.performance import compute_speed_metrics
+from benchmarks.tasks.asr import (
+    DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
+    compute_text_audio_consistency,
+)
+from benchmarks.tasks.chat_stream import consume_text_chat_stream
 
 DEFAULT_PROMPT = (
     "Listen to the audio and answer the multiple-choice question. "
@@ -175,11 +187,16 @@ def make_mmsu_send_fn(
     temperature: float = 0.0,
     seed: int | None = None,
     save_audio_dir: str | None = None,
+    stream: bool = False,
 ) -> SendFn:
     if modalities is None:
         modalities = ["text"]
 
     audio_mode = "audio" in modalities
+    if stream and audio_mode:
+        raise ValueError("Streaming MMSU supports text output only")
+    else:
+        pass
 
     async def send_fn(
         session: aiohttp.ClientSession,
@@ -196,6 +213,11 @@ def make_mmsu_send_fn(
             seed=seed,
         )
 
+        payload["stream"] = stream
+        if stream:
+            payload["stream_options"] = {"include_usage": True}
+        else:
+            pass
         start_time = time.perf_counter()
         try:
             async with session.post(
@@ -203,8 +225,12 @@ def make_mmsu_send_fn(
                 json=payload,
                 headers={"Content-Type": "application/json"},
             ) as response:
-                response.raise_for_status()
-                response_json = await response.json()
+                await raise_for_status(response, result)
+                if stream:
+                    await consume_text_chat_stream(response, result, start_time)
+                    return result
+                else:
+                    response_json = await response.json()
 
             result = _build_result_from_response(
                 result,
@@ -220,7 +246,7 @@ def make_mmsu_send_fn(
                 result.rtf = elapsed / result.audio_duration_s
             if result.completion_tokens > 0 and elapsed > 0:
                 result.tok_per_s = result.completion_tokens / elapsed
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             result.error = str(exc)
         finally:
             result.latency_s = time.perf_counter() - start_time
@@ -323,3 +349,108 @@ def save_mmsu_results(
             writer.writeheader()
             for result in results:
                 writer.writerow(asdict(result))
+
+
+# note (wilsonzheng0327): the talker CI tests still call this; it leaves when the talker moves onto the benchmark CLI.
+async def run_mmsu_eval(
+    args: argparse.Namespace,
+    *,
+    samples: list[MmsuSample] | None = None,
+    compute_wer: bool = True,
+    stream: bool = False,
+) -> dict:
+    base_url = args.base_url or f"http://{args.host}:{args.port}"
+    api_url = f"{base_url}/v1/chat/completions"
+    modalities = ["text", "audio"] if args.modalities == "text+audio" else ["text"]
+    asr_concurrency = getattr(
+        args, "asr_concurrency", DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
+    )
+
+    if samples is None:
+        samples = load_mmsu_samples(
+            max_samples=args.max_samples,
+            task_names=args.task_names.split(",") if args.task_names else None,
+            categories=args.categories.split(",") if args.categories else None,
+            seed=args.seed,
+            repo_id=args.repo_id,
+        )
+
+    save_audio_dir = None
+    if args.save_audio and args.output_dir:
+        save_audio_dir = os.path.join(args.output_dir, "audio")
+        os.makedirs(save_audio_dir, exist_ok=True)
+
+    send_fn_kwargs = dict(
+        modalities=modalities,
+        max_tokens=args.max_tokens,
+        temperature=args.temperature,
+        seed=args.seed,
+        save_audio_dir=save_audio_dir,
+        stream=stream,
+    )
+    if args.prompt:
+        send_fn_kwargs["prompt"] = args.prompt
+    send_fn = make_mmsu_send_fn(args.model, api_url, **send_fn_kwargs)
+    runner = BenchmarkRunner(
+        RunConfig(
+            max_concurrency=args.max_concurrency,
+            request_rate=args.request_rate,
+            warmup=args.warmup,
+            disable_tqdm=args.disable_tqdm,
+            timeout_s=args.timeout_s,
+        )
+    )
+    request_results = await runner.run(samples, send_fn)
+
+    results = build_mmsu_results(request_results, samples, modalities)
+    metrics = compute_mmsu_metrics(results)
+    speed = compute_speed_metrics(request_results, wall_clock_s=runner.wall_clock_s)
+    warn_if_tail_percentile_is_thin(len(request_results))
+    audio_mode = "audio" in modalities
+    if audio_mode:
+        speed["audio_returned"] = sum(
+            1 for r in request_results if r.audio_duration_s > 0
+        )
+        speed["audio_expected"] = len(request_results)
+
+    output: dict = {
+        "accuracy": metrics,
+        "speed": speed,
+        "per_sample": [asdict(result) for result in results],
+    }
+    wer_results = None
+    if audio_mode and compute_wer:
+        wer_results = compute_text_audio_consistency(
+            request_results,
+            args.lang,
+            args.asr_device,
+            asr_concurrency=asr_concurrency,
+        )
+        output["wer"] = wer_results
+
+    if args.output_dir:
+        save_mmsu_results(
+            results,
+            metrics,
+            {
+                "model": args.model,
+                "base_url": base_url,
+                "modalities": modalities,
+                "stream": stream,
+                "max_samples": args.max_samples,
+                "max_tokens": args.max_tokens,
+                "temperature": args.temperature,
+                "seed": args.seed,
+                "asr_concurrency": asr_concurrency,
+                "warmup": runner.config.effective_warmup,
+                "max_concurrency": args.max_concurrency,
+                "request_rate": args.request_rate,
+                "wall_clock_s": runner.wall_clock_s,
+                **fingerprint_fields(args.fingerprint, base_url),
+            },
+            args.output_dir,
+            speed_metrics=speed,
+            wer_metrics=wer_results,
+        )
+
+    return output

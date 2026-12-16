@@ -27,12 +27,13 @@ from sglang_omni.models.moss_transcribe_diarize.whisper_encoder import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.utils.device import resolve_concrete_device
+from sglang_omni.utils.port_claim import claim_tcp_port
 
 pytestmark = pytest.mark.accelerator
 
 DEVICE = resolve_concrete_device(None, 0)
 DEVICE_MODULE = (
-    torch.get_device_module(DEVICE) if DEVICE.type in ("cuda", "xpu") else None
+    torch.get_device_module(DEVICE) if DEVICE.type in ("cuda", "xpu", "npu") else None
 )
 GRAPH_BACKEND = (
     current_platform.get_device_graph_backend(DEVICE)
@@ -138,7 +139,7 @@ def encoder_bundle():
     """sglang WhisperEncoder built from the MOSS-TD checkpoint. sglang's encoder
     uses TP-parallel layers, so a TP=1 group must exist before construction."""
     if not HAS_DEVICE_GRAPH:
-        pytest.skip("needs CUDA or XPU graph support")
+        pytest.skip("needs CUDA, XPU or NPU graph support")
     else:
         pass
     snaps = glob.glob(CKPT_GLOB)
@@ -148,6 +149,8 @@ def encoder_bundle():
         pass
 
     from sglang.srt.distributed.parallel_state import (
+        destroy_distributed_environment,
+        destroy_model_parallel,
         get_default_distributed_backend,
         init_distributed_environment,
         initialize_model_parallel,
@@ -158,27 +161,29 @@ def encoder_bundle():
     from transformers import AutoConfig
 
     DEVICE_MODULE.set_device(DEVICE)
-    os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
-    os.environ.setdefault("MASTER_PORT", "29551")
 
     audio_config = AutoConfig.from_pretrained(
         snaps[0], trust_remote_code=True
     ).audio_config
     published = get_context().override_server_args()
     published.install()
+    # note (wilsonzheng0327): this group lives in the pytest process, so it claims its own port instead of exporting MASTER_PORT, and is destroyed at teardown so later tests and their subprocesses never meet a port it still holds.
+    owns_world = not torch.distributed.is_initialized()
+    owns_model_parallel = False
     try:
         with get_parallel().override(tp_rank=0, attn_tp_rank=0):
-            if not torch.distributed.is_initialized():
+            if owns_world:
                 init_distributed_environment(
                     world_size=1,
                     rank=0,
                     local_rank=0,
-                    distributed_init_method=f"tcp://127.0.0.1:{os.environ['MASTER_PORT']}",
+                    distributed_init_method=f"tcp://127.0.0.1:{claim_tcp_port()}",
                     backend=get_default_distributed_backend(DEVICE.type),
                 )
             else:
                 pass
-            if not model_parallel_is_initialized():
+            owns_model_parallel = not model_parallel_is_initialized()
+            if owns_model_parallel:
                 initialize_model_parallel()
             else:
                 pass
@@ -195,6 +200,14 @@ def encoder_bundle():
             runner.capture(CHUNK_BUCKETS)
             yield encoder, num_mel_bins, runner
     finally:
+        if owns_model_parallel:
+            destroy_model_parallel()
+        else:
+            pass
+        if owns_world:
+            destroy_distributed_environment()
+        else:
+            pass
         published.restore()
 
 
@@ -233,7 +246,7 @@ def test_graph_bit_identical_to_eager(encoder_bundle, n):
         dtype=torch.bfloat16,
     )
     feat_padded[:n] = feat
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         eager = encoder(feat_padded, pos, None)[:n]
         graphed = runner.run(feat, pos, None)
     assert torch.equal(eager, graphed), (
@@ -256,7 +269,7 @@ def test_over_largest_bucket_falls_back_to_eager(encoder_bundle):
     runner.capture([1, 2])
     feat = make_feat(num_mel_bins, 5)
     pos = make_pos()
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         eager = encoder(feat, pos, None)
         out = runner.run(feat, pos, None)
     assert torch.equal(eager, out)
@@ -297,7 +310,7 @@ def test_capture_failure_falls_back_to_eager(encoder_bundle):
 
     feat = make_feat(num_mel_bins, 2)
     pos = make_pos()
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         eager = encoder(feat, pos, None)
         out = runner.run(feat, pos, None)
     assert torch.equal(eager, out)
@@ -309,7 +322,10 @@ if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v", "-s"]))
 
 
-@pytest.mark.skipif(not HAS_DEVICE_GRAPH, reason="needs device graphs")
+@pytest.mark.skipif(
+    not HAS_DEVICE_GRAPH or DEVICE.type != "cuda",
+    reason="needs CUDA device graphs",
+)
 @pytest.mark.parametrize("chunk_count", [1, 3, 5])
 def test_host_chunks_match_reference_graph_and_keep_consumed_output(
     encoder_bundle: tuple[WhisperEncoder, int, WhisperEncoderCudaGraphRunner],
@@ -348,7 +364,7 @@ def test_packed_encoder_graph_matches_loaded_bf16_encoder(
     torch.manual_seed(415)
     for chunk_count in [1, 2, 9]:
         features = make_feat(num_mel_bins, chunk_count)
-        with current_platform.graph_capture_attention(), torch.no_grad():
+        with torch.no_grad():
             expected = encoder(features, make_pos(), None)
             actual = runner.run(features, make_pos(), None)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -371,7 +387,7 @@ def test_production_audio_embeddings_survive_next_encoder_replay(
     runner.capture([2])
     torch.manual_seed(417)
     features = make_feat(num_mel_bins, 2).cpu()
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         encoded = encoder(features.to(DEVICE), make_pos(), None)
     model = MossTranscribeDiarizeForConditionalGeneration.__new__(
         MossTranscribeDiarizeForConditionalGeneration
@@ -394,7 +410,7 @@ def test_production_audio_embeddings_survive_next_encoder_replay(
             "audio_chunk_mapping": torch.tensor([0, 1]),
         },
     )
-    with current_platform.graph_capture_attention(), torch.no_grad():
+    with torch.no_grad():
         expected = model.get_audio_feature_uncached([audio_item], None)
         model.encoder_graph_runner = runner
         actual = model.get_audio_feature_uncached([audio_item], None)
