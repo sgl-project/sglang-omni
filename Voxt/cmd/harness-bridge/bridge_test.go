@@ -620,7 +620,7 @@ func TestEndsWithTheTerminal(t *testing.T) {
 	if err := os.WriteFile(address, []byte(far.URL), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bridge := exec.Command(os.Args[0], "-address", address, "-dir", t.TempDir(), "-home", t.TempDir(), "-listen", "127.0.0.1:0")
+	bridge := exec.Command(os.Args[0], "-full-access", "-address", address, "-dir", t.TempDir(), "-home", t.TempDir(), "-listen", "127.0.0.1:0")
 	var said strings.Builder
 	bridge.Stderr = &said
 	bridge.Env = append(os.Environ(), asBridge+"="+desktopFixture(t), "SGLANG_TASK_PEM="+testIdentity(t, far))

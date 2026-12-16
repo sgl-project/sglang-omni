@@ -4,7 +4,7 @@
 // this Mac opens no port to the outside, and a task goes on while the two
 // are apart. The page beside it shows the tasks and can stop them.
 //
-//	harness-bridge -address FILE -dir FOLDER -home FOLDER [-review] [-confine] [-backup-dir FOLDER]
+//	harness-bridge -address FILE -dir FOLDER -home FOLDER [-review] [-confine] [-full-access] [-backup-dir FOLDER]
 package main
 
 import (
@@ -39,10 +39,14 @@ func run(roots ...string) {
 	listen := flag.String("listen", "127.0.0.1:8801", "where the page finds the tasks")
 	confine := flag.Bool("confine", false, "restrict access to your home folder while allowing the task folder, dsh home and app")
 	review := flag.Bool("review", false, "read back each task before starting, support parallel conversations and request approvals on the local page")
+	full := flag.Bool("full-access", false, "allow unrestricted, unattended tasks instead of -review or -confine")
 	flag.Parse()
 	if *address == "" || *dir == "" || *home == "" {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if *full == (*review || *confine) {
+		log.Fatal("choose -review, -confine, or both. Use -full-access alone only for unrestricted tasks without confirmation")
 	}
 	if !localReviewAddress(*listen) {
 		log.Fatal("tasks require a local -listen address such as 127.0.0.1:8801")
@@ -57,7 +61,7 @@ func run(roots ...string) {
 	}
 	cfg.BackupDir = *backups
 	cfg.Approve = *review
-	if !*confine && !*review {
+	if *full {
 		log.Print("dsh can read, change and delete all your files, and does not ask first; -confine keeps it in -dir")
 	}
 	log.Print("the conversation a task starts with, and the files dsh reads, are sent to DeepSeek")

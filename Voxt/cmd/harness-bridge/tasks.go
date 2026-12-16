@@ -26,10 +26,9 @@ type tasks struct {
 	talks   map[string]*talk
 	all     map[string]*task
 	order   []string
-	got     map[string]bool // by the Mid of every order that came: were its words taken
-	pending map[string]int  // deliveries awaiting the SDK, including duplicate requests
-	out     chan<- news     // to the server, nil while it is away
-	changed chan struct{}   // closed at a change, for the page
+	pending map[string]int // deliveries awaiting the SDK, including duplicate requests
+	out     chan<- news    // to the server, nil while it is away
+	changed chan struct{}  // closed at a change, for the page
 }
 
 // talk is a conversation.
@@ -39,9 +38,11 @@ type talk struct {
 	next []order // starts that wait for the end of a stop
 	// What dsh was given: the chat up to given, and what was passed on
 	// since, word for word.
-	given int
-	told  []string
-	over  chan struct{}
+	given    int
+	told     []string
+	over     chan struct{}
+	checking bool
+	turn     uint64
 }
 
 // task is one start of the server's.
@@ -60,10 +61,11 @@ type task struct {
 	early   []order // what the user said to it before it began
 	end     *news   // until the server has it
 	acked   time.Time
+	got     map[string]bool // receipts live as long as this task, including reconnects
 }
 
 func newTasks(cfg harness.Config) *tasks {
-	return &tasks{cfg: cfg, talks: map[string]*talk{}, all: map[string]*task{}, got: map[string]bool{}, pending: map[string]int{}, changed: make(chan struct{})}
+	return &tasks{cfg: cfg, talks: map[string]*talk{}, all: map[string]*task{}, pending: map[string]int{}, changed: make(chan struct{})}
 }
 
 // take does what the server orders.
@@ -77,9 +79,11 @@ func (t *tasks) take(o order) {
 	one := t.all[o.ID]
 	queued := one != nil && o.Type != "answer" && slices.ContainsFunc(one.talk.next, o.same)
 	if o.Mid != "" {
-		if was, again := t.got[o.Mid]; again {
-			t.receipt(o.Mid, was)
-			return
+		if one != nil {
+			if was, again := one.got[o.Mid]; again {
+				t.receipt(o, was)
+				return
+			}
 		}
 		t.pending[o.Mid]++
 		if t.pending[o.Mid] > 1 {
@@ -93,11 +97,11 @@ func (t *tasks) take(o order) {
 		case one.pending == nil && one.hears():
 			t.forward(one, o)
 		default:
-			t.receipt(o.Mid, false)
+			t.receipt(o, false)
 		}
 		return
 	}
-	t.receipt(o.Mid, o.Type != "say" && o.Type != "answer")
+	t.receipt(o, o.Type != "say" && o.Type != "answer")
 	switch {
 	case o.Type == "start_review" && one == nil && !t.cfg.Approve:
 		t.send(news{Type: "end", ID: o.ID, State: string(harness.Failed), Text: "这项任务需要屏幕确认。请用 -review 重新启动桥接程序，再交代任务。"})
@@ -129,7 +133,7 @@ func (t *tasks) take(o order) {
 	case o.Type == "stop" && queued:
 		one.talk.next = slices.DeleteFunc(one.talk.next, o.same)
 		for _, early := range one.early {
-			t.receipt(early.Mid, false)
+			t.receipt(early, false)
 		}
 		one.early = nil
 		t.finish(one, string(harness.Stopped), "", "", nil)
@@ -140,11 +144,17 @@ func (t *tasks) take(o order) {
 }
 
 // A retry while delivery is in flight gets the same receipt, never another execution.
-func (t *tasks) receipt(mid string, taken bool) {
+func (t *tasks) receipt(o order, taken bool) {
+	mid := o.Mid
 	if mid == "" {
 		return
 	}
-	t.got[mid] = taken
+	if one := t.all[o.ID]; one != nil {
+		if one.got == nil {
+			one.got = make(map[string]bool)
+		}
+		one.got[mid] = taken
+	}
 	got := news{Type: "got", Mid: mid}
 	if !taken {
 		got.Taken = &taken
@@ -163,12 +173,12 @@ func (t *tasks) forward(one *task, o order) {
 		if ok && o.Type == "say" {
 			one.talk.told = append(one.talk.told, o.Text)
 		}
-		t.receipt(o.Mid, ok)
+		t.receipt(o, ok)
 	}
 	if o.Type == "answer" {
 		t.answer(one, o, done)
 	} else if !one.talk.dsh.Forward(o.Text, done) {
-		t.receipt(o.Mid, false)
+		t.receipt(o, false)
 	}
 }
 
@@ -199,10 +209,9 @@ func (t *tasks) start(o order) {
 		// The conversation before is over. Its dsh goes, unless it works or
 		// the user may be looking at something it runs.
 		for id, old := range t.talks {
-			if old.now == nil && !old.dsh.InUse() {
-				delete(t.talks, id)
-				close(old.over)
-				go old.dsh.Close()
+			if old.now == nil && !old.checking {
+				old.checking = true
+				go t.retire(id, old, old.turn)
 			}
 		}
 		talk = t.open(t.cfg)
@@ -222,6 +231,7 @@ func (t *tasks) start(o order) {
 		}
 		return
 	}
+	talk.turn++
 	if talk.dsh.Snapshot().ID == "" {
 		talk.given, talk.told = -1, nil // a conversation dsh knows nothing of
 	}
@@ -230,6 +240,22 @@ func (t *tasks) start(o order) {
 		return
 	}
 	t.begin(one, o)
+}
+
+// InUse queues work on the session. Keep Stop available while it runs.
+// Even a short turn that has already ended invalidates the old result.
+func (t *tasks) retire(id string, old *talk, turn uint64) {
+	busy := old.dsh.InUse()
+	t.mu.Lock()
+	old.checking = false
+	if busy || t.closed || t.talks[id] != old || old.now != nil || old.turn != turn {
+		t.mu.Unlock()
+		return
+	}
+	delete(t.talks, id)
+	close(old.over)
+	t.mu.Unlock()
+	old.dsh.Close()
 }
 
 func (t *tasks) begin(one *task, o order) {
@@ -372,7 +398,7 @@ func (t *tasks) answer(one *task, o order, done func(bool)) {
 	i := len(one.answers)
 	if i >= len(one.ask.Questions) || o.Question != one.ask.ID+"."+strconv.Itoa(i) ||
 		!slices.ContainsFunc(one.talk.dsh.Snapshot().Asks, func(a harness.Ask) bool { return a.ID == one.ask.ID }) {
-		t.receipt(o.Mid, false)
+		t.receipt(o, false)
 		return
 	}
 	text := o.Text
@@ -383,12 +409,12 @@ func (t *tasks) answer(one *task, o order, done func(bool)) {
 	}
 	one.answers[one.ask.Questions[i].ID] = text
 	if len(one.answers) < len(one.ask.Questions) {
-		t.receipt(o.Mid, true) // saved in the current set of answers
+		t.receipt(o, true) // saved in the current set of answers
 		t.question(one)
 		return
 	}
 	if err := one.talk.dsh.ForwardAnswer(one.ask.ID, maps.Clone(one.answers), done); err != nil {
-		t.receipt(o.Mid, false)
+		t.receipt(o, false)
 	}
 	one.Question, one.Options = "", []string{}
 }

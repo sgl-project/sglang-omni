@@ -641,7 +641,7 @@ Start the bridge in the same terminal. Keep `-confine` enabled. It restricts acc
 "$task_dir/harness-bridge" -confine -address "$task_dir/server-address" -dir "$task_dir/work" -home "$task_dir/home"
 ```
 
-For parallel tasks, add `-review` to the bridge command and keep `-confine`. Use the same revision of the server, bridge and local page.
+For parallel tasks, add `-review` to the bridge command and keep `-confine`. The bridge requires at least one of these options unless you explicitly select `-full-access` alone. That mode lets tasks change or delete files without confirmation. Use the same revision of the server, bridge and local page.
 
 **Terminal 3** — Once the bridge prints `connected`, start the local page.
 
