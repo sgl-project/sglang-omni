@@ -714,12 +714,13 @@ def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
     message: str,
 ) -> None:
     """Each of these otherwise fails deep in startup or silently serves no draft."""
+    platform = CUDAOmniPlatform() if is_cuda else CPUOmniPlatform()
+    monkeypatch.setattr(fun_asr_builder, "current_platform", platform)
     monkeypatch.setattr(
-        fun_asr_builder,
-        "current_platform",
-        CUDAOmniPlatform() if is_cuda else CPUOmniPlatform(),
+        fun_asr_builder, "srt_platforms", SimpleNamespace(current_platform=platform)
     )
     builder = capture_builder(monkeypatch)
+    builder.device = "cuda:0" if is_cuda else "cpu"
     normalized_overrides = build_generation_batch_overrides(
         server_args_overrides=dict(overrides),
         **builder.generation_defaults(dtype="bfloat16"),

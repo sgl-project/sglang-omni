@@ -166,7 +166,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             page_size = overrides.get("page_size")
             if page_size is None:
                 page_size = 1
-            elif not isinstance(page_size, int) or page_size < 1:
+            elif (
+                isinstance(page_size, bool)
+                or not isinstance(page_size, int)
+                or page_size < 1
+            ):
                 raise ValueError(
                     f"page_size must be a positive integer, got {page_size!r}"
                 )

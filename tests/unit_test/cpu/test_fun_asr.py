@@ -232,7 +232,7 @@ def test_cpu_kv_pool_cap_defers_to_a_declared_kv_byte_budget(
     assert "max_total_tokens" not in overrides
 
 
-@pytest.mark.parametrize("page_size", [0, -16, "16", 16.0])
+@pytest.mark.parametrize("page_size", [0, -16, "16", 16.0, True])
 def test_cpu_kv_pool_cap_refuses_an_invalid_page_size(
     monkeypatch: pytest.MonkeyPatch, page_size: object
 ) -> None:

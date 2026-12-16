@@ -80,7 +80,7 @@ The stage's `gpu` value selects a logical device among the visible NPUs; for exa
 
 ### Intel CPU
 
-Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). Audio preprocessing, the audio encoder and the Qwen3 decoder all run on CPU: SGLang selects `intel_amx` attention and falls back to `torch_native` when AMX is unavailable, the encoder runs eager, decode is synchronous, and no DFlash draft is loaded.
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). Audio preprocessing, the audio encoder and the Qwen3 decoder all run on CPU: SGLang selects `intel_amx` attention on x86, the encoder runs eager, decode is synchronous, and no DFlash draft is loaded. On an Intel CPU without AMX, add `--asr.engine.attention_backend torch_native`.
 
 ```bash
 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
