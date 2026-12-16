@@ -24,7 +24,7 @@ from sglang_omni.models.liveavatar.node import (
     frame_size,
     liveavatar_stage,
 )
-from sglang_omni.models.liveavatar.renderer import LiveAvatarRenderer
+from sglang_omni.models.liveavatar.renderer import PRIME_BLOCKS, LiveAvatarRenderer
 from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.session import (
@@ -193,7 +193,9 @@ class Engine:
         return future
 
 
-def live_avatar_renderer(seed: int = SEED) -> tuple[Engine, LiveAvatarRenderer]:
+def live_avatar_renderer(
+    prime_session: bool, seed: int = SEED
+) -> tuple[Engine, LiveAvatarRenderer]:
     engine = Engine()
     settings = EngineSettings(
         picture=np.zeros((64, 64, 3), dtype=np.uint8),
@@ -205,7 +207,7 @@ def live_avatar_renderer(seed: int = SEED) -> tuple[Engine, LiveAvatarRenderer]:
         devices=(0, 1),
         fp8=True,
     )
-    return engine, LiveAvatarRenderer(engine, settings, GEOMETRY)
+    return engine, LiveAvatarRenderer(engine, settings, GEOMETRY, prime_session)
 
 
 def authors_distances(blocks: int, seed: int = SEED) -> list[list[int]]:
@@ -216,13 +218,35 @@ def authors_distances(blocks: int, seed: int = SEED) -> list[list[int]]:
     ]
 
 
-def test_the_seed_option_seeds_the_reference_distances():
-    engine, renderer = live_avatar_renderer(seed=7)
+def test_a_primed_session_sends_its_silent_blocks_before_its_first_chunk():
+    engine, renderer = live_avatar_renderer(prime_session=True)
     state = renderer.prepare_state(SessionSettings()).result()
+    assert state.block == PRIME_BLOCKS
+    assert [block for block, _, _ in engine.jobs] == list(range(PRIME_BLOCKS))
+    assert all(not speech.any() for _, _, speech in engine.jobs)
+    speech = np.full(GEOMETRY.window_samples, 0.5, dtype=np.float32)
+    state, jpegs = renderer.render(state, speech)
+    assert jpegs == [f"b{PRIME_BLOCKS}:{k}".encode() for k in range(12)]
+    assert engine.jobs[-1][0] == PRIME_BLOCKS
+    assert [distances for _, distances, _ in engine.jobs] == authors_distances(
+        PRIME_BLOCKS + 1
+    )
+
+
+def test_an_unprimed_session_renders_its_first_chunk_as_its_first_block():
+    engine, renderer = live_avatar_renderer(prime_session=False)
+    state = renderer.prepare_state(SessionSettings()).result()
+    assert engine.jobs == []
     renderer.render(state, np.zeros(GEOMETRY.window_samples, dtype=np.float32))
+    assert [block for block, _, _ in engine.jobs] == [0]
+
+
+def test_the_seed_option_seeds_the_reference_distances():
+    engine, renderer = live_avatar_renderer(prime_session=True, seed=7)
+    renderer.prepare_state(SessionSettings()).result()
     assert engine.sessions == [SessionJob(image=None, prompt=None, seed=7)]
     assert [distances for _, distances, _ in engine.jobs] == authors_distances(
-        1, seed=7
+        PRIME_BLOCKS, seed=7
     )
     for seed in (-1, MAX_AVATAR_SEED + 1):
         with pytest.raises(ValueError, match="seed"):
@@ -230,7 +254,7 @@ def test_the_seed_option_seeds_the_reference_distances():
 
 
 def test_a_session_renders_from_its_own_avatar_and_the_next_from_the_stages():
-    engine, renderer = live_avatar_renderer()
+    engine, renderer = live_avatar_renderer(prime_session=True)
     picture = io.BytesIO()
     Image.new("RGB", (96, 64), (200, 30, 30)).save(picture, format="PNG")
     own = SessionSettings(image=picture.getvalue(), prompt="A man smiles.", seed=7)
@@ -241,10 +265,10 @@ def test_a_session_renders_from_its_own_avatar_and_the_next_from_the_stages():
         SessionJob(image=own.image, prompt="A man smiles.", seed=7),
         SessionJob(image=None, prompt=None, seed=SEED),
     ]
-    assert engine.epochs == [1, 2]
+    assert engine.epochs == [1] * (PRIME_BLOCKS + 1) + [2] * (PRIME_BLOCKS + 1)
     assert [distances for _, distances, _ in engine.jobs] == authors_distances(
-        1, seed=7
-    ) + authors_distances(1)
+        PRIME_BLOCKS + 1, seed=7
+    ) + authors_distances(PRIME_BLOCKS + 1)
     with Image.open(io.BytesIO(renderer.idle_picture_for(own))) as idle:
         assert idle.size == (64, 64)
         assert idle.getpixel((32, 32))[0] > 150

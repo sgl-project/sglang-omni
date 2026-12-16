@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from sglang_omni.models.liveavatar.engine import (
+    BLOCKS_PER_CLIP,
     EngineSettings,
     LiveAvatarEngine,
     SessionJob,
@@ -46,6 +47,8 @@ JPEG_QUALITY = 80
 SEED = 420
 # Note (Junnan Li): the first warm-up Session is long enough to roll the KV cache and reach the second clip's sink, so every graph compiles before the stage is ready.
 WARMUP_BLOCKS = (12, 3)
+# Note (Junnan Li): the first block of a Session's second clip refills the attention sink and is slow, so a primed Session renders silent blocks through it before its first reply.
+PRIME_BLOCKS = BLOCKS_PER_CLIP + 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -66,11 +69,13 @@ class LiveAvatarRenderer(ChunkRenderer):
         engine: LiveAvatarEngine,
         settings: EngineSettings,
         geometry: ChunkGeometry,
+        prime_session: bool,
     ) -> None:
         self.engine = engine
         self.geometry = geometry
         self.idle_picture = encode_jpeg(settings.picture, settings.jpeg_quality)
         self.settings = settings
+        self.prime_blocks = PRIME_BLOCKS if prime_session else 0
         self.silence = np.zeros(geometry.window_samples, dtype=np.float32)
 
     def submit(
@@ -107,7 +112,9 @@ class LiveAvatarRenderer(ChunkRenderer):
 
     def prepare_state(self, settings: SessionSettings) -> Future[LiveAvatarState]:
         state = self.open_session(settings)
-        # Note (Junnan Li): The engine takes the steps in the order they come, so a Session's first chunk follows its avatar's encoding without waiting on it here.
+        # Note (Junnan Li): The engine takes the steps in the order they come, so a Session's first chunk follows its avatar's encoding and its silent blocks without waiting on them here.
+        for _ in range(self.prime_blocks):
+            state, _ = self.submit(state, self.silence)
         prepared: Future[LiveAvatarState] = Future()
         prepared.set_result(state)
         return prepared
@@ -167,6 +174,7 @@ def create_scheduler(
     tail_ms: float = 0.0,
     input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
     fp8: bool = True,
+    prime_session: bool = True,
     seed: int = SEED,
 ) -> SessionScheduler:
     settings = EngineSettings(
@@ -188,7 +196,7 @@ def create_scheduler(
     start = time.perf_counter()
     engine = LiveAvatarEngine(settings)
     logger.info(f"liveavatar loaded in {time.perf_counter() - start:.0f} s")
-    renderer = LiveAvatarRenderer(engine, settings, geometry)
+    renderer = LiveAvatarRenderer(engine, settings, geometry, prime_session)
     renderer.warm_up()
     scheduler = SessionScheduler(
         SpeechVideoHooks(
