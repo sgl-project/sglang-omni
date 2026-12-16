@@ -343,6 +343,13 @@ EARLIER_QUERY = re.compile(
 )
 
 
+# Repeated question words can specify a quantity or content in one instruction.
+CORRELATIVE_REQUEST = re.compile(
+    r"(?:[甲乙丙丁]表|(?:第一|上一)(?:项任务|项|张表|份报告|份|个任务|个))"
+    r"(?:的)?(?:结果|结论)?(?:有(几行|多少行)\s*就保留\1|是什么\s*就写什么)"
+)
+
+
 def selected_task_words(text: str, parts: object) -> tuple[str, str]:
     """Split this turn into ordered, verbatim task clauses and the question left to answer."""
     if not isinstance(parts, list) or not parts:
@@ -365,6 +372,10 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
             cursor = start + len(quote)
         if any(
             EARLIER_QUERY.match(clause.strip())
+            and (
+                re.search(r"[?？]", quote)
+                or not CORRELATIVE_REQUEST.fullmatch(clause.strip())
+            )
             for clause in re.split(r"[，,。.!！;；?？\n]", quote)
         ):
             return "", ""

@@ -328,6 +328,50 @@ def test_recall_without_question_mark(text, parts, expected):
     assert dialog.selected_task_words(text, parts) == expected
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        "甲表有几行就保留几行。",
+        "销售表有几行就保留几行。",
+        "上一份报告的结论是什么就写什么。",
+        "甲表有多少行 就保留多少行，不要改原件。",
+    ],
+)
+def test_a_complete_conditional_instruction_reaches_the_running_task(words):
+    talk = with_earlier_result().user(words)
+    talk.model(
+        ANSWER.model_copy(
+            update={"arguments": {"kind": "supplement", "task_words": [words]}}
+        )
+    )
+    assert talk.sent == [{"type": "say", "id": "t1", "text": words}]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "甲表有几行",
+        "甲表有几行就",
+        "甲表有几行就保留几行？",
+        "甲表有几行？就保留几行。",
+        "甲表有几行就说一下",
+        "第一项有几行乙表只保留两列。",
+        "上一份报告的结论是什么",
+        "第一项有几行就保留几行第一项呢",
+    ],
+)
+def test_a_question_is_not_a_conditional_instruction(words):
+    assert dialog.selected_task_words(words, [words]) == ("", "")
+
+
+def test_a_conditional_update_keeps_the_whole_instruction():
+    words = "甲表有几行就保留几行。"
+    text = "第一项结果呢？" + words
+    assert dialog.selected_task_words(text, [words]) == (words, "第一项结果呢？")
+    assert dialog.selected_task_words(text, ["就保留几行。"]) == ("", "")
+    assert dialog.selected_task_words(words + "不要改原件。", [words]) == ("", "")
+
+
 def test_recall_after_a_spoken_aside_keeps_the_update_and_all_conditions():
     change = "第二项只保留前两列"
     aside = "对了，第一项有多少行？"
