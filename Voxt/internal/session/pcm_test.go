@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -170,10 +171,14 @@ func TestLongRecordingSpoolsAndCanRetry(t *testing.T) {
 	if stored < pcmSpillAt || tailCapacity >= pcmSpillAt || file == nil {
 		t.Fatalf("before Stop, stored %d bytes with %d bytes of tail capacity", stored, tailCapacity)
 	}
-	if f := file.(*os.File); f.Name() == "" {
+	f := file.(*os.File)
+	if f.Name() == "" {
 		t.Fatal("expected a temporary recording")
-	} else if _, err := os.Stat(f.Name()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the temporary recording still has a directory entry: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if _, err := os.Stat(f.Name()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the temporary recording still has a directory entry: %v", err)
+		}
 	}
 	close(open)
 	h.m.Stop(id)
@@ -197,7 +202,9 @@ func TestLongRecordingSpoolsAndCanRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if runtime.GOOS == "windows" {
+		t.Log("skipping the WAV mode assertion: Windows does not expose Unix permission bits")
+	} else if info.Mode().Perm()&0o077 != 0 {
 		t.Errorf("saved WAV is accessible to other users: %v", info.Mode().Perm())
 	}
 	wav, err := os.ReadFile(wavPath)
@@ -206,6 +213,9 @@ func TestLongRecordingSpoolsAndCanRetry(t *testing.T) {
 	}
 	if _, err := file.ReadAt(make([]byte, 1), 0); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("the spool is still open after publishing the result: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the temporary recording survived closing the spool: %v", err)
 	}
 	if _, _, err := buffer.next(t.Context(), 0); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("read after session disposal: %v", err)

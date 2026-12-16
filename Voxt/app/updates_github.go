@@ -105,9 +105,12 @@ func parseVersion(s string) (version, bool) {
 }
 
 // checksReleases reports whether a build of version v without an update
-// feed checks GitHub's releases: a release or a beta, not a development
-// build.
-func checksReleases(dev bool, v string) bool { return !dev && releaseVersion.MatchString(v) }
+// feed checks GitHub's releases: macOS releases and betas only (the
+// repository's voxt-v* releases ship macOS disk images, not Windows
+// installers).
+func checksReleases(platform string, dev bool, v string) bool {
+	return platform == "darwin" && !dev && releaseVersion.MatchString(v)
+}
 
 // release is a version found: its notes (Markdown) and where to get it.
 type release struct {
