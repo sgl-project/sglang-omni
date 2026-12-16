@@ -194,7 +194,8 @@ func (a *app) rebuildMeetingDetail() {
 		Loading: detail.loading, Answering: detail.busy, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,
 		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
-		ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
+		ReadingFont:    settings.ResolveFont(a.prefs.Appearance.Font),
+		OnNeuralEngine: a.meetingANEOn(),
 		Playback: meetingPlaybackStateInput{
 			Position: detail.playback.pos, Playing: detail.playback.playing, Highlight: detail.playback.highlight,
 		},

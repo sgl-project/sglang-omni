@@ -17,6 +17,8 @@ import (
 
 func modelShown(m models.Model, status models.Status) bool {
 	switch {
+	case m.NeuralEngine(): // listed in Settings → Experimental
+		return false
 	case m.Retired:
 		return status.Installed || status.Downloading || status.Done > 0
 	case m.Borrowed:

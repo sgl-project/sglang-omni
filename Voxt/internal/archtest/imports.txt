@@ -13,6 +13,7 @@ asr core
 asr lang
 asr vad
 asr/aliyun asr
+asr/ane asr
 asr/doubao asr
 asr/gemini asr
 asr/mimo asr

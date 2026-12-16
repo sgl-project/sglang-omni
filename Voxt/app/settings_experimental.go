@@ -12,6 +12,9 @@ import (
 
 type settingsExperimentalLocalUI struct {
 	sessionsOn     bool
+	powerSaving    bool
+	liveOnly       bool
+	aneModel       int
 	sessions       [4]keyRow
 	sessionEditing [4]bool
 }
@@ -58,5 +61,90 @@ func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, ac
 			problemLines(c, slot.Problems)
 		}
 	}
+	powerSavingSettings(c, state.PowerSaving, actions, local)
 	tuningSettings(c, state.Tuning, actions) // settings_tuning_view.go
+}
+
+// powerSavingSettings draws Power-saving meeting mode between two lines: the
+// switch with the chosen model's state under it, the model picker with each
+// model's download and Delete buttons, and Keep the live transcript while the
+// switch is on. The switch turns on only once the chosen model is ready, and
+// is locked during a meeting.
+func powerSavingSettings(c *ui.Context, state powerSavingViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
+	t := c.Theme()
+	ui.Divider(c).Margin(px(t, sp1), 0)
+	powerSavingRows(c, state, actions, local)
+	ui.Divider(c).Margin(px(t, sp1), 0)
+}
+
+func powerSavingRows(c *ui.Context, state powerSavingViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
+	t := c.Theme()
+	settingRowNoteTip(c, "ex-power-saving", i18n.T("Power-saving meeting mode (experimental)"), i18n.T("Meetings are recognised on the Neural Engine with Cohere Transcribe 2, and Nemotron 3 tells the speakers apart. This uses less power than running the speech model on the GPU. The dictionary is not used, so names and terms are recognised less accurately. For a more accurate transcript, choose Reprocess with the speech model in the meeting's ••• menu."), state.Status, func() {
+		if ui.Switch(c.Key("ex-power-saving-switch"), &local.powerSaving).Label(i18n.T("Power-saving meeting mode (experimental)")).Disabled(state.Locked || !state.On && !state.CanTurnOn).Changed() {
+			actions.setMeetingPowerSaving(local.powerSaving)
+		}
+	})
+	if state.Warning != "" {
+		var retry func()
+		if state.CanRetryNeeds {
+			retry = func() {
+				if ui.Button(c.Key("retry"), i18n.T("Try again")).Clicked() {
+					actions.retryMeetingANENeeds()
+				}
+			}
+		}
+		notice(c, "ex-power-saving-warning", noticeWarn, state.Warning, "", retry, nil)
+	}
+	if len(state.Models) == 0 {
+		return
+	}
+	ui.Column(c).Gap(px(t, sp2)).Children(func() {
+		if len(state.Choices) > 1 && ui.Segmented(c.Key("ex-ane-model"), &local.aneModel, state.Choices...).Label(i18n.T("Model")).Disabled(state.ModelLocked).Changed() {
+			actions.setMeetingANEModel(state.Models[local.aneModel].ID)
+		}
+		if state.LockNote != "" {
+			caption(c, state.LockNote)
+		}
+		for _, m := range state.Models {
+			aneModelRow(c, m, actions)
+		}
+		if state.NeedsNote != "" {
+			caption(c, state.NeedsNote)
+		}
+	})
+	if state.On {
+		settingRowNote(c, "ex-live-only", i18n.T("Keep the live transcript"), i18n.T("When a meeting ends, keep the transcript shown during recording. The recording is not transcribed again. Reprocess transcript in the meeting's ••• menu still works."), func() {
+			if ui.Switch(c.Key("ex-live-only-switch"), &local.liveOnly).Label(i18n.T("Keep the live transcript")).Changed() {
+				actions.setMeetingPowerSavingLiveOnly(local.liveOnly)
+			}
+		})
+	}
+}
+
+// aneModelRow shows a model's name, what it is good for, its download
+// state, and Download, Cancel or Delete.
+func aneModelRow(c *ui.Context, m aneModelViewState, actions settingsExperimentalActions) {
+	t := c.Theme()
+	ui.Column(c.Key("ex-ane-" + m.ID)).Gap(px(t, sp1)).Children(func() {
+		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, m.Name).Grow(1)
+			if m.CanDownload && ui.Button(c.Key("download"), i18n.T("Download")).Clicked() {
+				actions.downloadMeetingANE(m.ID)
+			}
+			if m.CanCancel && ghostButton(c.Key("cancel"), i18n.T("Cancel")).Clicked() {
+				actions.cancelMeetingANE(m.ID)
+			}
+			if m.CanDelete && ghostButton(c.Key("delete"), i18n.T("Delete model")).Clicked() {
+				actions.deleteMeetingANE(m.ID)
+			}
+		})
+		caption(c, m.About)
+		caption(c, m.Size)
+		if m.CanCancel {
+			ui.Progress(c, m.Progress)
+		}
+		if m.Error != "" {
+			notice(c, "error", noticeWarn, m.Error, "", nil, nil)
+		}
+	})
 }

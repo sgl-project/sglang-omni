@@ -15,6 +15,7 @@ type voicePass struct {
 	model      *VoiceModel
 	labels     map[int]string
 	liveLabels map[int]string
+	head       int // the system lines a merged meeting kept from its stream, speakers and all
 }
 
 func trackRows(src Source, segs []Segment) []store.MeetingSegment {
@@ -38,7 +39,7 @@ func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previ
 				segs[i].Speaker = id
 			}
 		} else if src == SourceSystem {
-			keepLiveSpeakers(segs, src, previous, speakerNames(mt.Speakers))
+			keepLiveSpeakers(segs[min(v.head, len(segs)):], src, previous, speakerNames(mt.Speakers))
 		}
 		track.Rows = trackRows(src, segs)
 		tracks[toSegmentSource(src)] = track

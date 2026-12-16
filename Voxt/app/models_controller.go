@@ -109,6 +109,7 @@ func (a *app) modelsChanged() {
 		}
 	}
 	a.checkModels()
+	a.meetingANEInstalled() // meeting_ane.go: load the chosen model once installed
 	if a.shownPath() == modelsPath {
 		a.readModelMemory() // models_memory.go: a deleted model was unloaded
 	}

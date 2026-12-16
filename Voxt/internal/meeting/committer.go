@@ -85,6 +85,21 @@ func (c *Committer) Final(text string, now time.Duration) (Segment, bool) {
 	return seg, true
 }
 
+// Piece commits the sentences a stream ended (asr.EventPiece). text holds all
+// sentences so far; the returned line is the new part, over [start, end).
+func (c *Committer) Piece(text string, start, end time.Duration) (Segment, bool) {
+	tail := uncommittedSuffix(text, c.committed)
+	c.committed = text
+	if !strings.HasPrefix(strings.TrimSpace(c.cumulative), strings.TrimSpace(text)) {
+		c.cumulative = text
+	}
+	c.phraseStart = end
+	if tail == "" {
+		return Segment{}, false
+	}
+	return Segment{Text: tail, Start: start, End: end}, true
+}
+
 // uncommittedSuffix is the tail of cumulative that was not committed yet.
 func uncommittedSuffix(cumulative, committed string) string {
 	cumulative = strings.TrimSpace(cumulative)
