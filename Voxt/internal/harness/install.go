@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -43,14 +44,22 @@ func Install(ctx context.Context, applications, previous string, progress func(d
 		SHA512: "PxrlZ99uOaPXKTlGDt2Hb0xnGXb79ZYFcna4rgK8+K00Lgj3Hxj3INFmLFMTvbR3wFNM4P3bX2vMWYhGWEPJSQ==",
 		Size:   DownloadSize,
 	}
+	dir, err := installLocation(applications, previous)
+	if err != nil {
+		return err
+	}
+	return release.install(ctx, dir, previous != "", progress)
+}
+
+func installLocation(applications, previous string) (string, error) {
 	if previous != "" {
 		bundle, ok := strings.CutSuffix(previous, desktopCLI)
 		if !ok || filepath.Base(bundle) != desktopName {
-			return ErrDesktopInvalid
+			return "", ErrDesktopInvalid
 		}
 		applications = filepath.Dir(bundle)
 	}
-	return release.install(ctx, applications, previous != "", progress)
+	return applications, nil
 }
 
 func (release desktopRelease) install(ctx context.Context, applications string, update bool, progress func(done, total int64)) error {
@@ -79,11 +88,20 @@ func (release desktopRelease) install(ctx context.Context, applications string, 
 		}
 		return os.ErrExist
 	}
-	staging, err := os.MkdirTemp(applications, ".dsh-install-*")
+	staging, err := os.MkdirTemp(applications, stagePrefix+"*")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	lock, err := markInstall(staging)
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(staging))
+	}
+	defer lock.Close()
+	defer func() {
+		if err := os.RemoveAll(staging); err != nil {
+			log.Printf("tasks: could not clean installer staging: %v", err)
+		}
+	}()
 	file, err := os.Create(filepath.Join(staging, "desktop.zip"))
 	if err != nil {
 		return err
@@ -97,7 +115,9 @@ func (release desktopRelease) install(ctx context.Context, applications string, 
 		return closeErr
 	}
 	// ditto preserves the signed bundle's symlinks and executable bits.
-	if err := exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", file.Name(), staging).Run(); err != nil {
+	unpack := exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", file.Name(), staging)
+	unpack.ExtraFiles = []*os.File{lock} // Keep the lock if ditto outlives Voxt.
+	if err := unpack.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness/fakedsh"
 )
 
 func TestDesktopInUse(t *testing.T) {
@@ -17,10 +19,11 @@ func TestDesktopInUse(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := exec.Command("/bin/cp", "/bin/sleep", bin).Run(); err != nil {
+	if err := exec.Command("/bin/cp", os.Args[0], bin).Run(); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bin, "30")
+	cmd := exec.Command(bin)
+	cmd.Env = append(os.Environ(), fakedsh.Env+"=served")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
