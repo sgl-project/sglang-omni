@@ -19,9 +19,6 @@ POINT_TAGS = frozenset(
 )
 SPAN_TAGS = frozenset({"laughter", "strong"})
 MARKDOWN_MARKS = ("*", "#", "`")
-SOUND_TAG_RE = re.compile(
-    r"\[(?:laughter|breath|sigh|cough|quick_breath)\]|</?(?:laughter|strong)>"
-)
 CLOSING_BRACKETS = {"[": "]", "<": ">", "(": ")", "（": "）", "【": "】"}
 MAX_TAG_CHARACTERS = 40
 STRONG_END_PATTERN = re.compile(r"[，。！？、,.!?;；:：]")
@@ -130,8 +127,3 @@ def clean_for_speech(text: str, final: bool) -> str:
 def spoken_text(text: str, final: bool) -> str:
     """The thinker text as the talker should say it."""
     return clean_for_speech(speakable_text(text, final), final).lstrip()
-
-
-def strip_sound_tags(text: str) -> str:
-    """Display text: the reply without sound tags."""
-    return SOUND_TAG_RE.sub("", text)

@@ -25,6 +25,8 @@ from sglang_omni.models.sophon_realtime.processing import (
 from sglang_omni.models.sophon_realtime.request_builders import (
     SophonThinkerRequestBuilder,
     SophonThinkerRequestData,
+    SophonThinkerResultAdapter,
+    build_decode_result,
 )
 from sglang_omni.models.sophon_realtime.routing import (
     DECODE,
@@ -231,3 +233,80 @@ def test_a_long_clip_is_cut_into_thirty_second_chunks() -> None:
     assert chunks.features.shape == (2, 128, CHUNK_MEL_FRAMES)
     assert chunks.mel_lengths[0] == CHUNK_MEL_FRAMES
     assert 0 < chunks.mel_lengths[1] < CHUNK_MEL_FRAMES
+
+
+def test_a_turn_question_cut_by_chunked_prefill_reads_its_last_chunk() -> None:
+    """A middle prefill chunk samples at a prompt position, so its logprobs are not the answer."""
+    payload = chat_payload(
+        [{"role": "user", "content": [wav_part(0.8)]}], {"turn_question": True}
+    )
+    request = builder()(payload)
+    runner = SophonThinkerModelRunner.__new__(SophonThinkerModelRunner)
+    logits = torch.full((1, VOCABULARY_SIZE), -30.0)
+    logits[0, ord("B")] = 5.0
+    runner.chunked_request = request.req
+    runner.process_sampling_logits(
+        LogitsProcessorOutput(next_token_logits=logits),
+        [SimpleNamespace(data=request)],
+    )
+    assert request.turn_top_logprobs is None
+    runner.chunked_request = None
+    runner.process_sampling_logits(
+        LogitsProcessorOutput(next_token_logits=logits),
+        [SimpleNamespace(data=request)],
+    )
+    assert request.turn_top_logprobs is not None
+
+
+def test_a_free_reply_takes_the_request_sampling_and_a_turn_question_does_not() -> None:
+    options = {
+        "temperature": 0.7,
+        "top_k": 20,
+        "seed": 11,
+        "stop": ["。"],
+        "stop_token_ids": [5],
+    }
+    messages = [{"role": "user", "content": [wav_part(0.8)]}]
+    sampling = builder()(chat_payload(messages, options)).req.sampling_params
+    assert sampling.temperature == 0.7
+    assert sampling.top_k == 20
+    assert sampling.sampling_seed == 11
+    assert sampling.stop_strs == ["。"]
+    assert set(sampling.stop_token_ids) == {IM_END, 5}
+
+    turn = builder()(chat_payload(messages, {**options, "turn_question": True}))
+    sampling = turn.req.sampling_params
+    # Greedy: SGLang normalizes temperature 0 to top_k 1.
+    assert turn.temperature == 0.0
+    assert sampling.top_k == 1
+    assert sampling.sampling_seed is None
+    assert not sampling.stop_strs
+    assert set(sampling.stop_token_ids) == {IM_END}
+
+
+def test_a_streamed_turn_question_answers_with_its_json() -> None:
+    """The letter alone is not the answer: the result keeps its text, the probabilities, when the client streams."""
+    payload = chat_payload(
+        [{"role": "user", "content": [wav_part(0.8)]}],
+        {"turn_question": True},
+        stream=True,
+    )
+    request = builder()(payload)
+    stream = SophonThinkerResultAdapter(
+        tokenizer=CharacterTokenizer(), speech_pipeline=True
+    ).stream_builder()
+    assert stream("request-0", request, SimpleNamespace(data=ord("B"))) == []
+
+    result = {"text": '{"answer": "B", "probs": null}', "option_order": [0, 1, 2, 3]}
+    decoded = build_decode_result(
+        StagePayload(request_id="request-0", request=payload.request, data=result),
+        is_streaming=True,
+    )
+    assert decoded["text"] == result["text"]
+    reply = build_decode_result(
+        StagePayload(
+            request_id="request-0", request=payload.request, data={"text": "hi"}
+        ),
+        is_streaming=True,
+    )
+    assert "text" not in reply

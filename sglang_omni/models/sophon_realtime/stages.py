@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import torch
+from sglang.srt.hf_transformers import attach_additional_stop_token_ids
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig, AutoTokenizer, WhisperFeatureExtractor
@@ -34,6 +35,8 @@ from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeSche
 
 IM_END = 151645
 MAX_PREFILL_TOKENS = 8192
+# Requests built at once off the scheduler thread: decoding, resampling and mel features of every clip.
+REQUEST_BUILD_WORKERS = 4
 
 
 class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
@@ -67,6 +70,8 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         register_sophon_realtime_hf_config()
         tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir)
+        # The request carries the tokenizer for stop strings, and SGLang's finish check reads this attribute.
+        attach_additional_stop_token_ids(tokenizer)
         config = AutoConfig.from_pretrained(checkpoint_dir)
         self.request_builder = SophonThinkerRequestBuilder(
             tokenizer=tokenizer,
@@ -112,7 +117,10 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         return self.request_builder, self.result_adapter
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[SophonThinkerRequestData]:
-        return {"stream_output_builder": self.result_adapter.stream_builder()}
+        return {
+            "stream_output_builder": self.result_adapter.stream_builder(),
+            "request_build_max_workers": REQUEST_BUILD_WORKERS,
+        }
 
 
 def create_sophon_thinker_executor(

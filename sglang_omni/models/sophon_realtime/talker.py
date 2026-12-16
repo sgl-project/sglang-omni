@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Flash talker of Sophon-Realtime: Qwen3-TTS fed the thinker's reply while it is written.
 
-The thinker's token ids arrive one by one. What is spoken is the reply without markdown, tool calls and asides, re-tokenized; while the thinker writes, the last token is held back because it may still change, and speaking starts once LEAD_TOKENS spoken tokens are ready. Prefill uses the Qwen3-TTS streaming prompt layout, the remaining spoken tokens go to the pending-text queue one per codec frame, and tts_eos follows the last one. A row whose queue is empty while the thinker still writes waits out the decode step, codec EOS is masked meanwhile, and a reply running past FRAMES_PER_TEXT_TOKEN frames per text token is ended.
+The thinker's token ids arrive one by one. What is spoken is the reply without markdown, tool calls and asides, tokenized from where the queued tokens end; while the thinker writes, the last token is held back because it may still change, and speaking starts once LEAD_TOKENS spoken tokens are ready. Prefill uses the Qwen3-TTS streaming prompt layout, the remaining spoken tokens go to the pending-text queue one per codec frame, and tts_eos follows the last one. A row whose queue is empty while the thinker still writes waits out the decode step, codec EOS is masked meanwhile, and a reply running past FRAMES_PER_TEXT_TOKEN frames per text token is ended.
 
 A voice is voices/<name>.pt (an x-vector) or a 1 to 15 s voices/<name>.wav or .flac clip, looked up as <voice>_<language> before <voice>.
 """
@@ -20,7 +20,6 @@ import soundfile
 import torch
 from scipy.signal import resample_poly
 from sglang.srt.managers.schedule_batch import Req
-from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.models.qwen3_tts.prompt_frontend import Qwen3TTSPromptFrontend
@@ -28,6 +27,7 @@ from sglang_omni.models.qwen3_tts.request_builders import (
     Qwen3TTSPreprocessingContext,
     Qwen3TTSSGLangRequestData,
     apply_sglang_qwen3_tts_result,
+    build_qwen3_tts_sampling,
     get_qwen3_tts_preprocessing_context,
 )
 from sglang_omni.models.qwen3_tts.sglang_model import Qwen3TTSTalker
@@ -89,23 +89,33 @@ class SpokenTokens:
 
     tokenizer: PreTrainedTokenizerBase
 
-    def __call__(self, reply_ids: list[int], final: bool) -> list[int]:
-        text = spoken_text(
+    def text(self, reply_ids: list[int], final: bool) -> str:
+        return spoken_text(
             self.tokenizer.decode(reply_ids, skip_special_tokens=True), final
         )
-        if not text:
-            return []
+
+    def tokens_from(self, text: str, start: int, final: bool) -> tuple[list[int], int]:
+        """Token ids of text[start:] and the end of the text they cover; while the thinker writes, the last token is held back since it may still change."""
+        encoding = self.tokenizer(
+            text[start:], add_special_tokens=False, return_offsets_mapping=True
+        )
+        token_ids = list(encoding.input_ids)
+        if final:
+            return token_ids, len(text)
+        elif len(token_ids) < 2:
+            return [], start
         else:
-            token_ids = list(self.tokenizer(text, add_special_tokens=False).input_ids)
-            # The last token may still change while the thinker writes.
-            return token_ids if final else token_ids[:-1]
+            return token_ids[:-1], start + int(encoding.offset_mapping[-2][1])
+
+    def __call__(self, reply_ids: list[int], final: bool) -> list[int]:
+        return self.tokens_from(self.text(reply_ids, final), 0, final)[0]
 
 
 def talker_params(payload: StagePayload) -> dict[str, object]:
-    """The talker's stage parameters; of the request's own fields only the voice applies, since its sampling is the reply text's."""
+    """The talker's stage parameters; of the request's own fields only the voice and seed apply, since its sampling is the reply text's."""
     params: dict[str, object] = {
         name: payload.request.params[name]
-        for name in ("voice", "speaker")
+        for name in ("voice", "speaker", "seed")
         if name in payload.request.params
     }
     stage_params = payload.request.params.get("stage_params")
@@ -120,8 +130,9 @@ def talker_params(payload: StagePayload) -> dict[str, object]:
 class SophonFlashTalkerRequestData(Qwen3TTSSGLangRequestData):
     # The thinker's reply so far
     reply_token_ids: list[int] = field(default_factory=list)
-    # Spoken tokens queued so far
+    # Spoken tokens queued so far, and the spoken text they cover
     spoken_tokens_queued: int = 0
+    spoken_text_queued: str = ""
     force_eos: bool = False
 
 
@@ -238,14 +249,23 @@ class SophonFlashTalkerBuilder:
             rows = model.text_projection(model.get_text_embeddings()(token_tensor))
         return rows.squeeze(0).to(dtype=model.model.codec_embedding.weight.dtype)
 
-    def sampling(self, params: dict[str, object]) -> dict[str, object]:
-        """The checkpoint's generation config with the request's sampling options on top."""
-        request_options = {
+    @staticmethod
+    def request_sampling_options(params: dict[str, object]) -> dict[str, object]:
+        return {
             name: params[name]
-            for name in ("temperature", "top_k", "top_p", "repetition_penalty", "seed")
+            for name in (
+                "temperature",
+                "top_k",
+                "top_p",
+                "repetition_penalty",
+                "do_sample",
+                "subtalker_dosample",
+                "subtalker_temperature",
+                "subtalker_top_k",
+                "subtalker_top_p",
+            )
             if name in params
         }
-        return {**self.generation_defaults, **request_options}
 
     def __call__(self, payload: StagePayload) -> SophonFlashTalkerRequestData:
         context = self.context
@@ -253,7 +273,8 @@ class SophonFlashTalkerBuilder:
         params = talker_params(payload)
         reply_ids = reply_token_ids(list(payload.prefetched_chunks or []))
         is_reply_done = bool(payload.prefetched_stream_done)
-        spoken_ids = self.spoken(reply_ids, final=is_reply_done)
+        text = self.spoken.text(reply_ids, final=is_reply_done)
+        spoken_ids, spoken_end = self.spoken.tokens_from(text, 0, final=is_reply_done)
         if not spoken_ids:
             raise ValueError("Sophon-Realtime talker started without spoken text")
         else:
@@ -294,29 +315,22 @@ class SophonFlashTalkerBuilder:
         )
         input_ids = context.prompt_row_cache_keys.key_ids(prompt_rows)
 
-        generation = self.sampling(params)
-        do_sample = bool(generation.get("do_sample", True))
-        temperature = float(generation.get("temperature", 0.9)) if do_sample else 0.0
+        request_options = self.request_sampling_options(params)
         codec_eos = int(model.config.codec_eos_token_id)
         vocabulary_size = int(model.config.vocab_size)
-        sampling = SamplingParams(
+        sampling = build_qwen3_tts_sampling(
+            {**self.generation_defaults, **request_options},
+            seed=None if params.get("seed") is None else int(params["seed"]),
+            request_generation_kwargs=request_options,
             max_new_tokens=MAX_NEW_FRAMES,
-            temperature=temperature,
-            top_p=float(generation.get("top_p", 1.0)),
-            top_k=int(generation.get("top_k", 50)),
-            repetition_penalty=float(generation.get("repetition_penalty", 1.05)),
-            stop_token_ids=[codec_eos],
-            sampling_seed=(
-                None if generation.get("seed") is None else int(generation["seed"])
-            ),
+            codec_eos_token_id=codec_eos,
+            vocab_size=vocabulary_size,
         )
-        sampling.normalize(None)
-        sampling.verify(vocabulary_size)
         scheduler_request = Req(
             rid=payload.request_id,
             origin_input_text="",
             origin_input_ids=input_ids,
-            sampling_params=sampling,
+            sampling_params=sampling.params,
             eos_token_ids={codec_eos},
             vocab_size=vocabulary_size,
             extra_key=PROMPT_CACHE_KEY,
@@ -331,16 +345,18 @@ class SophonFlashTalkerBuilder:
             input_ids=torch.tensor(input_ids, dtype=torch.long),
             attention_mask=attention_mask.detach(),
             max_new_tokens=MAX_NEW_FRAMES,
-            temperature=temperature,
+            temperature=sampling.temperature,
             output_ids=scheduler_request.output_ids,
             req=scheduler_request,
             speech_input_tokens=len(spoken_ids),
             prompt_input_embeds=prompt_rows,
             prefill_input_embeds=prompt_rows,
-            subtalker_dosample=bool(generation.get("subtalker_dosample", True)),
-            subtalker_temperature=float(generation.get("subtalker_temperature", 0.9)),
-            subtalker_top_p=float(generation.get("subtalker_top_p", 1.0)),
-            subtalker_top_k=int(generation.get("subtalker_top_k", 50)),
+            semantic_sampling_seed=sampling.semantic_sampling_seed,
+            subtalker_dosample=sampling.subtalker.do_sample,
+            subtalker_temperature=sampling.subtalker.temperature,
+            subtalker_top_p=sampling.subtalker.top_p,
+            subtalker_top_k=sampling.subtalker.top_k,
+            subtalker_sampling_seed=sampling.subtalker_sampling_seed,
             stream_codec_output=True,
             suppress_bootstrap_silence=False,
             # An x-vector voice starts cold.
@@ -348,6 +364,7 @@ class SophonFlashTalkerBuilder:
             engine_start_s=time.perf_counter(),
             reply_token_ids=reply_ids,
             spoken_tokens_queued=len(spoken_ids),
+            spoken_text_queued=text[:spoken_end],
         )
         data.pending_text_queue = PendingTextTensorQueue()
         data.tts_pad_embed = context.prompt_constants.feedback_pad_embed
@@ -370,11 +387,21 @@ class SophonFlashTalkerBuilder:
     def queue_ready_tokens(
         self, data: SophonFlashTalkerRequestData, final: bool
     ) -> None:
-        spoken_ids = self.spoken(data.reply_token_ids, final)
-        if len(spoken_ids) > data.spoken_tokens_queued:
-            new_ids = spoken_ids[data.spoken_tokens_queued :]
+        """Queue the spoken text not queued yet, tokenized from where the queued tokens end, so every character is spoken once however re-tokenizing the whole text would merge."""
+        text = self.spoken.text(data.reply_token_ids, final)
+        if not text.startswith(data.spoken_text_queued):
+            logger.warning(
+                f"spoken text of {data.req.rid} no longer starts with what was queued"
+            )
+        else:
+            pass
+        new_ids, end = self.spoken.tokens_from(
+            text, len(data.spoken_text_queued), final
+        )
+        if new_ids:
             queue_text_rows(data, self.text_rows(new_ids))
-            data.spoken_tokens_queued = len(spoken_ids)
+            data.spoken_tokens_queued += len(new_ids)
+            data.spoken_text_queued = text[:end]
         else:
             pass
 
