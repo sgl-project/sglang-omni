@@ -11,6 +11,11 @@ func (local *settingsStorageLocalUI) clearTransferPassword() {
 
 func transferSettings(c *ui.Context, s *settingsTransferViewState, actions settingsTransferActions, local *settingsStorageLocalUI) {
 	t := c.Theme()
+	// Entering a review (including undo) can hide a partially typed file
+	// password without submitting it. Do not restore it on the next visit.
+	if s == nil || !s.Expanded || s.Review || s.RetryStop {
+		local.clearTransferPassword()
+	}
 	if s == nil || !s.Expanded {
 		note := i18n.T("Move settings between computers. Recordings, history and keys stay on each device.")
 		if s != nil && s.Status != "" {
@@ -28,8 +33,9 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 		actions.manageTransfer(settingsTransferIntent{Op: op, Key: key, Value: value})
 	}
 	withPassword := func(op string) {
-		actions.manageTransfer(settingsTransferIntent{Op: op, Password: local.transferPassword})
+		password := local.transferPassword
 		local.clearTransferPassword()
+		actions.manageTransfer(settingsTransferIntent{Op: op, Password: password})
 	}
 	ui.Row(c).AlignItems(ui.Center).Gap(px(t, sp2)).Children(func() {
 		if s.Busy {
@@ -107,7 +113,14 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 			withPassword("enable")
 		}
 		if ui.Button(c.Key("xf-sync"), i18n.T("Review sync")).Disabled(s.Busy || s.Folder == "" || !s.Selected).Clicked() {
-			withPassword("sync")
+			if s.Enabled {
+				// The active pairing already has a credential. Never send an
+				// unrelated password typed for a one-time file to the watcher.
+				local.clearTransferPassword()
+				send("sync", "", "")
+			} else {
+				withPassword("sync")
+			}
 		}
 		if ui.Button(c.Key("xf-history"), i18n.T("Version history")).Disabled(s.Busy).Clicked() {
 			send("history", "", "")

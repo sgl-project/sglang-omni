@@ -202,7 +202,7 @@ func (host *meetingDemoHost) cancelStorageModelMove()   { host.record("cancelSto
 func (host *meetingDemoHost) resetLook()                { host.record("resetLook") }
 func (host *meetingDemoHost) resetSettings()            { host.record("resetSettings") }
 func (host *meetingDemoHost) manageTransfer(in settingsTransferIntent) {
-	host.record("manageTransfer %s %s", in.Op, in.Key)
+	host.record("manageTransfer %s", in.Op)
 }
 func (host *meetingDemoHost) exportLibrary() { host.record("exportLibrary") }
 func (host *meetingDemoHost) importLibrary() { host.record("importLibrary") }

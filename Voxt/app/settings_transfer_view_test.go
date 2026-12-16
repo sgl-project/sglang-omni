@@ -56,6 +56,7 @@ func TestSettingsTransferPanel(t *testing.T) {
 	if host.calls[0].Password != "" {
 		t.Fatal("unexpected password on legacy import")
 	}
+	local.transferPassword = "unused-before-undo"
 	expect("Review undo", "restore", "undo-1")
 	s.Review = true
 	s.Confirm = "Apply settings"
@@ -64,6 +65,9 @@ func TestSettingsTransferPanel(t *testing.T) {
 	}}
 	if !has(tt, "On this device · Original") || !has(tt, "Incoming · Replacement") {
 		t.Fatal("review needs both values")
+	}
+	if local.transferPassword != "" {
+		t.Fatal("the password field is hidden during review, discard unused input")
 	}
 	expect("Keep local", "local", "rewrite")
 	expect("Use incoming", "remote", "rewrite")
@@ -75,17 +79,36 @@ func TestSettingsTransferPanel(t *testing.T) {
 	expect("保留本机", "local", "rewrite")
 	s.Review = false
 	expect("预览撤销", "restore", "undo-1")
+	local.transferPassword = "unused-before-retry"
 	s.RetryStop = true
 	if has(tt, "预览撤销") {
 		t.Fatal("retrying stop must take precedence over other operations")
 	}
 	expect("重试关闭同步", "stop", "")
+	if local.transferPassword != "" {
+		t.Fatal("retry kept a password that was never submitted")
+	}
 	i18n.SetLocale("en")
 	s.RetryStop, s.Enabled = false, true
+	local.transferPassword = "unrelated-file-password"
+	expect("Review sync", "sync", "")
+	if host.calls[0].Password != "" || local.transferPassword != "" {
+		t.Fatal("an active sync must use its saved credential")
+	}
 	expect("Turn off sync", "stop", "")
 	local.transferPassword = "clear-on-close"
 	expect("Close", "close", "")
 	if local.transferPassword != "" {
 		t.Fatal("password retained on close")
+	}
+}
+
+func TestSettingsTransferDemoPrivacy(t *testing.T) {
+	var h meetingDemoHost
+	h.manageTransfer(settingsTransferIntent{
+		Op: "approve", Key: "private-rule", Value: "private-service", Password: "synthetic-pass",
+	})
+	if len(h.calls) != 1 || h.calls[0] != "manageTransfer approve" {
+		t.Fatal("log only the operation, never a device, rule, address or password")
 	}
 }
