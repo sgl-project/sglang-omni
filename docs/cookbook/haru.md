@@ -76,7 +76,7 @@ Clients connect to `ws://localhost:8000/v1/realtime` using the shared [Native Fu
 ```
 
 2. Wait for `session.updated`. The server prefills the prompt before sending `session.updated`. With `speak_first: true`, the server emits frame 0 immediately after `session.updated`, before any caller audio.
-3. Stream **24 kHz mono PCM16** caller audio in `input_audio_buffer.append` (`audio` as base64 PCM16, with contiguous `sglang.seq` starting at `0`). Haru processes each 3,200-sample (133 ms) frame as it arrives and returns 24 kHz mono PCM16 frames in `response.output_audio.delta` together with text in `response.output_text.delta` (or `response.output_audio_transcript.delta` when `output_modalities` is `["audio"]`). `sglang.unit.done` acknowledges each 400 ms wire unit (three frames). Sending `response.cancel` ends the current response (`response.done` with status `cancelled`), and the next input frame continues the same session under a new response.
+3. Stream **24 kHz mono PCM16** caller audio in `input_audio_buffer.append` (`audio` as base64 PCM16, with contiguous `sglang.seq` starting at `0`). Haru processes each 3,200-sample (133 ms) frame as it arrives and returns 24 kHz mono PCM16 frames in `response.output_audio.delta` together with text in `response.output_text.delta` (or `response.output_audio_transcript.delta` when `output_modalities` is `["audio"]`). `sglang.unit.done` acknowledges each 400 ms wire unit (three frames). Once Haru's audio has been quiet for 2 s after it spoke, the server ends the response (`response.done` with status `completed` and reason `pause`) and the next frame starts a new one, so each of Haru's turns gets its own response. The audio stream does not pause between responses, so a client keeps playing the audio it has buffered when a response ends on `pause`. Sending `response.cancel` ends the current response (`response.done` with status `cancelled`), and the next input frame continues the same session under a new response.
 4. When input ends, send `sglang.input_audio.end` (any trailing partial unit is padded with silence), wait for `sglang.input_audio.drained`, then send `session.close`.
 
 To talk to the server in a browser, start the realtime playground:
@@ -85,7 +85,7 @@ To talk to the server in a browser, start the realtime playground:
 python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 ```
 
-Open <http://localhost:8080> and click **Start talking**. Open the page through `localhost`, or the browser will not grant microphone access. Pass `--preset-root playground/realtime/assets/haru/presets` to load the bundled Chinese character-card preset, or build a character card using `render_card` in the [official Haru repository](https://github.com/higurashi-ai/Haru).
+Open <http://localhost:8080> and click **Start talking**. Open the page through `localhost`, or the browser will not grant microphone access. Pass `--preset-root playground/realtime/assets/haru/presets` to load the bundled Chinese preset: the official Chinese character card, with MiniCPM-o's Chinese reference clip as the voice. To write another card, use `render_card` in the [official Haru repository](https://github.com/higurashi-ai/Haru). Pair a card with a voice reference in the same language: on Haru-122B, 2 of 32 calls with a short Chinese card and an English reference returned text without audio, and none with the official card and a Chinese reference.
 
 ## Common options
 

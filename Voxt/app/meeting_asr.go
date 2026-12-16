@@ -49,11 +49,12 @@ func (a *app) meetingMTDInstalled() bool {
 
 // meetingMTDReady says whether meetingDiarizer would give MOSS, without
 // loading it: speaker labels on (settings.Meeting.Speakers), installed,
-// and the meeting's language one MTD knows. Off by default: with MTD the
-// system track waits for the meeting to end, so the summary came about a
-// minute later, and recognition made more errors.
+// and the meeting's language one MTD knows; never on the Neural Engine
+// (meeting_ane.go). Off by default: with MTD the system track waits for the
+// meeting to end, so the summary came about a minute later, and
+// recognition made more errors.
 func (a *app) meetingMTDReady() bool {
-	if !a.prefs.Features.Meeting.Speakers || !a.meetingMTDInstalled() {
+	if a.meetingANE() != nil || !a.prefs.Features.Meeting.Speakers || !a.meetingMTDInstalled() {
 		return false
 	}
 	// MTD knows only zh and en: a meeting in another language keeps the
@@ -117,6 +118,9 @@ func (a *app) meetingLang() string {
 }
 
 func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.TrackASR, error) {
+	if e := a.meetingANE(); e != nil && ctx.Value(speechModelPass{}) == nil {
+		return a.meetingANEASR(e), nil
+	}
 	id := strings.TrimSpace(a.prefs.Features.Meeting.ASR)
 	if id == "" {
 		// Automatic follows the features' rule (session_link.go's
@@ -154,6 +158,11 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 		}
 	}
 	ta.Script = meetingScript(a.prefs, i18n.Locale(), readingLanguages())
+	if caps.Stream && a.liveMeetingSpeakers(meetingModeFrom(a.prefs.Features.Meeting)) {
+		// Meeting finalization owns the full pass. Stream shutdown drains
+		// live words instead of re-decoding an entire meeting at each pause.
+		ta.StreamReq.LiveResult = true
+	}
 	if ft, ok := p.(asr.FileTranscriber); ok && caps.File {
 		ta.File = ft
 	}
@@ -181,4 +190,13 @@ func meetingScript(s settings.Settings, locale string, reads []string) string {
 		main = "zh"
 	}
 	return lang.ChineseScript(main, append(slices.Clip(reads), locale))
+}
+
+// Live voice labels have their own audio-only model and do not replace ASR.
+func (a *app) liveMeetingSpeakers(mode meeting.Mode) bool {
+	return mode.Diarize() && a.prefs.Features.Meeting.LiveSpeakers && a.meetingSpeakerReady()
+}
+
+func (a *app) meetingSpeakerReady() bool {
+	return a.models != nil && a.models.Installed(models.SpeakerDiarization)
 }

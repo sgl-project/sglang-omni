@@ -145,14 +145,14 @@ _NORMALIZE_CACHE = StageOutputCache(max_size=256, cache_device="cpu")
 _NORMALIZE_CACHE_LOCK = threading.Lock()
 
 
-# Set once by the preprocessing stage from its ``tts_norm_cache_dir`` factory arg
+# Set once by the preprocessing stage from its tts_norm_cache_dir factory arg
 # (None -> the per-user default below). Module-level to match the lazy normalizer
 # singleton, which is built on the first request after the stage is constructed.
 _TTS_NORM_CACHE_ROOT: str | None = None
 
 
 def configure_tts_norm_cache_root(path: str | None) -> None:
-    """Configure the NeMo normalizer cache dir (preprocessing ``tts_norm_cache_dir``)."""
+    """Configure the NeMo normalizer cache dir (preprocessing tts_norm_cache_dir)."""
     global _TTS_NORM_CACHE_ROOT
     _TTS_NORM_CACHE_ROOT = path or None
 
@@ -269,7 +269,7 @@ class TTSTextNormalizer:
 
 
 def get_normalizer():
-    """Lazily build the NeMo normalizer; ``None`` if its heavy deps are missing."""
+    """Lazily build the NeMo normalizer; None if its heavy deps are missing."""
     global _NORMALIZER
     if _NORMALIZER is not None:
         return _NORMALIZER
@@ -289,10 +289,10 @@ def get_normalizer():
 
 
 def normalize_text(text: str, language: str | None) -> str:
-    """Written->spoken normalization; returns ``text`` unchanged on any issue.
+    """Written->spoken normalization; returns text unchanged on any issue.
 
-    Gated by the preprocessing stage's ``tts_norm`` factory arg (via
-    ``build_prompt_rows(normalize=...)``); not called at all when disabled.
+    Gated by the preprocessing stage's tts_norm factory arg (via
+    build_prompt_rows(normalize=...)); not called at all when disabled.
     """
     # note (luojiaxuan): Auto and languages without a NeMo package intentionally
     # bypass normalization so model-side language inference still receives raw text.
@@ -398,7 +398,7 @@ def text_rows(
 
 
 def shear(x: torch.Tensor, pad: int) -> torch.Tensor:
-    """Apply the codebook delay pattern: column ``c`` is shifted down by ``c``."""
+    """Apply the codebook delay pattern: column c is shifted down by c."""
     T, C = x.shape
     padded = x.new_full((C - 1 + T, C), pad)
     padded[C - 1 :] = x
@@ -411,7 +411,7 @@ def shear(x: torch.Tensor, pad: int) -> torch.Tensor:
 
 
 def silence_prompt_tokens() -> torch.Tensor:
-    """Sheared 0.2s silence prompt as ``[T, FRAME_WIDTH]`` int32 rows."""
+    """Sheared 0.2s silence prompt as [T, FRAME_WIDTH] int32 rows."""
     silence = torch.tensor(_SILENCE_TOKENS_0_2S, dtype=torch.int32)
     sheared = shear(silence[:, :N_CODEBOOKS], AUDIO_PAD_ID)
     text_col = torch.full((sheared.shape[0], 1), TEXT_VOCAB, dtype=torch.int32)
@@ -423,7 +423,7 @@ def make_speaker_slot(
     dtype: torch.dtype = torch.int32,
     device: torch.device | str | None = None,
 ) -> torch.Tensor:
-    """One speaker-slot row ``[1, FRAME_WIDTH]``: audio cols 1025, text col 519."""
+    """One speaker-slot row [1, FRAME_WIDTH]: audio cols 1025, text col 519."""
     slot = torch.full((1, FRAME_WIDTH), AUDIO_PAD_ID, dtype=dtype, device=device)
     slot[:, N_CODEBOOKS] = TEXT_VOCAB
     return slot
@@ -437,7 +437,7 @@ def build_prompt_rows(
     quality_buckets=None,
     normalize: bool = True,
 ) -> torch.Tensor:
-    """Build the TTS prompt rows for ``text`` as a ``[T, FRAME_WIDTH]`` int32 tensor.
+    """Build the TTS prompt rows for text as a [T, FRAME_WIDTH] int32 tensor.
 
     Normalize -> byte-tokenize -> prepend conditioning rows -> append silence.
     """

@@ -46,6 +46,7 @@ from sglang_omni.serve.protocol import (
 )
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
+from sglang_omni.serve.speech_streaming import SpeechAudioStream
 from sglang_omni.serve.speech_to_text import complete_speech_to_text_request
 from sglang_omni.serve.transcriptions import (
     _first_transcription_chunk,
@@ -1971,6 +1972,28 @@ def test_speech_outcome_identity_is_independent_of_reused_correlation_ids() -> N
         assert outcome.json()["request_id"] == outcome_id
         assert outcome.json()["finish_reason"] == "length"
     assert len(outcome_ids) == 2
+
+
+def test_speech_stream_keeps_pcm16_samples_and_only_appends_the_terminal_tail() -> None:
+    stream = SpeechAudioStream(output_sample_rate=None, speed=1.0)
+    prefix = struct.pack("<hhh", -32768, 1, 32767)
+    middle = struct.pack("<hh", 0, -1)
+    tail = struct.pack("<h", 12345)
+    for packet in (prefix, middle):
+        assert stream.push(GenerateChunk(request_id="r", audio_data=packet)) == packet
+    terminal = GenerateChunk(
+        request_id="r", audio_data=prefix + middle + tail, finish_reason="stop"
+    )
+    assert stream.push(terminal) == tail
+    assert stream.emitted_samples == 6
+    assert stream.push(terminal) is None
+    assert stream.finish() is None
+
+
+def test_speech_stream_rejects_an_incomplete_pcm16_sample() -> None:
+    stream = SpeechAudioStream(output_sample_rate=None, speed=1.0)
+    with pytest.raises(ValueError, match="Incomplete PCM16"):
+        stream.push(GenerateChunk(request_id="r", audio_data=b"\x01"))
 
 
 def test_speech_stream_headers_use_chunk_sample_rate() -> None:

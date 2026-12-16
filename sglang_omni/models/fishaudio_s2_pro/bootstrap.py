@@ -27,13 +27,13 @@ def rematerialize_audio_decoder_buffers(
 ) -> None:
     """Recompute the audio decoder's non-persistent computed buffers.
 
-    Note:(Chenchen Hong) ``freqs_cis`` and ``codebook_offsets`` are registered
-    with ``persistent=False`` and computed in ``__init__``, so they are absent
+    Note:(Chenchen Hong) freqs_cis and codebook_offsets are registered
+    with persistent=False and computed in __init__, so they are absent
     from the checkpoint. Under transformers 5.6's meta / low-cpu-mem
-    ``from_pretrained`` they survive load as uninitialized memory; ``.to(device)``
+    from_pretrained they survive load as uninitialized memory; .to(device)
     then materializes garbage indices that overflow the codebook embedding and
     trigger a CUDA device-side assert during graph capture. Recompute them from
-    the decoder config on the real device, mirroring ``__init__`` exactly.
+    the decoder config on the real device, mirroring __init__ exactly.
     """
     from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic.utils import (
         precompute_freqs_cis,
@@ -148,7 +148,7 @@ def load_audio_decoder(
     codebook_size = int(config.audio_decoder_config.vocab_size)
 
     device_type = str(device).split(":")[0]
-    if device_type in ("cuda", "npu"):
+    if device_type in ("cuda", "npu", "xpu"):
         try:
             torch.get_device_module(device).empty_cache()
         except (AttributeError, ModuleNotFoundError, RuntimeError) as exc:

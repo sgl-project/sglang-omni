@@ -47,7 +47,8 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 			host.settingsForm.strictShortcuts, host.settingsForm.returnFinishes = shortcuts.StrictShortcuts, shortcuts.ReturnFinishes
 		}
 		if experimental := state.Experimental; experimental != nil {
-			host.settingsForm.sessionsOn = experimental.SessionsOn
+			host.settingsForm.sessionsOn, host.settingsForm.powerSaving = experimental.SessionsOn, experimental.PowerSaving.On
+			host.settingsForm.aneModel = experimental.PowerSaving.Choice
 		}
 		if overlay := state.Overlay; overlay != nil {
 			host.settingsForm.ovStyle = overlayForm{
@@ -172,6 +173,19 @@ func (host *meetingDemoHost) setSessionKeys(slot int, keys string) {
 }
 
 func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }
+func (host *meetingDemoHost) setMeetingPowerSaving(on bool) {
+	host.record("setMeetingPowerSaving %t", on)
+}
+func (host *meetingDemoHost) setMeetingPowerSavingLiveOnly(on bool) {
+	host.record("setMeetingPowerSavingLiveOnly %t", on)
+}
+func (host *meetingDemoHost) setMeetingANEModel(id string) {
+	host.record("setMeetingANEModel %s", id)
+}
+func (host *meetingDemoHost) downloadMeetingANE(id string) { host.record("downloadMeetingANE %s", id) }
+func (host *meetingDemoHost) cancelMeetingANE(id string)   { host.record("cancelMeetingANE %s", id) }
+func (host *meetingDemoHost) retryMeetingANENeeds()        { host.record("retryMeetingANENeeds") }
+func (host *meetingDemoHost) deleteMeetingANE(id string)   { host.record("deleteMeetingANE %s", id) }
 func (host *meetingDemoHost) setTuning(key string, value float64, on bool, choice string) {
 	host.record("setTuning %s %v %t %q", key, value, on, choice)
 }
@@ -201,8 +215,11 @@ func (host *meetingDemoHost) cancelStorageDataMove()    { host.record("cancelSto
 func (host *meetingDemoHost) cancelStorageModelMove()   { host.record("cancelStorageModelMove") }
 func (host *meetingDemoHost) resetLook()                { host.record("resetLook") }
 func (host *meetingDemoHost) resetSettings()            { host.record("resetSettings") }
-func (host *meetingDemoHost) exportLibrary()            { host.record("exportLibrary") }
-func (host *meetingDemoHost) importLibrary()            { host.record("importLibrary") }
+func (host *meetingDemoHost) manageTransfer(in settingsTransferIntent) {
+	host.record("manageTransfer %s", in.Op)
+}
+func (host *meetingDemoHost) exportLibrary() { host.record("exportLibrary") }
+func (host *meetingDemoHost) importLibrary() { host.record("importLibrary") }
 func (host *meetingDemoHost) askErase() {
 	host.settingsStorageUI.resetAsk = "everything"
 	host.settingsStorageUI.resetText = ""
@@ -277,4 +294,12 @@ func (host *meetingDemoHost) openShortcutPromptLink(_ shortcutPromptServices, li
 }
 func (host *meetingDemoHost) changeShortcutPrompt(path string) {
 	host.record("changeShortcutPrompt %s", path)
+}
+
+func (host *meetingDemoHost) setMeetingLiveSpeakers(enabled bool) {
+	host.record("setMeetingLiveSpeakers %t", enabled)
+}
+
+func (host *meetingDemoHost) setVoiceMatching(enabled bool) {
+	host.record("setVoiceMatching %t", enabled)
 }

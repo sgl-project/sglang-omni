@@ -227,7 +227,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 	case "history-access":
 		access := state.HistoryAccess
 		if access.Ask {
-			return i18n.T("Let programs on this Mac read the history?")
+			return i18n.Platform("Let programs on this Mac read the history?", "Let programs on this PC read the history?")
 		}
 		if access.ListOpen {
 			return i18n.T("Read log")
@@ -472,7 +472,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 				return row.Name
 			}
 		}
-		return i18n.T("On this Mac") // a Settings section now, without a page title
+		return i18n.Platform("On this Mac", "On this PC") // a Settings section now, without a page title
 
 	case "settings":
 		return settingsDemoExpectedText(state.Settings)
@@ -705,6 +705,17 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "export text", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "Export transcript"}, {label: "Export .txt…", menu: true}}, want: []string{"saveMeetingExport detail-1 txt"}},
 		{name: "export markdown", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "Export transcript"}, {label: "Export Markdown…", menu: true}}, want: []string{"saveMeetingExport detail-1 md"}},
 		{name: "play", fixture: "en/detail-normal", steps: steps("Play"), want: []string{"toggleMeetingPlayback detail-1"}},
+		{name: "name speakers", fixture: "en/detail-speakers-installed", prepare: func(host *meetingDemoHost) {
+			host.pageUI.detail = &meetingDetailLocalUI{names: map[string]string{"s1": "  王芳 "}}
+		}, steps: steps("Save names"), want: []string{"renameMeetingSpeakers detail-1 map[s1:王芳]"}},
+		{name: "name speakers late arrival", fixture: "en/detail-speakers-installed", prepare: func(host *meetingDemoHost) {
+			host.pageUI.detail = &meetingDetailLocalUI{names: map[string]string{}}
+		}, steps: steps("Save names"), want: nil},
+		{name: "name speakers clear", fixture: "en/detail-speakers-installed", prepare: func(host *meetingDemoHost) {
+			host.pageUI.detail = &meetingDetailLocalUI{names: map[string]string{"s1": ""}}
+		}, steps: steps("Save names"), want: []string{"renameMeetingSpeakers detail-1 map[s1:]"}},
+		{name: "name speakers unchanged", fixture: "en/detail-speakers-installed", steps: steps("Name speakers", "Save names"), want: nil},
+		{name: "name speakers cancel", fixture: "en/detail-speakers-installed", steps: steps("Name speakers", "Cancel"), want: nil},
 		{name: "pause playback", fixture: "en/detail-playing", steps: steps("Pause"), want: []string{"toggleMeetingPlayback detail-1"}},
 		{name: "seek first", fixture: "en/detail-normal", steps: steps("00:01 You"), want: []string{"seekMeetingPlayback detail-1 1000"}},
 		{name: "seek second", fixture: "en/detail-normal", steps: steps("00:03 Alice"), want: []string{"seekMeetingPlayback detail-1 3000"}},
@@ -736,6 +747,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 			}
 			tester := newMeetingDemoTester(t, host)
 			for _, step := range test.steps {
+				step.label = platformText(step.label)
 				if step.menu {
 					if err := tester.ChooseMenuItem(step.label); err != nil {
 						t.Fatalf("%s: %v (texts %q)", step.label, err, tester.Texts())
@@ -761,6 +773,10 @@ func TestMeetingDemoActionControls(t *testing.T) {
 			case "keep recording":
 				if host.overlayUI.abandon {
 					t.Fatal("keep recording did not close the cancel dialog")
+				}
+			case "name speakers cancel":
+				if host.pageUI.detail.names != nil || tester.HasText("Save names") {
+					t.Fatal("cancel did not close the naming panel")
 				}
 			case "collapse":
 				if !tester.HasText("Expand") {

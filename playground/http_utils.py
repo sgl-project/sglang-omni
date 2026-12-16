@@ -15,6 +15,6 @@ def register_playground_favicon(
     *,
     frontend_dir: Path,
 ) -> None:
-    """Register GET /favicon.ico from ``frontend_dir/favicon.ico`` when present."""
+    """Register GET /favicon.ico from frontend_dir/favicon.ico when present."""
     local = frontend_dir / "favicon.ico"
     register_favicon(app, favicon_path=local if local.is_file() else None)

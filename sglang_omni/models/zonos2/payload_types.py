@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """ZONOS2 cross-stage payload contract (frozen, append-only).
 
-Carried inside ``StagePayload.data`` as a plain dict. Serialization is derived
-from the field wire metadata by :class:`DeclarativeStateBase`.
+Carried inside StagePayload.data as a plain dict. Serialization is derived
+from the field wire metadata by DeclarativeStateBase.
 """
 
 from __future__ import annotations

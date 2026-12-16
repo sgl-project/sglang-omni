@@ -337,7 +337,7 @@ class ChatCompletionStreamResponse(BaseModel):
 
 
 class RolloutSamplingParams(BaseModel):
-    """Typed sampling params for ``POST /generate``."""
+    """Typed sampling params for POST /generate."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -354,7 +354,7 @@ class RolloutSamplingParams(BaseModel):
 
 
 class RolloutMessage(BaseModel):
-    """Chat message for ``POST /generate`` (role and content required)."""
+    """Chat message for POST /generate (role and content required)."""
 
     role: str = Field(min_length=1)
     content: str | list[object]
@@ -419,8 +419,8 @@ TOKEN_ID_STORAGE_BOUND = 1 << 63
 
 
 class RolloutGenerateRequest(BaseModel):
-    """Rollout request for ``POST /generate``; set exactly one of
-    ``input_ids``, ``prompt``, ``messages``."""
+    """Rollout request for POST /generate; set exactly one of
+    input_ids, prompt, messages."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -492,7 +492,7 @@ class GenerateMetaInfo(BaseModel):
 
 
 class GenerateResponse(BaseModel):
-    """Response body for ``POST /generate``."""
+    """Response body for POST /generate."""
 
     text: str = ""
     audio: GenerateAudio | None = None
@@ -802,7 +802,7 @@ class TranscriptionSegment(BaseModel):
 
 
 class TranscriptionVerboseResponse(BaseModel):
-    """OpenAI-compatible ``verbose_json`` transcription response."""
+    """OpenAI-compatible verbose_json transcription response."""
 
     task: str = "transcribe"
     language: str | None = None

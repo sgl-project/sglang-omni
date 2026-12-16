@@ -19,6 +19,7 @@ type meetingsActions interface {
 	closeMeetingDetail()
 	deleteMeeting(id string)
 	meetingReprocess(id string)
+	meetingReprocessSpeech(id string)
 	meetingCorrect(id string)
 	showMeetingInFinder(id string)
 	regenerateMeetingSummary(id string)
@@ -30,6 +31,7 @@ type meetingsActions interface {
 	saveMeetingExport(id string, format meetingExportFormat)
 	toggleMeetingPlayback(id string)
 	seekMeetingPlayback(id string, startMS int64)
+	renameMeetingSpeakers(id string, names map[string]string)
 }
 
 type meetingOverlayActions interface {
