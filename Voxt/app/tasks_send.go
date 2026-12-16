@@ -137,6 +137,9 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			}
 		}
 	}
+	// Existing conversations stay bound to their folder, even after the
+	// default changes. A live runtime may still have its old working directory.
+	bound := a.task(item.id) != nil
 	sleeping := item.sleeping
 	a.async(func() {
 		// Idle cleanup may already be checking for services. Let it finish
@@ -146,7 +149,14 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 		}
 		var cfg harness.Config
 		var err error
-		if fresh {
+		var missingFolder bool
+		if bound {
+			st, statErr := os.Stat(item.dir)
+			missingFolder = statErr != nil || !st.IsDir()
+		}
+		if missingFolder {
+			err = errTaskBlocked
+		} else if fresh {
 			cfg, err = a.taskConfig(item.dir, ask)
 		}
 		var before *taskFolderScan
@@ -192,7 +202,13 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 						a.talkToTask(to)
 					}
 				}
-				if !errors.Is(err, errTaskBlocked) {
+				if missingFolder || (bound && a.tasks.problem != nil && a.tasks.problem.Action == taskFixFolder) {
+					msg := i18n.T("Restore the folder at %s and try again.", homeShort(item.dir, a.homeDir))
+					if draft != "" {
+						msg += " " + i18n.T("To use the default folder, choose “Make it a new task”.")
+					}
+					a.tasks.problem = &taskFixViewState{Text: msg, Warn: true, Progress: -1}
+				} else if !errors.Is(err, errTaskBlocked) {
 					a.tasks.problem = taskNotStarted(err)
 				}
 				a.syncTaskPanel()

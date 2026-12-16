@@ -71,12 +71,13 @@ type taskItem struct {
 	context string
 	// Insert needs both the app and the helper’s original field and selection.
 	// Neither is saved with the task.
-	target      proto.App
-	field       string
-	inserting   bool            // Insert is on its way
-	sending     bool            // the user's words are
-	sendStopped bool            // Stop took precedence before the words reached the runtime.
-	sleeping    <-chan struct{} // closes after idle cleanup releases this run
+	target       proto.App
+	field        string
+	inserting    bool // Insert is on its way
+	sending      bool // the user's words are
+	sendStopped  bool // Stop took precedence before the words reached the runtime.
+	waitingDraft *waitingTaskDraft
+	sleeping     <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
 	// something; asks tells whether it runs with Ask me first, and gone
 	// ends its watchTask.
@@ -171,10 +172,13 @@ func (a *app) taskKeyPressed() {
 }
 
 // taskListening is the task that words spoken now are for: the one whose
-// card is open in the panel, else the newest that works. "": a new one.
+// card is open, then the chosen draft, a pending send, or the newest busy task.
 func (a *app) taskListening() string {
 	if item := a.task(a.panel.current); item != nil && a.panel.open && a.panelVisible() {
 		return item.id
+	}
+	if a.tasks.to != "" && a.task(a.tasks.to) != nil && (a.tasksWatched() || strings.TrimSpace(a.tasksUI.draft) != "") {
+		return a.tasks.to
 	}
 	if a.tasks.sendingTo != "" {
 		return a.tasks.sendingTo
@@ -192,6 +196,9 @@ func (a *app) taskListening() string {
 // task to. The text that was selected in target goes along as context,
 // which the draft shows and the user can take out.
 func (a *app) taskSpoken(text, selection string, target proto.App, field, to string) {
+	if a.keepLateSpeech(to, text, selection, target, field) {
+		return
+	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
 	if draft != "" && draft == a.tasks.sendingDraft {
 		// These words start the next draft, with their own selection and task.
@@ -203,14 +210,9 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 			a.tasks.to = to
 		}
 	}
-	a.tasksUI.draft = strings.TrimSpace(draft + "\n" + text)
-	a.tasks.target, a.tasks.field, a.tasks.spoken = target, field, true
-	if selection = strings.TrimSpace(selection); selection != "" {
-		a.tasks.selection = taskSelection{Text: selection, App: target.Name}
-		if r := []rune(selection); len(r) > taskSelectionRunes {
-			a.tasks.selection.Text, a.tasks.selection.Cut = string(r[:taskSelectionRunes]), true
-		}
-	}
+	next := a.currentTaskDraft()
+	next.appendSpeech(text, selection, target, field)
+	a.showTaskDraft(next)
 	if a.tasksWatched() {
 		a.tasksUI.focusDraft = true
 		return
@@ -223,6 +225,12 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 
 // talkToTask makes the draft the next words of task id; "": a new task's.
 func (a *app) talkToTask(id string) {
+	if !a.switchTaskDraft(id) {
+		return
+	}
+	if id != a.tasks.to {
+		a.tasks.problem = nil // The previous destination's send error no longer applies.
+	}
 	a.tasks.to = id
 	a.tasksUI.focusDraft = id != ""
 	if a.panelVisible() {
@@ -527,7 +535,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{ID: item.id, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.title(), Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {

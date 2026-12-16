@@ -61,7 +61,7 @@ func (a *app) pruneTasks(now time.Time) bool {
 		}
 		end := item.snap.Ended
 		tooOld := !end.IsZero() && end.Before(cutoff)
-		if (tooOld || kept >= limit) && item.atRest() && !item.inserting && item.services == nil {
+		if (tooOld || kept >= limit) && item.atRest() && !item.inserting && item.services == nil && item.waitingDraft == nil {
 			expired = append(expired, item)
 			continue
 		}

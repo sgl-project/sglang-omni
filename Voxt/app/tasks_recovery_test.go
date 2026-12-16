@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -88,6 +89,14 @@ func TestTaskRecoveryBeforeFirstStep(t *testing.T) {
 	}
 	s.Session = "s1"
 	a.tasks.items = []*taskItem{s.item()}
+	// A saved session must not silently restart in a newly made empty folder.
+	a.continueTask(item.id)
+	if len(*runs) != 0 || a.tasks.problem == nil {
+		t.Fatal("resumed without the original folder")
+	}
+	if err := os.MkdirAll(s.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	a.continueTask(item.id)
 	if len(*runs) != 1 || (*runs)[0].cfg.ID != "s1" || (*runs)[0].said[0].words == "send the report" {
 		t.Fatal("replayed the original request or did not resume the saved session")

@@ -213,6 +213,9 @@ func taskServicesBlock(c *ui.Context, task *taskViewState, actions tasksActions)
 func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string, actions tasksActions, local *tasksLocalUI, left func()) {
 	t := c.Theme()
 	k := tok(t)
+	if draft.Folder != "" {
+		ui.Text(c.Key("folder"), draft.Folder).FontSize(12).TextColor(k.Text2).Selectable()
+	}
 	for i := range draft.Blocks {
 		taskFixLine(c, "block-"+draft.Blocks[i].Action, "", &draft.Blocks[i], actions)
 	}
@@ -263,12 +266,16 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 // or take its answer and go on. The keys work, and show, while the card
 // has the keyboard; r and c also while the pointer is on the panel.
 func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, keys bool) {
+	followUp := i18n.T("Follow up")
+	if task.HasDraft {
+		followUp = i18n.T("Review draft")
+	}
 	ui.Row(c.Key("buttons")).Gap(8).AlignItems(ui.Center).Shrink(0).Wrap().Children(func() {
 		if task.Running {
 			if task.Tone == toneStop {
 				return // it stops
 			}
-			if ui.Button(c.Key("say"), i18n.T("Follow up")).Clicked() {
+			if ui.Button(c.Key("say"), followUp).Clicked() {
 				actions.talkToTask(task.ID)
 			}
 			stop := ui.Button(c.Key("stop"), "").Label(i18n.T("Stop"))
@@ -303,7 +310,7 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		}
 		button("continue", i18n.T("Continue"), "", task.CanContinue, func() { actions.continueTask(task.ID) })
 		say := func(shown bool) {
-			button("say", i18n.T("Follow up"), "", shown, func() { actions.talkToTask(task.ID) })
+			button("say", followUp, "", shown, func() { actions.talkToTask(task.ID) })
 		}
 		say(task.Reports)
 		button("insert", i18n.T("Insert"), "r", task.CanInsert, func() { actions.insertTaskAnswer(task.ID) }, ui.KeyR, ui.KeyEnter)

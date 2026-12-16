@@ -49,7 +49,8 @@ type tasksViewState struct {
 
 // taskDraftViewState is the draft, as the page and the panel show it.
 type taskDraftViewState struct {
-	To string `json:"to"` // the task it goes to, "" for a new one
+	Folder string `json:"folder,omitempty"`
+	To     string `json:"to"` // the task it goes to, "" for a new one
 	// Selection tells of the selected text that goes along, with its ×;
 	// SelectionCut that it is only the beginning.
 	Selection    string `json:"selection"`
@@ -104,7 +105,11 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 			state.Hint = translator.T("Press %s in any app and speak, or type here.", speak)
 		}
 	}
-	state.Settings = strings.Join([]string{speak, homeShort(in.Dir, in.Home)}, " · ")
+	folder := homeShort(in.Dir, in.Home)
+	if in.To != "" {
+		folder = translator.T("New tasks: %s", folder)
+	}
+	state.Settings = strings.Join([]string{speak, folder}, " · ")
 	if in.Ask {
 		state.Settings += " · " + translator.T("Asks before changing other files")
 	}
@@ -116,10 +121,13 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 	query, shown, older, fresh := strings.TrimSpace(in.Query), 0, 0, 0
 	for _, item := range in.Items {
 		s := item.Snapshot
-		if item.ID == in.To && s.State == harness.Stopping {
-			state.Ready = false
+		if item.ID == in.To && in.To != "" {
+			state.Folder = translator.T("Task folder: %s", homeShort(item.Dir, in.Home))
+			if s.State == harness.Stopping {
+				state.Ready = false
+			}
 		}
-		if s.State.Busy() || item.ID == in.To { // whole, at the top, whatever is searched
+		if s.State.Busy() || item.ID == in.To || item.HasDraft { // whole, at the top, whatever is searched
 			task := buildTaskViewState(translator, item)
 			task.Open = true
 			state.Tasks, state.Ticking = append(state.Tasks, task), state.Ticking || task.Running
