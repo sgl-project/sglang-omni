@@ -1,17 +1,32 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
 // Settings → Storage: Export… writes the library to the chosen file;
 // Import… asks first, then stages the chosen file and restarts.
 func TestStorageLibraryExportImport(t *testing.T) {
+	source := &memKeys{m: map[string]string{
+		"llm.openai": "example-model-secret", "asr.openai": "example-speech-secret",
+		"llm.codex": "example-login-secret", "llm.deepseek": "example-unused-secret",
+	}}
+	useKeys(t, source)
 	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Providers.LLM = []settings.Provider{{ID: "openai"}, {ID: "codex"}, {ID: "custom-2"}}
+		s.Providers.ASR = []settings.Provider{{ID: "openai"}}
+	})
 	file := filepath.Join(t.TempDir(), "Voxt.voxtlibrary")
 	oldSave, oldOpen, oldRelaunch := chooseExportFile, chooseLibraryFile, appRelaunch
 	chooseExportFile = func(_ *app, _, _ string, then func(string)) { then(file) }
@@ -23,19 +38,127 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	frames(tt)
 
 	click(t, tt, "Export…")
-	if _, err := os.Stat(file); err != nil {
-		t.Fatalf("no exported file: %v; toasts %q", err, a.toasts)
+	if hasPrefix(tt, "Anyone with this file") {
+		t.Fatal("keys enabled by default")
 	}
+	click(t, tt, "Include API keys")
+	if !hasPrefix(tt, "Anyone with this file") {
+		t.Fatal("missing warning")
+	}
+	click(t, tt, "Cancel")
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("cancel wrote a file")
+	}
+
+	plain := file
+	for _, withKeys := range []bool{false, true, false} {
+		click(t, tt, "Export…")
+		if hasPrefix(tt, "Anyone with this file") {
+			t.Fatal("previous consent carried over")
+		}
+		if withKeys {
+			file = filepath.Join(filepath.Dir(plain), "WithKeys.voxtlibrary")
+			click(t, tt, "Include API keys")
+		} else {
+			file = plain
+		}
+		click(t, tt, "Choose location…")
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("no exported file: %v; toasts %q", err, a.toasts)
+		}
+		if bytes.Contains(raw, []byte("keys:portable")) != withKeys || bytes.Contains(raw, []byte("example-")) != withKeys {
+			t.Fatalf("wrong export contents with keys selected = %t", withKeys)
+		}
+		if info, err := os.Stat(file); err != nil || info.Mode().Perm()&0077 != 0 {
+			t.Fatal("library is not private")
+		}
+	}
+	file = filepath.Join(filepath.Dir(plain), "WithKeys.voxtlibrary")
+	if _, found, err := a.lib.store.Documents().Get(t.Context(), "keys:portable"); err != nil || found {
+		t.Fatal("key document in source library")
+	}
+	b, _, tt := newTestApp(t)
+	b.updateSettings(func(s *settings.Settings) {
+		s.Providers.LLM = []settings.Provider{{ID: "openai", Endpoint: "https://example.org/v1"}}
+	})
+	b.importLibrary(false)
+	if relaunched || !strings.Contains(strings.Join(b.toasts, " "), "changes the address") {
+		t.Fatal("import redirected a saved key")
+	}
+	b.updateSettings(func(s *settings.Settings) { s.Providers.LLM = nil })
+	b.navigate("/settings/storage")
+	frames(tt)
 	click(t, tt, "Import…")
 	frames(tt)
 	if relaunched {
 		t.Fatal("restarted before the question")
 	}
+	click(t, tt, "Add missing API keys to this Mac’s Keychain")
 	click(t, tt, "Choose file…")
 	if !relaunched {
-		t.Fatalf("did not restart to import; toasts %q", a.toasts)
+		t.Fatalf("did not restart to import; toasts %q", b.toasts)
 	}
-	if _, err := os.Stat(filepath.Join(a.dataDir(), datadir.ImportFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(b.dataDir(), datadir.ImportFile)); err != nil {
 		t.Errorf("no import staged: %v", err)
+	}
+
+	dir := b.dataDir()
+	b.lib.close()
+	_, keys, err := datadir.ResolveWithLibraryKeys(dir)
+	if err != nil || !maps.Equal(keys, map[string]string{"llm.openai": "example-model-secret", "asr.openai": "example-speech-secret"}) {
+		t.Fatalf("wrong keys after restart: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, sqlitestore.FileName))
+	if err != nil || bytes.Contains(raw, []byte("example-")) {
+		t.Fatal("API keys left in restored database")
+	}
+	restored, err := openLibrary(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.close()
+	target := &memKeys{m: map[string]string{"llm.openai": "keep-local"}}
+	keys["llm.codex"], keys["llm.deepseek"] = "not-a-key", "unconfigured"
+	if !restoreLibraryKeys(target, restored.settings.Get().Providers, keys) {
+		t.Fatal("failed to save keys")
+	}
+	if !maps.Equal(target.m, map[string]string{"llm.openai": "keep-local", "asr.openai": "example-speech-secret"}) {
+		t.Fatal("restore did not limit writes to missing configured API keys")
+	}
+}
+
+type unreadableLibraryKeys struct{ *memKeys }
+
+func (k unreadableLibraryKeys) Get(string) (string, error) {
+	return "", errors.New("private keychain error")
+}
+
+func TestLibraryKeychainFailure(t *testing.T) {
+	ring := unreadableLibraryKeys{&memKeys{m: map[string]string{"llm.openai": "original"}}}
+	useKeys(t, ring.memKeys)
+	a, _, _ := newTestApp(t)
+	a.keys = ring
+	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{{ID: "openai"}} })
+	file := filepath.Join(t.TempDir(), "backup.voxtlibrary")
+	if err := os.WriteFile(file, []byte("old backup"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldSave := chooseExportFile
+	t.Cleanup(func() { chooseExportFile = oldSave })
+	chooseExportFile = func(_ *app, _, _ string, then func(string)) { then(file) }
+	a.exportLibrary(true)
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != "old backup" {
+		t.Fatal("failed export overwrote backup")
+	}
+	if msg := strings.Join(a.toasts, " "); !strings.Contains(msg, "Could not read API keys") || strings.Contains(msg, "private keychain error") {
+		t.Fatal("expected safe failure message")
+	}
+	a.exportLibrary(false)
+	if raw, err := os.ReadFile(file); err != nil || !bytes.HasPrefix(raw, []byte("SQLite format")) {
+		t.Fatal("default export required a working keychain")
+	}
+	if restoreLibraryKeys(ring, a.prefs.Providers, map[string]string{"llm.openai": "new"}) || ring.m["llm.openai"] != "original" {
+		t.Fatal("unreadable key was treated as missing")
 	}
 }

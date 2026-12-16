@@ -1,6 +1,7 @@
 package datadir
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -50,7 +51,7 @@ func TestLibraryExportImport(t *testing.T) {
 	putDoc(t, st, "settings:app", `{"from":"A"}`)
 	putDoc(t, st, "test:path", `{"audio":"`+macA+`/audio/a.wav"}`)
 	file := filepath.Join(t.TempDir(), "voxt.voxtlibrary")
-	if err := ExportLibrary(ctx, macA, file); err != nil {
+	if err := ExportLibrary(ctx, macA, file, nil); err != nil {
 		t.Fatal(err)
 	}
 	putDoc(t, st, "settings:app", `{"from":"A, after the export"}`)
@@ -61,7 +62,7 @@ func TestLibraryExportImport(t *testing.T) {
 	}
 	putDoc(t, other, "settings:app", `{"from":"B"}`)
 	other.Close()
-	if err := StageImport(ctx, macB, file); err != nil {
+	if err := StageImport(ctx, macB, file, ImportOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := docs(t, macB, "settings:app")[0]; got != `{"from":"B"}` {
@@ -93,7 +94,7 @@ func TestStageImportRefusesOtherFiles(t *testing.T) {
 	openDB(t, dir)
 	notes := filepath.Join(t.TempDir(), "notes.voxtlibrary")
 	write(t, filepath.Dir(notes), map[string]string{"notes.voxtlibrary": "not a database"})
-	if err := StageImport(context.Background(), dir, notes); err == nil {
+	if err := StageImport(context.Background(), dir, notes, ImportOptions{}); err == nil {
 		t.Fatal("StageImport accepted a text file")
 	}
 	for _, name := range []string{ImportFile, importedDB} {
@@ -119,7 +120,7 @@ func TestStageImportRefusesForeignSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if err := StageImport(ctx, dir, foreign); err == nil {
+	if err := StageImport(ctx, dir, foreign, ImportOptions{}); err == nil {
 		t.Fatal("StageImport accepted another app's SQLite file")
 	}
 	if _, err := Resolve(dir); err != nil {
@@ -132,5 +133,63 @@ func TestStageImportRefusesForeignSQLite(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 			t.Errorf("%s was left after a refused import", name)
 		}
+	}
+}
+
+func TestLibraryKeysStayOutOfOrdinaryCopies(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := sqlitestore.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An older app could have imported a transfer file as its live database.
+	putDoc(t, db, "keys:portable", `{"llm.openai":"stale-key-for-test"}`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(t.TempDir(), "plain.voxtlibrary")
+	if err := ExportLibrary(ctx, dir, plain, nil); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	openDB(t, other)
+	source := filepath.Join(dir, sqlitestore.FileName)
+	if err := StageImport(ctx, other, source, ImportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, keys, err := ResolveWithLibraryKeys(other)
+	if err != nil || len(keys) > 0 {
+		t.Fatalf("import without consent: %v", err)
+	}
+	for _, path := range []string{plain, filepath.Join(other, sqlitestore.FileName)} {
+		data, err := os.ReadFile(path)
+		if err != nil || bytes.Contains(data, []byte("stale-key-for-test")) {
+			t.Fatalf("transfer data left in %s: %v", path, err)
+		}
+	}
+	if got := docs(t, dir, "keys:portable")[0]; got == "" {
+		t.Fatal("changed source file")
+	}
+}
+
+func TestFailedLibrarySwapDoesNotReturnKeys(t *testing.T) {
+	ctx := t.Context()
+	dir, source := t.TempDir(), t.TempDir()
+	db, err := sqlitestore.Open(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putDoc(t, db, "keys:portable", `{"llm.openai":"example-key"}`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageImport(ctx, dir, filepath.Join(source, sqlitestore.FileName), ImportOptions{ImportKeys: true}); err != nil {
+		t.Fatal(err)
+	}
+	// No current database to move aside, so installation must fail.
+	_, keys, err := ResolveWithLibraryKeys(dir)
+	if err != nil || len(keys) > 0 {
+		t.Fatalf("failed swap returned keys: %v", err)
 	}
 }

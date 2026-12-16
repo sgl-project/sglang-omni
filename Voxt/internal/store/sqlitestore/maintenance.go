@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // Stats counts the records of the library.
@@ -137,4 +138,18 @@ func RewritePaths(ctx context.Context, path, oldDir, newDir string) (int64, erro
 		n += r.Changes
 	}
 	return n, nil
+}
+
+// EditLibraryDocuments works on a closed snapshot without migrating it or
+// creating a backup. Deleted transfer data must not survive in free pages.
+func EditLibraryDocuments(ctx context.Context, path string, edit func(store.Documents) error) (err error) {
+	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	if _, err := db.Query(ctx, "PRAGMA secure_delete = ON"); err != nil {
+		return err
+	}
+	return edit(&documentRepo{db})
 }

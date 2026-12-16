@@ -193,16 +193,16 @@ func (host *meetingDemoHost) setLogText(on bool)     { host.record("setLogText %
 func (host *meetingDemoHost) openStorageFolder(directory string) {
 	host.record("openStorageFolder %s", directory)
 }
-func (host *meetingDemoHost) chooseStorageDataFolder()  { host.record("chooseStorageDataFolder") }
-func (host *meetingDemoHost) chooseStorageModelFolder() { host.record("chooseStorageModelFolder") }
-func (host *meetingDemoHost) removePrevious()           { host.record("removePrevious") }
-func (host *meetingDemoHost) dismissMoveFailure()       { host.record("dismissMoveFailure") }
-func (host *meetingDemoHost) cancelStorageDataMove()    { host.record("cancelStorageDataMove") }
-func (host *meetingDemoHost) cancelStorageModelMove()   { host.record("cancelStorageModelMove") }
-func (host *meetingDemoHost) resetLook()                { host.record("resetLook") }
-func (host *meetingDemoHost) resetSettings()            { host.record("resetSettings") }
-func (host *meetingDemoHost) exportLibrary()            { host.record("exportLibrary") }
-func (host *meetingDemoHost) importLibrary()            { host.record("importLibrary") }
+func (host *meetingDemoHost) chooseStorageDataFolder()    { host.record("chooseStorageDataFolder") }
+func (host *meetingDemoHost) chooseStorageModelFolder()   { host.record("chooseStorageModelFolder") }
+func (host *meetingDemoHost) removePrevious()             { host.record("removePrevious") }
+func (host *meetingDemoHost) dismissMoveFailure()         { host.record("dismissMoveFailure") }
+func (host *meetingDemoHost) cancelStorageDataMove()      { host.record("cancelStorageDataMove") }
+func (host *meetingDemoHost) cancelStorageModelMove()     { host.record("cancelStorageModelMove") }
+func (host *meetingDemoHost) resetLook()                  { host.record("resetLook") }
+func (host *meetingDemoHost) resetSettings()              { host.record("resetSettings") }
+func (host *meetingDemoHost) exportLibrary(withKeys bool) { host.record("exportLibrary %t", withKeys) }
+func (host *meetingDemoHost) importLibrary(withKeys bool) { host.record("importLibrary %t", withKeys) }
 func (host *meetingDemoHost) askErase() {
 	host.settingsStorageUI.resetAsk = "everything"
 	host.settingsStorageUI.resetText = ""

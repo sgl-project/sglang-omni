@@ -66,8 +66,8 @@ type settingsStorageActions interface {
 	resetSettings()
 	askErase()
 	eraseAll()
-	exportLibrary()
-	importLibrary()
+	exportLibrary(withKeys bool)
+	importLibrary(withKeys bool)
 	setStorageModelBackup(on bool)
 }
 

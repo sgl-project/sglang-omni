@@ -100,7 +100,7 @@ func main() {
 	}
 	// The data folder may have moved (Settings → Storage); a move or an
 	// erase asked for finishes here, before the library opens.
-	dataDir, err := datadir.Resolve(home) // internal/datadir
+	dataDir, libraryKeys, err := datadir.ResolveWithLibraryKeys(home) // internal/datadir
 	if err != nil {
 		showFatal(err)
 		return
@@ -145,7 +145,11 @@ func main() {
 	a.applyDock() // tray.go
 
 	mygo.App.WhenReady(func() {
-		a.openWindow()           // shell.go
+		a.openWindow() // shell.go
+		if len(libraryKeys) != 0 {
+			a.importLibraryKeys(libraryKeys)
+			libraryKeys = nil
+		}
 		a.systemThemeChanged()   // settings_overlay_controller.go: overlays that follow the system
 		a.applyBeta()            // updates.go: betas or not, before the first check
 		a.loadUpdates()          // updates.go: restore persisted update state for sidebar and tray
