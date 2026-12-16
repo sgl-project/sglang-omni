@@ -191,16 +191,16 @@ def patches_from_broadcast_flags(
     *,
     mem_fraction_static: float | None,
 ) -> ConfigPatchSet:
-    """Translate ``--mem-fraction-static`` into CLI-layer patches.
+    """Translate --mem-fraction-static into CLI-layer patches.
 
     The one broadcast flag left: it fans a single value out to every SGLang
     engine stage, which a single dotted path cannot express. As patches the
     fan-out resolves together with the dotted overrides at declared
-    precedence -- ``Specificity.BROADCAST``, so an explicit dotted path for
-    one stage still outranks it -- and ``sgl-omni config explain`` can name
+    precedence -- Specificity.BROADCAST, so an explicit dotted path for
+    one stage still outranks it -- and sgl-omni config explain can name
     the flag that set a value.
 
-    The value's range is the schema's rule (``engine.mem_fraction_static``
+    The value's range is the schema's rule (engine.mem_fraction_static
     refuses anything outside (0, 1) at resolution); only the broadcast's own
     precondition -- an engine stage to fan out to -- is checked here.
     """
@@ -251,12 +251,12 @@ def gate_custom_all_reduce_on_topology(
     gpu_ids: tuple[int, ...],
     should_disable: bool,
 ) -> dict[str, object]:
-    """Relax a TP ``disable_custom_all_reduce=True`` override on a P2P-capable topology.
+    """Relax a TP disable_custom_all_reduce=True override on a P2P-capable topology.
 
     The config-level overrides disable custom all-reduce for every TP thinker.
     Custom (P2P/NVLink) all-reduce is faster than NCCL and safe when the TP GPUs
     form a P2P mesh, so re-enable it when the caller's topology probe confirms one
-    (``should_disable`` is False); otherwise keep it disabled. SGLang still performs
+    (should_disable is False); otherwise keep it disabled. SGLang still performs
     its own communicator support checks during worker startup before using the
     custom all-reduce path.
     """
@@ -330,7 +330,7 @@ def apply_tensor_parallel_engine_overrides(
 
     Derived from the *resolved* configuration (TP size, GPU topology), so it
     cannot be a patch: the value does not exist until every source has been
-    merged. Written through ``ConfigPath`` into a dump and re-validated, so
+    merged. Written through ConfigPath into a dump and re-validated, so
     the derivation goes through the same door as every other write.
 
     A derivation only fills gaps: a key the merged configuration already sets
@@ -641,11 +641,11 @@ def serve(
 ) -> None:
     """Serve the pipeline.
 
-    Per-stage settings are dotted flags mirroring the YAML ``stages:``
-    mapping, with the ``stages.`` prefix implied:
-    ``--thinker.engine.mem_fraction_static 0.6``,
-    ``--vocoder.factory.max_concurrency 8``, ``--talker_ar.gpu 1``,
-    ``--thinker.process thinker``.
+    Per-stage settings are dotted flags mirroring the YAML stages:
+    mapping, with the stages. prefix implied:
+    --thinker.engine.mem_fraction_static 0.6,
+    --vocoder.factory.max_concurrency 8, --talker_ar.gpu 1,
+    --thinker.process thinker.
     """
     root_logger = logging.getLogger()
     logging.basicConfig(level=log_level.upper(), format=LOG_FORMAT)

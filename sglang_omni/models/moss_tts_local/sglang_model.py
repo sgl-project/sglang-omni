@@ -7,7 +7,7 @@ transformer then decodes the next frame from the backbone's last hidden state
 codes, each fed back as the next local-position embedding.
 
 The backbone runs under SGLang's scheduler (radix cache + CUDA graph); the
-local transformer micro-loop runs batched in :meth:`decode_frame`, driven by
+local transformer micro-loop runs batched in decode_frame, driven by
 the model runner after each backbone step.
 """
 
@@ -128,11 +128,11 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
         self.frame_compile_configured = False
 
     def acquire_row(self, rid: str) -> int:
-        """Assign (or return the existing) decode-state pool row for ``rid``."""
+        """Assign (or return the existing) decode-state pool row for rid."""
         return self.state_pool.acquire_row(rid)
 
     def release_row(self, rid: str) -> None:
-        """Return ``rid``'s pool row to the free list. No-op if unheld."""
+        """Return rid's pool row to the free list. No-op if unheld."""
         self.state_pool.release_row(rid)
 
     def reset_request(self, rid: str) -> None:
@@ -140,7 +140,7 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
         self.state_pool.release_row(rid)
 
     def row_for(self, rid: str) -> int | None:
-        """Return ``rid``'s pool row, or ``None`` if it holds none."""
+        """Return rid's pool row, or None if it holds none."""
         return self.state_pool.row_for(rid)
 
     @staticmethod
@@ -221,7 +221,7 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
         return self.first_embedding_weight().dtype
 
     def audio_embedding_weight(self, channel: int) -> torch.Tensor:
-        """Rows 0..audio_vocab_size-1 of codebook ``channel``'s table."""
+        """Rows 0..audio_vocab_size-1 of codebook channel's table."""
         weight = self.embedding_list[channel + 1].weight
         return weight[: int(self.config.audio_vocab_size)]
 
@@ -229,9 +229,9 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
         return self.prepare_multi_modal_inputs(input_ids)
 
     def prepare_multi_modal_inputs(self, input_ids: torch.Tensor) -> torch.Tensor:
-        """Sum text + per-codebook embeddings for ``[T, channels]`` rows.
+        """Sum text + per-codebook embeddings for [T, channels] rows.
 
-        Pad codes (``audio_pad_code``) hit the zeroed extra row of each audio
+        Pad codes (audio_pad_code) hit the zeroed extra row of each audio
         table, matching the upstream zero-mask semantics without masking.
         """
         if input_ids.dim() == 1:
@@ -412,17 +412,17 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Branchless frame decode used both eagerly and under graph capture.
 
-        ``base_positions`` is ``generation_steps * (n_vq + 1)``; channel
-        ``c``'s sampling position is ``base_positions + c + 1`` and the binary
-        text decision samples at ``base_positions``, matching the eager path.
+        base_positions is generation_steps * (n_vq + 1); channel
+        c's sampling position is base_positions + c + 1 and the binary
+        text decision samples at base_positions, matching the eager path.
         Repetition penalty is not supported here (the runner falls back to
         the eager path when a request enables it).
 
-        Returns ``(stop_choice, codes, feedback_embeds)`` where
-        ``feedback_embeds`` is the next backbone input embedding for a
+        Returns (stop_choice, codes, feedback_embeds) where
+        feedback_embeds is the next backbone input embedding for a
         continuing row — the assistant-slot text embedding plus all 12 code
         embeddings, summed in the same channel order as
-        ``_prepare_multi_modal_inputs``.
+        _prepare_multi_modal_inputs.
         """
         local_hidden = self.local_transformer.step(
             hidden_states.to(dtype=self.dtype), 0
@@ -605,17 +605,17 @@ class MossTTSLocalSGLangModel(torch.nn.Module):
         """Decode one audio frame for the whole batch.
 
         Args:
-            hidden_states: ``[batch, hidden]`` backbone last hidden states.
-            sample_text: maps ``[batch, 2]`` fp32 binary-head logits to a
-                ``[batch]`` long tensor of indices (0=continue, 1=stop).
-            sample_audio: maps (``[batch, audio_vocab]`` fp32 logits, channel)
-                to a ``[batch]`` long tensor of codes.
+            hidden_states: [batch, hidden] backbone last hidden states.
+            sample_text: maps [batch, 2] fp32 binary-head logits to a
+                [batch] long tensor of indices (0=continue, 1=stop).
+            sample_audio: maps ([batch, audio_vocab] fp32 logits, channel)
+                to a [batch] long tensor of codes.
 
         Returns:
-            ``(stop_choice [batch], codes [batch, n_vq])``. Codes are sampled
+            (stop_choice [batch], codes [batch, n_vq]). Codes are sampled
             for every row regardless of the stop choice; the runner discards
             frames of rows that chose stop, mirroring the upstream loop which
-            never emits a frame alongside ``audio_end``.
+            never emits a frame alongside audio_end.
         """
         local_hidden = self.local_transformer.step(
             hidden_states.to(dtype=self.dtype), 0

@@ -73,8 +73,8 @@ def make_configurator(
 ):
     """Build the profiling surface without upstream's full field set.
 
-    ``_OmniKVCacheConfigurator`` is a slots dataclass with ~25 required fields,
-    so populate only the attributes ``_profile_available_bytes`` reads.
+    _OmniKVCacheConfigurator is a slots dataclass with ~25 required fields,
+    so populate only the attributes _profile_available_bytes reads.
     """
     configurator = runner_mod.OmniKVCacheConfigurator.__new__(
         runner_mod.OmniKVCacheConfigurator

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Runtime accelerator probes for ``accelerator``-marked tests.
+"""Runtime accelerator probes for accelerator-marked tests.
 
 Probed in the test body, not at collection time, so the marker still assigns
 the test to the accelerator CI job (see tests/README.md).

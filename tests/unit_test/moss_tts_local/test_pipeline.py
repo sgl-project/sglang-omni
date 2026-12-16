@@ -159,7 +159,7 @@ def reference_full_forward(
 ) -> torch.Tensor:
     """Full-sequence forward replicating the upstream eager math.
 
-    ``inputs`` is ``[batch, seq, hidden]``; positions are 0..seq-1 with a
+    inputs is [batch, seq, hidden]; positions are 0..seq-1 with a
     causal mask, interleaved RoPE, fp32 softmax via explicit matmuls.
     """
     batch, seq, hidden = inputs.shape

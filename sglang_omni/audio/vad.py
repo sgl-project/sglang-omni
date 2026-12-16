@@ -212,7 +212,7 @@ class StatelessVAD:
 class StreamingVAD:
     """Per-session frame-by-frame VAD state machine.
 
-    Callers feed raw PCM16 LE mono @ 16 kHz via :meth:`process`. The
+    Callers feed raw PCM16 LE mono @ 16 kHz via process. The
     wrapper buffers up to one frame's worth of leftover bytes between
     calls so the caller doesn't have to align to 32 ms.
     """

@@ -111,7 +111,7 @@ def export(
 
 
 class ResolveOutput(str, Enum):
-    """What ``config resolve`` writes to stdout."""
+    """What config resolve writes to stdout."""
 
     config = "config"
     diff = "diff"
@@ -122,7 +122,7 @@ class Resolution(NamedTuple):
     """Everything these commands need to answer a question about a launch."""
 
     baseline: PipelineConfig
-    """The config before any source was applied, for `--show diff`."""
+    """The config before any source was applied, for --show diff."""
 
     resolved: ResolvedConfig
 
@@ -136,9 +136,9 @@ def resolve_sources(
     mem_fraction_static: float | None,
     argv: list[str],
 ) -> Resolution:
-    """Build the configuration ``sgl-omni serve`` would build from this input.
+    """Build the configuration sgl-omni serve would build from this input.
 
-    Not a re-implementation of the launch path: ``ConfigManager.merge_config``
+    Not a re-implementation of the launch path: ConfigManager.merge_config
     resolves the very same patch set through the very same resolver. The only
     difference is that a launch throws the provenance away and this keeps it,
     which is what lets these commands answer *which source set this value*.
@@ -281,9 +281,9 @@ def resolve(
         ),
     ] = ResolveOutput.config,
 ) -> None:
-    """Show the configuration a `serve` command with these arguments would use.
+    """Show the configuration a serve command with these arguments would use.
 
-    Takes the same arguments as `sgl-omni serve`, including dotted overrides
+    Takes the same arguments as sgl-omni serve, including dotted overrides
     (the stages. prefix is implied, exactly as on serve):
 
         sgl-omni config resolve --model-path Qwen/Qwen3-Omni \\
@@ -351,16 +351,16 @@ def resolve(
 )
 def explain(
     ctx: typer.Context,
-    # Declared in the pre-``Annotated`` style, and spelled ``Optional[str]``
-    # rather than ``str | None``, on purpose. This file is compiled with
-    # ``from __future__ import annotations``, and typer 0.9 -- the floor this
+    # Declared in the pre-Annotated style, and spelled Optional[str]
+    # rather than str | None, on purpose. This file is compiled with
+    # from __future__ import annotations, and typer 0.9 -- the floor this
     # project supports -- resolves those string annotations without
-    # ``include_extras``, so an ``Annotated[..., typer.Argument()]`` marker is
-    # dropped and the parameter silently becomes ``--path``; the positional then
-    # falls through to ``ctx.args`` and is parsed as half a dotted override.
-    # The options below survive that only because a default of ``None`` makes
-    # ``get_type_hints`` rewrite them into ``Optional[str]`` anyway, which this
-    # parameter -- defaulting to an ``ArgumentInfo`` -- does not get.
+    # include_extras, so an Annotated[..., typer.Argument()] marker is
+    # dropped and the parameter silently becomes --path; the positional then
+    # falls through to ctx.args and is parsed as half a dotted override.
+    # The options below survive that only because a default of None makes
+    # get_type_hints rewrite them into Optional[str] anyway, which this
+    # parameter -- defaulting to an ArgumentInfo -- does not get.
     path: Optional[str] = typer.Argument(
         None,
         help=(
@@ -414,7 +414,7 @@ def explain(
         canonical = canonicalize_dotted_key(path, resolution.baseline)
         compiled = ConfigPath.parse(canonical, type(resolution.baseline))
     except ConfigPathError as exc:
-        # Carries `did you mean:` suggestions, which a traceback would bury.
+        # Carries did you mean: suggestions, which a traceback would bury.
         raise typer.BadParameter(str(exc)) from exc
 
     if provenance.touched(compiled.raw):

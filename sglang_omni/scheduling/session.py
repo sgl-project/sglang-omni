@@ -168,11 +168,11 @@ class StageSession:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def take_fragments(self, chunk: TimedChunk) -> list[TimedChunk]:
-        """Release the held fragments, returning the ones `chunk` continues.
+        """Release the held fragments, returning the ones chunk continues.
 
         The coordinator sends a chunk's fragments in a row and stops them
         once their turn is interrupted, and an interrupted turn sends no more
-        input. So held fragments of another turn than `chunk`'s are what an
+        input. So held fragments of another turn than chunk's are what an
         interrupt left of a chunk, and are dropped.
         """
         fragments = [

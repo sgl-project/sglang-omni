@@ -86,7 +86,7 @@ def serial_window_frames(
     """Window lengths the serial walk actually visits, in visit order.
 
     Each decode advances by one chunk while its context grows to the
-    configured cap. A configured ``initial_chunk_frames`` makes the first
+    configured cap. A configured initial_chunk_frames makes the first
     decode advance by less than a chunk, which offsets every window until the
     context saturates, so the walk is replayed here rather than assumed: keys
     derived from the wrong offset miss on exactly the windows that carry
@@ -556,7 +556,7 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
         keeps its arrival order (0-dim frames bypass the check, as in the
         eager path). One host sync per scan instead of one per frame.
 
-        The producer emits 1-D ``[num_quantizers]`` frames; any other rank
+        The producer emits 1-D [num_quantizers] frames; any other rank
         falls back to the per-frame path rather than stacking into a nested
         truthy list that would silently drop malformed chunks.
         """

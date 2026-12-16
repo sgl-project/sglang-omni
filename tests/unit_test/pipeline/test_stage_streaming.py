@@ -116,7 +116,7 @@ class CallbackOp:
 # Stream chunks now always move through the transport router's relay (CUDA-IPC on
 # GPU, shm on CPU). These helpers build real relay-backed messages over an
 # in-process ShmRelay so the receive path is exercised end to end, matching what
-# ``write_stream_chunk`` / ``write_payload`` produce on the wire.
+# write_stream_chunk / write_payload produce on the wire.
 
 
 async def make_relay_chunk(

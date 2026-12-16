@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 else:
     pass
 
-# The request fields this kind sets itself; `extra_body` adds others.
+# The request fields this kind sets itself; extra_body adds others.
 CHAT_REQUEST_FIELDS = frozenset(
     {
         "model",

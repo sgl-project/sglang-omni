@@ -2046,7 +2046,7 @@ def test_moss_tts_rejects_invalid_token_count() -> None:
 
 def test_moss_tts_rejects_nonpositive_max_new_tokens() -> None:
     # An explicit max_new_tokens must be validated, not silently replaced by the
-    # default: 0 and negatives are rejected (0 previously fell through ``or``).
+    # default: 0 and negatives are rejected (0 previously fell through or).
     for bad in (0, -1, -100):
         with pytest.raises(ValueError):
             build_moss_tts_state(

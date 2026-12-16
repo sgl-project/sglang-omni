@@ -3,20 +3,20 @@
 
 Factory kwargs for a stage come from exactly two sources:
 
-* :meth:`PipelineConfig.stage_factory_kwargs` — wiring the pipeline author
+* PipelineConfig.stage_factory_kwargs — wiring the pipeline author
   passes to the factory in code. Not a configuration path.
-* the stage's typed consumer groups — ``factory.*`` fields pass through
-  under their own names, and the set keys of ``engine.*`` travel together
-  as one ``server_args_overrides`` mapping. Every set value
+* the stage's typed consumer groups — factory.* fields pass through
+  under their own names, and the set keys of engine.* travel together
+  as one server_args_overrides mapping. Every set value
   is passed to the factory; a factory that does not declare the parameter is
   an error, because the value the user set would otherwise be dropped on the
   floor.
 
 The parent process resolves both without importing the factory; the stage
 worker overlays them against the factory's signature just before calling it
-(:func:`apply_typed_stage_kwargs`), and injects the standard placement
+(apply_typed_stage_kwargs), and injects the standard placement
 kwargs only when the factory declares them
-(:func:`resolve_factory_signature_args`).
+(resolve_factory_signature_args).
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ from sglang_omni.config.schema import (
 from sglang_omni.utils.imports import import_string
 
 # Kwargs owned by placement and process construction. They are injected from
-# ``factory_arg_defaults`` (and only when the factory declares them), so a
-# pipeline author returning them from ``stage_factory_kwargs`` would fight
+# factory_arg_defaults (and only when the factory declares them), so a
+# pipeline author returning them from stage_factory_kwargs would fight
 # the launch planner. Config-file writes are rejected earlier, at
 # PipelineConfig validation.
 _PLACEMENT_OWNED_KWARGS = PLACEMENT_OWNED_FACTORY_KWARGS
@@ -65,10 +65,10 @@ def resolve_stage_factory_kwargs(
 def resolve_stage_typed_kwargs(stage_cfg: StageConfig) -> dict[str, object]:
     """Return the stage's set group values, keyed by factory kwarg.
 
-    ``factory.*`` entries pass through under their own names -- declared
+    factory.* entries pass through under their own names -- declared
     fields when set, and free-form keys always, because writing one is
-    itself the intent. The set keys of ``engine.*`` travel together as one
-    ``server_args_overrides`` mapping.
+    itself the intent. The set keys of engine.* travel together as one
+    server_args_overrides mapping.
     """
 
     out: dict[str, object] = {}

@@ -27,7 +27,7 @@ from sglang_omni.models.higgs_tts.sampler import (
 from sglang_omni.models.higgs_tts.weight_loader import DiscreteWeightMapper
 from sglang_omni.sampling.seed import resolve_row_seed
 
-# Higgs ckpt prefixes → sglang Qwen3ForCausalLM parameter tree (under ``backbone.``).
+# Higgs ckpt prefixes → sglang Qwen3ForCausalLM parameter tree (under backbone.).
 _BACKBONE_PREFIX_MAP: dict[str, str] = {
     "tied.embedding.text_embedding.": "backbone.model.embed_tokens.",
     "body.layers.": "backbone.model.layers.",
@@ -38,7 +38,7 @@ _BACKBONE_PREFIX_MAP: dict[str, str] = {
 
 @dataclass
 class HiggsGenParams:
-    """Per-request decoding parameters consumed by :func:`sampler.step`."""
+    """Per-request decoding parameters consumed by sampler.step."""
 
     temperature: float = 1.0
     top_p: float | None = None
@@ -46,7 +46,7 @@ class HiggsGenParams:
 
 
 def flat_sampling_attr(sampling_info, attr: str) -> list | None:
-    """Return ``sampling_info.<attr>`` as a flat Python list, or ``None``.
+    """Return sampling_info.<attr> as a flat Python list, or None.
 
     One D2H per attribute (not per row).
     """
@@ -77,20 +77,20 @@ class HiggsMultimodalEmbedding(nn.Module):
 class HiggsTTSModel(nn.Module):
     """Higgs Multimodal Qwen3 model (discrete TTS path) adapted for sglang.
 
-    Composition over :class:`sglang.srt.models.qwen3.Qwen3ForCausalLM` —
+    Composition over sglang.srt.models.qwen3.Qwen3ForCausalLM —
     the backbone handles paged attention, KV cache, logits processing and
     standard text weight loading. This wrapper adds:
 
-    - ``multimodal_embedding.modality_embedding_0``: the fused
-      :class:`HiggsFusedMultiTextEmbedding` (shape ``[N*V, D]``).
-    - ``modality_head``: the fused :class:`HiggsFusedMultiTextHead`, tied
-      to the embedding weight when ``audio_encoder_config.tie_word_embeddings``.
-    - :meth:`load_weights` that remaps Higgs checkpoint names and splits
+    - multimodal_embedding.modality_embedding_0: the fused
+      HiggsFusedMultiTextEmbedding (shape [N*V, D]).
+    - modality_head: the fused HiggsFusedMultiTextHead, tied
+      to the embedding weight when audio_encoder_config.tie_word_embeddings.
+    - load_weights that remaps Higgs checkpoint names and splits
       the stream between the backbone and the multimodal modules.
 
-    Multi-codebook input embedding overlay (the ``-100`` placeholder paste
+    Multi-codebook input embedding overlay (the -100 placeholder paste
     from the reference audio) is performed by the engine model_runner; this
-    model just consumes the prepared ``input_embeds`` in its forward.
+    model just consumes the prepared input_embeds in its forward.
     """
 
     def __init__(
@@ -243,7 +243,7 @@ class HiggsTTSModel(nn.Module):
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     def acquire_row(self, req_id: str) -> int:
-        """Allocate or look up the sampler-pool row for ``req_id``. Idempotent."""
+        """Allocate or look up the sampler-pool row for req_id. Idempotent."""
         row = self.rid_to_row.get(req_id)
         if row is not None:
             return row
@@ -277,7 +277,7 @@ class HiggsTTSModel(nn.Module):
         )
 
     def release_row(self, req_id: str) -> None:
-        """Return ``req_id``'s row to the free pool and drop its output codes."""
+        """Return req_id's row to the free pool and drop its output codes."""
         row = self.rid_to_row.pop(req_id, None)
         if row is not None:
             self.free_rows.append(row)
@@ -384,8 +384,8 @@ class HiggsTTSModel(nn.Module):
 
     @torch.no_grad()
     def decode_codebooks_batch_cg(self, hidden_states_BD: torch.Tensor) -> torch.Tensor:
-        """CG-friendly variant of :meth:`decode_codebooks_batch`: reads/writes
-        only preallocated ``_cg_*`` buffers, no Python control flow on
+        """CG-friendly variant of decode_codebooks_batch: reads/writes
+        only preallocated _cg_* buffers, no Python control flow on
         tensor values, no D2H syncs.
         """
         batch_size = hidden_states_BD.shape[0]
@@ -454,9 +454,9 @@ class HiggsTTSModel(nn.Module):
     ):
         """Run the backbone then sample multi-codebook codes per request.
 
-        Prefill takes runner-supplied ``input_embeds`` (ref-audio pasted
-        at ``-100``); decode reads embeds and sampling state from
-        ``_cg_active_*`` shadow buffers populated by the runner.
+        Prefill takes runner-supplied input_embeds (ref-audio pasted
+        at -100); decode reads embeds and sampling state from
+        _cg_active_* shadow buffers populated by the runner.
         """
         is_decode = self.is_decode_step(forward_batch)
 
@@ -521,7 +521,7 @@ class HiggsTTSModel(nn.Module):
         self, input_ids: torch.Tensor, batch_size: int
     ) -> torch.Tensor:
         """Graph-capture-friendly decode-step embedding lookup; reads from
-        shadow `_cg_active_*[:bs]` populated by ``before_decode``.
+        shadow _cg_active_*[:bs] populated by before_decode.
         """
         delay_counts = self.cg_active_delay_count[:batch_size].to(torch.long)
         has_codes = (delay_counts > 0).unsqueeze(-1)
@@ -558,7 +558,7 @@ class HiggsTTSModel(nn.Module):
 
     @staticmethod
     def gen_params_for_batch(sampling_info, batch_size: int) -> list[HiggsGenParams]:
-        """Pull per-row sampling params off ``sampling_info``."""
+        """Pull per-row sampling params off sampling_info."""
         if sampling_info is None:
             return [HiggsGenParams() for _ in range(batch_size)]
         else:
@@ -596,7 +596,7 @@ class HiggsTTSModel(nn.Module):
 
         Returns the set of *own* parameter names loaded (multimodal embedding +
         optionally the untied modality head). Text-backbone loading delegates
-        to :meth:`Qwen3ForCausalLM.load_weights`, which does qkv / gate_up
+        to Qwen3ForCausalLM.load_weights, which does qkv / gate_up
         stacking and lm_head tying internally.
         """
         mapper = DiscreteWeightMapper(

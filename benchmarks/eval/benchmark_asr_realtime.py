@@ -6,8 +6,8 @@ pace and reports client-observed streaming latencies, protocol invariant
 violations, and WER of the completed transcript. Optionally transcribes the
 same clips over HTTP /v1/audio/transcriptions for a WER baseline.
 
-The measurement lives in :mod:`benchmarks.realtime_asr`; this module is the
-CLI plus :func:`run_asr_realtime_once` for CI reuse.
+The measurement lives in benchmarks.realtime_asr; this module is the
+CLI plus run_asr_realtime_once for CI reuse.
 
 Author:
 
@@ -86,8 +86,8 @@ from sglang_omni.utils.logging import configure_dependency_loggers
 
 MODES = ("vad", "manual")
 DEFAULT_TRAILING_SILENCE_MS = 1000
-"""Longer than the server VAD default ``silence_duration_ms`` (500), so the
-last turn closes on VAD rather than on ``transcription.done``."""
+"""Longer than the server VAD default silence_duration_ms (500), so the
+last turn closes on VAD rather than on transcription.done."""
 LATENCY_KEYS = (
     "first_partial_latency_s",
     "partial_interval_s",
@@ -216,10 +216,10 @@ async def run_asr_realtime_once(
     pcm_cache: dict[str, bytes] | None = None,
     trace_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Stream every sample once, ``concurrency`` sessions at a time.
+    """Stream every sample once, concurrency sessions at a time.
 
-    Returns ``{"config", "summary", "per_sample", "http_baseline"?}``. The
-    ``summary`` carries mean/p50/p95 for each latency in :data:`LATENCY_KEYS`,
+    Returns {"config", "summary", "per_sample", "http_baseline"?}. The
+    summary carries mean/p50/p95 for each latency in LATENCY_KEYS,
     corpus WER, and how many sessions violated a protocol invariant. Nothing is
     asserted here; CI decides what to gate on.
     """

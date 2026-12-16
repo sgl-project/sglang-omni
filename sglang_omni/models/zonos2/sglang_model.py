@@ -5,7 +5,7 @@ The verified forward math ported onto SGLang primitives so the
 AR decode runs under the scheduler with a paged radix KV cache, continuous
 batching, FusedMoE and CUDA-graph capture. The multi-codebook head + per-frame
 sampling/feedback live in the model runner (model_runner.py); this module emits
-backbone hidden states and exposes the head via :meth:`compute_logits`.
+backbone hidden states and exposes the head via compute_logits.
 """
 
 from __future__ import annotations
@@ -210,9 +210,9 @@ class Zonos2DecoderLayer(nn.Module):
 class Zonos2SGLangModel(nn.Module):
     """ZONOS2 backbone for the SGLang scheduler.
 
-    Prefill embeds 2D ``(T, 10)`` frame rows (9 audio codebooks + text) summed; the
+    Prefill embeds 2D (T, 10) frame rows (9 audio codebooks + text) summed; the
     decode step reads per-request feedback embeddings staged by the runner into
-    ``_decode_input_embedding`` (row indices arrive as ``input_ids``).
+    _decode_input_embedding (row indices arrive as input_ids).
     """
 
     def __init__(
@@ -296,7 +296,7 @@ class Zonos2SGLangModel(nn.Module):
         self.decode_state_pool.release_row(rid)
 
     def embed_frames(self, rows: torch.Tensor) -> torch.Tensor:
-        """Sum the per-column embeddings of ``(T, frame_width)`` int rows."""
+        """Sum the per-column embeddings of (T, frame_width) int rows."""
         out = self.embedders[0](rows[:, 0].contiguous())
         for i in range(1, rows.shape[1]):
             out = out + self.embedders[i](rows[:, i].contiguous())
@@ -354,7 +354,7 @@ class Zonos2SGLangModel(nn.Module):
         )
 
     def compute_logits(self, hidden: torch.Tensor) -> torch.Tensor:
-        """Backbone hidden → per-codebook soft-capped logits ``(..., 9, 1026)``."""
+        """Backbone hidden → per-codebook soft-capped logits (..., 9, 1026)."""
         logits = F.linear(hidden, self.multi_output)
         logits = logits.view(*logits.shape[:-1], self.n_codebooks, self.audio_vocab)
         return softcap(logits, self.config.loss_softcap)
@@ -363,9 +363,9 @@ class Zonos2SGLangModel(nn.Module):
 
     @torch.no_grad()
     def tail_compute(self, bs: int) -> None:
-        """Graph-capturable per-frame tail over the first ``bs`` static rows: head
+        """Graph-capturable per-frame tail over the first bs static rows: head
         GEMM -> break-mask -> per-request sample (torch.multinomial, capturable)
-        -> embed -> radix hash. Reads/writes the ``_cg`` buffers in place."""
+        -> embed -> radix hash. Reads/writes the _cg buffers in place."""
         cg = self.cg
         logits = self.compute_logits(cg["hidden"][:bs]).float()
         logits[:, 0].add_(cg["break_mask"][:bs])

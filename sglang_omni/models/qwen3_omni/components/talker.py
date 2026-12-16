@@ -340,7 +340,7 @@ class Qwen3OmniMoeTalkerSparseMoeBlock(Qwen3OmniMoeThinkerTextSparseMoeBlock):
             pass
 
         # Shared branch must consume the original MLP input before routed experts.
-        # The fused MoE implementation mutates `hidden_states` in-place.
+        # The fused MoE implementation mutates hidden_states in-place.
         shared_output = self.shared_expert(linear_hidden_states)
         shared_gate, _ = self.shared_expert_gate(linear_hidden_states)
         shared_output = shared_output * torch.sigmoid(shared_gate)
@@ -649,7 +649,7 @@ class Qwen3OmniMoeTalkerCodePredictor(nn.Module):
         """Run the code predictor without SGLang runtime state.
 
         The streaming code predictor executor invokes this model directly, so there is
-        no `ForwardBatch` and no KV-cache backend. Fall back to a small eager causal
+        no ForwardBatch and no KV-cache backend. Fall back to a small eager causal
         attention path that reuses the loaded SGLang weights.
         """
         needs_reshape = inputs_embeds.ndim == 3
@@ -1326,7 +1326,7 @@ class Qwen3OmniTalker(nn.Module):
                           (provided by SGLang when Req.input_embeds is set)
             input_deepstack_embeds: optional layer-N thinker hidden states
             input_deepstack_mask: positions that should use hidden_projection
-            input_embeds_are_projected: whether `input_embeds` is already in talker space
+            input_embeds_are_projected: whether input_embeds is already in talker space
             omni_prefill_rids: request ids SGLModelRunner forwards alongside the
                 Omni prefill sidecar; the talker keys nothing off them
 

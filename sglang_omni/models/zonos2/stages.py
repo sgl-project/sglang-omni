@@ -4,7 +4,7 @@
     preprocessing -> speaker_encode -> tts_engine -> vocoder
 
 Each stage is a SimpleScheduler compute-fn over a Zonos2State dict carried in
-``StagePayload.data``; the terminal vocoder merges an audio payload.
+StagePayload.data; the terminal vocoder merges an audio payload.
 """
 
 from __future__ import annotations

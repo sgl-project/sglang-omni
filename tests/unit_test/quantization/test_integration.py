@@ -17,7 +17,7 @@ def make_model_config(
 
 
 class TestApplyOmniQuantizationAdapters:
-    """Tests for ``model_worker._apply_omni_quantization_adapters``."""
+    """Tests for model_worker._apply_omni_quantization_adapters."""
 
     def test_auto_round_triggers_stage_normalization(self) -> None:
         from sglang_omni.model_runner import model_worker

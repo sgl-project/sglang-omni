@@ -2,7 +2,7 @@
 """SGLang-Omni package exports.
 
 Keep top-level imports lightweight so callers can import subpackages such as
-``sglang_omni.config`` or ``sglang_omni.scheduling`` without immediately
+sglang_omni.config or sglang_omni.scheduling without immediately
 loading the full pipeline runtime and heavyweight scheduler dependencies.
 """
 

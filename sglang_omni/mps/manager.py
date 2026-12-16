@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ownership-based lifecycle for one shared per-GPU CUDA MPS daemon.
 
-The manager has no lifecycle state of its own. A successful :meth:`acquire`
-returns the only cleanup authority, an :class:`MpsLease`; every later operation
+The manager has no lifecycle state of its own. A successful acquire
+returns the only cleanup authority, an MpsLease; every later operation
 requires that token. Existing state is joined only when the native daemon
 identity is provable and every published owner lease is held. Anything
 ambiguous is preserved for an operator instead of being repaired in place.
@@ -72,7 +72,7 @@ class MpsLease:
 
 
 class MpsControlClient(Protocol):
-    """Strict domain I/O used by :class:`MpsManager`."""
+    """Strict domain I/O used by MpsManager."""
 
     def start_daemon(self, pipe_dir: Path, log_dir: Path, gpu_uuid: str) -> None: ...
 
@@ -511,7 +511,7 @@ class MpsManager:
         return targets
 
     def probe(self, lease: MpsLease) -> str | None:
-        """Return the first failed health proof, or ``None`` when healthy."""
+        """Return the first failed health proof, or None when healthy."""
 
         self.require_live_lease(lease)
         try:
@@ -538,7 +538,7 @@ class MpsManager:
     ) -> None:
         """Release one lease, quitting only as the last owner.
 
-        ``clients_could_have_attached`` may be false only for an acquisition
+        clients_could_have_attached may be false only for an acquisition
         rollback that finishes before any managed process can receive this
         manager's environment.
         """

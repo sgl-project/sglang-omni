@@ -111,8 +111,8 @@ OMNI_CI_MODEL_OPTION = "--omni-ci-model"
 QWEN3_OMNI_MODEL_PATH = "Qwen/Qwen3-Omni-30B-A3B-Instruct"
 # Single source of truth for the model path used by Qwen3-Omni vision-encoder
 # benchmarks and the SGLang state they bring up. Honors
-# ``SGLANG_OMNI_TEST_QWEN3_MODEL=/local/path`` so an offline runner does not
-# fall back to the HF hub name in ``ServerArgs.model_path``.
+# SGLANG_OMNI_TEST_QWEN3_MODEL=/local/path so an offline runner does not
+# fall back to the HF hub name in ServerArgs.model_path.
 QWEN3_OMNI_TEST_MODEL_PATH = os.environ.get(
     "SGLANG_OMNI_TEST_QWEN3_MODEL", QWEN3_OMNI_MODEL_PATH
 )
@@ -520,7 +520,7 @@ def model_cache_present(model_path: str) -> bool:
 def resolve_qwen3_omni_model_dir(model_path: str) -> Path:
     """Return the model directory without triggering a download. Caller is
     responsible for confirming the cache is populated (see
-    :func:`model_cache_present`).
+    model_cache_present).
     """
     if Path(model_path).exists():
         return Path(model_path)
@@ -551,15 +551,15 @@ def cuda_device():
 @pytest.fixture(scope="session")
 def qwen3_omni_vision_sglang_env():
     """Process-global SGLang dist + DP-attention bring-up shared by every
-    Qwen3-Omni vision-encoder benchmark module in ``tests/test_model``.
+    Qwen3-Omni vision-encoder benchmark module in tests/test_model.
 
     SGLang's TP group, DP-attention group, and global server-args slot are
     all process-global. Two benchmark modules that each owned an unguarded
-    ``initialize_model_parallel`` call would trip an already-initialized
-    assertion when the combined command ``pytest -m benchmark tests/test_model``
+    initialize_model_parallel call would trip an already-initialized
+    assertion when the combined command pytest -m benchmark tests/test_model
     runs them in the same process. Hoisting the bring-up to a session
     fixture means it executes at most once per session; the explicit
-    ``model_parallel_is_initialized`` / ``torch.distributed.is_initialized``
+    model_parallel_is_initialized / torch.distributed.is_initialized
     guards are belt-and-suspenders against an external initializer.
     """
     import torch

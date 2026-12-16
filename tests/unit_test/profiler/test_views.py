@@ -366,9 +366,9 @@ def test_stage_breakdown_emits_both_intervals_sharing_opener(
 ) -> None:
     """Two intervals sharing the same opener must both appear.
 
-    Regression for review finding P1: ``scheduler_prefill_start`` participates
-    in both ``-> scheduler_first_emit`` AND ``-> stage_first_stream_chunk_sent``.
-    Before the fix, the earlier-arriving close (``scheduler_first_emit``) popped
+    Regression for review finding P1: scheduler_prefill_start participates
+    in both -> scheduler_first_emit AND -> stage_first_stream_chunk_sent.
+    Before the fix, the earlier-arriving close (scheduler_first_emit) popped
     the opener, leaving nothing for the later close — so the issue #501
     "thinker first token" / TTFCC interval silently disappeared from the
     report.

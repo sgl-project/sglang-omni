@@ -10,14 +10,14 @@ varies), Fun-ASR varies in two dims: batch size (1..pre_lm_max_batch_size)
 and LFR frame count (up to ~500 for the 30 s clip limit). We bucket both and
 pad up on replay:
 
-* batch rows are padded with ``ilens=1`` silence rows (a fully-masked row
+* batch rows are padded with ilens=1 silence rows (a fully-masked row
   would produce NaN through SDPA; one valid zero frame keeps the row finite
   and its output is discarded),
 * time is padded with masked frames — the same masking the eager batched
   path already applies to every non-longest item in a batch.
 
 The SANM mask is derived from a static lengths tensor *inside* the capture,
-so a replay only needs ``copy_`` of the input features and lengths.
+so a replay only needs copy_ of the input features and lengths.
 """
 
 from __future__ import annotations
@@ -162,9 +162,9 @@ class FunASREncoderCudaGraphRunner:
 
     @torch.no_grad()
     def run(self, xs: torch.Tensor, lengths: List[int]) -> Optional[torch.Tensor]:
-        """Replay for ``xs`` [B, T, feat] with per-item valid ``lengths``.
+        """Replay for xs [B, T, feat] with per-item valid lengths.
 
-        Returns adaptor output ``[B, T', llm_dim]`` for the real batch rows,
+        Returns adaptor output [B, T', llm_dim] for the real batch rows,
         or None when no bucket fits / capture failed (caller falls back to
         the eager path).
         """

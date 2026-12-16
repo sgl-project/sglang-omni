@@ -122,7 +122,7 @@ class RMSSplitter:
                 pass
             boundary = start + chunk_samples
             # Never search past the boundary (that would overrun the context limit)
-            # and never back to `start`.
+            # and never back to start.
             search_start = max(boundary - search_samples, start + 1)
             cut = self.find_split_point(waveform, search_start, boundary)
             tail_samples = total_samples - cut

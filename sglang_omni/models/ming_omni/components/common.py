@@ -69,8 +69,8 @@ def load_ming_tokenizer(model_path: str):
 def attach_ming_tokenizer_compat(tokenizer):
     """（wenyao）Patch tokenizer fields assumed by SGLang's scheduler.
 
-    Ming V0 relies on ``Req.eos_token_ids`` only.  Newer upstream SGLang also
-    probes ``tokenizer.additional_stop_token_ids`` during finish checks, so keep
+    Ming V0 relies on Req.eos_token_ids only.  Newer upstream SGLang also
+    probes tokenizer.additional_stop_token_ids during finish checks, so keep
     the attribute present without adding extra stop ids that would change Ming's
     known-good stop behavior.
     """

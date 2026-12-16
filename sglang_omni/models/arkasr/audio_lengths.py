@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """ARK-ASR audio-token-count helper.
 
-Mirrors the checkpoint processor's ``calculate_audio_token_count``:
+Mirrors the checkpoint processor's calculate_audio_token_count:
     downsampled = (mel_frames + 1) // 2      # WhisperEncoder conv2 stride-2
     tokens      = downsampled // merge_factor # MLP adapter frame merge (default 4)
 at least 1.
