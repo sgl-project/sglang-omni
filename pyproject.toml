@@ -136,6 +136,10 @@ minicpm-o = [
 
 haru = ["haru-speech==0.1.1"]
 
+# AVTR-1 ships its HuBERT and MODNet as ONNX graphs, whose initializers the avtr stage loads into PyTorch.
+# LiteRT runs MediaPipe's face models when a portrait is prepared; the mediapipe package needs the system's OpenGL ES library.
+avtr = ["onnx>=1.18.0", "ai-edge-litert>=2.4.1"]
+
 # Drama 3 vocoder imports dac and audiotools. These stay out of the base
 # dependencies, so `uv pip install -e .` for other models is unchanged.
 # descript-audiotools pins protobuf<3.20; tool.uv.override-dependencies keeps
