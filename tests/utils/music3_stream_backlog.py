@@ -7,6 +7,11 @@
 
 The server must run with SGLANG_OMNI_COMM_TRACE=1, and gpu.csv is the output of
 nvidia-smi --query-gpu=timestamp,memory.used --format=csv,noheader,nounits -lms 500.
+
+analyze summarizes one load. server.log is that load's part of the server log, and
+gpu.csv holds only the samples taken around that load: the memory before the load is
+its first sample and the maximum is its largest, so start the sampler just before the
+load and stop it just after.
 """
 
 from __future__ import annotations
