@@ -24,8 +24,10 @@ class WanDecoder:
         self.convolutions = sum(
             isinstance(module, WanCausalConv3d) for module in vae.decoder.modules()
         )
+        # Note (Junnan Li): A stream's first latent, its second and every later one find different caches, three graphs in all, which the warm-up compiles.
+        self.decode_latent = torch.compile(self.run_latent, dynamic=False)
 
-    def decode_latent(
+    def run_latent(
         self, latent: torch.Tensor, cache: DecoderCache
     ) -> tuple[torch.Tensor, DecoderCache]:
         cache = list(cache)
