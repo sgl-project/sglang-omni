@@ -26,13 +26,14 @@ from sglang_omni.models.dots_tts.tail_attention import (
     store_live_state,
     supports_cached_attention,
 )
-from sglang_omni.platforms import current_platform
 
 logger = logging.getLogger(__name__)
 
 TAIL_SDPA_BACKENDS = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
 GRAPH_CONTEXT_PATCH_BUCKETS = (16, 32, 64, 128)
 TAIL_STEP_LOG_INTERVAL = 50
+# note (0xtoward): Caps batched history activations to 8192 tokens per chunk (~136 CFG prompt patches at 6 tokens/patch) without splitting CFG pairs.
+HISTORY_TOKEN_BUDGET = 8192
 
 
 def contiguous_slot_start(slots: list[int]) -> int | None:
@@ -45,6 +46,8 @@ def contiguous_slot_start(slots: list[int]) -> int | None:
 
 def attention_context(device: torch.device) -> AbstractContextManager[None]:
     """Use the NPU default without changing other backend policies."""
+    from sglang_omni.platforms import current_platform
+
     if current_platform.is_npu() and device.type == current_platform.device_type:
         return nullcontext()
     else:
@@ -794,7 +797,9 @@ class DotsTtsAcousticTail:
         self, slot: int, prompt_latents: torch.Tensor
     ) -> torch.Tensor:
         encoder = self.encoder
-        value = encoder.in_proj(encoder._downsample(prompt_latents))  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        value = encoder.in_proj(
+            encoder._downsample(prompt_latents)
+        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         tokens = int(value.size(1))
         if tokens > int(self.encoder_k.size(3)):
             raise ValueError(
@@ -832,13 +837,19 @@ class DotsTtsAcousticTail:
             prompt_latents.transpose(1, 2)[0, :, -left_padding:]
         )
         self.encoder_seq_len[slot] = tokens
-        return encoder._project_embeddings(value)[0]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        return encoder._project_embeddings(value)[
+            0
+        ]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     @torch.no_grad()
     def seed_fm_history(
         self, slot: int, *, fm_rows: torch.Tensor, all_mods: torch.Tensor
     ) -> None:
         spec = self.spec
+        if not 0 <= slot < spec.num_slots:
+            raise ValueError("Acoustic slot outside request pool")
+        else:
+            pass
         total = int(fm_rows.size(0))
         if not total or total % spec.unit_len or total > spec.dit_cache_tokens:
             raise ValueError(
@@ -846,7 +857,8 @@ class DotsTtsAcousticTail:
             )
         else:
             pass
-        branch_rows = self.branch_indices([slot])
+        branch_start = slot * spec.branch_count
+        branch_rows = slice(branch_start, branch_start + spec.branch_count)
         history = fm_rows.unsqueeze(0)
         if spec.mode == "flow_matching":
             unconditional = fm_rows.clone()
@@ -864,18 +876,29 @@ class DotsTtsAcousticTail:
             return
         else:
             pass
-        positions = torch.arange(
-            persistent, device=fm_rows.device, dtype=torch.float32
-        ).reshape(1, persistent)
-        rotary = self.dit_rotary(positions)
-        # Match the decode input layout to avoid different BF16 projection rounding.
-        prefix = history[:, :persistent].contiguous()
-        with attention_context(self.device):
-            for ode_index in range(spec.nfe):
-                keys: list[torch.Tensor] = []
-                values: list[torch.Tensor] = []
+        self.history_forward(history[:, :persistent], branch_rows)
 
-                def collect(
+    @torch.no_grad()
+    def history_forward(self, prefix: torch.Tensor, branch_rows: slice) -> None:
+        spec = self.spec
+        prefix_tokens = prefix.size(1)
+        positions = torch.arange(
+            prefix_tokens, device=prefix.device, dtype=torch.float32
+        ).unsqueeze(0)
+        rotary = self.dit_rotary(positions)
+        cosine, sine = rotary.cos(), rotary.sin()
+        # note (0xtoward): Bound activation memory on long re-prefills without splitting CFG pairs.
+        steps_per_batch = max(
+            1, HISTORY_TOKEN_BUDGET // (spec.branch_count * prefix_tokens)
+        )
+
+        with attention_context(self.device):
+            for start in range(0, spec.nfe, steps_per_batch):
+                step_count = min(steps_per_batch, spec.nfe - start)
+                steps = slice(start, start + step_count)
+                batch_shape = (step_count, spec.branch_count)
+
+                def seed_layer(
                     layer_index: int, block: nn.Module, value: torch.Tensor
                 ) -> torch.Tensor:
                     output, key, item = project_attention(
@@ -883,24 +906,22 @@ class DotsTtsAcousticTail:
                         value,
                         num_heads=self.dit_heads,
                         head_dim=self.dit_head_dim,
-                        rotary_cos=rotary.cos(),
-                        rotary_sin=rotary.sin(),
+                        rotary_cos=cosine,
+                        rotary_sin=sine,
                         is_causal=True,
                     )
-                    keys.append(key)
-                    values.append(item)
+                    self.dit_k[
+                        steps, layer_index, branch_rows, :, :prefix_tokens
+                    ].copy_(key.unflatten(0, batch_shape))
+                    self.dit_v[
+                        steps, layer_index, branch_rows, :, :prefix_tokens
+                    ].copy_(item.unflatten(0, batch_shape))
                     return output
 
                 self.dit.run_modulated_blocks(
-                    x=prefix,
-                    all_mods=self.all_mods[ode_index, branch_rows],
-                    attention=collect,
-                )
-                self.dit_k[ode_index, :, :, :, :persistent].index_copy_(
-                    1, branch_rows, torch.stack(keys)
-                )
-                self.dit_v[ode_index, :, :, :, :persistent].index_copy_(
-                    1, branch_rows, torch.stack(values)
+                    x=prefix.repeat(step_count, 1, 1),
+                    all_mods=self.all_mods[steps, branch_rows].flatten(0, 1),
+                    attention=seed_layer,
                 )
 
     def validate_slots(self, slots: list[int]) -> None:
