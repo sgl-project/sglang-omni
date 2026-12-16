@@ -121,14 +121,21 @@ func TestLiveTranslationTranslatesTheLinesShown(t *testing.T) {
 	m.mu.Unlock()
 	m.commitSegment(Segment{Source: SourceSystem, Text: "one"}, nil)
 	m.segWrites.Wait()
+	translated := make(chan struct{}, 1)
+	m.Subscribe(func(s Snapshot) {
+		if len(s.Segments) > 0 && s.Segments[0].Translation != "" {
+			select {
+			case translated <- struct{}{}:
+			default:
+			}
+		}
+	})
 	if err := m.SetTranslate("m", "zh-Hans", ""); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for m.Current().Segments[0].Translation == "" {
-		if time.Now().After(deadline) {
-			t.Fatalf("the line shown before was not translated: %+v", m.Current().Segments)
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-translated:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the line shown before was not translated: %+v", m.Current().Segments)
 	}
 }
