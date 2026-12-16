@@ -9,8 +9,9 @@ import (
 )
 
 type settingsStorageLocalUI struct {
-	resetAsk  string // "settings" | "everything" | "import": the confirmation shown
-	resetText string // typed confirmation
+	transferPassword string
+	resetAsk         string // "settings" | "everything" | "import": the confirmation shown
+	resetText        string // typed confirmation
 }
 
 // storageButtonWidth is the one width of the Open, Reset and Erase buttons.
@@ -29,6 +30,12 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		}
 	}
 
+	if transfers, ok := actions.(settingsTransferActions); ok {
+		transferSettings(c, state.Transfer, transfers, local)
+		if state.Transfer != nil && state.Transfer.Expanded {
+			return
+		}
+	}
 	sectionTitle(c, i18n.T("Data folder"))
 	settingRow(c, "st-data", state.DataPath, i18n.T("Your history and its recordings, your dictionary and the database."), func() {
 		open("st-open-data", state.DataDirectory)
@@ -62,13 +69,15 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		ui.Text(c, state.MoveError).FontSize(px(t, fsCaption)).TextColor(t.Danger)
 	}
 
-	sectionTitle(c, i18n.T("Another Mac"))
-	settingRow(c, "st-export", i18n.T("Export library"), i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Recordings, models and API keys stay on this Mac."), func() {
-		if ui.Button(c.Key("st-export"), i18n.T("Export…")).Clicked() {
-			actions.exportLibrary()
-		}
-	})
-	settingRow(c, "st-import", i18n.T("Import library"), i18n.T("Replaces this Mac's library with the file's, then restarts."), func() {
+	sectionTitle(c, i18n.T("Full library backup and restore"))
+	settingRowNoteTip(c, "st-export", i18n.T("Export library"),
+		i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Recordings, models and API keys stay on this Mac."),
+		i18n.T("This file contains unencrypted history and meetings. Keep it private."), func() {
+			if ui.Button(c.Key("st-export"), i18n.T("Export…")).Clicked() {
+				actions.exportLibrary()
+			}
+		})
+	settingRow(c, "st-import", i18n.T("Import library"), i18n.T("Replaces the current library and restarts Voxt."), func() {
 		if ui.Button(c.Key("st-import"), i18n.T("Import…")).Clicked() {
 			local.resetAsk = "import"
 		}
@@ -135,7 +144,7 @@ func storageDialogs(c *ui.Context, state settingsStorageViewState, actions setti
 	importOpen := local.resetAsk == "import"
 	ui.Modal(c.Key("st-ask-import"), &importOpen, func() {
 		ui.Text(c, i18n.T("Import a library?")).Bold()
-		ui.Text(c, i18n.T("Voxt restarts with the file's settings, history, meetings, dictionary and snippets in place of this Mac's. This Mac's library is kept in the data folder as %s.", state.ImportKeptName)).Width(px(t, 380))
+		ui.Text(c, i18n.T("Voxt will restart and replace your history, meetings, dictionary, snippets and shared settings. Your current library will stay in the data folder as %s.", state.ImportKeptName)).Width(px(t, 380))
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("st-import-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
 				local.resetAsk = ""
