@@ -69,8 +69,8 @@ PENDING_SAMPLES = (WINDOW_BLOCKS - 1) * GEOMETRY.chunk_samples
 SPEECH_TOLERANCE = 2.0**-15
 # Note (Junnan Li): Where the second block starts, the first one whose window reads finished frames.
 SECOND_BLOCK_FRAME = 1 + LATENTS_PER_BLOCK
-# Note (Junnan Li): A Session's first chunk attends to the portrait alone, and the chunks after it repeat one another.
-WARMUP_CHUNKS = 2
+# Note (Junnan Li): A Session's first chunk runs eagerly, the second compiles the steady forwards and the third records their CUDA graphs.
+WARMUP_CHUNKS = 3
 
 Result = TypeVar("Result")
 

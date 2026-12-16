@@ -112,6 +112,10 @@ class AvatarForcingModel:
             assign=True,
         )
         self.transformer.to(device).eval().requires_grad_(False)
+        # Note (Junnan Li): Only a full window and its finished block after a Session's first chunk, which every later chunk repeats, replay as CUDA graphs; the windows that fill a first one come in six more shapes, each a compile of its own, and run eagerly.
+        self.steady_transformer = torch.compile(
+            self.transformer, mode="reduce-overhead", dynamic=False
+        )
         self.rope_frequencies = rope_frequencies().to(device)
         self.level_timesteps, self.level_sigmas = (
             values.to(device) for values in noise_schedule()
@@ -294,7 +298,13 @@ class AvatarForcingModel:
         memories, memory_rope = self.memory(
             avatar, recent, start_frame - remembered - 1, start_frame, latents
         )
-        flow, _ = self.transformer(
+        is_full = frames == WINDOW_BLOCKS * LATENTS_PER_BLOCK
+        forward = (
+            self.steady_transformer
+            if is_full and recent is not None
+            else self.transformer
+        )
+        flow, _ = forward(
             latents,
             avatar.condition,
             self.frame_timesteps[-frames:],
@@ -308,7 +318,6 @@ class AvatarForcingModel:
         sigmas = self.frame_sigmas[-frames:].double().view(1, -1, 1, 1, 1)
         clean = (latents.double() - sigmas * flow.double()).to(self.dtype)
         blocks = clean.split(LATENTS_PER_BLOCK, dim=1)
-        is_full = len(blocks) == WINDOW_BLOCKS
         renoised = []
         for block, block_noise in zip(blocks[int(is_full) :], noise[1:], strict=True):
             # Note (Junnan Li): A sigma of one element per dimension, as the authors' scheduler shapes it, so the blend runs in float32.
@@ -329,7 +338,8 @@ class AvatarForcingModel:
         """The keys and values of a finished block's last frames, which the next window attends to."""
         # Note (Junnan Li): The authors leave the portrait at its own position here, unlike in a window.
         memories, memory_rope = self.memory(avatar, recent, 0, start_frame, finished)
-        _, written = self.transformer(
+        forward = self.transformer if recent is None else self.steady_transformer
+        _, written = forward(
             finished,
             avatar.condition,
             torch.zeros(LATENTS_PER_BLOCK, device=self.device),
@@ -340,7 +350,7 @@ class AvatarForcingModel:
             memory_rope,
             RECENT_FRAMES,
         )
-        # Note (Junnan Li): The copies outlive the forward's own buffers and hold two frames, not the block's four.
+        # Note (Junnan Li): The next replay of the CUDA graph writes over its outputs, so the state keeps copies.
         return [(key.clone(), value.clone()) for key, value in written]
 
 

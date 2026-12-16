@@ -129,6 +129,7 @@ def small_model(monkeypatch) -> AvatarForcingModel:
     model.device = torch.device("cpu")
     model.dtype = torch.float32
     model.transformer = AvatarForcingTransformer().eval().requires_grad_(False)
+    model.steady_transformer = model.transformer
     for name, parameter in model.transformer.named_parameters():
         if name.endswith("modulation"):
             parameter.copy_(torch.randn_like(parameter))
@@ -186,7 +187,7 @@ def test_a_block_is_finished_by_its_fourth_window(small_model):
 
 def test_each_pending_block_is_noised_to_its_next_level(small_model):
     """With noise in place of the prediction's share, a block one level down is (1 - sigma) clean + sigma noise."""
-    small_model.transformer = lambda latents, *_: (torch.zeros_like(latents), [])
+    small_model.steady_transformer = lambda latents, *_: (torch.zeros_like(latents), [])
     avatar = Avatar(condition=None, sink=[], prompt=[])
     pending = tuple(block_noise(3))
     noise = block_noise(4)
@@ -214,3 +215,24 @@ def test_a_window_is_the_same_wherever_it_starts(small_model):
     near, _ = small_model.denoise(avatar, pending, noise, audio, 5, recent)
     far, _ = small_model.denoise(avatar, pending, noise, audio, 1005, recent)
     assert torch.allclose(near, far, rtol=1e-3, atol=1e-3)
+
+
+def test_only_the_forwards_every_later_chunk_repeats_run_compiled(small_model):
+    """A window still filling, or one with nothing but the portrait to attend to, runs the plain transformer."""
+    avatar = small_avatar(small_model)
+    audio = torch.randn(64, AUDIO_DIM)
+    compiled = []
+
+    def steady(*args):
+        compiled.append((args[0].shape[1], args[-1]))
+        return small_model.transformer(*args)
+
+    small_model.steady_transformer = steady
+    pending = tuple(block_noise(3))
+    finished, _ = small_model.denoise(avatar, pending, block_noise(4), audio, 1, None)
+    recent = small_model.remember(avatar, finished, audio[:16], 1, None)
+    small_model.denoise(avatar, (), block_noise(2), audio[:16], 5, recent)
+    assert compiled == []
+    finished, _ = small_model.denoise(avatar, pending, block_noise(4), audio, 5, recent)
+    small_model.remember(avatar, finished, audio[:16], 5, recent)
+    assert compiled == [(16, 0), (4, 2)]
