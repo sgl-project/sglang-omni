@@ -54,7 +54,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "dictionary" {
 		os.Exit(runDictionaryCLI(os.Args[2:]))
 	}
-	// These commands read an explicit library without starting or migrating it.
+	// Settings commands use an explicit library. Confirmed edits take the app lock.
 	if len(os.Args) > 1 && os.Args[1] == "settings" {
 		os.Exit(settingsCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}

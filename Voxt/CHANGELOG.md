@@ -6,6 +6,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Added
 - **Rewrite prompt transfer** lets you export your saved prompt to an encrypted file and preview it beside another library's prompt with the Voxt command line.
+- **Apply and undo a Rewrite prompt** from the command line after reviewing the change. Undo preserves later edits.
 - **Live speaker labels**: In Meetings, download or reuse the local model to see numbered voices as people speak. The MOSS setting still controls labels after the meeting.
 - **Speaker names**: Name a speaker during or after a meeting. New summaries, follow-up questions and exports use the names you saved.
 - **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
@@ -32,6 +33,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 新增
 - **改写提示词迁移**。可用 Voxt 命令行将已保存的改写提示词导出为加密文件，并与另一份资料库中的提示词并排预览。
+- **应用与撤销改写提示词**。可在命令行核对改动后确认写入，撤销会保留后续编辑。
 - **实时说话人编号**：在会议设置里下载或复用本机模型，开会时就能看到不同人的编号。会后是否用 MOSS 分人仍由原来的设置控制。
 - **说话人姓名**：会中和会后都能给说话人改名。新生成的摘要、追问回答和导出内容会使用你保存的姓名。
 - **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。

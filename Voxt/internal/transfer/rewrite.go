@@ -44,6 +44,7 @@ type Rewrite struct {
 	Prompt          string
 	settingsVersion int
 	databaseVersion int
+	raw             []byte
 }
 
 func ReadRewrite(ctx context.Context, path string) (Rewrite, error) {
@@ -69,7 +70,7 @@ func ReadRewrite(ctx context.Context, path string) (Rewrite, error) {
 	if len(prompt) > maxPrompt || strings.ContainsRune(prompt, 0) {
 		return Rewrite{}, errors.New("invalid local Rewrite prompt")
 	}
-	return Rewrite{prompt, saved.Version, version}, nil
+	return Rewrite{prompt, saved.Version, version, raw}, nil
 }
 
 func (r Rewrite) Export(path string, password []byte) (err error) {
@@ -114,24 +115,36 @@ func (r Rewrite) Export(path string, password []byte) (err error) {
 }
 
 func PreviewRewrite(path string, password []byte) (string, error) {
-	st, err := os.Lstat(path)
+	data, err := readRewriteFile(path)
 	if err != nil {
 		return "", err
 	}
+	return decodeRewrite(data, password)
+}
+
+func readRewriteFile(path string) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
 	if !st.Mode().IsRegular() || st.Size() > maxFile {
-		return "", errors.New("expected a regular settings file up to 2 MiB")
+		return nil, errors.New("expected a regular settings file up to 2 MiB")
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
 	if err = errors.Join(err, f.Close()); err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(data) > maxFile {
-		return "", errors.New("settings file is too large")
+		return nil, errors.New("settings file is too large")
 	}
+	return data, nil
+}
+
+func decodeRewrite(data, password []byte) (string, error) {
 	raw, err := unseal(data, password)
 	if err != nil {
 		return "", err

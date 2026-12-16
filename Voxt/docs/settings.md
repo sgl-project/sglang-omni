@@ -16,7 +16,7 @@ The database is `voxtnew.db` in the data folder, by default `~/Library/Applicati
 
 ## Compare a saved Rewrite prompt
 
-`Voxt settings` reads the library named by `--db` without starting the app, migrating the library or applying changes. It uses the last saved prompt. The export contains only that prompt and format metadata. Check for private text first.
+`export-rewrite` and `preview-rewrite` read the library named by `--db` without starting the app, migrating the library or applying changes. They use the last saved prompt. The export contains only that prompt and format metadata. Check for private text first.
 
 In a Bash shell, set `source_db` and `target_db` to the respective library paths. Run the first command on the source Mac and the second on the receiving Mac. Move only the encrypted file between machines and share the password separately.
 
@@ -31,6 +31,22 @@ unset password
 ```
 
 Use a strong single-line password of 8 to 1,024 bytes. Export requires a new file. The preview accepts only an encrypted file with one Rewrite prompt. It prints both prompts as JSON to standard output, so keep terminal logs private. A full library backup contains unencrypted history.
+
+## Apply or undo a Rewrite prompt
+
+Quit Voxt and back up the target library. Writes require an existing library and settings saved by the current version. Start with a review. Check both prompts before copying the token from the output of that command.
+
+```bash
+read -r -s -p 'Transfer password: ' password
+printf '%s\n' "$password" | Voxt settings apply-rewrite --db "$target_db" --password-stdin rewrite.voxtsettings
+read -r -p 'Reviewed token: ' token
+printf '%s\n' "$password" | Voxt settings apply-rewrite --db "$target_db" --password-stdin --expect "$token" rewrite.voxtsettings
+unset password token
+```
+
+Stop after the review to cancel. A changed source file or destination invalidates the review. The library keeps one encrypted previous Rewrite prompt in a separate document and updates it in the same transaction. A new change replaces the previous undo record when `replacesUndo` is true. Repeating the same value leaves the record intact.
+
+To undo, use `undo-rewrite` in both commands and omit the filename. Use the password for the last applied file and a new token from the undo review. Undo keeps all other settings and refuses to overwrite a prompt edited since import. A successful undo consumes its record. Keep the password until you no longer need to undo.
 
 ## Changing a setting
 

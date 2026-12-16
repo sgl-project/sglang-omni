@@ -228,3 +228,4 @@ Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merg
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
 Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
 Encrypted Rewrite prompt export and read-only comparison	L	TestSettingsCLIRewrite	none
+Apply or undo a reviewed Rewrite prompt	L	TestSettingsCLIReviewedWrite	none

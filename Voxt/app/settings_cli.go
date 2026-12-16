@@ -8,21 +8,51 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/transfer"
 )
 
-const settingsUsage = `Usage: Voxt settings export-rewrite|preview-rewrite --db LIBRARY --password-stdin FILE.voxtsettings
+const settingsUsage = `Usage: Voxt settings export-rewrite|preview-rewrite|apply-rewrite --db LIBRARY --password-stdin [--expect TOKEN] FILE.voxtsettings
+       Voxt settings undo-rewrite --db LIBRARY --password-stdin [--expect TOKEN]
+Apply and undo show a review until confirmed with --expect. Quit Voxt before confirming.
 Supply one password line through a pipe. The preview prints both prompts to standard output.`
+
+var lockForSettingsWrite = func() bool {
+	return os.Getenv("MYGO_GENERATE") == "" && nameApp() == nil && mygo.App.RequestSingleInstanceLock()
+}
+
+func libraryChangePending(path string) bool {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return true
+	}
+	home := filepath.Join(root, "VoxtNew")
+	for _, file := range []string{filepath.Join(filepath.Dir(path), datadir.ImportFile), filepath.Join(home, datadir.MoveFile), filepath.Join(home, datadir.ResetFile)} {
+		if _, err := os.Lstat(file); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
 
 func settingsCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("settings", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	db := fs.String("db", "", "")
 	pipe := fs.Bool("password-stdin", false, "")
-	if len(args) == 0 || (args[0] != "export-rewrite" && args[0] != "preview-rewrite") ||
-		fs.Parse(args[1:]) != nil || fs.NArg() != 1 || *db == "" || !*pipe {
+	expect := fs.String("expect", "", "")
+	if len(args) == 0 || fs.Parse(args[1:]) != nil || *db == "" || !*pipe {
+		fmt.Fprintln(stderr, settingsUsage)
+		return exitUsage
+	}
+	undo := args[0] == "undo-rewrite"
+	edit := undo || args[0] == "apply-rewrite"
+	if (!edit && (args[0] != "export-rewrite" && args[0] != "preview-rewrite" || *expect != "")) ||
+		(undo && fs.NArg() != 0) || (!undo && (fs.NArg() != 1 || fs.Arg(0) == "")) {
 		fmt.Fprintln(stderr, settingsUsage)
 		return exitUsage
 	}
@@ -41,6 +71,22 @@ func settingsCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if edit {
+		if *expect != "" && (!lockForSettingsWrite() || libraryChangePending(*db)) {
+			fmt.Fprintln(stderr, "Finish pending library changes and quit Voxt before changing saved settings.")
+			return exitInterrupted
+		}
+		review, err := transfer.ChangeRewrite(ctx, *db, fs.Arg(0), pass, *expect)
+		if err != nil {
+			fmt.Fprintln(stderr, "Cannot change the Rewrite prompt. Check the password, library and file, then review again.")
+			return exitInterrupted
+		}
+		if *expect == "" && json.NewEncoder(stdout).Encode(review) != nil {
+			fmt.Fprintln(stderr, "Cannot write the review.")
+			return exitInterrupted
+		}
+		return exitOK
+	}
 	local, err := transfer.ReadRewrite(ctx, *db)
 	if err != nil {
 		fmt.Fprintln(stderr, "Cannot read the saved Rewrite prompt.")
