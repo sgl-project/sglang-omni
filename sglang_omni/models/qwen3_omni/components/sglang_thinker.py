@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """SGLang text-only thinker wrapper for Qwen3-Omni.
 
-The upstream SGLang Qwen3-Omni class builds ``thinker.audio_tower`` and
-``thinker.visual`` inside the thinker process. Our pipeline already owns those
+The upstream SGLang Qwen3-Omni class builds thinker.audio_tower and
+thinker.visual inside the thinker process. Our pipeline already owns those
 encoders as standalone stages and injects their embeddings before thinker
 prefill, so this wrapper keeps only the text model and LM head.
 """

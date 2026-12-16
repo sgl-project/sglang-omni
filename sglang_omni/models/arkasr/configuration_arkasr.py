@@ -3,9 +3,9 @@
 
 ARK-ASR (AutoArk-AI/ARK-ASR-3B) is a Whisper-style audio tower (with RoPE
 self-attention) + MLP frame-merge adapter feeding a dense Qwen2 LM. The
-checkpoint's ``ArkasrConfig`` subclasses ``Qwen2Config`` and carries a nested
-``whisper_config``. Serving loads the checkpoint tokenizer and config with
-``trust_remote_code=True``, while model execution is implemented locally
+checkpoint's ArkasrConfig subclasses Qwen2Config and carries a nested
+whisper_config. Serving loads the checkpoint tokenizer and config with
+trust_remote_code=True, while model execution is implemented locally
 because the checkpoint model code targets the transformers-4 encoder-layer API,
 which is incompatible with transformers 5.
 """

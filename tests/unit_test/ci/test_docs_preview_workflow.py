@@ -1,6 +1,6 @@
 """Run the resolve step of the Docs Preview workflow against fake API data.
 
-The step is JavaScript inside ``.github/workflows/docs-preview.yaml``, so these
+The step is JavaScript inside .github/workflows/docs-preview.yaml, so these
 tests execute it with Node, as actions/github-script does, and stub the few
 GitHub API calls it makes. They skip when Node is not installed.
 """

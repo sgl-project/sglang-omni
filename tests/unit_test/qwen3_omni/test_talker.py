@@ -1717,7 +1717,7 @@ def drive_real_builder(
 
 
 def test_real_builder_threads_thinker_done_false_on_partial_path() -> None:
-    """Real `_build_talker_request_data` passes thinker_done=False through prefill + request."""
+    """Real _build_talker_request_data passes thinker_done=False through prefill + request."""
     _, captured = drive_real_builder(
         prefetched_chunks=[object()] * 5, prefetched_stream_done=False
     )

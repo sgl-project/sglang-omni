@@ -160,7 +160,7 @@ def decoder_token_budgets(
 def build_prev_context_tokens(
     tokenizer: WhisperTokenizer, prompt: object, *, max_prev_tokens: int
 ) -> list[int]:
-    """Map the OpenAI ``prompt`` field to Whisper prev-context tokens."""
+    """Map the OpenAI prompt field to Whisper prev-context tokens."""
     if max_prev_tokens < 2 or prompt is None:
         return []
     else:
