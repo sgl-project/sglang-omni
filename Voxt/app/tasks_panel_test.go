@@ -411,6 +411,18 @@ func TestTaskPanelInlineFollowUp(t *testing.T) {
 	item := r.begin("find the date")
 	answer(r.a, item, "12 December.")
 	frames(r.tt)
+	text, found := r.tt.Find("12 December.")
+	button, ok := r.tt.Find("Copy")
+	if !found || !ok || button.Y >= text.Y+text.H || button.Y+button.H <= text.Y {
+		t.Fatalf("Copy must sit beside the answer: text=%+v copy=%+v", text, button)
+	}
+	var copied string
+	r.a.copyText = func(text string) error { copied = text; return nil }
+	click(t, r.tt, "Copy")
+	frames(r.tt)
+	if copied != "12 December." || !r.has("Copied") || len((*r.runs)[0].said) != 1 {
+		t.Fatal("Copy must only copy this reply and show confirmation")
+	}
 	if r.has("Follow up") || r.has("Resume task") {
 		t.Fatal("the card should already have an editor")
 	}
@@ -551,8 +563,10 @@ func TestTaskPanelLeftRunning(t *testing.T) {
 	})
 	frames(r.tt)
 	stop, ok := r.tt.Find("Stop process 4102")
-	if buttons, _ := r.tt.Find("Copy"); !ok || stop.Y+stop.H > buttons.Y || buttons.Y+buttons.H > float32(layout.Pad+panelCardH) {
-		t.Errorf("out of sight: Stop %+v (%v), the buttons %+v", stop, ok, buttons)
+	copyButton, copyOK := r.tt.Find("Copy")
+	mic, micOK := r.tt.Find("Record")
+	if !ok || !copyOK || !micOK || copyButton.Y < layout.Pad || copyButton.Y+copyButton.H > stop.Y || stop.Y+stop.H > mic.Y || mic.Y+mic.H > float32(layout.Pad+panelCardH) {
+		t.Errorf("out of sight: Stop %+v, Copy %+v, Record %+v", stop, copyButton, mic)
 	}
 }
 
@@ -577,9 +591,9 @@ func TestTaskPanelShowsTheLastTurn(t *testing.T) {
 	frames(r.tt)
 	inSight := func(text string) bool {
 		box, ok := r.tt.Find(text)
-		buttons, _ := r.tt.Find("Copy")
+		editor, visible := r.tt.Find("Record")
 		head, _ := r.tt.Find("Result ready")
-		return ok && box.Y >= head.Y+head.H && box.Y+box.H <= buttons.Y
+		return ok && visible && box.Y >= head.Y+head.H && box.Y+box.H <= editor.Y
 	}
 	if !inSight("and then 5") || !inSight("The last answer.") {
 		t.Errorf("the last turn is out of sight")

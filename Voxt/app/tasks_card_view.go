@@ -83,7 +83,7 @@ const taskCardGap = 10
 
 // taskCardBody is the turn of now, between the head and the foot. keys: the card has
 // the keyboard, and current is the question the number keys answer.
-func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, keys bool, current int) {
+func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, keys bool, current int, tools func()) {
 	k := tok(c.Theme())
 	for _, said := range task.Words {
 		ui.Text(c, said).FontWeight(600).Selectable()
@@ -98,7 +98,7 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 	if task.Note != "" {
 		ui.Text(c, task.Note).FontSize(12.5).TextColor(k.Text2).Selectable() // what is missing, above what it did
 	}
-	taskAnswerBlock(c, &task.taskAnswerViewState, k.Text)
+	taskAnswerBlock(c, &task.taskAnswerViewState, k.Text, tools)
 	taskFixLine(c, "problem", task.ID, task.Problem, actions)
 	if len(task.Asks) == 0 {
 		taskProgressBlock(c, task, local)
@@ -108,15 +108,20 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 
 // taskAnswerBlock is an answer: what it gives to use in a box of its own,
 // between the words around it.
-func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color) {
+func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color, tools func()) {
 	if answer.Lead != "" {
 		ui.Text(c, answer.Lead).TextColor(color).Selectable()
 	}
 	if answer.Give != "" {
-		give := ui.Text(c.Key("give"), answer.Give).Padding(10, 12).Radius(8).Background(tok(c.Theme()).Text3.Alpha(0.12)).Selectable()
-		if answer.Code {
-			give.Font("monospace").FontSize(12)
-		}
+		ui.Row(c.Key("reply")).AlignItems(ui.Start).Gap(6).Padding(10, 12).Radius(8).Background(tok(c.Theme()).Text3.Alpha(0.12)).Children(func() {
+			give := ui.Text(c.Key("give"), answer.Give).Grow(1).MinWidth(0).Selectable()
+			if answer.Code {
+				give.Font("monospace").FontSize(12)
+			}
+			if tools != nil {
+				tools()
+			}
+		})
 	}
 	if answer.Rest != "" {
 		ui.Text(c, answer.Rest).TextColor(color).Selectable()
@@ -134,7 +139,7 @@ func taskEarlier(c *ui.Context, turn *taskTurnViewState) {
 		if turn.Note != "" {
 			ui.Text(c, turn.Note).FontSize(12.5).TextColor(k.Text2).Selectable()
 		}
-		taskAnswerBlock(c, &turn.taskAnswerViewState, k.Text2)
+		taskAnswerBlock(c, &turn.taskAnswerViewState, k.Text2, nil)
 	})
 }
 
@@ -153,7 +158,7 @@ func taskCardFoot(c *ui.Context, task *taskViewState, draft *taskDraftViewState,
 	}
 	if draft.To != task.ID {
 		if len(task.Asks) == 0 {
-			taskButtons(c, task, actions, local, false, keys)
+			taskButtons(c, task, actions, local, keys)
 		}
 		return
 	}
@@ -197,7 +202,7 @@ func taskServicesBlock(c *ui.Context, task *taskViewState, actions tasksActions)
 }
 
 // Keyboard actions require focus, except r and c while the pointer is on the panel.
-func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, composer, keys bool) {
+func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI, keys bool) {
 	followUp := i18n.T("Follow up")
 	if task.HasDraft {
 		followUp = i18n.T("Review draft")
@@ -250,7 +255,7 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		}
 		button("continue", i18n.T("Resume task"), "", task.CanContinue, func() { actions.continueTask(task.ID) })
 		say := func(shown bool) {
-			button("say", followUp, "", shown && !composer, func() { actions.talkToTask(task.ID) })
+			button("say", followUp, "", shown, func() { actions.talkToTask(task.ID) })
 		}
 		say(task.Reports)
 		button("insert", i18n.T("Insert"), "r", task.CanInsert, func() { actions.insertTaskAnswer(task.ID) }, ui.KeyR, ui.KeyEnter)

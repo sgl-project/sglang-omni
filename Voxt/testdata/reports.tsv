@@ -104,7 +104,7 @@ report	fix	symptom	level	check
 #5289	#5289	The task card cannot be resized from the edges	L	TestTaskPanelKeepsBothSizes
 #5289	#5289	Hover or an older result reopens a different task	L	TestTaskPanelKeepsSelection
 #5289	#5289	A long answer cannot be scrolled within the task card	L	TestTaskPanelScroll
-#5289	#5289	An answer hides the follow-up editor	L	TestTaskPanelInlineFollowUp
+#5289	#5289	An answer hides the follow-up editor or leaves Copy detached from the reply	L	TestTaskPanelInlineFollowUp
 #5289	#5289	Details shows raw commands or opens with no steps	L	TestTaskProgress
 #5289	#5289	Stop and resume add generated instructions to the conversation	L	TestTasksPageStops
 #5289	#5289	After the default folder changes, a follow-up hides the folder the task still uses	L	TestTaskPanelFolderAfterDirectorySwitch

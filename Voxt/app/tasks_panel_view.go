@@ -187,6 +187,22 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		return
 	}
 	taskCardHead(c, task)
+	inline := state.Draft.To == task.ID && len(task.Asks) == 0
+	var tools func()
+	if inline && task.Give != "" {
+		tools = func() {
+			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.Pen, true) {
+				actions.insertTaskAnswer(task.ID)
+			}
+			label, icon := i18n.T("Copy"), icons.Copy
+			if local.copied == task.ID {
+				label, icon = i18n.T("Copied"), icons.CopyCheck
+			}
+			if cardIconButton(c.Key("copy"), label, label, icon, true) {
+				actions.copyTaskAnswer(task.ID)
+			}
+		}
+	}
 	body := ui.Scroll(c.Key("panel-body")).Grow(1).Shrink(1).MinHeight(0).TrackScroll(&local.panelScroll)
 	body.Children(func() {
 		content := ui.Column(c.Key("panel-content")).Gap(taskCardGap)
@@ -198,14 +214,11 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 				local.panelAt, local.panelScroll.Y = at, at.now
 				c.Invalidate()
 			}
-			taskCardBody(c, task, actions, local, state.Focused && !state.Drafting, state.Question)
+			taskCardBody(c, task, actions, local, state.Focused && !state.Drafting, state.Question, tools)
 		})
 	})
-	if state.Draft.To == task.ID && len(task.Asks) == 0 {
+	if inline {
 		taskServicesBlock(c, task, actions)
-		if task.Give != "" {
-			taskButtons(c, task, actions, local, true, false)
-		}
 		taskDraftField(c, &state.Draft, i18n.T("Say or type it"), actions, local, func() {
 			taskFollowUpControls(c, &state.Draft, actions, local.draft)
 		})

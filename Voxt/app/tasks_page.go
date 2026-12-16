@@ -167,7 +167,7 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 			}
 		})
 		taskTurns(c, task)
-		taskCardBody(c, task, actions, local, false, 0)
+		taskCardBody(c, task, actions, local, false, 0, nil)
 		taskCardFoot(c, task, &state.taskDraftViewState, actions, local, false)
 	})
 }
