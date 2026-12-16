@@ -476,6 +476,7 @@ public struct PasteResult: Codable, Sendable {
     public var posted: Bool
     public var restored: Bool
     public var clipboardTaken: Bool
+    public var restorePending: Bool?
     public var ms: Double
     public var front: App?
     public var check: String?
@@ -834,7 +835,7 @@ public enum WireTypes {
         case Method.captureSystem: SystemParams.self
         case Method.hotkeyConfigure: HotkeyConfigureParams.self
         case Method.hotkeyRecord: HotkeyRecordParams.self
-        case Method.hotkeyCancelRecord: Empty.self
+        case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.textSelection: SelectionParams.self
         case Method.textPaste: PasteParams.self
         case Method.textRead: ReadParams.self
@@ -880,7 +881,7 @@ public enum WireTypes {
         case Method.captureStop: CaptureStopResult.self
         case Method.hotkeyConfigure, Method.hotkeyStatus: HotkeyStatus.self
         case Method.hotkeyRecord: HotkeyRecordResult.self
-        case Method.hotkeyCancelRecord: Empty.self
+        case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.appFrontmost: App.self
         case Method.textFocus: FocusResult.self
         case Method.textSelection: SelectionResult.self

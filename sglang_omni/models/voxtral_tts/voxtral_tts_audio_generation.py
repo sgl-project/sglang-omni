@@ -57,7 +57,7 @@ class MultiVocabEmbeddings(nn.Module):
     """Embed audio tokens from multiple codebooks into a shared space.
 
     Each codebook's token IDs are offset by the cumulative size of the
-    preceding codebooks so that a single ``nn.Embedding`` table serves all
+    preceding codebooks so that a single nn.Embedding table serves all
     codebooks.  The table size is rounded up to a multiple of 128 for
     efficient GPU memory alignment.
     """
@@ -82,8 +82,8 @@ class MultiVocabEmbeddings(nn.Module):
     def rebuild_offsets(self) -> None:
         """Recompute the per-codebook offsets buffer.
 
-        Must be called after ``to_empty()`` (meta-device init) because
-        ``register_buffer`` values are replaced with uninitialised tensors.
+        Must be called after to_empty() (meta-device init) because
+        register_buffer values are replaced with uninitialised tensors.
         """
         vals = [0]
         for sz in self.codebook_sizes[:-1]:
@@ -147,7 +147,7 @@ class RMSNorm(nn.Module):
 class RotaryPositionEmbedding(nn.Module):
     """Precomputed rotary position embedding (complex-exponential form).
 
-    Builds a ``[max_positions, head_dim]`` cos/sin cache at init time.  At
+    Builds a [max_positions, head_dim] cos/sin cache at init time.  At
     forward time the cache is sliced by the position indices and applied in
     the standard Neox-rotate-half convention.
     """
@@ -202,9 +202,9 @@ class RotaryPositionEmbedding(nn.Module):
 class CausalSelfAttention(nn.Module):
     """Grouped-query self-attention with rotary position embeddings.
 
-    Uses ``F.scaled_dot_product_attention`` with ``enable_gqa=True`` so the
+    Uses F.scaled_dot_product_attention with enable_gqa=True so the
     KV heads are broadcast-expanded to the query head count inside the SDPA
-    kernel rather than via an explicit ``repeat_interleave``.
+    kernel rather than via an explicit repeat_interleave.
     """
 
     def __init__(self, cfg: LlamaConfig) -> None:
@@ -358,7 +358,7 @@ _GLOBAL_KEY_MAP: dict[str, str] = {
 def remap_checkpoint_key(name: str) -> str | None:
     """Map a Mistral-format checkpoint key to our parameter name.
 
-    Returns ``None`` if the key does not belong to the LLM backbone.
+    Returns None if the key does not belong to the LLM backbone.
     """
     if name in _GLOBAL_KEY_MAP:
         return _GLOBAL_KEY_MAP[name]
@@ -384,7 +384,7 @@ def interleave_qk_weight(w: torch.Tensor, n_heads: int, head_dim: int) -> torch.
     interleaved layout expected by the Neox-style rotary convention.
 
     Mistral stores each head's half-dimensions contiguously as
-    ``[head, half_dim, 2, hidden]``; we transpose to ``[head, 2, half_dim, hidden]``
+    [head, half_dim, 2, hidden]; we transpose to [head, 2, half_dim, hidden]
     which interleaves the even/odd dimensions the way our RoPE expects.
     """
     total = n_heads * head_dim
@@ -448,10 +448,10 @@ class VoxtralTTSAudioGeneration(nn.Module):
     ) -> tuple[torch.Tensor, list | None]:
         """Run the LLM backbone.
 
-        *inputs_embeds* may be ``[B, S, D]`` or ``[S, D]``; the batch
-        dimension is squeezed to ``[S, D]`` for the unbatched decoder.
+        *inputs_embeds* may be [B, S, D] or [S, D]; the batch
+        dimension is squeezed to [S, D] for the unbatched decoder.
 
-        Returns ``(hidden_states, kv_cache)`` where *hidden_states* has
+        Returns (hidden_states, kv_cache) where *hidden_states* has
         a leading batch dimension added back for caller convenience.
         """
         embeds = inputs_embeds.squeeze(0) if inputs_embeds.dim() == 3 else inputs_embeds

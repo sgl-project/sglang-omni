@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 @testable import VoxtNewHelper
 import VoxtNewHelperKit
 import XCTest
@@ -40,6 +40,26 @@ final class TaskPasteTests: XCTestCase {
                                     start: monotonicMs(), post: { _ in XCTFail("no original field"); return true },
                                     putBack: { (true, false) })
         XCTAssertEqual(result?.posted, false)
+    }
+
+    @MainActor func testRefusedTaskPasteDuringPendingRestore() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("original", forType: .string)
+        let clipboard = PasteClipboard(board)
+        let earlier = clipboard.write("dictation", restore: true)
+        let task = clipboard.writeChecked("task", restore: true)
+        XCTAssertTrue(task.wrote)
+        let result = TaskPaste.send(target: app.pid, front: app, original: field(), focused: nil,
+                                    ready: task.wrote && board.changeCount == task.count, start: monotonicMs(),
+                                    post: { _ in XCTFail("focus changed"); return true },
+                                    putBack: {
+                                        let restored = clipboard.restore(task.count)
+                                        return (restored, !restored)
+                                    })
+        XCTAssertEqual(result?.restored, true)
+        XCTAssertFalse(clipboard.restore(earlier))
+        XCTAssertEqual(board.string(forType: .string), "original")
     }
 
     @MainActor func testClipboardTaken() {

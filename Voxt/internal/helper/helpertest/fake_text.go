@@ -289,12 +289,13 @@ func (f *fake) pasteResult(p proto.PasteParams) proto.PasteResult {
 	if p.VerifyMS <= 0 {
 		return res
 	}
+	res.Restored, res.RestorePending = false, !p.KeepClipboard
 	before := &proto.FieldState{Length: 40, Selection: &proto.TextRange{Location: 40}}
 	switch check := f.opts["paste-check"]; check {
 	case proto.CheckUnchanged:
 		res.Check, res.CheckMS = check, float64(p.VerifyMS)
 		res.Field = &proto.PasteField{Role: "AXTextArea", Before: before, After: before}
-		res.Restored, res.Kept, res.PressSkipped = false, !p.KeepClipboard, len(p.Press) > 0
+		res.RestorePending, res.Kept, res.PressSkipped = false, !p.KeepClipboard, len(p.Press) > 0
 	case proto.CheckUnknown:
 		res.Check, res.Field = check, &proto.PasteField{Role: "AXWebArea"}
 	default:

@@ -556,7 +556,7 @@ class MingOmniTalker(nn.Module):
         Args:
             tokenizer: If provided, sets the model tokenizer before graph init.
                        This is needed because the tokenizer must be available
-                       for ``omni_audio_generation_func``.
+                       for omni_audio_generation_func.
         """
         if tokenizer is not None:
             self.tokenizer = tokenizer

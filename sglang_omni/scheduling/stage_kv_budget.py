@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Deliver a stage's declared KV byte budget to its SGLang engine bootstrap.
 
-A stage's ``engine.kv_cache_bytes`` must reach the KV-cache
+A stage's engine.kv_cache_bytes must reach the KV-cache
 configurator without threading a new keyword argument through every model's
 factory and engine-builder signature. The stage worker scopes the budget
 around the single factory invocation choke point, and
-``create_sglang_infrastructure`` consumes it at the single engine construction
+create_sglang_infrastructure consumes it at the single engine construction
 choke point, so model files need no per-model plumbing and a newly added model
 is covered automatically.
 """
@@ -36,7 +36,7 @@ def stage_kv_cache_budget(stage_name: str, kv_cache_bytes: int):
     """Scope a declared KV byte budget around one stage factory invocation.
 
     Raises on exit when the budget was never consumed: the stage declared
-    ``engine.kv_cache_bytes`` but its factory did not construct an
+    engine.kv_cache_bytes but its factory did not construct an
     SGLang engine, so honoring the budget is impossible and silently ignoring
     it would fake a guarantee the deployment relies on.
     """
