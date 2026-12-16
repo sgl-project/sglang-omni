@@ -179,7 +179,7 @@ class Session:
 
 @dataclass(kw_only=True)
 class NodeInbox:
-    """What one node of a graph has not taken yet: (source, chunk, client seq) in arrival order, the chunks each source's edge holds, and `wake`, set whenever either changes."""
+    """What one node of a graph has not taken yet: (source, chunk, client seq) in arrival order, the chunks each source's edge holds, and wake, set whenever either changes."""
 
     queued: deque[tuple[str, TimedChunk, int | None]] = field(default_factory=deque)
     counts: Counter[str] = field(default_factory=Counter)
@@ -190,14 +190,14 @@ class NodeInbox:
 class SessionGraphRuntime:
     """One open of a session graph: one node session per node, routed by format.
 
-    Client input goes to every node reading `input`; a node output goes to
+    Client input goes to every node reading input; a node output goes to
     the nodes reading that format from it and, when published, to the
-    client. Each node numbers its own input, so `client_sequences` maps a node's
+    client. Each node numbers its own input, so client_sequences maps a node's
     input seq back to the client seq it carries, and the client's input_done
     arrives once every input node has confirmed its copy. A node's inbox
     holds what its edges carry until its node session accepts it, each
     edge within its own bound. A node that publishes audio publishes
-    through its pacer in `pacers`.
+    through its pacer in pacers.
     """
 
     session_identity: SessionIdentity
@@ -513,7 +513,7 @@ class CoordinatorSessions:
         """Accept input in global seq order, independently of output consumption.
 
         Rejected input keeps its seq for retry; accepted input must not be
-        resubmitted. A chunk that `continues` is a fragment of a graph node's
+        resubmitted. A chunk that continues is a fragment of a graph node's
         chunk over max_chunk_bytes, and the next input continues it.
         """
         graph = self.graphs.get(session_identity.id)

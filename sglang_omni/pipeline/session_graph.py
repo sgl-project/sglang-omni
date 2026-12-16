@@ -870,7 +870,7 @@ class SessionGraphRunner(CoordinatorSessions):
     async def put_graph_inbox(
         self, graph: SessionGraphRuntime, target: str, source: str, chunk: TimedChunk
     ) -> None:
-        """Queue a node's chunk on its edge into `target`; a full edge holds the producer or drops its own oldest chunk, and a chunk of any turn interrupted at `target` is dropped."""
+        """Queue a node's chunk on its edge into target; a full edge holds the producer or drops its own oldest chunk, and a chunk of any turn interrupted at target is dropped."""
         inbox = graph.inboxes[target]
         capacity = self.edge_capacity(graph, target, source)
         overflow = graph.graph.nodes[target].bound(source).overflow
@@ -969,11 +969,11 @@ class SessionGraphRunner(CoordinatorSessions):
     async def append_fragments(
         self, graph: SessionGraphRuntime, name: str, chunk: TimedChunk, seq: int
     ) -> int:
-        """Append a node's chunk over max_chunk_bytes to node `name` as fragments from `seq`; returns the seq after the last one taken.
+        """Append a node's chunk over max_chunk_bytes to node name as fragments from seq; returns the seq after the last one taken.
 
         Every fragment but the last continues: the node session sends it to
         its route's first owner, which holds it until the append of the last
-        restores the chunk. Once the chunk's turn is interrupted at `name`,
+        restores the chunk. Once the chunk's turn is interrupted at name,
         no more of its fragments enter, and the first owner drops the ones
         it holds when input of another turn arrives.
         """
@@ -1004,7 +1004,7 @@ class SessionGraphRunner(CoordinatorSessions):
         seq: int,
         deadline: float | None,
     ) -> float:
-        """When node `name` must have taken input seq `seq` it refused as full; past it, the refusal fails the graph."""
+        """When node name must have taken input seq seq it refused as full; past it, the refusal fails the graph."""
         now = asyncio.get_running_loop().time()
         if deadline is None:
             return now + graph.limits.operation_timeout_s
@@ -1143,7 +1143,7 @@ class SessionGraphRunner(CoordinatorSessions):
         fenced_targets: list[tuple[str, ControlEdge]],
         chunk: TimedChunk,
     ) -> None:
-        """Deliver node `name`'s fenced control to its targets' owners in edge order; a failure outside a close fails the graph."""
+        """Deliver node name's fenced control to its targets' owners in edge order; a failure outside a close fails the graph."""
         try:
             for target, edge in fenced_targets:
                 filtered_chunk = self.filter_tentative_barge_in_metadata(
@@ -1176,7 +1176,7 @@ class SessionGraphRunner(CoordinatorSessions):
     def time_graph_output(
         self, graph: SessionGraphRuntime, name: str, output: OutputChunk
     ) -> OutputChunk:
-        """Timestamp published reply chunks on the graph's shared media clock; a plugin stream of node `name` keeps its stamps and moves no clock."""
+        """Timestamp published reply chunks on the graph's shared media clock; a plugin stream of node name keeps its stamps and moves no clock."""
         input_end_ms = graph.modality_end_ms.get(AUDIO, 0.0)
         event = control_type(output)
         if (name, output.format) in graph.graph.plugin_streams:
@@ -1255,7 +1255,7 @@ class SessionGraphRunner(CoordinatorSessions):
     async def publish_graph_output(
         self, graph: SessionGraphRuntime, name: str, output: OutputChunk, size: int
     ) -> None:
-        """Hand a node output to the client, counted as `size` bytes of the output budget."""
+        """Hand a node output to the client, counted as size bytes of the output budget."""
         output = self.filter_tentative_barge_in_metadata(graph, name, None, output)
         event = control_type(output)
         if event == TURN_QUEUED:
@@ -1343,7 +1343,7 @@ class SessionGraphRunner(CoordinatorSessions):
     def confirm_graph_input(
         self, graph: SessionGraphRuntime, name: str, chunk: TimedChunk
     ) -> None:
-        """One reader is done with the client's input `chunk`, by taking or by dropping it; the client hears of it once every reader is."""
+        """One reader is done with the client's input chunk, by taking or by dropping it; the client hears of it once every reader is."""
         if chunk.eos:
             graph.eos_confirmed.add(name)
             graph.eos_wake.set()
@@ -1553,7 +1553,7 @@ class SessionGraphRunner(CoordinatorSessions):
                 pass
 
     async def finish_graph_close(self, graph: SessionGraphRuntime) -> None:
-        """Stop input, close the nodes downstream first (`nodes` holds them upstream first), then stop routing."""
+        """Stop input, close the nodes downstream first (nodes holds them upstream first), then stop routing."""
         graph.is_closing = True
         graph.output_wake.set()
         for name, (turn, _) in tuple(graph.pending_terminals.items()):

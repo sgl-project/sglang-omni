@@ -15,7 +15,7 @@ from sglang_omni.quantization import (
 
 
 class TestExtractQuantizationConfig:
-    """Tests for ``resolve_quant_config`` composite-config walking."""
+    """Tests for resolve_quant_config composite-config walking."""
 
     def test_reads_compression_config(self) -> None:
         config = SimpleNamespace(
@@ -34,14 +34,14 @@ class TestExtractQuantizationConfig:
 
 
 class TestQuantMethodName:
-    """Tests for ``quant_method_name`` normalization."""
+    """Tests for quant_method_name normalization."""
 
     def test_lowercases(self) -> None:
         assert quant_method_name({"quant_method": "FP8"}) == "fp8"
 
 
 class TestResolveWeightPreprocessor:
-    """Tests for ``get_weight_preprocessor`` fixed dispatch."""
+    """Tests for get_weight_preprocessor fixed dispatch."""
 
     def test_fp8_block_returns_reciprocal_preprocessor(self) -> None:
         config = {
