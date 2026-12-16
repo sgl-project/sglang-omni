@@ -203,6 +203,7 @@ def live_avatar_renderer(seed: int = SEED) -> tuple[Engine, LiveAvatarRenderer]:
         lookahead_samples=GEOMETRY.lookahead_samples,
         jpeg_quality=80,
         devices=(0, 1),
+        fp8=True,
     )
     return engine, LiveAvatarRenderer(engine, settings, GEOMETRY)
 

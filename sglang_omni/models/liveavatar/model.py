@@ -61,6 +61,16 @@ REF_FRAME = 30
 REF_DISTANCE = (4, 30)
 ROPE_POSITIONS = 45000
 LORA_SCALE = 64.0 / 128.0
+FP8 = torch.float8_e4m3fn
+FP8_MAX = torch.finfo(FP8).max
+# Note (Junnan Li): the layers Live Avatar keeps in bf16 when its s2v_streaming_interact.py runs the DiT in FP8.
+FP8_KEEP = (
+    "text_embedding",
+    "time_embedding",
+    "time_projection",
+    "head.head",
+    "casual_audio_encoder.encoder.final_linear",
+)
 VAE_MEAN = (
     -0.7571,
     -0.7089,
@@ -146,6 +156,46 @@ def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor
             v.to(DTYPE).transpose(1, 2),
         )
     return out.transpose(1, 2).to(dtype)
+
+
+def quantize_fp8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    scale = (FP8_MAX / x.abs().max().float().clamp(min=1e-12)).clamp(max=FP8_MAX)
+    return (x.float() * scale).clamp(-FP8_MAX, FP8_MAX).to(FP8), scale.reciprocal()
+
+
+class FP8Linear(nn.Module):
+    def __init__(self, linear: nn.Linear) -> None:
+        super().__init__()
+        self.out_features = linear.out_features
+        weight, scale = quantize_fp8(linear.weight.detach())
+        self.register_buffer("weight", weight)
+        self.register_buffer("weight_scale", scale)
+        self.bias = linear.bias
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        flat, scale = quantize_fp8(x.reshape(-1, x.shape[-1]))
+        out = torch._scaled_mm(  # noqa: leading-underscore  # torch API
+            flat,
+            self.weight.t(),
+            scale_a=scale,
+            scale_b=self.weight_scale,
+            bias=self.bias,
+            out_dtype=torch.bfloat16,
+            use_fast_accum=True,
+        )
+        return out.view(*x.shape[:-1], self.out_features).to(x.dtype)
+
+
+def quantize_linears(model: nn.Module) -> None:
+    for name, module in list(model.named_modules()):
+        for child_name, child in list(module.named_children()):
+            full_name = f"{name}.{child_name}" if name else child_name
+            if isinstance(child, nn.Linear) and not any(
+                keep in full_name for keep in FP8_KEEP
+            ):
+                module.register_module(child_name, FP8Linear(child))
+            else:
+                pass
 
 
 class RMSNorm(nn.Module):

@@ -11,6 +11,7 @@ from sglang_omni.models.liveavatar.model import (
     FramePacker,
     RopeTable,
     Shard,
+    quantize_fp8,
     rope_apply,
     rope_params,
 )
@@ -100,6 +101,14 @@ def test_the_rotation_is_live_avatars_complex_product():
     ).flatten(-2)
     out = rope_apply(x, freqs.real.float(), freqs.imag.float())
     assert torch.allclose(out.double(), expected, atol=1e-5)
+
+
+def test_fp8_quantization_scales_by_the_tensors_largest_value():
+    x = torch.tensor([[0.5, -2.0], [1.0, 0.25]], dtype=torch.bfloat16)
+    quantized, inverse = quantize_fp8(x)
+    assert quantized.dtype == torch.float8_e4m3fn
+    assert torch.isclose(inverse, torch.tensor(2.0 / 448.0))
+    assert torch.allclose(quantized.float() * inverse, x.float(), rtol=0.07)
 
 
 class ThreadShard(Shard):

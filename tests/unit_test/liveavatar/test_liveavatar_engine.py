@@ -33,6 +33,7 @@ def engine_settings(gpus: int) -> EngineSettings:
         lookahead_samples=0,
         jpeg_quality=80,
         devices=tuple(range(gpus)),
+        fp8=False,
     )
 
 

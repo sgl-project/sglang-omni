@@ -90,6 +90,7 @@ class LiveAvatarFactoryArgs(FactoryArgs):
     height: int | None = Field(default=None, ge=64, multiple_of=64)
     render_lead_ms: float | None = Field(default=None, ge=0)
     tail_ms: float | None = Field(default=None, ge=0)
+    fp8: bool | None = None
     seed: int | None = Field(default=None, ge=0, le=MAX_AVATAR_SEED)
 
 

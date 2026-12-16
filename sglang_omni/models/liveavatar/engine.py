@@ -52,6 +52,7 @@ from sglang_omni.models.liveavatar.model import (
     Shard,
     StepCache,
     load_dit,
+    quantize_linears,
 )
 from sglang_omni.models.liveavatar.node import FPS, FRAMES_PER_BLOCK, STEPS
 from sglang_omni.utils.process import exit_without_teardown, terminate_gpu_worker
@@ -84,6 +85,7 @@ class EngineSettings:
     lookahead_samples: int
     jpeg_quality: int
     devices: tuple[int, ...]
+    fp8: bool
 
     @property
     def window_samples(self) -> int:
@@ -438,6 +440,10 @@ class Rank:
             del vae
             context = self.share_context(settings.prompt)
             model = load_dit(self.device)
+            if settings.fp8:
+                quantize_linears(model)
+            else:
+                pass
             self.denoiser = Denoiser(
                 settings,
                 model,

@@ -141,6 +141,7 @@ def create_scheduler(
     render_lead_ms: float = RENDER_LEAD_MS,
     tail_ms: float = 0.0,
     input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
+    fp8: bool = True,
     seed: int = SEED,
 ) -> SessionScheduler:
     settings = EngineSettings(
@@ -151,6 +152,7 @@ def create_scheduler(
         lookahead_samples=round(LOOKAHEAD_MS * AUDIO_SAMPLE_RATE_HZ / 1000),
         jpeg_quality=JPEG_QUALITY,
         devices=tuple(runtime_gpu_ids),
+        fp8=fp8,
     )
     geometry = ChunkGeometry(
         fps=FPS,
