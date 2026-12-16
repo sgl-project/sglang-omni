@@ -1,0 +1,1148 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>GPT-SoVITS &#8212; SGLang</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../_static/styles/theme.css?digest=90905a2f556bf617f1a9" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=90905a2f556bf617f1a9" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=03e43079" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/sphinx-book-theme.css?v=4418a689" />
+    <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../_static/css/custom_log.css?v=3b484c19" />
+    <link rel="stylesheet" type="text/css" href="../_static/css/custom_log.css?v=3b484c19" />
+    <link rel="stylesheet" type="text/css" href="../_static/css/voxt_anim.css?v=cf61687c" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="../_static/scripts/fontawesome.js?digest=90905a2f556bf617f1a9"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9" />
+
+    <script src="../_static/documentation_options.js?v=83a61292"></script>
+    <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../_static/copybutton.js?v=ccdb6887"></script>
+    <script src="../_static/scripts/sphinx-book-theme.js?v=fab101a9"></script>
+    <script crossorigin="anonymous" integrity="sha256-Ae2Vz/4ePdIu6ZyI/5ZGsYnb+m0JlOmKPjt6XZ9JJkA=" src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.4/require.min.js"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'cookbook/gpt_sovits';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script src="../_static/js/sidebar_company_toggle.js?v=4014cbb0"></script>
+    <script src="../_static/js/qwen3_omni_server_generator.js?v=d7738e8a"></script>
+    <script src="../_static/js/ming_omni_server_generator.js?v=7979a72f"></script>
+    <script src="../_static/js/voxt_anim.js?v=29b2ca9c"></script>
+    <link rel="icon" href="../_static/logo.ico"/>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="Boson AI" href="companies/boson_ai.html" />
+    <link rel="prev" title="Bilibili" href="companies/bilibili.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="0.3.0" />
+    <meta name="docbuild:last-update" content="Dec 16, 2026"/>
+  
+    
+    <script src="../_static/searchtools.js"></script>
+    <script src="../_static/language_data.js"></script>
+    <script src="../searchindex.js"></script>
+  
+  </head>
+  <body data-default-mode="">
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search..."
+         aria-label="Search..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+    <button class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page">
+      <span class="fa-solid fa-outdent"></span>
+    </button>
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+      <dialog id="pst-primary-sidebar-modal"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+    
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../index.html">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="../_static/sgl-omni-logo.svg" class="logo__image only-light" alt="SGLang - Home"/>
+    <img src="../_static/sgl-omni-logo.svg" class="logo__image only-dark pst-js-only" alt="SGLang - Home"/>
+  
+  
+</a></div>
+        <div class="sidebar-primary-item">
+
+<button class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button></div>
+        <div class="sidebar-primary-item"><nav class="bd-links bd-docs-nav" aria-label="Main">
+    <div class="bd-toc-item navbar-nav active">
+        <p aria-level="2" class="caption" role="heading"><span class="caption-text">Get Started</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../index.html">Welcome to SGLang-Omni</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../get_started/quickstart.html">Quickstart</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../get_started/installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../get_started/examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../get_started/troubleshooting.html">Troubleshooting</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Voxt</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="../get_started/voxt.html">Quickstart</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../get_started/voxt-tutorials/en/index.html">Voxt tutorials</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/start.html">Install Voxt and download a speech model</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/byok.html">Set up Voxt with your own API key (BYOK)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/translate.html">Translate with Voxt</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/transcribe.html">Transcribe what you say with Voxt</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/en/rewrite.html">Rewrite text with Voxt</a></li>
+</ul>
+</details></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../get_started/voxt-tutorials/index.html">Voxt 上手教程</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/start.html">安装 Voxt 和下载语音识别模型</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/byok.html">用自己的 API Key 配置 Voxt（BYOK）</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/translate.html">用 Voxt 翻译</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/transcribe.html">用 Voxt 把说的话转录成文字</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../get_started/voxt-tutorials/rewrite.html">用 Voxt 改写文字（转写）</a></li>
+</ul>
+</details></li>
+</ul>
+</details></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Other Platforms</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_apple_silicon.html">Apple Silicon</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_npu.html">Ascend NPU</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_xpu.html">Intel XPU</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_cpu.html">Intel CPU</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../other_platforms/installation_musa.html">Moore Threads MUSA</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Cookbook</span></p>
+<ul class="current nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/autoark_ai.html">AutoArk AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="arkasr.html">ARK-ASR-3B</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 current active has-children"><a class="reference internal" href="companies/bilibili.html">Bilibili</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul class="current">
+<li class="toctree-l2 current active"><a class="current reference internal" href="#">GPT-SoVITS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/boson_ai.html">Boson AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="higgs_tts.html">Higgs TTS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/cohere.html">Cohere</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="cohere_asr_v2.html">Cohere Transcribe 2 Nano</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/dots_studio.html">Dots Studio</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="dots_tts.html">dots.tts</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="firered_tts3.html">FireRedTTS3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/fish_audio.html">Fish Audio</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="fishaudio_drama3.html">Fish Audio Drama 3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fishaudio_realtime1_mini.html">Fish Audio Realtime1-Mini</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fishaudio_s2_pro.html">Fish Audio S2-Pro</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/fun_audio_llm.html">FunAudioLLM</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="fun_asr.html">Fun-ASR-Nano</a></li>
+<li class="toctree-l2"><a class="reference internal" href="fun_cosyvoice3.html">Fun-CosyVoice3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/google_deepmind.html">Google DeepMind</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="magenta_rt3.html">Magenta RealTime 3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/higurashi_ai.html">Higurashi AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="haru.html">Haru</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="ming3_asr.html">Ming-3.0-asr-tiny</a></li>
+<li class="toctree-l2"><a class="reference internal" href="ming3_audio.html">Ming-3.0-audio-flash</a></li>
+<li class="toctree-l2"><a class="reference internal" href="ming3_tts.html">Ming-3.0-TTS</a></li>
+<li class="toctree-l2"><a class="reference internal" href="ming_omni.html">Ming-Omni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="ming_tts.html">Ming-Omni-TTS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/map.html">M·A·P</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="yue2.html">YuE2</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/minimax.html">MiniMax</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="minimax_music3.html">MiniMax Music 3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/mistral_ai.html">Mistral AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="voxtral_tts.html">Voxtral TTS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/nvidia.html">NVIDIA</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="cosmos3_nano.html">Cosmos3 Nano serving</a></li>
+<li class="toctree-l2"><a class="reference internal" href="nemotron_diarization.html">Nemotron 3 Diarization</a></li>
+<li class="toctree-l2"><a class="reference internal" href="nemotron3_5_asr.html">Nemotron 3.5 ASR</a></li>
+<li class="toctree-l2"><a class="reference internal" href="nemotron_transcribe.html">Nemotron Transcribe</a></li>
+<li class="toctree-l2"><a class="reference internal" href="nemotron_voicechat.html">NemotronLabs VoiceChat</a></li>
+<li class="toctree-l2"><a class="reference internal" href="personaplex.html">PersonaPlex</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/openai.html">OpenAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="whisper_asr.html">Whisper ASR</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="minicpm_o.html">MiniCPM-o</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/openmoss.html">OpenMOSS</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="moss_transcribe_diarize.html">MOSS-Transcribe-Diarize</a></li>
+<li class="toctree-l2"><a class="reference internal" href="moss_tts.html">MOSS-TTS</a></li>
+<li class="toctree-l2"><a class="reference internal" href="moss_tts_local.html">MOSS-TTS-Local</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/qwen.html">Qwen</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="qwen3_asr.html">Qwen3-ASR</a></li>
+<li class="toctree-l2"><a class="reference internal" href="qwen3_omni.html">Qwen3-Omni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="qwen3_tts.html">Qwen3-TTS</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/soul_ai_lab.html">Soul AI Lab</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="flashhead.html">FlashHead</a></li>
+<li class="toctree-l2"><a class="reference internal" href="liveact.html">SoulX-LiveAct</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/tencent.html">Tencent</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="auk.html">AuK</a></li>
+<li class="toctree-l2"><a class="reference internal" href="hy_simulmt.html">Hy-SimulMT</a></li>
+<li class="toctree-l2"><a class="reference internal" href="musetalk.html">MuseTalk</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/zyphra.html">Zyphra</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="zonos2.html">Zonos2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="zonos3.html">Zonos3</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="miburi.html">MIBURI</a></li>
+</ul>
+</details></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">General Usage</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/native_chat_stage.html">Native Chat Stage</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/audio_translations.html">Audio Translations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/tts.html">TTS Model Usage</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/asr.html">ASR Model Usage</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/omni.html">Omni Model Usage</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/process_topology.html">Process Topology, Replicas, and GPU Sharing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/tts_process_topology.html">TTS Process Topology</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/process_topology_migration.html">Process Topology Migration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/omni_router.html">SGLang-Omni Router</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/mps_dp.html">Same-GPU Data Parallelism with CUDA MPS</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usage/native_media_routes.html">Native Media Routes</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Developer Reference</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/main.html">Architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/contribution_guide.html">Contribution Guide</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../developer_reference/mlx/index.html">Native MLX</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="../developer_reference/mlx/long_audio.html">ASR long-recording measurements</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/apiserver_design.html">API Server Design</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/pipeline.html">Pipeline Overview</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/config.html">Config</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/adding_parameters.html">Adding a Parameter</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/communication.html">Communication</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/reference_encode_service.html">Reference Encode Service</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/profiler.html">Request-level profiler</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/full_duplex_guide.html">Full-Duplex Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/tts_bench.html">TTS benchmark runbook</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/tts_model_integration.html">TTS Model Integration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/asr_bench.html">ASR benchmark runbook</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/rl_admin_control.html">RL Admin Control</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/ci_labels.html">CI Workflows and Labels</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../developer_reference/bump_version.html">Bumping the SGLang Pin</a></li>
+</ul>
+
+    </div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+
+<div class="sbt-scroll-pixel-helper"></div>
+
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item"><button class="sidebar-toggle primary-toggle btn btn-sm" title="Toggle primary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+  <span class="fa-solid fa-bars"></span>
+</button></div>
+      
+    </div>
+  
+  
+    <div class="header-article-items__end">
+      
+        <div class="header-article-item">
+
+<div class="article-header-buttons">
+
+
+
+
+
+<div class="dropdown dropdown-source-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Source repositories">
+    <i class="fab fa-github"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="https://github.com/sgl-project/sglang-omni" target="_blank"
+   class="btn btn-sm btn-source-repository-button dropdown-item"
+   title="Source repository"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fab fa-github"></i>
+  </span>
+<span class="btn__text-container">Repository</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/sgl-project/sglang-omni/blob/main/docs/cookbook/gpt_sovits.md?plain=1" target="_blank"
+   class="btn btn-sm btn-source-file-button dropdown-item"
+   title="Show source"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-code"></i>
+  </span>
+<span class="btn__text-container">Show source</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/sgl-project/sglang-omni/edit/main/docs/cookbook/gpt_sovits.md" target="_blank"
+   class="btn btn-sm btn-source-edit-button dropdown-item"
+   title="Suggest edit"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-pencil-alt"></i>
+  </span>
+<span class="btn__text-container">Suggest edit</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/sgl-project/sglang-omni/issues/new?title=Issue%20on%20page%20%2Fcookbook/gpt_sovits.html&body=Your%20issue%20content%20here." target="_blank"
+   class="btn btn-sm btn-source-issues-button dropdown-item"
+   title="Open an issue"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-lightbulb"></i>
+  </span>
+<span class="btn__text-container">Open issue</span>
+</a>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+
+
+<div class="dropdown dropdown-download-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Download this page">
+    <i class="fas fa-download"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="../_sources/cookbook/gpt_sovits.md" target="_blank"
+   class="btn btn-sm btn-download-source-button dropdown-item"
+   title="Download source file"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file"></i>
+  </span>
+<span class="btn__text-container">.md</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li>
+<button onclick="window.print()"
+  class="btn btn-sm btn-download-pdf-button dropdown-item"
+  title="Print to PDF"
+  data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file-pdf"></i>
+  </span>
+<span class="btn__text-container">.pdf</span>
+</button>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+<button onclick="toggleFullScreen()"
+  class="btn btn-sm btn-fullscreen-button pst-navbar-icon"
+  title="Fullscreen mode"
+  data-bs-placement="bottom" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-expand"></i>
+  </span>
+
+</button>
+
+
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+  </ul>
+</div>
+
+
+<button class="btn btn-sm pst-navbar-icon search-button search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass fa-lg"></i>
+</button>
+<button class="sidebar-toggle secondary-toggle btn btn-sm pst-navbar-icon" title="Toggle secondary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <span class="fa-solid fa-list"></span>
+</button>
+</div></div>
+      
+    </div>
+  
+</div>
+</div>
+              
+              
+
+<div id="jb-print-docs-body" class="onlyprint">
+    <h1>GPT-SoVITS</h1>
+    <!-- Table of contents -->
+    <div id="print-main-content">
+        <div id="jb-print-toc">
+            
+            <div>
+                <h2> Contents </h2>
+            </div>
+            <nav aria-label="Page">
+                <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#install">Install</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#convert-a-release">Convert a release</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#licenses">Licenses</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve">Serve</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request">Request</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stream-and-play-pcm16">Stream and play PCM16</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#parallel-sentence-synthesis">Parallel sentence synthesis</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#precision">Precision</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ar-context-and-sentence-batches">AR context and sentence batches</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#v5-block-cache">V5 block cache</a></li>
+</ul>
+            </nav>
+        </div>
+    </div>
+</div>
+
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section class="tex2jax_ignore mathjax_ignore" id="gpt-sovits">
+<h1>GPT-SoVITS<a class="headerlink" href="#gpt-sovits" title="Link to this heading">#</a></h1>
+<p>GPT-SoVITS clones a voice from one 3 to 10 second reference clip and its transcript, and speaks Chinese, English or mixed text through <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>. Two SoVITS families are served: v2, v2Pro and v2ProPlus decode with a VITS generator at 32 kHz, and V5 (v5dev and v5turbo) generates mels with a flow-matching model and turns them into 48 kHz audio with a vocoder. The pipeline has three stages on one GPU: <code class="docutils literal notranslate"><span class="pre">preprocessing</span></code> runs the text frontend, the Chinese BERT and the reference encoders (HuBERT, SoVITS quantizer, and speaker verification for v2Pro and v2ProPlus); <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> generates semantic tokens on SGLang; <code class="docutils literal notranslate"><span class="pre">vocoder</span></code> decodes them with the SoVITS model of the converted checkpoint.</p>
+<section id="install">
+<h2>Install<a class="headerlink" href="#install" title="Link to this heading">#</a></h2>
+<p>To serve a <a class="reference internal" href="#serve"><span class="std std-ref">published checkpoint</span></a>, install the <code class="docutils literal notranslate"><span class="pre">gpt-sovits</span></code> extra.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[gpt-sovits]"</span>
+</pre></div>
+</div>
+<p>Converting an original release yourself also requires the <code class="docutils literal notranslate"><span class="pre">gpt-sovits-convert</span></code> extra and the NLTK English tagger data.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[gpt-sovits,gpt-sovits-convert]"</span>
+python<span class="w"> </span>-m<span class="w"> </span>nltk.downloader<span class="w"> </span>averaged_perceptron_tagger_eng
+</pre></div>
+</div>
+</section>
+<section id="convert-a-release">
+<h2>Convert a release<a class="headerlink" href="#convert-a-release" title="Link to this heading">#</a></h2>
+<p>Serving reads one directory of safetensors and JSON. Convert the original release once:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.models.gpt_sovits.convert<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gpt-sovits-directory<span class="w"> </span>/path/to/GPT-SoVITS/GPT_SoVITS<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--text-to-semantic-checkpoint<span class="w"> </span>/path/to/GPT-SoVITS/GPT_SoVITS/pretrained_models/s1v3.ckpt<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--sovits-checkpoint<span class="w"> </span>/path/to/GPT-SoVITS/GPT_SoVITS/pretrained_models/v2Pro/s2Gv2ProPlus.pth<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--sovits-version<span class="w"> </span>v2ProPlus<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--g2pw-directory<span class="w"> </span>/path/to/g2pw-chinese<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-directory<span class="w"> </span>/path/to/gpt-sovits-v2ProPlus
+</pre></div>
+</div>
+<p>V5 uses the same text-to-semantic checkpoint and takes its SoVITS checkpoint and the 48 kHz vocoder from <code class="docutils literal notranslate"><span class="pre">gsv-v5-pretrained/</span></code> of the <code class="docutils literal notranslate"><span class="pre">lj1995/GPT-SoVITS</span></code> Hugging Face repository:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.models.gpt_sovits.convert<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gpt-sovits-directory<span class="w"> </span>/path/to/GPT-SoVITS/GPT_SoVITS<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--text-to-semantic-checkpoint<span class="w"> </span>/path/to/GPT-SoVITS/GPT_SoVITS/pretrained_models/s1v3.ckpt<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--sovits-checkpoint<span class="w"> </span>/path/to/gsv-v5-pretrained/s2Gv5dev.pth<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--sovits-version<span class="w"> </span>v5dev<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder-checkpoint<span class="w"> </span>/path/to/gsv-v5-pretrained/vocoder.pth<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--g2pw-directory<span class="w"> </span>/path/to/g2pw-chinese<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-directory<span class="w"> </span>/path/to/gpt-sovits-v5dev
+</pre></div>
+</div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">s2Gv5turbo.pth</span></code> with <code class="docutils literal notranslate"><span class="pre">--sovits-version</span> <span class="pre">v5turbo</span></code> for the 4-step variant. <code class="docutils literal notranslate"><span class="pre">--vocoder-checkpoint</span></code> is required for v5dev and v5turbo and rejected for the v2 family. The two V5 variants share one architecture, so the converter recognizes the two released files and refuses one passed under the other variant’s name; it also refuses a checkpoint holding tensors a V5 model does not have, and V5 LoRA fine-tunes.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--pretrained-directory</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">&lt;gpt-sovits-directory&gt;/pretrained_models</span></code> and must hold <code class="docutils literal notranslate"><span class="pre">chinese-roberta-wwm-ext-large/</span></code>, <code class="docutils literal notranslate"><span class="pre">chinese-hubert-base/</span></code> and, for v2Pro and v2ProPlus, <code class="docutils literal notranslate"><span class="pre">sv/pretrained_eres2netv2w24s4ep4.ckpt</span></code>. <code class="docutils literal notranslate"><span class="pre">--g2pw-directory</span></code> is the PyTorch G2PW directory (<code class="docutils literal notranslate"><span class="pre">config.json</span></code>, <code class="docutils literal notranslate"><span class="pre">pytorch_model.bin</span></code>, <code class="docutils literal notranslate"><span class="pre">tokenizer.json</span></code> and the character tables). The command checks that every file the pipeline loads is present, that every JSON file parses and every safetensors file loads, and writes a <code class="docutils literal notranslate"><span class="pre">README.md</span></code> with the source checksums and the license of each part.</p>
+<p>A V5 directory holds <code class="docutils literal notranslate"><span class="pre">vocoder/</span></code> and no <code class="docutils literal notranslate"><span class="pre">speaker_verification/</span></code>: V5 takes the speaker’s timbre from the reference spectrogram alone.</p>
+</section>
+<section id="licenses">
+<h2>Licenses<a class="headerlink" href="#licenses" title="Link to this heading">#</a></h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Part</p></th>
+<th class="head"><p>Files</p></th>
+<th class="head"><p>Source</p></th>
+<th class="head"><p>License</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>GPT-SoVITS text-to-semantic model, SoVITS model, frontend tables</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">config.json</span></code>, <code class="docutils literal notranslate"><span class="pre">model.safetensors</span></code>, <code class="docutils literal notranslate"><span class="pre">sovits/</span></code>, <code class="docutils literal notranslate"><span class="pre">frontend/chinese_*.json</span></code>, <code class="docutils literal notranslate"><span class="pre">frontend/english_names.json</span></code></p></td>
+<td><p>RVC-Boss/GPT-SoVITS</p></td>
+<td><p>MIT</p></td>
+</tr>
+<tr class="row-odd"><td><p>SoVITS V5 model (v5dev, v5turbo)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">sovits/</span></code></p></td>
+<td><p>RVC-Boss/GPT-SoVITS, weights from <code class="docutils literal notranslate"><span class="pre">lj1995/GPT-SoVITS</span></code> <code class="docutils literal notranslate"><span class="pre">gsv-v5-pretrained/</span></code></p></td>
+<td><p>MIT</p></td>
+</tr>
+<tr class="row-even"><td><p>SoVITS V5 48 kHz vocoder</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">vocoder/</span></code></p></td>
+<td><p>RVC-Boss/GPT-SoVITS, weights from <code class="docutils literal notranslate"><span class="pre">lj1995/GPT-SoVITS</span></code> <code class="docutils literal notranslate"><span class="pre">gsv-v5-pretrained/</span></code></p></td>
+<td><p>MIT</p></td>
+</tr>
+<tr class="row-odd"><td><p>chinese-roberta-wwm-ext-large</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">bert/</span></code></p></td>
+<td><p>hfl/chinese-roberta-wwm-ext-large</p></td>
+<td><p>Apache-2.0</p></td>
+</tr>
+<tr class="row-even"><td><p>chinese-hubert-base</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">hubert/</span></code></p></td>
+<td><p><a class="reference external" href="https://huggingface.co/TencentGameMate/chinese-hubert-base">TencentGameMate/chinese-hubert-base</a></p></td>
+<td><p>MIT</p></td>
+</tr>
+<tr class="row-odd"><td><p>ERes2NetV2 speaker verification (v2Pro, v2ProPlus)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">speaker_verification/</span></code></p></td>
+<td><p>3D-Speaker</p></td>
+<td><p>Apache-2.0</p></td>
+</tr>
+<tr class="row-even"><td><p>G2PW polyphone model</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">g2pw/</span></code></p></td>
+<td><p>g2pW</p></td>
+<td><p>Apache-2.0</p></td>
+</tr>
+<tr class="row-odd"><td><p>CMU Pronouncing Dictionary</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">frontend/english_cmudict.json</span></code></p></td>
+<td><p>CMUdict, through GPT-SoVITS</p></td>
+<td><p>BSD-style</p></td>
+</tr>
+<tr class="row-even"><td><p>g2p_en homographs and out-of-vocabulary predictor</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">frontend/english_homographs.json</span></code>, <code class="docutils literal notranslate"><span class="pre">frontend/english_phoneme_predictor.safetensors</span></code></p></td>
+<td><p>g2p_en</p></td>
+<td><p>Apache-2.0</p></td>
+</tr>
+<tr class="row-odd"><td><p>wordsegment word counts</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">frontend/english_word_unigrams.txt</span></code>, <code class="docutils literal notranslate"><span class="pre">frontend/english_word_bigrams.txt</span></code></p></td>
+<td><p>wordsegment</p></td>
+<td><p>Apache-2.0</p></td>
+</tr>
+<tr class="row-even"><td><p>NLTK averaged perceptron tagger</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">frontend/english_part_of_speech_tagger.json</span></code></p></td>
+<td><p><a class="reference external" href="https://github.com/nltk/nltk_data/blob/gh-pages/packages/taggers/averaged_perceptron_tagger_eng.xml">nltk_data averaged_perceptron_tagger_eng</a></p></td>
+<td><p>MIT</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="serve">
+<h2>Serve<a class="headerlink" href="#serve" title="Link to this heading">#</a></h2>
+<p>Use one of the following Hugging Face entries as the model path. The first launch downloads the version-specific SoVITS weights and the six shared components listed in the entry.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Entry</p></th>
+<th class="head"><p>Output</p></th>
+<th class="head"><p>Version-specific dependency</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><a class="reference external" href="https://huggingface.co/XXXXRT/GPT-SoVITS-v2Pro">XXXXRT/GPT-SoVITS-v2Pro</a></p></td>
+<td><p>32 kHz</p></td>
+<td><p>ERes2NetV2</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://huggingface.co/XXXXRT/GPT-SoVITS-v2ProPlus">XXXXRT/GPT-SoVITS-v2ProPlus</a></p></td>
+<td><p>32 kHz</p></td>
+<td><p>ERes2NetV2</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference external" href="https://huggingface.co/XXXXRT/GPT-SoVITS-v5turbo">XXXXRT/GPT-SoVITS-v5turbo</a></p></td>
+<td><p>48 kHz</p></td>
+<td><p>V5 vocoder</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference external" href="https://huggingface.co/XXXXRT/GPT-SoVITS-v5dev">XXXXRT/GPT-SoVITS-v5dev</a></p></td>
+<td><p>48 kHz</p></td>
+<td><p>V5 vocoder</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>XXXXRT/GPT-SoVITS-v2ProPlus<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The entry’s <a class="reference external" href="https://huggingface.co/XXXXRT/GPT-SoVITS-v2ProPlus/blob/main/config.json">config.json</a> maps each <code class="docutils literal notranslate"><span class="pre">gpt_sovits_components</span></code> key to <code class="docutils literal notranslate"><span class="pre">owner/repo&#64;&lt;40-character</span> <span class="pre">commit</span> <span class="pre">SHA&gt;</span></code>. The five common keys are <code class="docutils literal notranslate"><span class="pre">text_to_semantic</span></code>, <code class="docutils literal notranslate"><span class="pre">bert</span></code>, <code class="docutils literal notranslate"><span class="pre">hubert</span></code>, <code class="docutils literal notranslate"><span class="pre">g2pw</span></code> and <code class="docutils literal notranslate"><span class="pre">frontend</span></code>. V2 Pro and V2 ProPlus add <code class="docutils literal notranslate"><span class="pre">speaker_verification</span></code>. V5 adds <code class="docutils literal notranslate"><span class="pre">vocoder</span></code>. The loader links the text-to-semantic configuration and weights at the root and the other snapshots under their component names. The three stages share this view without copying model files or modifying the Hub cache. The filesystem must support symbolic links.</p>
+<p>Append <code class="docutils literal notranslate"><span class="pre">&#64;&lt;revision&gt;</span></code> to the entry ID to pin the entire pipeline. A complete local conversion or a complete Hub repository also works directly, with no component manifest. To serve a local conversion, run <code class="docutils literal notranslate"><span class="pre">sgl-omni</span> <span class="pre">serve</span> <span class="pre">--model-path</span> <span class="pre">/path/to/gpt-sovits-v2ProPlus</span> <span class="pre">--port</span> <span class="pre">8000</span></code>.</p>
+<p>On NVIDIA GPUs the server uses the built-in readiness check to run a short request with a synthetic three-second reference tone. This initializes the reference encoder, AR decoder and vocoder without customer audio. Use <code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code> to serve immediately after model setup and pay the first-use cost on the first request.</p>
+</section>
+<section id="request">
+<h2>Request<a class="headerlink" href="#request" title="Link to this heading">#</a></h2>
+<p>Every request needs one reference clip and its transcript; V5 has no transcript-free mode either:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "input": "今天天气很好, we are going to the park.",</span>
+<span class="s1">    "ref_audio": "/path/to/reference.wav",</span>
+<span class="s1">    "ref_text": "这是参考音频的文字内容。"</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>output.wav
+</pre></div>
+</div>
+<p>The response is 32 kHz audio for v2, v2Pro and v2ProPlus and 48 kHz audio for v5dev and v5turbo; the <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code> request field resamples it.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Field</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">Chinese</span></code></p></td>
+<td><p>Language of <code class="docutils literal notranslate"><span class="pre">input</span></code>: <code class="docutils literal notranslate"><span class="pre">Chinese</span></code> reads English spans as English and the rest as Chinese; <code class="docutils literal notranslate"><span class="pre">English</span></code> reads everything as English; <code class="docutils literal notranslate"><span class="pre">Auto</span></code> is the same as <code class="docutils literal notranslate"><span class="pre">Chinese</span></code>. Other languages are rejected with HTTP 400. The speech API has no transcript language, so <code class="docutils literal notranslate"><span class="pre">ref_text</span></code> is always read in the <code class="docutils literal notranslate"><span class="pre">Chinese</span></code> mode, which reads an English transcript as English.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code></p></td>
+<td><p>15, 1.0, 1.0, 1.35</p></td>
+<td><p>Semantic token sampling, with the defaults of the original inference code.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Seeds semantic sampling and SoVITS noise. Different batch shapes or changes to sentence splitting can change the generated tokens even with the same seed.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<td><p>90,000</p></td>
+<td><p>Shared output budget of 1 to 90,000 semantic tokens (25 per second at speed 1). The default per-row limit is 768 with sentence splitting enabled and 1,500 with splitting disabled.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params.preprocessing.split_sentences</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Set to <code class="docutils literal notranslate"><span class="pre">false</span></code> to synthesize the entire input as one segment.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speed</span></code></p></td>
+<td><p>1.0</p></td>
+<td><p>Speaking rate, applied by SoVITS.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params.vocoder.noise_scale</span></code></p></td>
+<td><p>0.5</p></td>
+<td><p>v2 family only: SoVITS prior noise; 0 decodes deterministically. V5 checkpoints reject it with HTTP 400.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params.vocoder.sample_steps</span></code></p></td>
+<td><p>16 for v5dev with NVIDIA float16 graphs, 32 for other v5dev configurations, 4 for v5turbo</p></td>
+<td><p>V5 accepts 1 to 128 Euler steps. More steps take longer. The v2 family rejects this option with HTTP 400.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">stage_params.vocoder.cfg_rate</span></code></p></td>
+<td><p>1.3 for v5dev, 0 for v5turbo</p></td>
+<td><p>V5 only: classifier-free guidance strength, from 0; 0 runs no unguided pass. v2-family checkpoints reject it with HTTP 400.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Every number must be finite: NaN or an infinity is rejected with HTTP 400, as is a value outside its range. For example, a v5dev request with 16 steps and no guidance adds <code class="docutils literal notranslate"><span class="pre">&quot;stage_params&quot;:</span> <span class="pre">{&quot;vocoder&quot;:</span> <span class="pre">{&quot;sample_steps&quot;:</span> <span class="pre">16,</span> <span class="pre">&quot;cfg_rate&quot;:</span> <span class="pre">0}}</span></code>.</p>
+<section id="stream-and-play-pcm16">
+<h3>Stream and play PCM16<a class="headerlink" href="#stream-and-play-pcm16" title="Link to this heading">#</a></h3>
+<p>For a GPT-SoVITS binary stream, <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> defaults to headerless mono signed 16-bit little-endian PCM. Specify <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;wav&quot;</span></code> for a streaming WAV with unknown-length fields. Without streaming, the default remains an ordinary WAV with its exact length. This example plays a V2 Pro or ProPlus response at its native 32 kHz. For V5, use <code class="docutils literal notranslate"><span class="pre">-ar</span> <span class="pre">48000</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>--fail<span class="w"> </span>--silent<span class="w"> </span>--show-error<span class="w"> </span>--no-buffer<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "input": "我们从海边出发，沿着小路穿过村庄。远处的山顶还留着一点积雪。河边的树已经长出新叶。过了桥就能看见车站。下一班车快要到了。",</span>
+<span class="s1">    "ref_audio": "/path/to/reference.wav",</span>
+<span class="s1">    "ref_text": "这是参考音频的文字内容。",</span>
+<span class="s1">    "stream": true,</span>
+<span class="s1">    "stream_format": "audio",</span>
+<span class="s1">    "response_format": "pcm"</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>ffplay<span class="w"> </span>-nodisp<span class="w"> </span>-autoexit<span class="w"> </span>-f<span class="w"> </span>s16le<span class="w"> </span>-ar<span class="w"> </span><span class="m">32000</span><span class="w"> </span>-i<span class="w"> </span>pipe:0
+</pre></div>
+</div>
+<p>Read <code class="docutils literal notranslate"><span class="pre">X-Sample-Rate</span></code>, <code class="docutils literal notranslate"><span class="pre">X-Channels</span></code> and <code class="docutils literal notranslate"><span class="pre">X-Bit-Depth</span></code> before playback. HTTP reads can end in the middle of a sample. Keep any trailing byte for the next read. After receiving the complete binary body, query <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/v1/audio/speech/{id}</span></code> using the <code class="docutils literal notranslate"><span class="pre">X-SGLang-Omni-Speech-Id</span></code> header to check <code class="docutils literal notranslate"><span class="pre">finish_reason</span></code> and usage. A truncated connection is not proof of completion. Clients that need in-band completion or errors can send <code class="docutils literal notranslate"><span class="pre">&quot;stream_format&quot;:</span> <span class="pre">&quot;sse&quot;</span></code> with <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code>. Concatenate the Base64-decoded <code class="docutils literal notranslate"><span class="pre">speech.audio.delta</span></code> payloads in order and check <code class="docutils literal notranslate"><span class="pre">speech.audio.done</span></code>.</p>
+<p>On the default single-process NVIDIA pipeline, up to four sentences start AR together. For longer documents one frontend worker prepares the first sentence and yields to other requests. Once the vocoder publishes its audio, the worker resumes the rest of the document with the same reference and the original sentence indexes. The remaining sentences use parallel AR rows and independent SoVITS batches. The stream delivers the retained samples once in text order. A single sentence or a request with splitting disabled waits for that whole sentence. Streaming and ordinary WAV can use different batch shapes, so seeded runs can differ slightly in samples or duration.</p>
+<p>The reference encoder appends 10 ms of silence (160 samples at 16 kHz) only to the HuBERT input. The reference spectrogram, speaker embedding and V5 mel features use the supplied clip without that padding.</p>
+<p>For both streaming and complete audio, the vocoder shortens excess silence only at the start of the document. It keeps about 50 ms before the first active frame of the first synthesized sentence. A short lead-in or an entirely silent first sentence is left intact. The detector checks 10 ms frames at the native sample rate, before any requested resampling. A quiet onset or brief peak can stop trimming early. Pauses between sentences, subsequent chunks and the ending are preserved.</p>
+<p>Token usage counts the semantic tokens generated before trimming. For playback duration, use the returned sample count and sample rate. At normal speed the audio can be shorter than 40 ms times the completion token count.</p>
+</section>
+<section id="parallel-sentence-synthesis">
+<h3>Parallel sentence synthesis<a class="headerlink" href="#parallel-sentence-synthesis" title="Link to this heading">#</a></h3>
+<p>By default the server accepts up to 10,000 input characters per request and splits the input on sentence-ending punctuation and line breaks. Both autoregressive generation and SoVITS decoding run in parallel across sentences. No extra request fields are needed. The default scheduler shares up to 32 active AR rows across requests. Longer documents use successive batches and return one audio response. Allow sufficient client timeout and memory for the complete recording.</p>
+<p>To keep a short text in one context, include this override alongside the reference clip and transcript. With splitting disabled the prepared text must fit in 510 characters. The combined prompt and generation budget must also fit the AR context.</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="s2">"清晨的阳光照了进来。楼下的小店开门了。街边有人在排队。我背上书包出发了。"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"stage_params"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"preprocessing"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"split_sentences"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">}}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>A line break forces a new segment. Within a line the splitter prefers whole sentences. Each Chinese character or digit counts as one unit and each English word as 1.5 units. Fragments shorter than six units can merge with a neighbor if the result fits within 48 units and the segment length limit. For sentences over 48 units the splitter prefers the comma or semicolon nearest the midpoint that leaves at least six units on each side. If there is no suitable pause and the text exceeds 96 units, it splits near the middle between words or Chinese characters. The splitter also breaks up segments over 508 characters to leave room for punctuation added by the frontend. It repeats these steps as needed.</p>
+<p>The splitter keeps decimal points, numeric grouping commas, paired quotations and common English titles such as <code class="docutils literal notranslate"><span class="pre">Dr.</span></code> together. The rules are heuristic. Sentence boundaries reset the model’s context and can change pacing and pronunciation. The reference clip and transcript are encoded once per request. A supplied seed advances by one per segment, wrapping at 2⁶³.</p>
+<p>The frontend batches Chinese pronunciation queries and BERT spans while preserving each span’s context. It consults the pinyin dictionary for the whole phrase when a character needs a lookup. Within a batch it reuses syllable conversions and third-tone dictionary entries. Repeated clauses share the resulting phones only when both the text and every predicted reading match. It groups unusually uneven inputs by length to limit padding, then restores their order. Each sentence occupies an independent text-to-semantic row. SoVITS decodes sentences in batches with separate valid lengths. Only the cropped waveforms are joined, in input order, with no added silence. V5 also keeps each sentence’s rolling mel context separate.</p>
+<p>On NVIDIA GPUs the frontend finishes its CUDA stream before handing tensors to the AR engine. For a complete recording, the vocoder waits for all AR rows, applies the output budget in text order and groups the remaining sentences by semantic length to reduce padding. Each sentence keeps its own seed and position in the final audio. For PCM or WAV at the native sample rate, SoVITS applies the requested speed and the GPU converts each finished waveform to PCM16 before the host transfer. Large immutable PCM buffers travel alongside their MessagePack metadata in one multipart ZeroMQ message. Streaming clients receive each sample once without re-quantization. A requested resample keeps floating-point samples until the streaming resampler runs. The document limit applies in text order at the vocoder.</p>
+<p>The NVIDIA vocoder starts with the oldest ready request and scans at most one batch of queued requests without waiting for new arrivals. Requests with cached references can share a decode across voices when their speed, decoder settings and effective V5 prompt lengths agree and all the sentences fit. Each sentence carries its own reference, transcript, conditioning and generator through length sorting. V2 uses fixed-size timbre vectors. V5 aligns each voice’s features and reference mel independently, keeping at most the last 500 common frames. The scheduler returns each group as soon as it finishes. A document that needs more waveform batches goes to the back of the queue after each batch so other ready requests get a turn. Each request retains its own output budget and finish reason. The V2 models cache up to 1 MiB of projected voice conditioning on the GPU. V5 caches up to 32 MiB. Setting <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.reference_cache</span> <span class="pre">false</span></code> disables this reuse and cross-request decoding while keeping sentence batching within a request.</p>
+<ul class="simple">
+<li><p>The output budget applies in input order. The server discards any excess tokens before SoVITS decoding and returns HTTP 200 with <code class="docutils literal notranslate"><span class="pre">X-Finish-Reason:</span> <span class="pre">length</span></code> if a sentence or document reaches its limit. An individual sentence can be cut while later sentences still play. At speed 1 the defaults allow 60 minutes per request and 30.72 seconds per row in split mode, even for a single sentence. Disabling splitting allows up to 60 seconds for the one row. Changing speed affects playback duration only.</p></li>
+<li><p>A row that immediately draws EOS contributes no audio. When every row is empty, a non-streaming request returns HTTP 200 with <code class="docutils literal notranslate"><span class="pre">X-Finish-Reason:</span> <span class="pre">stop</span></code> and a header-only WAV or an empty body for <code class="docutils literal notranslate"><span class="pre">pcm</span></code> and <code class="docutils literal notranslate"><span class="pre">flac</span></code>. A stream without any audio reports an error before sending audio headers.</p></li>
+<li><p>The HTTP limit counts all 10,000 Unicode code points in <code class="docutils literal notranslate"><span class="pre">input</span></code>, including punctuation, spaces and line breaks. Each prepared segment must fit in 510 characters. A single unbreakable word or number can exceed that limit. Normalized Chinese and the reference transcript must fit the frontend limits, including 512 Chinese BERT positions with special tokens. Invalid inputs return HTTP 400.</p></li>
+</ul>
+</section>
+</section>
+<section id="precision">
+<h2>Precision<a class="headerlink" href="#precision" title="Link to this heading">#</a></h2>
+<p>Each stage takes a <code class="docutils literal notranslate"><span class="pre">dtype</span></code>. The following precision settings apply by default.</p>
+<ul class="simple">
+<li><p>Preprocessing: float16 for the BERT, HuBERT and speaker verification encoders (HuBERT codes matched float32 on 3962 of 3986 frames, against 3779 in bfloat16).</p></li>
+<li><p>Text-to-semantic engine: float16. Greedy decoding gave the float32 engine’s tokens on 10 of 11 cases in float16 and on 2 of 11 in bfloat16.</p></li>
+<li><p>Vocoder, v2 family: a float16 SoVITS waveform generator (52 dB waveform SNR against float32, 35 dB in bfloat16) with the rest of SoVITS in float32.</p></li>
+<li><p>For V5, the flow model defaults to float16. The content encoders, mel projection and first waveform upsampling stage use float32. With float16 selected on NVIDIA GPUs of compute capability 8.0 or later, subsequent waveform stages and the output convolution use float16 in channels-last layout. Other configurations keep the waveform generator in float32.</p></li>
+</ul>
+<p>The stages leave PyTorch’s TF32 settings as they are, so on GPUs with TF32 the float32 parts may run their convolutions in TF32. Override a stage from the command line, for example:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>/path/to/gpt-sovits-v2ProPlus<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.factory.dtype<span class="w"> </span>float32<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.factory.dtype<span class="w"> </span>float32
+</pre></div>
+</div>
+</section>
+<section id="ar-context-and-sentence-batches">
+<h2>AR context and sentence batches<a class="headerlink" href="#ar-context-and-sentence-batches" title="Link to this heading">#</a></h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Server option</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.context_length</span></code></p></td>
+<td><p>1536</p></td>
+<td><p>Maximum prompt plus output positions per AR row when sentence splitting is enabled, including inputs that produce just one row.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.unsplit_context_length</span></code></p></td>
+<td><p>3072</p></td>
+<td><p>Maximum prompt plus output positions when the request explicitly disables splitting. Both context limits must fit the checkpoint’s position table.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.max_sentence_tokens</span></code></p></td>
+<td><p>768</p></td>
+<td><p>Generation cap per AR row in split mode, from 1 to 1,500. A smaller request budget still applies.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.max_running_requests</span></code></p></td>
+<td><p>32</p></td>
+<td><p>Maximum active AR rows shared across requests. Further sentences wait for a free row.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_prefill_tokens</span></code></p></td>
+<td><p>40,960 on NVIDIA GPUs</p></td>
+<td><p>Total prompt token budget across all rows in one AR prefill batch. The per-row context and shared KV cache limits still apply.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--vocoder.factory.max_batch_size</span></code></p></td>
+<td><p>Model dependent</p></td>
+<td><p>Maximum independent sentence rows per SoVITS decode. NVIDIA defaults to 16 for v2Pro and v2ProPlus and 8 for v5turbo and v5dev. Other models and platforms default to 4. An explicit positive integer overrides this choice.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Each prompt includes the reference transcript phones, target phones and reference semantic tokens. The server checks the full row output budget at admission. With the default budgets this leaves 768 prompt positions in split mode and 1,572 with splitting disabled. A request with any oversized row returns HTTP 400. For longer prompts, reduce the requested generation budget or increase the relevant context at startup. To apply a common limit, set both context options to the same value.</p>
+<p>Both modes share one KV cache. Automatic sizing takes the larger of a full split batch and one unsplit row, adds CUDA graph padding and caps the result at 131,072 positions. With the default contexts, FP16 KV storage is about 2.25 GiB for 32 active rows, 4.5 GiB for 64 and 6 GiB for 128. The limit applies to positions in use at the same time. Completed rows release their slots, so a document can generate more tokens than the pool holds.</p>
+<p>On NVIDIA GPUs, GPT-SoVITS defaults to <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span> <span class="pre">0.60</span></code> for the AR engine. This leaves room for the frontend and vocoder while avoiding the generic full-prefill memory estimate that prevents startup on 16 GiB cards. The token cap still limits the actual KV allocation.</p>
+<p>Set <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_total_tokens</span></code> to override the pool size in positions or <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.kv_cache_bytes</span></code> to specify a memory budget. Choose only one. A smaller pool can limit active rows or force the scheduler to rerun prefill for some requests. The context limit and the document’s <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> still apply independently.</p>
+<p>To increase the split context and use four independent vocoder rows, start the service with these settings.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>/path/to/gpt-sovits-v2ProPlus<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.factory.context_length<span class="w"> </span><span class="m">4096</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.factory.max_sentence_tokens<span class="w"> </span><span class="m">1500</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.factory.max_batch_size<span class="w"> </span><span class="m">4</span>
+</pre></div>
+</div>
+<p>On NVIDIA GPUs with compute capability 8.0 or later, the default single-worker float16 frontend replays the G2PW and Chinese BERT encoders for batches of up to eight contexts of at most 64 tokens each. The attention mask keeps every context separate. Longer contexts, larger batches and multiple frontend workers use the regular encoder calls. This capacity does not change the text splitting rules.</p>
+<p>With NVIDIA float16 model graphs, the default Triton attention backend and a standard float16 NHD KV cache with one token per slot, the text-to-semantic engine replays prefill for up to eight rows of at most 384 tokens each, counting phones and reference semantic tokens together. The engine chooses a 320- or 384-token graph. Larger prompts use packed rows. In both cases the kernel writes only valid tokens to the cache and applies the attention mask within each tile. Each row attends to all of its own phones and to semantic tokens up to the query position.</p>
+<p>With at least 32 AR slots and a backlog of at least eight sentences from the current document, the scheduler keeps decoding until at least eight slots are free before refilling. A different queued request or a shorter queue ends this hold. On the general prefill path, rows can use batched attention if the padded boolean mask fits in 9 MiB and its area is at most three times the sum of the per-row attention areas.</p>
+<p>Decode graph warmup compiles residual addition and LayerNorm together. Decode also applies ReLU in the feed-forward up projection. Graph capture and compilation add startup work and rounding can change the sampled tokens even with a fixed seed. The compiled sampler uses a fused Triton draw for batches with the standard 1,025-token vocabulary, <code class="docutils literal notranslate"><span class="pre">top_p=1</span></code> and <code class="docutils literal notranslate"><span class="pre">top_k</span></code> up to 16. It keeps ties at the cutoff, checks the penalized EOS and uses each row’s original token ids and position for seeded sampling. Other parameter combinations use the general sampler.</p>
+<p>On the default NVIDIA float16 Triton backend with one token per KV slot, the runner stacks the scheduler’s row indices, tokens, lengths and slots directly into one fixed graph input. One graph runs the 24 decoder layers and the top-k draw together. Up to 64 rows, each residual normalization feeds the next projection directly, including the next layer’s QKV projection. One to four rows use FP16 matrix-vector products with FP32 accumulation. Each attention head writes its current KV pair to its own slot, synchronizes within the block and reads the sequence from the request table. At 64 or more graph rows a block shares the index loads between two adjacent heads. Each head still attends to the entire sequence and computes its own softmax. Padded rows do not write KV or sampling state. Nucleus sampling, larger top-k requests and deterministic attention use the standard SGLang decode path.</p>
+<p>The standard Triton path can also replay decode metadata preparation for NVIDIA float16 decode graphs. Set <code class="docutils literal notranslate"><span class="pre">SGLANG_ENABLE_METADATA_GLUE_GRAPH=0</span></code> to disable only that replay. Setting <code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.cuda_graph</span> <span class="pre">false</span></code> disables the AR model graphs and keeps the standard prefill and decode operations. The frontend and vocoder manage their own graphs independently.</p>
+<p>For V2 Pro and ProPlus with NVIDIA float16 waveform graphs at speed 1, the float32 prior encoder and inverse flow replay at 1, 4, 8 or 16 rows with 192, 320 or 448 frames. The smallest frame bucket accepts up to 64 phones and the others up to 128. Each row draws noise only for its own frames. Longer and faster or slower requests use the regular operations. Relative attention projects the learned offsets only and still attends to all valid keys.</p>
+<p>On NVIDIA GPUs with compute capability 8.0 or later, the default waveform generator fuses the bias, residual, padding mask and activation. The final residual convolution in each additional branch accumulates into the running sum. For FP16 residual blocks with 16, 24, 32, 48 or 64 channels, a Triton kernel also computes the dilated or ordinary convolution. The 24- and 48-channel stages pack multiple filter taps into a tile. The other three widths use one tap per iteration. Wider stages use cuDNN. The first launch can take longer while Triton compiles these shapes. Short single-sentence batches replay CUDA graphs for 192, 320 or 448 latent frames at 50 Hz for V2 and 384, 640 or 896 mel frames at 100 Hz for V5. Each replay clears unused frames and copies only the requested output length. Very short clips under 32 frames, longer clips and multi-row batches use the ordinary length buckets.</p>
+</section>
+<section id="v5-block-cache">
+<h2>V5 block cache<a class="headerlink" href="#v5-block-cache" title="Link to this heading">#</a></h2>
+<p>On NVIDIA GPUs with compute capability 8.0 or later, the default float16 V5 flow model captures CUDA graphs for 1, 2, 4, 8 and 16 rows at startup. A positive <code class="docutils literal notranslate"><span class="pre">cfg_rate</span></code> adds an unconditional row per sentence. The largest graph accommodates twice the configured sentence batch size, rounded up to a power of two. V5turbo also captures 3, 5, 6 and 7 rows for partially filled batches, plus 9 through 12 rows up to the configured sentence limit. V5dev adds 6, 10 and 12 rows when the batch limit allows them. These graphs also serve partial cache misses. Both variants rotate the leading query and key heads in place and reuse the default schedule’s time modulation vectors across voices and chunks. Explicit step counts use their own schedule.</p>
+<p>On NVIDIA GPUs with compute capability 8.9 or later, including the RTX 4090, H200 and RTX 5090, V5turbo and V5dev float16 graphs automatically use FP8 E4M3 weights and activations for QKV projections in blocks 3 through 20 of the 22-block transformer. Weights use one scale per fused projection. The preceding normalization writes the projection input directly in E4M3. The first and last two blocks, attention and feed-forward projections retain float16. The model files, default step counts and reference window are unchanged. Low-precision projection can change the generated waveform.</p>
+<p>The model runs the position convolutions at the actual chunk length, then selects the smallest graph that fits the active rows and the longest row, including the reference. Frame capacities are 768, 896 and 1000. The 22 DiT blocks share one input and output buffer across serial replays. The front blocks of a split graph use a separate buffer to preserve their output during the second replay. Attention reads only valid keys and values in each row. All graph capacities use FlashAttention 3 where supported, so a change in the number of active rows keeps the same attention backend. The feed-forward projection fuses bias and GELU. The graph combines gated residual updates with the following modulated normalization, rounding the residual to float16 before normalization. These operations can change float16 rounding. The number of Euler steps and the chunk boundaries stay the same.</p>
+<p>On NVIDIA GPUs with compute capability 8.0 or later, v5dev in float16 defaults to 16 Euler steps with guidance 1.3. In <code class="docutils literal notranslate"><span class="pre">auto</span></code> mode the first step of each chunk runs all 22 blocks. Later steps run the first block (<code class="docutils literal notranslate"><span class="pre">f1</span></code>) and reuse the remaining 21 blocks’ residual when the relative change is below 0.05. A request that omits <code class="docutils literal notranslate"><span class="pre">sample_steps</span></code> can share a batch with one that explicitly selects the same step count.</p>
+<p>Other v5dev configurations keep 32 steps. Without graph support, <code class="docutils literal notranslate"><span class="pre">auto</span></code> uses eight front blocks, a threshold of 0.02 and eight warmup steps. For v5turbo, <code class="docutils literal notranslate"><span class="pre">auto</span></code> captures only the full graph and the default is four steps without guidance. Runs shorter than 16 steps always evaluate every block.</p>
+<p>With reuse enabled, the NVIDIA graph path also captures separate graphs for the front and remaining blocks. Each eligible step replays the front graph, then compares each row’s residual with the last full computation for that row. Each sentence and guidance branch can reuse its own remaining residual independently. Up to 32 branches, two Triton kernels compute the sampled residuals and select the rows to recompute directly on the GPU. Only those rows enter the smallest available second graph that fits them. The model ignores padded frames and discards all cached residuals at each chunk boundary. The extra graphs cost startup time and memory. The cache check synchronizes the device once per decision step and can change the generated audio.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.block_cache</span> <span class="pre">off</span></code> for full evaluation with CUDA graphs. This leaves the step count unchanged. For the previous NVIDIA float16 v5dev settings, include <code class="docutils literal notranslate"><span class="pre">&quot;stage_params&quot;:</span> <span class="pre">{&quot;vocoder&quot;:</span> <span class="pre">{&quot;sample_steps&quot;:</span> <span class="pre">32}}</span></code> in the request and start the server with these options. The threshold stays at 0.05. Reducing the step count or reusing residuals can change pronunciation and speaker similarity.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>/path/to/gpt-sovits-v5dev<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.factory.block_cache<span class="w"> </span>f4<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.factory.block_cache_warmup_steps<span class="w"> </span><span class="m">8</span>
+</pre></div>
+</div>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Setting</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--vocoder.factory.block_cache</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">off</span></code> disables reuse. <code class="docutils literal notranslate"><span class="pre">f1</span></code>, <code class="docutils literal notranslate"><span class="pre">f2</span></code>, <code class="docutils literal notranslate"><span class="pre">f4</span></code>, <code class="docutils literal notranslate"><span class="pre">f8</span></code> and <code class="docutils literal notranslate"><span class="pre">f16</span></code> specify how many front blocks run at every step.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--vocoder.factory.block_cache_threshold</span></code></p></td>
+<td><p>0.05 for v5dev with float16 NVIDIA graphs, 0.02 otherwise</p></td>
+<td><p>Reuse requires a relative L1 change strictly below this value. Zero disables reuse.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--vocoder.factory.block_cache_warmup_steps</span></code></p></td>
+<td><p>1 for v5dev with float16 NVIDIA graphs, 8 otherwise</p></td>
+<td><p>Initial steps per chunk that run every block. Zero and one both start with one full step to populate the cache.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--vocoder.factory.block_cache_downsample</span></code></p></td>
+<td><p>4</p></td>
+<td><p>Frame stride of the change measure.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</section>
+
+
+                </article>
+              
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="left-prev"
+       href="companies/bilibili.html"
+       title="previous page">
+      <i class="fa-solid fa-angle-left"></i>
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">previous</p>
+        <p class="prev-next-title">Bilibili</p>
+      </div>
+    </a>
+    <a class="right-next"
+       href="companies/boson_ai.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">Boson AI</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+                <dialog id="pst-secondary-sidebar-modal"></dialog>
+                <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item"><div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> Contents
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#install">Install</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#convert-a-release">Convert a release</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#licenses">Licenses</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve">Serve</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#request">Request</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stream-and-play-pcm16">Stream and play PCM16</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#parallel-sentence-synthesis">Parallel sentence synthesis</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#precision">Precision</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ar-context-and-sentence-batches">AR context and sentence batches</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#v5-block-cache">V5 block cache</a></li>
+</ul>
+  </nav></div>
+
+</div></div>
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+<div class="bd-footer-content__inner container">
+  
+  <div class="footer-item">
+    
+<p class="component-author">
+By SGLang-Omni Team
+</p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+
+  <p class="copyright">
+    
+      © Copyright 2025-2026, SGLang-Omni.
+      <br/>
+    
+  </p>
+
+  </div>
+  
+  <div class="footer-item">
+    <p class="last-updated">
+  Last updated on Dec 16, 2026.
+  <br/>
+</p>
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+</div>
+          </footer>
+        
+
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="../_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9"></script>
+
+  <footer class="bd-footer">
+  </footer>
+  </body>
+</html>
