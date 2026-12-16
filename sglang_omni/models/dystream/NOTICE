@@ -1,0 +1,11 @@
+This directory implements DyStream (Bohong Chen and Haiyang Liu, "DyStream: Streaming Dyadic Talking Heads Generation via Flow Matching-based Autoregressive Model", arXiv 2512.24408). It imports none of the authors' code, and its networks and inference recipe are adapted from that code.
+
+Sources and their terms:
+- RobinWitch/DyStream (GitHub) and robinwitch/DyStream (Hugging Face, code and weights): neither states a license, so no permission to copy, modify or redistribute them is granted beyond what the law allows. This covers motion.py, model.py, the portrait preparation in portrait.py and the parts of animator.py not listed below.
+- wyhsirius/LIA, the motion encoder and flow estimator in animator.py: Creative Commons Attribution-NonCommercial 4.0 International.
+- rosinality/stylegan2-pytorch, the layers LIA builds on: MIT, Copyright (c) 2019 Kim Seonghyeon.
+- KwaiVGI/LivePortrait, the face encoder and the SPADE decoder in animator.py: MIT, Copyright (c) 2024 Kuaishou Visual Generation and Interaction Center.
+
+Other weights the stage loads:
+- facebook/wav2vec2-base-960h, the configuration only: Apache-2.0.
+- S3FD face detector, through sglang_omni/models/musetalk/face_detection.py: BSD 3-Clause code, see sglang_omni/models/musetalk/LICENSE.
