@@ -729,7 +729,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "mode subtitles", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Subtitles"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID subtitles"}},
 		{name: "mode recording", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Recording"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID recording"}},
 		{name: "mode close", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Meeting mode"), want: []string{"toggleMeetingMenu 1", "toggleMeetingMenu 0"}},
-		{name: "translate", fixture: "en/state-recording-meeting", steps: steps("More", "Live translation"), want: []string{"toggleMeetingMenu 2", "toggleMeetingTranslation fixture-live"}},
+		{name: "translate", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Live translation"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID translate"}},
 		{name: "copy live", fixture: "en/state-paused", steps: steps("More", "Copy transcript"), want: []string{"toggleMeetingMenu 2", "copyLiveMeetingTranscript"}},
 		{name: "cancel live", fixture: "en/state-recording-meeting", steps: steps("More", "Cancel meeting", "Cancel meeting"), want: []string{"toggleMeetingMenu 2", "requestMeetingDiscard", "meetingDiscard"}},
 		{name: "keep recording", fixture: "en/state-recording-meeting", steps: steps("More", "Cancel meeting", "Keep recording"), want: []string{"toggleMeetingMenu 2", "requestMeetingDiscard"}},

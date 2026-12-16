@@ -13,15 +13,19 @@
         "label": "完整会议（麦克风与系统音频）"
       },
       {
+        "code": "translate",
+        "label": "实时翻译（每句附上译文）"
+      },
+      {
         "code": "subtitles",
-        "label": "字幕（仅系统音频）"
+        "label": "字幕（字幕条，原文和译文）"
       },
       {
         "code": "recording",
         "label": "录音（仅麦克风）"
       }
     ],
-    "capture_mode_selected": "字幕（仅系统音频）",
+    "capture_mode_selected": "字幕（字幕条，原文和译文）",
     "detect_meetings": true,
     "auto_start": false,
     "hide_from_sharing": true,

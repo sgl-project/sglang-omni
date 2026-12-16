@@ -68,7 +68,8 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 		SpeakerReady:        input.SpeakerReady, SpeakerOnDisk: input.SpeakerOnDisk, SpeakerDownloading: input.SpeakerDownloading, SpeakerProgress: input.SpeakerProgress, SpeakerFailed: input.SpeakerFailed,
 		CaptureModeOptions: []settingsLanguageViewState{
 			{Label: translator.T("Full meeting (microphone and system audio)")},
-			{Code: "subtitles", Label: translator.T("Subtitles (system audio only)")},
+			{Code: "translate", Label: translator.T("Live translation (each line with its translation)")},
+			{Code: "subtitles", Label: translator.T("Subtitles (captions with their translation)")},
 			{Code: "recording", Label: translator.T("Recording (microphone only)")},
 		},
 		DetectMeetings:               !input.Meeting.NoDetect,

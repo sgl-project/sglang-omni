@@ -13,15 +13,19 @@
         "label": "Full meeting (microphone and system audio)"
       },
       {
+        "code": "translate",
+        "label": "Live translation (each line with its translation)"
+      },
+      {
         "code": "subtitles",
-        "label": "Subtitles (system audio only)"
+        "label": "Subtitles (captions with their translation)"
       },
       {
         "code": "recording",
         "label": "Recording (microphone only)"
       }
     ],
-    "capture_mode_selected": "Subtitles (system audio only)",
+    "capture_mode_selected": "Subtitles (captions with their translation)",
     "detect_meetings": true,
     "auto_start": false,
     "hide_from_sharing": true,

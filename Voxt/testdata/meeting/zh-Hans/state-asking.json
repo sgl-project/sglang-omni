@@ -89,9 +89,15 @@
         "selected": true
       },
       {
+        "id": "translate",
+        "title": "实时翻译",
+        "hint": "每句附上译文",
+        "selected": false
+      },
+      {
         "id": "subtitles",
         "title": "字幕",
-        "hint": "仅系统音频",
+        "hint": "字幕条，原文和译文，像屏幕上的字幕",
         "selected": false
       },
       {
@@ -102,12 +108,6 @@
       }
     ],
     "more_items": [
-      {
-        "id": "translate",
-        "label": "实时翻译",
-        "selected": false,
-        "danger": false
-      },
       {
         "id": "cancel",
         "label": "取消会议",

@@ -23,11 +23,11 @@
     "status_text": "Meeting in progress",
     "elapsed_text": "1:05:02",
     "mode_title": "Subtitles",
-    "mode_hint": "System audio only",
+    "mode_hint": "Captions with their translation, as on a screen",
     "finishing_text": "Finishing the meeting…",
     "problem_key": "meeting.track.degraded.mic",
     "problem_text": "One audio track stopped. Voxt switched to a simpler capture mode.",
-    "show_microphone": false,
+    "show_microphone": true,
     "show_system": true,
     "microphone_levels": [
       0.1,
@@ -89,9 +89,15 @@
         "selected": false
       },
       {
+        "id": "translate",
+        "title": "Live translation",
+        "hint": "Each line with its translation",
+        "selected": false
+      },
+      {
         "id": "subtitles",
         "title": "Subtitles",
-        "hint": "System audio only",
+        "hint": "Captions with their translation, as on a screen",
         "selected": true
       },
       {
@@ -102,12 +108,6 @@
       }
     ],
     "more_items": [
-      {
-        "id": "translate",
-        "label": "Live translation",
-        "selected": false,
-        "danger": false
-      },
       {
         "id": "cancel",
         "label": "Cancel meeting",

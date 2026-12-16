@@ -3,7 +3,6 @@
   "Play": "播放",
   "Set up a language model for meetings or turn off presentation captions.": "请为会议设置语言模型，或关闭演讲双语字幕。",
   "A caption was skipped. Check the meeting language model and connection.": "已跳过一条字幕，请检查会议语言模型和网络连接。",
-  "Captions hear only system audio, not the microphone.": "字幕只收系统声音，听不到麦克风。",
   "Allow voiceprint matching until you quit Voxt?": "在退出 Voxt 前允许使用声纹匹配吗？",
   "For each eligible MOSS final pass, including re-transcription, Voxt compares remote voices on this Mac. Voiceprints may be regulated biometric data. Check local law and obtain any required consent before each meeting. Voxt does not upload or save voiceprints or compare people across meetings. Speaker numbers are saved with the transcript and may be wrong. Turning this off does not undo saved labels.": "开启后，Voxt 在会后和重新转录时，会为符合条件的 MOSS 转录在本机比对远端说话人的声纹。声纹可能属于受法律保护的生物识别信息。请遵守当地法律，每次开会前都要按要求取得参会者同意。Voxt 不上传或保存声纹，也不跨会议比对。说话人编号可能有误，会随转录保存，关闭此功能不会撤销已保存的编号。",
   "I have permission to process these voices.": "我已获得处理这些声音所需的许可。",
@@ -68,10 +67,8 @@
   "Copy transcript": "复制转录稿",
   "Meeting": "会议",
   "Subtitles": "字幕",
-  "System audio only": "仅系统音频",
   "Microphone only": "仅麦克风",
   "Microphone and system audio": "麦克风与系统音频",
-  "Translating to %s": "正在翻译为 %s",
   "Save this meeting?": "保存这场会议？",
   "Export .txt…": "导出 .txt…",
   "Export Markdown…": "导出 Markdown…",
@@ -130,6 +127,6 @@
   "Save names": "保存名字",
   "Reprocess with the speech model": "用语音识别模型重新整理",
   "Disk space is running low. End the meeting soon or free space on this PC.": "磁盘空间不足。请尽快结束会议或在本机腾出空间。",
-  "Show captions": "显示字幕",
-  "Show transcript": "显示会议记录"
+  "Each line with its translation": "每句附上译文",
+  "Captions with their translation, as on a screen": "字幕条，原文和译文，像屏幕上的字幕"
 }

@@ -217,15 +217,6 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 			ui.Text(c, state.ElapsedText).FontSize(12).FontFeatures("tnum").FixedLineHeight(layout.LineH).TextColor(timeColor).SingleLine().Shrink(0).Translate(0, -0.75)
 		})
 		ui.Row(c.Key("mt-actions")).Gap(meetingOvActionGap).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if model.ShowExpanded && state.Live { // one meeting, two views: the card and the captions
-				label := i18n.T("Show captions")
-				if state.Presenting {
-					label = i18n.T("Show transcript")
-				}
-				if cardIconButton(c.Key("mt-captions"), label, label, icons.TextSquare, true) {
-					actions.toggleMeetingCaptions(state.ID)
-				}
-			}
 			if state.Live {
 				label, icon := i18n.T("Pause meeting"), icons.Pause
 				if state.Paused {
@@ -448,8 +439,6 @@ func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions me
 				continue
 			}
 			switch option.ID {
-			case "translate":
-				actions.toggleMeetingTranslation(state.ID)
 			case "copy":
 				actions.copyLiveMeetingTranscript()
 			case "cancel":

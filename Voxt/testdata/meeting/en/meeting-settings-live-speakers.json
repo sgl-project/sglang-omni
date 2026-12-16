@@ -13,8 +13,12 @@
         "label": "Full meeting (microphone and system audio)"
       },
       {
+        "code": "translate",
+        "label": "Live translation (each line with its translation)"
+      },
+      {
         "code": "subtitles",
-        "label": "Subtitles (system audio only)"
+        "label": "Subtitles (captions with their translation)"
       },
       {
         "code": "recording",

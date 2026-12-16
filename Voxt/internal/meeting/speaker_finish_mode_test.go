@@ -60,6 +60,7 @@ func TestFinishInSubtitlesAfterLiveNumbering(t *testing.T) {
 				t.Fatal("finish did not notify")
 			}
 			saved, rows, err := repo.Meeting(ctx, mt.ID)
+			rows = systemRows(rows) // Subtitles hear the microphone too (12-16)
 			if err != nil || saved.Status != store.MeetingDone || saved.Mode != store.MeetingModeSubtitles || len(rows) != 1 || rows[0].Source != store.SegmentSystem {
 				t.Fatalf("mode=%v rows=%+v err=%v", saved.Mode, rows, err)
 			}
@@ -76,9 +77,20 @@ func TestFinishInSubtitlesAfterLiveNumbering(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, rows, err = repo.Meeting(ctx, mt.ID)
+			rows = systemRows(rows)
 			if err != nil || len(rows) != 1 || rows[0].Text != "new words" || rows[0].Speaker != tc.voice {
 				t.Fatalf("explicit retranscription: %+v err=%v", rows, err)
 			}
 		})
 	}
+}
+
+func systemRows(rows []store.MeetingSegment) []store.MeetingSegment {
+	var out []store.MeetingSegment
+	for _, r := range rows {
+		if r.Source == store.SegmentSystem {
+			out = append(out, r)
+		}
+	}
+	return out
 }

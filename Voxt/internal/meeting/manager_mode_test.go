@@ -67,12 +67,12 @@ func TestSetModeKeepsSharedTracks(t *testing.T) {
 		micSame, sysSame bool
 	}{
 		{"meeting to recording", meeting.ModeMeeting, meeting.ModeRecording, 1, 1, 1, 0, true, false},
-		{"meeting to subtitles", meeting.ModeMeeting, meeting.ModeSubtitles, 1, 1, 0, 1, false, true},
+		{"meeting to subtitles", meeting.ModeMeeting, meeting.ModeSubtitles, 1, 1, 1, 1, true, true},
 		{"recording to meeting", meeting.ModeRecording, meeting.ModeMeeting, 1, 1, 1, 1, true, false},
 		{"subtitles to meeting", meeting.ModeSubtitles, meeting.ModeMeeting, 1, 1, 1, 1, false, true},
 		{"subtitles to recording", meeting.ModeSubtitles, meeting.ModeRecording, 1, 1, 1, 0, false, false},
-		// 12-14: a presenter picked Subtitles in the overlay; the microphone stopped.
-		{"recording to subtitles", meeting.ModeRecording, meeting.ModeSubtitles, 1, 1, 0, 1, false, false},
+		// 12-16: Subtitles are captions of what the microphone and system audio hear.
+		{"recording to subtitles", meeting.ModeRecording, meeting.ModeSubtitles, 1, 1, 1, 1, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -414,10 +414,10 @@ func TestSetModeKeepsTheMergedStream(t *testing.T) {
 		channels string
 	}{
 		{meeting.ModeMeeting, meeting.ModeRecording, "mic true, system false"},
-		{meeting.ModeMeeting, meeting.ModeSubtitles, "mic false, system true"},
+		{meeting.ModeMeeting, meeting.ModeSubtitles, "mic true, system true"},
 		{meeting.ModeSubtitles, meeting.ModeMeeting, "mic true, system true"},
 		{meeting.ModeRecording, meeting.ModeMeeting, "mic true, system true"},
-		{meeting.ModeRecording, meeting.ModeSubtitles, "mic false, system true"},
+		{meeting.ModeRecording, meeting.ModeSubtitles, "mic true, system true"},
 		{meeting.ModeSubtitles, meeting.ModeRecording, "mic true, system false"},
 	} {
 		t.Run(string(tc.from)+" to "+string(tc.to), func(t *testing.T) {

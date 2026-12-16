@@ -20,7 +20,7 @@ func TestPresentationStartsWithCaptions(t *testing.T) {
 	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
 		m := &p.Features.Meeting
-		m.Mode, m.TranslateTarget = "recording", "zh-Hans"
+		m.Mode, m.TranslateTarget = "subtitles", "zh-Hans"
 		m.NoFinalPass, m.NoAutoSummary, m.Collapsed = true, true, true
 	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: raw, final: raw}}, chat))
 	s.setMeetingPresentation(5)
@@ -28,8 +28,6 @@ func TestPresentationStartsWithCaptions(t *testing.T) {
 		t.Fatal("presentation setting was not saved")
 	}
 	s.startMeeting()
-	s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
-	s.toggleMeetingCaptions(s.meetSnap.ID)
 	s.pump("a bilingual caption", func() bool {
 		if len(s.meetOvView.Rows) == 0 {
 			return false
@@ -40,7 +38,7 @@ func TestPresentationStartsWithCaptions(t *testing.T) {
 		}
 		return true
 	})
-	if s.meetSnap.Translate != "zh-Hans" || !s.meetOvView.ShowExpanded || !s.meetOvView.ShowMicrophone || s.meetOvView.ShowSystem {
+	if s.meetSnap.Translate != "zh-Hans" || !s.meetOvView.ShowExpanded || !s.meetOvView.ShowMicrophone || !s.meetOvView.ShowSystem {
 		t.Fatalf("wrong capture or presentation layout: %+v", s.meetOvView)
 	}
 	if got := s.meetSnap.Segments[0].Text; got != raw {
@@ -142,10 +140,6 @@ func TestCaptionBarIsTheCardBar(t *testing.T) {
 	if state.ProblemText != "" {
 		t.Fatalf("a talk on the microphone warns %q", state.ProblemText)
 	}
-	s.Mode = meeting.ModeSubtitles
-	if got := buildMeetingOverlayViewState(translator, s, false, 0).ProblemText; got != "Captions hear only system audio, not the microphone." {
-		t.Fatalf("system audio only warns %q", got)
-	}
 }
 
 // The 12-15 trial found no way to change the caption language in the card:
@@ -191,7 +185,7 @@ func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
 			row = item.Meeting
 		}
 	}
-	if row == nil || row.ModeCode != string(store.MeetingModeSubtitles) || row.Snippet != "System audio only" {
+	if row == nil || row.ModeCode != string(store.MeetingModeSubtitles) || row.Snippet != "Subtitles" {
 		t.Fatalf("list row: %+v", row)
 	}
 }
@@ -229,7 +223,7 @@ func TestStartMeetingIsUnchangedByCaptions(t *testing.T) {
 
 // 12-16: captions had a Start button of their own beside Start meeting.
 // They are the meeting's other view: the card turns them on and off.
-func TestCardTurnsCaptionsOnAndOff(t *testing.T) {
+func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	const raw = "um welcome everyone"
 	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
@@ -242,10 +236,14 @@ func TestCardTurnsCaptionsOnAndOff(t *testing.T) {
 	if s.meetSnap.Presenting {
 		t.Fatal("Start meeting opened captions")
 	}
-	s.toggleMeetingCaptions(s.meetSnap.ID)
-	s.pump("captions from the card", func() bool { return s.meetSnap.Presenting && len(s.meetOvView.Rows) > 0 })
-	s.toggleMeetingCaptions(s.meetSnap.ID)
-	s.pump("the card again", func() bool { return !s.meetSnap.Presenting && !s.meetOvView.Presenting })
+	s.meetingSetModeID("subtitles")
+	s.pump("captions", func() bool { return s.meetSnap.Presenting && len(s.meetOvView.Rows) > 0 })
+	s.meetingSetModeID("translate")
+	s.pump("live translation", func() bool {
+		return !s.meetSnap.Presenting && s.meetSnap.Mode == meeting.ModeMeeting && s.meetSnap.Translate == "zh-Hans"
+	})
+	s.meetingSetModeID("meeting")
+	s.pump("the meeting", func() bool { return s.meetSnap.Translate == "" && meetingModeOf(s.meetSnap) == meeting.ModeMeeting })
 	s.meetingFinish()
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
 }
@@ -305,10 +303,10 @@ func hoverBand(a *app) (*ui.Tester, meetingOverlayModel) {
 // still fits in it.
 func TestCaptionBandFitsItsWarning(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true}
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true, CaptionMissed: true}
 	a.syncMeetingOverlay()
 	tt, model := hoverBand(a)
-	r, ok := tt.Find("Captions hear only system audio, not the microphone.")
+	r, ok := tt.Find("A caption was skipped. Check the meeting language model and connection.")
 	if !ok {
 		t.Fatalf("no warning on hover: %q", tt.Texts())
 	}
@@ -452,29 +450,45 @@ func TestCaptionBandSameLinesSameHeight(t *testing.T) {
 	}
 }
 
-// The card's captions button is the one way to captions, and the band's bar
-// carries it too, to go back.
-func TestCardCaptionsButton(t *testing.T) {
-	for fixture, label := range map[string]string{"en/state-recording-meeting": "Show captions"} {
-		host, err := loadMeetingDemoHost("testdata/meeting")
-		if err != nil {
-			t.Fatal(err)
-		}
-		selectMeetingDemoFixture(t, host, fixture)
-		tester := newMeetingDemoTester(t, host)
-		if err := tester.ClickControl(label); err != nil {
-			t.Fatalf("%s: %v (controls %q)", label, err, tester.AccessLabels())
-		}
-		if want := []string{"toggleMeetingCaptions fixture-live"}; !slices.Equal(host.calls, want) {
-			t.Fatalf("calls %q, want %q", host.calls, want)
+// 12-16: Subtitles read "system audio only" and looked like Meeting, and
+// Live translation hid in More. The mode menu offers the four views, the
+// band's bar the same menu.
+func TestModeMenuOffersTheFourViews(t *testing.T) {
+	translator := i18n.NewTranslator("en")
+	snap := meeting.Snapshot{State: meeting.StateRecording, Mode: meeting.ModeMeeting, Translate: "zh-Hans"}
+	var titles []string
+	selected := ""
+	for _, option := range buildMeetingOverlayViewState(translator, snap, false, 0).Modes {
+		titles = append(titles, option.Title)
+		if option.Selected {
+			selected = option.ID
 		}
 	}
+	if want := []string{"Meeting", "Live translation", "Subtitles", "Recording"}; !slices.Equal(titles, want) || selected != "translate" {
+		t.Fatalf("modes %q, %q selected", titles, selected)
+	}
+	host, err := loadMeetingDemoHost("testdata/meeting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectMeetingDemoFixture(t, host, "en/state-recording-meeting")
+	tester := newMeetingDemoTester(t, host)
+	if err := tester.ClickControl("Meeting mode"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tester)
+	if err := tester.Click("Live translation"); err != nil {
+		t.Fatalf("%v (texts %q)", err, tester.Texts())
+	}
+	if want := []string{"toggleMeetingMenu 1", "meetingSetModeID translate"}; !slices.Equal(host.calls, want) {
+		t.Fatalf("calls %q, want %q", host.calls, want)
+	}
 	a, _, _ := newTestApp(t)
-	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeRecording, Presenting: true, Translate: "en",
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true, Translate: "en",
 		Captions: []meeting.Caption{{ID: "1", Text: "你好", Translation: "Hello"}}}
 	a.syncMeetingOverlay()
 	tt, _ := hoverBand(a)
-	if !slices.Contains(tt.AccessLabels(), "Show transcript") {
-		t.Fatalf("the band's bar has no way back: %q", tt.AccessLabels())
+	if !slices.Contains(tt.AccessLabels(), "Meeting mode") {
+		t.Fatalf("the band's bar has no mode menu: %q", tt.AccessLabels())
 	}
 }

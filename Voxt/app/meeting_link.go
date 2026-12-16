@@ -205,10 +205,24 @@ func (a *app) keepUnanswered(id string) {
 	})
 }
 
+// meetingModeTranslate is the mode menu's Live translation: a meeting's
+// capture with each line translated in the card.
+const meetingModeTranslate meeting.Mode = "translate"
+
+// meetingModeOf is the mode menu's pick for s.
+func meetingModeOf(s meeting.Snapshot) meeting.Mode {
+	if s.Mode == meeting.ModeMeeting && s.Translate != "" && !s.Presenting {
+		return meetingModeTranslate
+	}
+	return s.Mode
+}
+
 func meetingModeFrom(s settings.Meeting) meeting.Mode {
 	switch s.Mode {
 	case "subtitles":
 		return meeting.ModeSubtitles
+	case string(meetingModeTranslate):
+		return meeting.ModeMeeting
 	case "recording":
 		return meeting.ModeRecording
 	default:
@@ -216,20 +230,27 @@ func meetingModeFrom(s settings.Meeting) meeting.Mode {
 	}
 }
 
-func (a *app) startMeeting() {
-	a.startMeetingThen(meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}, nil)
-}
+func (a *app) startMeeting() { a.startMeetingThen(nil) }
 
 // startMeetingThen starts a meeting; failed, when not nil, also hears why
 // one did not start (the toast is the main window's, which may be closed).
-func (a *app) startMeetingThen(req meeting.StartRequest, failed func(msg string, err error)) {
+func (a *app) startMeetingThen(failed func(msg string, err error)) {
 	if a.meetMgr == nil {
 		return
+	}
+	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
+	target, main := a.meetingTranslateTarget()
+	pick := meeting.Mode(a.prefs.Features.Meeting.Mode)
+	if pick == meeting.ModeSubtitles {
+		req.CaptionTarget, req.CaptionMain = target, main
 	}
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_, err := a.meetMgr.Start(ctx, req)
+		id, err := a.meetMgr.Start(ctx, req)
+		if err == nil && pick == meetingModeTranslate {
+			err = a.meetMgr.SetTranslate(id, target, main)
+		}
 		if err != nil {
 			a.post(func() {
 				msg := meetingStartProblem(err)

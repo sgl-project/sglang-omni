@@ -249,10 +249,39 @@ func (a *app) meetingSetTargetID(code string) {
 	a.syncMeetingOverlay()
 }
 
+// meetingSetModeID switches the meeting to the mode menu's pick: its
+// capture mode, captions for Subtitles, translation for Live translation.
 func (a *app) meetingSetModeID(id string) {
 	a.meetOvUI.menu = meetingMenuNone
-	if meeting.Mode(id) != a.meetSnap.Mode {
-		a.meetingSetMode(meeting.Mode(id))
+	s, pick := a.meetSnap, meeting.Mode(id)
+	if a.meetMgr == nil || s.ID == "" || pick == meetingModeOf(s) {
+		a.syncMeetingOverlay()
+		return
+	}
+	mode := pick
+	if pick == meetingModeTranslate {
+		mode = meeting.ModeMeeting
+	}
+	if mode != s.Mode {
+		a.meetingSetMode(mode)
+	}
+	target, main := a.meetingTranslateTarget()
+	var err error
+	if captions := pick == meeting.ModeSubtitles; captions != s.Presenting {
+		if !captions {
+			target, main = "", ""
+		}
+		err = a.meetMgr.SetPresenting(s.ID, target, main)
+		target, main = a.meetingTranslateTarget()
+	}
+	if err == nil && pick != meeting.ModeSubtitles {
+		if pick != meetingModeTranslate {
+			target, main = "", ""
+		}
+		err = a.meetMgr.SetTranslate(s.ID, target, main)
+	}
+	if err != nil {
+		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
 	}
 	a.syncMeetingOverlay()
 }
