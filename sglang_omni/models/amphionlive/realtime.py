@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import wave
 from collections import deque
@@ -47,7 +48,7 @@ from sglang_omni.serve.realtime.manager import (
     runtime_limits_for_pipeline,
 )
 from sglang_omni.serve.realtime.output import OutputEvent, TurnFailure
-from sglang_omni.serve.realtime.schema import SessionConfiguration
+from sglang_omni.serve.realtime.schema import AudioReference, SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     Capabilities,
     ProtocolError,
@@ -289,10 +290,23 @@ async def warm_up(
         else:
             pass
 
+    # note (bianyutong): A bundle may package no voice, so every warmup session clones two seconds of a full-band tone.
+    reference = io.BytesIO()
+    with wave.open(reference, "wb") as reference_wav:
+        reference_wav.setnchannels(1)
+        reference_wav.setsampwidth(PCM16_BYTES_PER_SAMPLE)
+        reference_wav.setframerate(INPUT_SAMPLE_RATE_HZ)
+        reference_wav.writeframes(b"\x00\x40\x00\xc0" * INPUT_SAMPLE_RATE_HZ)
     session: SessionConfiguration = {
         "audio": {
             "input": {"format": {"type": "audio/pcm", "rate": INPUT_SAMPLE_RATE_HZ}}
-        }
+        },
+        "sglang": {
+            "reference_audio": AudioReference(
+                media_type="audio/wav",
+                data=base64.b64encode(reference.getvalue()).decode(),
+            )
+        },
     }
     limits = SessionLimits(
         max_output_chunks=AMPHIONLIVE_MAX_OUTPUT_CHUNKS,
