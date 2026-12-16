@@ -367,21 +367,27 @@ async def test_adapter_receives_pcm_when_wire_input_is_g711(input_type: str) -> 
             await super().open(session_id, config, emit)
             adapter_configs.append(config)
 
-        async def update(self, config: SessionConfiguration) -> None:
+        async def update_at_input(
+            self, config: SessionConfiguration, accepted_samples: int
+        ) -> None:
+            assert accepted_samples == 1
             adapter_configs.append(config)
 
     wire_config: SessionConfiguration = {
         "audio": {
             "input": {"format": {"type": input_type, "rate": 8000}},
-            "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+            "output": {"format": {"type": "audio/pcm", "rate": 24000, "channels": 2}},
         }
     }
     capabilities = Capabilities(
-        output_sample_rate_hz=24000, output_modalities=("audio",)
+        output_sample_rate_hz=24000,
+        output_modalities=("audio",),
+        output_channels=(1, 2),
     )
     async with open_runtime(
         PcmAdapter([]), capabilities=capabilities, config=wire_config
     ) as runtime:
+        await runtime.append(bytes(2), 0, None, "append")
         await runtime.update({"output_modalities": ["audio"]}, "hot_update")
         assert runtime.config["audio"] == wire_config["audio"]
         assert (
@@ -392,7 +398,7 @@ async def test_adapter_receives_pcm_when_wire_input_is_g711(input_type: str) -> 
     assert [config["audio"] for config in adapter_configs] == [
         {
             "input": {"format": {"type": "audio/pcm", "rate": 16000}},
-            "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+            "output": wire_config["audio"]["output"],
         }
     ] * 2
 

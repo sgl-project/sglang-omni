@@ -29,6 +29,7 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_INTERNAL,
     CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED,
     CLOSE_REASON_SESSION_UPDATE_TIMEOUT,
+    G711_AUDIO_FORMATS,
 )
 from sglang_omni.serve.realtime.control import (
     Accepted,
@@ -104,6 +105,9 @@ class SessionRuntime:
         self.consumed_samples = 0
         self.discarded_samples = 0
         self.padding_samples = 0
+        # Note (Junnan Li): One sample of every input channel; the session's sample counts and units are in these.
+        self.bytes_per_sample = PCM16_BYTES_PER_SAMPLE
+        self.unit_bytes = capabilities.native_unit_bytes
         self.pending_pcm = bytearray()
         self.pending_commits = 0
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
@@ -136,12 +140,12 @@ class SessionRuntime:
 
     @property
     def pending_samples(self) -> int:
-        return len(self.pending_pcm) // PCM16_BYTES_PER_SAMPLE
+        return len(self.pending_pcm) // self.bytes_per_sample
 
     @property
     def uncut_unit_bytes(self) -> int:
         """Bytes from the start of the next unit to cut, including its audio already handed to the adapter."""
-        return self.open_unit_samples * PCM16_BYTES_PER_SAMPLE + len(self.pending_pcm)
+        return self.open_unit_samples * self.bytes_per_sample + len(self.pending_pcm)
 
     def mark_ready_units(
         self, first_ready_unit_index: int, ready_unit_count: int
@@ -259,14 +263,24 @@ class SessionRuntime:
             )
             # note (Cole): WebSocket codecs are converted at the transport boundary; adapters still exchange PCM.
             adapter_config = copy.deepcopy(candidate)
-            adapter_config["audio"]["input"]["format"] = dict(
-                type="audio/pcm", rate=self.capabilities.input_sample_rate_hz
-            )
-            adapter_config["audio"]["output"]["format"] = dict(
-                type="audio/pcm", rate=self.capabilities.output_sample_rate_hz
-            )
+            for direction, pcm_sample_rate_hz in (
+                ("input", self.capabilities.input_sample_rate_hz),
+                ("output", self.capabilities.output_sample_rate_hz),
+            ):
+                adapter_audio = adapter_config["audio"][direction]
+                if adapter_audio["format"]["type"] in G711_AUDIO_FORMATS:
+                    adapter_audio["format"] = dict(
+                        type="audio/pcm", rate=pcm_sample_rate_hz
+                    )
+                else:
+                    pass
             is_opening = self.state == "CREATED"
             if is_opening:
+                input_channels = candidate["audio"]["input"]["format"].get(
+                    "channels", 1
+                )
+                self.bytes_per_sample = PCM16_BYTES_PER_SAMPLE * input_channels
+                self.unit_bytes = self.capabilities.native_unit_bytes * input_channels
                 adapter = self.adapter_factory()
                 adapter.set_limits(self.limits)
                 self.is_admitting = True
@@ -294,7 +308,9 @@ class SessionRuntime:
                 self.pump_task = asyncio.create_task(self.pump())
             else:
                 assert self.adapter is not None
-                await self.adapter.update(adapter_config)
+                await self.adapter.update_at_input(
+                    adapter_config, self.accepted_samples
+                )
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {
@@ -375,7 +391,7 @@ class SessionRuntime:
                 raise ProtocolError("invalid_state", "audio input has ended")
             elif sequence != self.next_append_sequence:
                 raise ProtocolError("invalid_state", "audio seq must be contiguous")
-            elif not pcm or len(pcm) % PCM16_BYTES_PER_SAMPLE:
+            elif not pcm or len(pcm) % self.bytes_per_sample:
                 raise ProtocolError(
                     "invalid_request", "audio must contain whole PCM16 samples"
                 )
@@ -389,7 +405,7 @@ class SessionRuntime:
                     "invalid_state", "input media time must be sample-contiguous"
                 )
             elif (
-                buffered_samples * PCM16_BYTES_PER_SAMPLE + len(pcm)
+                buffered_samples * self.bytes_per_sample + len(pcm)
                 > self.limits.max_input_bytes
             ):
                 raise ProtocolError(
@@ -399,15 +415,15 @@ class SessionRuntime:
                 pass
             frame_samples = self.capabilities.native_input_frame_samples
             if frame_samples is not None:
-                ready_bytes = frame_samples * PCM16_BYTES_PER_SAMPLE
+                ready_bytes = frame_samples * self.bytes_per_sample
                 next_ready_index = self.next_frame_sequence
                 pending_bytes_before = len(self.pending_pcm)
             else:
-                ready_bytes = self.capabilities.native_unit_bytes
+                ready_bytes = self.unit_bytes
                 next_ready_index = self.next_unit_index
                 pending_bytes_before = self.uncut_unit_bytes
             self.pending_pcm.extend(pcm)
-            self.accepted_samples += len(pcm) // PCM16_BYTES_PER_SAMPLE
+            self.accepted_samples += len(pcm) // self.bytes_per_sample
             self.next_append_sequence += 1
             pending_unit_count_before = pending_bytes_before // ready_bytes
             newly_ready_unit_count = (
@@ -440,9 +456,7 @@ class SessionRuntime:
                 (t_ms - pending_start_ms) / self.capabilities.native_unit_ms
             )
             unit_index = self.next_unit_index + pending_unit_offset
-            pending_units = math.ceil(
-                self.uncut_unit_bytes / self.capabilities.native_unit_bytes
-            )
+            pending_units = math.ceil(self.uncut_unit_bytes / self.unit_bytes)
             if "image" not in self.capabilities.input_modalities:
                 raise ProtocolError("not_supported", "image input is not granted")
             elif self.is_input_ended:
@@ -546,7 +560,7 @@ class SessionRuntime:
             if self.is_input_ended:
                 raise ProtocolError("invalid_state", "audio input already ended")
             elif self.capabilities.tail_policy == "reject" and (
-                self.uncut_unit_bytes % self.capabilities.native_unit_bytes
+                self.uncut_unit_bytes % self.unit_bytes
             ):
                 raise ProtocolError(
                     "invalid_state", "partial native unit; append more audio before EOS"
@@ -564,7 +578,7 @@ class SessionRuntime:
             else:
                 next_ready_index = self.next_unit_index
                 pending_unit_count, partial_bytes = divmod(
-                    self.uncut_unit_bytes, self.capabilities.native_unit_bytes
+                    self.uncut_unit_bytes, self.unit_bytes
                 )
                 has_partial_unit = bool(partial_bytes)
             if has_partial_unit:
@@ -589,15 +603,15 @@ class SessionRuntime:
 
         A session forwarding partial units cuts the pending audio up to the end of its unit; any other session cuts whole units.
         """
-        unit_bytes = self.capabilities.native_unit_bytes
+        unit_bytes = self.unit_bytes
         unit_pcm_bytes = min(
-            unit_bytes - self.open_unit_samples * PCM16_BYTES_PER_SAMPLE,
+            unit_bytes - self.open_unit_samples * self.bytes_per_sample,
             len(self.pending_pcm),
         )
         start_sample = self.accepted_samples - self.pending_samples
         pcm = bytes(self.pending_pcm[:unit_pcm_bytes])
         del self.pending_pcm[:unit_pcm_bytes]
-        real_samples = len(pcm) // PCM16_BYTES_PER_SAMPLE
+        real_samples = len(pcm) // self.bytes_per_sample
         is_eos = self.is_input_ended and not self.pending_pcm
         if self.open_unit_samples:
             unit_start_sample = self.open_unit_start_sample
@@ -606,7 +620,7 @@ class SessionRuntime:
         unit_samples = self.open_unit_samples + real_samples
         ends_unit = (
             not self.forwards_partial_units
-            or unit_samples * PCM16_BYTES_PER_SAMPLE == unit_bytes
+            or unit_samples * self.bytes_per_sample == unit_bytes
             or is_eos
             or bool(self.pending_commits and not self.pending_pcm)
         )
@@ -616,7 +630,7 @@ class SessionRuntime:
             and self.capabilities.tail_policy == "pad"
         ):
             padding_bytes = unit_bytes - unit_pcm_bytes
-            self.padding_samples += padding_bytes // PCM16_BYTES_PER_SAMPLE
+            self.padding_samples += padding_bytes // self.bytes_per_sample
             pcm += b"\0" * padding_bytes
         else:
             pass
@@ -660,7 +674,7 @@ class SessionRuntime:
         """Dispatch whole model frames and acknowledge one enclosing wire unit."""
         real_samples = min(frame_samples, self.pending_samples)
         start_sample = self.accepted_samples - self.pending_samples
-        frame_bytes = real_samples * PCM16_BYTES_PER_SAMPLE
+        frame_bytes = real_samples * self.bytes_per_sample
         pcm = bytes(self.pending_pcm[:frame_bytes])
         del self.pending_pcm[:frame_bytes]
         if self.open_unit_samples == 0:
@@ -674,12 +688,12 @@ class SessionRuntime:
             padding_samples = frame_samples - real_samples
             self.open_unit_padding_samples += padding_samples
             self.padding_samples += padding_samples
-            pcm += bytes(padding_samples * PCM16_BYTES_PER_SAMPLE)
+            pcm += bytes(padding_samples * self.bytes_per_sample)
         else:
             pass
         has_full_unit = (
             self.open_unit_samples + self.open_unit_padding_samples
-        ) * PCM16_BYTES_PER_SAMPLE == self.capabilities.native_unit_bytes
+        ) * self.bytes_per_sample == self.unit_bytes
         is_eos = has_input_ended and (
             has_full_unit or not needs_padding or self.open_unit_samples == 0
         )
@@ -716,9 +730,9 @@ class SessionRuntime:
         assert self.adapter is not None
         frame_samples = self.capabilities.native_input_frame_samples
         ready_bytes = (
-            frame_samples * PCM16_BYTES_PER_SAMPLE
+            frame_samples * self.bytes_per_sample
             if frame_samples is not None
-            else self.capabilities.native_unit_bytes
+            else self.unit_bytes
         )
         try:
             while self.state == "OPEN":

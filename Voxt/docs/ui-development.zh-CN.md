@@ -56,14 +56,14 @@ GOFLAGS='-tags=meetingdemo' go tool mygo build -skip-dmg ./demo
 - `shell_nav_view_state.go`、`shell_notices_view_state.go`、`shell_logs_view_state.go`、`shell_commands_view_state.go`、`shell_announcement_view_state.go` 和 `shell_view_state.go` 构造 shell 的显示数据。shell 的控制器负责导航、命令注册表、通知中心的快照、日志尾部、公告和窗口接线（`shell_controller.go`、`shell_nav_controller.go`、`shell_notices_controller.go`、`shell_logs_controller.go`、`shell_commands_controller.go`、`shell_announcement_controller.go`）。
 - `meeting_actions.go`、`history_actions.go`、`updates_actions.go`、`home_actions.go`、`onboarding_actions.go`、`appenhance_actions.go`、`dictionary_actions.go`、`remote_actions.go`、`models_actions.go`、`feature_actions.go`、`try_actions.go`、`settings_actions.go`、`settings_dialog_actions.go`、`settings_about_actions.go`、`permissions.go` 和 `shell_actions.go` 定义用户意图。正式 app 由 `app` 实现全部意图，demo 由 `meetingDemoHost` 记录。
 
-尺寸、颜色和控件选择只放在视图文件里。移动代码后运行 `go tool mygo vet .` 和 `go test ./internal/archtest`。
+尺寸、颜色和控件选择只放在视图文件里。移动代码后运行 `go tool mygo vet ./app` 和 `go test ./internal/archtest`。
 
 ## 新增或修改 fixture 数据
 
 不要手改 fixture JSON。先改生产代码里的构造器和 `meeting_fixture_scenarios_test.go`、`history_fixture_scenarios_test.go`、`session_fixture_scenarios_test.go`、`updates_fixture_scenarios_test.go`、`home_fixture_scenarios_test.go`、`onboarding_fixture_scenarios_test.go`、`appenhance_fixture_scenarios_test.go`、`dictionary_fixture_scenarios_test.go`、`remote_fixture_scenarios_test.go`、`models_fixture_scenarios_test.go`、`feature_fixture_scenarios_test.go`、`settings_fixture_scenarios_test.go` 或 `shell_fixture_test.go` 中的场景，再重新生成中英文 fixture：
 
 ```sh
-VOXTNEW_UPDATE_GOLDEN=1 go test -count=1 -run '^TestMeetingViewStateGolden$' .
+VOXTNEW_UPDATE_GOLDEN=1 go test -count=1 -run '^TestMeetingViewStateGolden$' ./app
 ```
 
 `TestMeetingViewStateGolden` 通过生产代码的 view state 构造器生成全部 fixture。`TestMeetingFixtureCoverage`、`TestHistoryFixtureCoverage` 和 `TestSessionFixtureCoverage` 从领域声明中读取状态和问题代码。`TestUpdatesFixtureCoverage` 枚举更新区域的显示分支和 Release 检查错误分支，`TestHomeFixtureCoverage` 检查首页用量、空历史、关闭历史和快捷键触发方式，`TestOnboardingFixtureCoverage` 枚举引导的步骤、权限状态和快捷键预设，`TestAppEnhancementFixtureCoverage` 枚举应用增强的匹配来源，`TestDictionaryFixtureCoverage` 从领域声明读取词典建议来源并检查扫描阶段，`TestRemoteFixtureCoverage` 枚举语言模型区域的缺失项、问题代码、生成方式和模型等待，`TestModelsFixtureCoverage` 枚举模型种类、运行时、下载错误和模型驻留选择，`TestFeatureFixtureCoverage` 枚举功能和快捷键的问题代码，`TestSettingsFixtureCoverage` 检查设置分节、权限状态、声音来源和采集方式，`TestShellFixtureCoverage` 检查 shell 的 fixture 种类、通知级别和日志级别，并从领域声明读取辅助进程失败原因。这些测试在缺 fixture 时都会失败。
@@ -86,14 +86,14 @@ VOXTNEW_UPDATE_GOLDEN=1 go test -count=1 -run '^TestMeetingViewStateGolden$' .
 
 `TestFileSizes` 限制生产文件最多 600 行、测试文件最多 800 行。接入后会超限时，先按主题把 demo 代码拆到 `<area>_demo.go` 或 `<area>_demo_test.go`。
 
-运行 `go test ./internal/archtest` 检查新视图的 import，运行 `go test -run '^(TestMeeting(ViewStateGolden|FixtureCoverage)|TestHistoryFixtureCoverage|TestSessionFixtureCoverage|TestUpdatesFixtureCoverage|TestHomeFixtureCoverage|TestOnboardingFixtureCoverage|TestAppEnhancementFixtureCoverage|TestDictionaryFixtureCoverage|TestRemoteFixtureCoverage|TestModelsFixtureCoverage|TestFeatureFixtureCoverage|TestSettingsFixtureCoverage|TestShellFixtureCoverage)$' .` 检查现有 fixture 覆盖。新区域的 golden、渲染和 action 测试放在这些测试旁边。
+运行 `go test ./internal/archtest` 检查新视图的 import，运行 `go test -run '^(TestMeeting(ViewStateGolden|FixtureCoverage)|TestHistoryFixtureCoverage|TestSessionFixtureCoverage|TestUpdatesFixtureCoverage|TestHomeFixtureCoverage|TestOnboardingFixtureCoverage|TestAppEnhancementFixtureCoverage|TestDictionaryFixtureCoverage|TestRemoteFixtureCoverage|TestModelsFixtureCoverage|TestFeatureFixtureCoverage|TestSettingsFixtureCoverage|TestShellFixtureCoverage)$' ./app` 检查现有 fixture 覆盖。新区域的 golden、渲染和 action 测试放在这些测试旁边。
 
 ## 出截图并检查操作
 
 生成中英文全部 fixture 的截图：
 
 ```sh
-VOXTNEW_DEMO_SHOTS=/tmp/voxt-meeting-demo go test -count=1 -run '^TestMeetingDemoScreenshots$' .
+VOXTNEW_DEMO_SHOTS=/tmp/voxt-meeting-demo go test -count=1 -run '^TestMeetingDemoScreenshots$' ./app
 ```
 
 测试为每个 fixture 写一张 `<locale>-<scenario>.png`，并检查预期文字和非空图像。
@@ -101,8 +101,8 @@ VOXTNEW_DEMO_SHOTS=/tmp/voxt-meeting-demo go test -count=1 -run '^TestMeetingDem
 检查 fixture 切换和控件到 action 的接线：
 
 ```sh
-go test -count=1 -run '^Test(MeetingDemo(ActionControls|SwitchesFixtures)|HistoryDemoActionControls|SessionDemo.*|SessionOverlayDemoMatchesProduction|UpdatesDemoActionControls|HomeDemoActionControls|OnboardingDemo|AppEnhancementDemoActionControls|DictionaryDemoActionControls|RemoteDemoActionControls|ModelsDemo|FeatureDemoActionControls|SettingsDemoActionControls|ShellDemoActionControls)$' .
-go test -tags=meetingdemo -count=1 -run '^Test(Meeting|History|Session|Updates|Home|Onboarding|AppEnhancement|Dictionary|Remote|Models|Feature|Settings|Shell)(Demo|OverlayDemoMatchesProduction)' .
+go test -count=1 -run '^Test(MeetingDemo(ActionControls|SwitchesFixtures)|HistoryDemoActionControls|SessionDemo.*|SessionOverlayDemoMatchesProduction|UpdatesDemoActionControls|HomeDemoActionControls|OnboardingDemo|AppEnhancementDemoActionControls|DictionaryDemoActionControls|RemoteDemoActionControls|ModelsDemo|FeatureDemoActionControls|SettingsDemoActionControls|ShellDemoActionControls)$' ./app
+go test -tags=meetingdemo -count=1 -run '^Test(Meeting|History|Session|Updates|Home|Onboarding|AppEnhancement|Dictionary|Remote|Models|Feature|Settings|Shell)(Demo|OverlayDemoMatchesProduction)' ./app
 ```
 
 第一条命令点击这些 demo 测试覆盖的、会触发 action 的会议、历史、会话浮窗、更新、首页、引导、应用增强、词典、语言模型、模型、功能页、设置和 shell 控件以及本地取消控件，再比较完整的调用记录，覆盖菜单、确认对话框、播放、搜索、历史设置、导出、清理、“其他程序”、录音胶囊、答案卡片、更新偏好、Release 对话框、活跃日历翻页、权限、模型选择、引导试用、规则编辑器、浏览器列表、词典词条、笔记、服务卡片、服务对话框、LLM 调试视图、模型下载、删除、网络、模型驻留时长、快捷键编辑、模型选择、提示词控件、试用会话、设置各分节、录制器、存储和诊断控件，以及 shell 的导航、通知卡片、日志过滤与全量复制、命令面板、快捷键一览和公告对话框。它还会比较正式代码和 JSON fixture 的渲染结果。第二条命令还会编译启用 demo 的入口。

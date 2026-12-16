@@ -98,6 +98,24 @@ def test_native_g711_input_requires_eight_khz_and_is_frozen_after_open() -> None
     assert format_change.value.code == "invalid_state"
 
 
+def test_g711_input_stays_mono_when_stereo_pcm_is_available() -> None:
+    negotiation = build_negotiation(Capabilities(input_channels=(1, 2)))
+    with pytest.raises(ProtocolError) as stereo_g711:
+        negotiation.negotiate(
+            {},
+            "CREATED",
+            {
+                "audio": {
+                    "input": {
+                        "format": {"type": "audio/pcmu", "rate": 8000, "channels": 2}
+                    }
+                }
+            },
+        )
+    assert stereo_g711.value.code == "not_applicable"
+    assert stereo_g711.value.param == "session.audio.input.format.channels"
+
+
 def test_natural_finish_is_granted_with_a_bounded_default() -> None:
     """A native session that opts into natural finish gets an echoed mode and a bounded reply tail."""
     negotiation = build_negotiation(Capabilities(supports_natural_finish=True))
