@@ -48,11 +48,6 @@
             "selected": false
           },
           {
-            "path": "/tasks",
-            "title": "Tasks",
-            "selected": false
-          },
-          {
             "path": "/meetings",
             "title": "Meetings",
             "selected": false

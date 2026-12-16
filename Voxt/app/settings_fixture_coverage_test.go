@@ -58,6 +58,9 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	knownSections := map[string]bool{}
 	var expectedIDs, actualIDs []string
 	for _, section := range sections {
+		if section.id == "tasks" && sectionID != "tasks" && sectionID != "experimental" {
+			continue
+		}
 		knownSections[section.id] = true
 		expectedIDs = append(expectedIDs, section.id)
 	}

@@ -113,7 +113,7 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Audio", "Shortcuts", "Tasks", "Appearance", "Privacy", "Storage", "Experimental", "About"), want: []string{
+		{name: "sections", fixture: "en/settings-tasks-normal", steps: historySteps("General", "Permissions", "Audio", "Shortcuts", "Tasks", "Appearance", "Privacy", "Storage", "Experimental", "About"), want: []string{
 			"navigate /settings/general", "navigate /settings/permissions", "navigate /settings/audio",
 			"navigate /settings/shortcuts", "navigate /settings/tasks", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/experimental", "navigate /settings/about",
 		}},
