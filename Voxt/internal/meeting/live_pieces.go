@@ -173,10 +173,10 @@ func (m *Manager) overlapFor(id string) *correctionOverlap {
 
 // addPiece adds a piece of a track's stream to the meeting's pieces, then
 // corrects its lines.
-func (m *Manager) addPiece(seg Segment, tr *trackTranscriber) {
+func (m *Manager) addPiece(seg Segment, expected *track) {
 	m.mu.Lock()
 	l := m.cfg.livePieces
-	stale := tr != nil && !tr.currentLocked()
+	stale := expected != nil && m.tracks[seg.Source] != expected
 	m.mu.Unlock()
 	if l == nil || stale || !l.add(seg) {
 		return

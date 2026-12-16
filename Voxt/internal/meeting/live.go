@@ -13,10 +13,6 @@ const (
 	stalePartialLive  = 30 * time.Second
 	phraseStartHold   = 2 * time.Second
 	defaultLiveRateHz = 16000
-	// A kept stream that ended by itself is reopened after reopenFirst,
-	// doubling while new ones end before saying anything, up to reopenMax.
-	reopenFirst = time.Second
-	reopenMax   = 30 * time.Second
 )
 
 // Live runs one meeting track's streaming ASR with Committer and stream rotation (design C1 §4.7).
@@ -131,26 +127,21 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 		if !l.reopen {
 			return nil
 		}
-		if !l.Clock().Before(l.reopenAt) {
-			if err := l.open(ctx); err != nil {
-				if !l.KeepStream {
-					return err
-				}
-				l.backoff()
+		if l.KeepStream {
+			if !l.reopenKept(ctx, pcm) { // live_keep.go
+				return nil
 			}
-		}
-		if l.stream == nil { // the audio until it reopens is not recognised, but its time passes
-			l.pass(pcm)
-			return nil
+		} else if err := l.open(ctx); err != nil {
+			return err
 		}
 	}
 	if err := l.stream.Send(send); err != nil {
-		if !l.KeepStream {
-			return err
+		if l.KeepStream { // its process is gone
+			l.lose()
+			l.pass(pcm)
+			return nil
 		}
-		l.lose() // its process is gone
-		l.pass(pcm)
-		return nil
+		return err
 	}
 	prevTimeline := l.timeline
 	l.timeline += pcmDuration(pcm)
@@ -286,29 +277,6 @@ func (l *Live) drainEvents() bool {
 			return false
 		}
 	}
-}
-
-// lose lets go of a kept stream that ended by itself, its open sentence
-// unsaid, and reopens it at a later Push.
-func (l *Live) lose() {
-	l.stream.Close()
-	l.stream = nil
-	l.committer.committed, l.committer.cumulative = "", ""
-	l.liveSpeaker = ""
-	l.reopen = true
-	l.backoff()
-}
-
-// backoff sets when a kept stream is reopened next.
-func (l *Live) backoff() {
-	l.reopenAt = l.Clock().Add(min(reopenMax, reopenFirst<<min(l.ended, 5)))
-	l.ended++
-}
-
-// pass lets the time of audio no stream got pass.
-func (l *Live) pass(pcm []byte) {
-	l.timeline += pcmDuration(pcm)
-	l.Speech.Push(pcm)
 }
 
 func (l *Live) stalePartial(speaking bool) bool {

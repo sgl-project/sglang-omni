@@ -156,13 +156,9 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 		// the streaming ASR connection hangs (wake from sleep, network loss).
 		m.mu.Lock()
 		lost := m.tracks[src] == tr && !tr.stopping
-		var mix *mixer
-		if lost && tr.mixed {
-			mix = m.mix
-		}
 		m.mu.Unlock()
-		if mix != nil { // the merged stream goes on without it until it is back
-			mix.lose(src)
+		if lost {
+			m.loseMixed(tr) // mix.go
 		}
 		if tx != nil {
 			finished := make(chan struct{})

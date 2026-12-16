@@ -1,8 +1,10 @@
 package meeting
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -212,6 +214,110 @@ func (x *mixer) close() {
 	}
 }
 
+// openMerged gives a meeting on Power-saving's route its merged stream, if
+// it has none yet: one stream for both tracks in every mode, which ends only
+// when no track records (stopTracksLocked). owner's audio goes to its mixer.
+func (m *Manager) openMerged(ctx context.Context, ta TrackASR, owner *track) error {
+	m.mu.Lock()
+	m.ownSpeakers = true
+	if owner != nil {
+		owner.mixed = true
+	}
+	// SetMode starts the new mode's tracks before it switches.
+	have, mode, id := m.merged != nil, cmp.Or(m.nextMode, m.mode), m.id
+	// Its streams after a pause keep the speakers' numbers.
+	ta.StreamReq.Speakers = id
+	m.mu.Unlock()
+	if have {
+		return nil
+	}
+	tr, err := m.openTranscriber(ctx, ta, SourceSystem, "", nil, true)
+	if err != nil {
+		return err
+	}
+	x := newMixerFor(mode)
+	tr.mix, tr.ended = x, make(chan struct{})
+	x.attach(tr.mergedPush(ctx), tr.live.SetChannels) // no audio reaches it before m.mix is set
+	m.mu.Lock()
+	dup := m.merged != nil // another track opened one meanwhile
+	stale := m.id != id || owner != nil && (m.tracks[owner.src] != owner || owner.stopping)
+	if !dup && !stale {
+		m.merged, m.mix = tr, x
+	}
+	m.mu.Unlock()
+	if dup || stale { // dropped unheard: no Final, so no lines
+		tr.closeVADStream()
+		tr.live.stream.Close()
+	}
+	if stale { // paused or ended while the stream opened
+		return fmt.Errorf("meeting: the track stopped while its stream opened")
+	}
+	return nil
+}
+
+// closeMix ends the merged stream's mix as it finishes: the audio left goes
+// out and both tracks' live text, which was this stream's, goes. The func it
+// returns lets the meeting forget the stream once its last lines are in.
+func (tr *trackTranscriber) closeMix() func() {
+	m := tr.mgr
+	m.mu.Lock()
+	if m.mix == tr.mix {
+		m.mix = nil
+	}
+	m.mu.Unlock()
+	tr.mix.close()
+	m.updateMergedLive("", "")
+	return func() {
+		m.mu.Lock()
+		if m.merged == tr {
+			m.merged = nil
+		}
+		m.mu.Unlock()
+	}
+}
+
+// endingMergedLocked: the merged stream ends with the last track that
+// records, when these pending ones stop; end says this stop ends it, else
+// another one is ending it.
+func (m *Manager) endingMergedLocked(pending []*track) (merged *trackTranscriber, end bool) {
+	merged = m.merged
+	for _, tr := range m.tracks {
+		if !slices.Contains(pending, tr) {
+			merged = nil
+		}
+	}
+	if merged != nil && !merged.ending {
+		merged.ending, end = true, true
+	}
+	return merged, end
+}
+
+// endMerged ends merged after the tracks' last audio reached its mixer, or
+// waits for the stop that ends it.
+func endMerged(merged *trackTranscriber, end bool) {
+	switch {
+	case end:
+		_ = merged.finish(context.Background())
+		close(merged.ended)
+	case merged != nil:
+		<-merged.ended
+	}
+}
+
+// loseMixed tells the merged stream that tr's capture ended: it goes on
+// without the track until its audio is back.
+func (m *Manager) loseMixed(tr *track) {
+	m.mu.Lock()
+	mix := m.mix
+	if !tr.mixed || m.tracks[tr.src] != tr || tr.stopping { // stopped or replaced meanwhile
+		mix = nil
+	}
+	m.mu.Unlock()
+	if mix != nil {
+		mix.lose(tr.src)
+	}
+}
+
 // mergedPush returns the push function of the merged stream. at is the
 // archive sample of the first frame; the stream timeline starts there.
 // Push errors are ignored, as in onPCM.
@@ -228,22 +334,18 @@ func (tr *trackTranscriber) mergedPush(ctx context.Context) func(stereo, mono []
 		}
 		tr.pcmBytes += int64(len(mono))
 		_ = tr.live.PushStereo(ctx, stereo, mono)
-		tr.mgr.updateMergedLive(inScript(tr.live.LiveText(), "", tr.script), tr.live.LiveSpeaker(), tr)
+		tr.mgr.updateMergedLive(inScript(tr.live.LiveText(), "", tr.script), tr.live.LiveSpeaker())
 	}
 }
 
 // updateMergedLive shows the merged live text on the mic track when the
 // speaker is "me", else on the system track.
-func (m *Manager) updateMergedLive(text, speaker string, tr *trackTranscriber) {
+func (m *Manager) updateMergedLive(text, speaker string) {
 	src := SourceSystem
 	if speaker == "me" {
 		src = SourceMic
 	}
 	m.mu.Lock()
-	if tr != nil && !tr.currentLocked() {
-		m.mu.Unlock()
-		return
-	}
 	live := map[Source]string{} // new maps, so earlier snapshots stay unchanged
 	for k, v := range m.snap.Live {
 		if k != SourceMic && k != SourceSystem {

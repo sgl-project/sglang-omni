@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -550,18 +549,9 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 			pending = append(pending, tr)
 		}
 	}
-	merged := m.merged // ends with the last track that records
-	for _, tr := range m.tracks {
-		if !slices.Contains(pending, tr) {
-			merged = nil
-		}
-	}
+	merged, end := m.endingMergedLocked(pending) // mix.go
 	if len(pending) == 0 && merged == nil {
 		return
-	}
-	end := merged != nil && !merged.ending // else another stop is ending it
-	if end {
-		merged.ending = true
 	}
 	// Live teardown updates the snapshot and must not run under Manager.mu (Finish holds it).
 	m.mu.Unlock()
@@ -572,13 +562,7 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 		wg.Go(tr.stop)
 	}
 	wg.Wait()
-	switch {
-	case end: // after the tracks' last audio reached its mixer
-		_ = merged.finish(context.Background())
-		close(merged.ended)
-	case merged != nil:
-		<-merged.ended
-	}
+	endMerged(merged, end)
 	m.segWrites.Wait() // the last words are in the store before the meeting ends
 	m.mu.Lock()
 }
