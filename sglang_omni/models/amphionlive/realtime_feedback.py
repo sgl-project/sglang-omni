@@ -154,7 +154,7 @@ class AmphionLiveControlProxyClient:
             ):
                 assert feedback_state is not None
                 feedback_state.observe(output_chunk.payload)
-                # note (bianyutong): Feedback follows synthesis; wire events keep the graph delivery sequence.
+                # note (bianyutong): Speech arrives after its input unit is done, and the adapter drops outputs of finished units.
                 await self.publish(output_chunk)
             else:
                 yield output_chunk

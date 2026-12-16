@@ -315,9 +315,6 @@ async def warm_up(
         operation_timeout_s=timeout_seconds,
     )
     pcm = bytes(FRAME_SAMPLES * PCM16_BYTES_PER_SAMPLE)
-    is_hybrid_backbone = AmphionLiveSpec.from_model_dir(
-        pipeline_config.model_path
-    ).is_hybrid_backbone
 
     async def step_unit(adapter: AmphionLiveRealtimeAdapter, unit_index: int) -> None:
         await adapter.process(
@@ -349,8 +346,8 @@ async def warm_up(
                 await asyncio.gather(
                     *(step_unit(adapter, unit_index) for adapter in adapters)
                 )
-            if batch_size == 1 and is_hybrid_backbone:
-                # note (bianyutong): The 9B Thinker pays a cold cost the first time it extends by a new number of positions; growing user inserts reach every barge-in replay width that silence cannot.
+            if batch_size == 1:
+                # note (bianyutong): Silence never triggers a barge-in replay or a reply, so the first real call would pay their one-time startup cost.
                 for word_count in range(1, DEFAULT_REPLAY_MAX_FRAMES):
                     await adapters[0].insert_message(
                         {"role": "user", "text": " a" * word_count, "spoken": None}

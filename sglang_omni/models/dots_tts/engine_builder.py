@@ -264,7 +264,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder[DotsTTSSGLangRequestData]):
         server_args: ServerArgs,
     ) -> None:
         model = model_worker.model_runner.model
-        # note (bianyutong): Only session tails count as resident memory during KV sizing; standalone TTS defers to setup_model.
+        # note (bianyutong): The session tail is allocated before KV sizing so the KV pool leaves room for it.
         if self.enable_streaming_session:
             self.prepare_acoustic_tail(
                 model,
