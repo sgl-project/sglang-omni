@@ -159,10 +159,69 @@ class ReplyTrack:
         )
 
 
+@dataclass(kw_only=True)
+class TimedTrack:
+    """Audio that plays at its own stamps, the user's or a full-duplex model's, kept from where the oldest chunk that can still render again reads it."""
+
+    resampler: Resampler
+    audio: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    # Note (Junnan Li): the native sample audio[0] is, always a whole number of resampling periods so the timeline sample it maps to is whole.
+    first: int = 0
+
+    @classmethod
+    def at_rate(cls, rate_hz: int) -> TimedTrack:
+        return cls(resampler=Resampler(rate_hz))
+
+    def write(self, start: int, samples: np.ndarray) -> None:
+        """Audio from native sample start on."""
+        end = start + samples.size
+        low = max(start, self.first)
+        if end <= low:
+            return
+        elif end - self.first > self.audio.size:
+            self.audio = np.concatenate(
+                [self.audio, np.zeros(end - self.first - self.audio.size, np.float32)]
+            )
+        else:
+            pass
+        self.audio[low - self.first : end - self.first] = samples[low - start :]
+
+    def window(self, start: int, length: int) -> np.ndarray:
+        """Timeline samples [start, start + length) of the audio; what has not arrived is silence."""
+        window = np.zeros(length, dtype=np.float32)
+        origin = self.resampler.timeline_samples(self.first)
+        low = max(start, origin)
+        high = min(
+            start + length, origin + self.resampler.timeline_samples(self.audio.size)
+        )
+        if high > low:
+            window[low - start : high - start] = self.resampler.window(
+                self.audio, low - origin, high - origin
+            )
+        else:
+            pass
+        return window
+
+    def drop_before(self, timeline: int) -> None:
+        period = self.resampler.down
+        # Note (Junnan Li): keeping a resampling filter's reach before the oldest window keeps that window as the whole audio would give it.
+        first = (
+            self.resampler.native_samples(max(timeline - self.resampler.context, 0))
+            // period
+            * period
+        )
+        if first > self.first:
+            self.audio = self.audio[first - self.first :]
+            self.first = first
+        else:
+            pass
+
+
 __all__ = [
     "Reply",
     "ReplyTrack",
     "Resampler",
+    "TimedTrack",
     "TIMELINE_RATE_HZ",
     "timeline_sample",
 ]
