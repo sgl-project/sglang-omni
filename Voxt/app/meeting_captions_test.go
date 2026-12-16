@@ -189,3 +189,31 @@ func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
 		t.Fatalf("list row: %+v", row)
 	}
 }
+
+// 12-15: captions had no entry of their own. They are a view of the
+// meeting: Start captions opens one in it with Presentation captions off,
+// and the card's button switches to the transcript and back.
+func TestCaptionsAreAViewOfTheMeeting(t *testing.T) {
+	const raw = "um welcome everyone"
+	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
+	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
+		m := &p.Features.Meeting
+		m.Mode, m.TranslateTarget = "recording", "zh-Hans"
+		m.NoFinalPass, m.NoAutoSummary = true, true
+	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: raw, final: raw}}, chat))
+	s.startCaptions()
+	s.pump("captions from Start captions", func() bool { return s.meetSnap.Presenting && len(s.meetOvView.Rows) > 0 })
+	tt := ui.NewTester(s.meetingOverlayView, 960+2*layout.Pad, meetingOvMaxFaceH+2*layout.Pad)
+	frames(tt)
+	if err := tt.ClickControl("Show transcript"); err != nil {
+		t.Fatalf("%v (controls %q)", err, tt.AccessLabels())
+	}
+	s.pump("the transcript", func() bool { return !s.meetSnap.Presenting && s.meetSnap.Translate == "zh-Hans" })
+	frames(tt)
+	if err := tt.ClickControl("Show captions"); err != nil {
+		t.Fatalf("%v (controls %q)", err, tt.AccessLabels())
+	}
+	s.pump("captions again", func() bool { return s.meetSnap.Presenting })
+	s.meetingFinish()
+	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
+}

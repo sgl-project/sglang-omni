@@ -57,6 +57,7 @@ type meetingOverlayViewState struct {
 	SystemLevels     []float64                     `json:"system_levels"`
 	Rows             []meetingOverlayTranscriptRow `json:"rows"`
 	Modes            []meetingModeOptionState      `json:"modes"`
+	Presenting       bool                          `json:"presenting,omitempty"`
 	// TargetTitle ("→ Chinese") opens Targets while it translates: the language changes in the card.
 	TargetTitle string                   `json:"target_title,omitempty"`
 	Targets     []meetingModeOptionState `json:"targets,omitempty"`
@@ -88,6 +89,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		StatusText:       translator.T("Meeting in progress"),
 		ElapsedText:      formatMeetingOverlayElapsed(snapshot.Elapsed),
 		ModeTitle:        meetingOverlayModeTitle(translator, snapshot.Mode),
+		Presenting:       snapshot.Presenting,
 		ModeHint:         meetingOverlayModeHint(translator, snapshot.Mode),
 		FinishingText:    meetingOverlayFinishingText(translator, snapshot),
 		ShowMicrophone:   snapshot.Mode != meeting.ModeSubtitles,

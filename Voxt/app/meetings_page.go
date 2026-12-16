@@ -61,8 +61,13 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 			if primaryButton(c.Key("mt-end"), i18n.T("End meeting")).Clicked() {
 				actions.meetingFinish()
 			}
-		} else if primaryButton(c.Key("mt-start"), i18n.T("Start meeting")).Clicked() {
-			actions.startMeeting()
+		} else {
+			if ghostButton(c.Key("mt-start-captions"), i18n.T("Start captions")).Shrink(0).Clicked() {
+				actions.startCaptions()
+			}
+			if primaryButton(c.Key("mt-start"), i18n.T("Start meeting")).Clicked() {
+				actions.startMeeting()
+			}
 		}
 	})
 	pageBody(c).Children(func() {

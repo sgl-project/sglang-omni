@@ -127,5 +127,8 @@
   "Name speakers": "给说话人命名",
   "Name each voice; the whole transcript uses the names.": "给每个声音起名，整份转录稿都会用上。",
   "Type a name": "输入名字",
-  "Save names": "保存名字"
+  "Save names": "保存名字",
+  "Start captions": "开始字幕",
+  "Show captions": "显示字幕",
+  "Show transcript": "显示会议记录"
 }

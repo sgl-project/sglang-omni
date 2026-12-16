@@ -327,6 +327,7 @@ func (host *meetingDemoHost) record(format string, arguments ...any) {
 }
 
 func (host *meetingDemoHost) startMeeting()  { host.record("startMeeting") }
+func (host *meetingDemoHost) startCaptions() { host.record("startCaptions") }
 func (host *meetingDemoHost) meetingFinish() { host.record("meetingFinish") }
 func (host *meetingDemoHost) loadMeetings()  { host.record("loadMeetings") }
 func (host *meetingDemoHost) searchMeetings(query string) {
@@ -385,6 +386,10 @@ func (host *meetingDemoHost) toggleMeetingTranslation(id string) {
 func (host *meetingDemoHost) meetingSetTargetID(code string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetTargetID %s", code)
+}
+func (host *meetingDemoHost) toggleMeetingCaptions(id string) {
+	host.overlayUI.menu = meetingMenuNone
+	host.record("toggleMeetingCaptions %s", id)
 }
 func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
