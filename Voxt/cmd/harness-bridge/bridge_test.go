@@ -481,7 +481,7 @@ func TestTaskOfABridgeBefore(t *testing.T) {
 	s := newServer(t)
 	for _, kind := range []string{"say", "running"} {
 		s.send(order{Type: kind, ID: "t0", Text: "how far?"})
-		if n := s.next("end"); n.ID != "t0" || n.State != "failed" || n.Text == "" {
+		if n := s.next("end"); n.ID != "t0" || n.State != "failed" || !strings.Contains(n.Text, "无法确认") || !strings.Contains(n.Text, "检查") {
 			t.Errorf("%s: %+v", kind, n)
 		}
 	}

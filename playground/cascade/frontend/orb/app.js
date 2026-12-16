@@ -89,6 +89,7 @@ let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
 let warnTimer = null;
+let sessionNotice = "";
 const camera = new CameraControl(new Camera(ui.cameraPreview), ui);
 const orb = new Orb(ui.orbCanvas);
 const capabilitiesUrl = window.DEMO_CAPABILITIES_URL || (window.DEMO_WS_URL || "").replace(/^ws/, "http").replace(/\/v1\/realtime.*$/, "/v1/realtime/capabilities");
@@ -130,7 +131,13 @@ function warn(message, sticky = false) {
   clearTimeout(warnTimer);
   ui.warning.textContent = message;
   ui.warning.hidden = !message;
-  if (message && !sticky) warnTimer = setTimeout(() => { ui.warning.hidden = true; }, 7000);
+  if (message && !sticky) warnTimer = setTimeout(() => warn(sessionNotice, true), 7000);
+}
+
+// A temporary task warning must not erase the reason the call ended.
+function showSessionNotice(message) {
+  sessionNotice = message;
+  warn(message, true);
 }
 
 function setButtons() {
@@ -222,7 +229,7 @@ function tick() {
     if (SESSION_CAP_S !== null && shownSeconds === 0) {
       sessionStart = null;
       closeNow().catch((error) => warn(error.message));
-      warn("Session time limit reached. Start a new conversation to continue.");
+      showSessionNotice("Session time limit reached. Start a new conversation to continue.");
     }
   } else if (inCall()) {
     label = "connecting";
@@ -462,7 +469,7 @@ function sessionListeners() {
     played: renderHeard,
     drained: () => {},
     // note (Xinhao Tan): a fatal error ends the conversation, so its notice stays until the next one starts.
-    warning: (message) => warn(message, session.state === "error"),
+    warning: (message) => session.state === "error" ? showSessionNotice(message) : warn(message),
   };
 }
 
@@ -479,7 +486,7 @@ async function connect() {
   tasks.startOver();
   session = null;
   renderTranscript();
-  warn("");
+  showSessionNotice("");
   if (playbackNode) playbackNode.port.postMessage({ type: "reset" });
   mediaGate.clear();
   videoView.reset();

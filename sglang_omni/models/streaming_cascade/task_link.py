@@ -118,7 +118,7 @@ class Link:
             pass
         # A restarted bridge has lost its receipt cache. Probe unattended starts below.
         for mid, (_, message) in list(self.unconfirmed.items()):
-            if message["type"] == "start":
+            if mid not in self.unconfirmed or message["type"] == "start":
                 self.unconfirmed.pop(mid, None)
             else:
                 await self.transmit(message)
@@ -178,7 +178,11 @@ class Link:
             self.unconfirmed = {
                 mid: (owner, sent)
                 for mid, (owner, sent) in self.unconfirmed.items()
-                if sent["id"] != message["id"] or sent["type"] in ("say", "answer")
+                if sent["id"] != message["id"]
+                or (
+                    message.get("state") != "stopped"
+                    and sent["type"] in ("say", "answer")
+                )
             }
         else:
             pass
@@ -191,13 +195,22 @@ class Link:
             else:
                 pass
             return
+        elif task.stop_requested and kind != "end":
+            return
         elif kind == "review":
             task.review = message
         elif kind == "accepted":
             if task.review is None:
                 return
             else:
+                # Local acceptance proves delivery even if both receipts were lost.
                 task.review = None
+                self.unconfirmed = {
+                    mid: (owner, sent)
+                    for mid, (owner, sent) in self.unconfirmed.items()
+                    if owner is not task
+                    or sent["type"] not in ("start_review", "readback")
+                }
         elif kind == "ask" and message["question"] == task.asked_id:
             return
         elif kind == "end":
@@ -205,7 +218,7 @@ class Link:
             task.ask = None
             task.review = None
             task.end = message
-        elif task.stop_requested or (kind == "progress" and task.ask is not None):
+        elif kind == "progress" and task.ask is not None:
             # Replayed progress must not close a question on reconnect.
             return
         elif kind == "progress":
@@ -248,12 +261,55 @@ class TaskLink(StreamComponent):
     ) -> None:
         self.emit = emit
         pacing = asyncio.create_task(self.pace())
-        try:
-            async for chunk in inputs:
-                if chunk.format == TASK_CALL:
-                    await self.pass_on(chunk.payload)
+        waiting: dict[str, list[dict[str, object]]] = {}
+
+        async def when_connected(task_id: str) -> None:
+            try:
+                async with asyncio.timeout(CONNECT_WAIT_S):
+                    await LINK.connected.wait()
+            except TimeoutError:
+                if waiting.pop(task_id, None):
+                    self.news(
+                        {
+                            "type": "end",
+                            "id": task_id,
+                            "state": "failed",
+                            "text": NOT_CONNECTED,
+                        }
+                    )
                 else:
                     pass
+            else:
+                for message in waiting.pop(task_id, []):
+                    await self.pass_on(message)
+
+        try:
+            async with asyncio.TaskGroup() as starts:
+                async for chunk in inputs:
+                    if chunk.format != TASK_CALL:
+                        continue
+                    else:
+                        message = chunk.payload
+                        task_id = message["id"]
+                    # Keep reading stops during the initial connection wait.
+                    if task_id in waiting:
+                        if message["type"] == "stop":
+                            del waiting[task_id]
+                            self.news(
+                                {
+                                    "type": "end",
+                                    "id": task_id,
+                                    "state": "stopped",
+                                    "text": "cancelled before starting",
+                                }
+                            )
+                        else:
+                            waiting[task_id].append(message)
+                    elif message["type"] == "start" and not LINK.connected.is_set():
+                        waiting[task_id] = [message]
+                        starts.create_task(when_connected(task_id))
+                    else:
+                        await self.pass_on(message)
         finally:
             await stop_running([pacing])
 
@@ -307,8 +363,14 @@ class TaskLink(StreamComponent):
             else:
                 pass
         elif message["type"] == "stop":
+            # A queued answer can trigger a write before the next packet delivers stop.
+            LINK.unconfirmed = {
+                mid: (owner, sent)
+                for mid, (owner, sent) in LINK.unconfirmed.items()
+                if owner is not task
+            }
             task.supplements.clear()
-            task.ask = None
+            task.ask = task.review = None
             task.stop_requested = True
             task.stop_owner = self
             wait_s = STOP_WAIT_S if LINK.connection is not None else 0
@@ -349,32 +411,19 @@ class TaskLink(StreamComponent):
 
     async def start(self, message: dict[str, object]) -> None:
         message = {**message, "conversation": self.conversation}
-        try:
-            async with asyncio.timeout(CONNECT_WAIT_S):
-                await LINK.connected.wait()
-        except TimeoutError:
-            self.news(
-                {
-                    "type": "end",
-                    "id": message["id"],
-                    "state": "failed",
-                    "text": NOT_CONNECTED,
-                }
-            )
+        # A reconnect can replace the Mac with an unattended or older bridge.
+        # Never replay a reviewed request as an ordinary start.
+        if self.require_review or LINK.review:
+            self.require_review = True
+            message["type"] = "start_review"
         else:
-            # A reconnect can replace the Mac with an unattended or older bridge.
-            # Never replay a reviewed request as an ordinary start.
-            if self.require_review or LINK.review:
-                self.require_review = True
-                message["type"] = "start_review"
-            else:
-                pass
-            # Only the retry queue needs the full chat until the computer acknowledges it.
-            task_id = message["id"]
-            LINK.tasks[task_id] = LinkedTask(
-                task_id, message["task"], self, conversation=self.conversation
-            )
-            await LINK.send(LINK.tasks[task_id], message)
+            pass
+        # Only the retry queue needs the full chat until the computer acknowledges it.
+        task_id = message["id"]
+        LINK.tasks[task_id] = LinkedTask(
+            task_id, message["task"], self, conversation=self.conversation
+        )
+        await LINK.send(LINK.tasks[task_id], message)
 
     def news(self, message: dict[str, object]) -> bool:
         """Return False if the session has no active listener."""
@@ -426,7 +475,7 @@ class TaskLink(StreamComponent):
 
     def report(self, task: LinkedTask, message: dict[str, object]) -> None:
         """Keep undelivered results for the next session."""
-        if task.background:
+        if task.background or (task.stop_requested and task.stop_owner is not self):
             if message["type"] != "end":
                 return
             elif self.news({**message, "type": "background_end", "task": task.title}):

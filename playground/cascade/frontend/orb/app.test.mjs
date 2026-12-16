@@ -455,6 +455,11 @@ test("a fatal warning survives socket closure until the next connection, and ord
   app.run("for (const callback of timers.keys()) callback(); timers.clear()");
   assert.equal(app.run("ui.warning.hidden"), false);
   assert.match(app.run("ui.warning.textContent"), /session ended/);
+  app.run('warn("Could not stop it. Try again.")');
+  assert.match(app.run("ui.warning.textContent"), /Could not stop/);
+  app.run("for (const callback of timers.keys()) callback(); timers.clear()");
+  assert.equal(app.run("ui.warning.hidden"), false);
+  assert.match(app.run("ui.warning.textContent"), /session ended/);
   await app.connect();
   assert.equal(app.run("ui.warning.hidden"), true);
 });

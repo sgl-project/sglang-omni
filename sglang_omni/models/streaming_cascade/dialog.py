@@ -1562,6 +1562,11 @@ class Dialog(StreamComponent):
             # An in-flight reply to the old task cannot gain permission to start one.
             talk.running = None
             talk.may_act = False
+            # A page stop also cancels words rejected just before its report.
+            if state == "stopped":
+                talk.untaken.clear()
+            else:
+                pass
         elif kind == "ask":
             options = " / ".join(news.get("options") or ())
             talk.running.question = TaskQuestion(

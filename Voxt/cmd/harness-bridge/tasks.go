@@ -103,7 +103,7 @@ func (t *tasks) take(o order) {
 	case (o.Type == "start" || o.Type == "start_review") && one == nil:
 		t.start(o)
 	case one == nil && o.Type != "ack": // of a bridge before this one
-		t.send(news{Type: "end", ID: o.ID, State: string(harness.Failed), Text: "电脑上的程序重启过，这件事没做完。"})
+		t.send(news{Type: "end", ID: o.ID, State: string(harness.Failed), Text: "电脑上的程序没有这项任务的记录，无法确认执行进度。请先检查已做的改动，再决定是否重试。"})
 	case one == nil:
 	case o.Type == "ack":
 		if one.end != nil {

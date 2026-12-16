@@ -538,6 +538,36 @@ def test_task_history_overflow_keeps_the_unsent_request() -> None:
     assert not talk.sent and talk.prompt is None
 
 
+def test_a_follow_up_can_recall_the_first_result_after_the_second_task() -> None:
+    talk = working().take(news({"type": "review_mode", "enabled": True}))
+    talk.take(news(DONE)).model(say(DONE["text"]))
+    talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
+    second = START.model_copy(
+        update={"id": "t2", "arguments": {"task": "write a summary"}}
+    )
+    talk.user("write a summary").model(second)
+    assert all(DONE["text"] not in line["text"] for line in talk.sent[0]["chat"])
+    talk.take(news({"type": "review", "id": "t2", "text": "write a summary"}))
+    talk.take(control_chunk(TURN_DONE, turn=talk.dialog.reply_turn))
+    talk.take(news({"type": "accepted", "id": "t2"}))
+    talk.take(news({**DONE, "id": "t2", "text": "Summary ready"})).model(
+        say("Summary ready")
+    )
+    talk.user("What was the first result?")
+    assert not talk.sent and dialog.UNSAID_RESULT_NOTE in talk.prompt
+    prompt = next(chunk for chunk in talk.outputs if chunk.format == MESSAGES)
+    assert any(
+        "make notes" in m.content and DONE["text"] in m.content
+        for m in messages_of(prompt)
+    )
+    talk.model(say(DONE["text"]))
+    assert not talk.sent and talk.prompt is None
+    assert dialog.UNSAID_RESULT_NOTE not in talk.user("thanks").prompt
+    record = dialog.chat_record(talk.dialog.messages, "tts_start")
+    for text in (DONE["text"], "Summary ready"):
+        assert [line["text"] for line in record].count(text) == 1
+
+
 @pytest.mark.parametrize("end_timing", ["before_done", "before_cut", "after_cut"])
 def test_matching_final_result_survives_a_cut(end_timing: str) -> None:
     talk = working()
@@ -1192,27 +1222,15 @@ async def test_what_the_computer_did_not_confirm_comes_again_in_order(port):
         node.sends(type="answer", id="t1", text="B")
         node.sends(type="say", id="t1", text="in English")
         lost = [await computer.hears(confirms=False) for _ in range(2)]
-    await asyncio.sleep(0.05)
-    node.sends(type="stop", id="t1")
-    await asyncio.sleep(0.05)
     async with Computer(port) as computer:
         assert [await computer.hears(confirms=False) for _ in range(2)] == lost
-        assert (await computer.hears())["type"] == "stop"
         assert (await computer.hears())["type"] == "running"
-        await computer.says(**STOPPED)
+        for sent in lost:
+            await computer.says(type="got", mid=sent["mid"])
+        await computer.says(**DONE)
         assert (await computer.hears())["type"] == "ack"
-        assert (await node.news())["type"] == "stop_pending"
-        assert await node.news() == STOPPED
-    async with Computer(port) as computer:
-        # The stop went with its task; whether the user's words were in time, only the computer knows.
-        assert [await computer.hears(confirms=False) for _ in range(2)] == lost
-        for _ in range(2):
-            await computer.says(type="got", mid=lost[0]["mid"])
-            await computer.says(type="got", mid=lost[1]["mid"], taken=False)
-        untaken = {"type": "untaken", "id": "t1", "text": "in English"}
-        assert await node.news() == untaken
-        await asyncio.sleep(0.05)
-        assert node.outputs.empty()
+        assert await node.news() == DONE
+        assert not task_link.LINK.unconfirmed
     await node.close()
 
 
@@ -1361,7 +1379,11 @@ async def test_observing_a_stop_does_not_make_a_session_the_owner_of_late_words(
         await computer.says(**STOPPED)
         assert (await computer.hears())["type"] == "ack"
         second = Node(port)
-        assert await second.news() == STOPPED
+        assert await second.news() == {
+            **STOPPED,
+            "type": "background_end",
+            "task": START_MESSAGE["task"],
+        }
         await computer.says(type="got", mid=sent["mid"], taken=False)
         await computer.says(**STOPPED)
         assert (await computer.hears())["type"] == "ack"
@@ -1426,6 +1448,54 @@ async def test_approval_while_disconnected_releases_readback_once(port):
         assert (await node.news())["type"] == "progress"
         node.sends(type="say", id="t1", text="use English")
         assert (await computer.hears())["text"] == "use English"
+    await node.close()
+
+
+async def review_without_receipts(node: Node, computer: Computer) -> None:
+    await computer.says(type="review_mode")
+    assert (await node.news())["enabled"]
+    node.sends(**START_MESSAGE)
+    assert (await computer.hears(confirms=False))["type"] == "start_review"
+    await computer.says(type="review", id="t1", text="make notes")
+    assert (await node.news())["type"] == "review"
+    node.sends(type="readback", id="t1")
+    assert (await computer.hears(confirms=False))["type"] == "readback"
+
+
+@linked
+async def test_an_accepted_review_is_not_replayed_when_receipts_are_lost(
+    port: int,
+) -> None:
+    node = Node(port)
+    async with Computer(port) as computer:
+        await review_without_receipts(node, computer)
+        await computer.says(type="accepted", id="t1")
+        assert (await node.news())["type"] == "accepted"
+    async with Computer(port) as replacement:
+        assert await replacement.hears() == {"type": "running", "id": "t1"}
+        await replacement.says(**DONE)
+        assert await node.news() == DONE
+    await node.close()
+
+
+@linked
+async def test_reconnect_does_not_reoffer_a_cancelled_review(port: int) -> None:
+    node = Node(port)
+    async with Computer(port) as computer:
+        await review_without_receipts(node, computer)
+        node.sends(type="stop", id="t1")
+        stop = await computer.hears(confirms=False)
+        assert stop["type"] == "stop"
+    async with Computer(port) as replacement:
+        assert await replacement.hears(confirms=False) == stop
+        assert await replacement.hears() == {"type": "running", "id": "t1"}
+        await replacement.says(type="review", id="t1", text="make notes")
+        await replacement.says(**STOPPED)
+        assert await replacement.hears() == {"type": "ack", "id": "t1"}
+        report = await node.news()
+        if report["type"] == "stop_pending":
+            report = await node.news()
+        assert report == STOPPED
     await node.close()
 
 
@@ -1758,3 +1828,122 @@ async def test_reconnecting_voice_does_not_replay_review_after_end(port):
         assert (await second.news())["type"] == "running"
         assert await second.news() == ended
         await second.close()
+
+
+@linked
+async def test_offline_stop_supersedes_answer_and_words(port):
+    node = Node(port)
+    async with Computer(port) as computer:
+        node.sends(**START_MESSAGE)
+        await computer.hears()
+        await computer.says(type="ask", id="t1", question="q", text="Which city?")
+        assert (await node.news())["type"] == "ask"
+    await node.node.pass_on(dict(type="answer", id="t1", question="q", text="Paris"))
+    await node.node.pass_on(dict(type="say", id="t1", text="Also make a copy"))
+    await node.node.pass_on(dict(type="stop", id="t1"))
+    async with Computer(port) as computer:
+        assert await computer.hears() == {"type": "stop", "id": "t1"}
+        assert await computer.hears() == {"type": "running", "id": "t1"}
+        await computer.says(**STOPPED)
+        assert (await computer.hears())["type"] == "ack"
+        report = await node.news()
+        if report["type"] == "stop_pending":
+            report = await node.news()
+        assert report == STOPPED
+        assert not task_link.LINK.unconfirmed
+    await node.close()
+
+
+@linked
+async def test_offline_stop_drops_unconfirmed_review_and_readback(port):
+    node = Node(port)
+    async with Computer(port) as computer:
+        await computer.says(type="review_mode")
+        assert (await node.news())["enabled"]
+        node.sends(**START_MESSAGE)
+        assert (await computer.hears(confirms=False))["type"] == "start_review"
+        await computer.says(type="review", id="t1", text="make notes")
+        assert (await node.news())["type"] == "review"
+        node.sends(type="readback", id="t1")
+        assert (await computer.hears(confirms=False))["type"] == "readback"
+    await node.node.pass_on(dict(type="stop", id="t1"))
+    async with Computer(port) as computer:
+        assert await computer.hears() == {"type": "stop", "id": "t1"}
+        assert await computer.hears() == {"type": "running", "id": "t1"}
+    await node.close()
+
+
+@linked
+async def test_page_stop_discards_late_rejection(port):
+    node = Node(port)
+    async with Computer(port) as computer:
+        node.sends(**START_MESSAGE)
+        await computer.hears()
+        node.sends(type="say", id="t1", text="Append another row")
+        sent = await computer.hears(confirms=False)
+        await computer.says(**STOPPED)
+        assert (await computer.hears())["type"] == "ack"
+        assert await node.news() == STOPPED
+        await computer.says(type="got", mid=sent["mid"], taken=False)
+        await computer.says(**STOPPED)
+        assert (await computer.hears())["type"] == "ack"
+        assert node.outputs.empty()
+    await node.close()
+
+
+@linked
+async def test_next_session_hears_failed_stop(port):
+    first = Node(port)
+    async with Computer(port) as computer:
+        first.sends(**START_MESSAGE)
+        await computer.hears()
+        first.sends(type="stop", id="t1")
+        assert (await computer.hears())["type"] == "stop"
+        await first.close()
+        failed = dict(type="end", id="t1", state="failed", text="Cannot confirm stop")
+        await computer.says(**failed)
+        assert (await computer.hears())["type"] == "ack"
+        second = Node(port)
+        talk = Talk().take(news(await second.news()))
+        assert talk.prompt and "Cannot confirm stop" in talk.prompt
+        assert talk.dialog.tasks.running is None
+        await second.close()
+
+
+@linked
+async def test_stop_while_waiting_for_a_computer_never_sends_start(port):
+    task_link.CONNECT_WAIT_S = 2
+    node = Node(port)
+    node.sends(**START_MESSAGE)
+    node.sends(type="say", id="t1", text="Save a copy")
+    node.sends(type="stop", id="t1")
+    await asyncio.sleep(0.01)
+    async with Computer(port) as computer:
+        node.sends(**{**START_MESSAGE, "id": "t2"})
+        first = await computer.hears()
+        assert (first["type"], first["id"]) == ("start", "t2")
+        end = await node.news()
+        assert (end["id"], end["state"]) == ("t1", "stopped")
+        assert "t1" not in task_link.LINK.tasks
+    await node.close()
+
+
+@linked
+async def test_pending_start_keeps_updates_until_connection(port):
+    task_link.CONNECT_WAIT_S = 2
+    node = Node(port)
+    node.sends(**START_MESSAGE)
+    node.sends(type="say", id="t1", text="Save a copy")
+    await asyncio.sleep(0.01)
+    async with Computer(port) as computer:
+        assert (await computer.hears())["type"] == "start"
+        assert (await computer.hears())["text"] == "Save a copy"
+    await node.close()
+
+
+def test_page_stop_discards_words_rejected_before_the_stop_report():
+    talk = working().user("Save a copy")
+    talk.take(untaken("Save a copy")).take(news(STOPPED))
+    talk.model(say("OK"))
+    talk.model(ToolCall(id="t2", name="start_task", arguments={"task": "Save a copy"}))
+    assert not talk.sent

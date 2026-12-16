@@ -53,12 +53,27 @@ func (one *task) result(dir, answer string, steps []harness.Step) (string, strin
 	if before == nil {
 		return say, show
 	}
-	claimsEdit := func(text string) bool {
-		return editClaim.MatchString(text) && strings.EqualFold(singleFile(text), before.Name())
+	// A completion can follow a heading or a short spoken introduction.
+	claim := ""
+	inCode := false
+	claimsEdit := func(line string) bool {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "```") {
+			inCode = !inCode
+			return false
+		}
+		if inCode || !editClaim.MatchString(line) || !strings.EqualFold(singleFile(line), before.Name()) {
+			return false
+		}
+		claim = line
+		return true
 	}
-	first, rest, _ := strings.Cut(show, "\n")
-	boardClaim := claimsEdit(first)
-	if !boardClaim && !claimsEdit(say) {
+	for line := range strings.SplitSeq(say, "\n") {
+		claimsEdit(line)
+	}
+	lines := strings.Split(show, "\n")
+	kept := slices.DeleteFunc(lines, claimsEdit)
+	if claim == "" {
 		return say, show
 	}
 	// A quoted instruction or remote operation may mention an unrelated local file.
@@ -71,10 +86,10 @@ func (one *task) result(dir, answer string, steps []harness.Step) (string, strin
 	if err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || before.Mode() != after.Mode() || !before.ModTime().Equal(after.ModTime()) {
 		return say, show
 	}
-	if boardClaim {
-		say, show = first, strings.TrimLeft(rest, "\n")
+	if len(kept) != len(lines) {
+		show = strings.TrimLeft(strings.Join(kept, "\n"), "\n")
 	}
-	if strings.HasPrefix(say, "已") || strings.HasPrefix(say, "我") {
+	if strings.HasPrefix(claim, "已") || strings.HasPrefix(claim, "我") {
 		return "没观察到这个文件有变化，无法确认这次修改。请核对文件内容。", show
 	}
 	return "I couldn't confirm a change to this file. Please check its contents.", show

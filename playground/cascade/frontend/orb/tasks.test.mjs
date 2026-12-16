@@ -229,3 +229,32 @@ test("a lost task stream suspends stale controls and clears orphaned stops", asy
   assert.notEqual(controls.children[0], old);
   assert.equal(!!controls.children[0].disabled, false);
 });
+
+test("a stop failure arriving after the final snapshot does not contradict it", async (context) => {
+  const page = createTasks({ ok: false });
+  context.after(page.restore);
+  page.push({ state: "working" });
+  const pending = page.button().click();
+  page.push({ state: "stopped" });
+  await pending;
+  assert.equal(page.line(), "Stopped");
+  page.push({ state: "working", id: "another" });
+  const second = page.button(1).click();
+  page.push({ state: "stopping", id: "another" });
+  await second;
+  assert.equal(page.line(1), "Stopping…");
+  assert.deepEqual(page.warnings, []);
+});
+
+test("a response for an obsolete review does not disturb its replacement", async (context) => {
+  const page = createTasks({ ok: false });
+  context.after(page.restore);
+  const review = { prompt: "Make notes", ready: true, key: "old" };
+  page.push({ state: "review", review });
+  const controls = page.list.children[0].querySelector(".task-controls");
+  const pending = controls.children[0].click();
+  page.push({ state: "review", review: { ...review, key: "new" } });
+  await pending;
+  assert.deepEqual(page.warnings, []);
+  assert.equal(!!controls.children[0].disabled, false);
+});

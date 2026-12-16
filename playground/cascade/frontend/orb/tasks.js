@@ -105,20 +105,27 @@ export class Tasks {
     this.stopping.add(id);
     this.fill(id);
     const answer = await fetch(`/tasks/${encodeURIComponent(id)}/stop`, { method: "POST" }).catch(() => null);
-    if (answer?.ok) return;
-    this.stopping.delete(id);
+    // A final snapshot can arrive before the HTTP response.
+    if (answer?.ok || !this.stopping.delete(id)) return;
+    if (this.snapshot.get(id)?.state === "stopping") return;
     this.fill(id);
     this.warn("Could not stop it. Try again.");
   }
 
   // Only a click can use the one-time key. Never include it in a URL or voice event.
   async act(task, action, button) {
-    if (!this.live || this.snapshot.get(task.id)?.review?.key !== task.review?.key) return;
+    const current = () => {
+      const controls = this.rows.get(task.id)?.row.querySelector(".task-controls");
+      if (!this.live || !controls || this.snapshot.get(task.id)?.review?.key !== task.review?.key) return false;
+      return Array.from(controls.children).includes(button);
+    };
+    if (!current()) return;
     const voice = action === "focus" || action === "detach";
     const path = voice ? "voice" : "decide";
     const headers = { "X-Task-Action": voice ? "1" : task.review.key };
     button.disabled = true;
     const answer = await fetch(`/tasks/${encodeURIComponent(task.id)}/${path}/${action}`, { method: "POST", headers }).catch(() => null);
+    if (!current()) return;
     if (!answer?.ok) this.warn("Could not apply that action. Check the task and try again.");
     if (!answer?.ok || voice || action === "repeat") button.disabled = false;
   }

@@ -18,6 +18,10 @@ func TestFileResult(t *testing.T) {
 		caution                    bool
 	}{
 		{"read only", request, claim, "", true},
+		{"second line", request, "处理好了。\n" + claim, "", true},
+		{"claim after heading", request, "处理好了。\n\n记录如下\n" + claim, "", true},
+		{"claim followed by code", request, claim + "\n\n```text\n" + claim + "\n```", "", true},
+		{"duplicate claim", request, claim + "\n\n" + claim, "", true},
 		{"second paragraph", request, "处理好了。\n\n" + claim, "", true},
 		{"code", request, "这是示例。\n\n```text\n" + claim + "\n```", "", false},
 		{"written", request, claim, "V4", false},
@@ -117,7 +121,17 @@ func TestFileResult(t *testing.T) {
 				t.Fatal("unexpected write result")
 			}
 			if test.caution {
-				if string(disk) != "V2" || event.Shown || (!strings.Contains(event.Text, "无法确认") && !strings.Contains(event.Text, "couldn't confirm")) {
+				wantBoard := ""
+				switch test.name {
+				case "claim followed by code":
+					wantBoard = "```text\n" + claim + "\n```"
+				case "claim after heading":
+					wantBoard = "记录如下"
+				}
+				if one.Shown != wantBoard {
+					t.Fatalf("board = %q, want %q", one.Shown, wantBoard)
+				}
+				if string(disk) != "V2" || (!strings.Contains(event.Text, "无法确认") && !strings.Contains(event.Text, "couldn't confirm")) {
 					t.Error("relayed an unverified file change")
 				}
 			} else if say, show := harness.Split(test.answer); event.Text != say || one.Shown != show {
