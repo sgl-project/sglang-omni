@@ -60,6 +60,8 @@ class LiveAvatarState(RendererState):
 
 
 class LiveAvatarRenderer(ChunkRenderer):
+    # Note (Junnan Li): The DiT GPUs denoise a block while the decoding GPU decodes the block before it.
+    depth = 2
     # Note (Junnan Li): The KV cache, the attention sink and the decoder's causal cache stay on the GPUs, which no state can hand back.
     can_render_again = False
     avatar_settings = AVATAR_SETTINGS
