@@ -618,6 +618,7 @@ def create_speech_scheduler(
     n_timesteps: int = DEFAULT_SPEECH_SETTINGS.n_timesteps,
     enable_chunk_cuda_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_cuda_graph,
     enable_chunk_npu_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_npu_graph,
+    chunk_npu_graph_max_streams: int = DEFAULT_SPEECH_SETTINGS.chunk_npu_graph_max_streams,
     enable_fused_qkv: bool = DEFAULT_SPEECH_SETTINGS.enable_fused_qkv,
     gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
     stream_decode_chunks: bool = DEFAULT_SPEECH_SETTINGS.stream_decode_chunks,
@@ -665,8 +666,10 @@ def create_speech_scheduler(
     reference_audio_bytes = Path(codec.default_prompt_wav).read_bytes()
     # note (Junnan Li): Code2Wav warms only the offline flow, so the streaming chunk graphs and compiled forms are built here.
     if resolved_device.type == "npu":
-        # note (GitWJW): Bound NPU graph storage to one stream; wider batches remain eager.
-        chunk_graph_max_streams = 1 if enable_chunk_npu_graph else 0
+        # note (GitWJW): The widest captured batch sets the size of the shared attention window.
+        chunk_graph_max_streams = (
+            chunk_npu_graph_max_streams if enable_chunk_npu_graph else 0
+        )
     else:
         chunk_graph_max_streams = (
             CHUNK_GRAPH_MAX_STREAMS if enable_chunk_cuda_graph else 0

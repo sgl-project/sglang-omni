@@ -888,3 +888,59 @@ def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting
 
     assert builder.is_draft_enabled == is_drafting
     assert overrides.get("speculative_algorithm") == served_algorithm
+
+
+@pytest.mark.parametrize("width", [0, 5])
+def test_npu_chunk_graph_width_rejects_unsupported_limits(width: int) -> None:
+    with pytest.raises(ValidationError, match="chunk_npu_graph_max_streams"):
+        MiniCPMODuplexPipelineConfig(
+            model_path="unused", speech={"chunk_npu_graph_max_streams": width}
+        )
+
+
+@pytest.mark.parametrize(
+    ("enabled", "width", "expected_width"),
+    [(True, 2, 2), (True, 3, 3), (True, 4, 4), (False, 4, 0)],
+)
+def test_npu_chunk_graph_width_reaches_speech(
+    enabled: bool,
+    width: int,
+    expected_width: int,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stub_stage_models: None,
+) -> None:
+    monkeypatch.setenv("TASK_QUEUE_ENABLE", "1")
+    monkeypatch.setenv("PER_STREAM_QUEUE", "1")
+    monkeypatch.setenv("ASCEND_LAUNCH_BLOCKING", "0")
+    monkeypatch.setattr(
+        native_stages, "resolve_concrete_device", lambda *_: Mock(type="npu")
+    )
+    monkeypatch.setattr(
+        native_stages.torch,
+        "npu",
+        SimpleNamespace(config=SimpleNamespace()),
+        raising=False,
+    )
+    reference = tmp_path / "voice.wav"
+    reference.write_bytes(b"reference")
+    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference)
+    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    config = manager.merge_config(
+        manager.parse_extra_args(
+            [
+                "--max_sessions",
+                "4",
+                "--speech.enable_chunk_npu_graph",
+                str(enabled).lower(),
+                "--speech.chunk_npu_graph_max_streams",
+                str(width),
+            ]
+        )
+    )
+    native_stages.create_speech_scheduler(
+        config.model_path, **config.stage_factory_kwargs("speech")
+    )
+    native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
+        b"reference", chunk_graph_max_streams=expected_width
+    )

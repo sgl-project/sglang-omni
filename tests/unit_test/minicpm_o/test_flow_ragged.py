@@ -365,6 +365,50 @@ def check_npu_chunk_graph(n_timesteps: int) -> None:
             n_timesteps,
         )
         assert replay.call_count == 2
+
+        # note (GitWJW): Replaying three rows after a full batch must ignore the previous fourth row.
+        multi = tiny_flow().to(device)
+        multi.decoder.capture_chunk_graphs(
+            stream_counts=(1, 2, 4),
+            frame_counts=(UP_RATE * CODEC_CHUNK_SIZE, UP_RATE * (WINDOW_TOKENS - 1)),
+            history_capacity=PROMPT_TOKENS * UP_RATE + FLOW_CACHE_TAIL_FRAMES,
+            convolution_cache=caches[0]["estimator_convolution_cache"],
+            attention_cache=caches[0]["estimator_attention_cache"],
+        )
+        windows = multi.decoder.chunk_graphs
+        assert len(windows) == 6
+        assert (
+            len({g.attention_window.untyped_storage().data_ptr() for g in windows}) == 1
+        )
+        assert multi.decoder.chunk_graph(5, 20, 16) is None
+        multi_replay = Mock(wraps=multi.decoder.replay_chunk)
+        multi.decoder.replay_chunk = multi_replay
+        for step, width in enumerate((3, 4, 2, 1, 3), start=1):
+            inputs = [
+                random_token_ids(length, 100 * step + index).to(device)
+                for index, length in enumerate((WINDOW_TOKENS, 9, 15, 27)[:width])
+            ]
+            voices = torch.cat((speakers * 2)[:width])
+            last = [False, True, False, True][:width]
+            expected = eager.inference_chunks(
+                inputs,
+                voices,
+                [clone(cache) for cache in (caches * 2)[:width]],
+                last,
+                n_timesteps,
+            )
+            actual = multi.inference_chunks(
+                inputs,
+                voices,
+                [clone(cache) for cache in (caches * 2)[:width]],
+                last,
+                n_timesteps,
+            )
+            assert multi_replay.call_count == step
+            assert multi_replay.call_args.args[0].stream_count == (
+                4 if width == 3 else width
+            )
+            torch.testing.assert_close(actual, expected, atol=1e-4, rtol=1e-4)
     torch.npu.synchronize()
 
 
