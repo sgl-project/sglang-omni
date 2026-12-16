@@ -45,10 +45,10 @@ class MossTTSLocalModelRunner(ModelRunner):
     """Drives the per-frame local-transformer decode and feedback embeddings.
 
     Per step: the backbone (radix-cached, CUDA-graphed) produces one hidden
-    state per request; :meth:`collect_frame` then runs the batched local
+    state per request; collect_frame then runs the batched local
     micro-decode — a binary continue/stop decision and 12 sequentially
     sampled RVQ codes — and stages the next frame's summed embedding through
-    ``model._decode_input_embedding`` so the next decode step stays
+    model._decode_input_embedding so the next decode step stays
     CUDA-graph-replayable (decode input_ids are row indices).
     """
 
@@ -157,9 +157,9 @@ class MossTTSLocalModelRunner(ModelRunner):
 
     def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
         """Route to sync when the batch cannot take the graphed frame-decode
-        path: any request with ``audio_repetition_penalty != 1`` (its eager
+        path: any request with audio_repetition_penalty != 1 (its eager
         rep-history gather lags one frame under lookahead and would diverge from
-        sync) or ``bs > frame_graph_max_bs``.
+        sync) or bs > frame_graph_max_bs.
         """
         try:
             reqs = batch.reqs
@@ -306,8 +306,8 @@ class MossTTSLocalModelRunner(ModelRunner):
         requests: list[SchedulerRequest],
         chunked_request: Req | None,
     ) -> tuple[torch.Tensor, int, torch.Tensor]:
-        """GPU half shared by sync ``collect_frame`` and async
-        ``post_decode_launch``. Returns ``(rows, end_id, next_token_ids)`` and
+        """GPU half shared by sync collect_frame and async
+        post_decode_launch. Returns (rows, end_id, next_token_ids) and
         does NOT publish the ids; the caller does, because the async path keeps
         a private device snapshot of the published ids for resolve to restore.
         """
@@ -513,10 +513,10 @@ class MossTTSLocalModelRunner(ModelRunner):
         forward_batch: ForwardBatch | None,
         requests: list[SchedulerRequest],
     ) -> torch.Tensor | None:
-        """Async-decode GPU half of ``post_decode``: run the frame micro-decode
-        (``run_frame_decode``) and publish the device-computed radix ids, no
+        """Async-decode GPU half of post_decode: run the frame micro-decode
+        (run_frame_decode) and publish the device-computed radix ids, no
         host sync. Returns a private device snapshot of those ids for resolve:
-        the base aliases ``next_token_ids`` onto ``output_ids``, which the next
+        the base aliases next_token_ids onto output_ids, which the next
         step overwrites in place before this step's lagged resolve, clobbering
         the stop id and silently dropping a bs=1 eos finish (4096-frame runaway).
         The clone preserves it; resolve swaps it back.
@@ -539,8 +539,8 @@ class MossTTSLocalModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        """Async-decode host half: restore the launch-time ``next_token_ids``
-        snapshot (a pointer swap) so the shared ``finalize`` tail reads the real
+        """Async-decode host half: restore the launch-time next_token_ids
+        snapshot (a pointer swap) so the shared finalize tail reads the real
         stop id, which the next step's in-place write clobbered from the aliased
         tensor before this lagged resolve.
         """
@@ -553,7 +553,7 @@ class MossTTSLocalModelRunner(ModelRunner):
     @staticmethod
     def advance_sampling_position(data: MossTTSLocalSGLangRequestData) -> int:
         """RNG position for this collect, advancing the launch-side counter in
-        floor mode: ``max(sampling_steps or 0, generation_steps)``. On the sync
+        floor mode: max(sampling_steps or 0, generation_steps). On the sync
         path the two stay equal (generation_steps increments after every collect)
         so the floor is a no-op and the position is bit-identical to before;
         under lookahead generation_steps lags, so the floor lifts launch(N+1) off
@@ -582,12 +582,12 @@ class MossTTSLocalModelRunner(ModelRunner):
         logits.copy_(torch.where(active, penalized, logits))
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
-        """Non-final chunked-prefill rows must not advance ``generation_steps``.
+        """Non-final chunked-prefill rows must not advance generation_steps.
 
         Their micro-decode still runs (as today), but the spurious step would
         shift the final chunk's sampling position off the no-chunk path; the
-        sampling is positional (``position = generation_steps * num_channels +
-        channel``), so suppressing the advance keeps the chunked path
+        sampling is positional (position = generation_steps * num_channels +
+        channel), so suppressing the advance keeps the chunked path
         bit-identical to the single-shot prefill path.
         """
         chunked_request = scheduler_output.chunked_request

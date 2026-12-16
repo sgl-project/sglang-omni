@@ -63,7 +63,7 @@ def replica_instance_name(logical_name: str, replica_id: int) -> str:
 
 
 def parse_replica_instance_name(name: str) -> tuple[str, int | None]:
-    """Split ``stage@rN`` into ``(stage, N)``; plain names get ``None``."""
+    """Split stage@rN into (stage, N); plain names get None."""
     logical, sep, suffix = name.rpartition(REPLICA_SEPARATOR)
     if not sep or not suffix.isdigit():
         return (name, None)
@@ -136,7 +136,7 @@ def parse_memory_bytes(field_name: str, value: int | str | None) -> int | None:
 class CommConfig(BaseModel):
     """Per-stage communication buffer and Mooncake options.
 
-    Transport selection is owned by ``CommRouter`` from stage locality and
+    Transport selection is owned by CommRouter from stage locality and
     placement. This config only tunes buffer pools and backend-specific
     connection options for transports the router selects.
     """
@@ -164,8 +164,8 @@ class EngineArgs(BaseModel):
     The commonly tuned keys are declared so they validate and show up in path
     enumeration; every other ServerArgs key passes through as a free-form
     entry. The block only exists on engine stages -- stage types that drive an
-    SGLang engine declare ``engine_stage = True`` on their ``StageConfig``
-    subclass, and writing ``engine.*`` on any other stage is a path error.
+    SGLang engine declare engine_stage = True on their StageConfig
+    subclass, and writing engine.* on any other stage is a path error.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -217,7 +217,7 @@ class EngineArgs(BaseModel):
     def overrides(self) -> dict[str, object]:
         """Return the server args this block sends, declared and free-form alike.
 
-        A declared key left at ``None`` means "not set" and is omitted, so
+        A declared key left at None means "not set" and is omitted, so
         SGLang's own defaults stay in charge; free-form keys are always
         included because writing one is itself the intent. With
         disable_speculative_decoding set, the speculative_* keys are left out
@@ -258,7 +258,7 @@ class EngineArgs(BaseModel):
 class FactoryArgs(BaseModel):
     """Constructor kwargs for one stage's factory.
 
-    Every declared field defaults to ``None``, meaning "use the factory's
+    Every declared field defaults to None, meaning "use the factory's
     default"; a set field is passed to the stage factory under its own name.
     The declared fields are the commonly tuned ones and validate eagerly; any
     other key passes through untouched -- whether the factory accepts it is
@@ -321,8 +321,8 @@ class PlacementConfig(BaseModel):
 class ProcessConfig(BaseModel):
     """Replica policy for one logical process.
 
-    Keyed by Process Name in ``PipelineConfig.processes``. Member stages come
-    from ``StageConfig.process``, so this never repeats them.
+    Keyed by Process Name in PipelineConfig.processes. Member stages come
+    from StageConfig.process, so this never repeats them.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -414,8 +414,8 @@ class StageConfig(BaseModel):
     """Single pipeline stage configuration.
 
     Stage settings are grouped by consumer: fields at the top level are read
-    by the parent process (placement, process planning, wiring), ``engine.*``
-    by SGLang ServerArgs, and ``factory.*`` by the stage factory's signature.
+    by the parent process (placement, process planning, wiring), engine.*
+    by SGLang ServerArgs, and factory.* by the stage factory's signature.
 
     Minimal example::
 
@@ -434,7 +434,7 @@ class StageConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     engine_stage: ClassVar[bool] = False
-    "Whether this stage type drives an SGLang engine.\n\n    Declared per stage *type* so path compilation can refuse ``engine.*``\n    writes on stages that would silently ignore them.\n    "
+    "Whether this stage type drives an SGLang engine.\n\n    Declared per stage *type* so path compilation can refuse engine.*\n    writes on stages that would silently ignore them.\n    "
     name: str
     factory_path: str
     "Dotted import path of the stage factory."
@@ -614,7 +614,7 @@ class StageConfig(BaseModel):
 
 
 class EngineStageConfig(StageConfig):
-    """Stage whose factory drives an SGLang engine, so ``engine.*`` exists."""
+    """Stage whose factory drives an SGLang engine, so engine.* exists."""
 
     engine_stage: ClassVar[bool] = True
     engine: EngineArgs | None = Field(default_factory=EngineArgs)
@@ -733,7 +733,7 @@ class ModelDumpOptions(TypedDict, total=False):
 
 
 class SessionControlEdgeConfig(BaseModel):
-    """An input of a node written `{"kind": "control", "source", "event"}`: the control event of `source` reaches the node as a control operation."""
+    """An input of a node written {"kind": "control", "source", "event"}: the control event of source reaches the node as a control operation."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -743,7 +743,7 @@ class SessionControlEdgeConfig(BaseModel):
     preempt: bool = False
 
     def edge(self) -> ControlEdge:
-        """The runtime edge; the declaration's `preempt` is the edge's `should_preempt`."""
+        """The runtime edge; the declaration's preempt is the edge's should_preempt."""
         return ControlEdge(
             source=self.source,
             event=self.event,
@@ -752,7 +752,7 @@ class SessionControlEdgeConfig(BaseModel):
 
 
 class SessionDataEdgeConfig(BaseModel):
-    """An input of a stage node written `{"source", "capacity", "overflow", "feedback"}`: the `source` of a plain input with the bound of its edge (see `DataEdge`)."""
+    """An input of a stage node written {"source", "capacity", "overflow", "feedback"}: the source of a plain input with the bound of its edge (see DataEdge)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -779,7 +779,7 @@ class SessionNodeConfig(BaseModel):
 class PipelineConfig(BaseModel):
     """Top-level pipeline configuration.
 
-    Subclasses set ``requires_model_capabilities`` when their model package
+    Subclasses set requires_model_capabilities when their model package
     must export static architecture-level capability metadata.
     """
 
@@ -813,7 +813,7 @@ class PipelineConfig(BaseModel):
     # None accepts every speech request field and ignores unknown ones.
     supported_speech_fields: ClassVar[frozenset[str] | None] = None
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {}
-    "Stage name -> ``StageConfig`` subclass for this pipeline's stage types.\n\n    The mapping is what makes a stage's type survive a dump/rebuild round\n    trip: the resolver mutates ``model_dump()`` output and reconstructs the\n    config, and this is how each stage document gets validated against its\n    own subclass (engine marker, model-specific ``model.*`` fields) instead\n    of the base ``StageConfig``. Stage names absent from the mapping --\n    including stages a user file adds -- validate as plain ``StageConfig``.\n    "
+    "Stage name -> StageConfig subclass for this pipeline's stage types.\n\n    The mapping is what makes a stage's type survive a dump/rebuild round\n    trip: the resolver mutates model_dump() output and reconstructs the\n    config, and this is how each stage document gets validated against its\n    own subclass (engine marker, model-specific model.* fields) instead\n    of the base StageConfig. Stage names absent from the mapping --\n    including stages a user file adds -- validate as plain StageConfig.\n    "
     model_path: str
     audio_chunking: AudioChunkingConfig = Field(default_factory=AudioChunkingConfig)
     stream_delivery: StreamDeliveryConfig = Field(default_factory=StreamDeliveryConfig)
@@ -853,11 +853,11 @@ class PipelineConfig(BaseModel):
     def model_dump(self, **kwargs: Unpack[ModelDumpOptions]) -> dict[str, object]:
         """Dump with each stage serialized by its runtime class.
 
-        Pydantic serializes a ``list[StageConfig]`` field by the declared
+        Pydantic serializes a list[StageConfig] field by the declared
         item type, which would strip a per-stage subclass's fields (the
-        engine block, model-specific ``model.*`` fields). The resolver's
+        engine block, model-specific model.* fields). The resolver's
         dump/mutate/rebuild round trip depends on those fields surviving,
-        and subclasses redeclare ``stages`` for their defaults, so the fix
+        and subclasses redeclare stages for their defaults, so the fix
         lives here rather than in a per-field annotation.
         """
         data = super().model_dump(**kwargs)
@@ -961,7 +961,7 @@ class PipelineConfig(BaseModel):
 
     @classmethod
     def stage_config_cls(cls, stage_name: str) -> type[StageConfig]:
-        """The ``StageConfig`` subclass a named stage compiles paths against."""
+        """The StageConfig subclass a named stage compiles paths against."""
         return cls.stage_config_types.get(stage_name, StageConfig)
 
     @property
@@ -977,7 +977,7 @@ class PipelineConfig(BaseModel):
         return [s.name for s in self.stages if s.terminal]
 
     def session_route(self) -> list[str]:
-        """The stage chain a Session of this pipeline follows: `next` from the entry stage to a terminal stage."""
+        """The stage chain a Session of this pipeline follows: next from the entry stage to a terminal stage."""
         route = [self.resolved_entry_stage]
         while True:
             following = self.stage_named(route[-1]).next
@@ -1034,8 +1034,8 @@ class PipelineConfig(BaseModel):
 
         Keyed by edge rather than by stage because correctness depends on which
         handoff crosses a process boundary, not on which stage moved. Grouping
-        ``preprocessing`` with ``audio_encoder`` leaves their shared handoff
-        local and permits ``audio_encoder -> tts_engine`` to cross processes.
+        preprocessing with audio_encoder leaves their shared handoff
+        local and permits audio_encoder -> tts_engine to cross processes.
 
         Declare an edge when the downstream stage depends on process-local
         state that the payload does not carry. A model may also retain an edge
@@ -1051,7 +1051,7 @@ class PipelineConfig(BaseModel):
         return 50
 
     def stage_named(self, stage_name: str) -> StageConfig:
-        """The stage with this name; raises ``KeyError`` when absent."""
+        """The stage with this name; raises KeyError when absent."""
         for stage in self.stages:
             if stage.name == stage_name:
                 return stage
@@ -1065,7 +1065,7 @@ class PipelineConfig(BaseModel):
         This is a code-level hook, not a configuration surface: values
         returned here are wiring owned by the pipeline class, evaluated at
         launch time after every configuration source has been resolved.
-        User-tunable knobs belong in the stage's typed ``factory``/``engine``
+        User-tunable knobs belong in the stage's typed factory/engine
         groups, which override kwargs returned here whenever both name the
         same factory parameter.
         """
@@ -1075,12 +1075,12 @@ class PipelineConfig(BaseModel):
     def resolved_env_defaults(self) -> dict[str, str]:
         """Process-environment defaults, evaluated at launch.
 
-        A code-level hook like :meth:`stage_factory_kwargs`: models override
+        A code-level hook like stage_factory_kwargs: models override
         it to derive environment values from the resolved configuration
         (thread pools sized from worker settings, for instance). Deriving
         here rather than in validation keeps the derivation out of the
         config's dump, so a rebuild cannot mistake yesterday's derivation
-        for a written value. An entry written in ``env_defaults`` always
+        for a written value. An entry written in env_defaults always
         wins over a derivation.
         """
         return dict(self.env_defaults)
@@ -1321,7 +1321,7 @@ class PipelineConfig(BaseModel):
             pass
 
     def validate_processes(self) -> None:
-        """Check Process Names and the sparse ``processes`` replica policy.
+        """Check Process Names and the sparse processes replica policy.
 
         Membership grouping, cross-process edges, and device counts belong to
         the logical-process compile step; only declaration-level facts that

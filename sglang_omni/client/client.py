@@ -238,7 +238,7 @@ class Client:
     ) -> CompletionResult:
         """Run a non-streaming completion and return an aggregated result.
 
-        Iterates ``generate()``, accumulates text, concatenates audio chunks,
+        Iterates generate(), accumulates text, concatenates audio chunks,
         and encodes audio to base64.
 
         Raises:
@@ -389,7 +389,7 @@ class Client:
         request_id: str,
         audio_format: str = "wav",
     ) -> AsyncIterator[CompletionStreamChunk]:
-        """Iterate ``generate()`` and yield high-level stream chunks.
+        """Iterate generate() and yield high-level stream chunks.
 
         Audio data is base64-encoded before yielding so that callers never
         need to touch numpy / raw bytes.

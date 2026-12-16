@@ -232,7 +232,7 @@ class OmniSeedttsBenchmarkConfig:
     asr_model_path: str = QWEN3_ASR_MODEL_PATH
     asr_concurrency: int = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
     similarity_checkpoint: str | None = None
-    # Optional system prompt prepended to chat messages. Default ``None``
+    # Optional system prompt prepended to chat messages. Default None
     # preserves the legacy Qwen3-Omni behavior (no system role). Pass a
     # strict TTS-only prompt to suppress chat-mode leakage on models that
     # were not fine-tuned to robustly interpret "please read aloud" as a
@@ -574,7 +574,7 @@ def evaluate_generated_audio(
     """Transcribe previously saved audio with ASR and compute WER + ASR speed.
 
     note (Chenyang): Stop the TTS server first; the ASR server is expected on
-    ``config.port``.
+    config.port.
 
     Returns a dict with keys: wer_summary, asr_speed, per_sample.
     """
@@ -597,10 +597,10 @@ def evaluate_generated_audio(
 
 
 def _config_from_args(args: argparse.Namespace) -> OmniSeedttsBenchmarkConfig:
-    # ``--no-ref-audio`` is kept as a legacy alias so existing automation and
-    # shell history keep working after the script merge.  ``--voice-clone``
+    # --no-ref-audio is kept as a legacy alias so existing automation and
+    # shell history keep working after the script merge.  --voice-clone
     # remains the canonical flag.  If neither is passed the dataclass default
-    # (``voice_clone=False``) applies.
+    # (voice_clone=False) applies.
     voice_clone = args.voice_clone and not args.no_ref_audio
     device = args.device if args.device is not None else args.asr_device
     return OmniSeedttsBenchmarkConfig(
@@ -735,9 +735,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         choices=["Ethan", "Chelsie", "Aiden"],
         help="Qwen3-Omni speaker voice; MiniCPM-o ignores it and clones the reference.",
     )
-    # Voice-clone toggle: ``--voice-clone`` and ``--no-ref-audio`` are
-    # complementary flags.  They map to a single ``voice_clone`` bool with the
-    # dataclass default ``False`` (plain TTS, no reference audio).
+    # Voice-clone toggle: --voice-clone and --no-ref-audio are
+    # complementary flags.  They map to a single voice_clone bool with the
+    # dataclass default False (plain TTS, no reference audio).
     voice_clone_group = parser.add_mutually_exclusive_group()
     voice_clone_group.add_argument(
         "--voice-clone",
