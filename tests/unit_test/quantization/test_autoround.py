@@ -243,7 +243,7 @@ class TestObjectShapedConfig:
 
 
 class TestStageModuleExclusions:
-    """Tests for rewriting `modules_to_not_convert` against runtime names."""
+    """Tests for rewriting modules_to_not_convert against runtime names."""
 
     def test_minicpmo_talker_tts_exclusion_becomes_model(self) -> None:
         from sglang_omni.quantization import rewrite_stage_module_exclusions
@@ -299,11 +299,11 @@ class TestStageModuleExclusions:
     def test_talker_runtime_root_matches_decoder_weight_names(self) -> None:
         """The rewrite maps tts -> the talker decoder's runtime root; pin it.
 
-        `_STAGE_RUNTIME_ROOT_BY_ARCH` names the root the MiniCPM-o talker's
+        _STAGE_RUNTIME_ROOT_BY_ARCH names the root the MiniCPM-o talker's
         decoder layers answer to at quant-dispatch time. The talker's loader
-        strips the checkpoint's ``tts.`` prefix and feeds ``model.*`` weights
+        strips the checkpoint's tts. prefix and feeds model.* weights
         to its Llama decoder, and the Llama layer stack registers the decoder
-        layers under that stripped ``model.`` root, so the exclusion must name
+        layers under that stripped model. root, so the exclusion must name
         it for the dispatch to skip the talker's bf16 decoder. If either the
         loader's strip rule or the layer stack's registration root changes, the
         rewrite silently stops matching and the original all-AWQ talker bug

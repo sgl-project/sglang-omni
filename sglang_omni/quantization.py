@@ -343,7 +343,7 @@ def normalize_stage_module_exclusions(
     stage_prefix: str,
     runtime_root: str,
 ) -> bool:
-    """Rewrite `modules_to_not_convert` entries naming the stage's checkpoint
+    """Rewrite modules_to_not_convert entries naming the stage's checkpoint
     prefix as the runtime root the stage loads them under.
 
     An exclusion lists checkpoint module names, but SGLang matches the
@@ -353,12 +353,12 @@ def normalize_stage_module_exclusions(
     config in place, drops nothing but repeated entries, and is idempotent - a
     second call finds the prefix already rewritten and returns False.
 
-    Only the exact stage prefix, bare (`tts`) or dotted (`tts.`), is rewritten;
+    Only the exact stage prefix, bare (tts) or dotted (tts.), is rewritten;
     the real MiniCPM-o AWQ checkpoint lists the talker exactly that way. A
-    nested entry such as `tts.model` is deliberately left alone: the rewrite is
+    nested entry such as tts.model is deliberately left alone: the rewrite is
     a stage-level boundary, not a prefix mapping, so a checkpoint that names
     nested talker modules needs its exclusion list fixed at the source. The
-    rewrite also touches only the `modules_to_not_convert` key - a quant method
+    rewrite also touches only the modules_to_not_convert key - a quant method
     that records its exclusions under a different key is out of scope.
     """
     entries = quant_config.get("modules_to_not_convert")
