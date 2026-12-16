@@ -275,6 +275,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                     f"{self.model_name} on CPU supports intel_amx or torch_native for "
                     "both prefill and decode attention"
                 )
+            elif view.attention_backend == "ascend":
+                raise ValueError(
+                    f"{self.model_name} on CPU cannot use attention_backend ascend, "
+                    "which selects the Ascend KV cache"
+                )
             elif "intel_amx" in backends and not get_platform().has_amx:
                 raise ValueError(
                     f"{self.model_name} on a CPU without AMX needs torch_native "

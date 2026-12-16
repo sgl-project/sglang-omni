@@ -419,6 +419,25 @@ def test_default_cpu_stage_without_amx_accepts_its_resolved_backends(
     )
 
 
+def test_cpu_stage_refuses_an_ascend_base_backend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
+
+    with override_platform(has_amx=True):
+        server_args = resolve_cpu_server_args(
+            builder,
+            tmp_path,
+            {
+                "attention_backend": "ascend",
+                "prefill_attention_backend": "torch_native",
+                "decode_attention_backend": "intel_amx",
+            },
+        )
+        with pytest.raises(ValueError, match="selects the Ascend KV cache"):
+            builder.validate_before_infrastructure(server_args)
+
+
 def test_cpu_kv_pool_cap_refuses_a_page_size_sglang_changed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
