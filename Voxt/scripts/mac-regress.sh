@@ -110,12 +110,12 @@ omni_models="asr.accurate=$(snap asr.accurate);asr.fast=$(snap asr.fast);vad.sil
 step helper-build 'built|helper' scripts/build-helper.sh --out "$OUT/helper"
 step helper-swift-test 'Executed .* tests' bash -c 'cd helper && swift test -j 2'
 step omni-e2e 'MEASURE asr.accurate live|^(ok|FAIL)' env VOXTNEW_MAC_E2E=1 VOXTNEW_OMNI_MODELS="$omni_models" \
-  go test -count=1 -run TestMacE2EOmni -v .
+  go test -count=1 -run TestMacE2EOmni -v ./app
 if ((FULL)); then
-  step eval-full '^(ok|FAIL)' env VOXTNEW_EVAL=1 VOXTNEW_EVAL_OUT="$OUT/eval" go test -count=1 -timeout 2h -run 'TestEval' -v .
+  step eval-full '^(ok|FAIL)' env VOXTNEW_EVAL=1 VOXTNEW_EVAL_OUT="$OUT/eval" go test -count=1 -timeout 2h -run 'TestEval' -v ./app
 else
   step eval-quick '^(ok|FAIL)' env VOXTNEW_EVAL=1 VOXTNEW_EVAL_QUICK=1 VOXTNEW_EVAL_OUT="$OUT/eval" \
-    go test -count=1 -timeout 1h -run 'TestEval' -v .
+    go test -count=1 -timeout 1h -run 'TestEval' -v ./app
 fi
 
 # The app, with the runtime inside (APFS clones: no copy on disk).
@@ -133,11 +133,13 @@ smoke() {
   mkdir -p "$dir/data"
   # The app's own processes, not the environment's; a family directory of
   # its own (the real one is not written), with an APFS clone of the model
-  # library: --smoke does not bring the models over from the Hugging Face
-  # cache as a first start does, so a new family would have none.
+  # library where the app looks for it, "SGLang Omni/models" beside the
+  # family directory (internal/models HubIn): --smoke does not bring the
+  # models over from the Hugging Face cache as a first start does, so a new
+  # family would have none.
   local hub
   hub="$(dirname "$(dirname "$(dirname "$(snap asr.fast)")")")"
-  mkdir -p "$dir/ActNow/models" && cp -Rc "$hub" "$dir/ActNow/models/hub" || { echo "smoke: FAIL cloning the model library $hub"; return 1; }
+  mkdir -p "$dir/SGLang Omni" && cp -Rc "$hub" "$dir/SGLang Omni/models" || { echo "smoke: FAIL cloning the model library $hub"; return 1; }
   env -u VOXTNEW_HELPER -u VOXTNEW_OMNI_RUNTIME \
     ACTNOW_FAMILY_DIR="$dir/ActNow" VOXTNEW_SMOKE_MODELS=asr.fast \
     "$ROOT/build/darwin-arm64/Voxt.app/Contents/MacOS/Voxt" --smoke "$dir" &

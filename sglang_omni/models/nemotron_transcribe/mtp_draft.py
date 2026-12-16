@@ -109,5 +109,18 @@ class NemotronTranscribeMTPDraft(NemotronHForCausalLMMTP):
             layout=f"{self.config.mtp_hybrid_override_pattern}, {num_experts} experts",
         )
 
+    def set_embed_and_head(self, embed: torch.Tensor, head: torch.Tensor) -> None:
+        """Take the target's embedding and head, and free the draft's own on the device that holds them."""
+        del self.model.embed_tokens.weight
+        del self.lm_head.weight
+        self.model.embed_tokens.weight = embed
+        self.lm_head.weight = head
+        if embed.device.type != "cpu":
+            device_module = torch.get_device_module(embed.device)
+            device_module.empty_cache()
+            device_module.synchronize()
+        else:
+            pass
+
 
 EntryClass = NemotronTranscribeMTPDraft

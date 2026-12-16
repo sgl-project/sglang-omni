@@ -126,15 +126,28 @@ class SessionNegotiation:
 
     def validate_audio(self, candidate: SessionConfiguration) -> None:
         audio = candidate.get("audio", {})
-        for direction in ("input", "output"):
+        for direction, pcm_channel_counts in (
+            ("input", self.capabilities.input_channels),
+            ("output", self.capabilities.output_channels),
+        ):
             audio_format = audio.get(direction, {}).get("format")
-            if audio_format is not None and (
-                audio_format not in self.capabilities.supported_audio_formats(direction)
-            ):
+            if audio_format is None:
+                pass
+            elif {
+                key: value for key, value in audio_format.items() if key != "channels"
+            } not in self.capabilities.supported_audio_formats(direction):
                 raise ProtocolError(
                     "invalid_request",
                     "unsupported audio format or sample rate",
                     f"session.audio.{direction}.format",
+                )
+            elif audio_format.get("channels", 1) not in (
+                pcm_channel_counts if audio_format["type"] == "audio/pcm" else (1,)
+            ):
+                raise ProtocolError(
+                    "not_applicable",
+                    f"{audio_format['channels']}-channel {direction} audio is unavailable",
+                    f"session.audio.{direction}.format.channels",
                 )
             else:
                 pass

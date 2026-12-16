@@ -492,7 +492,9 @@ def test_g711_output_streams_and_resets_at_each_reply(
         reply=[
             ResponseStarted("first"),
             AudioDelta("first", "item_1", first_pcm),
-            AudioDelta("first", "item_1", second_pcm),
+            # note (Cole): The next decimation position is beyond this one-sample chunk.
+            AudioDelta("first", "item_1", second_pcm[:2]),
+            AudioDelta("first", "item_1", second_pcm[2:]),
             AudioFinished("first", "item_1"),
             ResponseFinished("first", "item_1", "", True, "completed", "stop"),
             ResponseStarted("second"),

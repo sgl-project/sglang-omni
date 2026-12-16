@@ -148,6 +148,10 @@ class SharedRealtimeSession:
                         else:
                             pass
                         audio_payload = encoder.encode(event.pcm)
+                        if not audio_payload:
+                            continue
+                        else:
+                            pass
                     else:
                         pass
                 elif isinstance(event, (AudioFinished, ResponseFinished)):
