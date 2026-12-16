@@ -215,6 +215,7 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	}
 	ready := draft.Ready && strings.TrimSpace(local.draft) != ""
 	field := ui.TextArea(c.Key("draft"), &local.draft).Label(i18n.T("Task")).Placeholder(placeholder).Lines(2, 8).Disabled(draft.Sending)
+	field.OnChange(actions.clearEmptyTaskDraft)
 	field.OnTextKey(func(key ui.TextKey) bool {
 		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
 			return false

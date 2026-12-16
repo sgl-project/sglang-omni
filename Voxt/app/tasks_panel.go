@@ -265,11 +265,6 @@ func (a *app) panelTaskKey() bool {
 	return true
 }
 
-func (a *app) panelShowTask(id string) {
-	a.panel.current, a.panel.open = id, true
-	a.syncTaskPanel()
-}
-
 // panelFocused: a click on the panel gave it the keyboard (rule 1), or
 // one elsewhere took it.
 func (a *app) panelFocused(on bool) {

@@ -49,6 +49,7 @@ type tasksViewState struct {
 
 // taskDraftViewState is the draft, as the page and the panel show it.
 type taskDraftViewState struct {
+	NewDraft    bool            `json:"new_draft,omitempty"`
 	LiveText    string          `json:"-"`
 	Voice       *cardVoiceState `json:"-"`
 	Recognizing bool            `json:"-"`
@@ -82,6 +83,7 @@ type tasksViewStateInput struct {
 	Problems                      []string // of the shortcut
 	// The draft, the task it is for, and the selected text that goes along.
 	Draft, To string
+	NewDraft  bool
 	Selection taskSelection
 	// Query is the search, Limit how many tasks of Days show (0:
 	// tasksBatch). Opened are the tasks the user opened or closed; one
@@ -170,7 +172,7 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 
 // buildTaskDraft is the draft with what goes along and what is in its way.
 func buildTaskDraft(translator *i18n.Translator, in tasksViewStateInput) taskDraftViewState {
-	state := taskDraftViewState{To: in.To, Blocks: taskBlocks(translator, in), Problem: in.Problem, Sending: in.Sending}
+	state := taskDraftViewState{NewDraft: in.NewDraft, To: in.To, Blocks: taskBlocks(translator, in), Problem: in.Problem, Sending: in.Sending}
 	state.Ready = len(state.Blocks) == 0 && !in.Sending && strings.TrimSpace(in.Draft) != ""
 	if excerpt := noteExcerpt(oneLine(plainText(in.Selection.Text))); excerpt != "" {
 		state.Selection = translator.T("With the selected text: “%s”", excerpt)

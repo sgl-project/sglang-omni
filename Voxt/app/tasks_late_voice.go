@@ -39,13 +39,20 @@ func (d *waitingTaskDraft) appendSpeech(text, selection string, target proto.App
 // Keep late recognition with the task selected at the start of recording.
 // Another task may be open even when its editor is still empty.
 func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field string) bool {
-	if to == "" || to == a.tasks.to {
+	if to == a.tasks.to {
 		return false
+	}
+	if to == "" {
+		a.parkTaskSpeech(&a.tasks.newDraft, text, selection, target, field)
+		return true
 	}
 	item := a.task(to)
 	if item == nil {
-		// A first send can still be starting. Never recreate a removed task.
-		return to != a.tasks.sendingTo
+		if to == a.tasks.sendingTo {
+			return false // A first send can still be starting.
+		}
+		a.showNotice(sessionNotice{text: i18n.T("The task was deleted. Your speech was not added."), warn: true})
+		return true
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
 	if a.tasks.to == "" && (draft == "" || draft == a.tasks.sendingDraft) {
@@ -55,39 +62,64 @@ func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field
 		}
 		return false
 	}
-	if item.waitingDraft == nil {
-		item.waitingDraft = &waitingTaskDraft{}
-	}
-	item.waitingDraft.appendSpeech(text, selection, target, field)
-	a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true})
+	a.parkTaskSpeech(&item.waitingDraft, text, selection, target, field)
 	return true
 }
 
-// Switching between tasks must not take the current editor's
-// words or its insertion target along. An explicit Make it a new task
-// still moves the displayed words, as before.
-func (a *app) switchTaskDraft(id string) bool {
-	if id == "" || id == a.tasks.to {
+func (a *app) parkTaskSpeech(slot **waitingTaskDraft, text, selection string, target proto.App, field string) {
+	if *slot == nil {
+		*slot = &waitingTaskDraft{}
+	}
+	(*slot).appendSpeech(text, selection, target, field)
+	a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true})
+}
+
+func (a *app) clearEmptyTaskDraft() {
+	if strings.TrimSpace(a.tasksUI.draft) == "" {
+		a.showTaskDraft(waitingTaskDraft{})
+	}
+}
+
+func (a *app) reviewNewTask() {
+	if a.tasks.newDraft == nil || a.tasks.sending || !a.parkTaskDraft() {
+		return
+	}
+	a.showTaskDraft(*a.tasks.newDraft)
+	a.tasks.newDraft = nil
+	a.tasks.to, a.tasks.problem, a.tasksUI.focusDraft = "", nil, true
+}
+
+func (a *app) parkTaskDraft() bool {
+	a.clearEmptyTaskDraft()
+	if a.tasksUI.draft == "" {
 		return true
 	}
+	previous := a.task(a.tasks.to)
+	if previous == nil {
+		a.showNotice(sessionNotice{text: i18n.T("Send or clear the current draft first."), info: true})
+		return false
+	}
+	current := a.currentTaskDraft()
+	previous.waitingDraft = &current
+	return true
+}
+
+// Only an explicit Make it a new task moves the current words to a new task.
+func (a *app) switchTaskDraft(id string) bool {
+	if id == a.tasks.to {
+		return true
+	}
+	a.clearEmptyTaskDraft()
 	item := a.task(id)
 	if item == nil {
 		return true
 	}
-	previous := a.task(a.tasks.to)
-	if item.waitingDraft == nil && previous == nil {
+	// A follow-up can be redirected while the first task is still starting.
+	if a.tasks.sending && a.task(a.tasks.to) == nil && item.waitingDraft == nil {
 		return true
 	}
-	if a.tasks.sending {
+	if a.tasks.sending || !a.parkTaskDraft() {
 		return false
-	}
-	current := a.currentTaskDraft()
-	if strings.TrimSpace(current.text) != "" || current.selection.Text != "" || current.spoken {
-		if previous == nil {
-			a.showNotice(sessionNotice{text: i18n.T("Send or clear the current draft first."), info: true})
-			return false
-		}
-		previous.waitingDraft = &current
 	}
 	var next waitingTaskDraft
 	if item.waitingDraft != nil {

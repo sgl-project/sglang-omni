@@ -110,3 +110,45 @@ func TestTaskSessionsIsolateEditors(t *testing.T) {
 		t.Fatal("task must still work without the session strip")
 	}
 }
+
+func TestTaskClearedSpeechSwitch(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setSessionsOn(true)
+	first := r.begin("first")
+	second := r.begin("second")
+	a.talkToTask("")
+	a.taskSpoken("discard", "private", panelNotes, "field", "")
+	a.tasksUI.draft = "  "
+	a.sessionShortcut(len(a.sessions()), false)
+	if a.panel.current != first.id || a.currentTaskDraft() != (waitingTaskDraft{}) {
+		t.Fatal("cleared new task blocked the numbered shortcut or retained context")
+	}
+	r.speak("also discard")
+	a.tasksUI.draft = ""
+	a.sessionShortcut(len(a.sessions())+1, false)
+	if a.panel.current != second.id || first.waitingDraft != nil || a.currentTaskDraft() != (waitingTaskDraft{}) {
+		t.Fatal("cleared follow-up became a parked draft")
+	}
+}
+
+func TestTaskTabsKeepDraft(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setSessionsOn(false)
+	first := r.begin("first")
+	second := r.begin("second")
+	a.talkToTask(first.id)
+	r.speak("only for first")
+	draft := a.currentTaskDraft()
+	click(t, r.tt, "second")
+	a.taskKeyPressed()
+	if a.tasks.heardFor != second.id || a.currentTaskDraft() != (waitingTaskDraft{}) {
+		t.Fatal("tab still targets the previous task")
+	}
+	frames(r.tt)
+	click(t, r.tt, "first")
+	if a.tasks.to != first.id || !a.panel.draft || a.currentTaskDraft() != draft {
+		t.Fatal("switching back lost the draft")
+	}
+}

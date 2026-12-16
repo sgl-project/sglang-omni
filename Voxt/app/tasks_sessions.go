@@ -2,7 +2,6 @@ package main
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -71,8 +70,14 @@ func (a *app) sessionShortcut(n int, next bool) {
 }
 
 func (a *app) switchTaskSession(id string) {
+	if a.prefs.Features.SessionsOn && !a.tasks.sending {
+		a.panelShowTask(id)
+	}
+}
+
+func (a *app) panelShowTask(id string) {
 	p := &a.panel
-	if !a.prefs.Features.SessionsOn || !a.prefs.Features.TasksOn || a.sess.State.Live() || a.tasks.sending || a.answer.inserting || a.renaming {
+	if !a.prefs.Features.TasksOn || a.sess.State.Live() || a.answer.inserting || a.renaming {
 		return
 	}
 	if id == "" {
@@ -82,26 +87,18 @@ func (a *app) switchTaskSession(id string) {
 	} else if !slices.Contains(p.ids, id) || a.task(id) == nil {
 		return
 	}
-	if id != a.tasks.to && (strings.TrimSpace(a.tasksUI.draft) != "" || a.tasks.selection.Text != "" || a.tasks.spoken) {
-		// An unsubmitted first task has no owner to park its text on.
-		previous := a.task(a.tasks.to)
-		if previous == nil {
-			a.showNotice(sessionNotice{text: i18n.T("Send or clear the current draft first."), info: true})
-			return
+	if !a.tasks.sending && !a.switchTaskDraft(id) {
+		return
+	}
+	draft := p.draft && a.tasks.to == id || !a.tasks.sending && a.tasksUI.draft != ""
+	if !a.tasks.sending {
+		if id != a.tasks.to {
+			a.tasks.problem = nil
 		}
-		draft := a.currentTaskDraft()
-		previous.waitingDraft = &draft
-		a.showTaskDraft(waitingTaskDraft{})
 		a.tasks.to = ""
-	}
-	draft := p.draft && a.tasks.to == id
-	if item := a.task(id); item != nil && item.waitingDraft != nil {
-		a.showTaskDraft(*item.waitingDraft)
-		a.tasks.to, item.waitingDraft = id, nil
-		draft = true
-	}
-	if !draft && a.tasksUI.draft == "" {
-		a.tasks.to = ""
+		if draft {
+			a.tasks.to = id
+		}
 	}
 	p.seq++
 	p.selected, p.open, p.pinned, p.keyed = true, true, true, true

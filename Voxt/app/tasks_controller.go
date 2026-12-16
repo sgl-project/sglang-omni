@@ -143,6 +143,7 @@ type tasksModel struct {
 	// The draft: to is the task it goes to ("": a new one); selection the
 	// text that goes along; target the app it was last spoken in, where
 	// Insert puts the answer.
+	newDraft  *waitingTaskDraft // New-task speech that arrived while editing a follow-up.
 	to        string
 	selection taskSelection
 	target    proto.App
@@ -261,7 +262,6 @@ func (a *app) tasksDir() string {
 // must be there.
 func (a *app) ownTasksDir() string { return filepath.Join(a.homeDir, "Voxt Tasks") }
 
-// dropTaskSelection takes the selected text out of the draft.
 func (a *app) dropTaskSelection() { a.tasks.selection = taskSelection{} }
 
 // insertTaskAnswer puts what a task's answer gives where the user was
@@ -550,7 +550,7 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem,
 		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
-		Draft: a.tasksUI.draft, To: a.tasks.to, Selection: a.tasks.selection,
+		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,
 		Now: now,
 	}
 	if input.To != "" && a.task(input.To) == nil {

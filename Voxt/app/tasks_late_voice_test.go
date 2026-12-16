@@ -145,3 +145,33 @@ func TestTaskReviewLateDraft(t *testing.T) {
 		t.Fatalf("wrong delivery A=%+v B=%+v", left, right)
 	}
 }
+
+func TestTaskLateNewSpeech(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "existing")
+	a.talkToTask(item.id)
+	a.tasksUI.draft = "typed follow-up"
+	before := a.currentTaskDraft()
+	a.taskSpoken("new task", "private selection", panelNotes, "original", "")
+	if a.currentTaskDraft() != before || a.tasks.to != item.id {
+		t.Fatal("new speech overwrote the follow-up")
+	}
+	frames(tt)
+	click(t, tt, "Review new task")
+	if a.tasks.to != "" || a.tasksUI.draft != "new task" || a.tasks.field != "original" || a.tasks.selection.Text != "private selection" || item.waitingDraft == nil || *item.waitingDraft != before {
+		t.Fatal("did not keep both drafts")
+	}
+}
+
+func TestTaskSpeechAfterRemoval(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	item := r.begin("first")
+	answer(a, item, "done")
+	a.forgetTask(item)
+	a.notice = nil
+	a.taskSpoken("discard", "private", panelNotes, "field", item.id)
+	if a.notice == nil || !a.notice.warn || a.tasksUI.draft != "" {
+		t.Fatal("missing warning for speech after removal")
+	}
+}

@@ -14,6 +14,8 @@ import (
 // tasksActions is what the page and the task panel can do.
 type tasksActions interface {
 	// The draft.
+	reviewNewTask()
+	clearEmptyTaskDraft()
 	sendTask()
 	talkToTask(id string)
 	taskMicrophone()
@@ -89,6 +91,9 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 	ui.Scroll(c.Key("tasks-scroll")).Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(t, sp4)).Children(func() {
 			ui.Column(c.Key("tasks-top")).Gap(px(t, sp2)).Children(func() {
+				if state.NewDraft && linkButton(c.Key("review-new"), i18n.T("Review new task")).Disabled(state.Sending).Clicked() {
+					actions.reviewNewTask()
+				}
 				if state.To == "" { // else it is in that task's card
 					card(c.Key("task-composer")).Children(func() {
 						taskDraftField(c, &state.taskDraftViewState, i18n.T("What should it do?"), actions, local, func() {

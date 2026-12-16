@@ -1,4 +1,6 @@
 {
+  "Review new task": "查看新任务草稿",
+  "The task was deleted. Your speech was not added.": "任务已删除，本次语音未添加。",
   "Record": "录音",
   "Resume task": "继续执行",
   "Add instructions": "补充要求",
