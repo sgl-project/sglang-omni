@@ -313,8 +313,6 @@ def prepare_talker_draft(
     Returns the KV tokens each request reserves past its own for verify windows, and the
     copy, which the caller removes once the talker has loaded the draft.
     """
-    from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
-
     algorithm = SpeculativeAlgorithm.from_string(overrides["speculative_algorithm"])
     draft_model_path = overrides.get("speculative_draft_model_path")
     if not algorithm.is_dspark():

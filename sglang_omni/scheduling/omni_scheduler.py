@@ -597,7 +597,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.stop_requested: bool = False
         self.request_admission_lock = threading.RLock()
         self.prompt_cache_epoch = 0
-        from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
+        from sglang.srt.runtime_context import get_memory, get_schedule
 
         self.request_build_max_workers = max(1, int(request_build_max_workers))
         if self.request_build_max_workers > 1 and int(get_parallel().tp_size) > 1:
@@ -753,7 +753,7 @@ class OmniScheduler(Generic[RequestDataT]):
         self.enable_fpm = False
         self.enable_skip_finishing_decode = False
 
-        from sglang.srt.runtime_context import get_context, get_parallel
+        from sglang.srt.runtime_context import get_context
 
         if not get_parallel().pp_max_micro_batch_size:
             get_context().override(
@@ -1531,8 +1531,6 @@ class OmniScheduler(Generic[RequestDataT]):
         return attr
 
     def init_parallel_state(self, tp_worker: ModelWorker) -> None:
-        from sglang.srt.runtime_context import get_parallel
-
         self.attn_tp_rank = get_parallel().attn_tp_rank
         self.attn_tp_size = get_parallel().attn_tp_size
         self.attn_dp_rank = get_parallel().attn_dp_rank
@@ -3774,8 +3772,6 @@ class OmniScheduler(Generic[RequestDataT]):
     def build_sched_output(self, batch):
         """Wrap a ScheduleBatch into the SchedulerOutput the model runner
         expects. Shared by the sync and async (launch) paths."""
-        from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
-
         sched_reqs = [
             SchedulerRequest(
                 request_id=req.rid, data=req.omni_data
@@ -3888,8 +3884,6 @@ class OmniScheduler(Generic[RequestDataT]):
     def make_batch_result(mr_output: ModelRunnerOutput) -> GenerationBatchResult:
         # process_batch_result reads reporting tokens. The next-forward GPU
         # token rail is independently published through FutureMap.
-        from sglang.srt.managers.scheduler import GenerationBatchResult
-
         # Note (wenyao): reuse the runner-staged pinned host copy so the mixin's
         # .tolist() is host-only. The GPU FutureMap relay independently drives
         # the next-forward input chain under the upstream execution contract.
