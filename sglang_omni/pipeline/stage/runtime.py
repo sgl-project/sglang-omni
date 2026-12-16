@@ -80,6 +80,7 @@ from sglang_omni.scheduling.message import (
     StageScheduler,
     StreamBacklogLimitedScheduler,
     StreamConsumptionReportingScheduler,
+    StreamSentCallback,
 )
 from sglang_omni.scheduling.stream_backlog import StreamBacklogLimit
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutesError
@@ -1651,6 +1652,7 @@ class Stage:
                                     out.request_id,
                                     out.data,
                                     out.metadata,
+                                    on_sent=out.on_sent,
                                 )
                         elif out.type == "error":
                             await self.send_failure(out.request_id, str(out.data))
@@ -2653,6 +2655,7 @@ class Stage:
         request_id: str,
         data: object,
         metadata: dict[str, object] | None = None,
+        on_sent: StreamSentCallback | None = None,
     ) -> None:
         """Forward a terminal stage's stream chunk to the Coordinator."""
         if not self.is_terminal:
@@ -2712,6 +2715,10 @@ class Stage:
             },
         )
         await self.control_plane.send_stream(msg)
+        if on_sent is not None:
+            on_sent()
+        else:
+            pass
 
     async def send_failure(self, request_id: str, error: str) -> None:
         self.record_aborted_request_id(request_id)
