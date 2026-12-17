@@ -10,9 +10,10 @@ import (
 )
 
 // TestModelsPageMatchesCatalogue: with every model installed, the Local
-// models page lists each speech model of the catalogue once, under its
-// family, and shows a draft exactly for the speech models whose catalogue
-// entry names one. A draft that no speech model names could never be
+// models page lists each catalogue speech model once, under its family.
+// Neural Engine models are left out; Settings → Experimental lists them.
+// A draft shows exactly for the speech models whose catalogue entry names
+// one. A draft that no speech model names could never be
 // switched on, and a named draft missing from the catalogue would show an
 // empty row.
 func TestModelsPageMatchesCatalogue(t *testing.T) {
@@ -55,6 +56,12 @@ func TestModelsPageMatchesCatalogue(t *testing.T) {
 			continue
 		}
 		row, listed := rows[model.ID]
+		if model.NeuralEngine() { // listed in Settings → Experimental, not here
+			if listed {
+				t.Errorf("the page lists Neural Engine model %s", model.ID)
+			}
+			continue
+		}
 		if !listed {
 			t.Errorf("the page does not list %s", model.ID)
 			continue

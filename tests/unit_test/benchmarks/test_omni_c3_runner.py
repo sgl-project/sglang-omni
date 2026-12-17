@@ -6,15 +6,18 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 from pathlib import Path
 from types import TracebackType
 
 import aiohttp
+import numpy as np
 import pytest
+import soundfile
 from pydantic import JsonValue
 
 from benchmarks.eval.benchmark_omni_c3 import main as run_c3_cli
-from benchmarks.tasks.c3 import write_json_atomic
+from benchmarks.tasks.c3 import encode_audio_file_to_wav_base64, write_json_atomic
 from benchmarks.tasks.c3_prompts import C3_EVALUATION_TEMPLATES
 from tests.unit_test.fixtures.c3_fixtures import (
     build_pinned_synthetic_c3_dataset,
@@ -76,13 +79,38 @@ class FakeHttpSession:
             assert "REF_SENTINEL" not in str(json)
             messages = json["messages"]
             assert isinstance(messages, list)
-            if len(messages) == 5 and self.state.get("fail_turn_3"):
+            first_user = messages[0]
+            first_audio_b64 = ""
+            if isinstance(first_user, dict) and isinstance(
+                first_user.get("content"), list
+            ):
+                part = first_user["content"][0]
+                if isinstance(part, dict) and isinstance(part.get("input_audio"), dict):
+                    first_audio_b64 = str(part["input_audio"].get("data", ""))
+                else:
+                    pass
+            else:
+                pass
+            if (
+                self.state.get("poison_audio_b64")
+                and first_audio_b64 == self.state["poison_audio_b64"]
+            ):
+                return FakeHttpResponse(400, {"error": "deterministic bad sample"})
+            elif len(messages) == 5 and self.state.get("fail_turn_3"):
                 self.state["fail_turn_3"] = False
                 return FakeHttpResponse(400, {"error": "simulated failure"})
             else:
                 turn_number = (len(messages) + 1) // 2
                 prefix = str(self.state.get("reply_prefix", "Generated reply"))
-                text_reply = f"{prefix} #{call_index} round {turn_number}"
+                is_empty_sample = bool(self.state.get("empty_model_text")) or (
+                    bool(self.state.get("empty_audio_b64"))
+                    and first_audio_b64 == self.state["empty_audio_b64"]
+                )
+                text_reply = (
+                    "   "
+                    if is_empty_sample
+                    else f"{prefix} #{call_index} round {turn_number}"
+                )
                 message: dict[str, JsonValue] = {
                     "role": "assistant",
                     "content": text_reply,
@@ -117,15 +145,19 @@ class FakeHttpSession:
         elif "30002" in url and self.state.get("fail_judge_b"):
             return FakeHttpResponse(500, {"error": "judge B down"})
         else:
+            self.state["judge_call_count"] = (
+                int(self.state.get("judge_call_count", 0)) + 1
+            )
             judge_messages = json["messages"]
             assert isinstance(judge_messages, list)
             user_prompt = str(judge_messages[-1]["content"])
             assert "REF_SENTINEL" in user_prompt
-            verdict_text = (
-                "分析完成。\n**最终答案为：是。**"
-                if "最终答案" in user_prompt
-                else "Analysis complete.\n**The answer is: yes.**"
-            )
+            if self.state.get("unparseable_judge"):
+                verdict_text = "I am unsure and omit the required final marker."
+            elif "最终答案" in user_prompt:
+                verdict_text = "分析完成。\n**最终答案为：是。**"
+            else:
+                verdict_text = "Analysis complete.\n**The answer is: yes.**"
             return FakeHttpResponse(
                 200,
                 {
@@ -146,6 +178,7 @@ def install_fake_session(
     monkeypatch.setattr(
         "benchmarks.tasks.socialomni_protocol.RETRY_BACKOFF_BASE_SECONDS", 0.0
     )
+    monkeypatch.setattr("benchmarks.tasks.c3.RETRY_BACKOFF_BASE_SECONDS", 0.0)
 
     def build_session(
         *,
@@ -741,3 +774,249 @@ def test_c3_text_only_eos_finish_reason_accepted(
         )
         == 0
     )
+
+
+def test_c3_resume_warmup_avoids_deterministic_failed_and_empty_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ensure resume warmup skips both failed pending items and cached empty-text items."""
+    dataset_root = build_synthetic_c3_dataset(
+        tmp_path / "c3_warmup_resume", instances_with_audio_per_subtask=2
+    )
+    empty_path = dataset_root / "english/speech/ambiguity/phonological/pause/0.mp3"
+    poison_path = dataset_root / "english/speech/ambiguity/phonological/pause/1.mp3"
+    soundfile.write(
+        str(empty_path),
+        np.full(2400, 0.30, dtype=np.float32),
+        24000,
+        format="MP3",
+    )
+    soundfile.write(
+        str(poison_path),
+        np.full(2400, -0.25, dtype=np.float32),
+        24000,
+        format="MP3",
+    )
+    empty_b64 = encode_audio_file_to_wav_base64(empty_path)
+    poison_b64 = encode_audio_file_to_wav_base64(poison_path)
+
+    state: dict[str, JsonValue] = {
+        "model_payloads": [],
+        "poison_audio_b64": poison_b64,
+        "fail_turn_3": True,
+    }
+    install_fake_session(monkeypatch, state)
+    output_dir = tmp_path / "warmup_resume_out"
+    gen_args = [
+        f"--dataset-root={dataset_root}",
+        f"--output-dir={output_dir}",
+        "--allow-unverified-dataset",
+        "--phase=generate",
+        "--subtasks=en/phonological_pause,zh/multiturn",
+        "--max-samples-per-subtask=2",
+        "--model=m1",
+        "--base-url=http://127.0.0.1:8000",
+        "--warmup=1",
+        "--max-concurrency=1",
+        "--disable-tqdm",
+    ]
+    assert run_c3_cli(gen_args) == 1
+    state["empty_audio_b64"] = empty_b64
+    predictions_first = json.loads(
+        (output_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    predictions_first["en/phonological_pause/0"]["assistant_turns"] = [""]
+    predictions_first["en/phonological_pause/0"]["final_answer"] = ""
+    predictions_first["en/phonological_pause/0"]["empty_assistant_turns"] = 1
+    predictions_first["en/phonological_pause/0"]["prediction_sha256"] = hashlib.sha256(
+        b'[""]'
+    ).hexdigest()
+    write_json_atomic(output_dir / "predictions.json", predictions_first)
+
+    assert run_c3_cli(gen_args) == 1
+    predictions_second = json.loads(
+        (output_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    failures_second = json.loads(
+        (output_dir / "inference_failures.json").read_text(encoding="utf-8")
+    )
+    assert "zh/multiturn/0" in predictions_second
+    assert set(failures_second) == {"en/phonological_pause/1"}
+
+
+def test_c3_empty_model_text_scored_wrong_without_judge_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry empty automated model text 3 times, then score directly as wrong without calling LLM judges."""
+    dataset_root = build_synthetic_c3_dataset(
+        tmp_path / "c3_empty_only", instances_with_audio_per_subtask=1
+    )
+    state: dict[str, JsonValue] = {
+        "model_payloads": [],
+        "model_call_count": 0,
+        "judge_call_count": 0,
+        "empty_model_text": True,
+        "unparseable_judge": False,
+    }
+    install_fake_session(monkeypatch, state)
+    judge_config = tmp_path / "judge_ok.json"
+    write_json_atomic(
+        judge_config,
+        {
+            "judges": [
+                {
+                    "name": "primary_judge",
+                    "model": "qwen3.8-27b",
+                    "base_url": "http://127.0.0.1:30001/v1",
+                    "max_concurrency": 1,
+                }
+            ]
+        },
+    )
+    output_dir = tmp_path / "empty_only_out"
+    base_args = [
+        f"--dataset-root={dataset_root}",
+        f"--output-dir={output_dir}",
+        "--allow-unverified-dataset",
+        "--subtasks=en/phonological_pause",
+        "--max-samples-per-subtask=1",
+        "--disable-tqdm",
+    ]
+    assert (
+        run_c3_cli(
+            [
+                *base_args,
+                "--model=m1",
+                "--base-url=http://127.0.0.1:8000",
+                "--warmup=0",
+                f"--judge-config={judge_config}",
+            ]
+        )
+        == 0
+    )
+    assert int(state["model_call_count"]) == 3
+    assert int(state["judge_call_count"]) == 0
+    assert run_c3_cli([*base_args, "--phase=score"]) == 0
+    summary = json.loads((output_dir / "c3_results.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "complete"
+    assert summary["empty_model_instances"] == 1
+    assert summary["unparseable_judgments"] == 0
+    assert summary["results"]["en"]["phenomena"]["phonological"]["mean_accuracy"] == 0.0
+
+
+def test_c3_unparseable_judge_verdict_counted_as_wrong_after_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry unparseable STOP judge output 3 times, then score as wrong and report counts."""
+    dataset_root = build_synthetic_c3_dataset(
+        tmp_path / "c3_unparseable_only", instances_with_audio_per_subtask=1
+    )
+    state: dict[str, JsonValue] = {
+        "model_payloads": [],
+        "model_call_count": 0,
+        "judge_call_count": 0,
+        "empty_model_text": False,
+        "unparseable_judge": True,
+    }
+    install_fake_session(monkeypatch, state)
+    judge_config = tmp_path / "judge_unparseable.json"
+    write_json_atomic(
+        judge_config,
+        {
+            "judges": [
+                {
+                    "name": "primary_judge",
+                    "model": "qwen3.8-27b",
+                    "base_url": "http://127.0.0.1:30001/v1",
+                    "max_concurrency": 1,
+                }
+            ]
+        },
+    )
+    output_dir = tmp_path / "unparseable_only_out"
+    base_args = [
+        f"--dataset-root={dataset_root}",
+        f"--output-dir={output_dir}",
+        "--allow-unverified-dataset",
+        "--subtasks=en/phonological_pause",
+        "--max-samples-per-subtask=1",
+        "--disable-tqdm",
+    ]
+    assert (
+        run_c3_cli(
+            [
+                *base_args,
+                "--model=m1",
+                "--base-url=http://127.0.0.1:8000",
+                "--warmup=0",
+                f"--judge-config={judge_config}",
+            ]
+        )
+        == 0
+    )
+    assert int(state["model_call_count"]) == 1
+    assert int(state["judge_call_count"]) == 3
+    assert not (output_dir / "inference_failures.json").exists()
+    assert not (output_dir / "judge_failures.json").exists()
+
+    assert run_c3_cli([*base_args, "--phase=score"]) == 0
+    summary = json.loads((output_dir / "c3_results.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "complete"
+    assert summary["empty_model_instances"] == 0
+    assert summary["unparseable_judgments"] == 1
+    assert summary["unparseable_judgments_by_judge"] == {"primary_judge": 1}
+    assert summary["results"]["en"]["phenomena"]["phonological"]["mean_accuracy"] == 0.0
+
+
+def test_c3_resume_skips_warmup_when_all_cached_predictions_are_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Skip warmup with an info log on resume when every cached prediction has empty assistant turns."""
+    dataset_root = build_synthetic_c3_dataset(
+        tmp_path / "c3_all_empty_resume", instances_with_audio_per_subtask=2
+    )
+    empty_path = dataset_root / "english/speech/ambiguity/phonological/pause/0.mp3"
+    soundfile.write(
+        str(empty_path),
+        np.full(2400, 0.30, dtype=np.float32),
+        24000,
+        format="MP3",
+    )
+    empty_b64 = encode_audio_file_to_wav_base64(empty_path)
+
+    state: dict[str, JsonValue] = {
+        "model_payloads": [],
+        "model_call_count": 0,
+        "empty_audio_b64": empty_b64,
+        "fail_turn_3": True,
+    }
+    install_fake_session(monkeypatch, state)
+    output_dir = tmp_path / "all_empty_resume_out"
+    gen_args = [
+        f"--dataset-root={dataset_root}",
+        f"--output-dir={output_dir}",
+        "--allow-unverified-dataset",
+        "--phase=generate",
+        "--subtasks=en/phonological_pause,zh/multiturn",
+        "--max-samples-per-subtask=1",
+        "--model=m1",
+        "--base-url=http://127.0.0.1:8000",
+        "--max-concurrency=1",
+        "--disable-tqdm",
+    ]
+    assert run_c3_cli([*gen_args, "--warmup=0"]) == 1
+    assert set(
+        json.loads((output_dir / "predictions.json").read_text(encoding="utf-8"))
+    ) == {"en/phonological_pause/0"}
+
+    state["model_call_count"] = 0
+    caplog.set_level(logging.INFO, logger="benchmarks.tasks.c3")
+    assert run_c3_cli([*gen_args, "--warmup=1"]) == 0
+    assert "Skipping C3 resume warmup" in caplog.text
+    assert int(state["model_call_count"]) == 3
+    predictions_after = json.loads(
+        (output_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert set(predictions_after) == {"en/phonological_pause/0", "zh/multiturn/0"}

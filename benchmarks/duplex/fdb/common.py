@@ -179,8 +179,10 @@ class Settings:
         cache_root = self.fdb_work / "cache" / f"gpu-{self.gpu}"
         assignments = {
             "SGLANG_CACHE_DIR": cache_root / "sglang",
+            "SGLANG_JIT_CACHE_DIR": cache_root / "sglang" / "jit",
             "TRITON_CACHE_DIR": cache_root / "triton",
             "TORCHINDUCTOR_CACHE_DIR": cache_root / "inductor",
+            "FLASHINFER_WORKSPACE_BASE": cache_root / "sglang",
             "CUDA_CACHE_PATH": cache_root / "nv",
             "HF_MODULES_CACHE": cache_root / "hf-modules",
             "NEMO_CACHE_DIR": cache_root / "nemo",
@@ -228,7 +230,7 @@ def session_timeout(name: str, default: str) -> str:
 
 
 def visible_devices() -> tuple[str, ...]:
-    """The GPU indices ``CUDA_VISIBLE_DEVICES`` lists, which must be set."""
+    """The GPU indices CUDA_VISIBLE_DEVICES lists, which must be set."""
     visible = os.environ["CUDA_VISIBLE_DEVICES"].strip()
     if not visible:
         raise SystemExit("ERROR: CUDA_VISIBLE_DEVICES is empty.")
@@ -251,9 +253,9 @@ def resolve_visible_gpu() -> str:
     """The job GPU: it runs generate's one model server unless --gpus lists
     more, runs asr and judge, and names the ports and caches.
 
-    ``CUDA_VISIBLE_DEVICES`` wins, so each terminal can export its own
-    indices; the job GPU is the first one. ``GPU`` is used only when
-    ``CUDA_VISIBLE_DEVICES`` is unset.
+    CUDA_VISIBLE_DEVICES wins, so each terminal can export its own
+    indices; the job GPU is the first one. GPU is used only when
+    CUDA_VISIBLE_DEVICES is unset.
     """
     if "CUDA_VISIBLE_DEVICES" in os.environ:
         gpu = visible_devices()[0]
@@ -277,7 +279,7 @@ def resolve_visible_gpu() -> str:
 
 
 def derived_port(env_name: str, base_port: int, gpu: str) -> int:
-    """An explicit port, or ``base_port + 10 * gpu`` when the variable is unset."""
+    """An explicit port, or base_port + 10 * gpu when the variable is unset."""
     raw = os.environ.get(env_name)
     if raw:
         return int(raw)

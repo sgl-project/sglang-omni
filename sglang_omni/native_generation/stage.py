@@ -373,7 +373,7 @@ class NativeGenerationScheduler(SimpleScheduler):
         cancellation_mode: str | None = None,
         inline_media: bool = False,
     ):
-        """``cancellation_mode`` is "plugin" when the Omni plugin runs in the
+        """cancellation_mode is "plugin" when the Omni plugin runs in the
         native worker, else None."""
         self.generator = generator
         self.output_dir = output_dir
@@ -546,7 +546,7 @@ class NativeGenerationScheduler(SimpleScheduler):
         every request of this stage uses. Native fails open without explicit
         warmup resolutions, the only case this runs in, so a failed warmup is
         logged and startup continues, while a worker exit fails the start. The
-        warmup image goes to a directory inside ``directory`` (the temporary
+        warmup image goes to a directory inside directory (the temporary
         directory by default) removed afterwards, because native writes it to
         a new temporary directory it never removes when input_save_path is
         None.

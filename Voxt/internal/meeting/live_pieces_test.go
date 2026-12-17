@@ -49,7 +49,7 @@ func TestTrackPiecesReachTheMeeting(t *testing.T) {
 	l := m.startLivePieces("m1", ModeRecording)
 	m.cfg.livePieces = l
 	ctx := context.Background()
-	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job")
+	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestPieceEchoDropped(t *testing.T) {
 	l := m.startLivePieces("m1", ModeRecording)
 	m.cfg.livePieces = l
 	ctx := context.Background()
-	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job")
+	tr, err := m.newTrackTranscriber(ctx, SourceMic, "job", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

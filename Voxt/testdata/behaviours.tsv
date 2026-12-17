@@ -87,6 +87,8 @@ Notes	L	TestSessionNote	none
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none
+Presentation captions	L	TestPresentationStartsWithCaptions	Check the microphone, model quality and projector in docs/manual-test.md
+Presentation captions	L	TestPresentationDoesNotExposeDrafts	none
 Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
@@ -116,6 +118,7 @@ Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessR
 Local speech models	L	TestKeepIdle	none
 Local speech models	L	TestModelsPageMatchesCatalogue	none
 Local speech models	L	TestModelsMemory	none
+Local speech models	L	TestModelsViewStateNoRuntime	none
 Local speech models	M	TestMacE2EOmni	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechUpload	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechStreaming	none
@@ -203,6 +206,8 @@ Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
 Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
 Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
 Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Storage export privacy notice in both languages	L	TestStorageLibraryExportNotice	none
+Settings transfer controls, conflict review and stopping sync	L	TestSettingsTransferPanel	Native file pickers need a desktop
 Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
 Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
 Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none
@@ -221,3 +226,21 @@ Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSR
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
+Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
+Encrypted Rewrite prompt export and read-only comparison	L	TestSettingsCLIRewrite	none
+Apply or undo a reviewed Rewrite prompt	L	TestSettingsCLIReviewedWrite	none
+Selective settings import, preview and local undo	L	TestSettingsTransferReview	Native file pickers require a desktop
+Encrypted settings exchange between clients	L	TestSettingsTransferClientExchange	none
+Separate confirmation for legacy unencrypted settings	L	TestSettingsTransferExplicitUnencryptedImport	none
+Folder sync, device selection and conflict review	L	TestSettingsTransferPeerCycle	A live cloud provider is checked separately
+Restart and removal of a saved sync password	L	TestSettingsTransferAuto	none
+Failed preference writes and password removal when disabling sync	L	TestSettingsTransferStopFailures	none
+Locked credential store leaves both sides unchanged	L	TestSettingsTransferLockedStore	none
+Storage operations and sync exclude each other	L	TestSettingsTransferStorageInterlock	none
+Shared folder and local library stay separate	L	TestSyncSeparationSurvivesStorageMoves	none
+Provider addresses cannot inherit existing credentials	L	TestGuardProviderUntilCommit	none
+Dictionary edits across named and legacy profiles	L	TestOlderDictionaryChoiceAndView	none
+Offline migration with an encrypted preview and rollback	L	TestCLIReviewEncryptedAndRollback	none
+Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSourceUntilLocalEdit	none
+Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
+Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host

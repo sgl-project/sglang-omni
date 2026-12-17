@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Process-level replicas.
 
-A logical Process with ``num_replicas = N`` is copied whole: every member stage
+A logical Process with num_replicas = N is copied whole: every member stage
 gets N instances, and instances with the same index form one complete Process
 replica. Expansion runs after the logical Process plan is compiled, so it never
 changes Process membership.
 
 Model code, route hooks, and placement policies keep referring to the logical
-stage name; the runtime resolves ``(logical name, request binding) -> instance``
+stage name; the runtime resolves (logical name, request binding) -> instance
 at every send site. Bindings are chosen once per replicated Process at
 admission, projected onto that Process's member stages, and propagated on the
 message envelope.
@@ -157,9 +157,9 @@ def expand_replica_stages(
     """Expand replicated logical Processes into per-replica instance stages.
 
     Every member stage of a Process with N replicas is copied N times, and
-    copies sharing an index form one complete Process replica ``P@rN``. Instance
-    stages keep logical names in their wiring (``next``, ``stream_to``,
-    ``wait_for``, ``project_payload``); resolution to a concrete instance
+    copies sharing an index form one complete Process replica P@rN. Instance
+    stages keep logical names in their wiring (next, stream_to,
+    wait_for, project_payload); resolution to a concrete instance
     happens at send time from the request's bindings.
     """
     replicas: dict[str, tuple[str, ...]] = {}
@@ -254,7 +254,7 @@ def replica_stage_gpu(
 ) -> int | list[int] | None:
     """Return the device placement one replica of *stage_cfg* runs on.
 
-    ``replica_devices`` only covers GPU stages; a CPU stage in a mixed process
+    replica_devices only covers GPU stages; a CPU stage in a mixed process
     stays on the host.
     """
     if devices is None or stage_cfg.gpu is None:
@@ -276,7 +276,7 @@ def validate_device_assignment(
     """Fail fast on GPU ids outside this host's visible devices.
 
     Ids are indices into the launcher's visible devices, so the caller must
-    pass ``device_count`` from the launcher process. ``None`` skips the check
+    pass device_count from the launcher process. None skips the check
     when CUDA is unavailable or the device count is unknown.
     """
     if device_count is None:

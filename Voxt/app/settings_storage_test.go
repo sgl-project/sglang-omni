@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -121,10 +122,18 @@ func TestEraseStopsWhenRecordingsStay(t *testing.T) {
 	if err := h.Put(context.Background(), store.Entry{ID: "e1", Kind: store.KindTranscribe, CreatedAt: time.Now(), Result: "x", Audio: "e1.wav"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		recording, err := os.Open(filepath.Join(locked, "e1.wav"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { recording.Close() })
+	} else {
+		if err := os.Chmod(locked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	}
-	t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	relaunched := false
 	old := appRelaunch
 	appRelaunch = func() { relaunched = true }
@@ -257,7 +266,7 @@ func TestModelFolderBringsOtherLibraries(t *testing.T) {
 func TestTimeMachineSwitch(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/storage")
-	frames(tt)
+	scrollSettingsToText(tt, "Back up models with Time Machine")
 	if a.fam.Backup() {
 		t.Fatal("Time Machine is on by default")
 	}
