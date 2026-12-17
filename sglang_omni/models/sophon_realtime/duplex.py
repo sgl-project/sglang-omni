@@ -18,10 +18,10 @@ from sglang_omni.models.sophon_realtime.duplex_config import (
     TurnEvidence,
 )
 from sglang_omni.models.sophon_realtime.history import (
-    Exchange,
+    History,
     OpenReply,
     conversation,
-    heard,
+    resumes,
 )
 from sglang_omni.models.sophon_realtime.policy_config import SYSTEM_PROMPTS
 from sglang_omni.models.sophon_realtime.session_audio import (
@@ -29,11 +29,8 @@ from sglang_omni.models.sophon_realtime.session_audio import (
     INPUT_SAMPLE_RATE_HZ,
     SPEECH_SAMPLE_RATE_HZ,
     EnergyVad,
-    speech_to_input_rate,
-    trim_lead,
 )
-from sglang_omni.models.sophon_realtime.speaker import ReplyLink
-from sglang_omni.models.sophon_realtime.spoken_text import speakable_text
+from sglang_omni.models.sophon_realtime.speaker import ReplyLink, StreamedReply
 from sglang_omni.models.sophon_realtime.turn_question import (
     IDLE,
     SPEAKING,
@@ -43,14 +40,21 @@ from sglang_omni.models.sophon_realtime.turn_question import (
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    PlaybackControl,
     ResponseFinished,
     ResponseStarted,
     ResponseStatus,
+    SpeechStarted,
     TextDelta,
     TextFinished,
 )
 from sglang_omni.serve.realtime.schema import SessionConfiguration
-from sglang_omni.serve.realtime.types import InteractionAdapter, OutputSink, Unit
+from sglang_omni.serve.realtime.types import (
+    InteractionAdapter,
+    OutputSink,
+    PlaybackControlSink,
+    Unit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +83,9 @@ class SophonDuplexAdapter(InteractionAdapter):
         self.backend = backend
         self.options = options
         self.emit: OutputSink | None = None
+        self.playback_control: PlaybackControlSink | None = None
+        # The units, a client cancel and a truncate change the reply one at a time.
+        self.lock = asyncio.Lock()
         self.session_id = ""
         self.system_prompt = ""
         self.voice: str | None = None
@@ -101,7 +108,7 @@ class SophonDuplexAdapter(InteractionAdapter):
         self.is_voice_heard = False
         self.heard_voice_ms = 0.0
         self.input_ms = 0.0
-        self.history: list[Exchange] = []
+        self.history = History()
         self.link = ReplyLink()
         self.reply: OpenReply | None = None
         self.reply_task: asyncio.Task[None] | None = None
@@ -109,9 +116,10 @@ class SophonDuplexAdapter(InteractionAdapter):
         # Input time at which the open reply's audio, played in real time, ends
         self.playback_end_ms = 0.0
         self.first_audio_ms: float | None = None
-        self.last_reply: OpenReply | None = None
-        self.last_said = ""
         self.turns = 0
+
+    def set_playback_control_sink(self, sink: PlaybackControlSink | None) -> None:
+        self.playback_control = sink
 
     @property
     def language(self) -> str:
@@ -135,22 +143,27 @@ class SophonDuplexAdapter(InteractionAdapter):
         self.top_p = float(sampling.get("top_p", self.top_p))
 
     async def process(self, unit: Unit) -> int:
+        async with self.lock:
+            await self.listen(unit)
+        return unit.real_samples
+
+    async def listen(self, unit: Unit) -> None:
         pcm = np.frombuffer(unit.pcm, dtype="<i2")[: unit.real_samples]
         samples = pcm.astype(np.float32) / 32768.0
         self.listened = np.concatenate([self.listened, samples])[
             -int(MAX_UTTERANCE_SECONDS * INPUT_SAMPLE_RATE_HZ) :
         ]
         self.input_ms += unit.real_samples * 1000 / INPUT_SAMPLE_RATE_HZ
-        if self.reply is not None and self.is_playing():
-            if await self.is_talked_over(samples):
-                logger.info(f"speech over the reply of turn {self.reply.turn} -> stop")
+        reply = self.reply
+        if reply is not None and self.is_playing():
+            if await self.is_talked_over(samples) and self.reply is reply:
+                logger.info(f"speech over the reply of turn {reply.turn} -> stop")
                 await self.stop_reply("cancelled", "turn_detected")
             else:
                 pass
         else:
             self.track_noise(samples)
             await self.judge()
-        return unit.real_samples
 
     def is_playing(self) -> bool:
         is_generating = self.reply_task is not None and not self.reply_task.done()
@@ -169,10 +182,29 @@ class SophonDuplexAdapter(InteractionAdapter):
             if window.size < MIN_WINDOW_SECONDS * INPUT_SAMPLE_RATE_HZ:
                 return False
             else:
-                probabilities = await self.backend.turn_probabilities(
-                    window, self.language, "", SPEAKING
+                probabilities = await self.ask(window, "", SPEAKING)
+                return probabilities is not None and self.stop_evidence.update(
+                    probabilities[STOP_AND_LISTEN]
                 )
-                return self.stop_evidence.update(probabilities[STOP_AND_LISTEN])
+
+    async def ask(
+        self, window: np.ndarray, assistant_said: str, state: str
+    ) -> list[float] | None:
+        """The action question; None when it failed, which the caller takes as "keep doing what you do", as the cascade policy does."""
+        try:
+            probabilities = await self.backend.turn_probabilities(
+                window, self.language, assistant_said, state
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning(f"action question failed: {error!r}")
+            return None
+        if len(probabilities) < 2:
+            logger.warning(f"action question gave {probabilities!r}")
+            return None
+        else:
+            return probabilities
 
     def heard_onset(self, samples: np.ndarray) -> bool:
         """The energy onset of the user's voice after a quiet frame: the stop rule until the model judges talk over its own speech."""
@@ -218,12 +250,26 @@ class SophonDuplexAdapter(InteractionAdapter):
                 end_ms = (
                     (start + FRAME_SAMPLES - samples.size) * 1000 / INPUT_SAMPLE_RATE_HZ
                 )
+                if self.is_new_utterance(self.input_ms + end_ms):
+                    # The voice before was a blip the silence after it already passed over.
+                    self.heard_voice_ms = 0.0
+                else:
+                    pass
                 self.last_voice_ms = self.input_ms + end_ms
                 self.is_voice_heard = True
                 self.heard_voice_ms += FRAME_MS
             else:
                 pass
         self.voiced_ms = 0.0
+
+    def is_new_utterance(self, voice_ms: float) -> bool:
+        """Whether voice at voice_ms follows a silence long enough to have ended the user's turn: fallback_s, or listen_s without a fallback."""
+        gap_s = (
+            self.options.fallback_s
+            if self.options.fallback_s > 0
+            else self.options.listen_s
+        )
+        return voice_ms - self.last_voice_ms >= gap_s * 1000
 
     async def judge(self) -> None:
         """Ask the model whether the user has finished, on the last window of what it heard."""
@@ -254,10 +300,11 @@ class SophonDuplexAdapter(InteractionAdapter):
         else:
             pass
         window = self.listened[-int(self.options.window_s * INPUT_SAMPLE_RATE_HZ) :]
-        probabilities = await self.backend.turn_probabilities(
-            window, self.language, self.last_said, IDLE
-        )
-        if self.evidence.update(probabilities[TAKE_TURN]):
+        probabilities = await self.ask(window, self.history.last_said, IDLE)
+        if probabilities is None:
+            # A failed question is a "wait": the silence goes on toward the fallback.
+            pass
+        elif self.evidence.update(probabilities[TAKE_TURN]):
             await self.start_reply()
         else:
             pass
@@ -284,7 +331,7 @@ class SophonDuplexAdapter(InteractionAdapter):
             messages=conversation(
                 self.system_prompt,
                 [],
-                self.history,
+                self.history.exchanges,
                 user,
                 self.options.assistant_audio,
             ),
@@ -310,33 +357,22 @@ class SophonDuplexAdapter(InteractionAdapter):
         assert self.emit is not None
         response_id = self.response_id(reply)
         item_id = response_id + "-item"
-        raw_text = ""
-        trimmed_samples = 0
-        is_started = False
-        audio_ms = 0.0
-        limit_samples = int(LEAD_TRIM_SECONDS * SPEECH_SAMPLE_RATE_HZ)
+        streamed = StreamedReply(
+            turn=reply.turn,
+            link=self.link,
+            lead_trim_samples=int(LEAD_TRIM_SECONDS * SPEECH_SAMPLE_RATE_HZ),
+        )
         try:
             async for piece in self.backend.speak(request, self.request_id):
                 if piece.text:
-                    raw_text += piece.text
-                    visible = speakable_text(raw_text, final=False)
-                    if len(visible) > len(reply.text):
-                        await self.emit(
-                            TextDelta(response_id, item_id, visible[len(reply.text) :])
-                        )
-                        reply.text = visible
+                    shown = streamed.add_text(piece.text)
+                    reply.text = streamed.shown
+                    if shown:
+                        await self.emit(TextDelta(response_id, item_id, shown))
                     else:
                         pass
-                    self.link.raw_text[reply.turn] = raw_text
                 elif piece.audio is not None:
-                    samples = piece.audio
-                    if not is_started:
-                        samples, trimmed_samples = trim_lead(
-                            samples, trimmed_samples, limit_samples
-                        )
-                        is_started = samples.size > 0
-                    else:
-                        pass
+                    samples = streamed.add_audio(piece.audio)
                     if samples.size == 0:
                         continue
                     else:
@@ -347,12 +383,8 @@ class SophonDuplexAdapter(InteractionAdapter):
                         pass
                     pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
                     await self.emit(AudioDelta(response_id, item_id, pcm.tobytes()))
-                    self.link.audio.setdefault(reply.turn, []).append(
-                        speech_to_input_rate(samples)
-                    )
-                    audio_ms += samples.size * 1000 / SPEECH_SAMPLE_RATE_HZ
-                    reply.progress = (len(reply.text), audio_ms)
-                    self.playback_end_ms = self.first_audio_ms + audio_ms
+                    reply.progress = (len(reply.text), streamed.audio_ms)
+                    self.playback_end_ms = self.first_audio_ms + streamed.audio_ms
                 else:
                     pass
         except (RuntimeError, ValueError) as error:
@@ -362,7 +394,7 @@ class SophonDuplexAdapter(InteractionAdapter):
         else:
             is_failed = False
         finally:
-            self.link.generated.add(reply.turn)
+            streamed.end()
         if is_failed:
             await self.finish(reply, "failed", "error")
         else:
@@ -389,10 +421,29 @@ class SophonDuplexAdapter(InteractionAdapter):
     async def stop_reply(self, status: ResponseStatus, reason: str) -> None:
         """Stop the open reply where the listener is: the history keeps what was played by now."""
         reply = self.reply
-        assert reply is not None
+        if reply is None:
+            # Another stop got here first.
+            return
+        else:
+            pass
+        assert self.emit is not None
         task, self.reply_task = self.reply_task, None
         # Speech that stops a reply opens the user's next utterance.
         self.is_voice_heard = self.is_voice_heard or reason == "turn_detected"
+        if reason == "turn_detected":
+            # Audio goes out faster than it plays, so the client may still be playing a reply whose response has ended: speech_started tells it to stop.
+            await self.emit(
+                SpeechStarted(
+                    f"item-{self.session_id}-user-{reply.turn + 1}",
+                    max(0.0, self.input_ms - ONSET_MS),
+                )
+            )
+        else:
+            pass
+        if self.playback_control is not None:
+            self.playback_control(PlaybackControl(self.response_id(reply), "interrupt"))
+        else:
+            pass
         if task is not None and not task.done():
             task.cancel()
             await self.backend.abort(self.request_id)
@@ -400,12 +451,14 @@ class SophonDuplexAdapter(InteractionAdapter):
             await self.finish(reply, status, reason)
         else:
             pass
-        if (
-            reason == "turn_detected"
-            and self.input_ms - reply.started_ms < MERGE_WINDOW_MS
-            and reply.user is not None
+        if self.reply is not reply:
+            # A cancel that came in while this one waited for the task already ended the reply.
+            return
+        elif reason == "turn_detected" and resumes(
+            reply, self.input_ms, MERGE_WINDOW_MS
         ):
             # The user went on talking: the reply leaves no history, and the next one hears both utterances.
+            assert reply.user is not None
             logger.info(f"user resumed right after turn {reply.turn} -> merge")
             self.listened = np.concatenate([reply.user, self.listened])[
                 -int(MAX_UTTERANCE_SECONDS * INPUT_SAMPLE_RATE_HZ) :
@@ -435,56 +488,46 @@ class SophonDuplexAdapter(InteractionAdapter):
         """Write the ended reply into the history."""
         reply, self.reply = self.reply, None
         assert reply is not None
-        kept, said, audio = heard(reply, self.link, self.options.assistant_audio)
-        self.history.append(Exchange(user=reply.user, text=kept, audio=audio))
-        self.last_said = said
-        self.last_reply = reply
-        self.link.forget(reply.turn)
-        while len(self.history) > self.options.history_turns or (
-            len(self.history) > 1
-            and self.history_samples()
-            > self.options.history_seconds * INPUT_SAMPLE_RATE_HZ
-        ):
-            self.history.pop(0)
+        self.history.remember(
+            reply,
+            self.link,
+            assistant_audio=self.options.assistant_audio,
+            max_turns=self.options.history_turns,
+            max_seconds=self.options.history_seconds,
+        )
         self.evidence.reset()
 
-    def history_samples(self) -> int:
-        """The history's audio, the user's and the replies' kept as audio, at 16 kHz."""
-        return sum(
-            sum(
-                part.size
-                for part in (exchange.user, exchange.audio)
-                if part is not None
-            )
-            for exchange in self.history
-        )
-
     async def cancel(self) -> None:
-        if self.reply is not None and self.is_playing():
-            await self.stop_reply("cancelled", "client_cancelled")
-        else:
-            pass
+        async with self.lock:
+            if self.reply is not None and self.is_playing():
+                await self.stop_reply("cancelled", "client_cancelled")
+            else:
+                pass
 
     async def truncate(self, item_id: str, audio_end_ms: float) -> None:
-        """The client played only audio_end_ms of the latest reply: the history keeps that much of it."""
-        reply = self.last_reply
-        if (
-            reply is None
-            or item_id != self.response_id(reply) + "-item"
-            or not self.history
-            or self.history[-1].user is not reply.user
-        ):
-            return
-        else:
-            pass
-        if reply.heard_ms is None:
-            reply.heard_ms = audio_end_ms
-        else:
-            reply.heard_ms = min(reply.heard_ms, audio_end_ms)
-        reply.is_interrupted = True
-        kept, said, audio = heard(reply, None, self.options.assistant_audio)
-        self.history[-1].text, self.history[-1].audio = kept, audio
-        self.last_said = said
+        """The client played only audio_end_ms of a reply: the history keeps that much of it, if it is still the latest."""
+        async with self.lock:
+            reply = self.reply
+            if reply is not None and item_id == self.response_id(reply) + "-item":
+                # Still open: applied when it ends.
+                reply.heard_ms = (
+                    audio_end_ms
+                    if reply.heard_ms is None
+                    else min(reply.heard_ms, audio_end_ms)
+                )
+                return
+            else:
+                pass
+            latest = self.history.last_reply
+            if latest is None or item_id != self.response_id(latest) + "-item":
+                logger.info(f"truncate of {item_id} ignored: not the latest reply")
+                return
+            else:
+                self.history.truncate(
+                    latest.turn,
+                    audio_end_ms,
+                    assistant_audio=self.options.assistant_audio,
+                )
 
     async def close(self) -> None:
         task, self.reply_task = self.reply_task, None

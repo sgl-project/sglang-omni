@@ -81,7 +81,11 @@ class ClientBackend:
         text = ""
         async for chunk in self.client.generate(request, request_id=uuid.uuid4().hex):
             text = chunk.text or text
-        return list(json.loads(text)["probs"])
+        probabilities = json.loads(text).get("probs") if text else None
+        if not isinstance(probabilities, list):
+            raise ValueError(f"the action question gave no probabilities: {text!r}")
+        else:
+            return [float(p) for p in probabilities]
 
     async def speak(
         self, request: ReplyRequest, request_id: str

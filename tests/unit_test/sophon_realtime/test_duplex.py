@@ -17,8 +17,10 @@ from sglang_omni.models.sophon_realtime.history import CUT_MARK
 from sglang_omni.models.sophon_realtime.session_audio import SPEECH_SAMPLE_RATE_HZ
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
+    PlaybackControl,
     ResponseFinished,
     ResponseStarted,
+    SpeechStarted,
     TextDelta,
 )
 from sglang_omni.serve.realtime.types import Unit
@@ -143,8 +145,8 @@ def test_the_model_decides_when_to_speak() -> None:
         assert len(backend.asked_seconds) == asked
         await session.feed(0.6, voiced=True)
         assert len(backend.asked_seconds) > asked
-        assert session.adapter.history[-1].text == REPLY_TEXT
-        assert session.adapter.history[-1].audio is not None
+        assert session.adapter.history.exchanges[-1].text == REPLY_TEXT
+        assert session.adapter.history.exchanges[-1].audio is not None
 
     asyncio.run(scenario())
 
@@ -168,7 +170,7 @@ def test_speech_over_a_reply_stops_it_and_keeps_what_was_played() -> None:
             ("cancelled", "turn_detected")
         ]
         assert len(backend.aborted) == 1
-        kept = session.adapter.history[-1]
+        kept = session.adapter.history.exchanges[-1]
         assert kept.text == "Hello there, how are you" + CUT_MARK
         # The voice that stopped the reply opens the next utterance.
         assert session.adapter.listened.size > 0
@@ -196,7 +198,7 @@ def test_the_model_stops_the_reply_when_the_user_talks_over_it() -> None:
         assert [(event.status, event.reason) for event in finished] == [
             ("cancelled", "turn_detected")
         ]
-        assert session.adapter.history[-1].text.endswith(CUT_MARK)
+        assert session.adapter.history.exchanges[-1].text.endswith(CUT_MARK)
 
     asyncio.run(scenario())
 
@@ -212,7 +214,7 @@ def test_speech_right_after_a_reply_starts_merges_the_utterances() -> None:
         first_user = backend.requests[0].messages[-1]
         await session.feed(0.4, voiced=True)
         assert session.of(ResponseFinished)[-1].reason == "turn_detected"
-        assert session.adapter.history == []
+        assert session.adapter.history.exchanges == []
         backend.hold = None
         await session.feed(0.6, voiced=False)
         assert len(backend.requests) == 2
@@ -246,11 +248,11 @@ def test_client_cancel_and_truncate() -> None:
         await session.feed(2.4, voiced=False)
         finished = session.of(ResponseFinished)[-1]
         assert finished.status == "completed"
-        assert session.adapter.history[-1].text == REPLY_TEXT
+        assert session.adapter.history.exchanges[-1].text == REPLY_TEXT
         await session.adapter.truncate(finished.item_id, REPLY_SECONDS * 1000 / 4)
-        assert session.adapter.history[-1].text == "Hello" + CUT_MARK
-        assert session.adapter.history[-1].audio is None
-        assert session.adapter.last_said == "Hello"
+        assert session.adapter.history.exchanges[-1].text == "Hello" + CUT_MARK
+        assert session.adapter.history.exchanges[-1].audio is None
+        assert session.adapter.history.last_said == "Hello"
 
     asyncio.run(scenario())
 
@@ -334,5 +336,113 @@ def test_a_quiet_user_gets_a_fallback_reply() -> None:
         assert session.of(ResponseStarted) == []
         await session.feed(0.4, voiced=False)
         assert len(session.of(ResponseStarted)) == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_cancel_while_the_model_judges_talk_over_ends_the_reply_once() -> None:
+    """A response.cancel that arrives while the model judges voice over the reply, or a second stop, must not end the session."""
+
+    class SlowJudge(FakeBackend):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            self.judging = asyncio.Event()
+            self.answer = asyncio.Event()
+
+        async def turn_probabilities(
+            self, samples: np.ndarray, language: str, assistant_said: str, state: str
+        ) -> list[float]:
+            if state == "speaking":
+                self.judging.set()
+                await self.answer.wait()
+                return STOP
+            else:
+                return await super().turn_probabilities(
+                    samples, language, assistant_said, state
+                )
+
+    async def scenario() -> None:
+        hold = asyncio.Event()
+        backend = SlowJudge([WAITING] + [FINISHED] * 3, hold=hold)
+        session = Session(backend, language="en", stop_bound=0.5)
+        await session.open()
+        await session.feed(0.2, voiced=True)
+        await session.feed(0.6, voiced=False)
+        assert session.adapter.reply is not None
+        feeding = asyncio.create_task(session.feed(0.6, voiced=True))
+        await backend.judging.wait()
+        cancelling = asyncio.create_task(session.adapter.cancel())
+        await asyncio.sleep(0)
+        backend.answer.set()
+        await asyncio.gather(feeding, cancelling)
+        finished = session.of(ResponseFinished)
+        assert len(finished) == 1 and finished[0].status == "cancelled"
+        assert session.adapter.reply is None
+        # The session goes on.
+        await session.feed(0.4, voiced=False)
+
+    asyncio.run(scenario())
+
+
+def test_speech_over_a_reply_whose_audio_was_all_sent_stops_the_client() -> None:
+    """Audio goes out faster than it plays: after the response ended, speech over the rest of it still tells the client to stop playing."""
+
+    async def scenario() -> None:
+        backend = FakeBackend([WAITING] + [FINISHED] * 3, reply_seconds=6.0)
+        session = Session(backend, language="en", barge_in="energy")
+        controls: list[PlaybackControl] = []
+        session.adapter.set_playback_control_sink(controls.append)
+        await session.open()
+        await session.feed(0.2, voiced=True)
+        await session.feed(0.6, voiced=False)
+        assert session.of(ResponseFinished)[-1].status == "completed"
+        # Past the merge window, while the client still plays the reply, the user talks over it.
+        await session.feed(2.4, voiced=False)
+        await session.feed(0.4, voiced=True)
+        assert len(session.of(SpeechStarted)) == 1
+        assert [control.command for control in controls] == ["interrupt"]
+        assert len(session.of(ResponseFinished)) == 1
+        assert session.adapter.history.exchanges[-1].text.endswith(CUT_MARK)
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_action_question_is_a_wait() -> None:
+    """A full queue or an answer without probabilities leaves the turn undecided, as in the cascade policy; the fallback still answers."""
+
+    class Failing(FakeBackend):
+        async def turn_probabilities(
+            self, samples: np.ndarray, language: str, assistant_said: str, state: str
+        ) -> list[float]:
+            self.asked_seconds.append(samples.size / 16000)
+            if len(self.asked_seconds) % 2:
+                raise RuntimeError("the request queue is full")
+            else:
+                raise ValueError("the action question gave no probabilities")
+
+    async def scenario() -> None:
+        backend = Failing([])
+        session = Session(backend, language="en", fallback_s=1.0)
+        await session.open()
+        await session.feed(0.6, voiced=True)
+        await session.feed(0.8, voiced=False)
+        assert len(backend.asked_seconds) >= 4
+        assert session.of(ResponseStarted) == []
+        await session.feed(0.4, voiced=False)
+        assert len(session.of(ResponseStarted)) == 1
+
+    asyncio.run(scenario())
+
+
+def test_blips_far_apart_do_not_add_up_to_a_fallback() -> None:
+    async def scenario() -> None:
+        backend = FakeBackend([WAITING] * 200)
+        session = Session(backend, language="en")
+        assert session.adapter.options.fallback_s > 0
+        await session.open()
+        for _ in range(5):
+            await session.feed(0.2, voiced=True)
+            await session.feed(6.0, voiced=False)
+        assert session.of(ResponseStarted) == []
 
     asyncio.run(scenario())
