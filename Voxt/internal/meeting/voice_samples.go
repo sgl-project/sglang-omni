@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -51,7 +52,7 @@ func fragmentedVoices(rows []Segment) bool {
 // Sweep the original timestamps, including across hard cuts. One owner
 // per (batch, local label) means repeated captions count once. Unlabeled
 // rows block enrollment even when they cannot be labeled themselves.
-func voiceGroups(rows []Segment, pcm []byte, fragmented bool) ([]voiceGroup, []voiceProbe) {
+func voiceGroups(rows []Segment, pcm []byte, fragmented bool) ([]voiceGroup, []voiceProbe, error) {
 	type edge struct{ at, owner, delta int }
 	edges := make([]edge, 0, 2*len(rows))
 	var groups []voiceGroup
@@ -79,7 +80,7 @@ func voiceGroups(rows []Segment, pcm []byte, fragmented bool) ([]voiceGroup, []v
 			owner = local[row.Speaker]
 			if owner == 0 {
 				if len(groups) == maxVoiceGroups {
-					return nil, nil
+					return nil, nil, errors.New("meeting: too many speaker groups for voice matching")
 				}
 				groups = append(groups, voiceGroup{chunk: row.mtdChunk, batch: batch, id: row.Speaker})
 				owner = len(groups)
@@ -163,7 +164,7 @@ func voiceGroups(rows []Segment, pcm []byte, fragmented bool) ([]voiceGroup, []v
 		}
 	}
 	probes = slices.DeleteFunc(probes, func(p voiceProbe) bool { return p.clean != len(p.pcm) })
-	return groups, probes[:min(len(probes), maxVoiceGroups-len(groups))]
+	return groups, probes[:min(len(probes), maxVoiceGroups-len(groups))], nil
 }
 
 // A probe cannot teach the next probe. In addition to a clear lead
@@ -173,30 +174,17 @@ func recoverVoiceLabels(labels map[int]string, probes []voiceProbe, anchors []vo
 	if len(probes) == 0 {
 		return
 	}
-	centers := map[string]voiceVector{}
-	ids := make([]string, len(anchors))
-	for i, g := range anchors {
-		id := labels[g.rows[0]]
-		ids[i] = id
-		c := centers[id]
-		for k, x := range vectors[i] {
-			c[k] += x
-		}
-		centers[id] = c
-	}
-	for id, c := range centers {
-		if !c.normalize() {
-			return
-		}
-		centers[id] = c
+	profiles := voiceProfiles(labels, anchors, vectors)
+	if len(profiles) == 0 {
+		return
 	}
 	for i, p := range probes {
 		v := vectors[len(anchors)+i]
 		best, second, id := 0.0, 0.0, ""
-		for candidate, c := range centers {
-			score := voiceSimilarity(v, c)
+		for _, profile := range profiles {
+			score := voiceSimilarity(v, profile.center)
 			if score > best {
-				best, second, id = score, best, candidate
+				best, second, id = score, best, profile.id
 			} else {
 				second = max(second, score)
 			}
@@ -209,7 +197,7 @@ func recoverVoiceLabels(labels map[int]string, probes []voiceProbe, anchors []vo
 		confirmed := false
 		for j, g := range anchors {
 			similarity := voiceSimilarity(v, vectors[j])
-			if ids[j] != id {
+			if labels[g.rows[0]] != id {
 				if similarity >= best-0.05 {
 					conflict = true
 					break
@@ -237,4 +225,55 @@ func voiceSimilarity(a, b voiceVector) float64 {
 		score += float64(x) * float64(b[i])
 	}
 	return score
+}
+
+type voiceProfile struct {
+	id      string
+	center  voiceVector
+	anchors []int
+}
+
+// Keep first appearance order and the original windows for independent votes.
+// Never score a partial profile if an anchor has no label or an invalid center.
+func voiceProfiles(labels map[int]string, groups []voiceGroup, vectors []voiceVector) []voiceProfile {
+	if len(vectors) < len(groups) {
+		return nil
+	}
+	var profiles []voiceProfile
+	indices := map[string]int{}
+	for i, g := range groups {
+		if len(g.rows) == 0 {
+			return nil
+		}
+		id := labels[g.rows[0]]
+		if id == "" {
+			return nil
+		}
+		j, ok := indices[id]
+		if !ok {
+			j = len(profiles)
+			profiles = append(profiles, voiceProfile{id: id})
+			indices[id] = j
+		}
+		p := &profiles[j]
+		p.anchors = append(p.anchors, i)
+		for k, x := range vectors[i] {
+			p.center[k] += x
+		}
+	}
+	for i := range profiles {
+		if !profiles[i].center.normalize() {
+			return nil
+		}
+	}
+	return profiles
+}
+
+// Crop away from turn boundaries on a PCM16 sample boundary.
+func centerVoiceClip(clip []byte, limit int) []byte {
+	if len(clip) <= limit {
+		return clip
+	}
+	start := ((len(clip) - limit) / 2) &^ 1
+	return clip[start : start+limit : start+limit]
 }

@@ -100,7 +100,10 @@ func (m *Manager) FillSpeakers(ctx context.Context, id string, confirm func([]Sp
 	if err != nil {
 		return 0, err
 	}
-	if ctx.Err() != nil || model.consent.Err() != nil {
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if model.consent.Err() != nil {
 		return 0, context.Canceled
 	}
 	var preview []SpeakerSuggestion
@@ -122,7 +125,11 @@ func (m *Manager) FillSpeakers(ctx context.Context, id string, confirm func([]Sp
 	if len(updates) == 0 {
 		return 0, nil
 	}
-	if !confirm(preview) || ctx.Err() != nil || model.consent.Err() != nil || cfg.VoiceModel() != model {
+	approved := confirm(preview)
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if !approved || model.consent.Err() != nil || cfg.VoiceModel() != model {
 		return 0, context.Canceled
 	}
 	// Never accept label text or row identifiers from the review callback.
@@ -148,7 +155,10 @@ func (m *VoiceModel) fillKnown(ctx context.Context, track []Segment, pcm []byte)
 	// Do not let two duplicate or overlapping captions count as independent
 	// examples. The same sweep also rejects probes containing another voice.
 	rows := savedVoiceSamples(track)
-	groups, probes := voiceGroups(rows, pcm, false)
+	groups, probes, err := voiceGroups(rows, pcm, false)
+	if err != nil {
+		return nil, err
+	}
 	if len(groups) < 2 {
 		return nil, nil
 	}

@@ -171,7 +171,7 @@ class PortraitEncoder:
         std = torch.tensor(CLIP_STD, dtype=pixels.dtype, device=pixels.device)
         pixels = pixels.sub_(mean[:, None, None]).div_(std[:, None, None])
         self.model.to(self.device)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast(self.device.type, dtype=torch.bfloat16):
             features = self.model(pixels)
         if self.offload:
             self.model.to("cpu")

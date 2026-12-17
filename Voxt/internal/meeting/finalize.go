@@ -249,10 +249,11 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 				if voices != nil && voices.model != nil && rate == asr.SampleRate {
 					match := voices.model.match
 					if independent {
+						voices.independent = true
 						match = voices.model.matchIndependent
 					}
 					voices.labels, err = match(ctx, segs, pcm)
-					if err != nil && cfg.Warn != nil && voices.model.consent.Err() == nil {
+					if err != nil && !independent && cfg.Warn != nil && voices.model.consent.Err() == nil {
 						cfg.Warn("Voice matching failed. Kept the original speaker labels.")
 					}
 				}

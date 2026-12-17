@@ -96,3 +96,35 @@ func TestShortVoiceReviewDefaultsToSkip(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestShortVoiceReviewPages(t *testing.T) {
+	proposals := make([]meeting.SpeakerSuggestion, 18)
+	for i := range proposals {
+		proposals[i].Short = i != 2
+		proposals[i].Excerpt = "short excerpt"
+	}
+	// Include eight, skip eight, then approve the last line individually.
+	calls := 0
+	ok := reviewShortVoices(nil, proposals, func(o mygo.MessageOptions) int {
+		calls++
+		if o.DefaultButton != 1 || o.CancelButton != 0 || strings.Count(o.Detail, "short excerpt") != min(8, 17-8*(calls-1)) {
+			t.Fatal(o)
+		}
+		return []int{2, 1, 2}[calls-1]
+	})
+	if !ok || calls != 3 {
+		t.Fatal(ok, calls)
+	}
+	for i, p := range proposals {
+		if p.Approved != (i < 9 && i != 2 || i == 17) {
+			t.Fatal(i, p)
+		}
+	}
+	calls = 0
+	if reviewShortVoices(nil, proposals[:2], func(o mygo.MessageOptions) int {
+		calls++
+		return []int{3, 1, 0}[calls-1]
+	}) || calls != 3 || proposals[0].Approved {
+		t.Fatal("cancel during individual review")
+	}
+}

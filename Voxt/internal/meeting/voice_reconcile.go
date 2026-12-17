@@ -7,34 +7,9 @@ import "slices"
 // A shared assignment batch or actual overlap is evidence of two people.
 // A chain of individually plausible links cannot override that evidence.
 func reconcileVoices(labels map[int]string, rows []Segment, groups []voiceGroup, vectors []voiceVector) {
-	type profile struct {
-		id      string
-		center  voiceVector
-		anchors []int
-	}
-	var profiles []profile
-	indices := map[string]int{}
-	for i, g := range groups {
-		id := labels[g.rows[0]]
-		j, ok := indices[id]
-		if !ok {
-			j = len(profiles)
-			profiles = append(profiles, profile{id: id})
-			indices[id] = j
-		}
-		p := &profiles[j]
-		p.anchors = append(p.anchors, i)
-		for k, x := range vectors[i] {
-			p.center[k] += x
-		}
-	}
+	profiles := voiceProfiles(labels, groups, vectors)
 	if len(profiles) < 2 {
 		return
-	}
-	for i := range profiles {
-		if !profiles[i].center.normalize() {
-			return
-		}
 	}
 	// Build connected components of independently supported profiles. Fail
 	// closed on ambiguous chains and conflicting turns.

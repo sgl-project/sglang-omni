@@ -57,6 +57,47 @@ func shortVoicePreview(parent *mygo.Window, s meeting.SpeakerSuggestion) mygo.Me
 	}
 }
 
+// The default skips the page. Users can still opt in to individual lines.
+func reviewShortVoices(parent *mygo.Window, proposals []meeting.SpeakerSuggestion, ask func(mygo.MessageOptions) int) bool {
+	var indices []int
+	for i, p := range proposals {
+		if p.Short {
+			indices = append(indices, i)
+		}
+	}
+	for len(indices) > 0 {
+		page := indices[:min(8, len(indices))]
+		indices = indices[len(page):]
+		choice := 3
+		if len(page) > 1 {
+			var lines []string
+			for _, i := range page {
+				s := proposals[i]
+				at := meeting.FormatPlaybackTime(time.Duration(s.StartMS) * time.Millisecond)
+				lines = append(lines, at+"   "+i18n.T("Speaker %s", strings.TrimPrefix(s.Speaker, "s"))+"   "+s.Excerpt)
+			}
+			choice = ask(mygo.MessageOptions{
+				Parent: parent, Type: mygo.MessageWarning,
+				Message:       i18n.T("Include these short lines in the review?"),
+				Detail:        strings.Join(lines, "\n") + "\n\n" + i18n.T("Short lines can contain several voices. Review individually if unsure."),
+				Buttons:       []string{i18n.T("Cancel"), i18n.T("Skip page"), i18n.T("Include page"), i18n.T("Review individually")},
+				DefaultButton: 1, CancelButton: 0,
+			})
+		}
+		for _, i := range page {
+			action := choice
+			if choice == 3 {
+				action = ask(shortVoicePreview(parent, proposals[i]))
+			}
+			if action != 1 && action != 2 {
+				return false
+			}
+			proposals[i].Approved = action == 2
+		}
+	}
+	return true
+}
+
 func (a *app) meetingFillSpeakers(id string) {
 	d, manager, parent := a.mv.detail, a.meetMgr, a.win
 	model := a.voiceModel.Load()
@@ -68,25 +109,26 @@ func (a *app) meetingFillSpeakers(id string) {
 	a.async(func() {
 		n, err := 0, error(context.Canceled)
 		if voicePermission(mygo.Dialog.Message(fillVoiceConsent(parent))) && a.voiceModel.Load() == model {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			defer cancel()
-			n, err = manager.FillSpeakers(ctx, id, func(proposals []meeting.SpeakerSuggestion) bool {
-				selected := make([]meeting.SpeakerSuggestion, 0, len(proposals))
-				for i, proposal := range proposals {
-					if proposal.Short {
-						if ctx.Err() != nil || a.voiceModel.Load() != model {
-							return false
-						}
-						choice, err := mygo.Dialog.Message(shortVoicePreview(parent, proposal))
-						if err != nil || (choice.Button != 1 && choice.Button != 2) {
-							return false
-						}
-						if choice.Button == 1 {
-							continue
-						}
-						proposals[i].Approved = true
+			// The encoder owns its deadline. A person reviewing the results has none.
+			n, err = manager.FillSpeakers(context.Background(), id, func(proposals []meeting.SpeakerSuggestion) bool {
+				ask := func(options mygo.MessageOptions) int {
+					if a.voiceModel.Load() != model {
+						return 0
 					}
-					selected = append(selected, proposal)
+					choice, err := mygo.Dialog.Message(options)
+					if err != nil {
+						return 0
+					}
+					return choice.Button
+				}
+				if !reviewShortVoices(parent, proposals, ask) {
+					return false
+				}
+				selected := make([]meeting.SpeakerSuggestion, 0, len(proposals))
+				for _, proposal := range proposals {
+					if !proposal.Short || proposal.Approved {
+						selected = append(selected, proposal)
+					}
 				}
 				if len(selected) == 0 {
 					return false
@@ -94,12 +136,8 @@ func (a *app) meetingFillSpeakers(id string) {
 				proposals = selected
 				const pageSize = 8
 				for i := 0; i < len(proposals); i += pageSize {
-					if ctx.Err() != nil || a.voiceModel.Load() != model {
-						return false
-					}
 					page := proposals[i:min(i+pageSize, len(proposals))]
-					choice, err := mygo.Dialog.Message(fillVoicePreview(parent, page, i, len(proposals)))
-					if err != nil || choice.Button != 1 {
+					if ask(fillVoicePreview(parent, page, i, len(proposals))) != 1 {
 						return false
 					}
 				}
@@ -114,6 +152,8 @@ func (a *app) meetingFillSpeakers(id string) {
 			switch {
 			case errors.Is(err, context.Canceled):
 				return
+			case errors.Is(err, context.DeadlineExceeded):
+				a.toast(i18n.T("Speaker matching timed out. No labels were saved."))
 			case err != nil:
 				a.toast(i18n.T("Speaker matching stopped. No labels were saved."))
 			case n == 0:

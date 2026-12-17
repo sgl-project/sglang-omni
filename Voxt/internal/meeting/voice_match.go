@@ -13,10 +13,11 @@ import (
 )
 
 type voicePass struct {
-	model      *VoiceModel
-	labels     map[int]string
-	liveLabels map[int]string
-	head       int // the system lines a merged meeting kept from its stream, speakers and all
+	independent bool
+	model       *VoiceModel
+	labels      map[int]string
+	liveLabels  map[int]string
+	head        int // the system lines a merged meeting kept from its stream, speakers and all
 }
 
 func trackRows(src Source, segs []Segment) []store.MeetingSegment {
@@ -31,6 +32,7 @@ func trackRows(src Source, segs []Segment) []store.MeetingSegment {
 // Commit both tracks against the same snapshot, including on encoder failure.
 func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previous []store.MeetingSegment, done map[Source][]Segment) error {
 	tracks := make(map[store.SegmentSource]store.MatchedTrack)
+	fallback := false
 	for src, segs := range done {
 		var track store.MatchedTrack
 		if src == SourceSystem {
@@ -42,12 +44,27 @@ func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previ
 			for i, id := range v.labels {
 				segs[i].Speaker = id
 			}
+			// Number the final track, including unmatched short turns, in transcript order.
+			numbers := map[string]string{}
+			for i, row := range segs {
+				if !IsNumberedSpeaker(row.Speaker) {
+					continue
+				}
+				if numbers[row.Speaker] == "" {
+					numbers[row.Speaker] = "s" + strconv.Itoa(len(numbers)+1)
+				}
+				segs[i].Speaker = numbers[row.Speaker]
+			}
 		} else if src == SourceSystem {
+			if v.independent {
+				fallback = clearIsolatedSpeakers(segs)
+			}
 			keepLiveSpeakers(segs[min(v.head, len(segs)):], src, previous, speakerNames(mt.Speakers))
 		}
 		track.Rows = trackRows(src, segs)
 		tracks[toSegmentSource(src)] = track
 	}
+	parent := ctx
 	if len(v.labels) > 0 && v.liveLabels == nil && v.model != nil {
 		// The picker can be replaced while a long transcript is assembled.
 		// A stale proposal must never modify the decoder's original rows.
@@ -67,12 +84,44 @@ func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previ
 	}
 	saved, err := cfg.Store.SaveMatchedTracks(ctx, mt, previous, tracks)
 	if err != nil {
+		// Only a consent cancellation can retry. Keep the same snapshot so a
+		// concurrent user edit still rejects the write.
+		if len(v.labels) > 0 && v.model != nil && v.model.consent.Err() != nil && parent.Err() == nil && errors.Is(err, context.Canceled) {
+			v.labels = nil
+			return v.save(parent, cfg, mt, previous, done)
+		}
 		return err
 	}
 	if !saved {
 		return ErrFinalizeRetry
 	}
+	if fallback && cfg.Warn != nil {
+		cfg.Warn("Voice matching unavailable. Left unconfirmed speakers in later independent segments blank.")
+	}
 	return nil
+}
+
+// Later windows reuse a first-window ID only when the overlap anchored it.
+// Never present an isolated decoder ID as a new person on matching failure.
+func clearIsolatedSpeakers(rows []Segment) bool {
+	first := -1
+	known := map[string]bool{}
+	cleared := false
+	for i, r := range rows {
+		if r.Speaker == "" {
+			continue
+		}
+		if first < 0 {
+			first = r.mtdChunk
+		}
+		if r.mtdChunk == first {
+			known[r.Speaker] = true
+		} else if !known[r.Speaker] {
+			rows[i].Speaker = ""
+			cleared = true
+		}
+	}
+	return cleared
 }
 
 type voiceVector [192]float32
@@ -129,7 +178,10 @@ func (m *VoiceModel) matchLimited(ctx context.Context, rows []Segment, pcm []byt
 		return nil, nil
 	}
 	fragmented := fragmentedVoices(rows)
-	groups, probes := voiceGroups(rows, pcm, fragmented)
+	groups, probes, err := voiceGroups(rows, pcm, fragmented)
+	if err != nil {
+		return nil, err
+	}
 	reserved := map[string]bool{}
 	var eligible []voiceGroup
 	var audio [][]byte
@@ -249,10 +301,7 @@ func (m *VoiceModel) embeddings(ctx context.Context, audio [][]byte, fragmented 
 	}
 	var inputBytes int64
 	for i, clip := range audio {
-		if len(clip) > limit {
-			start := ((len(clip) - limit) / 2) &^ 1
-			audio[i] = clip[start : start+limit : start+limit]
-		}
+		audio[i] = centerVoiceClip(clip, limit)
 		inputBytes += int64(len(audio[i]))
 	}
 	// Allow up to real time on a busy machine, bounded by the parent
@@ -266,6 +315,9 @@ func (m *VoiceModel) embeddings(ctx context.Context, audio [][]byte, fragmented 
 		return nil, nil
 	}
 	vectors, err := m.encode(ctx, audio)
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, context.DeadlineExceeded
+	}
 	if err != nil || ctx.Err() != nil || m.consent.Err() != nil {
 		return nil, err
 	}

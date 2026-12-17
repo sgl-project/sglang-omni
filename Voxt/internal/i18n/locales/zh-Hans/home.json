@@ -15,6 +15,7 @@
   "Latency": "识别耗时",
   "Later weeks": "更近",
   "Less often": "较少",
+  "macOS asks for the microphone the first time you record.": "第一次录音时 macOS 会请求麦克风权限。",
   "More often": "较多",
   "No activity": "没有活动",
   "No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised.": "还没设置语言模型。翻译和改写需要它，转录会直接输入识别出的原文。",
@@ -28,6 +29,5 @@
   "Using System dictation for now.": "现在用的是系统听写。",
   "Voxt does not have microphone access. Allow it in System Settings.": "Voxt 没有麦克风权限，请在系统设置里允许。",
   "Voxt mascot": "Voxt 吉祥物",
-  "Without Accessibility access, results are copied for you to paste, and shortcuts such as Right ⌥ do not work.": "没有辅助功能权限时，结果只会复制供你粘贴，右 ⌥ 这样的快捷键也不能用。",
-  "macOS asks for the microphone the first time you record.": "第一次录音时 macOS 会请求麦克风权限。"
+  "Without Accessibility access, results are copied for you to paste, and shortcuts such as %s do not work.": "没有辅助功能权限时，结果只能复制后由你手动粘贴，%s 这类快捷键也无法使用。"
 }

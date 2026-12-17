@@ -2,7 +2,6 @@ package meeting
 
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 // At a decoder cut the shared part of a sentence belongs to neither
@@ -26,17 +25,10 @@ func fragmentAudio(groups []voiceGroup, rows []Segment, audio [][]byte) ([]voice
 			continue
 		}
 		// Do not turn silence, a click or a long pause into a speaker.
-		active := 0
-		for _, s := range vad.Analyze(g.pcm, asr.SampleRate, vad.Params{}).Segments {
-			active += s.End - s.Start
-		}
-		if active < asr.SampleRate*3/5 {
+		buf := paddedVoiceAudio(g.pcm, asr.SampleRate*3/5)
+		if buf == nil {
 			continue
 		}
-		// The native encoder requires at least two seconds of PCM. Pad with
-		// silence rather than repeating a voice or borrowing another turn.
-		buf := make([]byte, voiceMinimum)
-		copy(buf, g.pcm)
 		fragments = append(fragments, g)
 		audio = append(audio, buf)
 	}

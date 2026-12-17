@@ -18,11 +18,16 @@ func shortVoiceAudio(pcm []byte) []byte {
 	if len(pcm) < 4*asr.BytesPerSecond/5 || len(pcm) >= voiceMinimum || len(pcm)%2 != 0 {
 		return nil
 	}
+	return paddedVoiceAudio(pcm, max(asr.SampleRate/2, len(pcm)/4))
+}
+
+// Pad isolated speech with silence to meet the encoder minimum.
+func paddedVoiceAudio(pcm []byte, minActive int) []byte {
 	active := 0
 	for _, s := range vad.Analyze(pcm, asr.SampleRate, vad.Params{}).Segments {
 		active += s.End - s.Start
 	}
-	if active < max(asr.SampleRate/2, len(pcm)/4) {
+	if active < minActive {
 		return nil
 	}
 	buf := make([]byte, voiceMinimum)
@@ -55,68 +60,49 @@ func shortVoiceVote(q voiceVector, labels map[int]string, anchors []voiceGroup, 
 	if len(anchors) < 2 || len(vectors) < len(anchors) {
 		return ""
 	}
-	type voice struct {
-		sum               voiceVector
-		center, top, next float64
-		chunk             int
-	}
-	profiles := make(map[string]*voice)
-	for i, a := range anchors {
-		if len(a.rows) == 0 {
-			return ""
-		}
-		id := labels[a.rows[0]]
-		if id == "" {
-			return ""
-		}
-		p := profiles[id]
-		if p == nil {
-			p = &voice{chunk: -1}
-			profiles[id] = p
-		}
-		for k, x := range vectors[i] {
-			p.sum[k] += x
-		}
-		s := voiceSimilarity(q, vectors[i])
-		switch {
-		case s > p.top:
-			if p.chunk != a.chunk {
-				p.next = p.top
-			}
-			p.top, p.chunk = s, a.chunk
-		case p.chunk != a.chunk && s > p.next:
-			p.next = s
-		}
-	}
+	profiles := voiceProfiles(labels, anchors, vectors)
 	if len(profiles) < 2 {
 		return ""
 	}
-	best, id := 0.0, ""
-	for candidate, p := range profiles {
-		if !p.sum.normalize() {
-			return ""
+	type score struct{ center, top, next float64 }
+	scores := make([]score, len(profiles))
+	best, winner := 0.0, 0
+	for i, p := range profiles {
+		s := &scores[i]
+		s.center = voiceSimilarity(q, p.center)
+		if s.center > best {
+			best, winner = s.center, i
 		}
-		p.center = voiceSimilarity(q, p.sum)
-		if p.center > best {
-			best, id = p.center, candidate
+		chunk := -1
+		for _, j := range p.anchors {
+			similarity := voiceSimilarity(q, vectors[j])
+			switch {
+			case similarity > s.top:
+				if chunk != anchors[j].chunk {
+					s.next = s.top
+				}
+				s.top, chunk = similarity, anchors[j].chunk
+			case chunk != anchors[j].chunk && similarity > s.next:
+				s.next = similarity
+			}
 		}
 	}
 	if best < center || math.IsNaN(best) || math.IsInf(best, 0) {
 		return ""
 	}
-	p := profiles[id]
+	p := scores[winner]
 	if p.top < first || p.next < second {
 		return ""
 	}
-	for other, r := range profiles {
-		if other == id {
+	for other, r := range scores {
+		if other == winner {
 			continue
 		}
 		if r.top >= 0.60 || best-max(r.center, r.top) < margin {
 			return ""
 		}
 	}
-	return id
+	return profiles[winner].id
 }
 
 // shortVoiceProbes returns only finalized, isolated blank remote captions.
@@ -184,10 +170,7 @@ func shortVoiceAnchors(groups []voiceGroup) []voiceGroup {
 			continue
 		}
 		const limit = 4 * asr.BytesPerSecond
-		if len(g.pcm) > limit {
-			start := ((len(g.pcm) - limit) / 2) &^ 1
-			g.pcm = g.pcm[start : start+limit]
-		}
+		g.pcm = centerVoiceClip(g.pcm, limit)
 		out = append(out, g)
 	}
 	return out

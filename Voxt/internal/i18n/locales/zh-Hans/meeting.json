@@ -1,4 +1,10 @@
 {
+  "Include these short lines in the review?": "将这些短句加入待确认列表？",
+  "Short lines can contain several voices. Review individually if unsure.": "短句里可能有多人同时说话。无法确定时，请逐句查看。",
+  "Skip page": "跳过本页",
+  "Include page": "加入本页",
+  "Review individually": "逐句查看",
+  "Speaker matching timed out. No labels were saved.": "说话人匹配超时，未保存新编号。",
   "Check this recording for missing speaker labels?": "检查这场会议中缺少的说话人编号吗？",
   "Voxt will compare remote voices on this Mac. You can review the suggestions before saving. The recording, transcript text, translations and existing labels stay unchanged.": "Voxt 将在本机比对远端说话人的声音。保存前可以查看建议。录音、转录文字、翻译和已有编号都将保留。",
   "Check recording": "检查录音",
@@ -18,8 +24,10 @@
   "Checking speaker labels on this Mac…": "正在本机检查说话人编号…",
   "Pause": "暂停",
   "Play": "播放",
-  "Independent segments can recover missing speaker labels in Chinese meetings. Each segment is transcribed once without the preceding transcript, so wording may change.": "中文会议可选「独立分段」来减少说话人编号缺失。每段只转录一次，不附带上一段的转录内容，措辞可能有所不同。",
+  "Independent segments only apply when the meeting language is Chinese. Other languages and automatic detection use the standard mode. Each segment is transcribed once without the preceding transcript, so wording may change.": "仅当会议语言为中文时才会启用「独立分段」。其他语言和自动检测使用标准模式。每段只转录一次，不附带上一段的转录内容，措辞可能有所不同。",
   "Independent segments…": "独立分段…",
+  "Set up a language model for meetings or turn off presentation captions.": "请为会议设置语言模型，或关闭演讲双语字幕。",
+  "A caption was skipped. Check the meeting language model and connection.": "已跳过一条字幕，请检查会议语言模型和网络连接。",
   "Allow voiceprint matching until you quit Voxt?": "在退出 Voxt 前允许使用声纹匹配吗？",
   "For each eligible MOSS final pass, including re-transcription, Voxt compares remote voices on this Mac. Voiceprints may be regulated biometric data. Check local law and obtain any required consent before each meeting. Voxt does not upload or save voiceprints or compare people across meetings. Speaker numbers are saved with the transcript and may be wrong. Turning this off does not undo saved labels.": "开启后，Voxt 在会后和重新转录时，会为符合条件的 MOSS 转录在本机比对远端说话人的声纹。声纹可能属于受法律保护的生物识别信息。请遵守当地法律，每次开会前都要按要求取得参会者同意。Voxt 不上传或保存声纹，也不跨会议比对。说话人编号可能有误，会随转录保存，关闭此功能不会撤销已保存的编号。",
   "I have permission to process these voices.": "我已获得处理这些声音所需的许可。",
@@ -84,10 +92,8 @@
   "Copy transcript": "复制转录稿",
   "Meeting": "会议",
   "Subtitles": "字幕",
-  "System audio only": "仅系统音频",
   "Microphone only": "仅麦克风",
   "Microphone and system audio": "麦克风与系统音频",
-  "Translating to %s": "正在翻译为 %s",
   "Save this meeting?": "保存这场会议？",
   "Export .txt…": "导出 .txt…",
   "Export Markdown…": "导出 Markdown…",
@@ -144,5 +150,8 @@
   "Name each voice; the whole transcript uses the names.": "给每个声音起名，整份转录稿都会用上。",
   "Type a name": "输入名字",
   "Save names": "保存名字",
-  "Reprocess with the speech model": "用语音识别模型重新整理"
+  "Reprocess with the speech model": "用语音识别模型重新整理",
+  "Disk space is running low. End the meeting soon or free space on this PC.": "磁盘空间不足。请尽快结束会议或在本机腾出空间。",
+  "Each line with its translation": "每句附上译文",
+  "Captions with their translation, as on a screen": "字幕条，原文和译文，像屏幕上的字幕"
 }

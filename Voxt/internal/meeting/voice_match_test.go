@@ -527,3 +527,68 @@ func TestVoiceModelRejectsWrongWeights(t *testing.T) {
 		t.Fatal("accepted unverified model")
 	}
 }
+
+type cancelVoiceSave struct {
+	store.Meetings
+	revoke context.CancelFunc
+	calls  int
+}
+
+func (s *cancelVoiceSave) SaveMatchedTracks(ctx context.Context, mt store.Meeting, previous []store.MeetingSegment, tracks map[store.SegmentSource]store.MatchedTrack) (bool, error) {
+	s.calls++
+	if s.calls == 1 {
+		s.revoke()
+		return false, context.Canceled
+	}
+	return s.Meetings.SaveMatchedTracks(ctx, mt, previous, tracks)
+}
+
+func TestIndependentVoiceSave(t *testing.T) {
+	for _, mode := range []string{"matched", "revoked during save", "no evidence"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 12, nil, nil)
+			permission, revoke := context.WithCancel(ctx)
+			defer revoke()
+			model := &VoiceModel{consent: permission}
+			cfg.VoiceModel = func() *VoiceModel { return model }
+			proposed := voicePass{independent: true, model: model, labels: map[int]string{0: "s1", 1: "s1", 2: "s161", 3: "s161"}}
+			rows := []Segment{voiceTurn(0, "s1", 0, 3), voiceTurn(1, "s1", 3, 6), voiceTurn(40, "s161", 6, 9), voiceTurn(41, "s165", 9, 12)}
+			before := slices.Clone(rows)
+			interrupted := &cancelVoiceSave{Meetings: repo, revoke: revoke}
+			if mode == "revoked during save" {
+				cfg.Store = interrupted
+			}
+			if mode == "no evidence" {
+				proposed.labels = nil
+			}
+			if err := proposed.save(ctx, cfg, mt, nil, map[Source][]Segment{SourceSystem: rows}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "revoked during save" && interrupted.calls != 2 {
+				t.Fatal("expected one transcript-only retry")
+			}
+			_, saved, err := repo.Meeting(ctx, mt.ID)
+			if err != nil || len(saved) != 4 || !slices.Equal(rows, before) {
+				t.Fatal(err, saved)
+			}
+			want := []string{"s1", "s1", "", ""}
+			if mode == "matched" {
+				want[2], want[3] = "s2", "s2"
+			}
+			for i, row := range saved {
+				if row.Speaker != want[i] || row.Text != rows[i].Text {
+					t.Fatal(i, row)
+				}
+			}
+		})
+	}
+}
+
+func TestVoiceAssignmentThreshold(t *testing.T) {
+	for _, score := range []float64{.5999, .6001} {
+		v := voiceVector{float32(score), float32(math.Sqrt(1 - score*score))}
+		if got := assignVoices([]voiceVector{v}, []voiceVector{{1}}, nil); (got[0] == 1) != (score > .60) {
+			t.Fatal(score, got)
+		}
+	}
+}

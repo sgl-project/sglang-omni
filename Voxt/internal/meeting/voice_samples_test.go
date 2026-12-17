@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
@@ -172,5 +173,42 @@ func TestVoiceFragmentedRejoinsAfterBoundary(t *testing.T) {
 	got, err := model.match(t.Context(), rows, make([]byte, 33*asr.BytesPerSecond))
 	if err != nil || got[0] != "s1" || got[8] != "s1" || got[9] != "s2" || got[10] != "" {
 		t.Fatalf("labels=%v err=%v", got, err)
+	}
+}
+
+func TestIndependentVoiceGroupLimit(t *testing.T) {
+	rows := make([]Segment, 513)
+	for i := range rows {
+		rows[i] = voiceTurn(i, "s"+strconv.Itoa(i+1), i, i+1)
+	}
+	m := VoiceModel{consent: t.Context(), encode: func(context.Context, [][]byte) ([]voiceVector, error) {
+		t.Fatal("encoded ineligible groups")
+		return nil, nil
+	}}
+	if _, err := m.matchIndependent(t.Context(), rows[:512], nil); err != nil {
+		t.Fatal(err)
+	}
+	if labels, err := m.matchIndependent(t.Context(), rows, nil); err == nil || len(labels) != 0 {
+		t.Fatal("large meeting silently skipped", err)
+	}
+}
+
+func TestVoiceEvidenceThresholds(t *testing.T) {
+	groups := []voiceGroup{{chunk: 0, rows: []int{0}}, {chunk: 1, rows: []int{1}}, {chunk: 2, rows: []int{2}}}
+	labels := map[int]string{0: "s1", 1: "s1", 2: "s2"}
+	unit := func(s float64) voiceVector { return voiceVector{float32(s), float32(math.Sqrt(1 - s*s))} }
+	for _, score := range []float64{.7199, .7201} {
+		got := maps.Clone(labels)
+		recoverVoiceLabels(got, []voiceProbe{{row: 3}}, groups, []voiceVector{{1}, {1}, {0, 0, 1}, unit(score)})
+		if (got[3] == "s1") != (score > .72) {
+			t.Fatalf("recovery at %.4f: %q", score, got[3])
+		}
+	}
+	for _, lead := range []float64{.1299, .1301} {
+		vectors := []voiceVector{unit(.70), unit(.70), unit(.70 - lead)}
+		got := shortVoiceChoice(voiceVector{1}, labels, groups, vectors)
+		if (got == "s1") != (lead > .13) {
+			t.Fatalf("short vote with lead %.4f: %q", lead, got)
+		}
 	}
 }

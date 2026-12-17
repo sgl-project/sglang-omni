@@ -12,7 +12,7 @@ import (
 )
 
 func TestFillSpeakerLabelsWithoutRetranscription(t *testing.T) {
-	for _, mode := range []string{"save", "cancel", "revoked", "disabled", "named", "edit", "rename", "translate", "expired", "failed", "no evidence"} {
+	for _, mode := range []string{"save", "cancel", "revoked", "disabled", "named", "edit", "rename", "translate", "expired", "failed", "timeout", "no evidence"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 15, nil, nil)
 			mt.AudioUntil = time.Now().Add(time.Hour)
@@ -44,8 +44,16 @@ func TestFillSpeakerLabelsWithoutRetranscription(t *testing.T) {
 			consent, revoke := context.WithCancel(ctx)
 			defer revoke()
 			calls := 0
-			model := &VoiceModel{consent: consent, encode: func(_ context.Context, audio [][]byte) ([]voiceVector, error) {
+			var encodeCtx context.Context
+			model := &VoiceModel{consent: consent, encode: func(encoding context.Context, audio [][]byte) ([]voiceVector, error) {
 				calls++
+				encodeCtx = encoding
+				if _, ok := encoding.Deadline(); !ok {
+					t.Fatal("unbounded encoder")
+				}
+				if mode == "timeout" {
+					return nil, context.DeadlineExceeded
+				}
 				if len(audio) != 3 {
 					t.Fatalf("got %d inputs", len(audio))
 				}
@@ -62,6 +70,9 @@ func TestFillSpeakerLabelsWithoutRetranscription(t *testing.T) {
 			}
 			m := NewManager(cfg)
 			n, err := m.FillSpeakers(ctx, mt.ID, func(preview []SpeakerSuggestion) bool {
+				if encodeCtx.Err() == nil {
+					t.Fatal("encoding budget still active during review")
+				}
 				if !slices.Equal(preview, []SpeakerSuggestion{{StartMS: 7000, Speaker: "s8"}}) {
 					t.Fatalf("bad preview %+v", preview)
 				}
@@ -98,6 +109,9 @@ func TestFillSpeakerLabelsWithoutRetranscription(t *testing.T) {
 				}
 				return true
 			})
+			if mode == "timeout" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal("lost deadline error", err)
+			}
 			if mode == "save" || mode == "translate" {
 				if err != nil || n != 1 {
 					t.Fatalf("saved %d err=%v", n, err)

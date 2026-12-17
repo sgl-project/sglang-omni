@@ -66,6 +66,8 @@ func TestIndependentVoiceWindows(t *testing.T) {
 			if tc != "disabled" {
 				cfg.VoiceModel = func() *VoiceModel { return model }
 			}
+			var warnings []string
+			cfg.Warn = func(msg string) { warnings = append(warnings, msg) }
 			if err := NewManager(cfg).Reprocess(ctx, mt.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -99,7 +101,10 @@ func TestIndependentVoiceWindows(t *testing.T) {
 			}
 			want := []string{"s1", "s2", "s2", "s1"}
 			if tc == "failure" || tc == "revoked" {
-				want = []string{"s1", "s2", "s3", "s4"}
+				want = []string{"s1", "s2", "", ""}
+				if !strings.Contains(strings.Join(warnings, " "), "blank") {
+					t.Fatal("missing fallback warning", warnings)
+				}
 			}
 			if tc == "disabled" {
 				want = []string{"s1", "s2", "s1", "s2"}
@@ -136,7 +141,10 @@ func TestVoiceReadOnlyClips(t *testing.T) {
 	before := slices.Clone(pcm)
 	const b = asr.BytesPerSecond
 	rows := []Segment{voiceTurn(0, "s1", 0, 3), voiceTurn(0, "s1", 2, 4), voiceTurn(1, "s2", 4, 8), voiceTurn(1, "", 8, 10), voiceTurn(1, "s2", 10, 24)}
-	groups, probes := voiceGroups(rows, pcm, false)
+	groups, probes, err := voiceGroups(rows, pcm, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(groups) != 2 || len(probes) != 1 || len(groups[0].pcm) != 4*b || &groups[0].pcm[0] != &pcm[0] {
 		t.Fatal("expected a single read-only span")
 	}

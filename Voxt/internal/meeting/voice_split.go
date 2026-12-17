@@ -12,40 +12,22 @@ import (
 // bidirectional acoustic support and no simultaneous speech.
 func repairVoiceSplits(rows []Segment, labels map[int]string, groups []voiceGroup, vectors []voiceVector) {
 	type profile struct {
-		id      string
-		center  voiceVector
-		samples []int
+		voiceProfile
 		windows map[int]bool
 		turns   []int
 		rivals  int
 	}
 	byID := map[string]*profile{}
 	var profiles []*profile
-	for i, g := range groups {
-		id := labels[g.rows[0]]
-		if id == "" {
-			return
-		}
-		p := byID[id]
-		if p == nil {
-			p = &profile{id: id, windows: map[int]bool{}}
-			byID[id] = p
-			profiles = append(profiles, p)
-		}
-		p.samples = append(p.samples, i)
-		for k, x := range vectors[i] {
-			p.center[k] += x
-		}
+	for _, v := range voiceProfiles(labels, groups, vectors) {
+		p := &profile{voiceProfile: v, windows: map[int]bool{}}
+		byID[v.id] = p
+		profiles = append(profiles, p)
 	}
 	for i, r := range rows {
 		if p := byID[cmp.Or(labels[i], r.Speaker)]; p != nil {
 			p.windows[r.mtdChunk] = true
 			p.turns = append(p.turns, i)
-		}
-	}
-	for _, p := range profiles {
-		if !p.center.normalize() {
-			return
 		}
 	}
 	type pair struct{ a, b *profile }
@@ -57,14 +39,14 @@ func repairVoiceSplits(rows []Segment, labels map[int]string, groups []voiceGrou
 				a.rivals++
 				b.rivals++
 			}
-			if s >= .80 && len(a.samples) >= 5 && len(b.samples) >= 5 {
+			if s >= .80 && len(a.anchors) >= 5 && len(b.anchors) >= 5 {
 				pairs = append(pairs, pair{a, b})
 			}
 		}
 	}
 	supports := func(a, b *profile) bool {
 		n, good := 0, 0
-		for _, k := range a.samples {
+		for _, k := range a.anchors {
 			if b.windows[groups[k].chunk] {
 				continue
 			}
@@ -84,7 +66,7 @@ func repairVoiceSplits(rows []Segment, labels map[int]string, groups []voiceGrou
 			continue
 		}
 		// Prefer the profile supported by more windows, then the first.
-		if len(a.samples) > len(b.samples) {
+		if len(a.anchors) > len(b.anchors) {
 			a, b = b, a
 		}
 		frozen := map[string]bool{}
