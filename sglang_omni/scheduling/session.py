@@ -127,6 +127,12 @@ class SessionHooks:
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         """Handle a control event; a stage without control semantics lets it pass."""
 
+    async def reply_admission(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> None:
+        """Apply a private reply-admission event outside ordinary session ordering."""
+        raise NotImplementedError
+
     def usage(self, session_identity: SessionIdentity) -> ResourceUsage:
         return ResourceUsage()
 
@@ -280,6 +286,17 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
 
     def warm_up_serving_thread(self) -> None:
         self.session_hooks.warm_up_serving_thread()
+
+    async def apply_reply_admission(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> None:
+        with self.session_table_lock:
+            session = self.open_sessions.get(session_identity)
+            if session is None or not session.is_open:
+                raise ValueError("unknown or stale session open index")
+            else:
+                pass
+        await self.session_hooks.reply_admission(session_identity, event)
 
     def register_operation(self, message: IncomingMessage) -> bool:
         """Take the operation's place in its session's arrival order; returns whether it is queued to run.

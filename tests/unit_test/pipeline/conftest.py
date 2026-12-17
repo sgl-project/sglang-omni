@@ -11,7 +11,7 @@ import pytest_asyncio
 
 from tests.unit_test.fixtures.cascade_backends import (  # noqa: F401
     backends,
-    tentative_tts_gate,
+    tentative_tts_events,
 )
 from tests.unit_test.fixtures.session_pipeline import (
     PipelineResources,
