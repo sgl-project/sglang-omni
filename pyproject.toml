@@ -221,11 +221,13 @@ select = [
     "RUF008",   # Mutable dataclass defaults
     "RUF013",   # PEP 484 prohibits implicit Optional (use T | None)
     "SIM115",   # Context managers for files (not sockets/CUDA streams)
+    "UP006",    # Use PEP 585 built-in generic types (list[int], dict[str, int])
+    "UP007",    # Use PEP 604 union syntax (X | Y, X | None)
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"!sglang_omni/**" = ["ANN401", "E402", "F841", "RUF013"]
-"sglang_omni/vendor/**" = ["E402", "F841", "RUF013"]
+"!sglang_omni/**" = ["ANN401", "E402", "F841", "RUF013", "UP006", "UP007"]
+"sglang_omni/vendor/**" = ["E402", "F841", "RUF013", "UP006", "UP007"]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -1,5 +1,4 @@
 import math
-import typing as tp
 from dataclasses import dataclass
 from itertools import islice
 
@@ -11,7 +10,7 @@ from torch.nn.utils.parametrizations import weight_norm
 from torch.nn.utils.parametrize import remove_parametrizations
 
 
-def unpad1d(x: torch.Tensor, paddings: tp.Tuple[int, int]):
+def unpad1d(x: torch.Tensor, paddings: tuple[int, int]):
     """Remove padding from x, handling properly zero padding. Only for 1d!"""
     padding_left, padding_right = paddings
     assert padding_left >= 0 and padding_right >= 0, (padding_left, padding_right)
@@ -32,7 +31,7 @@ def get_extra_padding_for_conv1d(
 
 def pad1d(
     x: torch.Tensor,
-    paddings: tp.Tuple[int, int],
+    paddings: tuple[int, int],
     mode: str = "zeros",
     value: float = 0.0,
 ):

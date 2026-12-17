@@ -1,8 +1,6 @@
 import math
-import typing as tp
 from dataclasses import dataclass
 from types import EllipsisType
-from typing import Optional, Union
 
 import numpy as np
 import torch
@@ -248,7 +246,7 @@ class Attention(nn.Module):
         x: Tensor,
         freqs_cis: Tensor,
         mask: Tensor,
-        input_pos: Optional[Tensor] = None,
+        input_pos: Tensor | None = None,
     ) -> Tensor:
         bsz, seqlen, _ = x.shape
 
@@ -346,7 +344,7 @@ class LayerScale(nn.Module):
     def __init__(
         self,
         dim: int,
-        init_values: Union[float, Tensor] = 1e-2,
+        init_values: float | Tensor = 1e-2,
         inplace: bool = False,
     ) -> None:
         super().__init__()
@@ -366,7 +364,7 @@ class WindowLimitedTransformer(Transformer):
         self,
         config: ModelArgs,
         input_dim: int = 512,
-        window_size: Optional[int] = None,
+        window_size: int | None = None,
         causal: bool = True,
         look_ahead_conv: nn.Module = None,
     ):
@@ -392,7 +390,7 @@ class WindowLimitedTransformer(Transformer):
         self,
         max_length: int,
         device: torch.device,
-        x_lens: Optional[Tensor] = None,
+        x_lens: Tensor | None = None,
     ) -> Tensor:
         """
         Make mask to form window limited attention.
@@ -411,7 +409,7 @@ class WindowLimitedTransformer(Transformer):
         self,
         max_length: int,
         device: torch.device,
-        x_lens: Optional[Tensor] = None,
+        x_lens: Tensor | None = None,
     ) -> Tensor:
         """
         Make ordinary mask if window size is not specified.
@@ -430,7 +428,7 @@ class WindowLimitedTransformer(Transformer):
     def forward(
         self,
         x: Tensor,
-        x_lens: Optional[Tensor] = None,
+        x_lens: Tensor | None = None,
     ) -> Tensor:
         if self.channels_first:
             x = x.transpose(1, 2)
@@ -490,7 +488,7 @@ def init_weights(m):
         pass
 
 
-def unpad1d(x: torch.Tensor, paddings: tp.Tuple[int, int]):
+def unpad1d(x: torch.Tensor, paddings: tuple[int, int]):
     """Remove padding from x, handling properly zero padding. Only for 1d!"""
     padding_left, padding_right = paddings
     assert padding_left >= 0 and padding_right >= 0, (padding_left, padding_right)
@@ -511,7 +509,7 @@ def get_extra_padding_for_conv1d(
 
 def pad1d(
     x: torch.Tensor,
-    paddings: tp.Tuple[int, int],
+    paddings: tuple[int, int],
     mode: str = "zeros",
     value: float = 0.0,
 ):
