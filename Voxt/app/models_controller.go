@@ -109,6 +109,7 @@ func (a *app) modelsChanged() {
 		}
 	}
 	a.checkModels()
+	a.meetingANEInstalled() // meeting_ane.go: load the chosen model once installed
 	if a.shownPath() == modelsPath {
 		a.readModelMemory() // models_memory.go: a deleted model was unloaded
 	}
@@ -341,6 +342,7 @@ func (a *app) modelsViewStateInput() modelsViewStateInput {
 		NetworkOpen: a.netOpen, NetworkForm: a.netForm, FamilyOthers: familyOthers, FamilyReadOnly: readOnly,
 		AdvancedOpen: a.modelAdvanced, HiddenOpen: a.modelHiddenOpen,
 		Assignment: a.assignmentStateInput(), SpeechContextUnused: a.speechContextUnused(),
+		NoRuntime: a.runtimeKnown && !a.runtimeOK,
 	}
 }
 

@@ -55,7 +55,8 @@ github.com/sgl-project/sglang-omni/Voxt
 │   │                     kinds, WAV/PCM helpers, the remote endpoint policy and WebSocket dial
 │   │                     (the local models are internal/local's); its subpackages are the
 │   │                     remote speech services' clients: openai (OpenAI, StepFun, Zhipu
-│   │                     uploads), doubao, aliyun, gemini (streams), mimo, asrtest
+│   │                     uploads), doubao, aliyun, gemini (streams), mimo, asrtest; and ane, the
+│   │                     client of voxtnew-ane (Cohere Transcribe 2 and Nemotron 3 on the Neural Engine, meetings)
 │   ├── llm/              chat models (from AudioSmith): request and response types, skills, Backend,
 │   │                     Client (retries, JSON repair, thinking stripped), schemas, usage; OpenAI (Auralink's
 │   │                     OpenAI-compatible chat completions transport), the services' presets (presets.json),
@@ -117,7 +118,7 @@ github.com/sgl-project/sglang-omni/Voxt
 │   │                     templates/{en,zh-Hans}; golden prompts; Untranslated, ParseAnswer;
 │   │                     long speech in pieces (Pieces, BuildParts, JoinParts)
 │   ├── deliver/          the insert transaction: textio.focus, then textio.paste or the answer card
-│   ├── historyapi/       other programs reading the history: the exported fields (Row), its renderers, the Unix-socket server and client (`Voxt history`, docs/history-access.md)  (store)
+│   ├── historyapi/       other programs reading the history: the exported fields (Row), its renderers, the Unix-socket server and client (loopback TCP on Windows; `Voxt history`, docs/history-access.md)  (store)
 │   ├── dictapi/          `Voxt dictionary import`: the command sends a file to the running app over a Unix socket; the app merges it as Dictionary → Import… does and answers with counts
 │   ├── hotkey/           the shortcuts' grammar, bindings for hotkey.configure and the Carbon
 │   │                     fallback, conflict checks, routing an event to an action

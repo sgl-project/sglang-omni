@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Workshop signup (local test page)</title>
+<style>
+  body { font: 18px system-ui; max-width: 640px; margin: 40px auto; }
+  label { display: block; margin: 18px 0 6px; }
+  input[type=text], input[type=email], select { font: inherit; padding: 8px; width: 100%; box-sizing: border-box; }
+  button { font: inherit; padding: 10px 24px; margin-top: 24px; }
+  #result { margin-top: 24px; padding: 12px; background: #e6f4ea; display: none; white-space: pre-wrap; }
+</style>
+<h1>Workshop signup</h1>
+<form id="signup" method="post">
+  <label for="name">Full name</label>
+  <input id="name" type="text" name="name">
+  <label for="email">Email</label>
+  <input id="email" type="email" name="email">
+  <label for="track">Track</label>
+  <select id="track" name="track">
+    <option value="">Choose a track</option>
+    <option>Inference</option>
+    <option>Training</option>
+    <option>Agents</option>
+  </select>
+  <label><input id="lunch" type="checkbox" name="lunch"> I need a vegetarian lunch</label>
+  <button id="submit" type="submit">Submit</button>
+</form>
+<div id="result"></div>
+<script>
+  document.getElementById("signup").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.target));
+    data.lunch = document.getElementById("lunch").checked;
+    const result = document.getElementById("result");
+    result.textContent = "SUBMITTED " + JSON.stringify(data);
+    result.style.display = "block";
+  });
+</script>
+</html>
