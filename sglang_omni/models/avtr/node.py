@@ -39,7 +39,7 @@ AVTR_REPO = "avaturn-live/avtr-1"
 AVTR_REVISION = "4c9bd5550f2617d0409ac602f75378502f675731"
 DITTO_REPO = "digital-avatar/ditto-talkinghead"
 DITTO_REVISION = "e4a2f60328ee7c32af585ac4b3cce299e4c8e254"
-# Note (Junnan Li): the background id the official renderer reserves for a black background meant to be recomposited downstream.
+# Note (Junnan Li): the background name for black, meant to be composited again downstream.
 TRANSPARENT_BACKGROUND = "transparent"
 
 

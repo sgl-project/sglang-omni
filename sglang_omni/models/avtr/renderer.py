@@ -30,8 +30,8 @@ from sglang_omni.models.avtr.modnet import Modnet
 from sglang_omni.models.avtr.motion import (
     AUDIO_DIM,
     CHUNK_FRAMES,
-    KP_COND_DIM,
-    NFEATS,
+    KEYPOINT_CONDITION_FEATURES,
+    MOTION_FEATURES,
     PAST_FRAMES,
     AvtrMotionModel,
     chunk_noise,
@@ -93,10 +93,10 @@ class Avatar:
     mask: torch.Tensor
     paste_affine: torch.Tensor
     feature_volume: torch.Tensor
-    kp: torch.Tensor
-    exp: torch.Tensor
+    keypoints: torch.Tensor
+    expression: torch.Tensor
     scale: torch.Tensor
-    t: torch.Tensor
+    translation: torch.Tensor
     rotation: torch.Tensor
     has_matting: bool
 
@@ -108,10 +108,10 @@ class Avatar:
             mask=tensors["mask"],
             paste_affine=tensors["paste_affine"],
             feature_volume=tensors["feature_volume"],
-            kp=tensors["kp"],
-            exp=tensors["exp"],
+            keypoints=tensors["kp"],
+            expression=tensors["exp"],
             scale=tensors["scale"],
-            t=tensors["t"],
+            translation=tensors["t"],
             rotation=tensors["rotation"],
             has_matting=bool(tensors["has_matting"].item()),
         )
@@ -122,9 +122,9 @@ class Portrait:
     """An avatar and what the motion model and the renderer derive from it once."""
 
     avatar: Avatar
-    kp_cond: torch.Tensor
-    past_cond: torch.Tensor
-    kp_source: torch.Tensor
+    keypoint_condition: torch.Tensor
+    past_motion: torch.Tensor
+    source_keypoints: torch.Tensor
     paste_grid: torch.Tensor
 
     @classmethod
@@ -134,25 +134,27 @@ class Portrait:
         # Note (Junnan Li): the expression the motion model predicts is the source's with the source's rotation taken out.
         expression = (
             (
-                ((avatar.exp @ rotation.transpose(-1, -2)) - motion.offset_exp)
+                ((avatar.expression @ rotation.transpose(-1, -2)) - motion.offset_exp)
                 / motion.scale_exp
             )
             .clamp(-EXPRESSION_CLIP, EXPRESSION_CLIP)
             .flatten(1)
         )
         keypoints = (
-            ((avatar.kp - motion.offset_kp) / motion.scale_kp)
+            ((avatar.keypoints - motion.offset_kp) / motion.scale_kp)
             .clamp(-EXPRESSION_CLIP, EXPRESSION_CLIP)
             .flatten(1)
         )
         neutral = torch.cat([so3, expression[:, motion.lipsync_coords]], dim=-1)
-        kp_source = avatar.scale[:, :, None] * (avatar.kp @ rotation + avatar.exp)
-        kp_source[..., :2] += avatar.t[:, None, :2]
+        source_keypoints = avatar.scale[:, :, None] * (
+            avatar.keypoints @ rotation + avatar.expression
+        )
+        source_keypoints[..., :2] += avatar.translation[:, None, :2]
         return cls(
             avatar=avatar,
-            kp_cond=torch.cat([so3, keypoints, expression], dim=-1)[:, None],
-            past_cond=neutral[:, None].repeat(1, PAST_FRAMES, 1),
-            kp_source=kp_source,
+            keypoint_condition=torch.cat([so3, keypoints, expression], dim=-1)[:, None],
+            past_motion=neutral[:, None].repeat(1, PAST_FRAMES, 1),
+            source_keypoints=source_keypoints,
             paste_grid=F.affine_grid(
                 avatar.paste_affine[None],
                 [1, 3, FRAME_HEIGHT, FRAME_WIDTH],
@@ -192,7 +194,7 @@ class Look:
 class AvtrState(RendererState):
     look: Look
     # Note (Junnan Li): the normalized motion and the audio features of the last three seconds, the last noise frame the next chunk's noise continues from, and the Session's generator.
-    past_cond: torch.Tensor
+    past_motion: torch.Tensor
     audio_features: torch.Tensor
     noise_tail: torch.Tensor | None
     generator_state: torch.Tensor
@@ -357,7 +359,7 @@ class AvtrRenderer(ChunkRenderer):
         device = self.model.device
         return AvtrState(
             look=look,
-            past_cond=look.portrait.past_cond,
+            past_motion=look.portrait.past_motion,
             audio_features=torch.zeros(1, PAST_FRAMES, 2 * AUDIO_DIM, device=device),
             noise_tail=None,
             generator_state=torch.Generator(device=device)
@@ -446,27 +448,27 @@ class AvtrRenderer(ChunkRenderer):
             frames[:, :3] * motion.scale_so3 + motion.offset_so3
         )
         lips = frames[:, 3:] * motion.motion_scale[3:] + motion.motion_offset[3:]
-        # Note (Junnan Li): the coordinates the model does not predict keep the source's expression as extracted, with its rotation still in, as the official renderer does.
-        expression = per_frame([avatar.exp for avatar in avatars]).flatten(1)
+        # Note (Junnan Li): the coordinates the model does not predict keep the source's expression as extracted, with its rotation still in.
+        expression = per_frame([avatar.expression for avatar in avatars]).flatten(1)
         expression[:, motion.lipsync_coords] = lips
-        kp_driving = (
+        driving_keypoints = (
             per_frame([avatar.scale for avatar in avatars])[:, :, None]
             * (
                 (
-                    per_frame([avatar.kp for avatar in avatars])
+                    per_frame([avatar.keypoints for avatar in avatars])
                     + expression.unflatten(1, (NUM_KEYPOINTS, 3))
                 )
                 @ rotation
             )
-            + per_frame([avatar.t for avatar in avatars])[:, None]
+            + per_frame([avatar.translation for avatar in avatars])[:, None]
         )
-        kp_source = per_frame([look.portrait.kp_source for look in looks])
-        kp_driving = model.stitch(kp_source, kp_driving)
+        source_keypoints = per_frame([look.portrait.source_keypoints for look in looks])
+        driving_keypoints = model.stitch(source_keypoints, driving_keypoints)
         with self.autocast():
             warped = model.warp(
                 per_frame([avatar.feature_volume for avatar in avatars]),
-                kp_driving,
-                kp_source,
+                driving_keypoints,
+                source_keypoints,
             )
             faces = model.decoder(warped)
         pictures = []
@@ -495,9 +497,9 @@ class AvtrRenderer(ChunkRenderer):
         self,
         audio: torch.Tensor,
         noise: torch.Tensor,
-        past_cond: torch.Tensor,
+        past_motion: torch.Tensor,
         audio_features: torch.Tensor,
-        kp_cond: torch.Tensor,
+        keypoint_condition: torch.Tensor,
         guidance: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """The audio features and the normalized motion of a batch of chunks; audio holds each Session's speech and what it hears, one after the other."""
@@ -515,16 +517,33 @@ class AvtrRenderer(ChunkRenderer):
         with self.autocast():
             motion_chunks = self.model.motion.sample(
                 noise,
-                past_cond,
+                past_motion,
                 torch.cat([audio_features, features], dim=1),
-                kp_cond,
+                keypoint_condition,
                 guidance,
                 ODE_STEPS,
             )
         return features, motion_chunks
 
-    def run_motion(self, *inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        recorded = self.motion_graphs.get(inputs[1].shape[0])
+    def run_motion(
+        self,
+        audio: torch.Tensor,
+        noise: torch.Tensor,
+        past_motion: torch.Tensor,
+        audio_features: torch.Tensor,
+        keypoint_condition: torch.Tensor,
+        guidance: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """As motion_step, replayed from the CUDA graph recorded for the batch's size where there is one."""
+        inputs = (
+            audio,
+            noise,
+            past_motion,
+            audio_features,
+            keypoint_condition,
+            guidance,
+        )
+        recorded = self.motion_graphs.get(noise.shape[0])
         if recorded is None:
             return self.motion_step(*inputs)
         else:
@@ -544,10 +563,10 @@ class AvtrRenderer(ChunkRenderer):
                     torch.zeros(shape, device=device)
                     for shape in (
                         (2 * batch_size, self.geometry.window_samples),
-                        (batch_size, CHUNK_FRAMES, NFEATS),
-                        (batch_size, PAST_FRAMES, NFEATS),
+                        (batch_size, CHUNK_FRAMES, MOTION_FEATURES),
+                        (batch_size, PAST_FRAMES, MOTION_FEATURES),
                         (batch_size, PAST_FRAMES, 2 * AUDIO_DIM),
-                        (batch_size, 1, KP_COND_DIM),
+                        (batch_size, 1, KEYPOINT_CONDITION_FEATURES),
                         (3, batch_size, 1, 1),
                     )
                 )
@@ -574,7 +593,7 @@ class AvtrRenderer(ChunkRenderer):
         states = [chunk.state for chunk in chunks]
         looks = [state.look for state in states]
         with device_guard(device), torch.inference_mode():
-            # Note (Junnan Li): an avatar that does not listen hears silence, as the release's offline script feeds a single speaker.
+            # Note (Junnan Li): an avatar that does not listen hears silence as the other speaker.
             audio = np.stack(
                 [
                     track
@@ -607,9 +626,9 @@ class AvtrRenderer(ChunkRenderer):
             features, motion_chunks = self.run_motion(
                 torch.from_numpy(audio).to(device),
                 torch.cat(noises),
-                torch.cat([state.past_cond for state in states]),
+                torch.cat([state.past_motion for state in states]),
                 torch.cat([state.audio_features for state in states]),
-                torch.cat([look.portrait.kp_cond for look in looks]),
+                torch.cat([look.portrait.keypoint_condition for look in looks]),
                 torch.tensor(
                     [
                         [
@@ -627,9 +646,9 @@ class AvtrRenderer(ChunkRenderer):
                 (
                     AvtrState(
                         look=state.look,
-                        past_cond=torch.cat(
+                        past_motion=torch.cat(
                             [
-                                state.past_cond[:, CHUNK_FRAMES:],
+                                state.past_motion[:, CHUNK_FRAMES:],
                                 motion_chunks[index : index + 1],
                             ],
                             dim=1,
@@ -661,7 +680,7 @@ class AvtrRenderer(ChunkRenderer):
 
 def load_background(path: str, device: torch.device) -> torch.Tensor:
     if path == TRANSPARENT_BACKGROUND:
-        # Note (Junnan Li): the reserved transparent background is black, which a JPEG shows as the official I420 output does.
+        # Note (Junnan Li): the reserved transparent background is black, as a JPEG carries no alpha.
         return torch.zeros(1, 3, FRAME_HEIGHT, FRAME_WIDTH, device=device)
     else:
         pass

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 AND MIT
 # SCRFD and 2d106det decoding adapted from deepinsight/insightface (MIT code; its pretrained models, which this downloads, are for non-commercial research only).
-"""The InsightFace detector and landmarks the authors' preparation uses, which place the crop LivePortrait's landmark model reads."""
+"""The InsightFace detector and landmarks, which place the crop LivePortrait's landmark model reads."""
 
 from __future__ import annotations
 

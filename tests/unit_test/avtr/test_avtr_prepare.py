@@ -8,6 +8,7 @@ import torch
 from PIL import Image
 
 pytest.importorskip("ai_edge_litert")
+pytest.importorskip("onnx")
 
 from sglang_omni.models.avtr import face_mediapipe, prepare
 from sglang_omni.models.avtr.renderer import load_background

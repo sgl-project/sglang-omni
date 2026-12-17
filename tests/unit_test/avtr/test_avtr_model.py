@@ -9,7 +9,7 @@ from sglang_omni.models.avtr.motion import (
     CHUNK_FRAMES,
     FINAL_GROUP_SIZES,
     LATENT_DIM,
-    NFEATS,
+    MOTION_FEATURES,
     ROUTES,
     DecoderLayer,
     FinalLayer,
@@ -87,7 +87,7 @@ def test_the_final_layer_divides_each_group_by_its_rms_over_the_chunks_frames():
         for size in FINAL_GROUP_SIZES
     ]
     final.rms_proj.copy_(torch.block_diag(*blocks))
-    final.weight.copy_(torch.randn(NFEATS, LATENT_DIM))
+    final.weight.copy_(torch.randn(MOTION_FEATURES, LATENT_DIM))
     x = torch.randn(1, CHUNK_FRAMES, LATENT_DIM)
     scaled = x * torch.tensor([1.0] * 36 + [3.0] * 109 + [0.5] * 219 + [7.0] * 148)
     groups = scaled.split(list(FINAL_GROUP_SIZES), dim=-1)
@@ -106,18 +106,18 @@ def test_the_starting_noise_stays_inside_its_truncation_and_continues_the_previo
         noise = chunk_noise(
             previous, generator, alpha=2.0, truncation=1.2, device=torch.device("cpu")
         )
-        assert noise.shape == (1, CHUNK_FRAMES, NFEATS)
+        assert noise.shape == (1, CHUNK_FRAMES, MOTION_FEATURES)
         assert noise.abs().max() <= 1.2 + 1e-5
         previous = noise[:, -1]
     first = chunk_noise(
-        torch.full((1, NFEATS), 1.1),
+        torch.full((1, MOTION_FEATURES), 1.1),
         torch.Generator().manual_seed(1),
         alpha=2.0,
         truncation=1.2,
         device=torch.device("cpu"),
     )
     second = chunk_noise(
-        torch.full((1, NFEATS), -1.1),
+        torch.full((1, MOTION_FEATURES), -1.1),
         torch.Generator().manual_seed(1),
         alpha=2.0,
         truncation=1.2,
@@ -126,7 +126,7 @@ def test_the_starting_noise_stays_inside_its_truncation_and_continues_the_previo
     # Note (Junnan Li): the same uniform draws from opposite previous frames pull the first frame apart.
     assert (first[:, 0] > second[:, 0]).all()
     independent = chunk_noise(
-        torch.full((1, NFEATS), 1.1),
+        torch.full((1, MOTION_FEATURES), 1.1),
         torch.Generator().manual_seed(1),
         alpha=0.0,
         truncation=1.2,

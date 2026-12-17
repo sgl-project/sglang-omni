@@ -55,7 +55,7 @@ FILL_GRAY = 200.0
 LANDMARK203_SIZE = 224
 CROP_SIZE = 512
 SOURCE_SIZE = 256
-# Note (Junnan Li): the crop scale that takes effect for the source crop, though a docstring of the official crop says 2.6.
+# Note (Junnan Li): the scale the motion model's source portraits were cropped with.
 SOURCE_CROP_SCALE = 2.2
 CROP_VY_RATIO = -0.1
 

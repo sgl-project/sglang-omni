@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-NFEATS = 42
+MOTION_FEATURES = 42
 CHUNK_FRAMES = 5
 PAST_FRAMES = 75
 FUTURE_FRAMES = 5
@@ -21,7 +21,7 @@ NUM_LAYERS = 18
 NUM_HEADS = 8
 HEAD_DIM = LATENT_DIM // NUM_HEADS
 AUDIO_DIM = 1024
-KP_COND_DIM = 3 + 63 + 63
+KEYPOINT_CONDITION_FEATURES = 3 + 63 + 63
 # Note (Junnan Li): the last five frames of the motion history are attended apart from the seventy before them.
 PAST_CONTEXT_FRAMES = PAST_FRAMES - CHUNK_FRAMES
 FINAL_GROUP_SIZES = (36, 109, 219, 148)
@@ -266,8 +266,8 @@ class Rope(nn.Module):
 class FinalLayer(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.register_buffer("weight", torch.zeros(NFEATS, LATENT_DIM))
-        self.register_buffer("bias", torch.zeros(NFEATS))
+        self.register_buffer("weight", torch.zeros(MOTION_FEATURES, LATENT_DIM))
+        self.register_buffer("bias", torch.zeros(MOTION_FEATURES))
         # Note (Junnan Li): a block-diagonal matrix whose block for each group holds 1 / (frames * group size), so a chunk's squares summed over its frames become each group's mean square.
         self.register_buffer("rms_proj", torch.zeros(LATENT_DIM, LATENT_DIM))
 
@@ -305,12 +305,12 @@ class GestureDecoder(nn.Module):
             nn.GELU(),
             nn.Linear(LATENT_DIM, LATENT_DIM),
         )
-        self.input_projection = nn.Linear(NFEATS, LATENT_DIM)
+        self.input_projection = nn.Linear(MOTION_FEATURES, LATENT_DIM)
         self.cond_encoder_self = AudioEncoder()
         self.cond_encoder_other = AudioEncoder()
         self.audio_fusion_gate = AudioFusionGate()
         self.canon_projection = nn.Sequential(
-            nn.Linear(KP_COND_DIM, LATENT_DIM),
+            nn.Linear(KEYPOINT_CONDITION_FEATURES, LATENT_DIM),
             nn.GELU(),
             nn.Linear(LATENT_DIM, LATENT_DIM),
         )
@@ -328,21 +328,21 @@ class GestureDecoder(nn.Module):
 
     def encode(
         self,
-        past_cond: torch.Tensor,
-        audio_cond: torch.Tensor,
-        kp_cond: torch.Tensor,
+        past_motion: torch.Tensor,
+        audio_features_window: torch.Tensor,
+        keypoint_condition: torch.Tensor,
     ) -> Conditions:
-        cos, sin = self.rotary(past_cond.dtype)
-        audio_self, audio_other = self.audio_fusion_gate(audio_cond)
+        cos, sin = self.rotary(past_motion.dtype)
+        audio_self, audio_other = self.audio_fusion_gate(audio_features_window)
         audio_self = self.cond_encoder_self(audio_self, cos, sin)
         audio_other = self.cond_encoder_other(audio_other, cos, sin)
-        kp = F.layer_norm(self.canon_projection(kp_cond), (LATENT_DIM,))
+        kp = F.layer_norm(self.canon_projection(keypoint_condition), (LATENT_DIM,))
         # Note (Junnan Li): every past chunk is clean at inference, so each of the fifteen chunks embeds quality 1.
-        past_times = past_cond.new_ones(
-            past_cond.shape[0], PAST_FRAMES // CHUNK_FRAMES, 1
+        past_times = past_motion.new_ones(
+            past_motion.shape[0], PAST_FRAMES // CHUNK_FRAMES, 1
         )
         past = F.layer_norm(
-            self.input_projection(past_cond), (LATENT_DIM,)
+            self.input_projection(past_motion), (LATENT_DIM,)
         ) + self.quality_embed(past_times).repeat_interleave(CHUNK_FRAMES, dim=1)
         past_context, past_last = past.split([PAST_CONTEXT_FRAMES, CHUNK_FRAMES], dim=1)
         return Conditions(
@@ -391,8 +391,8 @@ class AvtrMotionModel(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.model = GestureDecoder()
-        self.register_buffer("motion_offset", torch.zeros(NFEATS))
-        self.register_buffer("motion_scale", torch.ones(NFEATS))
+        self.register_buffer("motion_offset", torch.zeros(MOTION_FEATURES))
+        self.register_buffer("motion_scale", torch.ones(MOTION_FEATURES))
         self.register_buffer("offset_so3", torch.zeros(3))
         self.register_buffer("scale_so3", torch.ones(3))
         self.register_buffer("offset_kp", torch.zeros(21, 3))
@@ -400,7 +400,7 @@ class AvtrMotionModel(nn.Module):
         self.register_buffer("offset_exp", torch.zeros(21, 3))
         self.register_buffer("scale_exp", torch.ones(21, 3))
         self.register_buffer(
-            "lipsync_coords", torch.zeros(NFEATS - 3, dtype=torch.long)
+            "lipsync_coords", torch.zeros(MOTION_FEATURES - 3, dtype=torch.long)
         )
 
     def load_checkpoint(self, state_dict: dict[str, torch.Tensor]) -> None:
@@ -423,14 +423,16 @@ class AvtrMotionModel(nn.Module):
     def sample(
         self,
         noise: torch.Tensor,
-        past_cond: torch.Tensor,
-        audio_cond: torch.Tensor,
-        kp_cond: torch.Tensor,
+        past_motion: torch.Tensor,
+        audio_features_window: torch.Tensor,
+        keypoint_condition: torch.Tensor,
         guidance: torch.Tensor,
         steps: int,
     ) -> torch.Tensor:
         """A chunk's normalized motion: Euler steps of the flow from noise at t = 0 to motion at t = 1, the conditions encoded once."""
-        conditions = self.model.encode(past_cond, audio_cond, kp_cond)
+        conditions = self.model.encode(
+            past_motion, audio_features_window, keypoint_condition
+        )
         times = torch.linspace(0, 1, steps + 1, device=noise.device)
         x = noise
         for step in range(steps):
@@ -471,7 +473,10 @@ def chunk_noise(
     frames = []
     for _ in range(CHUNK_FRAMES):
         uniform = torch.rand(
-            (1, NFEATS), generator=generator, device=device, dtype=torch.float32
+            (1, MOTION_FEATURES),
+            generator=generator,
+            device=device,
+            dtype=torch.float32,
         )
         if previous is None:
             frame = truncated_normal(uniform, None, truncation)
@@ -542,8 +547,8 @@ __all__ = [
     "AUDIO_FRAMES",
     "AvtrMotionModel",
     "CHUNK_FRAMES",
-    "KP_COND_DIM",
-    "NFEATS",
+    "KEYPOINT_CONDITION_FEATURES",
+    "MOTION_FEATURES",
     "PAST_FRAMES",
     "chunk_noise",
     "rotmat_to_rotvec",

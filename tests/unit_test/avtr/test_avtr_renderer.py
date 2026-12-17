@@ -8,6 +8,8 @@ import pytest
 import torch
 from PIL import Image
 
+pytest.importorskip("onnx")
+
 from sglang_omni.models.avtr import renderer as avtr_renderer
 from sglang_omni.models.avtr.node import (
     CHUNK_FRAMES,
@@ -51,11 +53,19 @@ class CarryingMotion:
     motion_scale = torch.ones(42)
     lipsync_coords = torch.arange(39)
 
-    def sample(self, noise, past_cond, audio_cond, kp_cond, guidance, steps):
-        speech, listen = audio_cond.chunk(2, dim=-1)
+    def sample(
+        self,
+        noise,
+        past_motion,
+        audio_features_window,
+        keypoint_condition,
+        guidance,
+        steps,
+    ):
+        speech, listen = audio_features_window.chunk(2, dim=-1)
         return (
             0.1 * noise
-            + 0.5 * past_cond[:, -CHUNK_FRAMES:]
+            + 0.5 * past_motion[:, -CHUNK_FRAMES:]
             + guidance[0] * speech.mean(dim=(1, 2), keepdim=True)
             - 0.5 * guidance[1] * listen.mean(dim=(1, 2), keepdim=True)
         )
@@ -80,10 +90,10 @@ def fake_avatar(level: float = 0.0) -> Avatar:
         mask=torch.ones(1, 720, 1280),
         paste_affine=torch.eye(2, 3),
         feature_volume=torch.zeros(1, 1, 1, 1, 1),
-        kp=torch.zeros(1, 21, 3),
-        exp=torch.zeros(1, 21, 3),
+        keypoints=torch.zeros(1, 21, 3),
+        expression=torch.zeros(1, 21, 3),
         scale=torch.ones(1, 1),
-        t=torch.zeros(1, 3),
+        translation=torch.zeros(1, 3),
         rotation=torch.eye(3)[None],
         has_matting=False,
     )
@@ -149,7 +159,7 @@ def test_a_chunk_rendered_again_from_its_state_is_the_same_chunk(renderer):
     again, jpegs_again = render_one(renderer, first, audio(0.4), audio(0.0))
     assert len(jpegs) == CHUNK_FRAMES
     assert jpegs_again == jpegs
-    assert torch.equal(again.past_cond, second.past_cond)
+    assert torch.equal(again.past_motion, second.past_motion)
     assert torch.equal(again.noise_tail, second.noise_tail)
     assert torch.equal(again.generator_state, second.generator_state)
 
@@ -166,13 +176,13 @@ def test_sessions_rendered_in_turn_are_the_sessions_rendered_alone(renderer):
     levels = (0.1, 0.3, 0.2)
     together = chunks(levels, [opened(renderer, 1), opened(renderer, 2)])
     (alone,) = chunks(levels, [opened(renderer, 1)])
-    assert torch.equal(together[0].past_cond, alone.past_cond)
+    assert torch.equal(together[0].past_motion, alone.past_motion)
 
 
 def test_a_sessions_seed_sets_its_motion_and_the_global_generator_does_not(renderer):
     def motion(seed):
         state, _ = render_one(renderer, opened(renderer, seed), audio(0.2), audio(0.0))
-        return state.past_cond
+        return state.past_motion
 
     default = motion(None)
     seeded = motion(7)
@@ -190,8 +200,8 @@ def test_an_avatar_that_does_not_listen_hears_silence(renderer):
     plain, _ = render_one(renderer, state, audio(0.2), None)
     silent, _ = render_one(renderer, state, audio(0.2), audio(0.0))
     heard, _ = render_one(renderer, state, audio(0.2), audio(0.4))
-    assert torch.equal(plain.past_cond, silent.past_cond)
-    assert not torch.equal(heard.past_cond, silent.past_cond)
+    assert torch.equal(plain.past_motion, silent.past_motion)
+    assert not torch.equal(heard.past_motion, silent.past_motion)
 
 
 def scheduler_on(monkeypatch, model: SimpleNamespace):
@@ -255,7 +265,7 @@ def test_a_batch_renders_each_sessions_chunk_as_alone(renderer):
     together = renderer.render_batch(chunks)
     for chunk, (state, jpegs) in zip(chunks, together, strict=True):
         ((alone, alone_jpegs),) = renderer.render_batch([chunk])
-        assert torch.allclose(state.past_cond, alone.past_cond, atol=1e-6)
+        assert torch.allclose(state.past_motion, alone.past_motion, atol=1e-6)
         assert torch.equal(state.generator_state, alone.generator_state)
         assert state.look is chunk.state.look
         assert [picture_size(jpeg) for jpeg in jpegs] == [(320, 180)] * CHUNK_FRAMES
