@@ -256,7 +256,8 @@ func (m *Manager) writeSpeakerLabels(seq int64, labels map[int]string) {
 func (m *Manager) speakerRunLocked() *voiceRun {
 	m.snap.SpeakerFailed = false
 	defer m.updateSpeakerProblemLocked()
-	if !m.mode.Diarize() || m.cfg.SpeakerModel == nil || !m.cfg.Settings().LiveSpeakers {
+	// Power-saving meetings name their speakers in the merged stream: one labeller per meeting.
+	if !m.mode.Diarize() || m.ownSpeakers || m.cfg.SpeakerModel == nil || !m.cfg.Settings().LiveSpeakers {
 		return nil
 	}
 	// A new process starts with unrelated slots. Never give it the existing
@@ -305,7 +306,7 @@ func (m *Manager) speakerStopped(id, msg string) {
 // RefreshLiveSpeakers applies a settings change without restarting capture.
 func (m *Manager) RefreshLiveSpeakers() {
 	m.mu.Lock()
-	if m.timeline == nil || !m.mode.Diarize() || (m.state != StateRecording && m.state != StateStarting) {
+	if m.timeline == nil || !m.mode.Diarize() || m.ownSpeakers || (m.state != StateRecording && m.state != StateStarting) {
 		m.mu.Unlock()
 		return
 	}

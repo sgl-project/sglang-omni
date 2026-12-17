@@ -115,7 +115,7 @@ func (m *Manager) interrupt(ctx context.Context, id string) error {
 	elapsed := m.timeline.Elapsed()
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
-		Status: store.MeetingInterrupted, Mode: toStoreMode(m.mode),
+		Status: store.MeetingInterrupted, Mode: StoreMode(m.mode),
 		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
 	m.state = StateInterrupted

@@ -33,10 +33,11 @@ const (
 
 	MethodAppFrontmost = "app.frontmost" // request: the app in front
 
-	MethodTextFocus     = "textio.focus"     // request: the focused element of the app in front (can it take text?)
-	MethodTextSelection = "textio.selection" // request: the selected text (Accessibility, else ⌘C when allowed)
-	MethodTextPaste     = "textio.paste"     // request: insert text through the clipboard and ⌘V, then restore it
-	MethodTextRead      = "textio.read"      // request: a range of the focused element's text in an app in front
+	MethodTextFocus          = "textio.focus"          // request: the focused element of the app in front (can it take text?)
+	MethodTextSelection      = "textio.selection"      // request: the selected text (Accessibility, else ⌘C when allowed)
+	MethodTextPaste          = "textio.paste"          // request: insert text through the clipboard and ⌘V, then restore it
+	MethodTextWaitForRestore = "textio.waitForRestore" // request: wait until the helper releases the clipboard
+	MethodTextRead           = "textio.read"           // request: a range of the focused element's text in an app in front
 
 	MethodAppList      = "app.list"      // request: running (and installed) apps, to pick from
 	MethodAppConfigure = "app.configure" // request: which apps get accessibility activation as they come to the front
@@ -144,7 +145,7 @@ func ParamsFor(method string) any {
 		return new(HotkeyConfigureParams)
 	case MethodHotkeyRecord:
 		return new(HotkeyRecordParams)
-	case MethodHotkeyCancelRecord:
+	case MethodHotkeyCancelRecord, MethodTextWaitForRestore:
 		return new(Empty)
 	case MethodTextSelection:
 		return new(SelectionParams)
@@ -229,7 +230,7 @@ func ResultFor(method string) any {
 		return new(HotkeyStatus)
 	case MethodHotkeyRecord:
 		return new(HotkeyRecordResult)
-	case MethodHotkeyCancelRecord:
+	case MethodHotkeyCancelRecord, MethodTextWaitForRestore:
 		return new(Empty)
 	case MethodAppFrontmost:
 		return new(App)
@@ -278,7 +279,7 @@ var (
 		MethodCaptureDevices, MethodCaptureStart, MethodCaptureStop, MethodCaptureSystem,
 		MethodHotkeyConfigure, MethodHotkeyStatus, MethodHotkeyRecord, MethodHotkeyCancelRecord,
 		MethodAppFrontmost, MethodAppList, MethodAppConfigure, MethodAppIcons,
-		MethodTextFocus, MethodTextSelection, MethodTextPaste, MethodTextRead,
+		MethodTextFocus, MethodTextSelection, MethodTextPaste, MethodTextWaitForRestore, MethodTextRead,
 		MethodBrowserURL, MethodScreenWindow, MethodClipboardImage,
 		MethodOutputWatch, MethodOutputMute, MethodOutputRelease, MethodOutputRecover, MethodOutputPlaying,
 		MethodSpeechRecognize, MethodSpeechAudio, MethodMicWatch,
