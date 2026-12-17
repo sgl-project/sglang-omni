@@ -2,7 +2,7 @@
 """Prompt-aware talker prefill helpers.
 
 This module mirrors HF's talker prefill layout, then keeps HF's
-``trailing_text_hidden`` tensor as a device-backed FIFO of future text rows.
+trailing_text_hidden tensor as a device-backed FIFO of future text rows.
 """
 
 from __future__ import annotations

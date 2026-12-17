@@ -25,7 +25,7 @@ WAIT_S = 5
 def eventually(
     condition: Callable[[], bool], step: Callable[[], object] | None = None
 ) -> None:
-    """Wait up to WAIT_S for `condition`, running `step` (a short sleep by default) between checks."""
+    """Wait up to WAIT_S for condition, running step (a short sleep by default) between checks."""
     deadline = time.monotonic() + WAIT_S
     while not condition():
         assert time.monotonic() < deadline, "condition not reached in time"
@@ -43,7 +43,7 @@ def control_chunk(
     turn: int | None = None,
     **fields: object,
 ) -> TimedChunk:
-    """A session control event of type `kind` at `t_start_ms`; `fields` join its payload."""
+    """A session control event of type kind at t_start_ms; fields join its payload."""
     payload = {"type": kind, **fields}
     return TimedChunk(CONTROL, t_start_ms, 0, seq, payload, SESSION_CONTROL, turn=turn)
 

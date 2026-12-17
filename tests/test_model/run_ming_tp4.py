@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """（wenyao）Launch Ming speech server and run TP4 smoke tests from one terminal.
 
-The script starts ``examples/run_ming_omni_speech_server.py`` in a subprocess,
-waits for ``/health``, then exercises the OpenAI-compatible endpoints.
+The script starts examples/run_ming_omni_speech_server.py in a subprocess,
+waits for /health, then exercises the OpenAI-compatible endpoints.
 
 Example::
 
     CUDA_VISIBLE_DEVICES=3,4,5,6,7 python -u run_ming_tp4.py
 
-Use ``--skip-server`` if a server is already running on the target port.
-Use ``--run-mmmu`` to run the MMMU CI subset after the smoke tests.
+Use --skip-server if a server is already running on the target port.
+Use --run-mmmu to run the MMMU CI subset after the smoke tests.
 """
 
 from __future__ import annotations

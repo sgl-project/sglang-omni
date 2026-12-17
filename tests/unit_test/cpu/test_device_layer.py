@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for the Intel CPU platform layer (no accelerator required).
 
-These instantiate ``CPUOmniPlatform`` directly rather than reading
-``current_platform``, so the CPU contract is checked on every host — including
-CUDA CI machines, where a ``current_platform``-based test would silently skip.
+These instantiate CPUOmniPlatform directly rather than reading
+current_platform, so the CPU contract is checked on every host — including
+CUDA CI machines, where a current_platform-based test would silently skip.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ from sglang_omni.platforms.cpu import CPUOmniPlatform
 
 
 def test_cpu_platform_identifies_as_cpu():
-    """``device_type`` alone is not enough to tell CPU from a fallback platform:
-    the generic SRT platform also reports 'cpu' while ``is_cpu()`` stays False.
-    Both must agree, or code branching on ``is_cpu()`` takes the accelerator path.
+    """device_type alone is not enough to tell CPU from a fallback platform:
+    the generic SRT platform also reports 'cpu' while is_cpu() stays False.
+    Both must agree, or code branching on is_cpu() takes the accelerator path.
     """
     platform = CPUOmniPlatform()
 

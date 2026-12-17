@@ -195,6 +195,7 @@ Community & Resources
    :caption: Cookbook
 
    cookbook/companies/autoark_ai.md
+   cookbook/companies/bilibili.md
    cookbook/companies/boson_ai.md
    cookbook/companies/cohere.md
    cookbook/companies/dots_studio.md
@@ -237,27 +238,10 @@ Community & Resources
 
 .. toctree::
    :hidden:
-   :maxdepth: 1
+   :maxdepth: 2
    :caption: Developer Reference
 
-   developer_reference/main.md
-   developer_reference/contribution_guide.md
-   Native MLX <developer_reference/mlx/index>
-   developer_reference/apiserver_design.md
-   developer_reference/pipeline.md
-   developer_reference/config.md
-   developer_reference/adding_parameters.md
-   developer_reference/communication.md
-   developer_reference/reference_encode_service.md
-   developer_reference/profiler.md
-   developer_reference/qwen3_asr_concurrency_profile.md
-   developer_reference/qwen3_asr_dflash_benchmarks.md
-   developer_reference/full_duplex_guide.md
-   developer_reference/tts_bench.md
-   developer_reference/tts_model_integration.md
-   developer_reference/asr_bench.md
-   developer_reference/omni_offline_bench.md
-   developer_reference/omni_reference_results.md
-   developer_reference/rl_admin_control.md
-   developer_reference/ci_labels.md
-   developer_reference/bump_version.md
+   developer_reference/sections/architecture_and_runtime.md
+   developer_reference/sections/model_and_feature_guides.md
+   developer_reference/sections/benchmarks_and_profiling.md
+   developer_reference/sections/contributing_and_ci.md

@@ -206,9 +206,9 @@ def build_prefill_input(
 ) -> dict[str, torch.Tensor]:
     """Build full talker prefill input from thinker outputs.
 
-    When *im_end_token_id* is provided, the ``<|im_end|>`` token is stripped
-    from the assistant segment before projection.  HF's ``thinker_embed``
-    never contains a hidden state for the EOS token (``generate()`` stops
+    When *im_end_token_id* is provided, the <|im_end|> token is stripped
+    from the assistant segment before projection.  HF's thinker_embed
+    never contains a hidden state for the EOS token (generate() stops
     before emitting one), so including the raw embedding introduces an
     off-by-one that shifts the future text-row queue.
     """
