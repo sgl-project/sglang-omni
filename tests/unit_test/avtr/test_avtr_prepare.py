@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib
 import zipfile
 
 import numpy as np
@@ -47,7 +46,7 @@ def test_the_landmark_crop_is_centered_on_the_face_below_the_forehead(monkeypatc
 
 @pytest.mark.parametrize("face_finder", sorted(prepare.FACE_FINDERS))
 def test_each_face_finder_names_its_eyes_and_mouth(face_finder):
-    finder = importlib.import_module(prepare.FACE_FINDERS[face_finder])
+    finder = prepare.FACE_FINDERS[face_finder]
     assert callable(finder.crop_landmarks)
     assert [len(eye) for eye in finder.EYES] == [4, 4] and len(finder.LIPS) == 2
 
@@ -111,7 +110,13 @@ def test_a_phone_portrait_is_turned_upright_and_keeps_its_shape(tmp_path, monkey
     monkeypatch.setattr(prepare, "hf_hub_download", lambda *_, **__: "model")
     monkeypatch.setattr(prepare.onnxruntime, "InferenceSession", lambda *_, **__: None)
     with pytest.raises(InterruptedError):
-        prepare.prepare(path, tmp_path / "avatar", torch.device("cpu"))
+        prepare.prepare(
+            path,
+            tmp_path / "avatar",
+            torch.device("cpu"),
+            face_finder="mediapipe",
+            pasteback_mask=None,
+        )
     (frame,) = seen
     assert frame.shape == (720, 1280, 3)
     # Note (Junnan Li): The upright 720x1280 picture is 405 pixels wide in the frame, its white half on top.

@@ -12,7 +12,7 @@ from ai_edge_litert.interpreter import Interpreter
 from huggingface_hub import hf_hub_download
 
 from sglang_omni.models.avtr.image_ops import transform_points, warp_affine
-from sglang_omni.models.avtr.renderer import (
+from sglang_omni.models.avtr.node import (
     DITTO_REPO,
     DITTO_REVISION,
     FRAME_HEIGHT,

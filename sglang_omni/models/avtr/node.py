@@ -35,6 +35,10 @@ FRAME_WIDTH = 1280
 FRAME_HEIGHT = 720
 Precision = Literal["fp16", "fp32"]
 AVATAR_FILE = "avatar.safetensors"
+AVTR_REPO = "avaturn-live/avtr-1"
+AVTR_REVISION = "4c9bd5550f2617d0409ac602f75378502f675731"
+DITTO_REPO = "digital-avatar/ditto-talkinghead"
+DITTO_REVISION = "e4a2f60328ee7c32af585ac4b3cce299e4c8e254"
 # Note (Junnan Li): the background id the official renderer reserves for a black background meant to be recomposited downstream.
 TRANSPARENT_BACKGROUND = "transparent"
 
@@ -177,7 +181,11 @@ def avtr_stage() -> AvtrStageConfig:
 
 __all__ = [
     "AVATAR_FILE",
+    "AVTR_REPO",
+    "AVTR_REVISION",
     "AVTR_STAGE",
+    "DITTO_REPO",
+    "DITTO_REVISION",
     "TRANSPARENT_BACKGROUND",
     "AvtrFactoryArgs",
     "AvtrStageConfig",

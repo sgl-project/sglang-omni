@@ -28,7 +28,7 @@ python -m sglang_omni.models.avtr.prepare --image /path/to/portrait.png --output
 
 This finds the face with InsightFace's models, which are for non-commercial research only; add `--face-finder mediapipe` to use Apache-2.0 models.
 
-A 1920x1080 or 1280x720 RGBA PNG works best, such as one of `avatars_artifacts/reference_frames/*.png` in the AVTR-1 repository: its transparent part lets the stage put the avatar on a background. A three-channel picture is used as it is, without a background. A picture is turned upright by its EXIF orientation, and one that is not 16:9 gets borders, transparent for an RGBA picture, rather than a stretched face. A `<name>.pbmask.png` beside the portrait replaces the default paste-back mask.
+A 1920x1080 or 1280x720 RGBA PNG works best, such as one of `avatars_artifacts/reference_frames/*.png` in the AVTR-1 repository: its transparent part lets the stage put the avatar on a background. A three-channel picture is used as it is, without a background. A picture is turned upright by its EXIF orientation, and one that is not 16:9 gets borders, transparent for an RGBA picture, rather than a stretched face. `--pasteback-mask <png>` replaces the release's paste-back mask, which says how much of the rendered 512x512 face covers the portrait.
 
 ## Launch
 

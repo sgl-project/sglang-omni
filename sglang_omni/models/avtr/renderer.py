@@ -40,8 +40,12 @@ from sglang_omni.models.avtr.motion import (
 )
 from sglang_omni.models.avtr.node import (
     AVATAR_FILE,
+    AVTR_REPO,
+    AVTR_REVISION,
     CHUNK_MS,
     CONTEXT_SAMPLES,
+    DITTO_REPO,
+    DITTO_REVISION,
     FPS,
     FRAME_HEIGHT,
     FRAME_WIDTH,
@@ -66,13 +70,9 @@ from sglang_omni.utils.device import device_guard, resolve_concrete_device
 
 logger = logging.getLogger(__name__)
 
-AVTR_REPO = "avaturn-live/avtr-1"
-AVTR_REVISION = "4c9bd5550f2617d0409ac602f75378502f675731"
 MOTION_FILE = "build_artifacts/avtr1.scripted.pt"
 HUBERT_FILE = "build_artifacts/hubert-lbs-avtr1.onnx"
 MODNET_FILE = "build_artifacts/modnet.onnx"
-DITTO_REPO = "digital-avatar/ditto-talkinghead"
-DITTO_REVISION = "e4a2f60328ee7c32af585ac4b3cce299e4c8e254"
 WARP_FILE = "ditto_pytorch/models/warp_network.pth"
 DECODER_FILE = "ditto_pytorch/models/decoder.pth"
 STITCH_FILE = "ditto_pytorch/models/stitch_network.pth"
