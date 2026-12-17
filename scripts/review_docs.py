@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -33,6 +33,7 @@ from scripts.docs_review.evaluate import (
 )
 from scripts.docs_review.mine import (
     GhClient,
+    clean_case,
     discover_pull_requests,
     draft_cases,
     fetch_record,
@@ -186,11 +187,16 @@ def add_mine_arguments(mine_parser: argparse.ArgumentParser) -> None:
         help="Pull request to mine; repeat for several.",
     )
     mine_parser.add_argument(
-        "--discover",
-        type=int,
-        default=0,
-        help="Also scan this many of the newest merged pull requests for "
-        "documentation review comments.",
+        "--discover-merged-since",
+        default="",
+        help="Also add every pull request merged since this date (YYYY-MM-DD) "
+        "whose documentation drew review comments.",
+    )
+    mine_parser.add_argument(
+        "--clean",
+        action="store_true",
+        help="For a named pull request without documentation review comments, "
+        "add a clean case at its merged head with no labeled defect.",
     )
     mine_parser.add_argument(
         "--output",
@@ -214,13 +220,16 @@ def add_mine_arguments(mine_parser: argparse.ArgumentParser) -> None:
 def run_mine_command(parsed: argparse.Namespace) -> int:
     client = GhClient()
     numbers = list(parsed.pull_request)
-    if parsed.discover:
-        numbers.extend(discover_pull_requests(client, parsed.repo, parsed.discover))
+    if parsed.discover_merged_since:
+        since = datetime.fromisoformat(parsed.discover_merged_since).replace(
+            tzinfo=timezone.utc
+        )
+        numbers.extend(discover_pull_requests(client, parsed.repo, since))
     else:
         pass
     numbers = sorted(set(numbers))
     if not numbers:
-        raise ValueError("name a --pull-request or ask to --discover")
+        raise ValueError("name a --pull-request or ask to --discover-merged-since")
     else:
         pass
     split_date = datetime.fromisoformat(parsed.split_date.replace("Z", "+00:00"))
@@ -233,16 +242,23 @@ def run_mine_command(parsed: argparse.Namespace) -> int:
     drafts = []
     for number in numbers:
         record = fetch_record(client, parsed.repo, number)
-        drafts.extend(
-            draft_cases(
-                record,
-                parsed.repository,
-                parsed.remote,
-                split_date,
-                ignored,
-                warn=lambda message: print(message, file=sys.stderr),
+        warn = lambda message: print(message, file=sys.stderr)  # noqa: E731
+        if parsed.clean and not record.review_comments:
+            clean = clean_case(
+                record, parsed.repository, parsed.remote, split_date, ignored, warn
             )
-        )
+            drafts.extend([clean] if clean else [])
+        else:
+            drafts.extend(
+                draft_cases(
+                    record,
+                    parsed.repository,
+                    parsed.remote,
+                    split_date,
+                    ignored,
+                    warn=warn,
+                )
+            )
     cases = merge_cases(existing, drafts)
     write_cases(parsed.output, cases)
     pending = sum(len(case.unadjudicated) for case in cases)

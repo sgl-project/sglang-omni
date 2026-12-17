@@ -17,6 +17,7 @@ from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.mine import (
     PullRequestRecord,
     ReviewComment,
+    clean_case,
     discover_pull_requests,
     draft_cases,
     fetch_record,
@@ -615,12 +616,18 @@ def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
     assert len(cases) >= 30
     assert {case.split for case in cases} == {"calibration", "held_out"}
     assert sum(1 for case in cases if case.split == "held_out") >= 10
+    assert sum(1 for case in cases if case.sample_id.endswith("-clean")) >= 20
     assert sum(len(case.defects) for case in cases) >= 20
     for case in cases:
         assert case.source.startswith("https://github.com/sgl-project/sglang-omni/")
         assert case.materials, case.sample_id
         assert case.materials[0].kind == "pull_request", case.sample_id
-        assert case.merged_at is None or case.review_cutoff_time < case.merged_at
+        assert case.merged_at is None or case.review_cutoff_time <= case.merged_at
+        if case.sample_id.endswith("-clean"):
+            assert case.labeled_defects == [], case.sample_id
+            assert case.review_cutoff_time == case.merged_at, case.sample_id
+        else:
+            pass
         for material in case.materials:
             assert material.available_at <= case.review_cutoff_time, case.sample_id
         for defect in case.labeled_defects:
@@ -741,7 +748,9 @@ class FakeGitHub:
         if "userContentEdits" in query:
             return {"repository": {"pullRequest": self.record["pull"]}}
         else:
-            return {"repository": {"pullRequests": self.record["discovery"]}}
+            self.searches = getattr(self, "searches", [])
+            self.searches.append(str(variables.get("search")))
+            return {"search": self.record["discovery"]}
 
 
 def review_comment(
@@ -1031,7 +1040,75 @@ def test_mining_again_keeps_adjudications(tmp_path: Path) -> None:
 def test_discovery_keeps_pull_requests_reviewed_by_someone_else(tmp_path: Path) -> None:
     github = FakeGitHub(pull_record("a" * 40, "b" * 40))
 
-    assert discover_pull_requests(github, "o/r", 100) == [7]
+    since = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    assert discover_pull_requests(github, "o/r", since) == [7]
+    assert github.searches == ["repo:o/r is:pr is:merged merged:>=2026-10-01"]
+
+
+def test_a_pull_request_without_review_comments_becomes_a_clean_case(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    base, head = guide_repository(repo)
+    git_command(repo, "update-ref", "refs/remotes/origin/main", base)
+    record = pull_record(head, head)
+    record["review_comments"] = []
+    github = FakeGitHub(record)
+    fetched = fetch_record(github, "o/r", 7)
+    # The final head is what refs/pull/7/head would bring; the test repo has
+    # no remote, so FETCH_HEAD is set by hand.
+    (repo / ".git" / "FETCH_HEAD").write_text(f"{head}\n", encoding="utf-8")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("scripts.docs_review.mine.fetch_ref", lambda *a: True)
+        case = clean_case(
+            fetched,
+            repo,
+            "origin",
+            datetime(2026, 11, 25, tzinfo=timezone.utc),
+            [CONTRIBUTOR_CHECKLIST],
+            warn=lambda message: None,
+        )
+
+    assert case is not None
+    assert case.sample_id == "pr7-clean"
+    assert case.head_commit_sha == head
+    assert case.base_commit_sha == base
+    assert case.labeled_defects == []
+    assert case.review_cutoff_time == datetime(2026, 11, 23, 10, 0, tzinfo=timezone.utc)
+    assert case.materials[0].body == (
+        "## Motivation\n\nFixed everything the review asked for.\n"
+    )
+    assert [m.body for m in case.materials[1:]] == [
+        "maintainer commented:\n\nPlease also check the port.",
+        "maintainer commented:\n\nLGTM",
+    ]
+    assert case.source == "https://github.com/o/r/pull/7"
+    reviewed = fetch_record(github, "o/r", 7)
+    reviewed.review_comments = fetched.review_comments or [
+        ReviewComment(
+            comment_id=1,
+            author="r",
+            created_at=case.review_cutoff_time,
+            commit_sha=head,
+            path=GUIDE,
+            line_start=1,
+            line_end=1,
+            body="x",
+            url="",
+        )
+    ]
+    assert (
+        clean_case(
+            reviewed,
+            repo,
+            "origin",
+            datetime(2026, 11, 25, tzinfo=timezone.utc),
+            [],
+            warn=lambda m: None,
+        )
+        is None
+    )
 
 
 def test_review_rounds_order_by_first_comment() -> None:

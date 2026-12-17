@@ -49,12 +49,11 @@ BOT_LOGINS = frozenset(
     {"github-actions", "copilot-pull-request-reviewer", "gemini-code-assist"}
 )
 DISCOVERY_QUERY = """
-query($after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(states: MERGED, first: 100, after: $after,
-                 orderBy: {field: CREATED_AT, direction: DESC}) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
+query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
         number
         author { login }
         reviewThreads(first: 100) {
@@ -544,25 +543,30 @@ def merge_cases(
     return sorted(merged, key=lambda c: (c.pull_request_number, c.sample_id))
 
 
-def discover_pull_requests(client: GitHubClient, repo: str, limit: int) -> list[int]:
-    """Merged pull requests with inline review comments on documentation
-    from someone other than the author, newest first."""
-    owner, name = repo.split("/", 1)
+def discover_pull_requests(
+    client: GitHubClient, repo: str, merged_since: datetime
+) -> list[int]:
+    """Pull requests merged since the date with inline review comments on
+    documentation from someone other than the author.
+
+    Searching by merge date, not creation date, also finds a pull request
+    that was opened long before it merged.
+    """
+    search = f"repo:{repo} is:pr is:merged merged:>={merged_since.date().isoformat()}"
     numbers: list[int] = []
     after: str | None = None
-    seen = 0
-    while seen < limit:
-        data = client.graphql(
-            DISCOVERY_QUERY, {"owner": owner, "name": name, "after": after}
-        )
-        repository = data.get("repository")
-        page = repository.get("pullRequests") if isinstance(repository, dict) else None
+    while True:
+        data = client.graphql(DISCOVERY_QUERY, {"search": search, "after": after})
+        page = data.get("search")
         if not isinstance(page, dict):
             break
         else:
             pass
         for pull in page.get("nodes", []):
-            seen += 1
+            if not isinstance(pull, dict) or "number" not in pull:
+                continue
+            else:
+                pass
             author, _ = login_of(pull.get("author"))
             threads = pull.get("reviewThreads", {}).get("nodes", [])
             for thread in threads:
@@ -582,7 +586,83 @@ def discover_pull_requests(client: GitHubClient, repo: str, limit: int) -> list[
             break
         else:
             after = str(info.get("endCursor"))
-    return numbers
+    return sorted(set(numbers))
+
+
+def clean_case(
+    record: PullRequestRecord,
+    repository: Path,
+    remote: str,
+    split_date: datetime,
+    ignored_rule_ids: list[str],
+    warn: "callable[[str], None]" = print,
+) -> ReplayCase | None:
+    """A merged pull request whose documentation drew no review comment.
+
+    Its final head at the merge time is the reviewed revision and it has
+    no labeled defect, so every finding on it is a false positive. Such
+    cases measure the false positive rate on ordinary pull requests.
+    """
+    sample_id = f"pr{record.number}-clean"
+    if record.review_comments:
+        warn(
+            f"{sample_id}: skipped, the pull request has documentation review comments"
+        )
+        return None
+    elif record.merged_at is None:
+        warn(f"{sample_id}: skipped, not merged")
+        return None
+    else:
+        pass
+    head = pull_request_head(repository, remote, record.number)
+    if head is None:
+        warn(f"{sample_id}: skipped, could not fetch refs/pull/{record.number}/head")
+        return None
+    else:
+        pass
+    try:
+        base = merge_base(repository, remote, record.base_ref, head)
+        changed = changed_documentation(repository, base, head)
+    except RuntimeError as error:
+        warn(f"{sample_id}: skipped, {error}")
+        return None
+    if not changed:
+        warn(f"{sample_id}: skipped, no documentation changed")
+        return None
+    else:
+        pass
+    cutoff = record.merged_at
+    materials = [
+        ReplayMaterial(
+            kind="pull_request",
+            available_at=record.created_at,
+            body=record.body_at(cutoff),
+        )
+    ]
+    materials.extend(
+        ReplayMaterial(
+            kind="comment",
+            available_at=c.created_at,
+            body=f"{c.author} commented:\n\n{c.body}",
+        )
+        for c in record.issue_comments
+        if c.created_at < cutoff
+    )
+    materials.sort(key=lambda m: m.available_at)
+    return ReplayCase(
+        sample_id=sample_id,
+        pull_request_number=record.number,
+        base_commit_sha=base,
+        head_commit_sha=head,
+        review_cutoff_time=cutoff,
+        split=split_for(record.merged_at, split_date),
+        title=record.title,
+        merged_at=record.merged_at,
+        labeled_defects=[],
+        materials=materials,
+        ignored_rule_ids=list(ignored_rule_ids),
+        source=f"https://github.com/{record.repo}/pull/{record.number}",
+    )
 
 
 def write_cases(path: Path, cases: list[ReplayCase]) -> None:

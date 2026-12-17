@@ -33,25 +33,76 @@ Two cases predate the miner: `pr4286.json` (the Fish Audio S2-Pro
 cookbook, labeled from the trial comment that found the missing wheel
 configuration) and `pr3920.json` (a clean Qwen3-TTS refactor).
 
-## Adjudication
+## Labeling criteria
 
 Every mined comment starts as `unadjudicated` and a person labels it:
 
 | kind | meaning | scoring |
 | --- | --- | --- |
-| `defect` | the documentation was wrong, unsupported, duplicated or missing a step the recipe needs | a finding on the same file, lines and rule is a true positive; none is a false negative |
-| `nit` | wording, style, ordering or formatting; the content was right | a finding there counts neither way |
-| `skip` | a question, praise, a process remark or anything else | no label; a finding there is a false positive |
+| `defect` | the documentation was wrong, unsupported, duplicated, missing a step the recipe needs, or broke a convention the project enforces | a finding on the same file, lines and rule is a true positive; none is a false negative |
+| `nit` | wording, style, ordering or formatting; the content was right and no convention was broken | a finding there counts neither way |
+| `skip` | a question, praise, a process remark, a duplicate of another comment, or anything else | no label; a finding there is a false positive |
+
+A comment is a defect when its own text asserts one of these:
+
+1. **Mismatch with the repository.** A name, flag, default, path, version,
+   model id, command or behavior differs from the code or config at the
+   reviewed commit (`DOCS_MATCH_CODE`, `API_CONTRACT`,
+   `ARCHITECTURE_CONSISTENCY`).
+2. **Unsupported claim.** A hardware, performance or operational claim
+   with no evidence or link (`CLAIMS_HAVE_EVIDENCE`, `PERFORMANCE_EVIDENCE`).
+3. **Recipe that does not work as written.** A missing step, file or
+   configuration, a placeholder or author-local path a reader cannot
+   copy, an example that silently mishandles an error the server sends
+   (`COOKBOOK_RECIPE`, `OTHER`).
+4. **Duplicated shared content.** Material that another page owns
+   (installation steps, version matrices, checked-in configs) repeated
+   instead of linked (`NO_DUPLICATED_SHARED_CONTENT`).
+5. **Broken convention.** A rule the project enforces even though no page
+   states it, shown by most recent merged pull requests of the same kind
+   following it and reviewers asking for it: Hugging Face repo ids instead
+   of local paths in launch commands; the installation guide holds only
+   models that need extra dependencies while per-platform launch steps
+   live in the model's cookbook; a cookbook references the checked-in
+   config under `examples/configs/` instead of embedding YAML; a page's
+   support list names every model the page documents; links resolve after
+   the merge; a platform section keeps the layout of its siblings. Treat
+   the violation as a defect under the rule it breaks; the convention is
+   what the reviewer's skill or memory has to learn.
+
+Everything else the reviewer asked for, such as extra rationale, another
+measurement or a wording preference, is a nit or a skip. When unsure
+between defect and nit, choose nit, and write the reason in `note`.
 
 A defect names the `rule_id` a finding should cite, with other acceptable
 rules in `accepted_rule_ids`; `null` accepts any rule on those lines. The
 replay refuses a case file that still has `unadjudicated` comments.
 Re-running `mine` on a pull request keeps the adjudications already made
-and only adds comments it had not seen.
+and only adds comments it had not seen. A maintainer can audit any label
+from its `source` URL.
 
-Labels are conservative: a comment is a defect only when its own text
-asserts that something was wrong. A maintainer can audit any label from
-its `source` URL.
+Criterion 5 came out of reconciling two independent labelings of the same
+comments (this dataset's and the 59-sample set built for #5254): of 31
+comments both had labeled, 18 agreed and 13 differed, and 10 of the 13
+were conventions that one labeling had counted as nits. Those 13 now
+carry the convention-based label and both reasons in `note`.
+
+## Clean cases
+
+A merged pull request that changed `docs/` and drew no documentation
+review comment is a `pr<number>-clean` case: its final head at the merge
+time, the description and comments as of then, and no labeled defect.
+Every finding on it is a false positive, so these cases measure the false
+positive rate on ordinary pull requests. `mine --clean --pull-request N`
+adds one; the 24 checked in are the clean pull requests of the #5254 set.
+
+## Unmatched findings
+
+A finding that matches no label is a false positive by default. When a
+run's extra findings are read and some turn out to be real defects no
+reviewer had commented on, add each as a `defect` to its case with the
+run's `replay.md` as its `source`, so the next run counts it as a true
+positive instead. This is how the dataset grows from reviewer output.
 
 ## Splits
 
@@ -59,7 +110,7 @@ Pull requests merged before 2026-11-25 are the `calibration` split; those
 merged on or after it are `held_out`. Quote the held-out figures. The
 calibration split is the one a reviewer's prompt or skill may have been
 tuned on, and the date matches the split used in #5254 so figures are
-comparable.
+comparable. Both splits hold reviewed and clean cases.
 
 ## Running
 
@@ -94,10 +145,12 @@ python -m scripts.review_docs compare --run replay-out-a --run replay-out-b \
 
 ```
 python -m scripts.review_docs mine --repository . \
-  --output scripts/docs_review/replay_cases --discover 600
+  --output scripts/docs_review/replay_cases --discover-merged-since 2026-10-01
 ```
 
-scans the newest merged pull requests and adds every qualifying one;
-`--pull-request <number>` adds a specific one. Then label the new
+adds every qualifying pull request merged since the date, by merge date
+so a pull request opened long before it merged is found too;
+`--pull-request <number>` adds a specific one and `--clean` makes a clean
+case of one without documentation review comments. Then label the new
 comments and run the unit tests, which check that every checked-in case
 is pinned, adjudicated and split.
