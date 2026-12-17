@@ -17,6 +17,25 @@ function view(now) {
   return { frames, shown, due };
 }
 
+function deferredDecodeView(now = { ms: 0 }) {
+  const drawn = [];
+  const closed = [];
+  const finish = [];
+  const canvas = { hidden: true, getContext: () => ({ drawImage: (picture) => drawn.push(picture.name) }) };
+  const frames = new VideoFrameView(canvas, {
+    now: () => now.ms,
+    decode: (bytes) => new Promise((resolve) => {
+      const name = new TextDecoder().decode(bytes);
+      finish.push(() => resolve({ name, width: 4, height: 2, close: () => closed.push(name) }));
+    }),
+  });
+  return { frames, canvas, drawn, closed, finish };
+}
+
+async function settleDecodeCallbacks() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 test("frames play on their media clock from the first frame's arrival, the newest due one drawn", () => {
   const now = { ms: 1000 };
   const { frames, due } = view(now);
@@ -125,25 +144,15 @@ test("a cut reply's frame that came due before a draw is not drawn and does not 
 
 test("draw decodes the due picture and only the newest decode reaches the canvas", async () => {
   const now = { ms: 0 };
-  const drawn = [];
-  const resolvers = [];
-  const closed = [];
-  const canvas = { hidden: true, getContext: () => ({ drawImage: (picture) => drawn.push(picture.name) }) };
-  const frames = new VideoFrameView(canvas, {
-    now: () => now.ms,
-    decode: (bytes) => new Promise((resolve) => resolvers.push(() => {
-      const name = new TextDecoder().decode(bytes);
-      resolve({ name, width: 4, height: 2, close: () => closed.push(name) });
-    })),
-  });
+  const { frames, canvas, drawn, closed, finish } = deferredDecodeView(now);
   frames.push(frame("a", 0));
   frames.draw();
   now.ms = 40;
   frames.push(frame("b", 40));
   frames.draw();
-  resolvers[1]();
-  resolvers[0]();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  finish[1]();
+  finish[0]();
+  await settleDecodeCallbacks();
   assert.deepEqual(drawn, ["b"]);
   assert.deepEqual(closed.sort(), ["a", "b"]);
   assert.equal(canvas.hidden, false);
@@ -164,27 +173,18 @@ test("a frame that does not decode is reported, not dropped silently", async () 
 });
 
 test("a decode from before reset cannot paint over the next session", async () => {
-  const drawn = [];
-  const closed = [];
-  const finish = [];
-  const view = new VideoFrameView(
-    { getContext: () => ({ drawImage: (picture) => drawn.push(picture.name) }) },
-    {
-      now: () => 0,
-      decode: (bytes) => new Promise((resolve) => {
-        const name = new TextDecoder().decode(bytes);
-        finish.push(() => resolve({ name, width: 4, height: 2, close: () => closed.push(name) }));
-      }),
-    },
-  );
-  view.push(frame("previous", 0));
-  view.draw();
-  view.reset();
-  view.push(frame("current", 0));
-  view.draw();
-  finish[1]();
+  const { frames, drawn, closed, finish } = deferredDecodeView();
+  frames.push(frame("previous", 0));
+  frames.draw();
+  frames.reset();
   finish[0]();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await settleDecodeCallbacks();
+  assert.deepEqual(drawn, []);
+  assert.deepEqual(closed, ["previous"]);
+  frames.push(frame("current", 0));
+  frames.draw();
+  finish[1]();
+  await settleDecodeCallbacks();
   assert.deepEqual(drawn, ["current"]);
   assert.deepEqual(closed.sort(), ["current", "previous"]);
 });
