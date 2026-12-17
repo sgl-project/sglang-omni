@@ -1211,6 +1211,34 @@ python -m benchmarks.eval.benchmark_duplex_reference export \
 - The cut point differs from the legacy rule. These endpoints send no `output_audio_buffer.cleared`, so simulated playout and the export do not cut at `speech_started`; they drop queued audio when a `response.done` with status `cancelled` arrives. As for the legacy protocol, the export records `barge_in_cuts` and marks a session eligible only when its protocol verdict is `pass`.
 - v1.0 recordings export the same way: `benchmark_duplex_v10 reference-export --trace-format realtime-turn-based-pcm16-v1` resamples the 24 kHz audio to 16 kHz and keeps only sessions whose protocol verdict is `pass`.
 
+**Replay an FDB v1.5 recording**
+
+Start with one clean clip and its interruption variant. Add `--sample-id user_interruption/1` and the full `--model-revision` to the MiniCPM-o or Qwen3-Omni recording command above. Record one session at a time with no added tail silence.
+
+Use a duplex endpoint that accepts `playback.ack` and grants the requested audio, turn detection and overlap policy. For MiniCPM-o it must acknowledge every append with `input_audio_buffer.processed` and report each one-second unit. A standard Realtime endpoint alone is insufficient.
+
+```bash
+python -m benchmarks.eval.benchmark_duplex_v15 replay \
+    --run "$OUT/recording" --output "$OUT/replay" \
+    --url "$REPLAY_URL" --server-revision "$REPLAY_REVISION" \
+    --model "$MODEL_ID" --model-revision "$MODEL_REVISION" --hardware "$GPU_TYPE_AND_COUNT"
+```
+
+- Packets arrive every 80 ms. Replay verifies the saved PCM, the served model ID and the declared revision. The operator verifies hardware, actual weights and server defaults. Explicit sampling overrides are unsupported.
+- MiniCPM-o requests three initial listening steps. Replay pads the final input unit to match the recorded drain. The trace marks these samples as `benchmark.padding`. Qwen3-Omni replay closes at input end.
+- Playback acknowledgements simulate zero buffering. Scoring stops at the end of the original input. This does not measure physical playback or natural completion.
+- `replay.json` lists attempts, failures and eligible pairs. Missing source rows stop replay before connecting. Failed sessions save their traces and return exit code 1. Silence alone is valid. Missing drop counts remain unknown.
+- `peer_checks_only` means the replay passed the session and capture checks. Only the source runs through the SGLang protocol checker. Check transcription and judge coverage separately for each metric.
+
+When both variants pass, use the manifests below in a fresh scores directory. Run `report` for `source` and `target` separately.
+
+```bash
+TREE=(--reference-source "$FDB_SOURCE")
+for engine in source target; do
+    TREE+=(--tree "$engine=$OUT/replay/$engine" --manifest "$engine=$OUT/replay/$engine/matched.json")
+done
+```
+
 Score:
 
 ```bash

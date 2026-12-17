@@ -12,6 +12,7 @@ import io
 import json
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
@@ -26,6 +27,7 @@ from benchmarks.duplex.client import TurnDetection, run_session
 from benchmarks.duplex.oracle import evaluate_trace
 from benchmarks.duplex.profiles import PROFILES, DuplexProfile
 from benchmarks.duplex.reference_capture import TraceFormat
+from benchmarks.duplex.reference_core import load_manifest
 from benchmarks.duplex.reference_export import export_runs
 from benchmarks.duplex.v15_audio import TURN_BASED_BARGE_IN_CUT, reconstruct_output
 from benchmarks.eval.benchmark_duplex_reference import main as reference_main
@@ -1512,3 +1514,88 @@ def test_v10_export_needs_a_passing_turn_based_protocol_verdict(
     assert row["eligible"] is False
     assert row["reasons"] == ["recorder protocol verdict 'fail' is not pass"]
     assert not (tmp_path / "export/synthetic_user_interruption").exists()
+
+
+def test_replay_exports_only_complete_pairs_with_identical_pcm(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "benchmarks.duplex.v15_runner.postprocess_executor", ThreadPoolExecutor
+    )
+    dataset, run, output = (tmp_path / name for name in ("dataset", "run", "matched"))
+    write_dataset(dataset, names=("1", "2"))
+    model = ["--model", "fixture", "--model-revision", SERVER_REVISION]
+    with turn_based_peer_server() as url:
+        args = ["record", "--dataset-root", str(dataset), "--output", str(run)]
+        args += ["--url", url, "--turn-detection", SERVER_VAD.model_dump_json()]
+        for sample in ("1", "2"):
+            args += ["--sample-id", f"user_interruption/{sample}"]
+        assert v15_main(args + RECORD_ARGS + model) == 0
+
+    monkeypatch.chdir(tmp_path)
+    received: list[bytearray] = []
+    progress: list[int] = []
+
+    async def handle(websocket: ServerConnection) -> None:
+        async def emit(kind: str, **fields: JsonValue) -> None:
+            await websocket.send(json.dumps({"type": kind, **fields}))
+
+        session = json.loads(await websocket.recv())["session"]
+        assert session["turn_detection"] == SERVER_VAD.model_dump()
+        await emit("session.created", resume_token="private")
+        await emit("session.updated", session=session)
+        received.append(bytearray())
+        async for frame in websocket:
+            event = json.loads(frame)
+            if event["type"] == "input_audio_buffer.append":
+                received[-1].extend(base64.b64decode(event["audio"]))
+                if len(received[-1]) != PACKET_SAMPLES * 2:
+                    continue
+                elif len(received) == 4:
+                    await emit("error", error={"message": "busy"})
+                    return
+                else:
+                    await emit("response.created", response={"id": "r"})
+                    await emit(
+                        "response.output_audio.delta",
+                        response_id="r",
+                        delta=encode(samples(4800, 700)),
+                        sample_rate_hz=OUTPUT_RATE,
+                        format="pcm16",
+                    )
+                    await emit(
+                        "response.done", response={"id": "r", "status": "completed"}
+                    )
+            elif event["type"] == "playback.ack":
+                progress.append(event["played_ms"])
+            else:
+                assert event["type"] == "session.close"
+                await emit("session.closed", reason="client_close")
+                return
+
+    async def replay() -> int:
+        async with websockets.serve(handle, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            args = ["replay", "--run", run.name, "--output", output.name]
+            args += ["--url", f"ws://127.0.0.1:{port}/v1/realtime"]
+            args += ["--server-revision", SERVER_REVISION, "--hardware", "CPU fixture"]
+            return await asyncio.to_thread(v15_main, args + model)
+
+    assert asyncio.run(replay()) == 1
+    assert received[:3] == [FIXTURE_PCM] * 3
+    assert progress[-1] == 200
+    report = json.loads((output / "replay.json").read_text())
+    assert report["common_pairs"] == ["user_interruption/1"]
+    assert report["target"]["attempted_variants"] == 4
+    assert report["target"]["failed_variants"] == 1
+    for engine in ("source", "target"):
+        matched = load_manifest(output / engine / "matched.json", projection=None)
+        assert [row["sample_id"] for row in matched["samples"]] == [
+            "user_interruption/1"
+        ]
+        audio, _ = soundfile.read(output / engine / "user_interruption/1/output.wav")
+        assert audio.any()
+    assert all(
+        "private" not in trace.read_text() for trace in output.rglob("continuous.jsonl")
+    )

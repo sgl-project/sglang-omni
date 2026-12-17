@@ -14,6 +14,7 @@ from benchmarks.duplex.artifacts import (
     add_server_identity_args,
     server_identity,
 )
+from benchmarks.duplex.matched_replay import replay
 from benchmarks.duplex.run_artifacts import TIMELINES, accounting, load_run
 from benchmarks.duplex.v15_runner import run_samples
 from benchmarks.duplex.v15_transcribe import add_transcribe_arguments
@@ -84,6 +85,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     selection.add_argument("--max-per-subset", type=int)
     record_parser.set_defaults(handler=record)
+
+    peer = commands.add_parser("replay", help="Replay saved audio on a duplex endpoint")
+    peer.add_argument("--run", required=True, type=Path)
+    peer.add_argument("--url", required=True, help="Peer /v1/realtime WebSocket URL")
+    peer.add_argument("--output", required=True, type=Path)
+    peer.add_argument(
+        "--hardware", required=True, help="GPU type and count shared by both servers"
+    )
+    add_server_identity_args(peer)
+    peer.set_defaults(handler=replay)
 
     timeline_help = "; ".join(
         f"{name}: {timeline['meaning']}" for name, timeline in TIMELINES.items()
