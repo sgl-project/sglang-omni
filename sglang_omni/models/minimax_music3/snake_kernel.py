@@ -6,8 +6,10 @@ Replaces the 7-kernel eager sequence::
     flat + (alpha + 1e-9).reciprocal() * torch.sin(alpha * flat).pow(2)
 
 with a single Triton pass that replays the identical fp32 opmath rounding chain
-per dtype (fp32, bf16, fp16) and exposes a torch.library.custom_op so
-MiniMaxMusic3DAV.enable_compiled_decoder keeps a single graph without breaks.
+per dtype (fp32, bf16, fp16). Under torch.compile (Inductor), snake() defers to
+snake_eager so Inductor can fuse Conv1d bias and ResidualUnit residual adds into
+Snake1d without a custom-op fusion barrier; minimax_music3_snake1d_op remains
+registered with a matching contiguous fake implementation for direct use.
 """
 
 from __future__ import annotations
@@ -101,7 +103,7 @@ if HAS_TRITON:
         else:
             pass
         batch_size, channels, length = flat.shape
-        out = torch.empty_like(flat)
+        out = torch.empty_like(flat, memory_format=torch.contiguous_format)
         if flat.numel() > 0:
             block = min(triton.next_power_of_2(length), SNAKE_BLOCK_SIZE)
             grid = (batch_size * channels, triton.cdiv(length, block))
@@ -152,7 +154,7 @@ if HAS_TRITON:
     @minimax_music3_snake1d_op.register_fake
     def minimax_music3_snake1d_fake(x: Tensor, alpha: Tensor) -> Tensor:
         del alpha
-        return torch.empty_like(x)
+        return torch.empty_like(x, memory_format=torch.contiguous_format)
 
 else:
     launch_snake1d_kernel = None
@@ -160,7 +162,13 @@ else:
 
 
 def can_use_triton_snake(x: Tensor, alpha: Tensor) -> bool:
-    """Return True when minimax_music3_snake1d_op can execute snake(x, alpha)."""
+    """Return True when the eager Triton Snake1d kernel should execute snake(x, alpha)."""
+    if torch.compiler.is_compiling():
+        # Let Inductor trace snake_eager directly so it can fuse Conv1d bias and
+        # ResidualUnit residual adds into Snake1d without a custom-op barrier.
+        return False
+    else:
+        pass
     if not HAS_TRITON or minimax_music3_snake1d_op is None:
         return False
     else:
