@@ -32,10 +32,6 @@ function deferredDecodeView(now = { ms: 0 }) {
   return { frames, canvas, drawn, closed, finish };
 }
 
-async function settleDecodeCallbacks() {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 test("frames play on their media clock from the first frame's arrival, the newest due one drawn", () => {
   const now = { ms: 1000 };
   const { frames, due } = view(now);
@@ -152,7 +148,7 @@ test("draw decodes the due picture and only the newest decode reaches the canvas
   frames.draw();
   finish[1]();
   finish[0]();
-  await settleDecodeCallbacks();
+  await new Promise(setImmediate);
   assert.deepEqual(drawn, ["b"]);
   assert.deepEqual(closed.sort(), ["a", "b"]);
   assert.equal(canvas.hidden, false);
@@ -172,19 +168,28 @@ test("a frame that does not decode is reported, not dropped silently", async () 
   assert.deepEqual(errors, ["not a JPEG"]);
 });
 
+test("reset discards a pending decode even before the next draw", async () => {
+  const { frames, canvas, drawn, closed, finish } = deferredDecodeView();
+  frames.push(frame("previous", 0));
+  frames.draw();
+  frames.reset();
+  finish[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(drawn, []);
+  assert.deepEqual(closed, ["previous"]);
+  assert.equal(canvas.hidden, true);
+});
+
 test("a decode from before reset cannot paint over the next session", async () => {
   const { frames, drawn, closed, finish } = deferredDecodeView();
   frames.push(frame("previous", 0));
   frames.draw();
   frames.reset();
-  finish[0]();
-  await settleDecodeCallbacks();
-  assert.deepEqual(drawn, []);
-  assert.deepEqual(closed, ["previous"]);
   frames.push(frame("current", 0));
   frames.draw();
   finish[1]();
-  await settleDecodeCallbacks();
+  finish[0]();
+  await new Promise(setImmediate);
   assert.deepEqual(drawn, ["current"]);
   assert.deepEqual(closed.sort(), ["current", "previous"]);
 });
