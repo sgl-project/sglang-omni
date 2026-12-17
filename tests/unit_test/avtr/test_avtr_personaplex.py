@@ -8,7 +8,7 @@ from sglang_omni.models.personaplex.avtr_config import AvtrPersonaPlexPipelineCo
 from sglang_omni.models.personaplex.realtime import build_session_request
 from sglang_omni.models.personaplex.session_hooks import PERSONAPLEX_REPLY
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME
-from sglang_omni.proto.streams import PCM16
+from sglang_omni.proto.streams import PCM16, AudioPort
 
 EXAMPLE = Path(__file__).parents[3] / "examples/configs/personaplex_session_avtr.yaml"
 
@@ -39,6 +39,13 @@ def test_the_avatar_holds_as_many_sessions_as_the_model():
         "timed_speech_format": PERSONAPLEX_REPLY,
     }
     assert "timed_speech_format" not in config.stage_factory_kwargs("code2wav")
+
+
+def test_the_avatar_declares_the_user_audio_at_the_models_rate():
+    config = AvtrPersonaPlexPipelineConfig(model_path="personaplex")
+    assert config.stage_named(AVTR_STAGE).session_ports().input == (
+        AudioPort(PCM16, 24000),
+    )
 
 
 def test_a_sessions_avatar_reaches_the_request():

@@ -140,6 +140,11 @@ class AvtrStageConfig(ChunkRendererStageConfig):
         listening_chunk_ms = CHUNK_MS if factory.listen else 0
         portraits = factory.portraits or {}
         backgrounds = factory.backgrounds or {}
+        input_sample_rate_hz = (
+            SESSION_INPUT_SAMPLE_RATE_HZ
+            if factory.input_sample_rate_hz is None
+            else factory.input_sample_rate_hz
+        )
         port = jpeg_frame_port(
             fps=FPS,
             width=factory.width,
@@ -155,7 +160,7 @@ class AvtrStageConfig(ChunkRendererStageConfig):
             AVATAR_NAME_LISTS["background"]: sorted(backgrounds),
         }
         return SessionPorts(
-            input=(AudioPort(PCM16, SESSION_INPUT_SAMPLE_RATE_HZ),),
+            input=(AudioPort(PCM16, input_sample_rate_hz),),
             output=None,
             unit_ms=SESSION_UNIT_MS,
             plugin_output=(

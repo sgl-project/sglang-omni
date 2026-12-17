@@ -12,7 +12,7 @@ from safetensors.numpy import save_file
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.avtr.node import AVATAR_FILE, AVTR_STAGE
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME
-from sglang_omni.proto.streams import INTERRUPT, PCM_F32
+from sglang_omni.proto.streams import INTERRUPT, PCM16, PCM_F32, AudioPort
 
 ROOT = Path(__file__).parents[3]
 PROFILES = ROOT / "examples/streaming_cascade/profiles"
@@ -53,6 +53,7 @@ def test_the_avtr_port_offers_no_picture_or_prompt():
     # Note (Junnan Li): a 200 ms chunk, its 205 ms look-ahead, the default render lead of one chunk and the chunk that listens as the reply arrives.
     assert port.params["reply_media_wait_ms"] == 805
     stage = config.stage_named(AVTR_STAGE)
+    assert stage.session_ports().input == (AudioPort(PCM16, 16000),)
     stage.factory.listen = False
     (port,) = stage.session_ports().plugin_output
     assert port.params["reply_media_wait_ms"] == 605
