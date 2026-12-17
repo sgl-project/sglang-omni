@@ -1,0 +1,391 @@
+"""Desktop safety checks. These tests do not capture the screen or post events."""
+
+import asyncio
+import sys
+from array import array
+from dataclasses import dataclass, field
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from fastapi import WebSocket
+from gateway import executor, server
+from gateway.executor import Executor, Tabs
+from gateway.server import Gateway, local_client
+from playwright.async_api import Error as PlaywrightError
+
+if sys.platform == "darwin":
+    from gateway import accessibility as ax
+    from gateway import macos, macos_input
+
+
+@dataclass
+class Desktop:
+    window: int = 1
+    editable: int = 2
+    actions: list[str] = field(default_factory=list)
+
+    def foreground(self) -> int:
+        return self.window
+
+    def focus(self, target: int) -> int:
+        return self.editable
+
+    def hit(self, target: int, action: dict) -> None:
+        return None
+
+    async def act(self, target: int, action: dict) -> None:
+        self.actions.append(action["action"])
+
+    async def title(self) -> str:
+        return "Editor"
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def reject(*args, **kwargs) -> None:
+        pytest.fail("Unit tests must not contact model services")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+
+
+@pytest.fixture
+def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
+    for module in (server, executor):
+        monkeypatch.setattr(module, "DESKTOP", True)
+        monkeypatch.setattr(module, "MACOS", True)
+    return Desktop()
+
+
+@pytest.mark.parametrize(
+    "answer,approved",
+    [
+        ("确认。", True),
+        ("Confirm!", True),
+        ("不确认", False),
+        ("可以先别发吗", False),
+        ("好的，把收件人改掉", False),
+        ("取消", False),
+        ("don't confirm", False),
+    ],
+)
+def test_spoken_confirmation_is_one_complete_answer(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, answer: str, approved: bool
+) -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+        monkeypatch.setattr(
+            server, "route_request", AsyncMock(return_value={"action": "ignore"})
+        )
+        future = asyncio.get_running_loop().create_future()
+        gateway.pending_confirm = future
+        gateway.start_text(answer, 0)
+        await gateway.pending
+        assert future.result() is approved
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["focus", "window", "stop"])
+def test_fast_route_cannot_type_after_a_change(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    async def run() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+
+        async def route(*args) -> dict:
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass  # Simulate a reply delivered despite cancellation.
+            return {"action": "type_text", "text": "do not insert"}
+
+        monkeypatch.setattr(server, "route_request", route)
+        gateway.start_text("write", 0)
+        request = gateway.pending
+        await started.wait()
+        if change == "focus":
+            desktop.editable += 1
+        elif change == "window":
+            desktop.window += 1
+        else:
+            await gateway.stop("button")
+        release.set()
+        await asyncio.gather(request, return_exceptions=True)
+        assert not desktop.actions
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_stop_cancels_finalized_asr(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        started = asyncio.Event()
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+
+        async def late_transcript(*args, **kwargs) -> httpx.Response:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return httpx.Response(
+                    200,
+                    json={"text": "开始听写。late"},
+                    request=httpx.Request("POST", "http://localhost/"),
+                )
+
+        monkeypatch.setattr(gateway.http, "post", late_transcript)
+        await gateway.on_mic(array("h", [5000] * 2048).tobytes())
+        for _ in range(5):
+            await gateway.on_mic(bytes(4096))
+        request = gateway.pending
+        await started.wait()
+        assert gateway.utterance_final.is_set()
+        await gateway.stop("disconnect")
+        await asyncio.wait_for(request, 1)
+        assert not desktop.actions and not gateway.dictating
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> None:
+    async def run() -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+
+        async def changed(action: dict) -> bool:
+            desktop.window += 1
+            return True
+
+        confirm.side_effect = changed
+        with pytest.raises(PlaywrightError, match="window changed"):
+            await runner.allowed({"action": "key", "key": "Command+w"}, 1, 2)
+        confirm.side_effect = None
+        runner.stopped.set()
+        assert not await runner.allowed({"action": "key", "key": "Enter"}, 2, 2)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "peer,host,origin,allowed",
+    [
+        ("127.0.0.1", "127.0.0.1:8900", None, True),
+        ("::1", "localhost:8900", "http://localhost:8900", True),
+        ("127.0.0.1", "localhost:8900", "http://localhost:8901", False),
+        ("127.0.0.1", "other.example", "http://other.example", False),
+        ("192.0.2.1", "localhost:8900", None, False),
+    ],
+)
+def test_desktop_socket(
+    peer: str, host: str, origin: str | None, allowed: bool
+) -> None:
+    headers = [(b"host", host.encode())]
+    if origin:
+        headers.append((b"origin", origin.encode()))
+    socket = WebSocket(
+        {
+            "type": "websocket",
+            "scheme": "ws",
+            "client": (peer, 1234),
+            "path": "/ws",
+            "headers": headers,
+        },
+        AsyncMock(),
+        AsyncMock(),
+    )
+    assert local_client(socket) is allowed
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+def test_retina_and_secondary_screen_mapping() -> None:
+    displays = {1: (0, 0, 1470, 956), 2: (-1920, -100, 0, 980), 3: (0, -1440, 2560, 0)}
+    window = (-700, 50, 200, 800)
+    assert macos.display_for_window(window, displays) == 2
+    target = macos.Target(7, 9, window, 2, displays[2], 0)
+    assert target.point(500, 500) == (-960, 440)
+    assert target.point(1000, 1000) == (-1, 979)
+    assert target.image_size == (1280, 720)
+    retina = macos.Target(7, 9, window, 1, displays[1], 0)
+    assert retina.point(500, 500) == (735, 478)
+    assert macos.display_for_window((100, -700, 800, 50), displays) == 3
+    with pytest.raises(PlaywrightError):
+        target.point(-1, 1000)
+
+
+def test_hold_during_command_then_confirm_once(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+        asked = asyncio.Event()
+        events = []
+
+        async def record(event: dict) -> None:
+            events.append(event["type"])
+            if event["type"] == "confirm_request":
+                asked.set()
+
+        monkeypatch.setattr(gateway, "broadcast", record)
+        monkeypatch.setattr(
+            server,
+            "route_request",
+            AsyncMock(return_value={"action": "press_key", "key": "Command+w"}),
+        )
+        gateway.start_text("close the window", 0)
+        request = gateway.pending
+        await asyncio.wait_for(asked.wait(), 1)
+        assert not desktop.actions
+        gateway.start_text("确认", 1)
+        await gateway.pending
+        await asyncio.wait_for(request, 1)
+        assert desktop.actions == ["press_key"]
+        assert events.count("confirm_request") == 1
+        assert gateway.pending_confirm is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_declining_sensitive_label_from_hit_test_does_not_activate_target(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        monkeypatch.setattr(desktop, "hit", lambda target, action: (8, "Submit"))
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
+        runner.may_act.set()
+        action = {"action": "click", "element": "OK", "x": 400, "y": 200}
+        assert not await runner.allowed(action, 1, 2)
+        assert confirm.await_args.args[0]["target"] == "Submit"
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_secure_input_never_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ax, "secure_input", lambda: False)
+    monkeypatch.setattr(ax, "attribute", lambda element, name: "AXSecureTextField")
+    with pytest.raises(PlaywrightError, match="Secure input"):
+        ax.check_input(1)
+    monkeypatch.setattr(ax, "secure_input", lambda: True)
+    with pytest.raises(PlaywrightError, match="Secure input"):
+        ax.check_input(None)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+@pytest.mark.parametrize("changed", [False, True])
+def test_paste_restores_only_its_own_contents(
+    monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = []
+    board.changeCount.side_effect = [5, 5, 6, 7 if changed else 6]
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+    with pytest.raises(asyncio.CancelledError):
+        with ax.Paste("text"):
+            raise asyncio.CancelledError
+    assert board.clearContents.call_count == (1 if changed else 2)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_shortcut_is_tagged_and_balanced(monkeypatch: pytest.MonkeyPatch) -> None:
+    quartz = macos_input.Q
+    sent = []
+    monkeypatch.setattr(quartz, "CGEventPost", lambda tap, event: sent.append(event))
+    macos_input.keypress("Command+Shift+z")
+    assert [quartz.CGEventGetType(event) for event in sent] == [
+        quartz.kCGEventKeyDown,
+        quartz.kCGEventKeyUp,
+    ]
+    for event in sent:
+        assert (
+            quartz.CGEventGetFlags(event)
+            == quartz.kCGEventFlagMaskCommand | quartz.kCGEventFlagMaskShift
+        )
+        assert (
+            quartz.CGEventGetIntegerValueField(event, quartz.kCGEventSourceUserData)
+            == macos_input.MARKER
+        )
+    with pytest.raises(PlaywrightError):
+        macos_input.keypress("not-a-modifier+q")
+    assert len(sent) == 2
+
+
+def test_desktop_lifetime_stops_listener_and_releases_client(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        listener = Mock()
+        monkeypatch.setattr(server, "gateway", gateway)
+        monkeypatch.setattr(
+            server, "InputMonitor", lambda notify: listener, raising=False
+        )
+        monkeypatch.setattr(
+            server, "DesktopPage", lambda monitor: desktop, raising=False
+        )
+        monkeypatch.setattr(server, "FRONT_WS", "")
+
+        async with server.lifespan(server.app):
+            client = Mock(
+                client=Mock(host="127.0.0.1"),
+                headers={},
+                url=Mock(hostname="localhost"),
+            )
+            client.accept = AsyncMock()
+            client.close = AsyncMock()
+            client.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
+            gateway.desktop_connected = True
+            await server.client_socket(client)
+            client.close.assert_awaited_once_with(code=1008)
+            gateway.desktop_connected = False
+            gateway.dictating = True
+            await server.client_socket(client)
+            client.accept.assert_awaited_once()
+            assert (
+                not gateway.dictating
+                and not gateway.desktop_connected
+                and not gateway.clients
+            )
+        listener.stop.assert_called_once()
+        assert gateway.http.is_closed
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_press_timeout_never_retries_as_a_coordinate_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ax, "hit", lambda x, y: 1)
+    monkeypatch.setattr(ax, "attribute", lambda element, key: True)
+    monkeypatch.setattr(ax, "label", lambda element: "Enable demo")
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXPress"])
+    )
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementPerformAction",
+        lambda element, name: ax.AX.kAXErrorCannotComplete,
+    )
+    control = ax.Control(
+        element=1, name="Enable demo", role="checkbox", rect=(0, 0, 100, 100), state=""
+    )
+    with pytest.raises(PlaywrightError, match="AXPress"):
+        ax.press_control(control, 50, 50, False)

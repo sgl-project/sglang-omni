@@ -1,0 +1,278 @@
+"""The real Windows desktop behind the subset of Playwright's Page API that the executor uses. Opt-in with DESKTOP=1."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import io
+import time
+from ctypes import wintypes
+
+from gateway.executor import VIEWPORT
+from PIL import ImageGrab
+from playwright.async_api import Error as PlaywrightError
+from pynput import keyboard, mouse
+
+# Windows animates menus and window switches; a screenshot taken sooner shows the old state and the model repeats itself.
+SETTLE_S = 0.4
+KEYS = {
+    "control": keyboard.Key.ctrl,
+    "ctrl": keyboard.Key.ctrl,
+    "shift": keyboard.Key.shift,
+    "alt": keyboard.Key.alt,
+    "win": keyboard.Key.cmd,
+    "windows": keyboard.Key.cmd,
+    "meta": keyboard.Key.cmd,
+    "super": keyboard.Key.cmd,
+    "cmd": keyboard.Key.cmd,
+    "enter": keyboard.Key.enter,
+    "return": keyboard.Key.enter,
+    "escape": keyboard.Key.esc,
+    "esc": keyboard.Key.esc,
+    "tab": keyboard.Key.tab,
+    "backspace": keyboard.Key.backspace,
+    "delete": keyboard.Key.delete,
+    "space": keyboard.Key.space,
+    "arrowleft": keyboard.Key.left,
+    "arrowright": keyboard.Key.right,
+    "arrowup": keyboard.Key.up,
+    "arrowdown": keyboard.Key.down,
+    "left": keyboard.Key.left,
+    "right": keyboard.Key.right,
+    "up": keyboard.Key.up,
+    "down": keyboard.Key.down,
+    "home": keyboard.Key.home,
+    "end": keyboard.Key.end,
+    "pageup": keyboard.Key.page_up,
+    "pagedown": keyboard.Key.page_down,
+    **{f"f{n}": getattr(keyboard.Key, f"f{n}") for n in range(1, 13)},
+}
+
+
+kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
+kernel32.GlobalAlloc.restype, kernel32.GlobalAlloc.argtypes = wintypes.HGLOBAL, [
+    wintypes.UINT,
+    ctypes.c_size_t,
+]
+kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = ctypes.c_void_p, [
+    wintypes.HGLOBAL
+]
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.GetClipboardData.restype, user32.GetClipboardData.argtypes = wintypes.HANDLE, [
+    wintypes.UINT
+]
+user32.SetClipboardData.restype, user32.SetClipboardData.argtypes = wintypes.HANDLE, [
+    wintypes.UINT,
+    wintypes.HANDLE,
+]
+UNICODE_TEXT = 13
+
+
+def swap_clipboard(text: str | None) -> str | None:
+    """Puts text on the clipboard (None empties it) and returns the text that was there."""
+    for _ in range(20):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.01)
+    else:
+        raise PlaywrightError("the clipboard is busy")
+    try:
+        previous = None
+        if handle := user32.GetClipboardData(UNICODE_TEXT):
+            previous = ctypes.wstring_at(kernel32.GlobalLock(handle))
+            kernel32.GlobalUnlock(handle)
+        user32.EmptyClipboard()
+        if text is not None:
+            data = ctypes.create_unicode_buffer(text)
+            handle = kernel32.GlobalAlloc(0x0002, ctypes.sizeof(data))
+            ctypes.memmove(kernel32.GlobalLock(handle), data, ctypes.sizeof(data))
+            kernel32.GlobalUnlock(handle)
+            user32.SetClipboardData(UNICODE_TEXT, handle)
+        return previous
+    finally:
+        user32.CloseClipboard()
+
+
+HOVER_S = 0.15
+HOLD_S = 0.08
+# A click chained to the next one (a card, then its target) needs no settling; the executor settles before it looks.
+CLICK_SETTLE_S = 0.05
+
+
+class DesktopMouse:
+    def __init__(self) -> None:
+        self.controller = mouse.Controller()
+        self.size = ImageGrab.grab().size
+
+    def move(self, x: float, y: float) -> None:
+        self.controller.position = (
+            int(x / VIEWPORT["width"] * self.size[0]),
+            int(y / VIEWPORT["height"] * self.size[1]),
+        )
+
+    async def click(self, x: float, y: float) -> None:
+        self.move(x, y)
+        # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
+        # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
+        await asyncio.sleep(HOVER_S)
+        self.controller.press(mouse.Button.left)
+        await asyncio.sleep(HOLD_S)
+        self.controller.release(mouse.Button.left)
+        await asyncio.sleep(CLICK_SETTLE_S)
+
+    async def dblclick(self, x: float, y: float) -> None:
+        self.move(x, y)
+        self.controller.click(mouse.Button.left, 2)
+        await asyncio.sleep(SETTLE_S)
+
+    async def wheel(self, dx: float, dy: float) -> None:
+        self.controller.scroll(0, -int(dy / 100))
+        await asyncio.sleep(SETTLE_S)
+
+
+class DesktopKeyboard:
+    def __init__(self) -> None:
+        self.controller = keyboard.Controller()
+
+    async def press(self, combo: str) -> None:
+        names = [name.strip().lower() for name in combo.split("+")]
+        unknown = [name for name in names if name not in KEYS and len(name) != 1]
+        if unknown:
+            raise PlaywrightError(f"unknown key {unknown[0]!r}")
+        keys = [KEYS.get(name, name) for name in names]
+        for key in keys:
+            self.controller.press(key)
+        for key in reversed(keys):
+            self.controller.release(key)
+        # A lone arrow or letter key opens nothing, so a game is not held to the pace of window animations.
+        await asyncio.sleep(
+            0.12
+            if len(keys) == 1
+            and names[0] not in ("win", "enter", "return", "tab", "escape", "esc")
+            else SETTLE_S
+        )
+
+    async def type(self, text: str) -> None:
+        # Note (Jiaxin Deng): pasted, not keyed. Key presses pass through an active Chinese input method ("SGLang Omni"
+        # came out as "SGL昂O模拟") and injected Unicode packets lost characters in Notepad ("SGLang 示示").
+        previous = swap_clipboard(text)
+        try:
+            await self.press("control+v")
+        finally:
+            swap_clipboard(previous)
+
+    async def type_keys(self, text: str) -> None:
+        self.controller.type(text)
+        await asyncio.sleep(SETTLE_S)
+
+
+class DesktopPage:
+    url = "desktop://windows"
+
+    def __init__(self) -> None:
+        # Per-monitor DPI awareness, so screenshot pixels and pointer coordinates are the same pixels.
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        width, height = ImageGrab.grab().size
+        # The model sees the screen at its own aspect ratio, 1280 wide.
+        VIEWPORT["height"] = round(VIEWPORT["width"] * height / width)
+        self.mouse = DesktopMouse()
+        self.keyboard = DesktopKeyboard()
+        # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
+        self.no_controls: set[int] = set()
+
+    async def screenshot(
+        self, type: str = "jpeg", quality: int = 70, timeout: float = 0
+    ) -> bytes:
+        def grab() -> bytes:
+            image = (
+                ImageGrab.grab()
+                .convert("RGB")
+                .resize((VIEWPORT["width"], VIEWPORT["height"]))
+            )
+            buffer = io.BytesIO()
+            image.save(buffer, "JPEG", quality=quality)
+            return buffer.getvalue()
+
+        return await asyncio.to_thread(grab)
+
+    async def wait_for_load_state(self, state: str, timeout: float = 0) -> None:
+        pass
+
+    def foreground(self) -> int:
+        return ctypes.windll.user32.GetForegroundWindow()
+
+    async def title(self) -> str:
+        buffer = ctypes.create_unicode_buffer(256)
+        ctypes.windll.user32.GetWindowTextW(self.foreground(), buffer, 256)
+        return buffer.value or "Windows desktop"
+
+    async def elements(self) -> list[dict]:
+        """The controls of the window in front; empty for windows that expose none (custom-drawn apps, games)."""
+        from gateway import uia
+
+        window = self.foreground()
+        if window in self.no_controls:
+            return []
+        try:
+            found = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.read, window
+            )
+        except Exception:
+            found = []
+        if not found:
+            self.no_controls.add(window)
+        return found
+
+    async def open_app(self, name: str) -> None:
+        # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
+        # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
+        before = self.foreground()
+        await self.keyboard.press("win")
+        start = self.foreground()
+        await self.keyboard.type_keys(name)
+        # Search needs a moment to list the app; an Enter that arrives first opens nothing.
+        await asyncio.sleep(0.3)
+        await self.keyboard.press("enter")
+        for tick in range(40):
+            await asyncio.sleep(0.1)
+            if self.foreground() not in (before, start, 0):
+                await asyncio.sleep(SETTLE_S)
+                return
+            # Note (Jiaxin Deng): with a Chinese input method on, the first Enter only commits the letters into
+            # the search box. Search still being in front means nothing launched, so Enter is safe to repeat.
+            if tick in (12, 24) and self.foreground() == start:
+                await self.keyboard.press("enter")
+        raise PlaywrightError(f"{name} did not come to the front")
+
+    async def bring_to_front(self) -> None:
+        pass
+
+    async def evaluate(self, expression: str, argument: object = None) -> str:
+        return ""
+
+    async def goto(self, url: str, **options: object) -> None:
+        raise PlaywrightError(
+            "there is no goto on the desktop; use the mouse and the keyboard"
+        )
+
+
+def on_physical_input(callback) -> tuple:
+    """Calls callback(is_escape) when the user (not this program) presses a key or a mouse button."""
+
+    def key_filter(message: int, data) -> bool:
+        if message == 0x100 and not data.flags & 0x10:
+            callback(data.vkCode == 0x1B)
+        return True
+
+    def mouse_filter(message: int, data) -> bool:
+        if message in (0x201, 0x204) and not data.flags & 0x01:
+            callback(False)
+        return True
+
+    listeners = keyboard.Listener(win32_event_filter=key_filter), mouse.Listener(
+        win32_event_filter=mouse_filter
+    )
+    for listener in listeners:
+        listener.start()
+    return listeners

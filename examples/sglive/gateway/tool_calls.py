@@ -1,0 +1,108 @@
+"""Chat Completions function calls shared by the router and the screen executor."""
+
+from __future__ import annotations
+
+import json
+from typing import Literal, TypedDict
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class Parameters(TypedDict):
+    type: Literal["object"]
+    properties: dict[str, dict[str, str]]
+    required: list[str]
+
+
+class FunctionDefinition(TypedDict):
+    name: str
+    description: str
+    parameters: Parameters
+
+
+class ToolDefinition(TypedDict):
+    type: Literal["function"]
+    function: FunctionDefinition
+
+
+def tool_parameters(tools: list[ToolDefinition]) -> dict[str, dict[str, str]]:
+    """Read the required argument types from the definitions sent to the model."""
+    functions = (entry["function"] for entry in tools)
+    return {
+        function["name"]: {
+            key: spec["type"]
+            for key, spec in function["parameters"]["properties"].items()
+        }
+        for function in functions
+    }
+
+
+def tool_action(name: str, arguments: dict[str, str | int]) -> dict[str, str | int]:
+    if name == "answer":
+        return {"action": "done", "answer": arguments.get("content", "")}
+    elif name == "key" and arguments["key"] == "Enter":
+        return {"action": "enter"}
+    else:
+        return {"action": name, **arguments}
+
+
+class FunctionCall(BaseModel):
+    name: str = ""
+    arguments: str = "{}"
+
+    @field_validator("arguments", mode="before")
+    @classmethod
+    def encode_arguments(cls, value: str | dict[str, str | int | float]) -> str:
+        """Some compatible servers return an object in a non-streamed response."""
+        return json.dumps(value) if isinstance(value, dict) else value
+
+
+class ToolCall(BaseModel):
+    id: str = ""
+    type: Literal["function"] = "function"
+    function: FunctionCall
+
+    def action(self, parameters: dict[str, dict[str, str]]) -> dict[str, str | int]:
+        """Reject unknown tools and invalid arguments before dispatch."""
+        name = self.function.name
+        arguments = json.loads(self.function.arguments)
+        if name not in parameters or not isinstance(arguments, dict):
+            raise ValueError(f"Invalid function call for {name}")
+        else:
+            fields = parameters[name]
+        # Desktop clicks may omit the target description, but never a coordinate.
+        required = fields.keys() - {"element"}
+        if not required <= arguments.keys() <= fields.keys():
+            raise ValueError(f"Unexpected or missing arguments for {name}")
+        else:
+            for key, value in arguments.items():
+                if fields[key] == "integer" and type(value) in (int, float, str):
+                    try:
+                        arguments[key] = int(float(value))
+                    except (ValueError, OverflowError) as exc:
+                        raise ValueError(f"Invalid integer for {name}.{key}") from exc
+                elif fields[key] == "string" and isinstance(value, str):
+                    continue
+                else:
+                    raise ValueError(f"Invalid argument type for {name}.{key}")
+        return tool_action(name, arguments)
+
+
+class ToolCallDelta(BaseModel):
+    index: int = Field(ge=0, strict=True)
+    id: str | None = None
+    type: Literal["function"] | None = None
+    function: dict[str, str | None] | None = None
+
+    def merge_into(self, pending: dict[int, ToolCall]) -> None:
+        if self.index in pending:
+            call = pending[self.index]
+        else:
+            call = pending[self.index] = ToolCall(function=FunctionCall(arguments=""))
+        if self.id and call.id and self.id != call.id:
+            raise ValueError("Conflicting tool call IDs")
+        else:
+            call.id = self.id or call.id
+        fragment = self.function or {}
+        call.function.name += fragment.get("name") or ""
+        call.function.arguments += fragment.get("arguments") or ""
