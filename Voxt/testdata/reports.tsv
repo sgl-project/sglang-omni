@@ -121,3 +121,4 @@ report	fix	symptom	level	check
 #5289	#5289	Sending from an open task card hides Stop	L	TestTaskPanelManualSend
 #5289	#5289	An earlier follow-up moves to the reply side after resume	L	TestTaskPanelPreviousUserMessage
 #5289	#5289	Approval overlaps Send and shows an unresolved parent folder	L	TestTaskApprovalSeparateFromSend
+#5289	#5289	Sending a new draft reopened from the capsule hides Stop	L	TestNewDraftReopenedByCapsule

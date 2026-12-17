@@ -166,6 +166,7 @@ func (a *app) reopenTaskPanel() {
 	if id := a.panel.current; a.task(id) != nil {
 		a.panelShowTask(id)
 	} else if a.tasksUI.draft != "" {
+		a.panel.selected = true
 		a.panelDraft()
 	} else if items := a.panelTasks(); len(items) > 0 {
 		a.panelShowTask(items[0].id)

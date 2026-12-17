@@ -106,6 +106,28 @@ func TestTaskPanelManualSend(t *testing.T) {
 	}
 }
 
+func TestNewDraftReopenedByCapsule(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	first := r.begin("first task")
+	answer(a, first, "ready")
+	a.newPanelTask()
+	a.tasksUI.draft = "another task"
+	frames(r.tt)
+	r.key(0, ui.KeyEscape)
+	if !a.panelVisible() || a.panel.open {
+		t.Fatal("expected a capsule")
+	}
+	click(t, r.tt, r.view().Capsule.Text)
+	if !a.panel.open || !a.panel.draft || a.tasksUI.draft != "another task" {
+		t.Fatal("capsule did not reopen the new draft")
+	}
+	r.key(0, ui.KeyEnter)
+	if len(a.tasks.items) != 2 || !a.panel.open || !r.has("Stop") {
+		t.Fatal("sending the reopened draft hid Stop")
+	}
+}
+
 func TestTaskPanelPreviousUserMessage(t *testing.T) {
 	r := newPanelRig(t)
 	item := r.begin("start")
