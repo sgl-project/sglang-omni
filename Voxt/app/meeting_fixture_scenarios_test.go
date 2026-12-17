@@ -75,9 +75,12 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 	mistake := meetingFixtureSnapshot()
 	mistake.State, mistake.Mistake = meeting.StateAsking, true
 	addOverlay("state-asking-mistake", mistake)
-	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeRecording} {
+	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeCaptions, meeting.ModeRecording} {
 		snapshot := meetingFixtureSnapshot()
 		snapshot.Mode = mode
+		if mode == meeting.ModeCaptions {
+			snapshot.Presenting, snapshot.Translate = true, "zh-Hans"
+		}
 		addOverlay("state-recording-"+string(mode), snapshot)
 	}
 	for _, stage := range []meeting.Stage{meeting.StageSaving, meeting.StageTranscribing, meeting.StageSummary} {

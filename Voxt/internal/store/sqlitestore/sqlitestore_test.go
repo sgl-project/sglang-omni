@@ -104,9 +104,18 @@ func TestBackupBeforeMigrating(t *testing.T) {
 	if err := s.Documents().Put(ctx, "k", []byte(`{"v":1}`)); err != nil {
 		t.Fatal(err)
 	}
-	s.Close()
+	if _, err := s.db.Query(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	// A second open connection keeps the last commit in the WAL during upgrade.
+	if err := s.Documents().Put(ctx, "k", []byte(`{"v":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(s.Path() + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatalf("expected a live WAL, got %v, %v", info, err)
+	}
 
-	// One more migration: the file is copied first.
+	// Leave s open across the migration.
 	cur := len(saved)
 	migrations = append(slices.Clone(saved), migration{version: cur + 1, statements: []string{"CREATE TABLE extra (x)"}})
 	s = openTest(t, dir)
@@ -122,15 +131,15 @@ func TestBackupBeforeMigrating(t *testing.T) {
 	// The backup is the database as it was, with its data.
 	migrations = saved
 	old := t.TempDir()
-	if err := copyFile(bak, filepath.Join(old, FileName)); err != nil {
+	if err := os.Rename(bak, filepath.Join(old, FileName)); err != nil {
 		t.Fatal(err)
 	}
 	b := openTest(t, old)
 	if v, _ := userVersion(ctx, b.db); v != cur {
 		t.Errorf("backup version %d", v)
 	}
-	if doc, ok, _ := b.Documents().Get(ctx, "k"); !ok || string(doc) != `{"v":1}` {
-		t.Errorf("backup data %s %v", doc, ok)
+	if doc, ok, err := b.Documents().Get(ctx, "k"); err != nil || !ok || string(doc) != `{"v":2}` {
+		t.Errorf("latest commit missing from the backup: %s, %v, %v", doc, ok, err)
 	}
 
 	// A database newer than the app is refused, untouched.

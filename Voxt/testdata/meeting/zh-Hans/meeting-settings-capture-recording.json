@@ -13,8 +13,12 @@
         "label": "完整会议（麦克风与系统音频）"
       },
       {
-        "code": "subtitles",
-        "label": "字幕（仅系统音频）"
+        "code": "translate",
+        "label": "实时翻译（每句附上译文）"
+      },
+      {
+        "code": "captions",
+        "label": "字幕（字幕条，原文和译文）"
       },
       {
         "code": "recording",

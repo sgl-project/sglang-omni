@@ -85,13 +85,16 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				if mix = m.mix; mix == nil && tx != nil {
 					tx.noteArchive(len(chunk.data), end)
 				}
+				m.diag.track(src).pcm = m.cfg.Now()
 			}
 			m.mu.Unlock()
 			switch {
 			case mix != nil:
 				mix.add(src, chunk.data, end)
 			case tx != nil && tx.mix == nil:
-				_ = tx.onPCM(ctx, chunk.data)
+				if err := tx.onPCM(ctx, chunk.data); err != nil {
+					m.noteTrackError(src, err)
+				}
 			}
 		}
 	}()
