@@ -28,6 +28,20 @@ from sglang.srt.runtime_context import get_schedule
 from torch import nn
 
 
+class Float32RouterGate(nn.Module):
+    """Router projection that computes logits in float32."""
+
+    def __init__(self, hidden_size: int, num_experts: int) -> None:
+        super().__init__()
+        self.weight: nn.Parameter = nn.Parameter(
+            torch.zeros((num_experts, hidden_size), dtype=torch.float32),
+            requires_grad=False,
+        )
+
+    def forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, None]:
+        return F.linear(hidden_states.float(), self.weight), None
+
+
 def biased_topk(
     mlp: Qwen2MoeSparseMoeBlock,
     hidden_states: torch.Tensor,
@@ -35,10 +49,14 @@ def biased_topk(
     topk: int,
     renormalize: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    # Note (Junnan Li): The bias only picks the experts and their weights come from the unbiased logits. bfloat16 router logits flip close picks, so they are recomputed in float32.
-    logits = F.linear(hidden_states.float(), mlp.router_weight)
-    experts = torch.topk(logits + mlp.expert_bias, topk, dim=-1, sorted=False).indices
-    return logits.gather(-1, experts).softmax(-1), experts.int()
+    # Note (Junnan Li): The bias only picks the experts and their weights come from the unbiased logits. SGLang's custom_routing_function contract passes hidden_states and renormalize, which bias routing ignores.
+    assert (
+        gating_output.dtype == torch.float32
+    ), f"Haru router logits must be float32, got {gating_output.dtype}"
+    experts = torch.topk(
+        gating_output + mlp.expert_bias, topk, dim=-1, sorted=False
+    ).indices
+    return gating_output.gather(-1, experts).softmax(-1), experts.int()
 
 
 class HaruSGLangModel(HaruModel):
@@ -70,13 +88,8 @@ class HaruSGLangModel(HaruModel):
                     torch.zeros(mlp.num_experts, dtype=torch.float32),
                     requires_grad=False,
                 )
-                mlp.register_buffer(
-                    "router_weight",
-                    torch.zeros(
-                        (mlp.num_experts, config.hidden_size), dtype=torch.float32
-                    ),
-                    persistent=False,
-                )
+                # note (330205812): bfloat16 router logits flip close expert picks, so the router runs in float32.
+                mlp.gate = Float32RouterGate(config.hidden_size, mlp.num_experts)
                 mlp.topk = TopK(
                     top_k=config.num_experts_per_tok,
                     layer_id=mlp.layer_id,
@@ -186,12 +199,6 @@ class HaruSGLangModel(HaruModel):
                     speech_weights[name] = weight
 
         loaded_backbone = self.lm.load_weights(backbone_weights())
-        for name, router_weight in self.lm.named_buffers():
-            if name.endswith("mlp.router_weight"):
-                gate = name.removesuffix("router_weight") + "gate.weight"
-                router_weight.copy_(self.lm.get_parameter(gate))
-            else:
-                pass
         unmatched = self.load_state_dict(speech_weights, strict=False)
         # note (BeiningWu): Gated DeltaNet exposes its parameter objects through both the layer and its attention module.
         expected_backbone = {name for name, _ in self.lm.named_parameters()}
