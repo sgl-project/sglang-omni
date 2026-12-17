@@ -23,6 +23,7 @@ import websockets
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from gateway.executor import DESKTOP, IGNORED, MACOS, VIEWPORT, Executor, Tabs
+from gateway.memory import EventKind, SessionMemory
 from gateway.router import KEYS, route_request
 from playwright.async_api import async_playwright
 
@@ -92,6 +93,9 @@ FRONT_INSTRUCTIONS = (
 )
 # Rare names that speech recognition tends to mangle; the executor restores them.
 VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
+# The session memory keeps this many of the newest events word for word, and at most this many characters in all.
+MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
+MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
 
 
 class Gateway:
@@ -118,7 +122,10 @@ class Gateway:
         self.silence_s = 0.0
         self.speech_end: float | None = None
         # What was said and done so far, in words: the memory every new request starts from.
-        self.log: list[str] = []
+        self.memory = SessionMemory(
+            recent_events=MEMORY_RECENT_EVENTS,
+            budget_characters=MEMORY_BUDGET_CHARACTERS,
+        )
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
         self.utterance_final: asyncio.Event | None = None
@@ -131,6 +138,7 @@ class Gateway:
             "route_ms": [],
             "model_ms": [],
             "prompt_tokens": [],
+            "context_characters": [],
         }
 
     async def broadcast(self, event: dict) -> None:
@@ -147,6 +155,11 @@ class Gateway:
 
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)
+
+    def session_lines(self) -> list[str]:
+        lines = self.memory.lines()
+        self.record("context_characters", len("\n".join(lines)))
+        return lines
 
     def summary(self) -> dict:
         def stats(values: list[float]) -> dict | None:
@@ -177,13 +190,13 @@ class Gateway:
             self.record("model_ms", event["model_ms"])
             if event["prompt_tokens"]:
                 self.record("prompt_tokens", event["prompt_tokens"])
-            self.log.append(
-                "  you: "
-                + " ".join(str(value) for value in event["action"].values())[:200]
+            self.memory.record(
+                EventKind.ACTION,
+                " ".join(str(value) for value in event["action"].values())[:200],
             )
             event = {**event, "summary": self.summary()}
         elif event["type"] == "done":
-            self.log.append(f"  you: done {event['answer'][:200]}")
+            self.memory.record(EventKind.RESULT, event["answer"][:200])
             if self.delegate_call_id is not None:
                 await self.report_delegate_output(
                     self.delegate_call_id, event.get("answer") or "Done."
@@ -240,7 +253,7 @@ class Gateway:
                 "interrupt_to_stop_ms",
                 (time.perf_counter() - (since or started)) * 1000,
             )
-            self.log.append(f"  (interrupted: {reason})")
+            self.memory.record(EventKind.INTERRUPTION, reason)
         if self.dictating and reason != "superseded":
             self.dictating = False
             await self.broadcast({"type": "dictation", "on": False})
@@ -314,8 +327,8 @@ class Gateway:
         try:
             await self.begin_task(task_text, since, vision=True)
             self.delegate_call_id = call_id
-            session = "\n".join(self.log[-16:]) or "(nothing yet)"
-            self.log.append(f'User: "{task_text}"')
+            session = "\n".join(self.session_lines()) or "(nothing yet)"
+            self.memory.record(EventKind.INSTRUCTION, task_text)
             await self.broadcast(
                 {
                     "type": "task",
@@ -419,7 +432,7 @@ class Gateway:
                 EXECUTOR_URL,
                 EXECUTOR_MODEL,
                 text,
-                self.log[-16:],
+                self.memory.recent_lines(),
                 await self.tabs.describe(),
                 VOCABULARY,
             )
@@ -434,8 +447,8 @@ class Gateway:
                 await self.broadcast({"type": "ignored", "text": text})
                 return
             await self.begin_task(text, since, vision=route["action"] == "look")
-            session = "\n".join(self.log[-16:]) or "(nothing yet)"
-            self.log.append(f'User: "{text}"')
+            session = "\n".join(self.session_lines()) or "(nothing yet)"
+            self.memory.record(EventKind.INSTRUCTION, text)
             await self.broadcast(
                 {"type": "task", "text": text, "route": route["action"]}
             )
@@ -466,7 +479,7 @@ class Gateway:
             key = KEYS.get(text.rstrip("。.!！ "))
             if not entering:
                 await self.begin_task(text, since, vision=False)
-            self.log.append(f'User dictated: "{text}"')
+            self.memory.record(EventKind.DICTATION, text)
             await self.fast(
                 (
                     {"action": "press_key", "key": key}
@@ -868,6 +881,9 @@ async def client_socket(socket: WebSocket) -> None:
         gateway.clients.discard(socket)
         if DESKTOP:
             await gateway.stop("disconnect")
-            gateway.log.clear()
+            gateway.memory.reset()
             await gateway.close_front()
             gateway.desktop_connected = False
+        elif not gateway.clients:
+            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
+            gateway.memory.reset()
