@@ -349,6 +349,12 @@ async def run_c3_evaluation(config: C3EvalConfig) -> dict[str, JsonValue]:
         if instance.instance_id in predictions_by_id
         and "length" in predictions_by_id[instance.instance_id].finish_reasons
     )
+    empty_model_instances_count = sum(
+        1
+        for instance in instances
+        if instance.instance_id in predictions_by_id
+        and predictions_by_id[instance.instance_id].empty_assistant_turns > 0
+    )
     if config.phase == "generate":
         return {
             "status": (
@@ -359,6 +365,7 @@ async def run_c3_evaluation(config: C3EvalConfig) -> dict[str, JsonValue]:
             "selected_instances": len(instances),
             "completed_instances": completed_instances_count,
             "truncated_instances": truncated_instances_count,
+            "empty_model_instances": empty_model_instances_count,
             "failed_instances": failed_instances,
         }
     else:
@@ -383,6 +390,7 @@ async def run_c3_evaluation(config: C3EvalConfig) -> dict[str, JsonValue]:
         )
 
     verdicts_by_judge = judge_result.verdicts_by_judge
+    unparseable_judgments_by_judge = judge_result.unparseable_judgments_by_judge
     failed_judgments_by_judge = judge_result.failed_judgments_by_judge
     judge_names = judge_result.authoritative_judge_names
     required_automated_judgments = (
@@ -413,8 +421,14 @@ async def run_c3_evaluation(config: C3EvalConfig) -> dict[str, JsonValue]:
             "selected_instances": len(instances),
             "completed_instances": completed_instances_count,
             "truncated_instances": truncated_instances_count,
+            "empty_model_instances": empty_model_instances_count,
             "required_automated_judgments": required_automated_judgments,
             "resolved_automated_judgments": resolved_automated_judgments,
+            "unparseable_judgments": sum(unparseable_judgments_by_judge.values()),
+            "unparseable_judgments_by_judge": {
+                judge_name: unparseable_judgments_by_judge.get(judge_name, 0)
+                for judge_name in judge_names
+            },
             "pending_human_generation_instances": len(human_instances_by_id),
             "failed_judgments": failed_judgments_by_judge,
         }
@@ -494,11 +508,13 @@ async def run_c3_evaluation(config: C3EvalConfig) -> dict[str, JsonValue]:
         selected_instances_count=len(instances),
         completed_instances_count=completed_instances_count,
         truncated_instances_count=truncated_instances_count,
+        empty_model_instances_count=empty_model_instances_count,
         failed_instances=failed_instances,
         automated_instances_present=bool(automated_instances),
         judge_names=judge_names,
         required_automated_judgments=required_automated_judgments,
         resolved_automated_judgments=resolved_automated_judgments,
+        unparseable_judgments_by_judge=unparseable_judgments_by_judge,
         failed_judgments_by_judge=failed_judgments_by_judge,
         required_human_annotations=len(human_instances_by_id),
         manual_annotations=manual_annotations,
