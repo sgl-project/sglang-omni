@@ -10,5 +10,5 @@ titlesonly: true
 
 ../ellsa2.md
 ../miburi.md
-../sglive_omni.md
+../sglive.md
 ```
