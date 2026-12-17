@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from speech_api import check_repeated_voice, corpus_reference
 from test_server_api import DATA_ROOT, RUNTIME_BIN, Server
 
 pytestmark = pytest.mark.skipif(
@@ -48,15 +49,8 @@ MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
 # A corpus clip and its transcript, the voice the cloning tests copy.
 REFERENCE_CLIP = "0000_en_short"
 REFERENCE_TEXT = "Socrates begins the Timaeus with a summary of the Republic."
-# Five clips no other test clones: one more than the server's reference cache
-# holds, so the first is evicted by the other four.
-CACHE_CLIPS = [
-    "0009_en_short",
-    "0011_en_short",
-    "0012_en_short",
-    "0013_en_short",
-    "0014_en_short",
-]
+# Two voices no other test clones.
+VOICE_CLIPS = ["0009_en_short", "0011_en_short"]
 CLONED_SENTENCE = "The weather is lovely today, so let us take a walk in the park."
 # A cancelled synthesis stops within one speech token, one flow step or the
 # vocoder pass after the flow.
@@ -143,17 +137,6 @@ def data_url(audio: bytes) -> str:
 
 def reference_url() -> str:
     return data_url((clips_directory() / f"{REFERENCE_CLIP}.wav").read_bytes())
-
-
-def corpus_reference(clip: str) -> dict[str, str]:
-    """A corpus clip as ref_audio, with its transcript as ref_text."""
-    manifest = Path(__file__).resolve().parent / "corpus" / "manifest.jsonl"
-    rows = map(json.loads, manifest.read_text().splitlines())
-    transcript = next(row["reference"] for row in rows if row["id"] == clip)
-    return {
-        "ref_audio": data_url((clips_directory() / f"{clip}.wav").read_bytes()),
-        "ref_text": transcript.lower(),
-    }
 
 
 @pytest.fixture(scope="module")
@@ -596,26 +579,12 @@ def test_cosyvoice3_clones_the_voice_of_ref_audio(
     assert word_errors(words(CLONED_SENTENCE), heard) <= MAX_WORD_ERRORS, heard
 
 
-def test_cosyvoice3_speaks_a_cached_or_reencoded_reference_as_its_first_encoding(
-    cosyvoice3_server: Server,
-) -> None:
-    """One server: a repeated reference comes from the cache, and after four more
-    references evict it, it is encoded again; both speak as the first encoding."""
-    bodies = [
-        {"input": "Good morning.", "response_format": "pcm", "seed": 9}
-        | corpus_reference(clip)
-        for clip in CACHE_CLIPS
-    ]
-    first = speak(cosyvoice3_server, bodies[0])
-    cached = speak(cosyvoice3_server, bodies[0])
-    others = [speak(cosyvoice3_server, body) for body in bodies[1:]]
-    reencoded = speak(cosyvoice3_server, bodies[0])
-    responses = [first, cached, *others, reencoded]
-    assert all(response[0] == 200 for response in responses)
-    assert cached[2] == first[2]
-    assert reencoded[2] == first[2]
-    # Each voice keeps its own entry: no reference is answered with another's.
-    assert len({first[2], *(response[2] for response in others)}) == len(CACHE_CLIPS)
+def test_cosyvoice3_repeats_a_voice(cosyvoice3_server: Server) -> None:
+    voice, other_voice = (
+        {"ref_audio": audio, "ref_text": transcript}
+        for audio, transcript in map(corpus_reference, VOICE_CLIPS)
+    )
+    check_repeated_voice(cosyvoice3_server, voice, other_voice)
 
 
 @pytest.mark.parametrize(

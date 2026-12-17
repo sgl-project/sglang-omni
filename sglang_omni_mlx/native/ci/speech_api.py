@@ -6,6 +6,7 @@ with qwen3_asr_server.
 
 from __future__ import annotations
 
+import base64
 import http.client
 import io
 import json
@@ -13,9 +14,10 @@ import re
 import socket
 import time
 import wave
+from pathlib import Path
 
 import numpy as np
-from test_server_api import Server
+from test_server_api import DATA_ROOT, Server
 
 ASR_SAMPLE_RATE = 16000
 
@@ -91,6 +93,32 @@ def wait_until_idle(server: Server, timeout_seconds: float) -> None:
             time.monotonic() - started_at < timeout_seconds
         ), "generation kept running after it was cancelled"
         time.sleep(0.05)
+
+
+def corpus_reference(clip_id: str) -> tuple[str, str]:
+    """A corpus clip as a WAV data: URL, and its transcript."""
+    clip = Path(DATA_ROOT) / "corpus" / "v1" / "clips" / f"{clip_id}.wav"
+    manifest = Path(__file__).resolve().parent / "corpus" / "manifest.jsonl"
+    rows = map(json.loads, manifest.read_text().splitlines())
+    transcript = next(row["reference"] for row in rows if row["id"] == clip_id)
+    encoded = base64.b64encode(clip.read_bytes()).decode()
+    return f"data:audio/wav;base64,{encoded}", transcript.lower()
+
+
+def check_repeated_voice(
+    server: Server, voice: dict[str, object], other_voice: dict[str, object]
+) -> None:
+    """A voice sent again, and again after another one made the server load its
+    reference encoder anew, speaks as it first did; the other one does not."""
+    request = {"input": "Good morning.", "response_format": "pcm", "seed": 7}
+    responses = [
+        speak(server, {**request, **fields})
+        for fields in (voice, voice, other_voice, voice)
+    ]
+    assert [response[0] for response in responses] == [200] * 4
+    first, repeated, other, returned = (response[2] for response in responses)
+    assert repeated == returned == first
+    assert other != first
 
 
 def transcript_words(asr_server: Server, pcm: bytes, sample_rate: int) -> list[str]:

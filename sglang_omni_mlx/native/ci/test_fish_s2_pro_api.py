@@ -21,6 +21,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from speech_api import (
+    check_repeated_voice,
+    corpus_reference,
     open_speech_stream,
     request_states,
     speak,
@@ -40,15 +42,8 @@ SAMPLE_RATE = 44100
 FRAME_BYTES = 2048 * 2
 # A corpus clip to clone and its transcript.
 REFERENCE_CLIP = "0066_en_mid"
-# Five clips no other test clones: one more than the server's reference cache
-# holds, so the first is evicted by the other four.
-CACHE_CLIPS = [
-    "0009_en_short",
-    "0011_en_short",
-    "0012_en_short",
-    "0013_en_short",
-    "0014_en_short",
-]
+# Clips no other test clones: two of one voice, then another voice's.
+VOICE_CLIPS = ["0009_en_short", "0011_en_short", "0012_en_short"]
 SENTENCE = "Please remember to bring your passport and boarding pass to the airport."
 # Note (Jiaxin Deng): with seed 3 this is 129 frames, about 11 s to generate
 # on an M5, well inside REQUEST_TIMEOUT_SECONDS.
@@ -100,16 +95,6 @@ def data_url(wav: bytes) -> str:
 
 def wav_data_url(sample_rate: int, seconds: float = 0.5) -> str:
     return data_url(wav_bytes(sample_rate, seconds))
-
-
-def reference_audio(clip_id: str = REFERENCE_CLIP) -> tuple[str, str]:
-    """A corpus clip as a WAV data: URL, and its transcript."""
-    clip = Path(DATA_ROOT) / "corpus" / "v1" / "clips" / f"{clip_id}.wav"
-    manifest = Path(__file__).resolve().parent / "corpus" / "manifest.jsonl"
-    rows = map(json.loads, manifest.read_text().splitlines())
-    transcript = next(row["reference"] for row in rows if row["id"] == clip_id)
-    encoded = base64.b64encode(clip.read_bytes()).decode()
-    return f"data:audio/wav;base64,{encoded}", transcript.lower()
 
 
 @pytest.fixture(scope="module")
@@ -250,7 +235,7 @@ def test_fish_ignores_unsupported_fields_left_empty(
 
 
 def test_fish_clones_a_reference_voice(fish_server: Server, asr_server: Server) -> None:
-    audio, transcript = reference_audio()
+    audio, transcript = corpus_reference(REFERENCE_CLIP)
     status, headers, pcm = speak(
         fish_server,
         {
@@ -277,33 +262,14 @@ def test_fish_seed_repeats_its_speech(fish_server: Server) -> None:
     assert first[2] != other[2]
 
 
-def test_fish_speaks_a_cached_or_reencoded_reference_as_its_first_encoding(
-    fish_server: Server,
-) -> None:
-    """One server: a repeated reference comes from the cache, and after four more
-    references evict it, it is encoded again; both speak as the first encoding."""
-    bodies = []
-    for clip in CACHE_CLIPS:
-        audio, transcript = reference_audio(clip)
-        bodies.append(
-            {
-                "input": "Good morning.",
-                "ref_audio": audio,
-                "ref_text": transcript,
-                "response_format": "pcm",
-                "seed": 7,
-            }
-        )
-    first = speak(fish_server, bodies[0])
-    cached = speak(fish_server, bodies[0])
-    others = [speak(fish_server, body) for body in bodies[1:]]
-    reencoded = speak(fish_server, bodies[0])
-    responses = [first, cached, *others, reencoded]
-    assert all(response[0] == 200 for response in responses)
-    assert cached[2] == first[2]
-    assert reencoded[2] == first[2]
-    # Each voice keeps its own entry: no reference is answered with another's.
-    assert len({first[2], *(response[2] for response in others)}) == len(CACHE_CLIPS)
+def test_fish_repeats_a_voice_of_two_references(fish_server: Server) -> None:
+    references = [
+        {"audio": audio, "text": transcript}
+        for audio, transcript in map(corpus_reference, VOICE_CLIPS)
+    ]
+    check_repeated_voice(
+        fish_server, {"references": references[:2]}, {"references": references[2:]}
+    )
 
 
 def test_fish_masks_a_seed_to_31_bits(fish_server: Server) -> None:
