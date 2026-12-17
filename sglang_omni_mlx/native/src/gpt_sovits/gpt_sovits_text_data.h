@@ -141,16 +141,10 @@ public:
     return text.size();
   }
 
-  // The longest word text starts with.
-  Match LongestPrefix(std::u32string_view text) const {
-    Match longest;
-    VisitPrefixes(text, [&](const Match &match) { longest = match; });
-    return longest;
-  }
-
   // The word's place in the sorted words, or kNoWord.
   int Find(std::u32string_view word) const {
-    const Match longest = LongestPrefix(word);
+    Match longest;
+    VisitPrefixes(word, [&](const Match &match) { longest = match; });
     return longest.length == word.size() ? longest.word : kNoWord;
   }
 

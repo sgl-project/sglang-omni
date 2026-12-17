@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include <SimpleConverter.hpp>
+
 #include "common/text.h"
 #include "gpt_sovits/gpt_sovits_text_data.h"
 
@@ -97,45 +99,6 @@ std::string SpelledOut(const std::string &syllable) {
   return spelled;
 }
 
-// Text replaced piece by piece with what a dictionary gives for the longest
-// match; the rest stays.
-class Conversion {
-public:
-  explicit Conversion(FieldReader reader) {
-    std::vector<std::u32string> sources;
-    while (!reader.AtEnd()) {
-      sources.push_back(reader.Word());
-      targets_.push_back(reader.Word());
-    }
-    sources_ = WordTrie(sources);
-  }
-
-  // Calls emit(replacement) for each piece of text.
-  template <typename Emit>
-  void VisitPieces(std::u32string_view text, Emit emit) const {
-    while (!text.empty()) {
-      const WordTrie::Match match = sources_.LongestPrefix(text);
-      if (match.word == WordTrie::kNoWord) {
-        emit(text.substr(0, 1));
-        text.remove_prefix(1);
-      } else {
-        emit(std::u32string_view(targets_[match.word]));
-        text.remove_prefix(match.length);
-      }
-    }
-  }
-
-  std::u32string Convert(std::u32string_view text) const {
-    std::u32string converted;
-    VisitPieces(text, [&](std::u32string_view piece) { converted += piece; });
-    return converted;
-  }
-
-private:
-  WordTrie sources_;
-  std::vector<std::u32string> targets_;
-};
-
 } // namespace
 
 struct PinyinDictionary::Tables {
@@ -147,10 +110,8 @@ struct PinyinDictionary::Tables {
   static constexpr uint16_t kNoSyllable = UINT16_MAX;
 
   explicit Tables(const std::filesystem::path &directory)
-      : unified_characters(FieldReader(directory / "unified_characters.txt")),
-        simplified(FieldReader(directory / "simplified.txt")),
-        traditional(FieldReader(directory / "traditional.txt")),
-        taiwan_variants(FieldReader(directory / "taiwan_variants.txt")) {
+      : to_simplified((directory / "opencc" / "t2s.json").string()),
+        to_traditional((directory / "opencc" / "s2tw.json").string()) {
     std::unordered_map<std::string, uint16_t> indices;
     const auto read_syllable = [&](FieldReader &reader) {
       const std::string syllable = reader.Text();
@@ -230,11 +191,8 @@ struct PinyinDictionary::Tables {
   std::vector<uint32_t> phrase_begins;
   std::vector<uint16_t> phrase_syllables;
   std::vector<Syllable> syllables;
-  // OpenCC first unifies compatibility characters.
-  Conversion unified_characters;
-  Conversion simplified;
-  Conversion traditional;
-  Conversion taiwan_variants;
+  opencc::SimpleConverter to_simplified;
+  opencc::SimpleConverter to_traditional;
 };
 
 PinyinDictionary::PinyinDictionary(
@@ -273,30 +231,13 @@ PinyinDictionary::CharacterSyllables(const std::u32string &text) const {
 }
 
 std::u32string PinyinDictionary::Simplified(const std::u32string &text) const {
-  return tables_->simplified.Convert(tables_->unified_characters.Convert(text));
+  return omni_common::FromUtf8(
+      tables_->to_simplified.Convert(omni_common::ToUtf8(text)));
 }
 
 std::u32string PinyinDictionary::Traditional(const std::u32string &text) const {
-  // A variant phrase is only looked for within one phrase, or within the
-  // characters between two.
-  std::u32string traditional;
-  std::u32string characters;
-  const auto flush_characters = [&] {
-    traditional += tables_->taiwan_variants.Convert(characters);
-    characters.clear();
-  };
-  tables_->traditional.VisitPieces(
-      tables_->unified_characters.Convert(text),
-      [&](std::u32string_view piece) {
-        if (piece.size() > 1) {
-          flush_characters();
-          traditional += tables_->taiwan_variants.Convert(piece);
-        } else {
-          characters += piece;
-        }
-      });
-  flush_characters();
-  return traditional;
+  return omni_common::FromUtf8(
+      tables_->to_traditional.Convert(omni_common::ToUtf8(text)));
 }
 
 std::string SyllableInitial(const std::string &syllable) {

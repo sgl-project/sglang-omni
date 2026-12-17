@@ -228,6 +228,22 @@ void TestNormalizeChinese(const gpt_sovits::PinyinDictionary &dictionary) {
       });
 }
 
+void TestConversions(const gpt_sovits::PinyinDictionary &dictionary) {
+  RequireReadings(
+      "Simplified",
+      {{"憂鬱的臺灣烏龜", "忧郁的台湾乌龟"}, {"乾隆喜歡乾燥", "乾隆喜欢干燥"}},
+      [&](const std::string &text) {
+        return omni_common::ToUtf8(
+            dictionary.Simplified(omni_common::FromUtf8(text)));
+      });
+  RequireReadings("Traditional",
+                  {{"头发里面", "頭髮裡面"}, {"发展为群众", "發展為群眾"}},
+                  [&](const std::string &text) {
+                    return omni_common::ToUtf8(
+                        dictionary.Traditional(omni_common::FromUtf8(text)));
+                  });
+}
+
 void TestSegmenter(const gpt_sovits::ChineseSegmenter &segmenter) {
   RequireReadings(
       "CutTagged",
@@ -333,6 +349,7 @@ int main(int argc, char **argv) {
     TestNormalizeEnglish();
     const gpt_sovits::PinyinDictionary dictionary(argv[1]);
     const gpt_sovits::ChineseSegmenter segmenter(argv[1]);
+    TestConversions(dictionary);
     TestNormalizeChinese(dictionary);
     TestSegmenter(segmenter);
     TestFinals(dictionary);

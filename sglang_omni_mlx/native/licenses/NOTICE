@@ -25,5 +25,10 @@ jieba_fast 0.53 (MIT), with jieba's dictionary and models.
 Copyright (c) 2013 Sun Junyi
 pypinyin 0.55.0 (MIT).
 Copyright (c) 2016 mozillazg, 闲耘 <hotoo.cn@gmail.com>
-OpenCC 1.4.2 (Apache-2.0).
-Copyright 2010-2014 Carbo Kuo <byvoid@byvoid.com>
+
+The server links OpenCC 1.4.2 (Apache-2.0), whose dictionaries are in
+bin/gpt_sovits_text_data/opencc.
+Copyright 2010-2026 Carbo Kuo and contributors
+OpenCC includes marisa-trie 0.3.1 and darts-clone 0.32h (BSD-2-Clause), see
+marisa-trie-BSD.md and darts-clone-BSD.md, and RapidJSON 1.1.0 (MIT).
+Copyright (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip.
