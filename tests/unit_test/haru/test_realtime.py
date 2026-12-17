@@ -25,6 +25,7 @@ from sglang_omni.models.haru.realtime import (
     build_session_request,
     create_realtime_deployment,
 )
+from sglang_omni.pipeline.types import SessionIdleTimeoutError
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.serve.realtime.control import Accepted, Drained, Updated
 from sglang_omni.serve.realtime.output import (
@@ -503,3 +504,207 @@ async def test_shutdown_closes_an_unclaimed_session(reference_path: Path) -> Non
     assert pool.refill_task is None
     assert pool.prepared is None
     prepared.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_expired_warm_session_invalidates_and_replenishes(
+    reference_path: Path,
+) -> None:
+    class MultiSessionHaruClient(HaruSessionClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.queues: dict[SessionIdentity, asyncio.Queue] = {}
+            self.closed_sessions: list[SessionIdentity] = []
+            self.open_index = 0
+
+        async def open_session(
+            self,
+            request,
+            *,
+            limits=None,
+            session_id=None,
+            tentative_barge_in=False,
+        ) -> SessionIdentity:
+            self.loop = asyncio.get_running_loop()
+            self.open_index += 1
+            identity = SessionIdentity(session_id or "session", self.open_index)
+            self.identity = identity
+            self.queues[identity] = asyncio.Queue()
+            self.opened.append((request, limits, session_id))
+            return identity
+
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            self.appended.append(chunk)
+            queue = self.queues[session_identity]
+            queue.put_nowait(
+                OutputChunk(
+                    session_identity,
+                    0,
+                    chunk.seq,
+                    "audio",
+                    0,
+                    0,
+                    {"pcm": FRAME_PCM, "text": "hello" if chunk.seq == 0 else ""},
+                    "haru",
+                )
+            )
+            queue.put_nowait(
+                OutputChunk(
+                    session_identity,
+                    0,
+                    chunk.seq,
+                    "audio",
+                    0,
+                    0,
+                    None,
+                    kind="input_done",
+                )
+            )
+            return chunk.seq
+
+        async def session_outputs(self, session_identity: SessionIdentity):
+            queue = self.queues[session_identity]
+            while (output := await queue.get()) is not None:
+                if isinstance(output, Exception):
+                    raise output
+                yield output
+
+        async def close_session(self, session_identity: SessionIdentity) -> None:
+            self.closed_sessions.append(session_identity)
+            self.queues[session_identity].put_nowait(None)
+
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        warm_session_reference_wav=str(reference_path),
+        warm_session_voice="test-voice",
+    )
+    coordinator = MultiSessionHaruClient()
+    pool = HaruWarmSessionPool(Client(coordinator), config)
+    limits = RuntimeLimits()
+    try:
+        await pool.prepare(limits)
+        first = pool.prepared
+        assert first is not None and first.session_identity is not None
+        first_identity = first.session_identity
+
+        # Expire the idle warm session as the pipeline idle watchdog does.
+        coordinator.queues[first_identity].put_nowait(SessionIdleTimeoutError(300.0))
+
+        async with asyncio.timeout(2.0):
+            while pool.prepared is None or pool.prepared is first:
+                await asyncio.sleep(0.01)
+
+        replenished = pool.prepared
+        assert replenished is not None and replenished is not first
+        assert first_identity in coordinator.closed_sessions
+
+        preset = pool.resolve_reference({"sglang": {"voice": "test-voice"}})
+        fallback = pool.new_adapter()
+        fallback.set_limits(limits)
+        claimed = await pool.acquire(preset, fallback)
+        assert claimed is replenished
+        await claimed.close()
+    finally:
+        await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cold_request_is_not_blocked_by_in_flight_refill(
+    reference_path: Path,
+) -> None:
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        max_sessions=2,
+        warm_session_reference_wav=str(reference_path),
+        warm_session_refill_idle_s=0.001,
+    )
+    pool = HaruWarmSessionPool(Client(HaruSessionClient()), config)
+    limits = RuntimeLimits()
+    refill_started = asyncio.Event()
+    refill_cancelled = asyncio.Event()
+
+    async def slow_open_prepared(
+        open_limits: RuntimeLimits,
+    ) -> tuple[object, dict[str, object]]:
+        refill_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            refill_cancelled.set()
+            raise
+
+    pool.open_prepared = slow_open_prepared  # type: ignore[method-assign]
+    pool.active = 1
+    pool.release(limits)
+    refill_task = pool.refill_task
+    assert refill_task is not None
+
+    try:
+        await asyncio.wait_for(refill_started.wait(), timeout=2.0)
+        assert pool.refilling is True
+
+        fallback = pool.new_adapter()
+        fallback.set_limits(limits)
+        admitted = await asyncio.wait_for(pool.acquire({}, fallback), timeout=0.5)
+        assert admitted is fallback
+        assert pool.active == 1
+        assert pool.refill_task is None
+        await asyncio.wait_for(refill_cancelled.wait(), timeout=2.0)
+        await asyncio.gather(refill_task, return_exceptions=True)
+        assert refill_task.cancelled()
+        assert pool.prepared is None
+    finally:
+        await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cold_request_cancels_in_flight_refill_at_capacity(
+    reference_path: Path,
+) -> None:
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        max_sessions=1,
+        warm_session_reference_wav=str(reference_path),
+        warm_session_refill_idle_s=0.001,
+    )
+    pool = HaruWarmSessionPool(Client(HaruSessionClient()), config)
+    limits = RuntimeLimits()
+    refill_started = asyncio.Event()
+    cleanup_finished = asyncio.Event()
+
+    async def slow_open_prepared(
+        open_limits: RuntimeLimits,
+    ) -> tuple[object, dict[str, object]]:
+        refill_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.01)
+            cleanup_finished.set()
+            raise
+
+    pool.open_prepared = slow_open_prepared  # type: ignore[method-assign]
+    pool.active = 1
+    pool.release(limits)
+    refill_task = pool.refill_task
+    assert refill_task is not None
+
+    try:
+        await asyncio.wait_for(refill_started.wait(), timeout=2.0)
+        fallback = pool.new_adapter()
+        fallback.set_limits(limits)
+        admitted = await asyncio.wait_for(pool.acquire({}, fallback), timeout=1.0)
+        assert admitted is fallback
+        assert cleanup_finished.is_set()
+        assert refill_task.cancelled()
+        assert pool.active == 1
+        assert pool.prepared is None
+    finally:
+        await pool.shutdown()
