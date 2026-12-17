@@ -26,7 +26,6 @@ from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe_triton_config impor
 from sglang.srt.layers.moe.topk import StandardTopKOutput, TopK, TopKOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.quantization.unquant import UnquantizedFusedMoEMethod
-from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
@@ -36,7 +35,6 @@ from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeSparseMoeBlock
 from sglang.srt.models.qwen3_vl_moe import Qwen3MoeLLMModel, load_fused_expert_weights
 from sglang.srt.runtime_context import get_exec, max_prefill_buffer_tokens
-from sglang.srt.utils import logger
 from transformers import PretrainedConfig
 
 from sglang_omni.models.qwen3_omni.components.thinker_fused_rope import (
@@ -516,6 +514,15 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                                 f"Thinker expert scale {name} needs a uint8 parameter, "
                                 f"but {mapped} is {param.dtype}"
                             )
+                        elif (
+                            name.endswith(".weight_scale")
+                            and param.dtype == torch.uint8
+                            and not is_byte_scale
+                        ):
+                            raise ValueError(
+                                f"Thinker expert scale {name} must be uint8 E8M0 bytes "
+                                f"for {mapped}, got {loaded_weight.dtype}"
+                            )
                         else:
                             pass
                         loaded_weight = preprocess_weight(mapped, loaded_weight)
@@ -539,6 +546,19 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                 else:
                     if is_expert_weight:
                         continue
+                    else:
+                        pass
+                    if "mlp.experts." in name and (
+                        name.endswith(".weight_packed")
+                        or (
+                            name.endswith(".weight_scale")
+                            and loaded_weight.dtype == torch.uint8
+                        )
+                    ):
+                        raise ValueError(
+                            f"Packed thinker expert tensor {name} does not match any "
+                            f"configured expert (num_experts={num_experts})"
+                        )
                     else:
                         pass
                     if name.endswith(ignore_suffixes) and name not in params_dict:

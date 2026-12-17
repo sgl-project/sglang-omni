@@ -124,3 +124,43 @@ def test_stacked_attention_requires_shard_aware_loader(
             thinker,
             [("model.layers.0.self_attn.q_proj.weight", torch.ones(2, 2))],
         )
+
+
+@pytest.mark.parametrize("suffix", ["weight_packed", "weight_scale"])
+def test_split_expert_rejects_out_of_range_expert(suffix: str) -> None:
+    param = torch.nn.Parameter(torch.empty(1, dtype=torch.uint8), requires_grad=False)
+    param.weight_loader = Mock()
+    thinker = SimpleNamespace(
+        config=SimpleNamespace(num_experts=2),
+        root_config=PretrainedConfig(),
+        named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_{suffix}", param)],
+    )
+
+    with pytest.raises(ValueError, match="does not match any configured expert"):
+        Qwen3OmniThinkerForCausalLM.load_weights(
+            thinker,
+            [
+                (
+                    f"{EXPERT_PREFIX}.2.down_proj.{suffix}",
+                    torch.zeros(1, dtype=torch.uint8),
+                )
+            ],
+        )
+    param.weight_loader.assert_not_called()
+
+
+def test_split_expert_rejects_float_scale_for_byte_parameter() -> None:
+    param = torch.nn.Parameter(torch.empty(1, dtype=torch.uint8), requires_grad=False)
+    param.weight_loader = Mock()
+    thinker = SimpleNamespace(
+        config=SimpleNamespace(num_experts=2),
+        root_config=PretrainedConfig(),
+        named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_weight_scale", param)],
+    )
+
+    with pytest.raises(ValueError, match="must be uint8 E8M0 bytes"):
+        Qwen3OmniThinkerForCausalLM.load_weights(
+            thinker,
+            [(f"{EXPERT_PREFIX}.1.down_proj.weight_scale", torch.ones(1))],
+        )
+    param.weight_loader.assert_not_called()
