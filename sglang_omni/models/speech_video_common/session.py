@@ -632,9 +632,11 @@ class SpeechVideoHooks(SessionHooks):
             and not session.user_ended
             and self.waiting_chunks(session) > MAX_WAITING_CHUNKS
         ):
-            for _ in range(self.waiting_chunks(session) * self.geometry.chunk_frames):
-                self.emit_frame(session, session.cursor, None, b"")
-                session.cursor += self.frame_samples
+            for _ in range(self.waiting_chunks(session)):
+                # note (ratish): A client times a reply from the first frame that names it, so a held chunk's frames carry the turns its rendered frames would.
+                for turn in self.frame_turns(session, session.cursor):
+                    self.emit_frame(session, session.cursor, turn, b"")
+                    session.cursor += self.frame_samples
         else:
             pass
         while session.cursor < session.user_end and not self.speaks(
@@ -687,6 +689,21 @@ class SpeechVideoHooks(SessionHooks):
             )
         )
 
+    def frame_turns(self, session: SpeechSession, start: int) -> list[int | None]:
+        """The turn each frame of the chunk at start carries."""
+        replies = session.replies
+        # Note (Junnan Li): A frame after a reply carries its turn, so a client that drops the reply drops the frame too.
+        turns = []
+        turn = replies.turn_at(start - self.tail, self.tail)
+        for frame in range(
+            start, start + self.geometry.chunk_samples, self.frame_samples
+        ):
+            playing = replies.turn_at(frame, self.frame_samples)
+            turn = turn if playing is None else playing
+            # note (ratish): The frames of a cut reply are dropped on their way to the client, and the frames that close its mouth have to arrive.
+            turns.append(None if turn in replies.interrupted_turns else turn)
+        return turns
+
     def next_chunk(
         self, session_identity: SessionIdentity, session: SpeechSession
     ) -> ChunkWork | None:
@@ -724,14 +741,7 @@ class SpeechVideoHooks(SessionHooks):
             return None
         else:
             pass
-        # Note (Junnan Li): A frame after a reply carries its turn, so a client that drops the reply drops the frame too.
-        turns = []
-        turn = replies.turn_at(start - self.tail, self.tail)
-        for frame in range(start, start + geometry.chunk_samples, self.frame_samples):
-            playing = replies.turn_at(frame, self.frame_samples)
-            turn = turn if playing is None else playing
-            # note (ratish): The frames of a cut reply are dropped on their way to the client, and the frames that close its mouth have to arrive.
-            turns.append(None if turn in replies.interrupted_turns else turn)
+        turns = self.frame_turns(session, start)
         # note (ratish): An interrupt is heard at the user's position, which runs on with the clock, so a chunk that ends before it is never rendered again.
         heard = self.user_position(session)
         session.history = [

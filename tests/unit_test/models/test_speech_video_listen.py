@@ -233,6 +233,33 @@ def test_a_session_that_falls_behind_goes_on_from_its_newest_chunk(listening):
     assert len(renderer.listens) == 2
 
 
+def test_the_frames_held_inside_a_reply_name_the_reply(listening):
+    """A reply placed while its Session is behind has its turn on every frame from its start, held or rendered."""
+    renderer, session = listening
+    started, proceed = threading.Event(), threading.Event()
+    draw = renderer.draw
+
+    def slow(chunk: ChunkInput):
+        started.set()
+        assert proceed.wait(WAIT_S)
+        return draw(chunk)
+
+    renderer.draw = slow
+    session.user(0, 20)
+    assert started.wait(WAIT_S)
+    session.speech(2000)
+    session.user(20, 1980)
+    proceed.set()
+    session.wait_outputs(55)
+    assert [chunk.t_start_ms for chunk in session.outputs[:55]] == [
+        40.0 * index for index in range(55)
+    ]
+    assert [chunk.turn for chunk in session.outputs[:55]] == [None] * 5 + [1] * 50
+    assert [bool(chunk.payload) for chunk in session.outputs[:55]] == (
+        [True] * 5 + [False] * 45 + [True] * 5
+    )
+
+
 TIMED_SPEECH = "timed_speech"
 
 
