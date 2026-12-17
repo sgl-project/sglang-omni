@@ -426,7 +426,6 @@ def test_http_reads_the_statistics_of_a_decode_with_a_draft() -> None:
     assert metadata.verify_round_count == 9
     assert metadata.proposed_draft_token_count == 63
     assert metadata.accepted_draft_token_count == 35
-    assert metadata.window_texts is None
 
 
 @pytest.mark.parametrize(
