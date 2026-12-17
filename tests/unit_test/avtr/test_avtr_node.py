@@ -24,8 +24,11 @@ def test_the_avtr_profile_is_the_inkling_profile_with_a_speech_video_node_on_its
     avtr = yaml.safe_load(AVTR_PROFILE.read_text())
     inkling = yaml.safe_load(INKLING_PROFILE.read_text())
     avtr["stages"].pop(AVTR_STAGE)
-    assert avtr.pop("stages") == inkling.pop("stages", {})
-    assert avtr["session_nodes"].pop("speech_video") == {
+    avtr_stages = avtr.pop("stages")
+    inkling_stages = inkling.pop("stages", {})
+    assert avtr_stages == inkling_stages
+    speech_video_node = avtr["session_nodes"].pop("speech_video")
+    assert speech_video_node == {
         "stages": [AVTR_STAGE],
         "inputs": [
             "input:pcm16",
@@ -34,8 +37,10 @@ def test_the_avtr_profile_is_the_inkling_profile_with_a_speech_video_node_on_its
             {"kind": "control", "source": "dialog", "event": INTERRUPT},
         ],
     }
-    assert avtr["session_publish"].pop("speech_video") == [JPEG_FRAME]
-    assert avtr.pop("model_path") == str(AVTR_PROFILE.parent.relative_to(ROOT))
+    speech_video_publish = avtr["session_publish"].pop("speech_video")
+    assert speech_video_publish == [JPEG_FRAME]
+    model_path = avtr.pop("model_path")
+    assert model_path == str(AVTR_PROFILE.parent.relative_to(ROOT))
     inkling.pop("model_path")
     assert avtr == inkling
 
