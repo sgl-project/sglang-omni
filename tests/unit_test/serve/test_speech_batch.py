@@ -318,6 +318,41 @@ def test_batch_speech_rejects_invalid_envelope_before_item_work() -> None:
     assert client_impl.requests == []
 
 
+def test_batch_speech_rejects_unencodable_seed_before_item_work() -> None:
+    client_impl = RecordingBatchSpeechClient()
+    client = TestClient(create_app(client_impl, model_name="tts"))
+
+    response = client.post(
+        "/v1/audio/speech/batch",
+        json={"seed": 2**64, "items": [{"input": "one"}]},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "seed"
+    assert client_impl.requests == []
+
+
+def test_batch_speech_isolates_unencodable_item_seed() -> None:
+    client_impl = RecordingBatchSpeechClient()
+    client = TestClient(create_app(client_impl, model_name="tts"))
+
+    response = client.post(
+        "/v1/audio/speech/batch",
+        json={
+            "items": [
+                {"input": "one", "seed": 2**64},
+                {"input": "two", "seed": 2**64 - 1},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["failed"], body["succeeded"]) == (1, 1)
+    assert body["results"][0]["error"]["param"] == "items.0.seed"
+    assert [request.prompt for request in client_impl.requests] == ["two"]
+
+
 def test_batch_speech_applies_pipeline_reference_requirements() -> None:
     client_impl = RecordingBatchSpeechClient()
     client = TestClient(

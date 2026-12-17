@@ -498,11 +498,12 @@ def test_speech_service_accepts_pyav_compressed_encoder_without_pydub(
     assert request.response_format == "mp3"
 
 
-def test_speech_service_rejects_boolean_seed() -> None:
+@pytest.mark.parametrize("seed", [True, -1, 2**64])
+def test_speech_service_rejects_invalid_seed(seed: int) -> None:
     service = SpeechRequestValidator(default_model="tts")
 
     with pytest.raises(SpeechAPIError) as exc_info:
-        service.parse_request({"input": "hello", "seed": True})
+        service.parse_request({"input": "hello", "seed": seed})
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.param == "seed"

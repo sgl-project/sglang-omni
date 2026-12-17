@@ -384,7 +384,7 @@ class SpeechRequestValidator:
             request.initial_codec_chunk_frames,
             param=INITIAL_CODEC_CHUNK_FRAMES_PARAM,
         )
-        validate_non_negative_int(request.seed, param="seed")
+        validate_speech_seed(request.seed)
         return updates
 
     def validate_custom_voice_request(
@@ -888,7 +888,7 @@ class SpeechRequestValidator:
             batch.initial_codec_chunk_frames,
             param=INITIAL_CODEC_CHUNK_FRAMES_PARAM,
         )
-        validate_non_negative_int(batch.seed, param="seed")
+        validate_speech_seed(batch.seed)
         if (
             self.voice_store is not None
             and self.supports_uploaded_voice_references
@@ -1480,6 +1480,15 @@ def validate_positive_int(value: int | None, *, param: str) -> None:
 def validate_non_negative_int(value: int | None, *, param: str) -> None:
     if value is not None and value < 0:
         raise bad_request(f"{param} must be greater than or equal to 0", param=param)
+    else:
+        pass
+
+
+def validate_speech_seed(value: int | None) -> None:
+    validate_non_negative_int(value, param="seed")
+    # The control plane serializes the original seed as a MessagePack integer.
+    if value is not None and value >= 2**64:
+        raise bad_request("seed must fit in an unsigned 64-bit integer", param="seed")
     else:
         pass
 
