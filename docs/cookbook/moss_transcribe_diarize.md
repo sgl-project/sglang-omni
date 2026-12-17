@@ -219,6 +219,50 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
   -F max_new_tokens=65536
 ```
 
+To enable hotword boosting on the same two-speaker clip, append `热词提示：<hotword1>, <hotword2>, ...` (comma-separated terms) to the built-in transcribe+diarize instruction and pass the full string via `prompt` (`prompt` overrides the built-in instruction rather than appending to it; see [OpenMOSS prompt recipes](https://github.com/OpenMOSS/MOSS-Transcribe-Diarize/blob/main/examples/prompts.md) for additional templates):
+
+```bash
+HOTWORDS="David, biology, photosynthesis"
+
+curl -X POST http://localhost:8000/v1/audio/transcriptions \
+  -F model=OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  -F file=@docs/_static/audio/gaokao-listening.wav \
+  -F response_format=verbose_json \
+  -F "prompt=请将音频转写为文本，每一段需以起始时间戳和说话人编号（[S01]、[S02]、[S03]…）开头，正文为对应的语音内容，并在段末标注结束时间戳，以清晰标明该段语音范围。热词提示：${HOTWORDS}"
+```
+
+```python
+import requests
+
+hotwords = ["David", "biology", "photosynthesis"]
+prompt = (
+    "请将音频转写为文本，每一段需以起始时间戳和说话人编号"
+    "（[S01]、[S02]、[S03]…）开头，正文为对应的语音内容，"
+    "并在段末标注结束时间戳，以清晰标明该段语音范围。"
+    f"热词提示：{', '.join(hotwords)}"
+)
+
+with open("docs/_static/audio/gaokao-listening.wav", "rb") as f:
+    resp = requests.post(
+        "http://localhost:8000/v1/audio/transcriptions",
+        data={
+            "model": "OpenMOSS-Team/MOSS-Transcribe-Diarize",
+            "response_format": "verbose_json",
+            "prompt": prompt,
+        },
+        files={"file": ("gaokao-listening.wav", f, "audio/wav")},
+        timeout=300,
+    )
+
+resp.raise_for_status()
+payload = resp.json()
+print(payload["text"])
+for segment in payload.get("segments", []):
+    print(
+        f"[{segment['start']:.2f}-{segment['end']:.2f}] {segment['text']}"
+    )
+```
+
 ### Request Parameters
 
 | Parameter | Type | Default | Description |
@@ -229,7 +273,7 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 | `response_format` | string | `json` | `json`, `verbose_json`, or `text` |
 | `temperature` | float | model default (`0.0`) | Sampling temperature. A negative value returns HTTP 422 |
 | `max_new_tokens` | int | duration scaled | Max generated tokens. With the stock config, omitted requests use `max(512, 10 * audio seconds)`; empty audio uses a 128-token fallback. A fixed stage value disables duration scaling. Explicit values always win and are clamped to the remaining model context |
-| `prompt` | string | unset | Optional instruction override; omit to use the built-in transcribe+diarize prompt |
+| `prompt` | string | unset | Optional full instruction override (replaces the built-in transcribe+diarize prompt; keep the base instruction and append `热词提示：<hotword1>, <hotword2>, ...` for hotword boosting). Omit to use the built-in prompt |
 
 `verbose_json` parses the model markup into OpenAI-style `segments` with
 `start`, `end`, and speaker-prefixed `text` (for example `[S01]...`).
