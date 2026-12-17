@@ -8,12 +8,15 @@ package openai
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,56 +24,49 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 )
 
-// ID is the provider's preset id.
-const ID = "openai"
-
-// DefaultEndpoint and DefaultModel are OpenAI's.
 const (
+	// ID is the provider's preset id.
+	ID = "openai"
+	// DefaultEndpoint and DefaultModel are OpenAI's.
 	DefaultEndpoint = "https://api.openai.com/v1/audio/transcriptions"
 	DefaultModel    = "gpt-4o-mini-transcribe"
+	// MaxBytes is OpenAI's upload limit (25 MB).
+	MaxBytes  = 25 << 20
+	maxPrompt = 800 // Whisper reads its last 224 tokens only.
 )
 
 // Models are the models offered in the model menu (any id may be typed).
 var Models = []string{"gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"}
 
-// MaxBytes is OpenAI's upload limit (25 MB).
-const MaxBytes = 25 << 20
-
-// maxPrompt bounds the prompt: Whisper reads its last 224 tokens only.
-const maxPrompt = 800
-
 // Client is a configured transcriber. Goroutine-safe.
 type Client struct {
-	endpoint string
-	model    string
-	key      string
-	http     *http.Client
-	// Basic sends the file, model and prompt only: Zhipu's GLM-ASR
-	// documents no response_format or language (it detects it).
-	Basic bool
-	// Sleep waits before a retry (tests replace it).
-	Sleep func(time.Duration)
+	endpoint, model, key string
+	http                 *http.Client
+	// Basic sends file, model and prompt only (Zhipu GLM-ASR).
+	Basic            bool
+	Sleep            func(time.Duration)
+	realtimeEndpoint string // test override for the Realtime WebSocket URL
 }
 
-var _ asr.FileTranscriber = (*Client)(nil)
+var (
+	_ asr.FileTranscriber = (*Client)(nil)
+	_ asr.Streamer        = (*Client)(nil)
+)
 
-// New checks cfg and returns a client. The endpoint may be the full
-// transcription URL or an API root ending in /v1 (…/audio/transcriptions
-// is added); it must be https (http only on loopback). A server on this
-// Mac may take no key (a local Whisper server); any other needs one.
+// New checks cfg and returns a client. Explicit endpoints are preserved; API
+// roots get /audio/transcriptions (or /chat/completions, /speech_to_text).
 func New(cfg asr.Config) (*Client, error) {
-	key := strings.TrimSpace(cfg.Key)
-	ep := Endpoint(cfg.Endpoint)
+	key, model := strings.TrimSpace(cfg.Key), strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = DefaultModel
+	}
+	ep := EndpointForModel(cfg.Endpoint, model)
 	u, err := asr.CheckEndpoint(ID, ep, "https")
 	if err != nil {
 		return nil, err
 	}
 	if key == "" && !core.IsLoopback(u.Hostname()) {
 		return nil, asr.Errorf(ID, asr.KindConfig, "no API key")
-	}
-	model := strings.TrimSpace(cfg.Model)
-	if model == "" {
-		model = DefaultModel
 	}
 	client := cfg.HTTPClient
 	if client == nil {
@@ -79,18 +75,29 @@ func New(cfg asr.Config) (*Client, error) {
 	return &Client{endpoint: ep, model: model, key: key, http: client, Sleep: time.Sleep}, nil
 }
 
-// Endpoint is the transcription URL for what the user typed: "" is
-// DefaultEndpoint, and an API root (…/v1, a path without /audio/) gets
-// /audio/transcriptions appended.
-func Endpoint(raw string) string {
+// Endpoint resolves raw with the default model.
+func Endpoint(raw string) string { return EndpointForModel(raw, "") }
+
+// EndpointForModel resolves raw for model, preserving explicit paths.
+func EndpointForModel(raw, model string) string {
 	ep := strings.TrimSpace(raw)
 	if ep == "" {
 		return DefaultEndpoint
 	}
 	base, query, _ := strings.Cut(ep, "?")
 	base = strings.TrimRight(base, "/")
-	if !strings.Contains(base, "/audio/") {
-		base += "/audio/transcriptions"
+	low := strings.ToLower(base)
+	explicit := strings.Contains(low, "/audio/") || strings.HasSuffix(low, "/speech_to_text") ||
+		strings.HasSuffix(low, "/chat/completions") || strings.HasSuffix(low, "/transcriptions") || strings.HasSuffix(low, "/asr")
+	if !explicit {
+		switch {
+		case isChatAudioModel(model):
+			base += "/chat/completions"
+		case isMiniMaxTarget(base, model):
+			base += "/speech_to_text"
+		default:
+			base += "/audio/transcriptions"
+		}
 	}
 	if query != "" {
 		return base + "?" + query
@@ -98,9 +105,120 @@ func Endpoint(raw string) string {
 	return base
 }
 
-// Caps: an upload of at most 25 MB with a prompt; hints go into it.
+func urlPathLower(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return strings.ToLower(strings.TrimRight(u.Path, "/"))
+	}
+	return strings.ToLower(strings.TrimRight(raw, "/"))
+}
+
+func isMiniMaxTarget(baseURL, model string) bool {
+	if u, err := url.Parse(baseURL); err == nil && strings.Contains(strings.ToLower(u.Hostname()), "minimax") {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "asr-1")
+}
+
+// IsMiniMaxEndpoint reports whether raw targets MiniMax's /speech_to_text endpoint.
+func IsMiniMaxEndpoint(raw string) bool { return strings.HasSuffix(urlPathLower(raw), "/speech_to_text") }
+
+// IsChatCompletionsEndpoint reports whether raw targets a /chat/completions audio endpoint.
+func IsChatCompletionsEndpoint(raw string) bool {
+	return strings.HasSuffix(urlPathLower(raw), "/chat/completions")
+}
+
+// IsMOSSDiarizeModel reports whether model emits inline MOSS speaker/timestamp tags.
+func IsMOSSDiarizeModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(m, "moss") && strings.Contains(m, "diarize")
+}
+
+// IsMOSSHostedTarget reports whether endpoint/model targets MOSI.AI's hosted MOSS ASR API
+// (`api.mosi.cn` or hosted `moss-transcribe-diarize-pro`/`flash` model IDs), which uses
+// `keyterms` (JSON array, max 20 items) instead of OpenAI's `prompt` field.
+func IsMOSSHostedTarget(endpoint, model string) bool {
+	if u, err := url.Parse(endpoint); err == nil {
+		host := strings.ToLower(u.Hostname())
+		if host == "api.mosi.cn" || strings.HasSuffix(host, ".mosi.cn") {
+			return true
+		}
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.Contains(m, "/") {
+		return false
+	}
+	return strings.HasPrefix(m, "moss-transcribe-diarize-pro") ||
+		strings.HasPrefix(m, "moss-transcribe-diarize-flash") ||
+		m == "moss-transcribe-diarize"
+}
+
+const (
+	mossMaxKeyterms   = 20
+	mossMaxKeytermLen = 30
+)
+
+// MOSSKeytermsJSON formats dictionary hints into MOSS's bounded JSON array string
+// (at most 20 unique non-empty terms, each <= 30 runes). Returns "" when empty.
+func MOSSKeytermsJSON(hints []string) string {
+	if len(hints) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, mossMaxKeyterms)
+	terms := make([]string, 0, mossMaxKeyterms)
+	for _, raw := range hints {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		runes := []rune(t)
+		if len(runes) > mossMaxKeytermLen {
+			t = strings.TrimSpace(string(runes[:mossMaxKeytermLen]))
+			if t == "" {
+				continue
+			}
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		terms = append(terms, t)
+		if len(terms) >= mossMaxKeyterms {
+			break
+		}
+	}
+	if len(terms) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(terms)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// MOSSInlineTagPattern matches inline MOSS speaker/timestamp tags such as [S01] or [0.11].
+const MOSSInlineTagPattern = `\[\s*(?:S\d+|\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?)\s*\]`
+
+var mossInlineTagRE = regexp.MustCompile(MOSSInlineTagPattern)
+
+func stripMOSSDiarizeTags(text string) string {
+	return strings.Join(strings.Fields(mossInlineTagRE.ReplaceAllString(text, " ")), " ")
+}
+
+func isChatAudioModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	// Namespaced aggregator model IDs (SiliconFlow, OpenRouter) use /audio/transcriptions.
+	if m == "" || strings.Contains(m, "/") {
+		return false
+	}
+	return (strings.HasPrefix(m, "qwen3-asr-flash") && !strings.Contains(m, "realtime")) ||
+		strings.Contains(m, "qwen-audio") || strings.Contains(m, "audio-preview")
+}
+
+// Caps: an upload of at most 25 MB with a prompt, plus live Realtime
+// Transcription WebSocket streaming when targeting OpenAI's own host.
 func (c *Client) Caps() asr.Caps {
-	return asr.Caps{File: true, Prompt: true, MaxBytes: MaxBytes}
+	return asr.Caps{File: true, Stream: c.supportsRealtime(), Prompt: true, MaxBytes: MaxBytes}
 }
 
 // Model is the model the client asks for.
@@ -126,14 +244,14 @@ func (c *Client) transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	if len(audio) > MaxBytes {
 		return asr.Result{}, asr.Errorf(ID, asr.KindAudio, "the recording is %d MB, over the 25 MB limit", len(audio)>>20)
 	}
-	body, ctype, err := c.form(audio, name, req)
+	body, ctype, err := c.buildBody(audio, name, req)
 	if err != nil {
-		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "multipart", Err: err}
+		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "request body", Err: err}
 	}
 	start := time.Now()
 	var res asr.Result
 	for attempt := 1; ; attempt++ {
-		res, err = c.post(ctx, body, ctype)
+		res, err = c.post(ctx, body, ctype, req)
 		e, _ := err.(*asr.Error)
 		if err == nil || attempt >= 2 || e == nil || !e.Retryable || ctx.Err() != nil {
 			break
@@ -143,15 +261,47 @@ func (c *Client) transcribe(ctx context.Context, req asr.FileRequest) (asr.Resul
 	if err != nil {
 		return asr.Result{}, err
 	}
-	res.Model = c.model
-	res.Latency = time.Since(start)
+	if IsMOSSDiarizeModel(c.model) && res.Text != "" {
+		res.Text = stripMOSSDiarizeTags(res.Text)
+	}
+	res.Model, res.Latency = c.model, time.Since(start)
 	return res, nil
+}
+
+func (c *Client) buildBody(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
+	if IsChatCompletionsEndpoint(c.endpoint) {
+		return c.chatAudioBody(audio, name, req)
+	}
+	return c.form(audio, name, req)
+}
+
+func (c *Client) chatAudioBody(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
+	dataURI := "data:" + mimeType(name) + ";base64," + base64.StdEncoding.EncodeToString(audio)
+	var messages []map[string]any
+	if p := Prompt(req.Prompt, req.Hints); p != "" {
+		messages = append(messages, map[string]any{"role": "system", "content": p})
+	}
+	messages = append(messages, map[string]any{
+		"role":    "user",
+		"content": []map[string]any{{"type": "input_audio", "input_audio": map[string]any{"data": dataURI, "format": "wav"}}},
+	})
+	payload := map[string]any{"model": c.model, "messages": messages, "stream": false}
+	if epLow := strings.ToLower(c.endpoint); strings.Contains(epLow, "dashscope") || strings.Contains(epLow, "aliyuncs") {
+		opts := map[string]any{"enable_itn": true}
+		if lang := isoLanguage(req.Lang); lang != "" {
+			opts["language"] = lang
+		}
+		payload["asr_options"] = opts
+	}
+	b, err := json.Marshal(payload)
+	return b, "application/json", err
 }
 
 // form builds the multipart body: file, model, response_format, then
 // language and prompt when there are any.
 func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, string, error) {
 	var b bytes.Buffer
+	b.Grow(len(audio) + 1024)
 	w := multipart.NewWriter(&b)
 	h := textproto.MIMEHeader{}
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, name))
@@ -162,13 +312,21 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, s
 	}
 	fw.Write(audio)
 	fields := [][2]string{{"model", c.model}}
+	miniMax := IsMiniMaxEndpoint(c.endpoint)
 	if !c.Basic {
 		fields = append(fields, [2]string{"response_format", "json"})
 	}
-	if lang := isoLanguage(req.Lang); lang != "" && !c.Basic {
+	if lang := isoLanguage(req.Lang); lang != "" && !c.Basic && !miniMax {
 		fields = append(fields, [2]string{"language", lang})
 	}
-	if p := Prompt(req.Prompt, req.Hints); p != "" && !strings.Contains(c.model, "diarize") {
+	lowerModel := strings.ToLower(c.model)
+	mossHosted := IsMOSSHostedTarget(c.endpoint, c.model)
+	skipPrompt := miniMax || mossHosted || (strings.Contains(lowerModel, "gpt-4o") && strings.Contains(lowerModel, "diarize"))
+	if mossHosted {
+		if kt := MOSSKeytermsJSON(req.Hints); kt != "" {
+			fields = append(fields, [2]string{"keyterms", kt})
+		}
+	} else if p := Prompt(req.Prompt, req.Hints); p != "" && !skipPrompt {
 		fields = append(fields, [2]string{"prompt", p})
 	}
 	for _, f := range fields {
@@ -182,7 +340,7 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest) ([]byte, s
 	return b.Bytes(), w.FormDataContentType(), nil
 }
 
-func (c *Client) post(ctx context.Context, body []byte, ctype string) (asr.Result, error) {
+func (c *Client) post(ctx context.Context, body []byte, ctype string, req asr.FileRequest) (asr.Result, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
@@ -196,6 +354,11 @@ func (c *Client) post(ctx context.Context, body []byte, ctype string) (asr.Resul
 	hr.Header.Set("Accept", "application/json, text/plain")
 	if c.key != "" {
 		hr.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	if IsMiniMaxEndpoint(c.endpoint) {
+		if lang := isoLanguage(req.Lang); lang != "" {
+			hr.Header.Set("language", lang)
+		}
 	}
 	hr.Header.Set("User-Agent", "Voxt")
 	resp, err := c.http.Do(hr)
@@ -213,55 +376,84 @@ func (c *Client) post(ctx context.Context, body []byte, ctype string) (asr.Resul
 			msg = resp.Status
 		}
 		if resp.StatusCode/100 == 4 && asr.NoSpeech(code, msg) {
-			return asr.Result{}, nil // silence: nothing was said (StepFun's 400 "no speech found")
+			return asr.Result{}, nil // silence: StepFun 400 "no speech found"
 		}
 		return asr.Result{}, asr.HTTPError(ID, resp.StatusCode, code, msg)
 	}
+	if IsChatCompletionsEndpoint(c.endpoint) {
+		return parseChatCompletions(raw)
+	}
 	return parse(raw)
+}
+
+func parseChatCompletions(raw []byte) (asr.Result, error) {
+	var v struct {
+		Choices []struct {
+			Message struct{ Content json.RawMessage `json:"content"` } `json:"message"`
+		} `json:"choices"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil || len(v.Choices) == 0 && (len(v.Error) == 0 || string(v.Error) == "null") {
+		return parse(raw)
+	}
+	if len(v.Error) > 0 && string(v.Error) != "null" {
+		code, msg := asr.ErrorBody(raw)
+		return asr.Result{}, asr.HTTPError(ID, http.StatusOK, code, msg)
+	}
+	content := v.Choices[0].Message.Content
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return asr.Result{Text: strings.TrimSpace(text)}, nil
+	}
+	var parts []struct{ Text string `json:"text"` }
+	if json.Unmarshal(content, &parts) == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			b.WriteString(p.Text)
+		}
+		return asr.Result{Text: strings.TrimSpace(b.String())}, nil
+	}
+	return asr.Result{}, nil
 }
 
 // parse reads {"text": …} (with "language" and "duration" in the
 // verbose format), or a plain text answer.
 func parse(raw []byte) (asr.Result, error) {
 	s := strings.TrimSpace(string(raw))
-	if strings.HasPrefix(s, "{") {
-		var v struct {
-			Text     *string `json:"text"`
-			Language string  `json:"language"`
-			Duration float64 `json:"duration"`
-			Segments []struct {
-				Text string `json:"text"`
-			} `json:"segments"`
-			Error json.RawMessage `json:"error"`
-		}
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: asr.Clip(s, 200), Err: err}
-		}
-		if len(v.Error) > 0 && string(v.Error) != "null" {
-			code, msg := asr.ErrorBody(raw)
-			return asr.Result{}, asr.HTTPError(ID, 500, code, msg)
-		}
-		text := ""
-		switch {
-		case v.Text != nil && strings.TrimSpace(*v.Text) != "" || v.Text != nil && len(v.Segments) == 0:
-			text = *v.Text
-		case len(v.Segments) > 0:
-			var parts []string
-			for _, sg := range v.Segments {
-				parts = append(parts, strings.TrimSpace(sg.Text))
-			}
-			text = strings.Join(parts, " ")
-		default:
-			return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "the answer has no text: " + asr.Clip(s, 200)}
-		}
-		return asr.Result{Text: strings.TrimSpace(text), Lang: v.Language, Duration: time.Duration(v.Duration * float64(time.Second))}, nil
+	if !strings.HasPrefix(s, "{") {
+		return asr.Result{Text: s}, nil
 	}
-	return asr.Result{Text: s}, nil
+	var v struct {
+		Text     *string                 `json:"text"`
+		Language string                  `json:"language"`
+		Duration float64                 `json:"duration"`
+		Segments []struct{ Text string `json:"text"` } `json:"segments"`
+		Error    json.RawMessage         `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: asr.Clip(s, 200), Err: err}
+	}
+	if len(v.Error) > 0 && string(v.Error) != "null" {
+		code, msg := asr.ErrorBody(raw)
+		return asr.Result{}, asr.HTTPError(ID, 500, code, msg)
+	}
+	var text string
+	switch {
+	case v.Text != nil && (strings.TrimSpace(*v.Text) != "" || len(v.Segments) == 0):
+		text = *v.Text
+	case len(v.Segments) > 0:
+		parts := make([]string, 0, len(v.Segments))
+		for _, sg := range v.Segments {
+			parts = append(parts, strings.TrimSpace(sg.Text))
+		}
+		text = strings.Join(parts, " ")
+	default:
+		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "the answer has no text: " + asr.Clip(s, 200)}
+	}
+	return asr.Result{Text: strings.TrimSpace(text), Lang: v.Language, Duration: time.Duration(v.Duration * float64(time.Second))}, nil
 }
 
-// Prompt is the "prompt" field: the user's prompt, then the hints as a
-// comma-separated list of terms (Whisper follows the spelling of what it
-// was prompted with), at most 800 bytes, keeping the start.
+// Prompt builds the "prompt" field (prompt + comma-separated hints), capped at 800 bytes.
 func Prompt(prompt string, hints []string) string {
 	prompt = strings.TrimSpace(prompt)
 	var terms []string
@@ -271,8 +463,7 @@ func Prompt(prompt string, hints []string) string {
 		}
 	}
 	if len(terms) > 0 {
-		list := strings.Join(terms, ", ")
-		if prompt == "" {
+		if list := strings.Join(terms, ", "); prompt == "" {
 			prompt = list
 		} else {
 			prompt += "\n" + list
@@ -288,7 +479,9 @@ func Prompt(prompt string, hints []string) string {
 	return prompt
 }
 
-// isoLanguage is the ISO-639-1 code OpenAI wants: "zh-Hans" → "zh".
+// ISOLanguage normalizes a BCP-47 tag to ISO-639-1 ("zh-Hans" -> "zh").
+func ISOLanguage(lang string) string { return isoLanguage(lang) }
+
 func isoLanguage(lang string) string {
 	lang = strings.ToLower(strings.TrimSpace(lang))
 	if i := strings.IndexAny(lang, "-_"); i > 0 {
@@ -308,6 +501,7 @@ func mimeType(name string) string {
 		return "audio/mp4"
 	case strings.HasSuffix(name, ".mp3"):
 		return "audio/mpeg"
+	default:
+		return "application/octet-stream"
 	}
-	return "application/octet-stream"
 }

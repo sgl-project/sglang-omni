@@ -1,0 +1,191 @@
+import SwiftUI
+import VoxtDesign
+import VoxtKit
+
+/// Modal sheet letting the user choose what to export (cleaned text, raw transcript,
+/// and/or saved WAV audio) and the text file format (MD, TXT, JSON, CSV) for selected history items.
+struct HistoryExportSheet: View {
+    @ObservedObject var model: AppModel
+    let entries: [HistoryEntry]
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+
+    @State private var options = HistoryExportOptions()
+    @State private var bundle: HistoryExportBundle?
+    @State private var exportError: String?
+
+    private var availableAudioCount: Int {
+        entries.filter { model.hasAudio(for: $0) }.count
+    }
+
+    private var effectiveOptions: HistoryExportOptions {
+        var opt = options
+        if availableAudioCount == 0 {
+            opt.includeAudio = false
+        }
+        return opt
+    }
+
+    private var canExport: Bool {
+        effectiveOptions.hasAnyContent && !entries.isEmpty && bundle != nil && !(bundle?.fileURLs.isEmpty ?? true)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle(isOn: $options.includeCleaned) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("Cleaned text"))
+                                .voxtText(.body)
+                            Text(L("Formatted transcript, translation, or rewrite"))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
+
+                    Toggle(isOn: $options.includeRawTranscript) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("Raw transcript"))
+                                .voxtText(.body)
+                            Text(L("Original speech recognition text before cleanup"))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
+
+                    Toggle(isOn: $options.includeAudio) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("Audio recordings"))
+                                .voxtText(.body)
+                            Text(availableAudioCount > 0
+                                 ? L("%d of %d selected have saved audio", availableAudioCount, entries.count)
+                                 : L("No saved audio in selected items"))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
+                    .disabled(availableAudioCount == 0)
+                } header: {
+                    VoxtSectionHeader(L("Content"))
+                        .textCase(nil)
+                }
+
+                if effectiveOptions.includesAnyText {
+                    Section {
+                        Picker(L("File format"), selection: $options.format) {
+                            ForEach(HistoryExportFormat.allCases) { format in
+                                Text(format.shortLabel).tag(format)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    } header: {
+                        VoxtSectionHeader(L("File format"))
+                            .textCase(nil)
+                    } footer: {
+                        Text(formatDescription(options.format))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
+
+                Section {
+                    if let exportError {
+                        VoxtNotice(tone: .error, message: exportError)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+
+                    if let urls = bundle?.fileURLs, !urls.isEmpty, effectiveOptions.hasAnyContent {
+                        ShareLink(items: urls) {
+                            Label(exportButtonTitle, systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .accessibilityIdentifier("history.export.share")
+                    } else {
+                        Button {} label: {
+                            Label(L("Select at least one item to export"), systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                        .disabled(true)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                        .listRowBackground(Color.clear)
+                    }
+                } footer: {
+                    if effectiveOptions.hasAnyContent {
+                        Text(summaryText)
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
+            }
+            .voxtGroupedSurface()
+            .navigationTitle(L("Export (%d)", entries.count))
+            .inlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Done")) { dismiss() }
+                }
+            }
+            .onAppear {
+                if availableAudioCount == 0 {
+                    options.includeAudio = false
+                }
+                rebuildExport()
+            }
+            .onChange(of: options) { _, _ in
+                rebuildExport()
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var exportButtonTitle: String {
+        if let count = bundle?.fileURLs.count, count > 1 {
+            return L("Export %d files", count)
+        }
+        return L("Export")
+    }
+
+    private var summaryText: String {
+        var parts: [String] = []
+        if effectiveOptions.includesAnyText {
+            parts.append(".\(effectiveOptions.format.fileExtension)")
+        }
+        if effectiveOptions.includeAudio, availableAudioCount > 0 {
+            parts.append(L("%d WAV audio files", availableAudioCount))
+        }
+        return parts.joined(separator: " + ")
+    }
+
+    private func formatDescription(_ format: HistoryExportFormat) -> String {
+        switch format {
+        case .markdown: return L("Markdown (.md) — headings and metadata, great for notes.")
+        case .plainText: return L("Plain text (.txt) — simple readable text.")
+        case .json: return L("JSON (.json) — structured data for scripts and tools.")
+        case .csv: return L("CSV (.csv) — spreadsheet table with UTF-8 encoding.")
+        }
+    }
+
+    private func rebuildExport() {
+        let opt = effectiveOptions
+        guard opt.hasAnyContent, !entries.isEmpty else {
+            bundle = nil
+            exportError = nil
+            return
+        }
+        do {
+            bundle = try model.exportHistory(entries, options: opt)
+            exportError = nil
+        } catch {
+            bundle = nil
+            exportError = error.localizedDescription
+        }
+    }
+}

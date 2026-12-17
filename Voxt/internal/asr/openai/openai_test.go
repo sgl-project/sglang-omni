@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -301,5 +302,201 @@ func TestLongRecordingInPieces(t *testing.T) {
 	}
 	if len(sizes) != 2 || sizes[0]+sizes[1] != len(pcm) || sizes[0] <= pause || sizes[0] >= pause+asr.BytesPerSecond {
 		t.Errorf("pieces %v of %d bytes; want two, cut in the pause at %d", sizes, len(pcm), pause)
+	}
+}
+
+func TestCustomEndpointsPreserveMiniMaxAndChatCompletions(t *testing.T) {
+	cases := []struct {
+		raw, model, want string
+	}{
+		{"https://api.minimax.io/v1/speech_to_text", "asr-1.0", "https://api.minimax.io/v1/speech_to_text"},
+		{"https://api.minimax.cn/v1/speech_to_text/", "asr-1.0", "https://api.minimax.cn/v1/speech_to_text"},
+		{"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen3-asr-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"},
+		{"https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-asr-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"},
+		{"https://api.siliconflow.cn/v1", "Qwen/Qwen3-ASR-1.7B", "https://api.siliconflow.cn/v1/audio/transcriptions"},
+		{"https://api.siliconflow.cn/v1", "FunAudioLLM/SenseVoiceSmall", "https://api.siliconflow.cn/v1/audio/transcriptions"},
+		{"https://openrouter.ai/api/v1", "qwen/qwen-audio-3.1-asr-flash", "https://openrouter.ai/api/v1/audio/transcriptions"},
+		{"https://openrouter.ai/api/v1", "qwen/qwen3-asr-1.7b", "https://openrouter.ai/api/v1/audio/transcriptions"},
+		{"https://api.groq.com/openai/v1", "whisper-large-v3-turbo", "https://api.groq.com/openai/v1/audio/transcriptions"},
+	}
+	for _, tc := range cases {
+		if got := EndpointForModel(tc.raw, tc.model); got != tc.want {
+			t.Errorf("EndpointForModel(%q, %q) = %q, want %q", tc.raw, tc.model, got, tc.want)
+		}
+	}
+}
+
+func TestMiniMaxMultipartSpeechToText(t *testing.T) {
+	var gotPath, gotModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		gotModel = r.FormValue("model")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"text":"MiniMax 识别成功"}`))
+	}))
+	defer srv.Close()
+
+	c := newClient(t, srv.URL+"/v1/speech_to_text", asr.Config{Model: "asr-1.0"})
+	res, err := c.Transcribe(context.Background(), asr.FileRequest{Audio: asr.Silence(time.Second), Format: "pcm", Lang: "zh"})
+	if err != nil {
+		t.Fatalf("MiniMax transcribe failed: %v", err)
+	}
+	if gotPath != "/v1/speech_to_text" || gotModel != "asr-1.0" || res.Text != "MiniMax 识别成功" {
+		t.Errorf("got path=%q model=%q text=%q", gotPath, gotModel, res.Text)
+	}
+}
+
+func TestChatCompletionsInputAudioQwenASRFlash(t *testing.T) {
+	var gotPath, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"choices":[{"message":{"content":"通义千问语音识别成功"}}]}`))
+	}))
+	defer srv.Close()
+
+	c := newClient(t, srv.URL+"/compatible-mode/v1", asr.Config{Model: "qwen3-asr-flash"})
+	res, err := c.Transcribe(context.Background(), asr.FileRequest{
+		Audio: asr.Silence(time.Second), Format: "pcm", Lang: "zh", Hints: []string{"Voxt"},
+	})
+	if err != nil {
+		t.Fatalf("qwen3-asr-flash transcribe failed: %v", err)
+	}
+	if gotPath != "/compatible-mode/v1/chat/completions" {
+		t.Errorf("path = %q, want /compatible-mode/v1/chat/completions", gotPath)
+	}
+	if !strings.Contains(gotBody, `"type":"input_audio"`) || !strings.Contains(gotBody, `"data:audio/wav;base64,`) || !strings.Contains(gotBody, `"qwen3-asr-flash"`) {
+		t.Errorf("unexpected chat audio payload: %.240s", gotBody)
+	}
+	if res.Text != "通义千问语音识别成功" {
+		t.Errorf("text = %q", res.Text)
+	}
+}
+
+func TestMiniMaxRootURLAndStrictHeaderFormat(t *testing.T) {
+	if got := EndpointForModel("https://api.minimax.io/v1", "asr-1.0"); got != "https://api.minimax.io/v1/speech_to_text" {
+		t.Errorf("minimax.io root resolved to %q", got)
+	}
+	if got := EndpointForModel("https://api.minimax.cn/v1/", "asr-1.0"); got != "https://api.minimax.cn/v1/speech_to_text" {
+		t.Errorf("minimax.cn root resolved to %q", got)
+	}
+
+	var gotLangHeader, gotFormLang, gotFormPrompt string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotLangHeader = r.Header.Get("language")
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		gotFormLang = r.FormValue("language")
+		gotFormPrompt = r.FormValue("prompt")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"text":"MiniMax header ok"}`))
+	}))
+	defer srv.Close()
+
+	c := newClient(t, srv.URL+"/v1/speech_to_text", asr.Config{Model: "asr-1.0"})
+	res, err := c.Transcribe(context.Background(), asr.FileRequest{
+		Audio: asr.Silence(time.Second), Format: "pcm", Lang: "zh-Hans", Prompt: "vLLM", Hints: []string{"Voxt"},
+	})
+	if err != nil {
+		t.Fatalf("MiniMax transcribe failed: %v", err)
+	}
+	if gotLangHeader != "zh" {
+		t.Errorf("language header = %q, want zh", gotLangHeader)
+	}
+	if gotFormLang != "" || gotFormPrompt != "" {
+		t.Errorf("MiniMax /speech_to_text should not send unsupported form fields: lang=%q prompt=%q", gotFormLang, gotFormPrompt)
+	}
+	if res.Text != "MiniMax header ok" {
+		t.Errorf("text = %q", res.Text)
+	}
+}
+
+func TestMOSSDiarizeStripsInlineTimestampAndSpeakerTags(t *testing.T) {
+	var gotPrompt string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		gotPrompt = r.FormValue("prompt")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"text":"[0.11] [S01] 今天测试一下 vLLM [1.03]\n[1.11] [S02] 还有 Qwen3 ASR [2.42]"}`))
+	}))
+	defer srv.Close()
+
+	c := newClient(t, srv.URL+"/v1/audio/transcriptions", asr.Config{Model: "OpenMOSS-Team/MOSS-Transcribe-Diarize"})
+	res, err := c.Transcribe(context.Background(), asr.FileRequest{
+		Audio: asr.Silence(time.Second), Format: "pcm", Hints: []string{"vLLM", "Qwen3"},
+	})
+	if err != nil {
+		t.Fatalf("MOSS transcribe failed: %v", err)
+	}
+	if !strings.Contains(gotPrompt, "vLLM") {
+		t.Errorf("MOSS prompt should include dictionary hints, got %q", gotPrompt)
+	}
+	if res.Text != "今天测试一下 vLLM 还有 Qwen3 ASR" {
+		t.Errorf("MOSS diarized text not cleaned: got %q", res.Text)
+	}
+}
+
+func TestMOSSHostedSendsBoundedKeytermsInsteadOfPrompt(t *testing.T) {
+	var gotKeyterms, gotPrompt, gotModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		gotKeyterms = r.FormValue("keyterms")
+		gotPrompt = r.FormValue("prompt")
+		gotModel = r.FormValue("model")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"text":"今天我们聊聊RadixArk和SGLang。"}`))
+	}))
+	defer srv.Close()
+
+	// 25 terms including duplicates, whitespace, and a >30-char term -> must cap at 20 unique <=30-rune items.
+	hints := []string{"RadixArk", "SGLang", "RadixArk", "  ", "1234567890123456789012345678901234567890"}
+	for i := 0; i < 22; i++ {
+		hints = append(hints, "Term"+string(rune('A'+i)))
+	}
+
+	c := newClient(t, srv.URL+"/v1/audio/transcriptions", asr.Config{Model: "moss-transcribe-diarize-pro"})
+	res, err := c.Transcribe(context.Background(), asr.FileRequest{
+		Audio: asr.Silence(time.Second), Format: "pcm", Prompt: "freeform context ignored by MOSS", Hints: hints,
+	})
+	if err != nil {
+		t.Fatalf("MOSS pro transcribe failed: %v", err)
+	}
+	if gotModel != "moss-transcribe-diarize-pro" {
+		t.Errorf("model = %q", gotModel)
+	}
+	if gotPrompt != "" {
+		t.Errorf("MOSS hosted should omit prompt field, got %q", gotPrompt)
+	}
+	var parsed []string
+	if err := json.Unmarshal([]byte(gotKeyterms), &parsed); err != nil {
+		t.Fatalf("keyterms not valid JSON array (%q): %v", gotKeyterms, err)
+	}
+	if len(parsed) != 20 {
+		t.Fatalf("expected exactly 20 keyterms (MOSS API hard limit), got %d: %v", len(parsed), parsed)
+	}
+	if parsed[0] != "RadixArk" || parsed[1] != "SGLang" {
+		t.Errorf("unexpected leading keyterms: %v", parsed[:3])
+	}
+	for _, term := range parsed {
+		if len([]rune(term)) > 30 {
+			t.Errorf("keyterm exceeds 30 runes: %q", term)
+		}
+	}
+	if res.Text != "今天我们聊聊RadixArk和SGLang。" {
+		t.Errorf("text = %q", res.Text)
 	}
 }

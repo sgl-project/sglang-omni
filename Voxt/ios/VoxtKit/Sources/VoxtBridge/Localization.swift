@@ -54,16 +54,41 @@ public enum AppLocalization {
         Locale(identifier: resolve(tag, preferred: preferred))
     }
 
+    private struct BundleKey: Hashable {
+        let bundlePath: String
+        let language: String
+    }
+
+    private final class BundleCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bundles: [BundleKey: Bundle] = [:]
+
+        func bundle(in base: Bundle, resolved: String) -> Bundle {
+            let key = BundleKey(bundlePath: base.bundlePath, language: resolved)
+            if let cached = lock.withLock({ bundles[key] }) {
+                return cached
+            }
+            let candidate = Bundle.preferredLocalizations(from: base.localizations, forPreferences: [resolved]).first
+            let path = candidate.flatMap { base.path(forResource: $0, ofType: "lproj") }
+                ?? base.path(forResource: resolved, ofType: "lproj")
+                ?? base.path(forResource: resolved.lowercased(), ofType: "lproj")
+            let resolvedBundle = path.flatMap(Bundle.init(path:)) ?? base
+            return lock.withLock {
+                if let existing = bundles[key] {
+                    return existing
+                }
+                bundles[key] = resolvedBundle
+                return resolvedBundle
+            }
+        }
+    }
+
+    private static let bundleCache = BundleCache()
+
     /// Looks up key in the resolved .lproj inside base.
     public static func string(_ key: String, in base: Bundle, language tag: String, preferred: [String] = Locale.preferredLanguages) -> String {
         let resolved = resolve(tag, preferred: preferred)
-        let candidate = Bundle.preferredLocalizations(from: base.localizations, forPreferences: [resolved]).first
-        let path = candidate.flatMap { base.path(forResource: $0, ofType: "lproj") }
-            ?? base.path(forResource: resolved, ofType: "lproj")
-            ?? base.path(forResource: resolved.lowercased(), ofType: "lproj")
-        guard let path, let lproj = Bundle(path: path) else {
-            return base.localizedString(forKey: key, value: key, table: nil)
-        }
-        return lproj.localizedString(forKey: key, value: key, table: nil)
+        let bundle = bundleCache.bundle(in: base, resolved: resolved)
+        return bundle.localizedString(forKey: key, value: key, table: nil)
     }
 }

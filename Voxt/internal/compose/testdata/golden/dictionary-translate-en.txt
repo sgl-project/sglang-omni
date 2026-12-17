@@ -10,9 +10,10 @@ Form: keep the speaker's order and sentences. Do not turn prose into lists or he
 
 Task: translate the text into English.
 - Translate all of it, short text too; parts already in English stay as they are.
-- Keep the meaning, the tone and the level of formality; do not add, drop or explain anything.
+- Translate the intended meaning idiomatically rather than word-for-word: reorder clauses, adapt colloquial phrasing and idioms, and smooth out awkward source-language structures so it reads as if a native English speaker wrote it directly.
+- Preserve the speaker's intent, tone, and level of formality; do not add new facts, drop key meaning, or explain anything.
 - Keep names, product names, code, commands, file paths, URLs, email addresses and numbers as written.
-- Write natural English, with its own punctuation, as a native speaker would.
+- Use natural English punctuation and phrasing.
 
 | Standard spelling | Correction mapping | Condition / cue |
 |---|---|---|

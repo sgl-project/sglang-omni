@@ -39,6 +39,14 @@ func NewOpenAI(p Preset, key string, client *http.Client) *OpenAI {
 
 func (o *OpenAI) Info() BackendInfo { return BackendInfo{ID: o.preset.ID} }
 
+func supportsPredictedOutputs(presetID, baseURL, model string) bool {
+	if strings.ToLower(strings.TrimSpace(presetID)) != "openai" && !strings.Contains(strings.ToLower(baseURL), "api.openai.com") {
+		return false
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	return m == "gpt-4.1-mini" || m == "gpt-4.1" || m == "gpt-4.1-nano" || m == "gpt-4o" || m == "gpt-4o-mini"
+}
+
 type oaMessage struct {
 	Role    string `json:"role"`
 	Content any    `json:"content"` // a string, or parts with an image
@@ -146,6 +154,12 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 	}
 	applyGeneration(b, p, model, stream)
 	capOutput(b, p, req, msgs, last)
+	if pred := strings.TrimSpace(req.Prediction); pred != "" && req.Format == FormatText && !o.responsesAPI() && !o.messagesAPI() && supportsPredictedOutputs(o.preset.ID, o.preset.BaseURL, model) {
+		b["prediction"] = map[string]any{"type": "content", "content": pred}
+		// OpenAI Predicted Outputs rejects max_tokens / max_completion_tokens with HTTP 400.
+		delete(b, "max_tokens")
+		delete(b, "max_completion_tokens")
+	}
 	switch {
 	case o.responsesAPI():
 		b = responsesBody(b, o.preset.Generation.ExtraBody)

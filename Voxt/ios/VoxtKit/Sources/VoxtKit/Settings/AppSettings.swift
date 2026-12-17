@@ -18,12 +18,103 @@ public enum Feature: String, Codable, CaseIterable, Identifiable, Sendable {
 public enum SpeechEngineKind: String, Codable, Sendable {
     /// Apple's speech recognition, on the device when it can (offline).
     case onDevice
+    /// Experimental on-device Qwen3-ASR-1.7B running on Apple Neural Engine (Core AI + Core ML, iOS 27+).
+    case localANE
     /// An OpenAI-compatible speech service (/v1/audio/transcriptions).
     case remote
 
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = SpeechEngineKind(rawValue: raw) ?? .onDevice
+    }
+}
+
+/// A saved remote provider configuration (LLM or remote speech service).
+/// `id` is either a standard preset ID (`"openai"`, `"aliyun"`, `"soniox"`, `"deepseek"`)
+/// or a unique custom slot ID (`"custom"`, `"custom-2"`, `"custom-3"`, ...),
+/// matching macOS `providers.NextCustom`.
+public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    /// Underlying preset/protocol family (`"custom"` for `"custom"`, `"custom-2"`, ...).
+    public var preset: String
+    /// Optional user-facing label (used especially for multiple custom slots).
+    public var label: String
+    /// Custom base URL (for LLM) or endpoint URL (for remote speech).
+    public var endpoint: String
+    public var model: String
+    /// Optional App ID for speech services that use one (e.g. Doubao).
+    public var appID: String
+    /// Opaque preservation of macOS per-provider recognitionPrompt for lossless `.voxtlibrary` round-trips.
+    public var recognitionPrompt: String
+
+    public init(
+        id: String,
+        preset: String? = nil,
+        label: String = "",
+        endpoint: String = "",
+        model: String = "",
+        appID: String = "",
+        recognitionPrompt: String = ""
+    ) {
+        let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = normalizedID
+        if let preset, !preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.preset = preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            self.preset = Self.canonicalPreset(for: normalizedID)
+        }
+        self.label = label
+        self.endpoint = endpoint
+        self.model = model
+        self.appID = appID
+        self.recognitionPrompt = recognitionPrompt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, preset, label, endpoint, model, appID, recognitionPrompt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedID = (try c.decodeIfPresent(String.self, forKey: .id) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = decodedID
+        let decodedPreset = (try c.decodeIfPresent(String.self, forKey: .preset) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.preset = decodedPreset.isEmpty ? Self.canonicalPreset(for: decodedID) : decodedPreset
+        self.label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        self.endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
+        self.recognitionPrompt = try c.decodeIfPresent(String.self, forKey: .recognitionPrompt) ?? ""
+    }
+
+    /// Returns true when `id` is `"custom"` or `"custom-N"` (N >= 2, canonical integer),
+    /// matching macOS `llm.IsCustom`.
+    public static func isCustomID(_ id: String) -> Bool {
+        if id == "custom" { return true }
+        guard id.hasPrefix("custom-") else { return false }
+        let suffix = String(id.dropFirst("custom-".count))
+        guard let n = Int(suffix), n >= 2, String(n) == suffix else { return false }
+        return true
+    }
+
+    /// Maps `"custom-2"` -> `"custom"`, and standard preset IDs to themselves.
+    public static func canonicalPreset(for id: String) -> String {
+        isCustomID(id) ? "custom" : id
+    }
+
+    /// Generates the next unused custom slot ID (`"custom"`, `"custom-2"`, `"custom-3"`, ...),
+    /// matching macOS `providers.NextCustom`.
+    public static func nextCustomID(existingIDs: Set<String>) -> String {
+        if !existingIDs.contains("custom") {
+            return "custom"
+        }
+        var n = 2
+        while existingIDs.contains("custom-\(n)") {
+            n += 1
+        }
+        return "custom-\(n)"
     }
 }
 
@@ -43,7 +134,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public struct FeatureSettings: Codable, Equatable, Sendable {
-        public init() {}
+        public init(cleanup: Bool = true, structure: Bool = false, prompt: String = "") {
+            self.cleanup = cleanup
+            self.structure = structure
+            self.prompt = prompt
+        }
 
         public var cleanup = true
         public var structure = false
@@ -77,7 +172,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public init() {}
 
         public var engine = SpeechEngineKind.onDevice
-        /// Only on the device: never send the audio to Apple's servers.
+        /// Which on-device model runs when `engine == .onDevice` (Apple Speech built-in or an ANE model).
+        public var localModel = LocalSpeechModelID.appleSpeech
+        /// Only on the device: never send the audio to Apple's servers (Apple Speech only).
         public var requireOffline = true
         /// A remote speech preset id (VoxtCore.speechPresets).
         public var preset = "openai"
@@ -85,6 +182,34 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
+
+        /// Effective local model even if an in-memory caller still sets legacy `engine = .localANE`.
+        public var effectiveLocalModel: LocalSpeechModelID {
+            engine == .localANE ? .qwen3ASR17BANE : localModel
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case engine, localModel, requireOffline, preset, endpoint, model, appID
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let decodedEngine = try c.decodeIfPresent(SpeechEngineKind.self, forKey: .engine) ?? .onDevice
+            let decodedLocal = try c.decodeIfPresent(LocalSpeechModelID.self, forKey: .localModel)
+            if decodedEngine == .localANE {
+                // Lossless migration from Build 94/95 `engine = "localANE"` into the unified local model catalog.
+                self.engine = .onDevice
+                self.localModel = decodedLocal ?? .qwen3ASR17BANE
+            } else {
+                self.engine = decodedEngine
+                self.localModel = decodedLocal ?? .appleSpeech
+            }
+            self.requireOffline = try c.decodeIfPresent(Bool.self, forKey: .requireOffline) ?? true
+            self.preset = try c.decodeIfPresent(String.self, forKey: .preset) ?? "openai"
+            self.endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
+            self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+            self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
+        }
     }
 
     /// The Voxt keyboard (iOS only).
@@ -95,31 +220,132 @@ public struct AppSettings: Codable, Equatable, Sendable {
         /// keyboard works in other apps without coming back here. Off by default
         /// so users who do not use the keyboard do not hold the mic in the background.
         public var ready = false
+        /// Set to true once the user has chosen or dismissed the one-time prompt
+        /// offering experimental in-keyboard recording (shown in Onboarding or Home).
+        public var inKeyboardMicPromptDismissed = false
     }
 
     public struct Dictionary: Codable, Equatable, Sendable {
         public init() {}
 
         public var enabled = true
-        /// Markdown notes for the language model.
+        /// Free-text speech context sent to ASR (who speaks, domain, topic),
+        /// active regardless of `enabled` (matching macOS `settings.Dictionary.SpeechContext`).
+        public var speechContext = ""
+        /// Markdown notes for the language model (never sent to ASR).
         public var notes = ""
         public var terms: [Term] = []
+        /// Opt-in Advanced mode toggle (reveals multi-provider profiles, speech context, notes).
+        public var advancedEnabled = false
+
+        enum CodingKeys: String, CodingKey {
+            case enabled, speechContext, notes, terms, advancedEnabled
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+            self.speechContext = try c.decodeIfPresent(String.self, forKey: .speechContext) ?? ""
+            self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+            self.terms = try c.decodeIfPresent([Term].self, forKey: .terms) ?? []
+            self.advancedEnabled = try c.decodeIfPresent(Bool.self, forKey: .advancedEnabled) ?? false
+        }
     }
 
-    public var version = 1
+    /// Developer / power-user fine-tuning options (accessible directly from Settings).
+    public struct Developer: Codable, Equatable, Sendable {
+        public init() {}
+
+        /// Legacy flag preserved for backward compatibility; Developer Options are now directly accessible.
+        public var enabled = false
+        /// Streams audio to the ASR engine during recording when supported.
+        public var liveStreamingEnabled = true
+        /// Pre-runs LLM cleanup on speech pauses and at Stop to hide latency.
+        public var speculativeHeadStartEnabled = true
+        /// Uses OpenAI Predicted Outputs for faster transcribe cleanup on gpt-4.1* / gpt-4o*.
+        public var predictedOutputsEnabled = true
+        /// Experimental isolated in-keyboard WebKit audio capture (default OFF;
+        /// falls back automatically to container-app Route A whenever unavailable).
+        public var experimentalInKeyboardMic = false
+        /// Optional full raw system prompt override for Transcribe (empty = shared built-in template).
+        public var transcribeSystemPromptOverride = ""
+        /// Optional full raw system prompt override for Translate (empty = shared built-in template).
+        public var translateSystemPromptOverride = ""
+    }
+
+    public static let currentVersion = 3
+
+    public var version = AppSettings.currentVersion
     public var general = General()
-    public var transcribe = FeatureSettings()
+    public var transcribe = FeatureSettings(cleanup: true, structure: true)
     public var translate = Translate()
-    public var rewrite = FeatureSettings()
+    public var rewrite = FeatureSettings(cleanup: true, structure: false)
     public var languageModel = LanguageModel()
     public var speech = Speech()
+    /// Saved remote language model profiles (including remembered per-preset settings & custom-N slots).
+    public var savedLanguageModels: [SavedProviderProfile] = []
+    /// ID of the active profile in `savedLanguageModels` (kept synced with `languageModel.preset`).
+    public var activeLanguageModelID = "openai"
+    /// Saved remote speech service profiles (including remembered per-preset settings & custom-N slots).
+    public var savedSpeechServices: [SavedProviderProfile] = []
+    /// ID of the active profile in `savedSpeechServices` (kept synced with `speech.preset`).
+    public var activeSpeechServiceID = "openai"
     public var dictionary = Dictionary()
     public var snippets: [Snippet] = []
     public var keyboard = Keyboard()
+    public var developer = Developer()
+    public var diagnostics = DiagnosticsConfig()
     /// The feature the voice screen opens with.
     public var lastFeature = Feature.transcribe
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case version, general, transcribe, translate, rewrite, languageModel, speech
+        case savedLanguageModels, activeLanguageModelID, savedSpeechServices, activeSpeechServiceID
+        case dictionary, snippets, keyboard, developer, diagnostics, lastFeature
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? AppSettings.currentVersion
+        self.general = try c.decodeIfPresent(General.self, forKey: .general) ?? General()
+        self.transcribe = try c.decodeIfPresent(FeatureSettings.self, forKey: .transcribe) ?? FeatureSettings(cleanup: true, structure: true)
+        self.translate = try c.decodeIfPresent(Translate.self, forKey: .translate) ?? Translate()
+        self.rewrite = try c.decodeIfPresent(FeatureSettings.self, forKey: .rewrite) ?? FeatureSettings(cleanup: true, structure: false)
+        self.languageModel = try c.decodeIfPresent(LanguageModel.self, forKey: .languageModel) ?? LanguageModel()
+        self.speech = try c.decodeIfPresent(Speech.self, forKey: .speech) ?? Speech()
+        let decodedLLMs = try c.decodeIfPresent([SavedProviderProfile].self, forKey: .savedLanguageModels)
+        let decodedActiveLLM = try c.decodeIfPresent(String.self, forKey: .activeLanguageModelID)
+        let decodedSpeech = try c.decodeIfPresent([SavedProviderProfile].self, forKey: .savedSpeechServices)
+        let decodedActiveSpeech = try c.decodeIfPresent(String.self, forKey: .activeSpeechServiceID)
+        self.dictionary = try c.decodeIfPresent(Dictionary.self, forKey: .dictionary) ?? Dictionary()
+        self.snippets = try c.decodeIfPresent([Snippet].self, forKey: .snippets) ?? []
+        self.keyboard = try c.decodeIfPresent(Keyboard.self, forKey: .keyboard) ?? Keyboard()
+        self.developer = try c.decodeIfPresent(Developer.self, forKey: .developer) ?? Developer()
+        self.diagnostics = try c.decodeIfPresent(DiagnosticsConfig.self, forKey: .diagnostics) ?? DiagnosticsConfig()
+        self.lastFeature = try c.decodeIfPresent(Feature.self, forKey: .lastFeature) ?? .transcribe
+
+        if let decodedLLMs {
+            self.savedLanguageModels = decodedLLMs
+            self.activeLanguageModelID = (decodedActiveLLM?.isEmpty == false ? decodedActiveLLM! : nil)
+                ?? (self.languageModel.preset.isEmpty ? "openai" : self.languageModel.preset)
+        } else {
+            self.savedLanguageModels = []
+            self.activeLanguageModelID = self.languageModel.preset.isEmpty ? "openai" : self.languageModel.preset
+            self.backfillSavedLanguageModelFromLegacy()
+        }
+
+        if let decodedSpeech {
+            self.savedSpeechServices = decodedSpeech
+            self.activeSpeechServiceID = (decodedActiveSpeech?.isEmpty == false ? decodedActiveSpeech! : nil)
+                ?? (self.speech.preset.isEmpty ? "openai" : self.speech.preset)
+        } else {
+            self.savedSpeechServices = []
+            self.activeSpeechServiceID = self.speech.preset.isEmpty ? "openai" : self.speech.preset
+            self.backfillSavedSpeechServiceFromLegacy()
+        }
+    }
 }
 
 public extension AppSettings {
@@ -140,9 +366,352 @@ public extension AppSettings {
         dictionary.enabled ? dictionary.terms.filter { !$0.term.trimmingCharacters(in: .whitespaces).isEmpty } : []
     }
 
-    /// The notes the requests carry.
+    /// The notes the requests carry (strictly for LLM cleanup, never ASR).
     var activeNotes: String? {
         dictionary.enabled && !dictionary.notes.isEmpty ? dictionary.notes : nil
+    }
+
+    /// Free-text speech context sent to remote ASR (who speaks, domain, topic).
+    /// Active even when `dictionary.enabled == false`, matching macOS `settings.go:309`.
+    var activeSpeechContext: String? {
+        let trimmed = dictionary.speechContext.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Currently active remote speech profile (reflecting live `speech` fields plus preserved metadata).
+    var activeSpeechProfile: SavedProviderProfile {
+        let id = speech.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (activeSpeechServiceID.isEmpty ? "openai" : activeSpeechServiceID)
+            : speech.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existing = savedSpeechServices.first(where: { $0.id == id })
+        return SavedProviderProfile(
+            id: id,
+            preset: existing?.preset ?? SavedProviderProfile.canonicalPreset(for: id),
+            label: existing?.label ?? "",
+            endpoint: speech.endpoint,
+            model: speech.model,
+            appID: speech.appID,
+            recognitionPrompt: existing?.recognitionPrompt ?? ""
+        )
+    }
+
+    /// Currently active language model profile (reflecting live `languageModel` fields plus preserved metadata).
+    var activeLanguageModelProfile: SavedProviderProfile {
+        let id = languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (activeLanguageModelID.isEmpty ? "openai" : activeLanguageModelID)
+            : languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existing = savedLanguageModels.first(where: { $0.id == id })
+        return SavedProviderProfile(
+            id: id,
+            preset: existing?.preset ?? SavedProviderProfile.canonicalPreset(for: id),
+            label: existing?.label ?? "",
+            endpoint: languageModel.baseURL,
+            model: languageModel.model,
+            appID: "",
+            recognitionPrompt: existing?.recognitionPrompt ?? ""
+        )
+    }
+
+    // MARK: - Multi-Model Saved Speech Profiles
+
+    /// Snapshots the live `speech` struct fields into `savedSpeechServices`, preserving label and recognitionPrompt.
+    mutating func syncCurrentSpeechToSaved() {
+        let profile = activeSpeechProfile
+        guard !profile.id.isEmpty else { return }
+        activeSpeechServiceID = profile.id
+        upsertSavedSpeechService(profile, activate: false)
+    }
+
+    /// Upserts a speech profile by `id` (preserving existing non-empty `label`/`recognitionPrompt` if omitted).
+    mutating func upsertSavedSpeechService(_ profile: SavedProviderProfile, activate: Bool = false) {
+        guard !profile.id.isEmpty else { return }
+        if let idx = savedSpeechServices.firstIndex(where: { $0.id == profile.id }) {
+            var updated = profile
+            if updated.label.isEmpty && !savedSpeechServices[idx].label.isEmpty {
+                updated.label = savedSpeechServices[idx].label
+            }
+            if updated.recognitionPrompt.isEmpty && !savedSpeechServices[idx].recognitionPrompt.isEmpty {
+                updated.recognitionPrompt = savedSpeechServices[idx].recognitionPrompt
+            }
+            savedSpeechServices[idx] = updated
+        } else {
+            savedSpeechServices.append(profile)
+        }
+        if activate {
+            applyActiveSpeechProfile(profile)
+        }
+    }
+
+    /// Switches active speech service to an existing saved profile by `id` in one call,
+    /// snapshotting the previous active profile first so no fields are lost.
+    @discardableResult
+    mutating func selectSpeechService(id: String) -> SavedProviderProfile? {
+        let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedID.isEmpty else { return nil }
+        snapshotCurrentSpeechIfConfigured()
+        guard let target = savedSpeechServices.first(where: { $0.id == normalizedID }) else {
+            return nil
+        }
+        applyActiveSpeechProfile(target)
+        return target
+    }
+
+    /// Switches to `preset` (`"aliyun"`, `"soniox"`, `"openai"`, `"custom"`, ...),
+    /// remembering the previous preset's fields and restoring any previously saved fields for `preset`.
+    @discardableResult
+    mutating func selectSpeechPreset(_ preset: String) -> SavedProviderProfile {
+        let normalizedID = preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetID = normalizedID.isEmpty ? "openai" : normalizedID
+        snapshotCurrentSpeechIfConfigured()
+        if let existing = savedSpeechServices.first(where: { $0.id == targetID }) {
+            applyActiveSpeechProfile(existing)
+            return existing
+        }
+        let created = SavedProviderProfile(id: targetID)
+        savedSpeechServices.append(created)
+        applyActiveSpeechProfile(created)
+        return created
+    }
+
+    /// Adds a new custom speech service slot (`"custom"`, `"custom-2"`, `"custom-3"`, ...),
+    /// matching macOS `providers.NextCustom`, and selects it as active.
+    @discardableResult
+    mutating func addCustomSpeechService(
+        label: String = "",
+        endpoint: String = "",
+        model: String = "",
+        appID: String = ""
+    ) -> SavedProviderProfile {
+        snapshotCurrentSpeechIfConfigured()
+        var existingIDs = Set(savedSpeechServices.map(\.id))
+        if SavedProviderProfile.isCustomID(speech.preset) {
+            existingIDs.insert(speech.preset)
+        }
+        let id = SavedProviderProfile.nextCustomID(existingIDs: existingIDs)
+        let profile = SavedProviderProfile(
+            id: id,
+            preset: "custom",
+            label: label,
+            endpoint: endpoint,
+            model: model,
+            appID: appID
+        )
+        savedSpeechServices.append(profile)
+        applyActiveSpeechProfile(profile)
+        return profile
+    }
+
+    /// Removes a saved speech profile by `id`. If it was active, falls back to another saved profile
+    /// (or default `"openai"` when none remain).
+    @discardableResult
+    mutating func removeSavedSpeechService(id: String) -> Bool {
+        let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let idx = savedSpeechServices.firstIndex(where: { $0.id == normalizedID }) else {
+            return false
+        }
+        let wasActive = (activeSpeechServiceID == normalizedID || speech.preset == normalizedID)
+        savedSpeechServices.remove(at: idx)
+        if wasActive {
+            if let fallback = savedSpeechServices.first {
+                applyActiveSpeechProfile(fallback)
+            } else {
+                activeSpeechServiceID = "openai"
+                speech.preset = "openai"
+                speech.endpoint = ""
+                speech.model = ""
+                speech.appID = ""
+            }
+        }
+        return true
+    }
+
+    // MARK: - Multi-Model Saved Language Model Profiles
+
+    /// Snapshots the live `languageModel` struct fields into `savedLanguageModels`, preserving label and recognitionPrompt.
+    mutating func syncCurrentLanguageModelToSaved() {
+        let profile = activeLanguageModelProfile
+        guard !profile.id.isEmpty else { return }
+        activeLanguageModelID = profile.id
+        upsertSavedLanguageModel(profile, activate: false)
+    }
+
+    /// Upserts a language model profile by `id` (preserving existing non-empty `label`/`recognitionPrompt` if omitted).
+    mutating func upsertSavedLanguageModel(_ profile: SavedProviderProfile, activate: Bool = false) {
+        guard !profile.id.isEmpty else { return }
+        if let idx = savedLanguageModels.firstIndex(where: { $0.id == profile.id }) {
+            var updated = profile
+            if updated.label.isEmpty && !savedLanguageModels[idx].label.isEmpty {
+                updated.label = savedLanguageModels[idx].label
+            }
+            if updated.recognitionPrompt.isEmpty && !savedLanguageModels[idx].recognitionPrompt.isEmpty {
+                updated.recognitionPrompt = savedLanguageModels[idx].recognitionPrompt
+            }
+            savedLanguageModels[idx] = updated
+        } else {
+            savedLanguageModels.append(profile)
+        }
+        if activate {
+            applyActiveLanguageModelProfile(profile)
+        }
+    }
+
+    /// Switches active language model to an existing saved profile by `id` in one call,
+    /// snapshotting the previous active profile first so no fields are lost.
+    @discardableResult
+    mutating func selectLanguageModel(id: String) -> SavedProviderProfile? {
+        let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedID.isEmpty else { return nil }
+        snapshotCurrentLanguageModelIfConfigured()
+        guard let target = savedLanguageModels.first(where: { $0.id == normalizedID }) else {
+            return nil
+        }
+        applyActiveLanguageModelProfile(target)
+        return target
+    }
+
+    /// Switches to `preset` (`"openai"`, `"deepseek"`, `"openrouter"`, `"custom"`, ...),
+    /// remembering the previous preset's fields and restoring any previously saved fields for `preset`.
+    @discardableResult
+    mutating func selectLanguageModelPreset(_ preset: String) -> SavedProviderProfile {
+        let normalizedID = preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetID = normalizedID.isEmpty ? "openai" : normalizedID
+        snapshotCurrentLanguageModelIfConfigured()
+        if let existing = savedLanguageModels.first(where: { $0.id == targetID }) {
+            applyActiveLanguageModelProfile(existing)
+            return existing
+        }
+        let created = SavedProviderProfile(id: targetID)
+        savedLanguageModels.append(created)
+        applyActiveLanguageModelProfile(created)
+        return created
+    }
+
+    /// Adds a new custom language model slot (`"custom"`, `"custom-2"`, `"custom-3"`, ...),
+    /// matching macOS `providers.NextCustom`, and selects it as active.
+    @discardableResult
+    mutating func addCustomLanguageModel(
+        label: String = "",
+        baseURL: String = "",
+        model: String = ""
+    ) -> SavedProviderProfile {
+        snapshotCurrentLanguageModelIfConfigured()
+        var existingIDs = Set(savedLanguageModels.map(\.id))
+        if SavedProviderProfile.isCustomID(languageModel.preset) {
+            existingIDs.insert(languageModel.preset)
+        }
+        let id = SavedProviderProfile.nextCustomID(existingIDs: existingIDs)
+        let profile = SavedProviderProfile(
+            id: id,
+            preset: "custom",
+            label: label,
+            endpoint: baseURL,
+            model: model
+        )
+        savedLanguageModels.append(profile)
+        applyActiveLanguageModelProfile(profile)
+        return profile
+    }
+
+    /// Removes a saved language model profile by `id`. If it was active, falls back to another saved profile
+    /// (or default `"openai"` when none remain).
+    @discardableResult
+    mutating func removeSavedLanguageModel(id: String) -> Bool {
+        let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let idx = savedLanguageModels.firstIndex(where: { $0.id == normalizedID }) else {
+            return false
+        }
+        let wasActive = (activeLanguageModelID == normalizedID || languageModel.preset == normalizedID)
+        savedLanguageModels.remove(at: idx)
+        if wasActive {
+            if let fallback = savedLanguageModels.first {
+                applyActiveLanguageModelProfile(fallback)
+            } else {
+                activeLanguageModelID = "openai"
+                languageModel = LanguageModel(preset: "openai")
+            }
+        }
+        return true
+    }
+
+    /// Resets developer tuning toggles and custom feature rules back to factory defaults
+    /// without hiding the Developer section or clearing API keys/dictionary.
+    mutating func resetDeveloperDefaults() {
+        let keepVisible = developer.enabled
+        developer = Developer()
+        developer.enabled = keepVisible
+        transcribe.cleanup = true
+        transcribe.structure = true
+        transcribe.prompt = ""
+        translate.cleanup = true
+        translate.prompt = ""
+        rewrite.cleanup = true
+        rewrite.prompt = ""
+    }
+}
+
+internal extension AppSettings {
+    mutating func backfillSavedLanguageModelFromLegacy() {
+        let id = languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedID = id.isEmpty ? "openai" : id
+        activeLanguageModelID = resolvedID
+        if savedLanguageModels.isEmpty {
+            savedLanguageModels = [
+                SavedProviderProfile(
+                    id: resolvedID,
+                    endpoint: languageModel.baseURL,
+                    model: languageModel.model
+                )
+            ]
+        }
+    }
+
+    mutating func backfillSavedSpeechServiceFromLegacy() {
+        let id = speech.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedID = id.isEmpty ? "openai" : id
+        activeSpeechServiceID = resolvedID
+        if savedSpeechServices.isEmpty {
+            savedSpeechServices = [
+                SavedProviderProfile(
+                    id: resolvedID,
+                    endpoint: speech.endpoint,
+                    model: speech.model,
+                    appID: speech.appID
+                )
+            ]
+        }
+    }
+
+    private mutating func snapshotCurrentSpeechIfConfigured() {
+        let currentID = speech.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !currentID.isEmpty else { return }
+        let alreadySaved = savedSpeechServices.contains(where: { $0.id == currentID })
+        let hasCustomValues = !speech.endpoint.isEmpty || !speech.model.isEmpty || !speech.appID.isEmpty
+        if alreadySaved || hasCustomValues || currentID != "openai" {
+            syncCurrentSpeechToSaved()
+        }
+    }
+
+    private mutating func snapshotCurrentLanguageModelIfConfigured() {
+        let currentID = languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !currentID.isEmpty else { return }
+        let alreadySaved = savedLanguageModels.contains(where: { $0.id == currentID })
+        let hasCustomValues = !languageModel.baseURL.isEmpty || !languageModel.model.isEmpty
+        if alreadySaved || hasCustomValues || currentID != "openai" {
+            syncCurrentLanguageModelToSaved()
+        }
+    }
+
+    private mutating func applyActiveSpeechProfile(_ profile: SavedProviderProfile) {
+        activeSpeechServiceID = profile.id
+        speech.preset = profile.id
+        speech.endpoint = profile.endpoint
+        speech.model = profile.model
+        speech.appID = profile.appID
+    }
+
+    private mutating func applyActiveLanguageModelProfile(_ profile: SavedProviderProfile) {
+        activeLanguageModelID = profile.id
+        languageModel = LanguageModel(preset: profile.id, baseURL: profile.endpoint, model: profile.model)
     }
 }
 
@@ -156,10 +725,16 @@ public extension AppSettings.LanguageModel {
 
 public extension AppSettings.Speech {
     /// The core's setup of this remote speech service, with its key.
+    /// Uses per-slot Keychain account (`KeyAccount.speech(preset)`) while mapping
+    /// custom slots (`custom-2`, `custom-3`, ...) to canonical `"custom"` transport preset.
     func provider(keys: KeyStore) -> SpeechProvider {
-        SpeechProvider(preset: preset, endpoint: endpoint.isEmpty ? nil : endpoint,
-                       model: model.isEmpty ? nil : model, key: keys.key(KeyAccount.speech(preset)),
-                       appID: appID.isEmpty ? nil : appID)
+        SpeechProvider(
+            preset: SavedProviderProfile.canonicalPreset(for: preset),
+            endpoint: endpoint.isEmpty ? nil : endpoint,
+            model: model.isEmpty ? nil : model,
+            key: keys.key(KeyAccount.speech(preset)),
+            appID: appID.isEmpty ? nil : appID
+        )
     }
 }
 
@@ -168,17 +743,33 @@ public extension AppSettings.Speech {
 public final class SettingsStore: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
+    /// True if `load()` hit a non-ENOENT read error (e.g. Data Protection locked
+    /// on a background wake), preventing `save(_:)` from overwriting user settings
+    /// with blank defaults until a load succeeds or the user explicitly saves.
+    private var readFailed = false
 
     public init(directory: URL) {
         url = directory.appendingPathComponent("settings.json")
     }
 
     /// The saved settings; the defaults when there are none or they cannot
-    /// be read (a broken file is kept aside, not overwritten).
+    /// be read (a broken file is kept aside, not overwritten; a transient I/O
+    /// error leaves the file on disk untouched).
     public func load() -> AppSettings {
         lock.lock()
         defer { lock.unlock() }
-        guard let data = try? Data(contentsOf: url) else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+            readFailed = false
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            readFailed = false
+            return AppSettings()
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            readFailed = false
+            return AppSettings()
+        } catch {
+            readFailed = true
             return AppSettings()
         }
         do {
@@ -196,9 +787,24 @@ public final class SettingsStore: @unchecked Sendable {
     /// whole document, which would reset the user's settings.
     static func decode(_ data: Data) throws -> AppSettings {
         let saved = try JSONSerialization.jsonObject(with: data)
+        let savedDict = saved as? [String: Any]
+        let savedVersion = savedDict?["version"] as? Int ?? 1
         let defaults = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings()))
         let merged = try JSONSerialization.data(withJSONObject: merge(saved, over: defaults))
-        return try JSONDecoder().decode(AppSettings.self, from: merged)
+        var settings = try JSONDecoder().decode(AppSettings.self, from: merged)
+        if savedVersion < 2 {
+            // One-time migration from v1 -> v2: enable natural paragraphing for existing upgraders.
+            // Once saved at v2, an explicit user opt-out (structure = false) is respected.
+            settings.transcribe.structure = true
+            settings.version = AppSettings.currentVersion
+        }
+        if savedDict?["savedLanguageModels"] == nil {
+            settings.backfillSavedLanguageModelFromLegacy()
+        }
+        if savedDict?["savedSpeechServices"] == nil {
+            settings.backfillSavedSpeechServiceFromLegacy()
+        }
+        return settings
     }
 
     private static func merge(_ value: Any, over base: Any) -> Any {
@@ -214,6 +820,13 @@ public final class SettingsStore: @unchecked Sendable {
     public func save(_ settings: AppSettings) throws {
         lock.lock()
         defer { lock.unlock() }
+        if readFailed {
+            // Do not overwrite an unreadable existing settings.json with defaults.
+            if FileManager.default.fileExists(atPath: url.path) {
+                return
+            }
+            readFailed = false
+        }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

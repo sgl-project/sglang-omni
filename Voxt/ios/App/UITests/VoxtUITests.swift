@@ -29,6 +29,7 @@ final class VoxtUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN"]
+        app.launchEnvironment["VOXT_TEST_ONBOARDING"] = "done"
         app.launch()
     }
 
@@ -41,6 +42,18 @@ final class VoxtUITests: XCTestCase {
         snap("settings")
         app.swipeUp()
         snap("settings-bottom")
+    }
+
+    func test0OnboardingStepsShowAllFourScreens() {
+        for step in ["welcome", "addKeyboard", "fullAccess", "tryIt"] {
+            let onboardingApp = XCUIApplication()
+            onboardingApp.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN"]
+            onboardingApp.launchEnvironment["VOXT_TEST_ONBOARDING"] = step
+            onboardingApp.launch()
+            XCTAssertTrue(onboardingApp.staticTexts["onboarding.title"].waitForExistence(timeout: 5), "onboarding step \(step) should show title")
+            snap("onboarding-\(step)", in: onboardingApp)
+            onboardingApp.terminate()
+        }
     }
 
     func test1LanguageModelConnectsToTheServer() {
@@ -79,7 +92,7 @@ final class VoxtUITests: XCTestCase {
     }
 
     func test2TranslateTypedText() {
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
+        selectFeature("translate")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         source.tap()
@@ -115,7 +128,7 @@ final class VoxtUITests: XCTestCase {
         snap("speech-remote")
 
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 0).tap()
+        selectFeature("transcribe")
         let record = app.buttons["voice.record"]
         startRecording(record)
         sleep(2)
@@ -189,9 +202,9 @@ final class VoxtUITests: XCTestCase {
     }
 
     func test8CancelledRecordingIsKeptAndRetried() {
-        // The keyboard's banner sits above every tab; Cancel must stay reachable under it.
         turnOnReadyKeyboard()
-        XCTAssertTrue(app.buttons["keyboard.turnOff"].waitForExistence(timeout: 5), "the keyboard banner shows")
+        // Keyboard active state no longer clutters the top of every tab; Turn off lives in Settings -> Voxt keyboard.
+        XCTAssertFalse(app.buttons["keyboard.turnOff"].exists, "the root screen should stay clean without a persistent top banner")
         let record = transcribeButton()
         startRecording(record)
         sleep(2)
@@ -234,12 +247,111 @@ final class VoxtUITests: XCTestCase {
         snap("failed-take-delivered")
     }
 
+    /// Real-extension anti-freeze E2E regression test: enables experimental in-keyboard
+    /// WebKit capture with the Soniox streaming provider (the exact path that deadlocked
+    /// Thread 0 in Build 68-75), taps Speak twice in a row (testing both cold start and
+    /// warm AudioContext reuse), and asserts that Cancel / Discard? remain immediately
+    /// tappable without freezing or dropping touches.
+    func test9bInKeyboardMicSonioxStaysResponsive() {
+        addTeardownBlock {
+            self.app.launch()
+            self.setExperimentalInKeyboardMic(enabled: false)
+        }
+        enableVoxtKeyboard()
+        configureSonioxSpeechForKeyboardTest()
+        setExperimentalInKeyboardMic(enabled: true)
+        // Relaunch so Settings pops cleanly back to the root Voice tab and we also verify
+        // Soniox + experimentalInKeyboardMic persisted across launches.
+        app.terminate()
+        app.launch()
+
+        _ = focusTranslateSource()
+        showVoxtKeyboard()
+
+        for cycle in 1...2 {
+            dismissKeyboardTip()
+            let speak = keyboardElement(en: "Speak", zh: "说话", timeout: 8)
+            XCTAssertTrue(speak.exists, "Cycle \(cycle): Voxt keyboard should show Speak")
+            speak.tap()
+
+            // If Thread 0 deadlocked (Build 68-75) or WKWebView intercepted touches (Build 73-74),
+            // Finish/Cancel either never appears or cannot be tapped.
+            let finish = keyboardElement(en: "Finish", zh: "结束", timeout: 8)
+            XCTAssertTrue(finish.exists, "Cycle \(cycle): keyboard must enter listening state without freezing")
+            let cancel = keyboardElement(en: "Cancel", zh: "取消", timeout: 5)
+            XCTAssertTrue(cancel.exists, "Cycle \(cycle): Cancel button must be visible and responsive")
+            cancel.tap()
+
+            let discard = keyboardElement(en: "Discard?", zh: "放弃？", timeout: 5)
+            XCTAssertTrue(discard.exists, "Cycle \(cycle): tapping Cancel must present Discard? confirmation")
+            discard.tap()
+
+            let speakAgain = keyboardElement(en: "Speak", zh: "说话", timeout: 8)
+            XCTAssertTrue(speakAgain.exists, "Cycle \(cycle): keyboard must return to Speak cleanly after Discard?")
+        }
+        snap("keyboard-soniox-responsive")
+    }
+
+    private func configureSonioxSpeechForKeyboardTest() {
+        tab(2)
+        let models = app.buttons["settings.speechModels"]
+        swipeTo(models, in: app, named: "settings.speechModels")
+        models.tap()
+        let remote = app.buttons["speech.remote"]
+        for _ in 0..<4 where !remote.waitForExistence(timeout: 1) {
+            app.swipeDown()
+        }
+        XCTAssertTrue(remote.waitForExistence(timeout: 5))
+        remote.tap()
+        let service = app.buttons["speech.service"]
+        XCTAssertTrue(service.waitForExistence(timeout: 5), "Speech settings should show service picker")
+        service.tap()
+        let soniox = app.buttons["Soniox"].firstMatch
+        XCTAssertTrue(soniox.waitForExistence(timeout: 5), "Speech service picker should list Soniox")
+        soniox.tap()
+        replace(app.secureTextFields["speech.key"], with: "test-soniox-key")
+    }
+
+    private func setExperimentalInKeyboardMic(enabled: Bool) {
+        tab(2)
+        var dev = app.buttons["settings.developer"]
+        if !dev.waitForExistence(timeout: 2) {
+            let version = app.buttons["settings.version"]
+            swipeTo(version, in: app, named: "settings.version")
+            for _ in 0..<6 {
+                if dev.exists { break }
+                version.tap()
+            }
+            dev = app.buttons["settings.developer"]
+        }
+        swipeTo(dev, in: app, named: "settings.developer")
+        dev.tap()
+        let toggle = app.switches["developer.experimentalInKeyboardMic"]
+        swipeTo(toggle, in: app, named: "developer.experimentalInKeyboardMic")
+        let targetValue = enabled ? "1" : "0"
+        if toggle.value as? String != targetValue {
+            let inner = toggle.switches.firstMatch
+            if inner.exists {
+                inner.tap()
+            } else {
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            }
+        }
+        XCTAssertTrue(until(5) { toggle.value as? String == targetValue }, "experimentalInKeyboardMic should be \(targetValue)")
+    }
+
     private func t(_ en: String, _ zh: String) -> String { language == "en" ? en : zh }
 
     private func transcribeButton() -> XCUIElement {
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 0).tap()
+        selectFeature("transcribe")
         return app.buttons["voice.record"]
+    }
+
+    private func selectFeature(_ rawValue: String) {
+        let button = app.buttons["voice.feature.\(rawValue)"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "voice feature \(rawValue) should exist")
+        button.tap()
     }
 
     private var retryButtons: XCUIElementQuery { app.buttons.matching(identifier: t("Retry", "重试")) }
@@ -273,7 +385,7 @@ final class VoxtUITests: XCTestCase {
 
     private func focusTranslateSource() -> XCUIElement {
         tab(0)
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 1).tap()
+        selectFeature("translate")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5), "Translate should show the source editor")
         var keyboardShown = false
@@ -366,11 +478,9 @@ final class VoxtUITests: XCTestCase {
         swipeTo(row, in: app, named: "settings.keyboard")
         row.tap()
         let ready = app.switches["keyboard.ready"]
-        // Below the steps: off a small screen while the banner shows.
         swipeTo(ready, in: app, named: "keyboard.ready")
         XCTAssertTrue(ready.waitForExistence(timeout: 5), "keyboard settings should show Ready when Voxt opens")
         if ready.value as? String == "0" {
-            // As in Settings, the toggle itself is a switch inside the labelled one.
             let toggle = ready.switches.firstMatch
             if toggle.exists {
                 toggle.tap()
@@ -381,6 +491,10 @@ final class VoxtUITests: XCTestCase {
         XCTAssertTrue(until(5) { ready.value as? String == "1" }, "the session should start when Voxt opens")
         app.terminate()
         app.launch()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if springboard.alerts.firstMatch.waitForExistence(timeout: 3) {
+            springboard.alerts.firstMatch.buttons.allElementsBoundByIndex.last?.tap()
+        }
         sleep(2)
     }
 
@@ -457,7 +571,7 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func rewrite(source text: String?) {
-        app.segmentedControls["voice.feature"].buttons.element(boundBy: 2).tap()
+        selectFeature("rewrite")
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         if let text {
