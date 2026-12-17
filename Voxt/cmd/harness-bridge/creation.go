@@ -38,7 +38,11 @@ func unconfirmedFile(dir string, now harness.Snapshot) bool {
 				continue
 			}
 			for line := range strings.SplitSeq(arg.Patch, "\n") {
-				if name, add := strings.CutPrefix(line, "*** Add File: "); add && regularOutput(dir, strings.TrimSpace(name)) {
+				name, output := strings.CutPrefix(line, "*** Add File: ")
+				if !output {
+					name, output = strings.CutPrefix(line, "*** Move to: ")
+				}
+				if output && regularOutput(dir, strings.TrimSpace(name)) {
 					return false
 				}
 			}

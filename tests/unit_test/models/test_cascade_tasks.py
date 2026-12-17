@@ -706,6 +706,9 @@ def test_a_new_reviewed_file_request_can_delegate_the_question():
         "第3项统计了几行。",
         "第二份报告的结论是什么？",
         "What was the result of the second task?",
+        "Did the previous task finish?",
+        "Is the report ready?",
+        "Can I see the first result?",
         "How did the first task go.",
         "What was the first one?",
         "How did it go.",
@@ -735,7 +738,15 @@ def test_recall_cannot_answer_or_change_an_open_task(words, kind):
 
 
 @pytest.mark.parametrize(
-    "words", ["How about Friday?", "苏州？", "杭州怎么样？", "苏州可以吗？"]
+    "words",
+    [
+        "How about Friday?",
+        "New York?",
+        "May?",
+        "苏州？",
+        "杭州怎么样？",
+        "苏州可以吗？",
+    ],
 )
 def test_a_proposed_choice_can_still_answer_a_question(words):
     assert dialog.selected_task_words(words, [words]) == (words, "")

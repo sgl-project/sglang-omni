@@ -30,4 +30,14 @@ func TestPatchCreationChecksTheOutput(t *testing.T) {
 	if !unconfirmedFile(dir, now) {
 		t.Fatal("patch text is not a created file")
 	}
+	now.Steps[0].Input = `{"input":"*** Begin Patch\n*** Update File: plan.txt\n*** Move to: final.txt\n@@\n-test\n+final\n*** End Patch"}`
+	if !unconfirmedFile(dir, now) {
+		t.Fatal("missing move destination")
+	}
+	if err := os.Rename(filepath.Join(dir, "plan.txt"), filepath.Join(dir, "final.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if unconfirmedFile(dir, now) {
+		t.Fatal("patch moved the file into place")
+	}
 }

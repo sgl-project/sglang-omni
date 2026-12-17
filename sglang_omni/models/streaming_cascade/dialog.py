@@ -397,6 +397,13 @@ def selected_task_words(text: str, parts: object) -> tuple[str, str]:
             if (
                 len(parts) == 1
                 and quote == text
+                # An English yes/no question is not a proposed choice.
+                and not re.match(
+                    r"(?:am|is|are|was|were|do|does|did|has|have|had|can|could|"
+                    r"will|would|shall|should|may|might|must)(?:n['’]t)?\s+",
+                    quote,
+                    re.I,
+                )
                 and not re.search(r"[?？].*\w|[，,。!！;；].*[?？]", text, re.S)
             ):
                 return text, ""
