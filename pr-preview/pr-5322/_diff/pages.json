@@ -1,0 +1,23 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/minicpm_o.html",
+      "title": "MiniCPM-o",
+      "added": 3,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 4,
+      "removed": 1
+    }
+  ],
+  "added": [
+    "developer_reference/sections/architecture_and_runtime.html",
+    "developer_reference/sections/benchmarks_and_profiling.html",
+    "developer_reference/sections/contributing_and_ci.html",
+    "developer_reference/sections/model_and_feature_guides.html"
+  ],
+  "removed": []
+}

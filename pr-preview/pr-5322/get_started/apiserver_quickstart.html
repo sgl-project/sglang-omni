@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head><meta name="robots" content="noindex, nofollow">
+    <meta charset="utf-8">
+    <title>This page has moved</title>
+    <link rel="canonical" href="quickstart.html">
+    <script>
+      const destination = new URL("quickstart.html", window.location.href);
+      destination.search = window.location.search;
+      destination.hash = window.location.hash;
+      const apiAnchors = {
+        '#api-server-reference': '#api-server-design',
+        '#what-this-server-is': '#role-in-the-system',
+        '#start-the-server': '#launch-commands',
+        '#unified-sglang-cli': '#launch-commands',
+        '#check-that-it-works': '#route-surface',
+        '#health-check': '#route-surface',
+        '#list-the-served-model': '#route-surface',
+        '#send-a-minimal-chat-request': '#non-streaming-chat',
+        '#streaming-and-multi-modal-requests': '#chat-requests',
+        '#streaming': '#streaming-chat',
+        '#multi-modal-input-and-output': '#chat-requests',
+        '#common-errors': '#common-errors',
+        '#next-reading': '#api-server-design',
+      };
+      const apiAnchor = apiAnchors[destination.hash];
+      if (apiAnchor) {
+        destination.pathname = new URL("../developer_reference/apiserver_design.html", destination).pathname;
+        destination.hash = apiAnchor;
+      } else if (destination.hash === '#text-to-speech') {
+        destination.pathname = new URL("examples.html", destination).pathname;
+        destination.hash = '#generate-speech-from-text';
+      }
+      window.location.replace(destination.href);
+    </script>
+  </head>
+  <body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5322 at commit ae76c3900420. Nothing here is an approval.</div>
+    <h1>This page has moved</h1>
+    <p>Continue to <a href="quickstart.html">the new page</a>.</p>
+  </body>
+</html>
