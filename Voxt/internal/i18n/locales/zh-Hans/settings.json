@@ -186,9 +186,10 @@
   "Third-party notices": "第三方声明",
   "This deletes your history and meetings with their recordings, your dictionary, app enhancement rules, every setting, the logs and the local models no other app uses. It cannot be undone. Voxt then restarts from scratch, and the models download again.": "这会删除历史和会议（连同录音）、词典、应用增强规则、所有设置、日志，还有其他 App 不用的本地模型。删除后无法撤销。Voxt 随后会重启，回到初次打开的状态，模型需要重新下载。",
   "Full meeting (microphone and system audio)": "完整会议（麦克风与系统音频）",
-  "Subtitles (system audio only)": "字幕（仅系统音频）",
   "Recording (microphone only)": "录音（仅麦克风）",
   "Capture mode": "录制模式",
+  "Presentation captions": "演讲双语字幕",
+  "Up to %d seconds": "最长 %d 秒",
   "Hide from screen sharing": "在屏幕共享中隐藏",
   "Hide meeting overlay": "隐藏会议浮窗",
   "Get the other person's consent before you record them speaking.": "录制他人说话前请先征得同意。",
@@ -546,5 +547,8 @@
   "What leaves this PC": "哪些内容会离开这台电脑",
   "Your recordings are recognised on this PC. If a feature uses a speech service you set up in Settings → Speech models, its recordings go to that service. Voxt has no server of its own.": "你的录音在这台电脑上识别。如果某个功能用的是你在“设置 → 语音识别模型”里设置的语音识别服务，它的录音会发给那个服务。Voxt 没有自己的服务器。",
   "fn (Auralink's keys)": "fn（和 Auralink 相同）",
-  "fn: matches Auralink and many Voxt 1.x setups. Watch for clashes with the Globe key and input sources.": "fn：与 Auralink 和很多 Voxt 1.x 的设置一致。注意可能与地球键或输入法冲突。"
+  "fn: matches Auralink and many Voxt 1.x setups. Watch for clashes with the Globe key and input sources.": "fn：与 Auralink 和很多 Voxt 1.x 的设置一致。注意可能与地球键或输入法冲突。",
+  "Live translation (each line with its translation)": "实时翻译（每句附上译文）",
+  "Subtitles (captions with their translation)": "字幕（字幕条，原文和译文）",
+  "Subtitles show each phrase edited and translated by the meeting language model, each at most about this long.": "字幕模式下，会议语言模型会逐句润色并翻译后显示，每句大约不超过该时长。"
 }

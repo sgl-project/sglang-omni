@@ -266,7 +266,11 @@ func TestLiveTranslationFindsItsLine(t *testing.T) {
 	m.commitSegment(Segment{Source: SourceSystem, Text: "one"}, nil)
 	m.commitSegment(Segment{Source: SourceSystem, Start: time.Second, Text: "two"}, nil)
 	m.segWrites.Wait()
-	m.applyTranslation(1, "二")
+	m.mu.Lock()
+	m.initTranslator()
+	tr := m.translator
+	m.mu.Unlock()
+	m.applyTranslation(tr, tr.Gen(), 1, "二")
 	segs := m.Current().Segments
 	if len(segs) != 2 || segs[0].Translation != "" || segs[1].Translation != "二" {
 		t.Fatalf("%+v", segs)

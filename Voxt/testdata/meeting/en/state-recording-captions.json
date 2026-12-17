@@ -1,0 +1,215 @@
+{
+  "name": "state-recording-captions",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "id": "fixture-live",
+    "state": "recording",
+    "stage": "",
+    "mode": "captions",
+    "progress": 0,
+    "collapsed": false,
+    "show_bar": true,
+    "show_expanded": true,
+    "show_asking": false,
+    "asking_text": "",
+    "asking_hint": "",
+    "keep_label": "",
+    "discard_label": "",
+    "show_finishing": false,
+    "live": true,
+    "paused": false,
+    "starting": false,
+    "status_text": "Meeting in progress",
+    "elapsed_text": "1:05:02",
+    "mode_title": "Subtitles",
+    "mode_hint": "Captions with their translation, as on a screen",
+    "finishing_text": "Finishing the meeting…",
+    "problem_key": "",
+    "problem_text": "",
+    "show_microphone": true,
+    "show_system": true,
+    "microphone_levels": [
+      0.1,
+      0.4,
+      0.8
+    ],
+    "system_levels": [
+      0.2,
+      0.5,
+      0.7
+    ],
+    "rows": null,
+    "modes": [
+      {
+        "id": "meeting",
+        "title": "Meeting",
+        "hint": "Microphone and system audio",
+        "selected": false
+      },
+      {
+        "id": "translate",
+        "title": "Live translation",
+        "hint": "Each line with its translation",
+        "selected": false
+      },
+      {
+        "id": "captions",
+        "title": "Subtitles",
+        "hint": "Captions with their translation, as on a screen",
+        "selected": true
+      },
+      {
+        "id": "recording",
+        "title": "Recording",
+        "hint": "Microphone only",
+        "selected": false
+      }
+    ],
+    "presenting": true,
+    "target_title": "→ Simplified Chinese",
+    "targets": [
+      {
+        "id": "en",
+        "title": "English",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "Simplified Chinese",
+        "hint": "",
+        "selected": true
+      },
+      {
+        "id": "zh-Hant",
+        "title": "Traditional Chinese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "Japanese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "Korean",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "Spanish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "French",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "German",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "Italian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "Portuguese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "Russian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "Dutch",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "Turkish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "Polish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "Ukrainian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "Arabic",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "Hebrew",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "Hindi",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "Thai",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "Vietnamese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "Indonesian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "Malay",
+        "hint": "",
+        "selected": false
+      }
+    ],
+    "more_items": [
+      {
+        "id": "cancel",
+        "label": "Cancel meeting",
+        "selected": false,
+        "danger": true
+      }
+    ],
+    "card_size": 1
+  }
+}

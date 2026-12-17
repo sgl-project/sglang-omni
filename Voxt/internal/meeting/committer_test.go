@@ -18,11 +18,39 @@ func TestUncommittedSuffix(t *testing.T) {
 		// The model revised the committed tail: emit only what follows the shared prefix (#3431).
 		{"今天下午开会吧", "今天下午开个", "会吧"},
 		{"今天下午很好", "今天下午开会", "很好"},
+		{"We tested with 15 speakers. Thank you.", "We tested with fifteen speakers.", "15 speakers. Thank you."},
+		{"We tested with 15 speakers.", "We tested with new speakers.", "15 speakers."},
+		{"We tested with 15 speakers.", "We tested with five speakers.", "15 speakers."},
+		{"We tested with fifteen speakers. 15 speakers.", "We tested with fifteen speakers.", "15 speakers."},
+		{"We tested with new speakers. Thank you.", "We tested with fifteen speakers.", "new speakers. Thank you."},
 	}
 	for _, tc := range tests {
 		got := uncommittedSuffix(tc.cumulative, tc.committed)
 		if got != tc.want {
 			t.Errorf("uncommittedSuffix(%q, %q) = %q, want %q", tc.cumulative, tc.committed, got, tc.want)
+		}
+	}
+}
+
+func TestCaptionRevisedEnding(t *testing.T) {
+	for _, tc := range []struct{ first, next, want string }{
+		{"We tested with fifteen speakers.", "We tested with 15 speakers. Thank you.", "Thank you."},
+		{"We tested with 15. Main speakers.", "We tested with 15. Speakers. Thank you.", "Thank you."},
+		{"We tested with fifteen speakers.", "We tested with 15 speakers.", ""},
+		{"We tested with fifteen speakers.", "We tested with fifteen speakers. 15 speakers.", "15 speakers."},
+		{"We tested with fifteen speakers.", "Two speakers.", "Two speakers."},
+		{"We tested with fifteen speakers.", "We tested with different people.", "different people."},
+		// Review, 12-16: the cut word came through as it was, so what follows is new words.
+		{"They said go.", "They said go, don't go. Wait here.", "don't go. Wait here."},
+		// A clause cut is reworded like a sentence.
+		{"We tested with fifteen speakers,", "We tested with 15 speakers, and more.", "and more."},
+	} {
+		c := Committer{captionLimit: 5 * time.Second}
+		c.Partial(tc.first)
+		c.Tick(time.Second, silenceFinalizeLive)
+		c.Partial(tc.next)
+		if got := c.Live(); got != tc.want {
+			t.Errorf("%q after %q: got %q, want %q", tc.next, tc.first, got, tc.want)
 		}
 	}
 }
@@ -147,5 +175,102 @@ func TestCommitterForcedCut(t *testing.T) {
 	c.Partial("它就是因为我。")
 	if g := c.Live(); g != "是因为我。" {
 		t.Fatalf("live after forced cut %q", g)
+	}
+}
+
+func TestCaptionCutsAtPunctuation(t *testing.T) {
+	limit := 3 * time.Second
+	steps := []struct {
+		partial string
+		at      time.Duration
+		want    string // "" = no commit yet
+	}{
+		{"Let me show you some numbers. On a laptop, the first", limit, "Let me show you some numbers."},
+		{"Let me show you some numbers. On a laptop, the first words appear about", 2 * limit, "On a laptop,"},
+		// No mark yet: wait rather than cut mid-clause, up to twice the limit.
+		{"Let me show you some numbers. On a laptop, the first words appear about one second after", 3 * limit, ""},
+		{"Let me show you some numbers. On a laptop, the first words appear about one second after they", 4 * limit, "the first words appear about one second after they"},
+		{"Let me show you some numbers. On a laptop, the first words appear about one second after they are spoken. It costs 3.5", 5 * limit, "are spoken."},
+	}
+	c := Committer{captionLimit: limit}
+	c.BeginPhrase(0)
+	for _, s := range steps {
+		c.Partial(s.partial)
+		seg, ok := c.Tick(s.at, 0)
+		if ok != (s.want != "") || seg.Text != s.want {
+			t.Fatalf("at %v: got %q ok=%v, want %q", s.at, seg.Text, ok, s.want)
+		}
+	}
+	if got := c.Live(); got != "It costs 3.5" {
+		t.Fatalf("live %q", got)
+	}
+
+	// A breath mid-sentence ends the caption at its punctuation too; a real pause takes the rest.
+	c = Committer{captionLimit: limit}
+	c.BeginPhrase(0)
+	c.Partial("Let me show you some numbers. On a laptop, the first.")
+	if seg, ok := c.Tick(longPhraseLive, shortPauseLive); !ok || seg.Text != "Let me show you some numbers." {
+		t.Fatalf("breath: got %q ok=%v", seg.Text, ok)
+	}
+	if seg, ok := c.Tick(longPhraseLive+time.Second, silenceFinalizeLive); !ok || seg.Text != "On a laptop, the first." {
+		t.Fatalf("pause: got %q ok=%v", seg.Text, ok)
+	}
+}
+
+// Review of #5312: after a cut at punctuation the model reworded the cut
+// sentence, and the next caption repeated it ("15 speakers. They come…").
+func TestCaptionCutThenReworded(t *testing.T) {
+	limit := 3 * time.Second
+	c := Committer{captionLimit: limit}
+	c.BeginPhrase(0)
+	c.Partial("We have fifteen speakers. They come from")
+	if seg, ok := c.Tick(limit, 0); !ok || seg.Text != "We have fifteen speakers." {
+		t.Fatalf("first: got %q ok=%v", seg.Text, ok)
+	}
+	c.Partial("We have 15 speakers. They come from Asia and Europe. Next")
+	if seg, ok := c.Tick(2*limit, 0); !ok || seg.Text != "They come from Asia and Europe." {
+		t.Fatalf("second: got %q ok=%v", seg.Text, ok)
+	}
+}
+
+func TestClauseEnd(t *testing.T) {
+	for in, want := range map[string]string{
+		"它就是因为。所以我们，":                      "它就是因为。",
+		"版本 3.5 很快，但是":                     "版本 3.5 很快，",
+		"so I think the.":                  "",
+		"I spoke to Dr. Lee about":         "",
+		"The U.S. market is growing, and":  "The U.S. market is growing,",
+		"Ask Mr. Smith. He knows, I think": "Ask Mr. Smith.",
+		"Plan B. That one":                 "",
+		"no marks at all":                  "",
+	} {
+		if got := in[:clauseEnd(in)]; got != want {
+			t.Errorf("clauseEnd(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Review, 12-16: cuts at 3, 6 and 9 s all started at 0, so a mic reply to
+// the first second's system audio was taken for its echo. Each piece starts
+// where the last ended; its speech window still reaches back.
+func TestCutsInARowKeepTheirTimes(t *testing.T) {
+	c := Committer{captionLimit: 3 * time.Second}
+	c.BeginPhrase(0)
+	text := ""
+	var starts []time.Duration
+	for i, word := range []string{"One, two", "three, four", "five, six"} {
+		text += " " + word
+		c.Partial(text)
+		seg, ok := c.Tick(time.Duration(3*(i+1))*time.Second, 0)
+		if !ok {
+			t.Fatalf("no cut at %ds", 3*(i+1))
+		}
+		starts = append(starts, seg.Start)
+		if seg.Start-seg.heardEarlier != 0 {
+			t.Fatalf("piece %d's speech window starts at %v", i, seg.Start-seg.heardEarlier)
+		}
+	}
+	if starts[0] != 0 || starts[1] != 3*time.Second || starts[2] != 6*time.Second {
+		t.Fatalf("pieces start at %v", starts)
 	}
 }

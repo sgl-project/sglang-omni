@@ -40,9 +40,15 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "translate",
+        "title": "Live translation",
+        "hint": "Each line with its translation",
+        "selected": false
+      },
+      {
+        "id": "captions",
         "title": "Subtitles",
-        "hint": "System audio only",
+        "hint": "Captions with their translation, as on a screen",
         "selected": false
       },
       {
@@ -53,12 +59,6 @@
       }
     ],
     "more_items": [
-      {
-        "id": "translate",
-        "label": "Live translation",
-        "selected": false,
-        "danger": false
-      },
       {
         "id": "cancel",
         "label": "Cancel meeting",

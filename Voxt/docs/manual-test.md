@@ -1447,6 +1447,13 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
   - 第 5 步：照常出结果，“提示词缓存”不见了。
 - **不对时看**：日志里 `connection test of remote language model anthropic`；`llm.bad_request` 的 detail 是 Anthropic 返回的原话（`invalid_request_error: …`）。
 
+### Presentation captions
+
+1. In Meetings, select a language model and a translation language. Click Start meeting, then choose Subtitles in the card's mode menu (or set Capture mode to Subtitles first). Change the language with the → button that shows when the pointer is over the captions; the mode menu there returns to Meeting or Live translation.
+2. With permission to record and send speech text to the selected model, turn on captions. Check the audience display itself. For screen sharing, check the Hide from screen sharing setting and share the screen containing the overlay.
+3. Speak for 15 minutes. Include pauses, a long sentence, names and numbers. Check that each edited line and its translation appear together, that earlier lines stay unchanged, and that resizing works. Note delays and missing captions. The saved transcript is separate from the projected captions.
+4. Interrupt the model connection. Expect a warning, no raw text and no replay of old lines when service resumes. End the meeting, then start another one. No old caption should appear. Turn Presentation captions off and check that normal live previews return.
+
 ### Meeting detection review follow-up
 
 Before release, verify on the exact built head and record the result:

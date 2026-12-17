@@ -49,6 +49,7 @@ type settingsMeetingActions interface {
 	setMeetingSpeakers(on bool)
 	setMeetingLLM(languageModelID string)
 	setMeetingTranslateTarget(languageCode string)
+	setMeetingPresentation(seconds int)
 	autosaveMeetingCorrectionStyle(changed, focused bool)
 	resetMeetingCorrectionStyle()
 }

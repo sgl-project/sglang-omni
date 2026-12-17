@@ -1,9 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"math"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
@@ -99,7 +102,82 @@ func meetingOverlayEndFrame(at, area mygo.Rectangle, width, height int, open, wa
 	return frame, below
 }
 
+// meetingOvTargetRows of the languages show at once; the rest scroll.
+const meetingOvTargetRows = 6
+
 var meetingOvWidths = [3]int{520, 600, 760}
+
+// Captions are a subtitle band: the text and a thin margin, controls above
+// it on hover. Collapsed, the band is narrower, in smaller type.
+const (
+	captionPadX, captionPadY = 20, 8
+	captionLineGap           = 2
+	captionDefaultW          = 960
+	captionCompactW          = 440 // the collapsed controls fit above the text
+	captionMarkInset         = 10  // corner marks clear the band's rounded corner
+	captionBarH              = layout.CardHeadH + 4*captionLineGap
+	captionAbandonH          = 180 // Cancel meeting's dialog, its buttons in sight
+)
+
+// captionType is a band's type sizes and side margin; collapsed, the
+// margin is the pill's, which its controls fit.
+type captionType struct {
+	source, translation float32
+	padX                int
+}
+
+var (
+	captionFull    = captionType{layout.CaptionSourceSize, layout.CaptionTranslationSize, captionPadX}
+	captionCompact = captionType{16, 15, layout.PillPadX}
+)
+
+// meetingCaptionsShown: the face is a caption band, wide or collapsed.
+func meetingCaptionsShown(state meetingOverlayViewState) bool {
+	return state.Presenting && !state.ShowAsking && !state.ShowFinishing && (state.ShowExpanded || state.Collapsed)
+}
+
+// captionBandWidth is the band's text width and type: collapsed, or the
+// width it was dragged to.
+func captionBandWidth(state meetingOverlayViewState) (int, captionType) {
+	if state.Collapsed {
+		return captionCompactW, captionCompact
+	}
+	return cmp.Or(state.Frame.W, captionDefaultW), captionFull
+}
+
+// captionBandHeight fits the newest pair's lines as they wrap at width,
+// shaped in the band's font: the band takes the same height for the same
+// lines (an estimate counted a long line twice, 12-16).
+func captionBandHeight(rows []meetingOverlayTranscriptRow, width int, size captionType, font string) int {
+	text := float32(width - 2*size.padX)
+	lines := func(s string, size float32, weight int) float32 {
+		_, h := ui.ShapeText(s, ui.Font{Family: font, Size: size, Weight: weight}, text).Size()
+		return h
+	}
+	var height float32
+	if len(rows) == 0 {
+		height = lines(i18n.T("Listening…"), layout.CardTextSize, 0)
+	} else {
+		row := rows[len(rows)-1]
+		height = lines(row.Text, size.source, readingWeight(font, 600))
+		if row.Translation != "" && row.Translation != row.Text {
+			height += captionLineGap + lines(row.Translation, size.translation, 0)
+		}
+	}
+	return int(math.Ceil(float64(height))) + 2*captionPadY
+}
+
+// captionHoverH is what hovering adds to the band: the controls, and a
+// warning spelled out under the captions.
+func captionHoverH(state meetingOverlayViewState) int {
+	if !state.CaptionHover {
+		return 0
+	}
+	if state.ProblemText != "" {
+		return captionBarH + meetingOvProblemH
+	}
+	return captionBarH
+}
 
 const meetingOvChrome = layout.CardPadTop + layout.CardHeadH + layout.CardRuleTop + 1 + layout.CardRuleGap + layout.CardPadY
 
@@ -116,6 +194,8 @@ type meetingOverlayModel struct {
 	ShowAsking    bool
 	AskingCard    bool
 	ShowFinishing bool
+	// Captions: the face is a caption band (meetingCaptionsShown).
+	Captions bool
 	// EndAsk: End's bubble shows, meetingOvEndAskH of the window's height.
 	EndAsk bool
 }
@@ -134,7 +214,19 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu) 
 		ShowFinishing: finishing,
 	}
 	problem := state.ProblemText != "" && !asking && !finishing
-	if !pill {
+	if meetingCaptionsShown(state) {
+		model.Captions = true
+		width, size := captionBandWidth(state)
+		height := captionBandHeight(state.Rows, width, size, state.CaptionFont)
+		if !state.Collapsed { // a dragged height holds, the captions centred in it
+			height = max(height, state.Frame.H)
+		}
+		height += captionHoverH(state)
+		if menu != meetingMenuNone && menu != meetingMenuEnd {
+			height = captionBarH + menuHeight(menu, state) + 2*captionPadY
+		}
+		model.Layout.Width, model.Layout.Height = width+2*layout.Pad, height+2*layout.Pad
+	} else if !pill {
 		width := meetingOvWidths[min(max(state.CardSize, 0), len(meetingOvWidths)-1)]
 		if state.Frame.W > 0 {
 			width = state.Frame.W
@@ -195,6 +287,7 @@ const (
 	meetingMenuNone meetingMenu = iota
 	meetingMenuMode
 	meetingMenuMore
+	meetingMenuTarget // the language live translation writes in
 	// meetingMenuEnd is End's question: a bubble beside the face, not a
 	// menu in place of the transcript (meetingOverlayLocalUI.endAsk).
 	meetingMenuEnd
@@ -203,7 +296,9 @@ const (
 func menuHeight(menu meetingMenu, state meetingOverlayViewState) int {
 	switch menu {
 	case meetingMenuMode:
-		return 3*meetingOvMenuRowH + 2*4
+		return len(state.Modes)*meetingOvMenuRowH + 2*4
+	case meetingMenuTarget:
+		return meetingOvTargetRows*ovLangRowH + 2*4
 	case meetingMenuMore:
 		count := len(state.MoreItems)
 		return count*30 + (count-1)*4
@@ -228,7 +323,7 @@ func meetingOverlayFrame(at, area mygo.Rectangle, width, height int) mygo.Rectan
 
 func meetingOverlayFace(model meetingOverlayModel) (overlayMode, int) {
 	mode := ovRecording
-	if model.ShowExpanded {
+	if model.ShowExpanded || model.Captions { // a band of text has a card's corners
 		mode = ovAnswer
 	}
 	if model.AskingCard {
