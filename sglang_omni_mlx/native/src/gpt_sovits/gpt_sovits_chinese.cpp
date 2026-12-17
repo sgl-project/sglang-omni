@@ -98,8 +98,16 @@ ChineseFrontend::ChineseFrontend(
       frontend_directory / "chinese_polyphonic_words.json");
   polyphonic_words_.reserve(words.size());
   for (const auto &[word, pinyins] : words.items()) {
-    polyphonic_words_.emplace(omni_common::FromUtf8(word),
-                              pinyins.get<std::vector<std::string>>());
+    std::u32string characters = omni_common::FromUtf8(word);
+    std::vector<std::string> syllables =
+        pinyins.get<std::vector<std::string>>();
+    if (syllables.size() != characters.size()) {
+      throw std::runtime_error("chinese_polyphonic_words.json reads " + word +
+                               " with " + std::to_string(syllables.size()) +
+                               " syllables");
+    } else {
+      polyphonic_words_.emplace(std::move(characters), std::move(syllables));
+    }
   }
 }
 
