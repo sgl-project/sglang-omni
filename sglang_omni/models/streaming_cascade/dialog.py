@@ -1493,8 +1493,10 @@ class Dialog(StreamComponent):
     def can_answer_directly(self, text: str) -> bool:
         # A standalone question can take the short path. In a mixed turn,
         # speech first would discard a change without submitting it.
-        return self.tasks.has_prior_result and bool(
-            re.fullmatch(r"[^?？。！!;；，,\n]+[?？]", text.strip())
+        return (
+            self.tasks.has_prior_result
+            and not re.search(r"\.\s", text)
+            and bool(re.fullmatch(r"[^?？。！!;；，,\n]+[?？]", text.strip()))
         )
 
     def deciding_reply(self) -> bool:

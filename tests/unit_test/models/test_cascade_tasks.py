@@ -618,10 +618,15 @@ def with_earlier_result() -> Talk:
     return talk.model(say(DONE["text"]))
 
 
-def test_recalling_an_earlier_result_does_not_steer_the_running_task() -> None:
+@pytest.mark.parametrize(
+    "question", ["What was the result of the first task?", "What is in report.csv?"]
+)
+def test_recalling_an_earlier_result_does_not_steer_the_running_task(
+    question: str,
+) -> None:
     talk = with_earlier_result()
     talk.take(control_chunk(TRUNCATE, turn=talk.dialog.reply_turn, t_ms=0))
-    talk.user("What was the result of the first task?")
+    talk.user(question)
     assert not talk.sent and dialog.UNSAID_RESULT_NOTE in talk.prompt
     assert "tts_start" not in talk.withheld
     late = ANSWER.model_copy(update={"arguments": {"kind": "supplement"}})
@@ -640,6 +645,8 @@ def test_recalling_an_earlier_result_does_not_steer_the_running_task() -> None:
         "第二项只保留前两列，第一项任务的结果是什么？",
         "第二项只保留前两列",
         "What was the first result? Keep two columns.",
+        "Keep two columns. What was the first result?",
+        "第二项只保留前两列. 第一项任务的结果是什么？",
     ],
 )
 def test_a_prior_result_does_not_allow_an_early_spoken_acknowledgment(text):
@@ -647,7 +654,7 @@ def test_a_prior_result_does_not_allow_an_early_spoken_acknowledgment(text):
     assert "tts_start" in talk.withheld
     talk.model(say("OK"))
     assert not talk.spoken and not talk.sent and "answer_task" not in talk.withheld
-    words = "Keep two columns." if text.startswith("What") else "第二项只保留前两列"
+    words = "Keep two columns." if "Keep two columns." in text else "第二项只保留前两列"
     talk.model(
         ANSWER.model_copy(
             update={"arguments": {"kind": "supplement", "task_words": [words]}}
