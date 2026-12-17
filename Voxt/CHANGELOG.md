@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
 - **Live speaker labels**: In Meetings, download or reuse the local model to see numbered voices as people speak. The MOSS setting still controls labels after the meeting.
 - **Speaker names**: Name a speaker during or after a meeting. New summaries, follow-up questions and exports use the names you saved.
 - **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
@@ -30,6 +31,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **配置迁移与同步**。用 `voxt-sync` 导出加密配置，核对冲突后应用所选更改，或通过共享文件夹同步。撤销时保留后续编辑。Voxt 命令行也可单独迁移改写提示词。
 - **实时说话人编号**：在会议设置里下载或复用本机模型，开会时就能看到不同人的编号。会后是否用 MOSS 分人仍由原来的设置控制。
 - **说话人姓名**：会中和会后都能给说话人改名。新生成的摘要、追问回答和导出内容会使用你保存的姓名。
 - **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。
