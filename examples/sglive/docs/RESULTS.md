@@ -282,19 +282,18 @@ fast route, so it should not matter).
 
 ## Session memory replay (2026-12-17)
 
-`python -m bench.memory_replay` replays seeded synthetic sessions through the log tail the gateway used before, at its 16 lines and at the size of the session memory, and through the session memory (`gateway/memory.py`), and builds the context before every request as the executor gets it. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
+`python -m bench.memory_replay` replays seeded synthetic sessions through the plain log tail and through the session memory (`gateway/memory.py`) at the same size limit, and builds the context before every request as the executor gets it. The log tail is the raw lines the gateway kept before, the newest that fit. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
 
 200 sessions of 60 requests:
 
 | Context | Retention, all | 1-5 back | 6-20 back | 21+ back | Characters, mean | p95 | max | Build, p50 | Record, mean |
 |---|---|---|---|---|---|---|---|---|---|
-| Log tail, 16 lines | 4.9% | 30.2% | 0.0% | 0.0% | 573 | 656 | 704 | 0.5 us | 0.2 us |
 | Log tail, 2000 characters | 18.2% | 92.7% | 8.1% | 0.0% | 1860 | 1998 | 2000 | 3.5 us | 0.2 us |
 | Session memory, 2000 characters (default) | 86.5% | 100.0% | 100.0% | 69.3% | 1709 | 1997 | 2000 | 15 us | 26 us |
 | Log tail, 4000 characters | 35.2% | 100.0% | 47.9% | 0.0% | 3536 | 3998 | 4000 | 6.6 us | 0.2 us |
 | Session memory, 4000 characters | 100.0% | 100.0% | 100.0% | 100.0% | 2673 | 3967 | 4000 | 18 us | 21 us |
 
-100 sessions of 200 requests, where both limits are reached: the log tail keeps 1.5% of the instructions at 16 lines, 5.5% at 2000 characters and 11.2% at 4000. The session memory keeps 33.6% at 2000 characters (all of the last 20 requests, 18.0% of older ones) and 69.7% at 4000 (all of the last 20, 62.5% of older ones), and the context never exceeds its limit.
+100 sessions of 200 requests, where both limits are reached: the log tail keeps 5.5% of the instructions at 2000 characters and 11.2% at 4000. The session memory keeps 33.6% at 2000 characters (all of the last 20 requests, 18.0% of older ones) and 69.7% at 4000 (all of the last 20, 62.5% of older ones), and the context never exceeds its limit.
 
 A finished request whose outcome has been given up keeps a `you: done` line, so that it does not read as a request nobody answered. The marks take room: a first version that left only the instruction line kept 96.8% at 2000 characters in the 60-request sessions, against 86.5% now.
 
