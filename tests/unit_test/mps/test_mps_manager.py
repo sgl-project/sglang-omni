@@ -357,10 +357,11 @@ def test_unresponsive_new_daemon_is_persisted_without_process_signals(
     client = FakeControlClient()
     manager = make_manager(short_root, client)
     clock = count()
+    sleeps = []
     monkeypatch.setattr(
         manager_module,
         "time",
-        SimpleNamespace(monotonic=lambda: next(clock) / 100, sleep=lambda _: None),
+        SimpleNamespace(monotonic=lambda: next(clock) / 100, sleep=sleeps.append),
     )
 
     def unavailable(_pipe):
@@ -369,11 +370,13 @@ def test_unresponsive_new_daemon_is_persisted_without_process_signals(
 
     monkeypatch.setattr(client, "snapshot", unavailable)
 
-    with pytest.raises(MpsError, match="control unavailable"):
+    with pytest.raises(
+        MpsError, match="MPS control daemon did not answer on its control socket"
+    ):
         manager.acquire({"worker": "owner-worker"})
 
     assert client.unsafe_daemon_signals == []
-    assert client.snapshot_calls > 1
+    assert sleeps
     assert manager.paths.state_dir.is_dir()
     assert owner_marker(manager).read_text() == "retained\n"
 
@@ -381,6 +384,12 @@ def test_unresponsive_new_daemon_is_persisted_without_process_signals(
 def test_acquire_retries_a_transient_snapshot(short_root, monkeypatch):
     client = FakeControlClient()
     manager = make_manager(short_root, client)
+    clock = count()
+    monkeypatch.setattr(
+        manager_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: next(clock) / 100, sleep=lambda _: None),
+    )
     snapshot = client.snapshot
     attempts = []
 
@@ -397,6 +406,7 @@ def test_acquire_retries_a_transient_snapshot(short_root, monkeypatch):
     assert lease.daemon_identity == client.read_daemon_process_identity(
         manager.paths.pipe_dir
     )
+    manager.release(lease)
 
 
 def test_verify_retries_a_transient_snapshot_and_records_servers(
@@ -405,6 +415,12 @@ def test_verify_retries_a_transient_snapshot_and_records_servers(
     client = FakeControlClient()
     manager = make_manager(short_root, client)
     lease = manager.acquire({"worker": "owner-worker"})
+    clock = count()
+    monkeypatch.setattr(
+        manager_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: next(clock) / 100, sleep=lambda _: None),
+    )
     client.set_clients(manager.paths.pipe_dir, {7000: [101], 8000: [102]})
     client.client_tokens.update({101: "owner-worker", 102: "owner-worker"})
     snapshot = client.snapshot
@@ -424,6 +440,122 @@ def test_verify_retries_a_transient_snapshot_and_records_servers(
     assert lease.server_identities == frozenset(
         {MpsProcessIdentity(7000, 1), MpsProcessIdentity(8000, 1)}
     )
+    client.set_clients(manager.paths.pipe_dir, {})
+    manager.release(lease)
+
+
+def test_acquire_rejects_daemon_replaced_during_startup(short_root, monkeypatch):
+    client = FakeControlClient()
+    manager = make_manager(short_root, client)
+    snapshot = client.snapshot
+    quits = []
+
+    def replaced(pipe_dir):
+        clients = snapshot(pipe_dir)
+        client.daemon_starttimes[client.daemon_pid] = 2
+        return clients
+
+    monkeypatch.setattr(client, "snapshot", replaced)
+    monkeypatch.setattr(client, "quit_daemon", quits.append)
+    with pytest.raises(MpsError, match="control identity changed"):
+        manager.acquire({"worker": "owner-worker"})
+
+    assert not quits
+    assert manager.paths.state_dir.is_dir()
+    assert owner_marker(manager).read_text() == "retained\n"
+
+
+def test_join_rejects_daemon_replaced_during_snapshot(short_root, monkeypatch):
+    client = FakeControlClient()
+    paths = seed_shared_dir(short_root, client, daemon_pid=999, owners={888: True})
+    manager = make_manager(short_root, client)
+    snapshot = client.snapshot
+
+    def replaced(pipe_dir):
+        clients = snapshot(pipe_dir)
+        client.daemon_starttimes[999] = 2
+        return clients
+
+    monkeypatch.setattr(client, "snapshot", replaced)
+    with pytest.raises(MpsError, match="control identity changed"):
+        manager.acquire({"worker": "owner-worker"})
+
+    assert sorted(path.name for path in paths.owners_dir.iterdir()) == ["888"]
+    client.daemon_starttimes[999] = 1
+    state = manager.inspect_existing_state()
+    assert state.clients is None
+    assert not state.joinable
+
+
+def test_verify_rejects_replaced_daemon_before_recording_servers(
+    short_root, monkeypatch
+):
+    client = FakeControlClient()
+    manager = make_manager(short_root, client)
+    lease = manager.acquire({"worker": "owner-worker"})
+    client.set_clients(manager.paths.pipe_dir, {7000: [101]})
+    client.client_tokens[101] = "owner-worker"
+    snapshot = client.snapshot
+
+    def replaced(pipe_dir):
+        clients = snapshot(pipe_dir)
+        client.daemon_starttimes[lease.daemon_pid] = 2
+        return clients
+
+    monkeypatch.setattr(client, "snapshot", replaced)
+    with pytest.raises(MpsControlError, match="control identity changed"):
+        manager.verify(lease)
+
+    assert not lease.attachment_verified
+    assert lease.server_identities == frozenset()
+    client.daemon_starttimes[lease.daemon_pid] = 1
+    monkeypatch.setattr(client, "snapshot", snapshot)
+    client.set_clients(manager.paths.pipe_dir, {})
+    manager.release(lease)
+
+
+def test_retirement_rejects_replaced_daemon_before_termination(short_root, monkeypatch):
+    client = FakeControlClient()
+    manager, lease = start_serving(short_root, client)
+    snapshot = client.snapshot
+
+    def replaced(pipe_dir):
+        clients = snapshot(pipe_dir)
+        client.daemon_starttimes[lease.daemon_pid] = 2
+        return clients
+
+    monkeypatch.setattr(client, "snapshot", replaced)
+    with pytest.raises(MpsControlError, match="control identity changed"):
+        manager.retire_clients_for(lease, "worker")
+
+    assert not client.terminated
+    client.daemon_starttimes[lease.daemon_pid] = 1
+    monkeypatch.setattr(client, "snapshot", snapshot)
+    client.set_clients(manager.paths.pipe_dir, {})
+    manager.release(lease)
+
+
+def test_release_rejects_daemon_replaced_during_empty_snapshot(short_root, monkeypatch):
+    client = FakeControlClient()
+    manager, lease = start_serving(short_root, client)
+    client.set_clients(manager.paths.pipe_dir, {})
+    snapshot = client.snapshot
+    quits = []
+
+    def replaced(pipe_dir):
+        clients = snapshot(pipe_dir)
+        client.daemon_starttimes[lease.daemon_pid] = 2
+        return clients
+
+    monkeypatch.setattr(client, "snapshot", replaced)
+    monkeypatch.setattr(client, "quit_daemon", quits.append)
+    with pytest.raises(MpsDirtyStateError, match="control identity changed"):
+        manager.release(lease)
+
+    assert not quits
+    assert manager.paths.state_dir.is_dir()
+    assert owner_marker(manager).read_text() == "retained\n"
+    assert lease.owner_fd == -1
 
 
 def test_ambiguous_start_failure_without_native_identity_preserves_state(short_root):

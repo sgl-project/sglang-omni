@@ -205,6 +205,7 @@ class MpsManager:
                     client_tokens=client_tokens,
                 )
                 self.wait_for_snapshot(
+                    daemon_identity,
                     self.start_timeout,
                     "MPS control daemon did not answer on its control socket",
                 )
@@ -335,7 +336,12 @@ class MpsManager:
         except MpsControlError as exc:
             state.errors.append(f"daemon identity: {exc}")
         try:
-            state.clients = self.client.snapshot(self.paths.pipe_dir)
+            clients = self.client.snapshot(self.paths.pipe_dir)
+            if state.daemon_identity is not None:
+                self.require_daemon_identity(state.daemon_identity)
+            else:
+                pass
+            state.clients = clients
         except MpsControlError as exc:
             state.errors.append(f"control snapshot: {exc}")
         try:
@@ -511,6 +517,7 @@ class MpsManager:
                             f"preserved for inspection: {self.paths.state_dir}"
                         ) from exc
                     else:
+                        self.require_daemon_identity(lease.daemon_identity)
                         lease.server_identities = server_identities
                         lease.attachment_verified = True
                         return attached
@@ -566,6 +573,7 @@ class MpsManager:
                         for client in self.client.snapshot(self.paths.pipe_dir)
                         if self.client.client_token(client.client_pid) == token
                     }
+                    self.require_daemon_identity(lease.daemon_identity)
                 except MpsRetryableControlError as error:
                     read_error = error
                 else:
@@ -700,20 +708,8 @@ class MpsManager:
         clients_could_have_attached: bool = True,
     ) -> None:
         self.require_live_lease(lease)
-        try:
-            daemon_identity = self.client.read_daemon_process_identity(
-                self.paths.pipe_dir
-            )
-            snapshot = self.client.snapshot(self.paths.pipe_dir)
-        except MpsControlError:
-            raise
-        if daemon_identity != lease.daemon_identity:
-            raise MpsError(
-                "MPS control identity changed during release; "
-                "owner lease and shared state preserved"
-            )
-        else:
-            pass
+        snapshot = self.client.snapshot(self.paths.pipe_dir)
+        self.require_daemon_identity(lease.daemon_identity)
 
         if clients_could_have_attached:
             owned_clients, _, unknown_clients = self.classify_clients(
@@ -943,12 +939,27 @@ class MpsManager:
         os.close(owner_fd)
         self.owner_file.unlink(missing_ok=True)
 
-    def wait_for_snapshot(self, timeout: float, message: str) -> set[MpsClientRef]:
+    def require_daemon_identity(self, expected_identity: MpsProcessIdentity) -> None:
+        current_identity = self.client.read_daemon_process_identity(self.paths.pipe_dir)
+        if current_identity != expected_identity:
+            raise MpsControlError(
+                "MPS control identity changed: "
+                f"expected {expected_identity.pid}/{expected_identity.starttime}, "
+                f"got {current_identity.pid}/{current_identity.starttime}"
+            )
+        else:
+            pass
+
+    def wait_for_snapshot(
+        self, expected_identity: MpsProcessIdentity, timeout: float, message: str
+    ) -> set[MpsClientRef]:
         deadline = time.monotonic() + timeout
         last_error: MpsControlError | None = None
         while True:
             try:
-                return self.client.snapshot(self.paths.pipe_dir)
+                snapshot = self.client.snapshot(self.paths.pipe_dir)
+                self.require_daemon_identity(expected_identity)
+                return snapshot
             except MpsRetryableControlError as exc:
                 last_error = exc
             if time.monotonic() >= deadline:
