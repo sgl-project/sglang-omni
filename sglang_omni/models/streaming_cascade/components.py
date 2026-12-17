@@ -16,10 +16,6 @@ from sglang_omni.models.streaming_cascade.base import (
     probe_openai_service,
 )
 from sglang_omni.models.streaming_cascade.dialog import Dialog, DialogConfig
-from sglang_omni.models.streaming_cascade.fish_dialog import (
-    FishDialog,
-    FishDialogConfig,
-)
 from sglang_omni.models.streaming_cascade.generators import (
     OpenAIChatGenerator,
     OpenAIChatGeneratorConfig,
@@ -56,7 +52,6 @@ from sglang_omni.proto.streams import (
     REPLY_SENTENCE,
     RUNNING_TEXT,
     SESSION_CONTROL,
-    SESSION_CONTROL_INTERNAL,
     TEXT_DELTA,
     TOOL_CALL,
     TRANSCRIPT_FORMAT,
@@ -73,13 +68,13 @@ OptionalFormats = frozenset[str] | Callable[["ComponentConfig"], frozenset[str]]
 
 @dataclass(frozen=True)
 class ComponentKind:
-    """A registered kind. `build` is a constructor or its import path.
+    """A registered kind. build is a constructor or its import path.
 
-    `opens_turns` marks a kind that numbers turns with turn.queued and
-    `ends_turns` one whose turn.done ends a reply. `optional` names consumed
+    opens_turns marks a kind that numbers turns with turn.queued and
+    ends_turns one whose turn.done ends a reply. optional names consumed
     formats a node runs without, as a set or as a function of the node's
-    config. `probe` checks at startup that the service a configured node uses
-    answers. `reads_events` names the control events the kind reads among
+    config. probe checks at startup that the service a configured node uses
+    answers. reads_events names the control events the kind reads among
     its data inputs, which a control edge taking them from the same source
     would divert.
     """
@@ -94,7 +89,6 @@ class ComponentKind:
     optional: OptionalFormats = frozenset()
     probe: Callable[[ComponentConfig], Awaitable[None]] | None = None
     reads_events: frozenset[str] = frozenset()
-    runtime_updates: bool = True
 
     def required_of(self, config: ComponentConfig) -> frozenset[str]:
         if callable(self.optional):
@@ -120,7 +114,6 @@ class ComponentRegistry:
         optional: OptionalFormats = frozenset(),
         probe: Callable[[ComponentConfig], Awaitable[None]] | None = None,
         reads_events: frozenset[str] = frozenset(),
-        runtime_updates: bool = True,
     ) -> None:
         kind = config_cls.model_fields["kind"].default
         if not isinstance(kind, str) or not kind:
@@ -139,7 +132,6 @@ class ComponentRegistry:
                 optional,
                 probe,
                 reads_events,
-                runtime_updates,
             )
 
     def kind(self, name: str) -> ComponentKind:
@@ -214,15 +206,6 @@ COMPONENTS.register(
     produces=frozenset({MESSAGES, TOOL_CALL, SESSION_CONTROL}),
     opens_turns=True,
     optional=frozenset({TOOL_CALL}),
-)
-COMPONENTS.register(
-    FishDialogConfig,
-    FishDialog,
-    consumes=frozenset({PCM16, SESSION_CONTROL, SESSION_CONTROL_INTERNAL}),
-    produces=frozenset({TEXT_DELTA, SESSION_CONTROL, SESSION_CONTROL_INTERNAL}),
-    opens_turns=True,
-    probe=probe_openai_service,
-    runtime_updates=False,
 )
 COMPONENTS.register(
     OpenAIChatGeneratorConfig,

@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
@@ -15,10 +17,12 @@ type track struct {
 	job      string
 	audio    session.Audio
 	stopping bool
-	done     chan struct{} // closed once Record returned, its PCM is handled and its transcriber finished
-	settled  chan struct{} // closed after the track's reconnect decision has settled
-	silero   bool          // its live recognition has Silero, which decides Quiet (noteSpeech)
-	floor    roomFloor     // Quiet without Silero (quiet.go), under Manager.mu
+	done     chan struct{}            // closed once Record returned, its PCM is handled and its transcriber finished
+	settled  chan struct{}            // closed after the track's reconnect decision has settled
+	silero   bool                     // its live recognition has Silero, which decides Quiet (noteSpeech)
+	mixed    bool                     // its audio goes to the meeting's merged stream (mixer), under Manager.mu
+	floor    roomFloor                // Quiet without Silero (quiet.go), under Manager.mu
+	voice    atomic.Pointer[voiceRun] // the system capture can outlive a change of mode
 }
 
 func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio) *StartError {
@@ -41,17 +45,21 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	m.tracks[src] = tr
 	m.mu.Unlock()
 
-	tx, err := m.newTrackTranscriber(ctx, src, job)
+	tx, err := m.newTrackTranscriber(ctx, src, job, tr)
 	if err != nil { // the speech model, not the capture
 		m.mu.Lock()
-		delete(m.tracks, src)
+		if m.tracks[src] == tr { // not one a resume started meanwhile
+			delete(m.tracks, src)
+		}
 		m.mu.Unlock()
 		return &StartError{Source: src, Err: err, Guidance: GuidanceModel}
 	}
 	if tx != nil {
 		m.mu.Lock()
+		if src == SourceSystem {
+			tr.voice.Store(m.speakerRunLocked())
+		}
 		tr.silero = tx.silero
-		tx.owner = tr
 		m.mu.Unlock()
 	}
 
@@ -69,19 +77,30 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				return
 			}
 			m.mu.Lock()
+			var mix *mixer
+			var end int64
 			if m.tracks[src] == tr && m.archive != nil {
 				_ = m.archive.WriteAt(src, chunk.data, chunk.hostMS)
-				if tx != nil {
-					tx.noteArchive(len(chunk.data), m.archive.End(src))
+				end = m.archive.End(src)
+				if mix = m.mix; mix == nil && tx != nil {
+					tx.noteArchive(len(chunk.data), end)
 				}
+				m.diag.track(src).pcm = m.cfg.Now()
 			}
 			m.mu.Unlock()
-			if tx != nil {
-				_ = tx.onPCM(ctx, chunk.data)
+			switch {
+			case mix != nil:
+				mix.add(src, chunk.data, end)
+			case tx != nil && tx.mix == nil:
+				if err := tx.onPCM(ctx, chunk.data); err != nil {
+					m.noteTrackError(src, err)
+				}
 			}
 		}
 	}()
 	go func() {
+		var voiceMu sync.Mutex
+		var voiceBytes int64
 		_, err := audio.Record(ctx, job, proto.CaptureParams{}, func(ev session.AudioEvent) {
 			if ev.Started != nil {
 				select {
@@ -92,6 +111,16 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 			if ev.PCM != nil {
 				if !m.timeline.acceptJob(src, ev.PCM.Job) {
 					return
+				}
+				// Speaker input bypasses the ASR pump. Even a blocked Send
+				// cannot stop independent acoustic identity updates.
+				if src == SourceSystem && tx != nil {
+					voiceMu.Lock()
+					if voice := tr.voice.Load(); voice != nil {
+						voice.offer(tx.timeBase+time.Duration(voiceBytes)*time.Second/asr.BytesPerSecond, ev.PCM.Data)
+					}
+					voiceBytes += int64(len(ev.PCM.Data))
+					voiceMu.Unlock()
 				}
 				pcm.push(pcmChunk{data: ev.PCM.Data, hostMS: ev.PCM.HostMS})
 			}
@@ -131,6 +160,9 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 		m.mu.Lock()
 		lost := m.tracks[src] == tr && !tr.stopping
 		m.mu.Unlock()
+		if lost {
+			m.loseMixed(tr) // mix.go
+		}
 		if tx != nil {
 			finished := make(chan struct{})
 			go func() {

@@ -13,6 +13,13 @@ import (
 )
 
 type settingsMeetingViewState struct {
+	VoiceMatching                bool                        `json:"voice_matching,omitempty"`
+	LiveSpeakers                 bool                        `json:"live_speakers"`
+	SpeakerReady                 bool                        `json:"speaker_ready"`
+	SpeakerOnDisk                bool                        `json:"speaker_on_disk,omitempty"`
+	SpeakerDownloading           bool                        `json:"speaker_downloading"`
+	SpeakerProgress              int                         `json:"speaker_progress"`
+	SpeakerFailed                bool                        `json:"speaker_failed"`
 	CaptureModeOptions           []settingsLanguageViewState `json:"capture_mode_options"`
 	CaptureModeSelected          string                      `json:"capture_mode_selected"`
 	DetectMeetings               bool                        `json:"detect_meetings"`
@@ -27,19 +34,21 @@ type settingsMeetingViewState struct {
 	LLMSelected                  string                      `json:"llm_selected"`
 	TranslateOptions             []settingsLanguageViewState `json:"translate_options"`
 	TranslateSelected            string                      `json:"translate_selected"`
+	PresentationSeconds          int                         `json:"presentation_seconds,omitempty"`
 	NoLLM                        bool                        `json:"no_llm"`
 	CorrectionStyle              string                      `json:"correction_style"`
 	CorrectionStyleResetDisabled bool                        `json:"correction_style_reset_disabled"`
-	// Speakers is the choice of Speaker 1–4 labels (settings.Meeting.Speakers)
-	// and what each choice costs, drawn under it as the Transcribe page
-	// draws when to clean up.
+	// Speakers holds the speaker label choices and what each costs.
 	Speakers featureSelectViewState `json:"speakers"`
 }
 
 type settingsMeetingStateInput struct {
-	Meeting  settings.Meeting
-	ReadyASR []local.Model
-	ShownASR []local.Model
+	VoiceMatching                                                  bool
+	SpeakerReady, SpeakerOnDisk, SpeakerDownloading, SpeakerFailed bool
+	SpeakerProgress                                                int
+	Meeting                                                        settings.Meeting
+	ReadyASR                                                       []local.Model
+	ShownASR                                                       []local.Model
 	// AutomaticASR is the speech model a meeting on Automatic opens: the
 	// language gate's first for the meeting's language (meetingTrackASR's
 	// rule), so "now:" never names a model the gate would skip (#4067).
@@ -53,9 +62,14 @@ type settingsMeetingStateInput struct {
 
 func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMeetingStateInput) settingsMeetingViewState {
 	state := settingsMeetingViewState{
+		VoiceMatching:       input.VoiceMatching,
+		LiveSpeakers:        input.Meeting.LiveSpeakers,
+		PresentationSeconds: input.Meeting.PresentationSeconds,
+		SpeakerReady:        input.SpeakerReady, SpeakerOnDisk: input.SpeakerOnDisk, SpeakerDownloading: input.SpeakerDownloading, SpeakerProgress: input.SpeakerProgress, SpeakerFailed: input.SpeakerFailed,
 		CaptureModeOptions: []settingsLanguageViewState{
 			{Label: translator.T("Full meeting (microphone and system audio)")},
-			{Code: "subtitles", Label: translator.T("Subtitles (system audio only)")},
+			{Code: "translate", Label: translator.T("Live translation (each line with its translation)")},
+			{Code: "captions", Label: translator.T("Subtitles (captions with their translation)")},
 			{Code: "recording", Label: translator.T("Recording (microphone only)")},
 		},
 		DetectMeetings:               !input.Meeting.NoDetect,
@@ -66,6 +80,10 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 		CorrectionStyle:              input.CorrectionText,
 		CorrectionStyleResetDisabled: input.Meeting.CorrectionStyle == "" && strings.TrimSpace(input.CorrectionText) == strings.TrimSpace(meeting.DefaultCorrectionStyle),
 		Speakers:                     meetingSpeakersChoice(translator, input.Meeting.Speakers, slices.ContainsFunc(input.ReadyASR, func(m local.Model) bool { return m.ID == models.ASRMoss })),
+	}
+	if input.Meeting.Mode == "subtitles" {
+		// Saved before captions: system audio only. Kept until the user picks another.
+		state.CaptureModeOptions = append(state.CaptureModeOptions, settingsLanguageViewState{Code: "subtitles", Label: translator.T("System audio only")})
 	}
 	state.CaptureModeSelected = state.CaptureModeOptions[0].Label
 	for _, option := range state.CaptureModeOptions {
@@ -126,21 +144,20 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 	return state
 }
 
-// meetingSpeakersChoice is the meeting page's choice of Speaker 1–4
-// labels, off first: the effects are the weekly-meeting benchmark's, one
-// 52-minute meeting replayed with each setting on a remote language model.
+// meetingSpeakersChoice shows the speaker label choices, off first.
+// The effects come from replaying one 52-minute meeting on a remote language model.
 // Without MTD installed the labels cannot be on: it shows off, and says why.
 func meetingSpeakersChoice(translator *i18n.Translator, on, mtd bool) featureSelectViewState {
 	state := featureSelectViewState{Options: []featureOptionViewState{
-		{Label: translator.T("Off: the fastest summary"), Short: translator.T("No labels"), Value: "off",
+		{Label: translator.T("Off: the fastest summary"), Short: translator.T("MOSS off"), Value: "off",
 			Note: translator.T("Both tracks are recognised while the meeting records, so the summary is ready soon after it ends."),
 			Effects: []string{
 				translator.T("After it ends: the summary in about 20 s (19–27 s in the test)."),
 				translator.T("Fewer recognition errors than with labels in the test."),
-				translator.T("The system audio's lines have no Speaker 1–4 labels."),
+				translator.T("Live speaker labels work independently."),
 			}},
-		{Label: translator.T("On: Speaker 1–4 labels"), Short: translator.T("Speaker labels"), Value: "on",
-			Note: translator.T("MOSS-Transcribe-Diarize recognises the system audio only after the meeting ends, so the summary comes about a minute later."),
+		{Label: translator.T("On: label speakers"), Short: translator.T("Speaker labels"), Value: "on",
+			Note: translator.T("MOSS-Transcribe-Diarize numbers remote speakers after the meeting."),
 			Effects: []string{
 				translator.T("After it ends: about 85 s before the summary."),
 				translator.T("More recognition errors in the test, and fewer names and terms right."),
@@ -149,7 +166,7 @@ func meetingSpeakersChoice(translator *i18n.Translator, on, mtd bool) featureSel
 	}}
 	state.Value = state.Options[0].Label
 	if !mtd {
-		state.Options[0].Note = translator.T("Speaker labels need MOSS-Transcribe-Diarize. Install it in Speech models to turn them on.")
+		state.Options[0].Note = translator.T("Post-meeting labels need MOSS-Transcribe-Diarize. Install it in Speech models.")
 		return state
 	}
 	if on {

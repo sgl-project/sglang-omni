@@ -38,6 +38,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				state := *fixture.state.Overlay
 				state.Collapsed = host.overlayUI.collapsed
 				state.ShowExpanded = state.ShowExpanded && !state.Collapsed
+				state.CaptionHover = state.Presenting && host.overlayUI.captionHover
 				if state.Visible {
 					model := meetingOverlayLayoutModel(state, host.overlayMenu())
 					meetingOverlayView(c, state, model, host, &host.overlayUI, meetingOverlayAnimation{}, host.faceStyle(model))
@@ -134,6 +135,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 					meetingCaptureSettings(c, state, host, &host.settingsMeetingUI)
 					meetingASRSettings(c, state, host)
 					meetingLLMSettings(c, state, host)
+					meetingLiveSpeakerSettings(c, state, host)
 					meetingCorrectionStyleSettings(c, state, host, &host.settingsMeetingUI)
 					meetingConsent(c)
 				}, func() {

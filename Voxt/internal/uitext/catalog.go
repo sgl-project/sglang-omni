@@ -54,7 +54,7 @@ func ModelLanguagesFor(translator *i18n.Translator, id string) string {
 		return translator.T("25 European languages, including English, German, French, Spanish and Russian")
 	case models.ASRSenseVoice:
 		return translator.T("Chinese, Cantonese, English, Japanese and Korean")
-	case models.ASRCohere:
+	case models.ASRCohere, models.ANECohereNano, models.ANECohere2B:
 		return translator.T("14 languages, including Chinese, English, Japanese and Korean")
 	case models.ASRNemotron:
 		return translator.T("28 languages, including Chinese, English, Japanese and Korean")

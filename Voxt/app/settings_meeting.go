@@ -5,6 +5,8 @@ package main
 // the language model, and consent text.
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -49,6 +51,32 @@ func meetingCaptureSettings(c *ui.Context, state settingsMeetingViewState, actio
 		})
 }
 
+func meetingLiveSpeakerSettings(c *ui.Context, state settingsMeetingViewState, actions settingsMeetingActions) {
+	t := c.Theme()
+	liveSpeakers := state.LiveSpeakers
+	settingRow(c, "mt-live-speakers", i18n.T("Live speaker labels"), i18n.T("Distinguish up to eight remote voices from audio."), func() {
+		if !state.SpeakerReady {
+			if state.SpeakerDownloading {
+				ui.Text(c, i18n.T("Downloading speaker model… %d%%", state.SpeakerProgress)).FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
+				return
+			}
+			label := i18n.T("Download and enable (199 MB)")
+			if state.SpeakerOnDisk {
+				label = i18n.T("Use existing model and enable")
+			} else if state.SpeakerFailed {
+				label = i18n.T("Retry download and enable")
+			}
+			if ghostButton(c.Key("mt-speaker-download"), label).Clicked() {
+				actions.setMeetingLiveSpeakers(true)
+			}
+			return
+		}
+		if ui.Switch(c.Key("mt-live-speakers-sw"), &liveSpeakers).Label(i18n.T("Live speaker labels")).Changed() {
+			actions.setMeetingLiveSpeakers(liveSpeakers)
+		}
+	})
+}
+
 // meetingASRSettings are the meeting's speech model (the menu Transcribe
 // has, Automatic first) and the language it listens for.
 func meetingASRSettings(c *ui.Context, state settingsMeetingViewState, actions settingsMeetingActions) {
@@ -81,6 +109,13 @@ func meetingASRSettings(c *ui.Context, state settingsMeetingViewState, actions s
 			}
 		})
 	strategyPicture(c, "mt-speakers", i18n.T("While it records"), i18n.T("After it ends: you wait"), state.Speakers, meetingSpeakerBlocks, "")
+	enabled := state.VoiceMatching
+	settingRowNote(c, "mt-voice-matching", i18n.T("Match voiceprints after meetings"),
+		i18n.T("Optional for MOSS speaker labels. Uses a local CAM++ model to match remote voices within one meeting. Turns off when you quit Voxt."), func() {
+			if ui.Switch(c.Key("mt-voice-matching-sw"), &enabled).Label(i18n.T("Match voiceprints after meetings")).Changed() {
+				actions.setVoiceMatching(enabled)
+			}
+		})
 }
 
 // meetingSpeakerBlocks draws each speaker-label choice: the lines
@@ -112,6 +147,18 @@ func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions s
 		i18n.T("The language live translation (the meeting window's ⋯ menu) writes in. Automatic follows Translate."), func() {
 			if ui.Select(c.Key("mt-translate-sel"), &target, settingsLanguageLabels(state.TranslateOptions)).Label(i18n.T("Translate into")).Width(px(t, 260)).Shrink(1).MinWidth(px(t, 160)).Changed() {
 				actions.setMeetingTranslateTarget(settingsLanguageCode(target, state.TranslateOptions))
+			}
+		})
+	limits := []int{3, 5, 8} // 0 (unset) is 3
+	var labels []string
+	for _, seconds := range limits {
+		labels = append(labels, i18n.T("Up to %d seconds", seconds))
+	}
+	selected := labels[max(0, slices.Index(limits, state.PresentationSeconds))]
+	settingRow(c, "mt-present", i18n.T("Presentation captions"),
+		i18n.T("Subtitles show each phrase edited and translated by the meeting language model, each at most about this long."), func() {
+			if ui.Select(c.Key("mt-present-limit"), &selected, labels).Label(i18n.T("Presentation captions")).Changed() {
+				actions.setMeetingPresentation(limits[slices.Index(labels, selected)])
 			}
 		})
 }

@@ -22,7 +22,7 @@ const STOPPED_HOLD_MS = 2000;
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
 
-const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "skeletonView"];
+const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "settingsReset", "skeletonView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
 const skeleton = new SkeletonView(ui.skeletonView);
 registerPluginRenderer(SMPLX_MOTION, (event) => skeleton.push(event));
@@ -360,6 +360,7 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 function sessionListeners(activeSession) {
   let boundPlaybackNode = null;
   let lastResponseId = null;
+  let afterPause = false;
   let skippedMs = 0;
   return {
     state: (state) => {
@@ -402,7 +403,7 @@ function sessionListeners(activeSession) {
       }
       playbackNode.port.postMessage({ type: "push", samples, responseId }, [samples.buffer]);
     },
-    response: ({ open, id, status, stopConfirmed }) => {
+    response: ({ open, id, status, reason, stopConfirmed }) => {
       // Only the server's cancelled response.done confirms a stop.
       if (stopConfirmed) stoppedAt = performance.now();
       awaitingAudio = open;
@@ -416,8 +417,10 @@ function sessionListeners(activeSession) {
         else playbackNode.port.postMessage({ type: "flush" });
       }
       // A new answer means whatever is still queued belongs to the previous one.
-      if (open && playbackNode && !activeSession.turnBased) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
+      // note (Haoling Pu): After a response that ended on a pause the model's audio goes on in the next one, so what is queued still plays.
+      if (open && playbackNode && !activeSession.turnBased && !afterPause) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
       if (open) lastResponseId = id;
+      afterPause = !open && status === "completed" && reason === "pause";
       renderTranscript();
     },
     text: renderTranscript,

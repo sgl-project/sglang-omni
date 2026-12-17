@@ -4,11 +4,11 @@
 Regression coverage for the streaming emit-coalescing / tail-truncation class of
 bug (PR #779): the streamed audio must reach the SAME aligned length as the
 one-shot decode (after EOS trimming), at every emit chunk size, AND even when a
-tail batch was never streamed -- `on_stream_done` must top the OLA decoder up
-from the full code sequence (`audio_codes`) before the flush.
+tail batch was never streamed -- on_stream_done must top the OLA decoder up
+from the full code sequence (audio_codes) before the flush.
 
 The DAC is mocked with a deterministic decode: each aligned frame becomes its
-codebook-0 value repeated ``DAC_HOP_LENGTH`` times. So the streamed waveform is a
+codebook-0 value repeated DAC_HOP_LENGTH times. So the streamed waveform is a
 direct fingerprint of which frames were decoded -- a missing, duplicated, or
 reordered tail is detectable by length and (with overlap=0) by content.
 """
@@ -290,9 +290,9 @@ def pcm_from_messages(messages, rid) -> np.ndarray:
 
 
 def drive(sch, codes, eos_frame, *, emit, rid="req", stream_first_n=None):
-    """Feed `codes` to the vocoder in coalesced batches of `emit` rows, then
-    finish. `stream_first_n` streams only the first N rows (simulating a dropped
-    tail) while the terminal payload still carries the full `audio_codes`."""
+    """Feed codes to the vocoder in coalesced batches of emit rows, then
+    finish. stream_first_n streams only the first N rows (simulating a dropped
+    tail) while the terminal payload still carries the full audio_codes."""
     sch.stream_payloads[rid] = make_payload(codes, eos_frame, rid)
     meta = make_meta()
     fed = codes if stream_first_n is None else codes[:stream_first_n]

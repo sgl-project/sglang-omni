@@ -41,20 +41,9 @@ SESSION_CONTROL_INTERNAL = (
     "session_internal"  # a control routed between graph nodes, not published
 )
 SEGMENTATION_MODE = "segmentation.mode"  # set whether speech events gate PCM
-# `turn_detection.type` of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
+# turn_detection.type of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
 SERVER_VAD = "server_vad"
 SEMANTIC_VAD = "semantic_vad"
-# {"token": str, "t_ms": float, "playing": bool}; one Fish turn-detector decision for the dialog
-FISH_ATD_DECISION = "fish.atd"
-# {"playing": bool}; whether the reply of the chunk's turn is playing, for the Fish turn detector
-FISH_PLAYBACK = "fish.playback"
-FISH_ATD_USER_TURN_TAKEN = "<|user_turn_taken|>"
-FISH_ATD_USER_TURN_END_EAGER = "<|user_turn_end_eager|>"
-FISH_ATD_USER_TURN_RESUMED = "<|user_turn_resumed|>"
-FISH_ATD_USER_TURN_END = "<|user_turn_end|>"
-FISH_ATD_USER_BACKCHANNEL = "<|user_backchannel|>"
-FISH_ATD_BACKGROUND_USER_SILENT = "<|background_user_silent|>"
-FISH_ATD_BACKGROUND_USER_SPEAK = "<|background_user_speak|>"
 
 COMMIT = "commit"  # the utterance ends here
 CONFIGURE = "configure"  # settings change; answered with CONFIGURED
@@ -153,7 +142,7 @@ def is_presentation_chunk(output: OutputChunk) -> bool:
 
 
 def edge_event(chunk: TimedChunk) -> str | None:
-    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as `tool_response`."""
+    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as tool_response."""
     if chunk.format in (SESSION_CONTROL, SESSION_CONTROL_INTERNAL):
         return control_type(chunk)
     else:
@@ -203,7 +192,7 @@ class ImagePort:
 
 @dataclass(frozen=True)
 class PluginPort:
-    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their `params`."""
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their params."""
 
     modality: str
     format: str
@@ -220,7 +209,7 @@ class PluginPort:
 
 @dataclass(frozen=True)
 class SessionPorts:
-    """What a pipeline's Session accepts and produces; `input` is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the `turn_detection.type` values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
+    """What a pipeline's Session accepts and produces; input is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the turn_detection.type values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
 
     input: tuple[AudioPort | ImagePort, ...]
     output: AudioPort | None
@@ -232,7 +221,6 @@ class SessionPorts:
     skips_screen_blocks: bool = False
     # Note (Junnan Li): Ports of the formats a model package defines and publishes, which the realtime protocol forwards as they are beside its audio.
     plugin_output: tuple[PluginPort, ...] = ()
-    supports_turn_detection_overrides: bool = True
 
     def __post_init__(self) -> None:
         audio_ports = [port for port in self.input if isinstance(port, AudioPort)]
@@ -284,10 +272,6 @@ class SessionPorts:
                 kind
                 for kind in node.turn_detection_types
                 if kind not in self.turn_detection_types
-            ),
-            supports_turn_detection_overrides=(
-                self.supports_turn_detection_overrides
-                and node.supports_turn_detection_overrides
             ),
             skips_screen_blocks=self.skips_screen_blocks or node.skips_screen_blocks,
         )

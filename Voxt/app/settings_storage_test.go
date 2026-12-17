@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -52,10 +53,10 @@ func TestStorageModels(t *testing.T) {
 	appRelaunch = func() { relaunched = true }
 	defer func() { appRelaunch = old }()
 	tt.SetSize(windowWidth, 1400)
-	// Erase… is below the settings dialog's fold since the Time Machine
+	// Erase is below the settings dialog's fold since the Time Machine
 	// row (spec §7.12): its button's action.
-	if !has(tt, "Erase…") {
-		t.Fatal("no Erase…")
+	if !hasExact(tt, "Erase") {
+		t.Fatal("no Erase")
 	}
 	a.askErase()
 	frames(tt)
@@ -121,10 +122,18 @@ func TestEraseStopsWhenRecordingsStay(t *testing.T) {
 	if err := h.Put(context.Background(), store.Entry{ID: "e1", Kind: store.KindTranscribe, CreatedAt: time.Now(), Result: "x", Audio: "e1.wav"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		recording, err := os.Open(filepath.Join(locked, "e1.wav"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { recording.Close() })
+	} else {
+		if err := os.Chmod(locked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	}
-	t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	relaunched := false
 	old := appRelaunch
 	appRelaunch = func() { relaunched = true }

@@ -166,7 +166,7 @@ class ContentionSampler:
         return len(self.samples)
 
     def sustained_foreign_cores(self, windows: int, cores: float) -> bool:
-        """Whether the last ``windows`` samples all exceed ``cores``.
+        """Whether the last windows samples all exceed cores.
 
         A caller that acts on intrusion needs to know the lane is taken, not
         that one window happened to land high: sampling is seconds and a

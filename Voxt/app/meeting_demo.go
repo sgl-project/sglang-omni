@@ -341,7 +341,10 @@ func (host *meetingDemoHost) openMeetingDetail(id string) { host.record("openMee
 func (host *meetingDemoHost) closeMeetingDetail()         { host.record("closeMeetingDetail") }
 func (host *meetingDemoHost) deleteMeeting(id string)     { host.record("deleteMeeting %s", id) }
 func (host *meetingDemoHost) meetingReprocess(id string)  { host.record("meetingReprocess %s", id) }
-func (host *meetingDemoHost) meetingCorrect(id string)    { host.record("meetingCorrect %s", id) }
+func (host *meetingDemoHost) meetingReprocessSpeech(id string) {
+	host.record("meetingReprocessSpeech %s", id)
+}
+func (host *meetingDemoHost) meetingCorrect(id string) { host.record("meetingCorrect %s", id) }
 func (host *meetingDemoHost) showMeetingInFinder(id string) {
 	host.record("showMeetingInFinder %s", id)
 }
@@ -362,6 +365,9 @@ func (host *meetingDemoHost) toggleMeetingPlayback(id string) {
 func (host *meetingDemoHost) seekMeetingPlayback(id string, ms int64) {
 	host.record("seekMeetingPlayback %s %d", id, ms)
 }
+func (host *meetingDemoHost) renameMeetingSpeakers(id string, names map[string]string) {
+	host.record("renameMeetingSpeakers %s %v", id, names)
+}
 func (host *meetingDemoHost) askMeetingFollowUp(id, question string) {
 	host.record("askMeetingFollowUp %s %q", id, question)
 }
@@ -375,9 +381,9 @@ func (host *meetingDemoHost) meetingSetModeID(id string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetModeID %s", id)
 }
-func (host *meetingDemoHost) toggleMeetingTranslation(id string) {
+func (host *meetingDemoHost) meetingSetTargetID(code string) {
 	host.overlayUI.menu = meetingMenuNone
-	host.record("toggleMeetingTranslation %s", id)
+	host.record("meetingSetTargetID %s", code)
 }
 func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
@@ -390,6 +396,7 @@ func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
 func (host *meetingDemoHost) endMeetingCardResize() {
 	host.record("endMeetingCardResize")
 }
+func (host *meetingDemoHost) hoverMeetingCaptions() {}
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {
 		menu = meetingMenuNone

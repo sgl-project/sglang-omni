@@ -115,17 +115,18 @@ func audioSettings(c *ui.Context, state settingsAudioViewState, actions settings
 			actions.setLiveResult(local.liveResult)
 		}
 	})
+	unitWidth := widestText(c, px(t, fsCaption), i18n.T("MB"), i18n.T("min"))
 	settingRow(c, "audio-upload", i18n.T("Upload size limit"), i18n.T("A longer recording is uploaded in pieces of at most this size. 0 uses the service's own limit."), func() {
 		if numberInput(c.Key("audio-upload-mb"), &local.uploadMB, 0, 100, 1, numOpts{Label: i18n.T("Upload size limit in MB")}) {
 			actions.setUploadMB(local.uploadMB)
 		}
-		caption(c, i18n.T("MB"))
+		unitCaption(c, i18n.T("MB"), unitWidth)
 	})
 	settingRow(c, "audio-length", i18n.T("Recording length limit"), i18n.T("Stops a recording at this length and recognises it; the recording window warns in the last minute. 0 means no limit."), func() {
 		if numberInput(c.Key("audio-length-min"), &local.maxMinutes, 0, 240, 5, numOpts{Label: i18n.T("Recording length limit in minutes")}) {
 			actions.setMaxMinutes(local.maxMinutes)
 		}
-		caption(c, i18n.T("min"))
+		unitCaption(c, i18n.T("min"), unitWidth)
 	})
 
 	sectionTitle(c, i18n.T("Sounds"))
