@@ -201,10 +201,12 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' }}
         run: echo "Manual workflow_dispatch bypasses PR lint/mergeability gate."
 
+  # note (wenyao): Dispatch skips secbot-gate, so the implicit success() would skip even jobs whose direct prerequisites passed.
   prefetch-weights:
     name: prefetch - HF weights
     needs: preflight
     if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
       needs.preflight.outputs.run_self_hosted == 'true'
@@ -293,6 +295,7 @@ jobs:
     name: setup - omni venv
     needs: [preflight, prefetch-weights]
     if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
       needs.preflight.result == 'success' &&
       needs.prefetch-weights.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
@@ -455,7 +458,11 @@ jobs:
   unit-test-cpu:
     name: unit-test-cpu-${{ matrix.partition }}
     needs: preflight
-    if: needs.preflight.result == 'success' && needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_self_hosted == 'true'
+    if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_self_hosted == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -566,6 +573,7 @@ jobs:
     name: PR Test
     needs: [preflight, setup]
     if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
       needs.setup.result == 'success'
     uses: ./.github/workflows/test.yaml
     with:
