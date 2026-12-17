@@ -7,7 +7,7 @@ import queue as _queue_mod
 import threading
 import time
 from dataclasses import asdict, dataclass
-from typing import Generic, cast
+from typing import Generic, cast  # noqa: TID251  # base identity hook fallback
 
 import torch
 from typing_extensions import TypeVar
@@ -293,7 +293,7 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                     if isinstance(outcome, BaseException):
                         future.set_exception(fresh_exception(outcome))
                     else:
-                        future.set_result(cast(ArtifactT, outcome))
+                        future.set_result(outcome)
             else:
                 pass
             if stopping:
