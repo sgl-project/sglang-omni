@@ -7,7 +7,7 @@ from enum import Enum
 
 # Note (Yanchuan Tang): events leave the recent window in batches so that the folded lines change once per batch and a server that caches the prompt prefix can reuse it in between.
 FOLD_EVENTS = 8
-FOLDED_TEXT_CHARACTERS = 200
+FOLDED_DICTATION_CHARACTERS = 200
 
 
 class EventKind(Enum):
@@ -137,11 +137,20 @@ class SessionMemory:
         ):
             newest.dictations += 1
             newest.request_number = event.request_number
-        elif event.kind in (EventKind.INSTRUCTION, EventKind.DICTATION):
+        elif event.kind is EventKind.INSTRUCTION:
+            # Note (Yanchuan Tang): an instruction is kept whole, because the detail a later request refers to can be at its end.
             self.folded.append(
                 FoldedRequest(
                     kind=event.kind,
-                    text=event.text[:FOLDED_TEXT_CHARACTERS],
+                    text=event.text,
+                    request_number=event.request_number,
+                )
+            )
+        elif event.kind is EventKind.DICTATION:
+            self.folded.append(
+                FoldedRequest(
+                    kind=event.kind,
+                    text=event.text[:FOLDED_DICTATION_CHARACTERS],
                     request_number=event.request_number,
                 )
             )

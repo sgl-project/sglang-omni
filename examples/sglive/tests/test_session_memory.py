@@ -170,6 +170,40 @@ def test_an_older_request_folds_to_its_instruction_and_outcome(
     assert lines[: len(folded_lines) + 1] == [*folded_lines, 'User: "newest request"']
 
 
+def test_a_folded_instruction_keeps_its_full_text() -> None:
+    """A later request can refer to a detail at the end of a long instruction; only dictation, which runs to paragraphs, is cut."""
+    long_instruction = (
+        "register me for the workshop, "
+        + "and mind the dietary notes, " * 10
+        + "my email is ada@example.com"
+    )
+    long_dictation = "meeting notes " * 30
+    history: History = [
+        (EventKind.INSTRUCTION, long_instruction),
+        (EventKind.RESULT, "registered"),
+        (EventKind.DICTATION, long_dictation),
+        (EventKind.ACTION, f"type_text {long_dictation}"),
+        (EventKind.INSTRUCTION, "newest request"),
+        *[(EventKind.ACTION, f"click {step} 0 Field") for step in range(40)],
+    ]
+    lines = replay(history, budget_characters=100_000).lines()
+    assert lines[:3] == [
+        f'User: "{long_instruction}"',
+        "  you: done registered",
+        f'User dictated: "{long_dictation[:200]}"',
+    ]
+
+
+def test_an_instruction_longer_than_the_size_limit_is_given_up() -> None:
+    """A folded instruction is not cut, so one that cannot fit has to go for the size limit to hold."""
+    memory = SessionMemory(recent_events=16, budget_characters=300)
+    memory.record(EventKind.INSTRUCTION, "x" * 500)
+    for step in range(30):
+        memory.record(EventKind.ACTION, f"click {step} 0 Field")
+        assert len("\n".join(memory.lines())) <= 300
+    assert all(line.startswith("  you: click") for line in memory.lines())
+
+
 @pytest.mark.parametrize("budget_characters", [300, 1200, 4000])
 @pytest.mark.parametrize("seed", range(4))
 def test_the_context_stays_bounded_ordered_and_marks_abandoned_requests(
