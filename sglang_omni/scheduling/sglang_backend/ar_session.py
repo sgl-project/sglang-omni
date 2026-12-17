@@ -85,6 +85,9 @@ class TokenToKVPoolAllocator(Protocol):
     size: int
     page_size: int
 
+    def alloc(self, need_size: int) -> torch.Tensor | None:
+        pass
+
     def available_size(self) -> int:
         pass
 
@@ -107,6 +110,15 @@ class BridgeScheduler(Protocol):
     waiting_queue: IndexedReqList
     max_running_requests: int
     max_req_len: int
+
+    def prefill_session_history(
+        self,
+        request: Req,
+        row_index: int,
+        prefix_length: int,
+        token_ids: tuple[int, ...],
+    ) -> None:
+        pass
 
     def abort(self, request_id: str) -> None:
         pass
@@ -645,23 +657,8 @@ class ARSessionBridge:
     def drop_history(
         self, session: BridgeSession, native_session: Session, cut: HistoryCut
     ) -> None:
-        """Drop the cut from an idle session's ids, KV and embedding spans; later positions move down."""
+        """Apply the cut to an idle session and prefill only the replacement text."""
         cut_token_ids(native_session, cut)
-        record = self.bridge_scheduler.tree_cache.session_records().get(
-            native_session.session_id
-        )
-        # note (0xtoward): After an abort the session holds no KV, and the next unit re-prefills the shortened ids.
-        if record is not None and record.holds_kv:
-            cut_retained_kv(
-                self.bridge_scheduler.tree_cache,
-                self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache(),
-                record,
-                cut,
-                self.adapter.shift_key_positions,
-                draft_kv=self.draft_kv,
-            )
-        else:
-            pass
         session.embedding_spans = [
             EmbeddingSpan(
                 start=cut.new_position(span.start),
@@ -671,6 +668,37 @@ class ARSessionBridge:
             for span in session.embedding_spans
             if not cut.drops(span.start, span.end)
         ]
+        cache = self.bridge_scheduler.tree_cache
+        record = cache.session_records().get(native_session.session_id)
+        if record is not None and record.holds_kv:
+            allocator = self.bridge_scheduler.token_to_kv_pool_allocator
+            prefix_length = cut.ranges[0][0]
+            try:
+                moved = cut_retained_kv(
+                    cache,
+                    allocator.get_kvcache(),
+                    record,
+                    cut,
+                    self.adapter.shift_key_positions,
+                    draft_kv=self.draft_kv,
+                    allocate=allocator.alloc if cut.length < 0 else None,
+                )
+                if moved and cut.replacement:
+                    [request] = native_session.turns.values()
+                    row_index = record.req_pool_idx
+                    assert row_index is not None
+                    self.bridge_scheduler.prefill_session_history(
+                        request, row_index, prefix_length, cut.replacement
+                    )
+                else:
+                    pass
+            except Exception:
+                truncate_kv_row(
+                    cache, record, min(prefix_length, record.kv_committed_len)
+                )
+                raise
+        else:
+            pass
         logger.info(
             "Session %s: dropped %d history tokens in %d ranges, %d kept",
             native_session.session_id,

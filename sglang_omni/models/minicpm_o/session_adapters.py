@@ -57,7 +57,10 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
 )
-from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
+from sglang_omni.scheduling.sglang_backend.history_cut import (
+    HistoryCut,
+    shift_neox_keys,
+)
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
@@ -145,6 +148,17 @@ class ThinkerAdapter(ARSessionAdapter):
         )
         self.states: dict[SessionIdentity, MiniCPMOThinkerSessionState] = {}
         self.silence_unit_plan: PerceptionStepPlan | None = None
+        if window.sliding_window_mode == "context":
+            self.previous_marker_ids = list(
+                tokenizer.encode("\n\nprevious: ", add_special_tokens=False)
+            )
+            self.all_special_ids = set(tokenizer.all_special_ids)
+            self.all_special_ids.update(
+                tokenizer.convert_tokens_to_ids(token)
+                for token in REQUIRED_SPECIAL_TOKENS
+            )
+        else:
+            pass
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         self.states[session_identity] = MiniCPMOThinkerSessionState(
@@ -275,6 +289,16 @@ class ThinkerAdapter(ARSessionAdapter):
             state.unit_starts = [
                 start for start in state.unit_starts if start < kept_token_count
             ]
+            if self.window.sliding_window_mode == "context":
+                del state.unit_spoken_token_ids[len(state.unit_starts) - 1 :]
+                state.unit_spoken_token_ids.append([])
+                state.reply_units = [
+                    unit
+                    for unit in state.reply_units
+                    if unit.kept_token_count < kept_token_count
+                ]
+            else:
+                pass
         else:
             pass
         return ARSessionPreparation(kept_token_count=kept_token_count)
@@ -487,7 +511,7 @@ class ThinkerAdapter(ARSessionAdapter):
         history_length: int,
         history_capacity: int,
     ) -> HistoryCut | None:
-        """The checkpoint's StreamDecoder.enforce_window: past the high watermark, the oldest units go until the low one.
+        """Drop the oldest units by count in context mode or by token watermarks in basic mode.
 
         It also cuts early when the next unit would not fit in the context.
         """
@@ -499,7 +523,15 @@ class ThinkerAdapter(ARSessionAdapter):
         fitting_start = (
             history_capacity + draft_token_count + request_data.unit_token_index
         )
-        if window.sliding_window_mode == "off" or (
+        if window.sliding_window_mode == "context":
+            cut = self.states[session_identity].drop_with_context(
+                next_unit_start,
+                fitting_start,
+                window.context_max_units,
+                window.context_previous_max_tokens,
+                self.previous_marker_ids,
+            )
+        elif window.sliding_window_mode == "off" or (
             next_unit_start <= window.basic_window_high_tokens
             and next_unit_start <= fitting_start
         ):
@@ -536,27 +568,41 @@ class ThinkerAdapter(ARSessionAdapter):
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
-        cosine, sine = (
-            self.rotary_embedding.cos_sin_cache[distances]
-            .to(torch.float32)
-            .unsqueeze(1)
-            .chunk(2, dim=-1)
-        )
-        first_half, second_half = keys.to(torch.float32).chunk(2, dim=-1)
-        return torch.cat(
-            (
-                first_half * cosine + second_half * sine,
-                second_half * cosine - first_half * sine,
-            ),
-            dim=-1,
-        ).to(keys.dtype)
+        return shift_neox_keys(keys, distances, self.rotary_embedding.cos_sin_cache)
 
     def result(
         self, session_identity: SessionIdentity, data: DuplexUnitRequestData
     ) -> StagePayload:
         state = self.states[session_identity]
+        unit_start = data.session_history_length + data.unit_token_index
+        if self.window.sliding_window_mode == "context":
+            if state.is_prefix_pending:
+                prefix_end = max(
+                    (
+                        span.end
+                        for span in data.session_embedding_spans
+                        if span.end <= unit_start
+                    ),
+                    default=unit_start
+                    - len(
+                        self.tokenizer.encode("<|im_end|>", add_special_tokens=False)
+                    ),
+                )
+                state.suffix_token_ids = list(
+                    data.req.origin_input_ids[prefix_end:unit_start]
+                )
+            else:
+                # note (lifeodyssey): A rewind replays later units as listens before the incoming unit.
+                for position in range(data.session_history_length, unit_start):
+                    if data.req.origin_input_ids[position] == self.special.unit:
+                        state.unit_starts.append(position)
+                        state.unit_spoken_token_ids.append([])
+                    else:
+                        pass
+        else:
+            pass
         state.is_prefix_pending = False
-        state.unit_starts.append(data.session_history_length + data.unit_token_index)
+        state.unit_starts.append(unit_start)
         if data.is_interrupted:
             # note (ruoyu): Without the ended turn, the next sampled listen is rewritten into speech and the stopped reply resumes.
             state.is_turn_ended = True
@@ -564,6 +610,20 @@ class ThinkerAdapter(ARSessionAdapter):
             pass
         output_token_ids = [int(token_id) for token_id in data.output_ids]
         is_spoken, tasks = self.split_delegates(state, data.generated_unit_ids)
+        spoken_ids = list(compress(data.generated_unit_ids, is_spoken))
+        is_listen = bool(
+            output_token_ids and output_token_ids[0] == self.special.listen
+        )
+        if self.window.sliding_window_mode == "context":
+            state.unit_spoken_token_ids.append(
+                []
+                if is_listen
+                else [
+                    token for token in spoken_ids if token not in self.all_special_ids
+                ]
+            )
+        else:
+            pass
         for task in tasks:
             logger.info(
                 f"Session {session_identity.id} unit {data.unit_index} delegates {task!r}"
@@ -614,13 +674,8 @@ class ThinkerAdapter(ARSessionAdapter):
         data.stage_payload.data = dict(
             # note (cuzmi): The talker conditions pair one to one, in order, with the generated ids.
             talker_conditions=list(compress(data.talker_conditions, is_spoken)),
-            text=self.tokenizer.decode(
-                list(compress(data.generated_unit_ids, is_spoken)),
-                skip_special_tokens=True,
-            ),
-            is_listen=bool(
-                output_token_ids and output_token_ids[0] == self.special.listen
-            ),
+            text=self.tokenizer.decode(spoken_ids, skip_special_tokens=True),
+            is_listen=is_listen,
             end_of_turn=is_turn_ending,
             is_interrupted=data.is_interrupted,
             hears_user=data.hears_user,

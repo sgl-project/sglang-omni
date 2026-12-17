@@ -8,6 +8,7 @@ ARSessionBridge checks that SGLang put exactly the expected history ahead of the
 
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -60,6 +61,11 @@ class KeyPositionShifter(Protocol):
         pass
 
 
+class KVSlotAllocator(Protocol):
+    def __call__(self, need_size: int) -> torch.Tensor | None:
+        pass
+
+
 @dataclass(frozen=True)
 class DraftSessionKV:
     """A static draft pool sharing the target's token slots and using full Neox RoPE."""
@@ -70,22 +76,31 @@ class DraftSessionKV:
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
-        cosine, sine = self.cos_sin_cache[distances].float().unsqueeze(1).chunk(2, -1)
-        first_half, second_half = keys.float().chunk(2, -1)
-        return torch.cat(
-            (
-                first_half * cosine + second_half * sine,
-                second_half * cosine - first_half * sine,
-            ),
-            dim=-1,
-        ).to(keys.dtype)
+        return shift_neox_keys(keys, distances, self.cos_sin_cache)
+
+
+def shift_neox_keys(
+    keys: torch.Tensor, distances: torch.Tensor, cos_sin_cache: torch.Tensor
+) -> torch.Tensor:
+    """Rotate cached keys from their old positions to old positions minus signed distances."""
+    cosine, sine = cos_sin_cache[distances.abs()].float().unsqueeze(1).chunk(2, -1)
+    sine = sine * distances.sign().float()[:, None, None]
+    first_half, second_half = keys.float().chunk(2, -1)
+    return torch.cat(
+        (
+            first_half * cosine + second_half * sine,
+            second_half * cosine - first_half * sine,
+        ),
+        dim=-1,
+    ).to(keys.dtype)
 
 
 @dataclass(frozen=True)
 class HistoryCut:
-    """Retained session positions to drop before the next unit: [start, end) ranges, ascending and apart."""
+    """Remove disjoint ascending [start, end) ranges, replacing the first with optional text."""
 
     ranges: tuple[tuple[int, int], ...]
+    replacement: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         bounds = [bound for cut_range in self.ranges for bound in cut_range]
@@ -100,11 +115,16 @@ class HistoryCut:
 
     @property
     def length(self) -> int:
-        return sum(end - start for start, end in self.ranges)
+        """Net tokens removed, negative when the first range's replacement grows the row."""
+        return sum(end - start for start, end in self.ranges) - len(self.replacement)
 
     def new_position(self, position: int) -> int:
         """Where a position kept by the cut lands once the cut is applied."""
-        return position - sum(
+        if position >= self.ranges[0][1]:
+            position_after_insert = position + len(self.replacement)
+        else:
+            position_after_insert = position
+        return position_after_insert - sum(
             min(end, position) - start for start, end in self.ranges if start < position
         )
 
@@ -151,9 +171,49 @@ def cut_token_ids(native_session: Session, cut: HistoryCut) -> None:
     for token_ids in token_id_arrays.values():
         for start, end in reversed(cut.ranges):
             del token_ids[start:end]
+        if cut.replacement:
+            start = cut.ranges[0][0]
+            token_ids[start:start] = array("q", cut.replacement)
+        else:
+            pass
     native_session.committed_origin_len -= cut.length
     native_session.committed_unpadded_len -= cut.length
     native_session.committed_fill_len -= cut.length
+
+
+def grow_kv_row(
+    row: torch.Tensor,
+    kv: RetainedKV,
+    length: int,
+    page_size: int,
+    allocate: KVSlotAllocator,
+) -> bool:
+    """Use the rest of the last page before taking new pages for a longer replacement."""
+    if length > len(row):
+        return False
+    else:
+        pass
+    allocated = kv.kv_allocated_len
+    committed = kv.kv_committed_len
+    page_end = ceil_align(allocated, page_size)
+    if length > page_end:
+        slots = allocate(ceil_align(length, page_size) - page_end)
+        if slots is None:
+            return False
+        else:
+            row[page_end:length] = slots[: length - page_end]
+    else:
+        pass
+    partial = min(length, page_end) - allocated
+    if partial:
+        row[allocated : allocated + partial] = row[allocated - 1] + torch.arange(
+            1, partial + 1, device=row.device
+        )
+    else:
+        pass
+    kv.set_row_len(length)
+    kv.truncate_committed(committed)
+    return True
 
 
 def cut_retained_kv(
@@ -164,20 +224,35 @@ def cut_retained_kv(
     shift_key_positions: KeyPositionShifter,
     *,
     draft_kv: DraftSessionKV | None = None,
-) -> None:
-    """Move the KV kept after the cut down the session row, with each key re-encoded at its new position, and free the row tail.
+    allocate: KVSlotAllocator | None = None,
+) -> bool:
+    """Move the KV kept after the cut along the session row, with each key re-encoded at its new position, and free the row tail.
 
     The row keeps its slots, so pages stay whole and captured graphs keep reading the same buffers.
+    Return False when the next append needs to prefill from the preserved prefix.
     """
     first_start = cut.ranges[0][0]
     assert (
         first_start >= kv.cache_protected_len
     ), f"history cut at {first_start} reaches the tree-owned prefix of {kv.cache_protected_len} tokens"
-    assert (
-        cut.ranges[-1][1] <= kv.kv_committed_len
-    ), f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
+    if cut.ranges[-1][1] > kv.kv_committed_len:
+        # note (lifeodyssey): An aborted append may leave only the prefix cached.
+        truncate_kv_row(rows, kv, min(first_start, kv.kv_committed_len))
+        return False
+    else:
+        pass
     kept_length = kv.kv_committed_len - cut.length
     row = rows.req_to_token_pool.req_to_token[kv.req_pool_idx]
+    if kept_length > kv.kv_allocated_len:
+        assert allocate is not None
+        if not grow_kv_row(row, kv, kept_length, rows.page_size, allocate):
+            # note (lifeodyssey): Normal admission can re-prefill from the preserved prefix or refuse the request.
+            truncate_kv_row(rows, kv, first_start)
+            return False
+        else:
+            pass
+    else:
+        pass
     kept_ends = [start for start, _ in cut.ranges[1:]] + [kv.kv_committed_len]
     kept_positions = torch.cat(
         [
@@ -185,11 +260,12 @@ def cut_retained_kv(
             for (_, end), kept_end in zip(cut.ranges, kept_ends)
         ]
     )
+    target_start = first_start + len(cut.replacement)
     distances = kept_positions - torch.arange(
-        first_start, kept_length, device=row.device
+        target_start, kept_length, device=row.device
     )
     source_slots = row[kept_positions].to(torch.int64)
-    target_slots = row[first_start:kept_length].to(torch.int64)
+    target_slots = row[target_start:kept_length].to(torch.int64)
     move_retained_kv(
         kv_cache, source_slots, target_slots, distances, shift_key_positions
     )
@@ -203,7 +279,8 @@ def cut_retained_kv(
         )
     else:
         pass
-    truncate_kv_row(rows, kv, kept_length)
+    truncate_kv_row(rows, kv, kept_length, commit=True)
+    return True
 
 
 def move_retained_kv(
@@ -237,7 +314,9 @@ def move_retained_kv(
         )
 
 
-def truncate_kv_row(rows: SessionRows, kv: RetainedKV, kept_length: int) -> None:
+def truncate_kv_row(
+    rows: SessionRows, kv: RetainedKV, kept_length: int, *, commit: bool = False
+) -> None:
     """Free the row past kept_length tokens and shrink the row's lengths to it.
 
     A paged free returns whole pages, so a partial page past the kept tokens stays with the row.
@@ -249,7 +328,7 @@ def truncate_kv_row(rows: SessionRows, kv: RetainedKV, kept_length: int) -> None
         pass
     previous_committed = kv.kv_committed_len
     kv.set_row_len(kept_length)
-    if previous_committed < kept_length:
+    if not commit and previous_committed < kept_length:
         kv.truncate_committed(previous_committed)
     else:
         pass

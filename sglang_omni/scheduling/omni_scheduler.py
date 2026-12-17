@@ -86,6 +86,8 @@ from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     ReqToTokenPool,
 )
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_mode import CaptureHiddenMode, ForwardMode
 from sglang.srt.observability.metrics_collector import DPCooperationInfo
 from sglang.srt.runtime_context import (
     get_device,
@@ -1098,6 +1100,66 @@ class OmniScheduler(Generic[RequestDataT]):
         # but make the custom ModelRunner the sole owner of relay.
         self.model_runner = model_runner
         self.execution_bridge = bridge
+
+    @torch.inference_mode()
+    def prefill_session_history(
+        self,
+        request: Req,
+        row_index: int,
+        prefix_length: int,
+        token_ids: tuple[int, ...],
+    ) -> None:
+        """Extend just the preserved prefix into the gap left by a session history cut, without sampling."""
+        end = prefix_length + len(token_ids)
+        row = self.req_to_token_pool.req_to_token[row_index]
+        prefill = Req(
+            request.rid,
+            "",
+            request.origin_input_ids[:end],
+            request.sampling_params,
+            vocab_size=self.model_config.vocab_size,
+        )
+        prefill.refresh_fill_ids()
+        prefill.prefix_len = prefix_length
+        prefill.extend_end = end
+        prefill.kv.req_pool_idx = row_index
+        prefill.kv.set_row_len(end)
+        prefill.omni_data = SGLangARRequestData(req=prefill)
+        batch = ScheduleBatch(
+            reqs=[prefill],
+            req_to_token_pool=self.req_to_token_pool,
+            token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
+            tree_cache=self.tree_cache,
+            model_config=self.model_config,
+            device=row.device,
+            spec_algorithm=self.spec_algorithm,
+            forward_mode=ForwardMode.EXTEND,
+            is_prefill_only=True,
+            input_ids=torch.tensor(token_ids, device=row.device),
+            req_pool_indices=torch.tensor([row_index], device=row.device),
+            req_pool_indices_cpu=torch.tensor([row_index]),
+            seq_lens=torch.tensor([end], device=row.device),
+            seq_lens_cpu=torch.tensor([end]),
+            orig_seq_lens=torch.tensor([end], dtype=torch.int32, device=row.device),
+            seq_lens_sum=end,
+            out_cache_loc=row[prefix_length:end].long(),
+            prefix_lens=[prefix_length],
+            extend_lens=[len(token_ids)],
+            extend_num_tokens=len(token_ids),
+            extend_logprob_start_lens=[len(token_ids)],
+            multimodal_inputs=[None],
+        )
+        if self.draft_worker is not None:
+            self.draft_worker.forward_batch_generation(batch)
+        else:
+            runner = self.tp_worker.model_runner
+            forward_batch = ForwardBatch.init_new(
+                batch,
+                runner,
+                capture_hidden_mode=CaptureHiddenMode.NULL,
+                return_hidden_states_before_norm=False,
+            )
+            runner.forward(forward_batch=forward_batch)
 
     def speculative_session_draft_kv(
         self,
