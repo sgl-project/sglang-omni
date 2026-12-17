@@ -54,6 +54,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "dictionary" {
 		os.Exit(runDictionaryCLI(os.Args[2:]))
 	}
+	// Settings commands use an explicit library. Confirmed edits take the app lock.
+	if len(os.Args) > 1 && os.Args[1] == "settings" {
+		os.Exit(settingsCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	// The languages VoxtNew is written in, of which MyGo shows one
 	// (showLanguage, settings_locale.go).
 	mygo.App.SetLanguages(i18n.Supported()...)
@@ -165,6 +169,10 @@ func main() {
 		a.openDictionarySocket() // dictionary_socket.go: `Voxt dictionary import`
 		a.announceURL = announce.URL
 		a.checkAnnouncements() // announcements.go
+		// Resume a saved sync only in builds where the user can stop it.
+		if _, ok := any(&a.settingsStorageLocalUI).(interface{ clearTransferPassword() }); ok {
+			a.loadTransferPreferences()
+		}
 		mygo.App.OnSecondInstance(func([]string, string) { a.post(a.showMainWindow) })
 	})
 	mygo.App.OnQuit(func() {

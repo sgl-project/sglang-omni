@@ -266,7 +266,7 @@ func TestModelFolderBringsOtherLibraries(t *testing.T) {
 func TestTimeMachineSwitch(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/storage")
-	frames(tt)
+	scrollSettingsToText(tt, "Back up models with Time Machine")
 	if a.fam.Backup() {
 		t.Fatal("Time Machine is on by default")
 	}

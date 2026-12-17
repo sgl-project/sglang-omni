@@ -1,6 +1,6 @@
 package main
 
-// Settings → Storage → Another Mac: one file with the settings, history,
+// Settings → Storage → Full library backup and restore: one file with the settings, history,
 // meetings, dictionary and snippets (internal/datadir/library.go).
 
 import (
@@ -45,14 +45,24 @@ func (a *app) exportLibrary() {
 
 func (a *app) importLibrary() {
 	chooseLibraryFile(a, func(src string) {
+		if !a.canChangeLibrary("") {
+			return
+		}
+		x := &a.transferUI
+		x.busy = true
 		dir := a.dataDir()
 		a.async(func() {
 			err := datadir.StageImport(context.Background(), dir, src)
 			a.post(func() {
 				if err != nil {
+					x.busy = false
 					a.toast(i18n.T("Could not import: %v", err))
+					if x.queued {
+						a.transferTick()
+					}
 					return
 				}
+				a.stopTransferWatch()
 				appRelaunch() // the start swaps the library in (datadir.Resolve)
 			})
 		})

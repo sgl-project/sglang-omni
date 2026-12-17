@@ -77,6 +77,24 @@ func credGet(service, account string) (string, error) {
 	return windows.UTF16ToString((*[1 << 20]uint16)(unsafe.Pointer(cred.CredentialBlob))[:cred.CredentialBlobSize/2]), nil
 }
 
+// platformVacant returns true only when Credential Manager confirms the
+// target does not exist (ERROR_NOT_FOUND). Missing logon sessions or
+// other errors stay false so callers never assume an empty credential.
+func platformVacant(k Item) bool {
+	t, err := target(k.Service, k.Account)
+	if err != nil {
+		return false
+	}
+	var cred *wincredCredential
+	r, _, e := credRead.Call(uintptr(unsafe.Pointer(t)), credTypeGeneric, 0, uintptr(unsafe.Pointer(&cred)))
+	if r == 0 {
+		errno, ok := e.(syscall.Errno)
+		return ok && uintptr(errno) == errNotFound
+	}
+	credFree.Call(uintptr(unsafe.Pointer(cred)))
+	return false
+}
+
 func credSet(service, account, label, value string) error {
 	t, err := target(service, account)
 	if err != nil {
