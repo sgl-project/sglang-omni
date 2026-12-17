@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -54,6 +54,9 @@ from scripts.docs_review.models import (
 )
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import run_review
+
+if TYPE_CHECKING:
+    from scripts.docs_review.adjudicate import Judgement, TextModel
 
 MaterialKind = Literal["pull_request", "comment", "evidence"]
 Split = Literal["calibration", "held_out"]
@@ -189,6 +192,54 @@ class CaseResult:
     ignored: list[Finding] = field(default_factory=list)
     latency_seconds: float = 0.0
     request_count: int | None = None
+    # Judge verdicts on the extra findings, by finding key: same_defect
+    # (with the defect id), real_defect (held for human review) or
+    # not_a_defect (a false positive). Empty without a judge.
+    judgements: dict[str, "Judgement"] = field(default_factory=dict)
+
+    def judged_sample(self) -> EvaluationSample:
+        """The sample with the judge's verdicts applied to the extra findings.
+
+        A finding the judge says reports a labeled defect counts as that
+        defect; one it says is a real unlabeled defect is held for human
+        review and counts neither way; the rest stay false positives.
+        """
+        predicted = [
+            d
+            for d in self.sample.predicted_defects
+            if not d.defect_id.startswith("unlabeled-")
+        ]
+        caught = {d.defect_id for d in predicted}
+        unlabeled = 0
+        for finding in self.extra:
+            judgement = self.judgements.get(finding_key(finding))
+            if (
+                judgement is not None
+                and judgement.verdict == "same_defect"
+                and judgement.defect_id
+            ):
+                if judgement.defect_id not in caught:
+                    defect = next(
+                        d
+                        for d in self.case.defects
+                        if d.defect_id == judgement.defect_id
+                    )
+                    predicted.append(defect.labeled())
+                    caught.add(defect.defect_id)
+                else:
+                    pass
+            elif judgement is not None and judgement.verdict == "real_defect":
+                pass
+            else:
+                unlabeled += 1
+                predicted.append(
+                    EvaluationDefect(
+                        defect_id=f"unlabeled-{unlabeled}",
+                        rule_id=finding.rule_id,
+                        file_path=finding.file_path,
+                    )
+                )
+        return self.sample.model_copy(update={"predicted_defects": predicted})
 
     @property
     def complete(self) -> bool:
@@ -210,6 +261,10 @@ class CaseResult:
             "usage_cost_cents": self.report.usage_cost_cents,
             "latency_seconds": round(self.latency_seconds, 3),
             "request_count": self.request_count,
+            "judgements": {
+                key: judgement.model_dump(mode="json")
+                for key, judgement in self.judgements.items()
+            },
         }
 
 
@@ -219,6 +274,8 @@ class ReplayRun:
     evaluation: EvaluationReport
     evaluations_by_split: dict[str, EvaluationReport]
     samples: list[EvaluationSample]
+    judged_evaluation: EvaluationReport | None = None
+    judged_by_split: dict[str, EvaluationReport] = field(default_factory=dict)
 
 
 def case_files(path: Path) -> list[Path]:
@@ -465,6 +522,20 @@ def replay_case(
     )
 
 
+def finding_key(finding: Finding) -> str:
+    from scripts.docs_review.adjudicate import finding_key as key
+
+    return key(finding)
+
+
+def judge_finding(
+    judge: "TextModel", case: ReplayCase, finding: Finding
+) -> "Judgement":
+    from scripts.docs_review.adjudicate import judge_finding as judge_one
+
+    return judge_one(judge, case, finding)
+
+
 def request_count_of(reviewer: object) -> int | None:
     count = getattr(reviewer, "request_count", None)
     if isinstance(count, int):
@@ -484,6 +555,7 @@ def run_replay(
     reviewer: DocumentationReviewer | None,
     clock: Clock,
     remote: str = "origin",
+    judge: "TextModel | None" = None,
 ) -> ReplayRun:
     output_directory.mkdir(parents=True, exist_ok=True)
     results: list[CaseResult] = []
@@ -492,6 +564,13 @@ def run_replay(
         result = replay_case(
             case, repository, ledger_path, model_settings, budget, reviewer, clock
         )
+        if judge is not None and result.complete:
+            result.judgements = {
+                finding_key(finding): judge_finding(judge, case, finding)
+                for finding in result.extra
+            }
+        else:
+            pass
         write_case_output(output_directory / case.sample_id, result)
         results.append(result)
     complete = [result for result in results if result.complete]
@@ -503,24 +582,43 @@ def run_replay(
         )
         for split in SPLITS
     }
+    if judge is not None:
+        judged_evaluation: EvaluationReport | None = evaluate_samples(
+            [r.judged_sample() for r in complete], thresholds
+        )
+        judged_by_split = {
+            split: evaluate_samples(
+                [r.judged_sample() for r in complete if r.case.split == split],
+                thresholds,
+            )
+            for split in SPLITS
+        }
+    else:
+        judged_evaluation = None
+        judged_by_split = {}
     (output_directory / "dataset.json").write_text(
         json.dumps([sample.model_dump(mode="json") for sample in samples], indent=2)
         + "\n",
         encoding="utf-8",
     )
-    (output_directory / "evaluation.json").write_text(
-        json.dumps(
-            {
-                "total": evaluation.model_dump(mode="json"),
-                "splits": {
-                    split: report.model_dump(mode="json")
-                    for split, report in by_split.items()
-                },
+    evaluation_json: dict[str, object] = {
+        "total": evaluation.model_dump(mode="json"),
+        "splits": {
+            split: report.model_dump(mode="json") for split, report in by_split.items()
+        },
+    }
+    if judged_evaluation is not None:
+        evaluation_json["judged"] = {
+            "total": judged_evaluation.model_dump(mode="json"),
+            "splits": {
+                split: report.model_dump(mode="json")
+                for split, report in judged_by_split.items()
             },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+        }
+    else:
+        pass
+    (output_directory / "evaluation.json").write_text(
+        json.dumps(evaluation_json, indent=2) + "\n", encoding="utf-8"
     )
     (output_directory / "cases.json").write_text(
         json.dumps([result.summary() for result in results], indent=2) + "\n",
@@ -531,13 +629,18 @@ def run_replay(
         json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
     )
     (output_directory / "replay.md").write_text(
-        render_replay(results, evaluation, by_split, baseline), encoding="utf-8"
+        render_replay(
+            results, evaluation, by_split, baseline, judged_evaluation, judged_by_split
+        ),
+        encoding="utf-8",
     )
     return ReplayRun(
         results=results,
         evaluation=evaluation,
         evaluations_by_split=by_split,
         samples=samples,
+        judged_evaluation=judged_evaluation,
+        judged_by_split=judged_by_split,
     )
 
 
@@ -650,6 +753,8 @@ def render_replay(
     evaluation: EvaluationReport,
     by_split: dict[str, EvaluationReport],
     baseline: dict[str, object],
+    judged_evaluation: EvaluationReport | None = None,
+    judged_by_split: dict[str, EvaluationReport] | None = None,
 ) -> str:
     lines = ["# Documentation review replay", ""]
     lines.extend(render_baseline(baseline))
@@ -685,6 +790,30 @@ def render_replay(
         "prompt or skill may have been tuned on."
     )
     lines.append("")
+    if judged_evaluation is not None and judged_by_split:
+        held = sum(
+            1
+            for r in results
+            for j in r.judgements.values()
+            if j.verdict == "real_defect"
+        )
+        lines.append("## Figures with the judge")
+        lines.append("")
+        lines.append(FIGURES_HEADER)
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for split in SPLITS:
+            lines.append(figures_row(split, judged_by_split[split]))
+        lines.append(figures_row("total", judged_evaluation))
+        lines.append("")
+        lines.append(
+            "A finding the judge matched to a labeled defect counts as caught; "
+            f"{held} findings the judge called real unlabeled defects are held for "
+            "human review (`findings` command) and count neither way. The strict "
+            "figures above remain the reference until a person confirms."
+        )
+        lines.append("")
+    else:
+        pass
     lines.append("## Cases")
     lines.append("")
     lines.append(
