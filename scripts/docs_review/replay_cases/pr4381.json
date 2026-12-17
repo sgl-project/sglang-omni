@@ -27,8 +27,8 @@
         "line_start": 263,
         "line_end": 266,
         "accepted_rule_ids": [],
-        "kind": "nit",
-        "note": "Model example repeats the cookbook; installation page scope preference.",
+        "kind": "defect",
+        "note": "Convention: the installation guide holds only models that need extra dependencies; Nemotron 3.5 ASR's NPU steps already live in its cookbook, so this copy is duplicated. (This dataset first labeled it nit: Model example repeats the cookbook; installation page scope preference.) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/4381#discussion_r4671388507"
       }
     ],

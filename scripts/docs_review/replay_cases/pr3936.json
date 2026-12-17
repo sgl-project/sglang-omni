@@ -1,0 +1,45 @@
+[
+  {
+    "sample_id": "pr3936-clean",
+    "pull_request_number": 3936,
+    "base_commit_sha": "6f7f9dc557b9e3258c40034200710ca2e6820f80",
+    "head_commit_sha": "a843c450ef6561abb438a540df536448d743dfe5",
+    "review_cutoff_time": "2026-11-21T13:33:14Z",
+    "split": "calibration",
+    "title": "[Feature][TTS] Support configurable output sample rates",
+    "merged_at": "2026-11-21T13:33:14Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-13T07:27:54Z",
+        "body": "## Motivation\r\n\r\nAllow clients to request output sample rates such as 8 kHz and 16 kHz instead of always receiving the model's native rate.\r\n\r\n## Modifications\r\n\r\n- Add optional `sample_rate` to speech, batch, and WebSocket requests. Omit it to preserve the native rate.\r\n- Resample buffered and streaming audio with soxr, and report the output rate consistently in audio headers and API metadata.\r\n- Limit requested rates to 1\u2013192000 Hz in protocol validation and the encoder. Reject unsupported codec rates before generation.\r\n- Return the actual sample rate from the encoder so audio headers and API metadata remain consistent, including fallback paths.\r\n- Preserve compatibility with callers that omit `output_sample_rate` from `speech_audio_response`, and update tests and documentation.\r\n\r\n## Accuracy Test\r\n\r\nLive-tested with Qwen3-TTS-12Hz-1.7B-Base on an RTX 4090: \r\n\r\n| Tested format | Requested `sample_rate` | Verified output |\r\n|---|---|---|\r\n| WAV | Omitted | Native 24000 Hz |\r\n| WAV | `8000`, `16000`, `44100`, or `192000` | Requested rate |\r\n| WAV | `-1`, `true`, `192001`, or `24000000` | HTTP 400 |\r\n| PCM | `8000`, `16000`, or `44100` | Requested rate |\r\n| FLAC | `12345` | 12345 Hz |\r\n| MP3 | `44100` | 44100 Hz |\r\n| MP3 | `12345` | HTTP 400 |\r\n| AAC | `22050` | 22050 Hz |\r\n| Opus | `48000` | 48000 Hz |\r\n| Opus | `24000` | HTTP 400 |\r\n\r\nValidation covered direct backend and router requests, buffered and streaming HTTP, SSE, batch overrides, and WebSocket. Audio payloads, sample-rate metadata, and invalid-rate handling were verified."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-17T06:58:42Z",
+        "body": "gxxx-hum commented:\n\n@luojiaxuan Hi, Our production use case doesn\u2019t require a 24 kHz sample rate, which motivated this PR. Could you take a look when you have a chance? Thanks\uff01"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T13:59:44Z",
+        "body": "gxxx-hum commented:\n\nThanks for the review, @luojiaxuan The code and PR desc have been updated"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-21T09:37:38Z",
+        "body": "Ratish1 commented:\n\n/tag-and-rerun-ci qwen3-tts"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-21T09:39:25Z",
+        "body": "Ratish1 commented:\n\n@gxxx-hum this PR was updated to validate sample rates before synthesis and support 8 and 16 kHz output across HTTP, batch, and WebSocket.\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3936"
+  }
+]

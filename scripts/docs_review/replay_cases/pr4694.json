@@ -11,15 +11,13 @@
     "labeled_defects": [
       {
         "defect_id": "c4722204213",
-        "rule_id": null,
+        "rule_id": "OTHER",
         "file_path": "docs/cookbook/qwen3_asr.md",
         "line_start": 191,
         "line_end": 195,
-        "accepted_rule_ids": [
-          "COOKBOOK_RECIPE"
-        ],
-        "kind": "nit",
-        "note": "Example receive loop ignores server error events; robustness improvement request",
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The realtime example's receive loop ignores the server's error event, so a failed decode is reported as a successful transcript; the server sends error then completed. (This dataset first labeled it nit: Example receive loop ignores server error events; robustness improvement request) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/4694#discussion_r4722204213"
       },
       {
@@ -28,11 +26,9 @@
         "file_path": "docs/cookbook/qwen3_asr.md",
         "line_start": 195,
         "line_end": 195,
-        "accepted_rule_ids": [
-          "COOKBOOK_RECIPE"
-        ],
-        "kind": "nit",
-        "note": "Non-blocking suggestion to raise on error events in the example loop",
+        "accepted_rule_ids": [],
+        "kind": "skip",
+        "note": "Duplicate of comment 4722204213. (This dataset first labeled it nit: Non-blocking suggestion to raise on error events in the example loop) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/4694#discussion_r4722230925"
       }
     ],

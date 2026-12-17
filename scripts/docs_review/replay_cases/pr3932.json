@@ -11,13 +11,13 @@
     "labeled_defects": [
       {
         "defect_id": "c4574829193",
-        "rule_id": null,
+        "rule_id": "COOKBOOK_RECIPE",
         "file_path": "docs/other_platforms/installation_npu.md",
         "line_start": 263,
         "line_end": 278,
         "accepted_rule_ids": [],
-        "kind": "nit",
-        "note": "Placement preference: move the section to the model cookbook.",
+        "kind": "defect",
+        "note": "Convention: per-model NPU launch steps belong in the model's cookbook, not the installation guide; MOSS-TD's cookbook had no NPU section, so readers could not find them. (This dataset first labeled it nit: move the section to the model cookbook.) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/3932#discussion_r4574829193"
       }
     ],

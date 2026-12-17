@@ -11,15 +11,13 @@
     "labeled_defects": [
       {
         "defect_id": "c4675781710",
-        "rule_id": null,
+        "rule_id": "DOCS_MATCH_CODE",
         "file_path": "docs/other_platforms/installation_xpu.md",
         "line_start": 752,
         "line_end": 752,
-        "accepted_rule_ids": [
-          "DOCS_MATCH_CODE"
-        ],
-        "kind": "nit",
-        "note": "Missing blank line before **Launch**; support-status list also omits YuE2",
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "The page's Support status list omits YuE2 although the page documents it and the README lists it; the missing blank line before Launch is a nit. (This dataset first labeled it nit: Missing blank line before **Launch**; support-status list also omits YuE2) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/4051#discussion_r4675781710"
       }
     ],

@@ -11,15 +11,15 @@
     "labeled_defects": [
       {
         "defect_id": "c4690639436",
-        "rule_id": "DOCS_MATCH_CODE",
+        "rule_id": null,
         "file_path": "docs/cookbook/nemotron_transcribe.md",
         "line_start": 15,
         "line_end": 38,
         "accepted_rule_ids": [
-          "COOKBOOK_RECIPE"
+          "DOCS_MATCH_CODE"
         ],
-        "kind": "defect",
-        "note": "The settings table (line 38) gives mm_embedding_cache_size_bytes a default of 0, but the code default is None, resolving to 512 MiB per rank above one rank, as the XPU recipe states.",
+        "kind": "nit",
+        "note": "Borderline, nit: the table's default 0 is right on one card; on several cards the default becomes 512 MiB per card, which the reviewer wanted aligned with the XPU guide. (This dataset first labeled it defect: The settings table (line 38) gives mm_embedding_cache_size_bytes a default of 0, but the code default is None, resolving to 512 MiB per rank above one rank, as ) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/4057#discussion_r4690639436"
       }
     ],

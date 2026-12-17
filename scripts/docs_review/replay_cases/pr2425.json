@@ -1,0 +1,50 @@
+[
+  {
+    "sample_id": "pr2425-clean",
+    "pull_request_number": 2425,
+    "base_commit_sha": "6f7f9dc557b9e3258c40034200710ca2e6820f80",
+    "head_commit_sha": "4c963851ef14744f7112ae7ef160e4ea4acbb0f5",
+    "review_cutoff_time": "2026-11-21T12:35:23Z",
+    "split": "calibration",
+    "title": "[Qwen3-TTS] Log codec generation budget exhaustion",
+    "merged_at": "2026-11-21T12:35:23Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-09-29T09:47:14Z",
+        "body": "## Motivation\r\nQwen3-TTS can occasionally fail to emit codec EOS and continue generating until the token budget is exhausted. Returning incomplete audio as a successful response makes these failures difficult to detect in production.\r\n\r\nThis PR makes budget exhaustion without codec EOS a request failure that existing API error handling and monitoring can observe.\r\n\r\n## Modifications\r\nRaise an error in the Qwen3-TTS result adapter when the finish reason is `length`, allowing existing error handlers to report incomplete generation.\r\n\r\n| API path | Behavior |\r\n| --- | --- |\r\n| Non-streaming HTTP | Return HTTP 500 with `server_error` |\r\n| Raw PCM/WAV streaming | Return HTTP 500 before audio starts, or interrupt the transfer after audio starts |\r\n| SSE | Emit an error event; mark partial audio for discard |\r\n| WebSocket | Emit an error event followed by `audio.done` with `error=true` |\r\n| Batch | Fail only the affected item without returning its audio |\r\n\r\n## Accuracy Test\r\n\r\n### Start the Qwen3-TTS Base server\r\n\r\n```bash\r\nsgl-omni serve \\\r\n  --model-path /path/to/Qwen3-TTS-12Hz-1.7B-Base \\\r\n  --config examples/configs/qwen3_tts_1_7b.yaml \\\r\n  --port 8000\r\n```\r\n\r\nValidated on Qwen3-TTS-12Hz-1.7B-Base, RTX 4090, and SGLang main.\r\n\r\n| Scenario | Before this PR | After this PR |\r\n| --- | --- | --- |\r\n| Non-streaming request exhausts its budget without EOS | Could return incomplete audio as HTTP 200 with `finish_reason=length` | HTTP 500 with `server_error` |\r\n| Raw PCM/WAV stream exhausts its budget after sending audio | Could complete normally with incomplete audio | Transfer interrupted; no successful stream outcome |\r\n| SSE generation exhausts its budget | Could emit `speech.audio.done` for incomplete generation | Emit an error event; mark partial audio for discard |\r\n| WebSocket generation exhausts its budget | Could send incomplete audio followed by `audio.done(error=false)` | Emit an error followed by `audio.done(error=true)` |\r\n| One batch item exhausts its budget | Could report the item as successful with incomplete audio | Only that item fails; other items succeed |\r\n| Normal codec EOS, including at the budget limit | Successful completion | Successful completion |\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-17T06:57:01Z",
+        "body": "gxxx-hum commented:\n\n@luojiaxuan  Hi, could you take a look at this PR when you have a chance ? Thanks!"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-18T14:52:19Z",
+        "body": "gxxx-hum commented:\n\n@luojiaxuan mixed_zh with seed=7 loops without EOS under both the 2048 baseline and the default budget, in both streaming and non-streaming. Could we remove this case from the budget probe? Audio attached:\r\n[baseline-2048-loop-163.76s.mp3](https://github.com/user-attachments/files/35034442/baseline-2048-loop-163.76s.mp3)\r\n[default-budget-loop-10.8s.mp3](https://github.com/user-attachments/files/35034467/default-budget-loop-10.8s.mp3)\r\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-20T03:11:13Z",
+        "body": "charliechenye commented:\n\neh.... this is not bug fix. This is a contract change for APIs, and overload of Server 500 error"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-21T08:24:09Z",
+        "body": "Ratish1 commented:\n\n@gxxx-hum the PR was updated to log codec budget exhaustion once per request and return the audio with finish_reason=length. Does this meet your production monitoring needs? Please feel free to open a follow-up PR if anything is missing."
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-21T08:48:18Z",
+        "body": "gxxx-hum commented:\n\n@Ratish1 @charliechenye Thanks for the suggestions and updates! Our current monitoring relies mainly on standard error handling. We\u2019ll work with our application team to expand client-side monitoring, including checking finish_reason in the final SSE event to detect budget exhaustion even when the stream completes normally."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/2425"
+  }
+]

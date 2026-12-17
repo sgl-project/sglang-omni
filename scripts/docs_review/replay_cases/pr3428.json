@@ -16,8 +16,8 @@
         "line_start": 428,
         "line_end": 429,
         "accepted_rule_ids": [],
-        "kind": "skip",
-        "note": "Request for an optional rationale paragraph; no asserted error.",
+        "kind": "nit",
+        "note": "Request to add design rationale; the text was not wrong and no convention requires it. (This dataset first labeled it skip: Request for an optional rationale paragraph; no asserted error.) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/3428#discussion_r4751451424"
       }
     ],

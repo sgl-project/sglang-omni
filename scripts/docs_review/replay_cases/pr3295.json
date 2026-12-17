@@ -11,13 +11,13 @@
     "labeled_defects": [
       {
         "defect_id": "c4409929756",
-        "rule_id": null,
+        "rule_id": "COOKBOOK_RECIPE",
         "file_path": "docs/cookbook/ming_tts.md",
         "line_start": 34,
         "line_end": 34,
         "accepted_rule_ids": [],
-        "kind": "nit",
-        "note": "Formatting alignment with the PersonaPlex cookbook.",
+        "kind": "defect",
+        "note": "Convention: an NPU section keeps the layout of its sibling cookbooks (PersonaPlex); reviewers ask for it on every NPU PR and authors comply. (This dataset first labeled it nit: Formatting alignment with the PersonaPlex cookbook.) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/3295#discussion_r4409929756"
       }
     ],

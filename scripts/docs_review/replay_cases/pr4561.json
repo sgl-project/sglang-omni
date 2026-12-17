@@ -1,0 +1,25 @@
+[
+  {
+    "sample_id": "pr4561-clean",
+    "pull_request_number": 4561,
+    "base_commit_sha": "8cc9c883af1691f5089486899169269f24d29c33",
+    "head_commit_sha": "adbf158f2be319d196418e933bf74b1c4ff3918f",
+    "review_cutoff_time": "2026-11-24T04:34:42Z",
+    "split": "calibration",
+    "title": "[Docs] Add the Qwen3-ASR architecture diagram",
+    "merged_at": "2026-11-24T04:34:42Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-24T04:22:47Z",
+        "body": "## Motivation\n\nThe Qwen3-ASR cookbook introduces the transcription endpoint and then moves into deployment. Adding the model architecture diagram alongside the introduction helps readers see how the model processes audio and produces text before they configure the server.\n\n## Modifications\n\nEmbed the official architecture diagram after the introductory paragraphs and before Prerequisites. [Qwen3-ASR model card](https://huggingface.co/Qwen/Qwen3-ASR-1.7B#model-architecture)\n\n## Verification\n\nVerified the diagram URL against the model card.\n\n## Checklist\n\n- [x] Update documentation."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4561"
+  }
+]

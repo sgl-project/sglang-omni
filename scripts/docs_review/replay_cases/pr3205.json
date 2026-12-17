@@ -1,0 +1,35 @@
+[
+  {
+    "sample_id": "pr3205-clean",
+    "pull_request_number": 3205,
+    "base_commit_sha": "ae2620cfc19211f5e85ff65ef8cac4c095aacba3",
+    "head_commit_sha": "28f370429c85c9b2e3718c2152e09f38e44804a8",
+    "review_cutoff_time": "2026-12-08T08:26:11Z",
+    "split": "held_out",
+    "title": "[Docs][MiniCPM-o] Document --speech.dtype float16 speedup for full duplex",
+    "merged_at": "2026-12-08T08:26:11Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-10-26T06:46:03Z",
+        "body": "## Motivation\n\n`MiniCPMODuplexSpeech.dtype` defaults to `float32`, while `--speech.dtype float16` is already supported on the full-duplex `session` variant and cuts flow-matching latency and speech-stage peak memory on CUDA without changing Mandarin transcription accuracy. Document `--speech.dtype float16` in the quick-start flags table and note its measured H200 speedup in `docs/developer_reference/full_duplex_guide.md`.\n\n## Modifications\n\n- `docs/developer_reference/full_duplex_guide.md`: Add a `Lower speech latency and memory (CUDA)` row for `--speech.dtype float16` in the serving flags table, and update the `speech.dtype` row with the measured H200 speedup, VRAM savings, and Mandarin CER result.\n\n## Evidence\n\nFull-duplex `speech.dtype: float16` vs default `float32` (both 5 flow steps, 1x H200, `--variant session --enable-realtime --mps auto`, 4-arm alternating ABBA comparison, 0 missed units across all runs):\n\n- C16 (32 sessions/arm): `unit_lag p90` `352.9 -> 297.7 ms` (`-15.6%`), `first_audio p50` `334.4 -> 273.5 ms` (`-18.2%`), `first_audio p90` `453.0 -> 349.6 ms` (`-22.8%`).\n- C24 (48 sessions/arm): `unit_lag p90` `423.1 -> 344.1 ms` (`-18.7%`), `first_audio p50` `323.1 -> 284.7 ms` (`-11.9%`).\n- Steady chunk-graph decode latency (`B1 / B4 / B8`): `40.06 / 48.31 / 62.68 ms -> 31.02 / 36.77 / 44.99 ms`; speech-stage peak VRAM: `9657.6 MiB -> 7919.4 MiB` (`-1,738 MiB`).\n- Deterministic ragged replay (16 Mandarin codec sequences, group size 8, 5 flow steps, Whisper `large-v3-turbo`): corpus CER unchanged at `0.0370` (`0/16` transcript mismatches vs `float32`), waveform MAE `0.02264`, UTMOS mean `3.5421 -> 3.5565`. Live full-duplex UTMOS mean across ABBA rounds: `3.4184 -> 3.4247` at C16 (`N=32`) and `3.4691 -> 3.5047` at C24 (`N=48`).\n\n## Contributor checklist\n\n- Purpose: Document `--speech.dtype float16` and its measured CUDA speedup and VRAM reduction in `docs/developer_reference/full_duplex_guide.md`.\n- Reviewed the final diff: yes\n- Checks: `pre-commit run --files docs/developer_reference/full_duplex_guide.md`, `git diff --check`, and `python3 scripts/check_doc_headings.py docs/developer_reference/full_duplex_guide.md` \u2014 passed\n- Untested: standalone `python3 scripts/check_doc_style.py` outside pre-commit (missing `emoji` module locally; covered by the pre-commit `document style` hook) and Sphinx HTML build (`cd docs && make compile && make html`); benchmarks are cited from prior H200 measurements (no code changes in this PR)\n- Performance:\n  - Baseline commit: default `speech.dtype=float32` on the prior H200 `--mps auto` ABBA comparison (`openbmb/MiniCPM-o-4_5`, `--variant session --enable-realtime`)\n  - Head commit: `--speech.dtype float16` on the same H200 comparison (docs-only PR rebased onto `main`)\n  - Before: `unit_lag p90` `352.9 ms` (C16) / `423.1 ms` (C24), `first_audio p50` `334.4 ms` (C16) / `323.1 ms` (C24), steady chunk-graph `40.06 / 48.31 / 62.68 ms` (`B1/B4/B8`), speech peak VRAM `9657.6 MiB`\n  - After: `unit_lag p90` `297.7 ms` (C16) / `344.1 ms` (C24), `first_audio p50` `273.5 ms` (C16) / `284.7 ms` (C24), steady chunk-graph `31.02 / 36.77 / 44.99 ms` (`B1/B4/B8`), speech peak VRAM `7919.4 MiB`\n  - Unit: `ms` (latency), `MiB` (peak VRAM), `CER` / `UTMOS` (quality)\n  - Command: `sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --variant session --enable-realtime --mps auto [--speech.dtype float16]` with Full-Duplex-Bench serving sweep (`benchmarks/eval/benchmark_duplex_serving.py`)\n  - Hardware: 1x NVIDIA H200\n  - Software: SGLang-Omni (`session` variant, CUDA, MPS `auto`, 5 flow steps)\n  - Model: `openbmb/MiniCPM-o-4_5`\n  - Dataset: Full-Duplex-Bench (`C16`, `C24`); ragged streaming Mandarin replay (16 sequences, group size 8) for CER/MAE\n  - Config: `--variant session --enable-realtime --mps auto`, `speech.dtype` `float32` vs `float16`\n  - Load: C16 (32 sessions/arm) and C24 (48 sessions/arm)\n  - Repeats: 4-arm alternating ABBA comparison\n  - Raw results: reported in Evidence above\n  - Quality: corpus CER `0.0370` (`0/16` transcript mismatches vs `float32`), live UTMOS `3.4184 -> 3.4247` (C16) and `3.4691 -> 3.5047` (C24)\n  - Conditions comparable: yes\n  - Baseline choice: Full-Duplex-Bench per `docs/developer_reference/full_duplex_guide.md` (`float32` default vs `float16` flag)\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-10-27T23:57:08Z",
+        "body": "0xtoward commented:\n\n/rerun-failed-ci"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-30T14:15:37Z",
+        "body": "0xtoward commented:\n\n/tag-and-rerun-ci full-duplex"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/3205"
+  }
+]

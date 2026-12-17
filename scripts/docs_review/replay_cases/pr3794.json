@@ -11,15 +11,15 @@
     "labeled_defects": [
       {
         "defect_id": "c4779783815",
-        "rule_id": "NO_DUPLICATED_SHARED_CONTENT",
+        "rule_id": "DOCS_MATCH_CODE",
         "file_path": "docs/other_platforms/installation_xpu.md",
         "line_start": 1048,
         "line_end": 1048,
         "accepted_rule_ids": [
-          "DOCS_MATCH_CODE"
+          "NO_DUPLICATED_SHARED_CONTENT"
         ],
-        "kind": "nit",
-        "note": "README's duplicated XPU model list lacks Zonos3; keep the two lists in sync",
+        "kind": "defect",
+        "note": "The README's Intel XPU model list omits Zonos3 after this PR adds XPU support; the author added it in the same PR. Needs a cross-file check. (This dataset first labeled it nit: README's duplicated XPU model list lacks Zonos3; keep the two lists in sync) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/3794#discussion_r4779783815"
       }
     ],

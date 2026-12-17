@@ -28,7 +28,8 @@
         "line_end": 148,
         "accepted_rule_ids": [
           "COOKBOOK_RECIPE",
-          "DOCS_MATCH_CODE"
+          "DOCS_MATCH_CODE",
+          "PERFORMANCE_EVIDENCE"
         ],
         "kind": "defect",
         "note": "Section states the 0.5 ms coalescing default, but its table and closest-case figures come from the earlier 4 ms sweep and link closed #4109; the record should be the final 0.5 ms H100 results.",

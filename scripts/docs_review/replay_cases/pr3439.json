@@ -27,8 +27,8 @@
         "line_start": 253,
         "line_end": 253,
         "accepted_rule_ids": [],
-        "kind": "nit",
-        "note": "Wants version mapping linked to installation_npu.md instead of repeated.",
+        "kind": "defect",
+        "note": "Convention: the CANN / torch_npu / SGLang version matrix is maintained in installation_npu.md; the cookbook repeated it instead of linking. (This dataset first labeled it nit: Wants version mapping linked to installation_npu.md instead of repeated.) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4535159267"
       }
     ],
@@ -70,13 +70,13 @@
       },
       {
         "defect_id": "c4615322542",
-        "rule_id": null,
+        "rule_id": "OTHER",
         "file_path": "docs/cookbook/zonos2.md",
         "line_start": 249,
         "line_end": 249,
         "accepted_rule_ids": [],
-        "kind": "nit",
-        "note": "Link target moved on main; still resolves at this head",
+        "kind": "defect",
+        "note": "Broken link: the NPU installation guide moved to other_platforms/ on main; this link still points at get_started/ and does not resolve after the merge. (This dataset first labeled it nit: Link target moved on main; still resolves at this head) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4615322542"
       }
     ],
@@ -187,8 +187,8 @@
         "line_start": 246,
         "line_end": 246,
         "accepted_rule_ids": [],
-        "kind": "nit",
-        "note": "Phrases defaults as fixed constraints; reviewer marked nit.",
+        "kind": "defect",
+        "note": "The page states MoE experts 'stay in bf16' and torch.compile 'stays off' as fixed limits; in code they are platform defaults that engine settings override. (This dataset first labeled it nit: Phrases defaults as fixed constraints; reviewer marked nit.) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/3439#discussion_r4670597705"
       }
     ],

@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr4419-clean",
+    "pull_request_number": 4419,
+    "base_commit_sha": "bc0affc341ef93e42ceb24372ae88241f9edfe99",
+    "head_commit_sha": "af19ccacaada6f784b2e018da0ac0c71fb0a347e",
+    "review_cutoff_time": "2026-11-22T16:43:20Z",
+    "split": "calibration",
+    "title": "[CI] git-bot suggest the CI labels",
+    "merged_at": "2026-11-22T16:43:20Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-21T01:13:12Z",
+        "body": "## Motivation\n\nA model's CI stage runs only when its label is on the pull request, and nothing on a pull request says which one its change needs. Of the newest 1000 pull requests (3260 to 4465), 173 change model or shared code that the labels leave untested, and 63 of those are merged. The label rules also changed three times in three days (#4193, #4207, #4354), so the answer cannot live in a hand-written table.\n\n## Who it is\n\n`github-actions[bot]`, the bot that already labels pull requests and answers slash commands. It gets one more job: keep a single comment with the `/tag-and-rerun-ci` targets that test what a pull request changes. No new bot account, app, secret or dependency. It runs on a GitHub-hosted runner, reads the code and writes comments.\n\n## How it works\n\n| | |\n| --- | --- |\n| Runs when | A pull request opens, gets a commit, has a label added or removed by a person, or a slash command finishes |\n| Reads | The changed files and the labels |\n| Asks `resolve_ci_labels.py` | Does each stage test the changed model under these labels? If not, which existing targets make it? |\n| Writes | One comment, rewritten when the answer changes |\n\nThe targets come from a search over the label rules, so a rule change needs no edit here. Labels and GPU runs stay with maintainers. Drafts get no comment, and a comment a person wrote is never edited.\n\n## What you will see\n\n| The pull request | The comment |\n| --- | --- |\n| Changes MiniCPM-o, no label | `/tag-and-rerun-ci minicpmo full-duplex` |\n| Then gets `run-minicpm-o-4.5` | `/tag-and-rerun-ci full-duplex` |\n| Then a maintainer runs that command | All set. The code this pull request changes needs no further CI targets. |\n| Changes Higgs, has only `run-mps-ci` | `/tag-and-rerun-ci higgs tts`, because the Higgs label alone would go to MPS |\n| Changes three models, like #4045 | `/tag-and-rerun-ci moss-td-asr qwen3-asr cosyvoice3` |\n| Changes two TTS models, like #3668 | `/tag-and-rerun-ci cosyvoice3`, and a note that a stage runs one model per run, naming both models and the target for the other |\n| Changes only shared code, no model stage selected | Offers `asr`, `tts` or `omni` |\n| Changes docs, Voxt, or a model without a stage | No comment |\n\n## Reach\n\n`suggest_stage_targets` and `suggest_shared_code_targets` over the files and labels of the newest 1000 pull requests. On every one, the slash command handler accepts the suggested command, and following it leaves nothing to suggest.\n\n| Pull requests | Count |\n| --- | ---: |\n| Replayed | 1000 |\n| Comment for model code | 114 |\n| Comment for shared code | 59 |\n| No comment | 827 |\n\n## Modifications\n\n- `resolve_ci_labels.py` records the model directories of each preset and of each fixed-model duplex stage, VAD included, and gains the two suggestion functions. The target table and the label replacement move here from the slash command handler, so both apply a target the same way.\n- `suggest_ci_stages.py` keeps the comment, with only the standard library and `gh`.\n- `pr-ci-stage-suggestion.yml` runs it from the base branch. The slash command workflow starts it after a command, since labels the bot adds raise no event, and every refresh of one pull request waits in one concurrency group.\n- Six tests: the handler accepts the command for every covered directory and following it leaves nothing to suggest, the MPS case, another changed model of the same stage listed once with its target, shared code, a person's comment left alone, and an unchanged comment not rewritten.\n\nBoth workflows ran in a test repository with this branch as its default branch: a push created the comment, a label added by hand rewrote it, and a slash command refreshed it, with one comment per pull request throughout.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-22T15:09:19Z",
+        "body": "fengxiaohu commented:\n\nThanks for addressing the review feedback. Could you add me as a co-author on the commit for the review and reproduction work? My GitHub attribution is:\r\n\r\nCo-authored-by: Xiaohu <23492381+fengxiaohu@users.noreply.github.com>"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4419"
+  }
+]

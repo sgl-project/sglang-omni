@@ -15,7 +15,9 @@
         "file_path": "docs/cookbook/ming3_asr.md",
         "line_start": 20,
         "line_end": 20,
-        "accepted_rule_ids": [],
+        "accepted_rule_ids": [
+          "API_CONTRACT"
+        ],
         "kind": "defect",
         "note": "Doc lists top_p among sampling controls that run under the draft, but the transcription form forwards only temperature and repetition_penalty, so top_p is silently ignored.",
         "source": "https://github.com/sgl-project/sglang-omni/pull/4474#discussion_r4659729118"

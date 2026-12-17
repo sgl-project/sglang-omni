@@ -1,0 +1,30 @@
+[
+  {
+    "sample_id": "pr4494-clean",
+    "pull_request_number": 4494,
+    "base_commit_sha": "ab4d0dd73916e914a71f1c7ceff0c5d3374437ac",
+    "head_commit_sha": "9ec43e7d7bbe56d17a698e58959dd9f23e5e7848",
+    "review_cutoff_time": "2026-11-22T18:49:39Z",
+    "split": "calibration",
+    "title": "[CI] Fix missing Ark ASR preset in stage suggestions",
+    "merged_at": "2026-11-22T18:49:39Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-11-22T18:10:58Z",
+        "body": "## Root cause\n\n#4165 added the `ark` preset to the `asr_seedtts` stage (`preset_by_model_label` and `random_presets`). #4419 then landed `MODEL_DIRECTORIES_BY_PRESET` and `suggest_stage_targets()`, which look up every preset of each model-label-selected stage in that mapping. The mapping has no `ark` entry, so the lookup raises `KeyError: 'ark'`.\n\nFailed run: https://github.com/sgl-project/sglang-omni/actions/runs/45052083071/job/137299215819 (Suggest CI stages, PR #4473)\n\n## Inkling recipe fix\n\nThe Inkling recipe that #4473 added to `docs/developer_reference/full_duplex_guide.md` writes `/tmp/tts-tool-inkling.yaml` by copying the Qwen3.8-27B tts-tool profile. Since #4472, that profile's `llm` node sets `required_call_opening: \"<tool_call>\\n<function=tts_start>\\n<parameter=text>\\n\"`, which is the qwen3_coder call opening. The copy inherited it, so every required turn sent Inkling a continued assistant message in Qwen's tool-call format. SGLang's Inkling adapter continues that message as plain text (it only continues a text block), not as a `tts_start` call. The script now pops `required_call_opening` before it points the node at Inkling.\n\nChecked by running the script from the guide and loading the output through `ConfigManager.from_file`: the services are `asr` and `tts`, `required_call_opening` is empty (so no `continue_final_message` is sent), the model is `thinkingmachines/Inkling-2-Mini` at `http://127.0.0.1:9000/v1` with `max_tokens` 1024 and `reasoning_effort` 0.1, and the `tts_start` tool with its `text` schema and the dialog's `speech_tool` are kept. Before the change the same copy carried the qwen3_coder opening.\n\n## Why unrelated PRs fail\n\n`suggest_stage_targets()` builds the served directories of every stage before it intersects them with the changed paths. The lookup therefore runs for every PR, including docs-only PRs such as #4473, and the job fails before it looks at what changed.\n\n## Regression coverage\n\nNo new tests. The existing `tests/unit_test/ci/test_ci_stage_suggestion.py` already calls `suggest_stage_targets()` for every mapped model directory, and that call reads every stage preset, so the missing `ark` entry made 5 of its tests fail on `main`. With the mapping in place, `test_the_handler_accepts_the_command_and_it_makes_every_stage_test_the_model` also covers `arkasr` end to end, including `resolve_ci_plan`. An `arkasr` change gets `/tag-and-rerun-ci ark-asr` (label `run-ark-asr-3b`).\n\n## Test results\n\n- Before the fix on `main`: `python -m pytest tests/unit_test/ci` gives 5 failed, 21 passed, all from `KeyError: 'ark'`. Local reproduction: `suggest_stage_targets([\"docs/x.md\"], frozenset())` raises `KeyError: 'ark'`.\n- After the fix: `python -m pytest tests/unit_test/ci tests/unit_test/scripts/test_asr_ci_labels.py` gives 29 passed.\n- `pre-commit run --files <changed files>`: all hooks passed, including the document style hooks on the guide.\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-11-22T18:31:55Z",
+        "body": "edwingao28 commented:\n\n/tag-and-rerun-ci unit-test"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/4494"
+  }
+]

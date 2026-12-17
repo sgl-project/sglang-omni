@@ -11,13 +11,13 @@
     "labeled_defects": [
       {
         "defect_id": "c4837296211",
-        "rule_id": null,
+        "rule_id": "COOKBOOK_RECIPE",
         "file_path": "docs/cookbook/qwen3_omni.md",
         "line_start": 31,
         "line_end": 31,
         "accepted_rule_ids": [],
-        "kind": "nit",
-        "note": "Prefers an HF repo id over a local weights path in the example.",
+        "kind": "defect",
+        "note": "Convention: launch commands use Hugging Face repo ids, not author-local paths such as /home/weights/...; readers cannot copy the command. (This dataset first labeled it nit: Prefers an HF repo id over a local weights path in the example.) [label from the #5254 set]",
         "source": "https://github.com/sgl-project/sglang-omni/pull/5081#discussion_r4837296211"
       }
     ],
