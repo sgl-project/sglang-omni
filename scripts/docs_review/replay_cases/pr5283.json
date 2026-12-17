@@ -1,0 +1,35 @@
+[
+  {
+    "sample_id": "pr5283-clean",
+    "pull_request_number": 5283,
+    "base_commit_sha": "87db992971ce0e527a2861a3e4e410ce7f0c4132",
+    "head_commit_sha": "4f7d23a1d43608192ecf307b8abf2a9bc0ca40cb",
+    "review_cutoff_time": "2026-12-16T13:52:04Z",
+    "split": "held_out",
+    "title": "[Docs] Group Developer Reference sidebar into 4 collapsible H2 sections",
+    "merged_at": "2026-12-16T13:52:04Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-15T14:10:57Z",
+        "body": "## Motivation\n\nThe **Developer Reference** section in the documentation sidebar currently lists 21 pages as a single flat list in historical insertion order. For newcomers trying to navigate the codebase, related topics are scattered across the list:\n\n- Architecture and runtime internals (`Architecture`, `API Server Design`, `Pipeline Overview`, `Communication`, `Config`, `Adding a Parameter`, `Reference Encode Service`, `RL Admin Control`) are split apart by unrelated pages.\n- Seven profiling and benchmark documents (`Request-level profiler`, three benchmark runbooks, two Qwen3-ASR benchmark reports, and `Omni Understanding Reference Results, May 2026`) crowd the top-level sidebar.\n- Contributor workflows (`Contribution Guide`, `CI Workflows and Labels`, `Bumping the SGLang Pin`) are split between the top and bottom of the section.\n\nGrouping these 21 flat entries into four concise, collapsible H2 sections\u2014reusing the same sidebar grouping and in-place expand/collapse pattern introduced for the Cookbook in #3333\u2014makes Developer Reference much easier to scan for first-time contributors while keeping every existing page path and cross-reference intact (zero broken links).\n\n## Modifications\n\n- **Added 4 Developer Reference section pages (`docs/developer_reference/sections/`)** covering all 21 existing top-level entries (1-to-1, no pages dropped or duplicated, all original URLs preserved):\n  - `architecture_and_runtime.md` (**Architecture & Runtime**, 8 pages): `Architecture`, `API Server Design`, `Pipeline Overview`, `Communication`, `Config`, `Adding a Parameter`, `Reference Encode Service`, `RL Admin Control`.\n  - `model_and_feature_guides.md` (**Model & Feature Guides**, 3 pages): `TTS Model Integration`, `Full-Duplex Guide`, `Native MLX` (retaining its nested `ASR long-recording measurements` child page).\n  - `benchmarks_and_profiling.md` (**Benchmarks & Profiling**, 7 pages): `Request-level profiler`, `ASR benchmark runbook`, `TTS benchmark runbook`, `MiniCPM-o offline benchmark runbook`, `Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile`, `Qwen3-ASR DFlash Benchmarks`, `Omni Understanding Reference Results, May 2026`.\n  - `contributing_and_ci.md` (**Contributing & CI**, 3 pages): `Contribution Guide`, `CI Workflows and Labels`, `Bumping the SGLang Pin`.\n- **Updated `docs/index.rst`**: Changed the `Developer Reference` toctree to `:maxdepth: 2` pointing to the four section pages instead of the 21 flat entries.\n- **Updated `docs/_static/js/sidebar_company_toggle.js`**: Extended the in-place animated expand/collapse matcher (`TOGGLE_GROUP_PAGE`) to cover `developer_reference/sections/*.html` alongside `cookbook/companies/*.html`, so clicking a Developer Reference H2 heading expands/collapses its sub-items in place while keeping `Native MLX` and all leaf pages normally navigable.\n\n## Contributor checklist\n\n- Purpose: Group the 21 flat sidebar entries under Developer Reference into 4 collapsible H2 sections to simplify navigation for newcomers without changing any existing document URLs.\n- Reviewed the final diff: yes\n- Checks:\n  - `pre-commit run --files docs/index.rst docs/_static/js/sidebar_company_toggle.js docs/developer_reference/sections/architecture_and_runtime.md docs/developer_reference/sections/model_and_feature_guides.md docs/developer_reference/sections/benchmarks_and_profiling.md docs/developer_reference/sections/contributing_and_ci.md` \u2014 all applicable hooks passed (including `document heading structure (one H1, max H3)` and `document style`).\n  - `node -c docs/_static/js/sidebar_company_toggle.js` \u2014 syntax OK; verified `TOGGLE_GROUP_PAGE` regex against Cookbook, Developer Reference section, Native MLX, and leaf page paths.\n  - Verified exact 21-to-21 coverage of all original Developer Reference entries with 0 missing and 0 duplicates.\n- Untested: local Sphinx HTML build (`sphinx-build` is not installed in this environment); will be verified by the PR `Docs Check` and `Docs Preview` workflows.\n- Performance: not applicable\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-15T14:23:38Z",
+        "body": "stevejake007 commented:\n\n@fengxiaohu \n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-16T03:57:15Z",
+        "body": "fengxiaohu commented:\n\nLGTM\r\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5283"
+  }
+]

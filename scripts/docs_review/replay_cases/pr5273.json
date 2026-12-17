@@ -1,0 +1,40 @@
+[
+  {
+    "sample_id": "pr5273-clean",
+    "pull_request_number": 5273,
+    "base_commit_sha": "dc27a4f104cb63408aadd1d64d6a76114725ba8c",
+    "head_commit_sha": "95aa30c184b96969e29a8819c7b7b3ddb9519381",
+    "review_cutoff_time": "2026-12-15T10:36:38Z",
+    "split": "held_out",
+    "title": "[Intel-XPU][FISH-AUDIO-REALTIME1-MINI] Serve Fish Audio Realtime 1 Mini on Intel XPU",
+    "merged_at": "2026-12-15T10:36:38Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-15T05:07:55Z",
+        "body": "## Motivation\n\nFish Audio Realtime 1 Mini (#5261) does not start on Intel XPU. The XPU image and install guide use `pyproject_xpu.toml`, which lacks the `fish_realtime_thinker_srt` entry point (`sglang.srt.plugins`) that `pyproject.toml` declares. Without it, every Thinker scheduler rank fails with `KeyError: 'fish_omni'` before loading weights. The model code runs on XPU unchanged.\n\n## Modifications\n\n- `pyproject_xpu.toml`: declare the same `sglang.srt.plugins` entry point as `pyproject.toml`.\n- `tests/unit_test/xpu/test_install_script.py`: check that the XPU manifest declares the same entry points as the default one. The XPU unit lane in `omni-xpu-ci.yaml` runs this case. Its install step now restores `pyproject.toml` after installing from the XPU manifest, so the case compares the two manifests.\n- `installation_xpu.md`: add a six-card recipe with launch commands and expected latency, and link it from the cookbook. The Thinker runs with TP=4, S2-Pro takes one card and the session takes one. The session needs its own card because the checkpoint's ATD engine loads in FP32 off CUDA (18.2 GiB).\n\n## Tests (8x Arc Pro B60, 24 GB)\n\n| Case | Result |\n|---|---|\n| Thinker with `main`'s XPU manifest | all 4 TP ranks fail with `KeyError: 'fish_omni'` |\n| Thinker with this PR, TP=4 | ready in 60 s; 30/30 spoken questions answered correctly, median 1.11 s |\n| ATD golden test, `quickstart.py --device xpu` fixtures | pass (26/26, 26/26, 107/107) |\n| `/v1/realtime`, `semantic_vad`, 5 sessions x 3 turns | 15/15 replies correct (checked with Whisper), streamed in 40 ms deltas |\n| `/v1/realtime`, `server_vad` and manual commit | 2/2 each |\n| Barge-in during a reply, `semantic_vad` and `server_vad` | reply cancelled (`interrupted`) with no later audio; next question answered |\n| `response.cancel` during a reply | cancelled in 89 ms; next question answered |\n| Backchannel (\"Mm-hmm\") during a reply | reply completes |\n| `playground/realtime` in headless Chromium, WAV as microphone | 2/2 turns answered, stop button cancels the reply |\n| Warm first audio after end of speech | 4.2-5.5 s |\n| Guide commands run verbatim | 3/3 turns correct |\n| New unit test | fails on `main`'s manifest, passes here |\n| CI install step replayed, plugin removed from `pyproject_xpu.toml` | the case passes before this fix and fails after it |\n| Unit tests vs `main` | identical outcomes apart from the new passing case |\n\nUntested: the XPU CI lane itself. Not run on CUDA: this PR changes no model code, and `pyproject.toml` and the non-XPU manifests are untouched.\n\ncc: @siju-samuel\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-15T07:48:35Z",
+        "body": "siju-samuel commented:\n\n/tag-and-rerun-ci intel-xpu\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-15T07:51:35Z",
+        "body": "siju-samuel commented:\n\n/approve-ci"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-15T09:05:31Z",
+        "body": "0xtoward commented:\n\n/approve-ci"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5273"
+  }
+]

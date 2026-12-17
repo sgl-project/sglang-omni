@@ -1,0 +1,37 @@
+[
+  {
+    "sample_id": "pr5325-r1",
+    "pull_request_number": 5325,
+    "base_commit_sha": "2495fb2e931d3719c3c2f903d589d8b8cf30638a",
+    "head_commit_sha": "d1f67236cbf0479e5ab7af4e7e58377a5a25a5f0",
+    "review_cutoff_time": "2026-12-16T12:10:57Z",
+    "split": "held_out",
+    "title": "[CI][XPU] Run Whisper's unit tests on the Intel GPU with run-whisper-large-v3",
+    "merged_at": "2026-12-17T05:22:46Z",
+    "labeled_defects": [
+      {
+        "defect_id": "c4945585907",
+        "rule_id": "DOCS_MATCH_CODE",
+        "file_path": "docs/developer_reference/ci_labels.md",
+        "line_start": 213,
+        "line_end": 213,
+        "accepted_rule_ids": [],
+        "kind": "defect",
+        "note": "'Does the same for Whisper' implies Intel GPU coverage, but every Whisper device test is CUDA-gated and skips on XPU; only host-side tests run.",
+        "source": "https://github.com/sgl-project/sglang-omni/pull/5325#discussion_r4945585907"
+      }
+    ],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-16T11:31:06Z",
+        "body": "## Motivation\n \nWith `run-intel-xpu-ci`, a model label also runs that model's unit tests in XPU CI when `XPU_TEST_PATH_BY_MODEL_LABEL` in `.github/scripts/resolve_ci_labels.py` lists it. Only Qwen3-ASR is listed, so `/tag-and-rerun-ci intel-xpu whisper-asr` tests Whisper on H100 but runs none of its tests on the Intel GPU.\n \n`tests/unit_test/whisper_asr` passes on the Intel GPU as it stands, so Whisper can be listed without changing any test.\n \n## Modifications\n \n- `.github/scripts/resolve_ci_labels.py`: list `run-whisper-large-v3` with `tests/unit_test/whisper_asr`. `/tag-and-rerun-ci intel-xpu whisper-asr` now runs that directory in the `Run model tests` step of XPU CI, next to SeedTTS ASR on Whisper on H100.\n- `.github/workflows/omni-xpu-ci.yaml`: add `tests/unit_test/whisper_asr/**` to the `xpu` path filter, so a pull request that changes only Whisper's tests still starts XPU CI. Source changes under `sglang_omni/` already start it.\n- `docs/developer_reference/ci_labels.md` and `.github/pull_request_template.md`: describe the Whisper label next to the Qwen3-ASR one. Both are SeedTTS ASR model labels, so one run tests one of them.\n- `tests/unit_test/scripts/test_xpu_ci_model_labels.py`: the label test checks both listed models. The negative cases use `run-fun-asr-nano-2512`, which stays unlisted, in place of Whisper.\n \nNo new slash command is needed: `whisper-asr` is already a `/tag-and-rerun-ci` and `/tag-run-ci-label` target.\n \n## Related Issues\n \n- #5143 added `XPU_TEST_PATH_BY_MODEL_LABEL` with Qwen3-ASR (superseding #5142).\n \n## Accuracy Test\n \nOn one Arc Pro B60 pair (`ZE_AFFINITY_MASK=4,5`), torch 2.14.0+xpu, SGLang 1.0.0, offline with an empty Hugging Face cache, as the XPU CI container has no model cache:\n \n- `pytest tests/unit_test/whisper_asr -v -x`, the command the step runs: 233 passed, 14 skipped, in 2 of 2 runs (16 s each).\n- The 14 skipped tests are Whisper's accelerator tests. They are gated on CUDA today (pinned host memory, CUDA graph capture, `torch.cuda.is_available()`), so on the Intel GPU the step runs Whisper's host-side tests inside the XPU image. Enabling those device tests on XPU is separate work.\n- `tests/unit_test/scripts/test_xpu_ci_model_labels.py`: 8 passed. Without the `resolve_ci_labels.py` entry, the Whisper case fails. Without the path filter line, the on-disk check fails.\n- `tests/unit_test/ci` and `tests/unit_test/scripts`: 323 passed, 67 skipped.\n \n## Benchmark & Profiling\n \nNot applicable: CI selection and docs only.\n \n## Contributor checklist\n \n- Purpose: Run Whisper's unit tests in XPU CI when a PR carries `run-intel-xpu-ci` and `run-whisper-large-v3`.\n- Reviewed the final diff: yes\n- Checks: pre-commit on the changed files \u2014 passed; `pytest tests/unit_test/ci tests/unit_test/scripts` \u2014 323 passed, 67 skipped\n- Untested: the new entry inside XPU CI itself. XPU CI runs on `pull_request_target`, so it reads `resolve_ci_labels.py` from main, and this pull request cannot run its own entry. The first pull request tagged `/tag-and-rerun-ci intel-xpu whisper-asr` after the merge shows it.\n- Performance: not applicable\n \n## Checklist\n \n- [x] Format your code according with pre-commit.\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [ ] Provide throughput / latency benchmark results and accuracy evaluation results as needed."
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5325#discussion_r4945585907"
+  }
+]

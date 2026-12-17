@@ -1,0 +1,35 @@
+[
+  {
+    "sample_id": "pr5236-clean",
+    "pull_request_number": 5236,
+    "base_commit_sha": "81c5a9d9b817874a36e016070f750e731df26845",
+    "head_commit_sha": "4c861e87d06c1ad98e11f1a8aae56b9ca234e3af",
+    "review_cutoff_time": "2026-12-15T05:56:13Z",
+    "split": "held_out",
+    "title": "[Intel-XPU][COHERE-ASR-V2] Serve Cohere ASR v2 on Intel XPU",
+    "merged_at": "2026-12-15T05:56:13Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-13T05:12:40Z",
+        "body": "## Motivation\n\nCohere Transcribe 2 Nano served only on CUDA. On Intel XPU the server starts and the encoder runs, but every transcription returns HTTP 500: the pre-LM encoder service hands each clip's encoder states to the decoder through `device_module.default_stream`, and `torch.xpu` has no `default_stream`.\n\n## Modifications\n\n- `sglang_omni/models/cohere_asr_v2/encoder_service.py`: name the consumer stream in the constructor, which runs outside any stream context, and record the encoder states on it. That is the default stream on CUDA and XPU alike; `attach_embedding` runs with the encoder stream current, so it cannot look the stream up itself. Same pattern as the Ming-3.0-ASR encoder service.\n- `docs/other_platforms/installation_xpu.md`: a Cohere Transcribe 2 Nano launch section, and the model in the support-status list.\n- `docs/cookbook/cohere_asr_v2.md`: a pointer to the XPU recipe; the limitation now reads CUDA GPUs and Intel XPUs.\n- `README.md`: the model in the Intel GPU (XPU) row.\n- `tests/unit_test/cohere_asr_v2/test_encoder_service.py`: an accelerator case that submits one clip through the service and checks the attached embedding against eager `encode_audio`.\n- `.github/workflows/omni-xpu-ci.yaml`: run that case in the XPU unit-test lane.\n\nNothing else was needed: the CUDA-only decode fast paths already turn themselves off on XPU, and the XPU platform's `torch_native` encoder-decoder backend serves the decoder.\n\n## Accuracy Test\n\nOne Arc Pro B60, SGLang 1.0.0, torch 2.14.0+xpu, cookbook defaults:\n\n| Case | Result |\n|---|---|\n| `tests/data/query_to_cars.wav`, `language=en` | `How many cars are there in the picture?` (main: HTTP 500) |\n| SeedTTS EN, 1088 clips, concurrency 1 / 16 / 64 | corpus WER 1.35% / 1.35% / 1.34%; 1088/1088 scored |\n| SeedTTS ZH, 2020 clips, concurrency 8 / 64 | corpus CER 5.59% / 5.59%; 2020/2020 scored |\n| json, text, verbose_json, language detection, `max_new_tokens`, `stream=true`, 90 s chunked audio, the documented HTTP 400 cases | as in the cookbook |\n| `tests/unit_test/cohere_asr_v2/test_encoder_service.py` | passes; against main's service it fails at the `consumer_stream` assertion, and without that assertion with `module 'torch.xpu' has no attribute 'default_stream'` |\n| Stream probe, 9 requests (8 concurrent) | the decoder reads the encoder states on the scheduler thread's stream, the one the constructor names; `attach_embedding` runs with the encoder stream current |\n\n## Benchmark & Profiling\n\nNot a performance change. For reference, SeedTTS EN on one B60: 6.5 req/s at concurrency 1, 19.6 req/s at 16 and 20.9 req/s at 64.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] If this PR changes docs or claims a performance difference, paste the contributor checklist from `CONTRIBUTING.md`.\n- [x] Add unit tests.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed.\n\n## Contributor checklist\n\n- Purpose: Serve Cohere Transcribe 2 Nano on Intel XPU; the encoder service named a stream API that torch.xpu does not have.\n- Reviewed the final diff: yes\n- Checks: pre-commit run --files on all changed files \u2014 passed; the XPU unit-test lane on a B60 \u2014 no new failures\n- Untested: Sphinx docs build; CUDA (no NVIDIA GPU on this host). On CUDA the recorded stream is unchanged: the service is built outside any stream context and this model's scheduler loop runs without a loop stream (overlap and the top-priority stream are off), so the named stream is `default_stream`.\n- Performance: not applicable\n\ncc: @siju-samuel\n\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-15T05:35:24Z",
+        "body": "siju-samuel commented:\n\n/tag-run-ci-label unit-test\n"
+      },
+      {
+        "kind": "comment",
+        "available_at": "2026-12-15T05:35:58Z",
+        "body": "siju-samuel commented:\n\n/approve-ci"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5236"
+  }
+]

@@ -1,0 +1,25 @@
+[
+  {
+    "sample_id": "pr5292-clean",
+    "pull_request_number": 5292,
+    "base_commit_sha": "1bbc52143deeec76c51ad06380fd95b434dafc2d",
+    "head_commit_sha": "7b8cfc042e7279b67881835a1d348b626c455d06",
+    "review_cutoff_time": "2026-12-15T20:03:58Z",
+    "split": "held_out",
+    "title": "[Release] Prepare SGLang-Omni 0.3.0",
+    "merged_at": "2026-12-15T20:03:58Z",
+    "labeled_defects": [],
+    "materials": [
+      {
+        "kind": "pull_request",
+        "available_at": "2026-12-15T19:44:46Z",
+        "body": "## Motivation\n\nPrepare SGLang-Omni 0.3.0 as the next pinnable package release and align the user-facing installation paths with that version.\n\n## Modifications\n\n- Bump the single-source Python package version from 0.2.0 to 0.3.0.\n- Update the README, CUDA installation guide, and quickstart to install `sglang-omni==0.3.0`.\n- Update the documentation homepage release card for v0.3.0.\n\n## Checklist\n\n- [x] Format your code according with pre-commit.\n- [x] Update documentation / docstrings / example tutorials as needed.\n- [x] Add unit tests. No new behavior requires test coverage in this version-and-documentation-only PR.\n- [x] Provide throughput / latency benchmark results and accuracy evaluation results as needed. Not applicable to this release-preparation PR.\n\n## Contributor checklist\n\n- Purpose: Prepare the SGLang-Omni 0.3.0 package version and update every current user-facing pinned installation path.\n- Reviewed the final diff: yes\n- Checks: `uvx pre-commit run --files README.md docs/get_started/installation.md docs/get_started/quickstart.md docs/index.rst sglang_omni/__init__.py` \u2014 passed; isolated wheel and source build \u2014 passed; `twine check --strict` \u2014 passed; wheel metadata reports SGLang-Omni 0.3.0, SGLang 1.0.0, and FlashInfer 0.7.4.\n- Untested: GPU installation and serving qualification from the eventual merge commit.\n- Performance: not applicable\n"
+      }
+    ],
+    "ignored_rule_ids": [
+      "CONTRIBUTOR_CHECKLIST"
+    ],
+    "include_paths": [],
+    "source": "https://github.com/sgl-project/sglang-omni/pull/5292"
+  }
+]
