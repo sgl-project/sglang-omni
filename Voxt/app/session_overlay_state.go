@@ -38,6 +38,7 @@ type sessionOverlayActions interface {
 	switchSession(id int)
 	newSession()
 	deleteSession(id int)
+	askClearSessions()
 	renameSession(id int)
 	nameSession(id int, name string)
 	noticeAction(action string)
