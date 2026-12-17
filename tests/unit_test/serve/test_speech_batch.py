@@ -298,6 +298,31 @@ def test_supported_speech_fields_refuse_batch_envelope_fields(
     assert client_impl.requests == []
 
 
+@pytest.mark.parametrize(
+    ("fields", "param"),
+    [
+        ({"stream": True}, "stream"),
+        ({"stream_format": "sse"}, "stream_format"),
+        ({"stream": False, "stream_format": "sse"}, "stream_format"),
+        ({"stream": True, "stream_format": "sse"}, "stream"),
+    ],
+)
+def test_batch_speech_rejects_streaming_defaults_before_item_work(
+    fields: dict[str, str | bool], param: str
+) -> None:
+    client_impl = RecordingBatchSpeechClient()
+    client = TestClient(create_app(client_impl, model_name="tts"))
+
+    response = client.post(
+        "/v1/audio/speech/batch",
+        json={**fields, "items": [{"input": "one"}, {"input": "two"}]},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == param
+    assert client_impl.requests == []
+
+
 def test_batch_speech_rejects_invalid_envelope_before_item_work() -> None:
     client_impl = RecordingBatchSpeechClient()
     client = TestClient(
