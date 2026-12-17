@@ -389,6 +389,13 @@ def test_incremental_codec_capture_preserves_gc_and_headroom(
     """CUDA capture must keep finalizers out and restore GC even on a post-capture memory failure."""
     captures: list[tuple[bool, bool]] = []
     runner = make_capture_runner(monkeypatch, captures, batch_sizes=(1, 2))
+    events = Mock()
+    runner.device_module.Stream = Mock(
+        return_value=Mock(synchronize=events.synchronize)
+    )
+    runner.device_module.empty_cache = events.empty_cache
+    events.capture.side_effect = runner.graph_backend.capture
+    runner.graph_backend.capture = events.capture
     monkeypatch.setattr(
         incremental_codec_cuda_graph,
         "current_platform",
@@ -410,6 +417,9 @@ def test_incremental_codec_capture_preserves_gc_and_headroom(
         assert not runner.graphs
     else:
         assert captures == [expected, expected]
+        warmup = ["synchronize", "empty_cache"] if cuda else ["synchronize"]
+        per_shape = [*warmup, "capture", "synchronize", "empty_cache"]
+        assert [event[0] for event in events.mock_calls] == per_shape * 2
         assert set(runner.available_batch_sizes(8)) == {1, 2}
 
 
@@ -556,7 +566,7 @@ def test_incremental_codec_warmup_shares_one_gc_freeze(
     was_enabled = gc.isenabled()
     if cancel_last:
         # note (swsqy): ordinary capture errors trigger rollback. Cancellation must also unwind the shared GC guard.
-        runners[-1].device_module.empty_cache = Mock(side_effect=CancelledError)
+        runners[-1].device_module.empty_cache = Mock(side_effect=[None, CancelledError])
         with pytest.raises(CancelledError):
             scheduler.warmup_now()
     else:

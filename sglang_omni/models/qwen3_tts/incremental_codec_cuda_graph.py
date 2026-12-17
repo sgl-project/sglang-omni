@@ -355,7 +355,7 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                 pass
             capture_stream.wait_stream(current_stream)
             try:
-                # note (swsqy): CUDA warmup already synchronized this stream and the caller clears the cache after capture.
+                # note (swsqy): CUDA warmup already synchronized the stream and released unused allocator blocks.
                 with (
                     torch.inference_mode(),
                     self.graph_backend.capture(
@@ -418,6 +418,11 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
                 )
         capture_stream.synchronize()
         del resources.keepalives[1:]
+        if current_platform.is_cuda():
+            # note (swsqy): cached warmup blocks would compete with the private graph pool for free VRAM.
+            self.device_module.empty_cache()
+        else:
+            pass
 
     def decode_captured(
         self,
