@@ -289,7 +289,7 @@ class ThinkerAdapter(ARSessionAdapter):
         else:
             return list(
                 self.tokenizer.encode(
-                    f"<|im_start|>{role}\n{sanitized}<|im_end|>\n",
+                    f"[{role}] {sanitized}\n",
                     add_special_tokens=False,
                     split_special_tokens=True,
                 )

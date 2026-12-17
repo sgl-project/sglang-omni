@@ -123,7 +123,7 @@ def test_thinker_control_injects_system_text_with_and_without_delegate_tokens() 
     adapter_without, state_without = make_thinker_adapter(with_delegate=False)
     adapter_without.control(IDENTITY, event)
     decoded_plain = "".join(chr(t) for t in state_without.backend_token_ids)
-    assert decoded_plain == "<|im_start|>system\nTask done<|im_end|>\n"
+    assert decoded_plain == "[system] Task done\n"
     state_without.speech_detector.reset.assert_called_once()
 
 
@@ -139,7 +139,7 @@ def test_thinker_control_handles_configure_instructions_update() -> None:
     )
     adapter.control(IDENTITY, event)
     decoded = "".join(chr(t) for t in state.backend_token_ids)
-    assert decoded == "<|im_start|>system\nBe concise.<|im_end|>\n"
+    assert decoded == "[system] Be concise.\n"
 
 
 @pytest.mark.asyncio
