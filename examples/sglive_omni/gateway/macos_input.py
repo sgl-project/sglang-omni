@@ -59,7 +59,7 @@ EVENT_MASK = sum(
         Q.kCGEventScrollWheel,
     )
 )
-MARKER = int.from_bytes(b"SGLide", "big")
+MARKER = int.from_bytes(b"SGLive", "big")
 
 
 def post(event: Q.CGEventRef) -> None:

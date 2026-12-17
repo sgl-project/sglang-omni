@@ -1,6 +1,6 @@
-# SGLide-Omni: Voice Computer Use
+# SGLive-Omni: Voice Computer Use
 
-SGLide-Omni is a voice computer-use agent built as a cascade on SGLang-Omni. You speak; the agent looks at the screen
+SGLive-Omni is a voice computer-use agent built as a cascade on SGLang-Omni. You speak; the agent looks at the screen
 and operates an isolated browser or the real macOS or Windows desktop. You can change the request mid-task or stop it by voice
 at any time, because the gateway keeps listening while the agent acts.
 
@@ -13,7 +13,7 @@ Each stage is a separate OpenAI-compatible endpoint, so any stage can be swapped
 | Act (screenshot executor) | `VISION_MODEL`: any OpenAI-compatible vision model, or a `claude-*` model | your choice | `/v1/chat/completions` or the Anthropic API |
 | Optional full-duplex front | MiniCPM-o 4.5 | SGLang-Omni | `/v1/realtime` |
 
-The code is in [`examples/sglide_omni`](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglide_omni).
+The code is in [`examples/sglive_omni`](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive_omni).
 
 ## Serve the models
 
@@ -24,7 +24,7 @@ sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902 --
 python -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --host 127.0.0.1 --port 28903 --mem-fraction-static 0.44
 ```
 
-Both fit on one H200 next to each other. `examples/sglide_omni/scripts/serve_models.sh` starts the same two services
+Both fit on one H200 next to each other. `examples/sglive_omni/scripts/serve_models.sh` starts the same two services
 plus the MiniCPM-o front on an 8-GPU box. If the models run on another machine, forward the ports to the machine whose
 screen should be operated:
 
@@ -37,7 +37,7 @@ ssh -N -L 28902:127.0.0.1:28902 -L 28903:127.0.0.1:28903 <gpu-box>
 On the machine whose screen should be operated:
 
 ```bash
-cd examples/sglide_omni
+cd examples/sglive_omni
 pip install playwright httpx fastapi "uvicorn[standard]" websockets pillow anthropic
 playwright install chromium
 python -m uvicorn gateway.server:app --port 8900
@@ -54,7 +54,7 @@ point it elsewhere.
 
 With the gateway dependencies installed, set `DESKTOP=1` to operate real applications. The gateway selects macOS or Windows automatically. Use one local client on a dedicated account. Only use model endpoints you trust with screenshots, control labels and speech. The optional realtime endpoint also receives screen frames.
 
-On macOS 14 or later, grant Accessibility, Screen & System Audio Recording and Input Monitoring to the terminal or app launching the gateway. Restart it and run the following from `examples/sglide_omni`.
+On macOS 14 or later, grant Accessibility, Screen & System Audio Recording and Input Monitoring to the terminal or app launching the gateway. Restart it and run the following from `examples/sglive_omni`.
 
 ```bash
 pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-ScreenCaptureKit
@@ -98,5 +98,5 @@ With a Claude executor on the desktop, end of speech to first action is 1.5 to 1
 
 Not verified: a live microphone in a room (every number above uses recorded or synthesized speech), and the desktop
 confirmation and physical-input stop on real risky actions. Details and the full model bench are in
-`examples/sglide_omni/docs/RESULTS.md`; the SGLang-Omni features this example works around are in
-`examples/sglide_omni/docs/GAPS.md`.
+`examples/sglive_omni/docs/RESULTS.md`; the SGLang-Omni features this example works around are in
+`examples/sglive_omni/docs/GAPS.md`.

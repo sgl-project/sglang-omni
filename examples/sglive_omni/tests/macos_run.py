@@ -15,7 +15,7 @@ from gateway.executor import MACOS, STYLE, Executor, Tabs
 from gateway.macos import DesktopPage, InputMonitor, front_app
 from PIL import Image
 
-TITLE = "SGLide local desktop test"
+TITLE = "SGLive local desktop test"
 
 
 def fixture() -> None:

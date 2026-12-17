@@ -1,4 +1,4 @@
-# SGLide-Omni
+# SGLive-Omni
 
 Talk to your computer: you speak, an agent looks at the screen and operates a browser or the real macOS or Windows desktop, and
 you can change your mind or stop it at any time by voice. Speech recognition, intent routing and the optional
