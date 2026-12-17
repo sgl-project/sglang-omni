@@ -249,3 +249,26 @@ def test_an_avatar_number_or_name_out_of_its_range_is_refused_on_both_protocols(
         SessionSettings.from_request(
             OmniRequest(None, params={"avatar": avatar}), settings
         )
+
+
+@pytest.mark.parametrize("setting", ["portrait", "background"])
+def test_a_portrait_or_background_no_port_offers_is_an_invalid_request(
+    setting,
+) -> None:
+    """A name the stage was not started with is the client's mistake, refused before the Session opens."""
+    port = PluginPort(
+        "video", "jpeg_frame", {"portraits": ["maria"], "backgrounds": ["office"]}
+    )
+    capabilities = Capabilities(
+        avatar_settings=("portrait", "background"), plugin_output_ports=(port,)
+    )
+    offered = {"portrait": "maria", "background": "office"}
+    negotiation(capabilities).negotiate({}, "CREATED", {"sglang": {"avatar": offered}})
+    with pytest.raises(ProtocolError) as refused:
+        negotiation(capabilities).negotiate(
+            {}, "CREATED", {"sglang": {"avatar": {**offered, setting: "beach"}}}
+        )
+    assert (refused.value.code, refused.value.param) == (
+        "invalid_request",
+        f"session.sglang.avatar.{setting}",
+    )

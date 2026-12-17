@@ -13,6 +13,11 @@ from typing_extensions import TypedDict
 AvatarSetting = Literal[
     "image", "prompt", "seed", "portrait", "background", "guidance", "noise"
 ]
+# Note (Junnan Li): A stage lists the names a Session may pick a portrait or a background by under these keys of its plugin port's params.
+AVATAR_NAME_LISTS: dict[AvatarSetting, str] = {
+    "portrait": "portraits",
+    "background": "backgrounds",
+}
 AvatarNumber = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
@@ -112,6 +117,7 @@ def params_without_avatar_image(params: dict[str, object]) -> dict[str, object]:
 
 __all__ = [
     "AVATAR_IMAGE_FORMATS",
+    "AVATAR_NAME_LISTS",
     "AvatarGuidance",
     "AvatarNoise",
     "AvatarNumber",

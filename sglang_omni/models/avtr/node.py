@@ -12,7 +12,7 @@ from safetensors import safe_open
 from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.models.speech_video_common.formats import jpeg_frame_port
 from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
-from sglang_omni.proto.avatar import AvatarSetting
+from sglang_omni.proto.avatar import AVATAR_NAME_LISTS, AvatarSetting
 from sglang_omni.proto.streams import (
     PCM16,
     SESSION_INPUT_SAMPLE_RATE_HZ,
@@ -148,7 +148,10 @@ class AvtrStageConfig(ChunkRendererStageConfig):
             + listening_chunk_ms,
             avatar_settings=avatar_settings_for(portraits, backgrounds),
         )
-        choices = {"portraits": sorted(portraits), "backgrounds": sorted(backgrounds)}
+        choices = {
+            AVATAR_NAME_LISTS["portrait"]: sorted(portraits),
+            AVATAR_NAME_LISTS["background"]: sorted(backgrounds),
+        }
         return SessionPorts(
             input=(AudioPort(PCM16, SESSION_INPUT_SAMPLE_RATE_HZ),),
             output=None,
