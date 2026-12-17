@@ -182,7 +182,7 @@ func buildTryCardViewState(translator *i18n.Translator, input tryCardStateInput)
 	}
 	raw := strings.TrimSpace(snapshot.Raw)
 	if raw != "" && raw != strings.TrimSpace(snapshot.Result) {
-		ended.Raw, ended.RawTitle = raw, translator.T("As recognised")
+		ended.Raw, ended.RawTitle = raw, translator.T("As recognized")
 		if snapshot.Kind == store.KindRewrite {
 			ended.RawTitle = translator.T("Your instruction")
 		}

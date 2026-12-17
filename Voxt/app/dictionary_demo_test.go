@@ -78,13 +78,13 @@ func TestDictionaryDemoActionControls(t *testing.T) {
 				t.Fatal("scan dialog stayed open")
 			}
 		}},
-		{name: "notes tab", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "Personal dictionary", click: true}}, check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "notes tab", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "Word rules", click: true}}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.dictionaryUI.tab != dictNotesTab {
 				t.Fatal("personal dictionary tab did not open")
 			}
 		}},
 		{name: "notes off", fixture: "en/dictionary-notes-populated", steps: historySteps("Add to the language model prompt"), want: []string{"setDictionaryNotesOff true"}},
-		{name: "notes edit and blur", fixture: "en/dictionary-notes-empty", steps: []historyDemoStep{{label: "Personal dictionary in Markdown", text: "Roth"}, {label: "Search personal dictionary", click: true}}, want: []string{"autosaveDictionaryNotes true true", "saveNotes"}},
+		{name: "notes edit and blur", fixture: "en/dictionary-notes-empty", steps: []historyDemoStep{{label: "Word rules editor", text: "Roth"}, {label: "Search word rules", click: true}}, want: []string{"autosaveDictionaryNotes true true", "saveNotes"}},
 		{name: "settings done", fixture: "en/dictionary-normal", steps: historySteps("Dictionary settings", "Done"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.dictionaryUI.settingsOpen {
 				t.Fatal("settings stayed open")

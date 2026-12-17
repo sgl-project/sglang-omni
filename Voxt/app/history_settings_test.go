@@ -67,7 +67,7 @@ func TestHistorySettingsDialog(t *testing.T) {
 	seedAged(t, a, 1, 2)
 	openHistSettings(t, a, tt)
 	for _, s := range []string{"History settings", "Recordings", "Saved recordings", "2 recordings · 22 B",
-		"Export recordings", "Automatic clean-up", "Clean up automatically", "Keep entries for", "3 months", "Keep at most", "No limit"} {
+		"Export recordings", "Automatic cleanup", "Clean up automatically", "Keep entries for", "3 months", "Keep at most", "No limit"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
 		}

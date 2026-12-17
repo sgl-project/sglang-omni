@@ -262,13 +262,13 @@ func buildHistoryRetryViewState(translator *i18n.Translator, entry store.Entry, 
 	}
 	if state.Active {
 		state.Stage = string(retry.stage)
-		state.StageText = translator.T("Recognising…")
+		state.StageText = translator.T("Recognizing…")
 		if retry.stage == "composing" {
 			state.StageText = translator.T("Cleaning up…")
 		}
 	}
 	if !wanted {
-		state.Tooltip = translator.T("Recognise the recording again. Nothing is inserted.")
+		state.Tooltip = translator.T("Recognize the recording again. Nothing is inserted.")
 	}
 	return state
 }
@@ -344,7 +344,7 @@ func buildHistoryDetailViewState(translator *i18n.Translator, input historyDetai
 	if entry.Kind == store.KindRewrite && entry.PromptText != "" {
 		addTextBlock("hist-typed", translator.T("Typed text"), translator.T("Copy typed text"), entry.TypedText)
 	} else {
-		addTextBlock("hist-raw", translator.T("Recognised text"), translator.T("Copy recognised text"), entry.RawText)
+		addTextBlock("hist-raw", translator.T("Recognized text"), translator.T("Copy recognized text"), entry.RawText)
 	}
 	appName := entry.AppName
 	if entry.URLHost != "" {
@@ -360,7 +360,7 @@ func buildHistoryDetailViewState(translator *i18n.Translator, input historyDetai
 	details = append(details,
 		historyFact(translator.T("Delivery"), uitext.DeliveryLabelFor(translator, entry)),
 		historyFact(translator.T("Speech recognition"), input.ASRModel),
-		historyFact(translator.T("Sound optimisation"), uitext.SoundTextFor(translator, entry)),
+		historyFact(translator.T("Sound optimization"), uitext.SoundTextFor(translator, entry)),
 		historyFact(translator.T("Language model"), input.LLMModel),
 		historyFact(translator.T("App rule"), uitext.RuleTextFor(translator, entry)),
 	)

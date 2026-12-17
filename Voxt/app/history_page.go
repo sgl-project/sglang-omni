@@ -208,7 +208,7 @@ func entryStatus(c *ui.Context, state *historyRowViewState, actions historyActio
 		})
 	case state.Retry.Available && state.Retry.Wanted:
 		button := ui.ButtonBase(c.Key("hist-retry-chip")).Padding(px(t, 1), px(t, 6)).Radius(px(t, 4)).Gap(px(t, 3)).AlignItems(ui.Center).Shrink(0).
-			Label(i18n.T("Retry")).Tooltip(i18n.T("Recognise the recording again")).Disabled(state.Retry.Disabled)
+			Label(i18n.T("Retry")).Tooltip(i18n.T("Recognize the recording again")).Disabled(state.Retry.Disabled)
 		background := colors.Hover
 		if button.Hovered() && !state.Retry.Disabled {
 			background = colors.Pressed

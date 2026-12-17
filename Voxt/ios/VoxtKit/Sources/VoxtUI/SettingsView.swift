@@ -44,7 +44,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.keyboard")
             }
             Section {
-                Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
+                Text(L("With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognize it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -204,7 +204,7 @@ struct SpeechSettings: View {
                 Section {
                     Toggle(L("Only on this iPhone"), isOn: speech.requireOffline)
                 } footer: {
-                    Text(L("Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version."))
+                    Text(L("Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognize offline then fails instead. Voxt's own speech models on the iPhone come in a later version."))
                 }
             case .remote:
                 Section {
@@ -306,7 +306,7 @@ struct FeatureSettingsView: View {
             Section {
                 Toggle(L("Clean up speech"), isOn: $feature.cleanup)
                 if structure {
-                    Toggle(L("Lists and paragraphs"), isOn: $feature.structure)
+                    Toggle(L("Smart formatting"), isOn: $feature.structure)
                         .disabled(!feature.cleanup)
                 }
             } footer: {

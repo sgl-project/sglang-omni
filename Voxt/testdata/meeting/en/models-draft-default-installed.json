@@ -349,7 +349,7 @@
           "default": false,
           "installed": false,
           "size_text": "Built-in",
-          "languages": "The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)",
+          "languages": "The languages of macOS dictation that this Mac recognizes on device (System Settings → Keyboard → Dictation)",
           "actions": [
             {
               "kind": "hide",

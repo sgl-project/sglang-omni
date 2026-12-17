@@ -260,7 +260,7 @@ func TestPowerSavingRow(t *testing.T) {
 		installed(aneWarm{ready: true})(c)
 		c.Features.Meeting.PowerSaving = true
 	}
-	if r := row(on); !r.On || !r.ModelLocked || !strings.HasPrefix(r.LockNote, "Using 2B.") || r.Status != "Meetings are recognised on the Neural Engine." {
+	if r := row(on); !r.On || !r.ModelLocked || !strings.HasPrefix(r.LockNote, "Using 2B.") || r.Status != "Meetings are recognized on the Neural Engine." {
 		t.Errorf("ready, on: %+v", r)
 	}
 	if r := row(func(c *settingsExperimentalStateInput) { on(c); c.MeetingActive = true }); !r.Locked || !strings.Contains(r.Status, "current meeting ends") {

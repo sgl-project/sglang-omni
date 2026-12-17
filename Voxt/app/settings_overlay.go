@@ -48,12 +48,12 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 			ui.Text(c, text).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).Font("monospace").Width(px(t, 40)).Shrink(0).SingleLine()
 		})
 	}
-	settingRow(c, "ov-colors", i18n.T("Colours"), i18n.T("As Appearance: light or dark with the app's theme. Light: a white face with blue accents. Dark: Voxt's dark face."), func() {
-		if ui.Segmented(c.Key("ov-colors-seg"), &local.colors, state.ColorsOptions...).Label(i18n.T("Colours")).Changed() {
+	settingRow(c, "ov-colors", i18n.T("Colors"), i18n.T("As Appearance: light or dark with the app's theme. Light: a white face with blue accents. Dark: Voxt's dark face."), func() {
+		if ui.Segmented(c.Key("ov-colors-seg"), &local.colors, state.ColorsOptions...).Label(i18n.T("Colors")).Changed() {
 			actions.overlayEdited()
 		}
 	})
-	settingRow(c, "ov-position", i18n.T("Position"), i18n.T("On the display under the pointer, centred."), func() {
+	settingRow(c, "ov-position", i18n.T("Position"), i18n.T("On the display under the pointer, centered."), func() {
 		if ui.Segmented(c.Key("ov-position-seg"), &local.position, state.PositionOptions...).Label(i18n.T("Position")).Changed() {
 			actions.overlayEdited()
 		}

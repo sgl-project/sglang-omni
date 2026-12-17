@@ -52,9 +52,9 @@ func TestPrivacyNamesBothDataPaths(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	openPrivacy(t, a, tt)
 	for _, want := range []string{
-		"Your recordings are recognised on this Mac",
+		"Your recordings are recognized on this Mac",
 		"its recordings go to that service",
-		"text Voxt recognised",
+		"text Voxt recognized",
 		"text you selected or typed",
 		"meeting transcripts",
 		"your speech context",

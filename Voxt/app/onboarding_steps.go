@@ -32,7 +32,7 @@ func obWelcomeStep(c *ui.Context, state onboardingWelcomeViewState, actions onbo
 		obLegacyCard(c, state.Legacy, actions)
 	}
 	obRow(c, "ob-p-local-models", modelsIcon, i18n.Platform("Your audio stays on this Mac", "Your audio stays on this PC"),
-		i18n.Platform("Speech is recognised on this Mac unless you choose a remote speech service. Text goes only to the language model you set up. Voxt has no server of its own, no account and no analytics.", "Speech is recognised on this PC unless you choose a remote speech service. Text goes only to the language model you set up. Voxt has no server of its own, no account and no analytics."))
+		i18n.Platform("Speech is recognized on this Mac unless you choose a remote speech service. Text goes only to the language model you set up. Voxt has no server of its own, no account and no analytics.", "Speech is recognized on this PC unless you choose a remote speech service. Text goes only to the language model you set up. Voxt has no server of its own, no account and no analytics."))
 	obRow(c, "ob-p-local", icons.Database, i18n.Platform("History stays on this Mac", "History stays on this PC"),
 		i18n.Platform("Results, and their recordings if you choose, are kept only on this Mac. You can turn this off in Settings → Privacy.", "Results, and their recordings if you choose, are kept only on this PC. You can turn this off in Settings → Privacy."))
 	obRow(c, "ob-p-urls", appEnhancementIcon, i18n.T("Browser addresses only choose which rules apply"),

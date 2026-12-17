@@ -70,7 +70,7 @@ func ModelErrorTextFor(translator *i18n.Translator, err error) (msg, more string
 		return translator.T("Voxt does not have Speech Recognition access. Allow it in Settings → Permissions."), more
 	}
 	if errors.Is(err, dictation.ErrNoLanguage) {
-		return translator.T("macOS cannot recognise your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model."), more
+		return translator.T("macOS cannot recognize your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model."), more
 	}
 	var ae *asr.Error
 	if errors.As(err, &ae) {

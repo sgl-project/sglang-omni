@@ -172,12 +172,12 @@ func meetingOverlayFinishingText(translator *i18n.Translator, snapshot meeting.S
 	message := translator.T("Finishing the meeting…")
 	switch snapshot.Stage {
 	case meeting.StageTranscribing:
-		message = translator.T("Finalising")
+		message = translator.T("Finalizing")
 		if snapshot.Progress > 0 {
 			message += fmt.Sprintf(" %.0f%%", snapshot.Progress*100)
 		}
 	case meeting.StageSummary:
-		message = translator.T("Summarising…")
+		message = translator.T("Summarizing…")
 	}
 	return message
 }

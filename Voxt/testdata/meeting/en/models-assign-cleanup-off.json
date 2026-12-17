@@ -324,7 +324,7 @@
           "default": false,
           "installed": false,
           "size_text": "Built-in",
-          "languages": "The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)",
+          "languages": "The languages of macOS dictation that this Mac recognizes on device (System Settings → Keyboard → Dictation)",
           "actions": [
             {
               "kind": "hide",
@@ -438,10 +438,10 @@
       "rows": [
         {
           "key": "transcribe",
-          "title": "Transcribe clean-up",
-          "label": "Apply model to Transcribe clean-up",
+          "title": "Transcribe cleanup",
+          "label": "Apply model to Transcribe cleanup",
           "current": "Current: Automatic (now: Fixture language model)",
-          "note": "Clean-up is off. This model will be used when you turn it on."
+          "note": "Cleanup is off. This model will be used when you turn it on."
         },
         {
           "key": "translate",

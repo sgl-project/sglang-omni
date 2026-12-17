@@ -86,7 +86,7 @@ func TestSettingsTransferReview(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.applyLocale()
 	state := a.transferViewState()
-	if state == nil || !slices.ContainsFunc(state.Sections, func(s transferToggleView) bool { return s.Title == "个人词典" }) {
+	if state == nil || !slices.ContainsFunc(state.Sections, func(s transferToggleView) bool { return s.Title == "词典与校对规则" }) {
 		t.Fatal("the selection did not refresh after a language change")
 	}
 }

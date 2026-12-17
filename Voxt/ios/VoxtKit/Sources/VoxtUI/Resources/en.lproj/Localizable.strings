@@ -1,6 +1,6 @@
 /* VoxtUI's strings: the key is the English message (L in Support/Strings.swift). */
 "Use the dictionary" = "Use the dictionary";
-"Notes" = "Notes";
+"Word rules" = "Word rules";
 "Who you are, the names and words you use: the language model reads these with every request." = "Who you are, the names and words you use: the language model reads these with every request.";
 "Term, as it must be written" = "Term, as it must be written";
 "Heard as (comma-separated, optional)" = "Heard as (comma-separated, optional)";
@@ -23,11 +23,11 @@
 "Delete all" = "Delete all";
 "Copy" = "Copy";
 "Share" = "Share";
-"Kept as recognised" = "Kept as recognised";
+"Kept as recognized" = "Kept as recognized";
 "Text to rewrite" = "Text to rewrite";
 "Text to translate" = "Text to translate";
 "Instruction" = "Instruction";
-"What was recognised" = "What was recognised";
+"What was recognized" = "What was recognized";
 "Feature" = "Feature";
 "Date" = "Date";
 "Duration" = "Duration";
@@ -45,7 +45,7 @@
 "App language" = "App language";
 "Main language" = "Main language";
 "Other languages I speak" = "Other languages I speak";
-"With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain." = "With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognise it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain.";
+"With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognize it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain." = "With \"Only on this iPhone\" on, your speech stays on this device; turning it off lets Apple's servers help recognize it, and a remote speech model sends audio to that service. Text goes only to the language model you set up; API keys stay in this iPhone's Keychain.";
 "Service" = "Service";
 "API address, https://…/v1" = "API address, https://…/v1";
 "Model" = "Model";
@@ -64,12 +64,12 @@
 "On this iPhone" = "On this iPhone";
 "Remote speech service" = "Remote speech service";
 "Only on this iPhone" = "Only on this iPhone";
-"Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version." = "Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognise offline then fails instead. Voxt's own speech models on the iPhone come in a later version.";
+"Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognize offline then fails instead. Voxt's own speech models on the iPhone come in a later version." = "Uses Apple's speech recognition. With \"Only on this iPhone\" the audio never leaves the device; a language the iPhone cannot recognize offline then fails instead. Voxt's own speech models on the iPhone come in a later version.";
 "Address, default https://api.openai.com/v1" = "Address, default https://api.openai.com/v1";
 "Model, default gpt-4o-mini-transcribe" = "Model, default gpt-4o-mini-transcribe";
 "App ID (optional)" = "App ID (optional)";
 "Clean up speech" = "Clean up speech";
-"Lists and paragraphs" = "Lists and paragraphs";
+"Smart formatting" = "Smart formatting";
 "The language model removes fillers and false starts and fixes punctuation, without changing what you said." = "The language model removes fillers and false starts and fixes punctuation, without changing what you said.";
 "Translate into" = "Translate into";
 "Your rules" = "Your rules";
@@ -79,7 +79,7 @@
 "Another recording is already in progress." = "Another recording is already in progress.";
 "Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition." = "Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition.";
 "No speech was heard." = "No speech was heard.";
-"This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.";
+"This iPhone cannot recognize %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model." = "This iPhone cannot recognize %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.";
 "Speech recognition failed: %@" = "Speech recognition failed: %@";
 "The language model failed: %@" = "The language model failed: %@";
 "Check Settings → Language models: %@" = "Check Settings → Language models: %@";
@@ -104,11 +104,11 @@
 "Translate text" = "Translate text";
 "New conversation" = "New conversation";
 "Listening… tap to stop" = "Listening… tap to stop";
-"Recognising speech…" = "Recognising speech…";
+"Recognizing speech…" = "Recognizing speech…";
 "Asking the language model…" = "Asking the language model…";
 "Stop recording" = "Stop recording";
 "Start recording" = "Start recording";
-"Kept as recognised: %@" = "Kept as recognised: %@";
+"Kept as recognized: %@" = "Kept as recognized: %@";
 "Keyboard" = "Keyboard";
 "Voxt keyboard" = "Voxt keyboard";
 "Turn off" = "Turn off";

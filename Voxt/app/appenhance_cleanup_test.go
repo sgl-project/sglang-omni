@@ -21,13 +21,13 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 			a.navigate("/app-enhancement")
 			frames(tt)
 			global := a.settings.Get().Features.Transcribe.Enhance
-			defaultLabel := i18n.X("clean-up override", "Use default")
+			defaultLabel := i18n.X("cleanup override", "Use default")
 			if !hasExact(tt, defaultLabel) {
 				t.Fatalf("existing group does not follow the global setting: %q", tt.Texts())
 			}
 			choose := func(index int, want appctx.Cleanup) {
 				t.Helper()
-				clickControl(t, tt, i18n.T("Transcribe clean-up"))
+				clickControl(t, tt, i18n.T("Transcribe cleanup"))
 				for _, option := range []string{defaultLabel, i18n.T("On"), i18n.T("Off")} {
 					if !hasExact(tt, option) {
 						t.Fatalf("missing clean-up choice %q: %q", option, tt.Texts())
@@ -56,7 +56,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 
 			// Removing Transcribe hides its override without erasing it.
 			click(t, tt, i18n.T("Use the group for %s", i18n.T("Transcribe")))
-			if hasExact(tt, i18n.T("Transcribe clean-up")) {
+			if hasExact(tt, i18n.T("Transcribe cleanup")) {
 				t.Fatal("clean-up shown for a group that excludes Transcribe")
 			}
 			if g, _ := storedRules(t, a).Group("g-chat"); g.Features.Transcribe || g.TranscribeCleanup != appctx.CleanupOff {

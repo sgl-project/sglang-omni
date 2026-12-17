@@ -23,7 +23,7 @@
       false
     ],
     "title": "Models",
-    "subtitle": "Voxt recognises speech with a model on this Mac and cleans up, translates and rewrites with a language model you set up. The model below is the best start, with others in Settings → Speech models.",
+    "subtitle": "Voxt recognizes speech with a model on this Mac and cleans up, translates and rewrites with a language model you set up. The model below is the best start, with others in Settings → Speech models.",
     "recording": false,
     "models": {
       "reuse_shown": false,

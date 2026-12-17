@@ -51,8 +51,8 @@ func TestOverlayStyleSettings(t *testing.T) {
 	if _, ok := tt.Find("Preview of the overlay"); !ok {
 		t.Error("no preview")
 	}
-	scrollSettingsToText(tt, "Top centre")
-	click(t, tt, "Top centre")
+	scrollSettingsToText(tt, "Top center")
+	click(t, tt, "Top center")
 	if o := a.settings.Get().Overlay; o.Position != "top" || o.Opacity != settings.DefaultOpacity || o.Margin != 96 || o.ShowTime {
 		t.Fatalf("top: %+v", o)
 	}

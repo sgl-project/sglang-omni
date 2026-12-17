@@ -87,7 +87,7 @@ func TestDictionaryAddEditDelete(t *testing.T) {
 	}
 	click(t, tt, "Term as written")
 	tt.Type("VoxtNew")
-	click(t, tt, "Aliases of the term")
+	click(t, tt, "Heard as for the term")
 	tt.Type("aura link，奥拉林克, aura link")
 	click(t, tt, "Save")
 	ts := terms(t, a)
@@ -378,10 +378,10 @@ func TestDictionaryNotes(t *testing.T) {
 		t.Errorf("the view still has its own example or pointer to one: %q", firstTexts(tt))
 	}
 	notes := reporterNotes(t)
-	click(t, tt, "Personal dictionary in Markdown")
+	click(t, tt, "Word rules editor")
 	tt.Type(notes)
 	frames(tt)
-	click(t, tt, "Search personal dictionary") // the field loses the focus: saved
+	click(t, tt, "Search word rules") // the field loses the focus: saved
 	d := a.lib.settings.Get().Dictionary
 	if d.Notes != notes || d.NotesOff {
 		t.Fatalf("saved %+v", d)
@@ -423,7 +423,7 @@ func TestDictionaryNotes(t *testing.T) {
 		t.Errorf("the long table is cut")
 	}
 	i18n.SetLocale("zh-Hans")
-	for _, want := range []string{"个人词典", "加到语言模型的提示词里"} {
+	for _, want := range []string{"校对规则", "加到语言模型的提示词里"} {
 		if !has(tt, want) {
 			t.Errorf("no %q in %q", want, firstTexts(tt))
 		}

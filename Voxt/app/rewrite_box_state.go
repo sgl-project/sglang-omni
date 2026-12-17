@@ -25,7 +25,7 @@ func (a *app) boxVoiceLine() string {
 		case a.sess.State == session.Recording, a.sess.State == session.Recognizing && a.sess.Partial != "":
 			return a.sess.Partial // the live text stays while the last of it is recognised (VX-141)
 		case a.sess.State == session.Recognizing:
-			return i18n.T("Recognising…")
+			return i18n.T("Recognizing…")
 		case a.sess.Spoken != "":
 			return a.sess.Spoken // the model works: what it was asked stays
 		}

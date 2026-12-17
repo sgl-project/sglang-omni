@@ -140,7 +140,7 @@ func TestTranscribePageRenders(t *testing.T) {
 		"Transcribe", "Shortcuts", "Right ⌥", "Tap", "Double tap", "Long press", "Add a shortcut",
 		"Paste the last result", "⌃⌥V",
 		"Models", "No speech model is installed. Install one to transcribe.", "Open Speech models",
-		"Clean-up", "Clean up with a language model", "Add a prompt to translate or reformat what you said.", "Basic clean-up", "Structure",
+		"Cleanup", "Clean up with a language model", "Add a prompt to translate or reformat what you said.", "Basic cleanup", "Smart formatting",
 		"Your rules", "characters",
 		"Try it", "Start",
 	} {
@@ -181,7 +181,7 @@ func TestTranscribeServicesAndSwitches(t *testing.T) {
 	}
 
 	// The switches write back; with Enhance off the layers are greyed.
-	clickSwitch(t, tt, "Structure")
+	clickSwitch(t, tt, "Smart formatting")
 	if !a.lib.settings.Get().Features.Transcribe.Structure {
 		t.Error("structure not saved")
 	}
@@ -192,7 +192,7 @@ func TestTranscribeServicesAndSwitches(t *testing.T) {
 	if !has(tt, "Add a prompt to translate or reformat what you said.") {
 		t.Error("capability guidance disappeared when clean-up was off")
 	}
-	clickSwitch(t, tt, "Basic clean-up")
+	clickSwitch(t, tt, "Basic cleanup")
 	if !a.lib.settings.Get().Features.Transcribe.Cleanup {
 		t.Error("clean-up changed while disabled")
 	}
@@ -499,8 +499,8 @@ func TestTranscribeTry(t *testing.T) {
 		t.Errorf("composing: %q", tt.Texts())
 	}
 	a.sessionChanged(trySnapshot(a, session.Done))
-	for _, s := range []string{"The meeting moves to Thursday at four.", "As recognised", "um so the meeting moves to Thursday at three, no, at four",
-		"Recording 3.2 s · Recognition 0.8 s · Clean-up 1.1 s · Total 5.3 s · Doubao (Volcengine), DeepSeek", "Try again"} {
+	for _, s := range []string{"The meeting moves to Thursday at four.", "As recognized", "um so the meeting moves to Thursday at three, no, at four",
+		"Recording 3.2 s · Recognition 0.8 s · Cleanup 1.1 s · Total 5.3 s · Doubao (Volcengine), DeepSeek", "Try again"} {
 		if !has(tt, s) {
 			t.Errorf("done: no %q in %q", s, tt.Texts())
 		}

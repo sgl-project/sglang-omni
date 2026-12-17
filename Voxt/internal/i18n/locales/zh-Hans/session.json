@@ -7,7 +7,7 @@
   "History is off, so sessions end when Voxt quits.": "历史已关闭，退出 Voxt 后会话不保留。",
   "Insert into %s": "插入到 %s",
   "Insert into %s (R)": "插入到 %s（R）",
-  "Insert the recognised text without waiting for the language model": "不等语言模型，直接插入识别原文",
+  "Insert the recognized text without waiting for the language model": "不等语言模型，直接插入识别原文",
   "Near the upload size limit: Voxt will send the recording in pieces": "快到上传大小上限：Voxt 会分段发送录音",
   "Not answered again (%s): %s": "没有重新回答（%s）：%s",
   "Not inserted. Copied: press ⌘V to paste.": "没有插入，已复制，按 ⌘V 粘贴",
@@ -20,9 +20,9 @@
   "Saved to Notes": "已存到笔记",
   "Text": "文字",
   "The instruction could not be polished, so it was sent as heard.": "指令润色失败，已按识别原文发送。",
-  "The language model did not answer in time, so the recognised text was saved to Notes.": "语言模型没有及时响应，已把识别原文存到笔记。",
+  "The language model did not answer in time, so the recognized text was saved to Notes.": "语言模型没有及时响应，已把识别原文存到笔记。",
   "The language model did not translate the text. Try again.": "语言模型没有翻译这段文字，请重试。",
-  "The language model failed, so the recognised text was saved to Notes.": "语言模型出错了，已把识别原文存到笔记。",
+  "The language model failed, so the recognized text was saved to Notes.": "语言模型出错了，已把识别原文存到笔记。",
   "the language model returned an empty answer": "语言模型没有返回内容",
   "The length limit stops the recording in %s": "%s 后到达时长上限，录音会停止",
   "Thinking level: %s": "思考强度：%s",
@@ -30,5 +30,5 @@
   "Thinking: %s": "思考：%s",
   "Transcription": "转录结果",
   "Translate into %s": "翻译成%s",
-  "Your ChatGPT plan has no usage left, so the recognised text was saved to Notes.": "ChatGPT 套餐的额度用完了，已把识别原文存到笔记。"
+  "Your ChatGPT plan has no usage left, so the recognized text was saved to Notes.": "ChatGPT 套餐的额度用完了，已把识别原文存到笔记。"
 }

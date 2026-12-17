@@ -9,7 +9,7 @@
     "pill": {
       "kind": "",
       "title": "Transcribe",
-      "working_label": "Recognising…",
+      "working_label": "Recognizing…",
       "live_text": "Switched the microphone to Fixture microphone. Recording continues.",
       "elapsed_text": "0:00",
       "levels": [

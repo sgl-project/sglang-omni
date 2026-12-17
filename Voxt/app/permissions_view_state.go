@@ -99,7 +99,7 @@ func permissionStatusText(translator *i18n.Translator, state permission.State) (
 	case permission.Denied:
 		return translator.T("Not allowed"), false
 	case permission.Restricted:
-		return translator.T("Restricted by your organisation"), false
+		return translator.T("Restricted by your organization"), false
 	case permission.NotDetermined:
 		return translator.T("Not asked yet"), false
 	default:

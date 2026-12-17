@@ -94,7 +94,7 @@
       "speech_recognition": {
         "permission_id": "speechRecognition",
         "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
-        "status": "Restricted by your organisation",
+        "status": "Restricted by your organization",
         "allowed": false,
         "known": true,
         "ask": false,

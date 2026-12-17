@@ -9,7 +9,7 @@
     "pill": {
       "kind": "translate",
       "title": "Translate",
-      "working_label": "Recognising…",
+      "working_label": "Recognizing…",
       "elapsed_text": "0:05",
       "levels": [
         0.35,

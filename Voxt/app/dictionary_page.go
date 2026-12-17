@@ -61,14 +61,14 @@ func dictionaryPage(c *ui.Context, state *dictionaryViewState, actions dictionar
 		Padding(0, px(t, sp6), px(t, sp6)).Gap(px(t, sp3)).Children(func() {
 		subtitle := i18n.T("Add the names and jargon you say, spelled as they should be written.")
 		if local.tab == dictNotesTab {
-			subtitle = i18n.T("Rules for the language model in Markdown, such as when a spelling applies.")
+			subtitle = i18n.T("Rules for the language model, such as when a spelling applies.")
 		}
 		ui.Text(c, subtitle).TextColor(tok(t).Text2).Shrink(0)
 		if local.tab == dictNotesTab {
 			matches := findFolded(local.notes.text, local.notesQuery)
 			dictToolbar(c, local, func() {
 				local.notesFind.count(c, local.notesQuery, len(matches))
-				local.notesFind.field(c, "dict-notes-find", &local.notesQuery, i18n.T("Find in the personal dictionary"), px(t, 260)).Label(i18n.T("Search personal dictionary"))
+				local.notesFind.field(c, "dict-notes-find", &local.notesQuery, i18n.T("Find in word rules"), px(t, 260)).Label(i18n.T("Search word rules"))
 			})
 			dictionaryNotesView(c, &state.Notes, actions, local, matches)
 		} else {
@@ -145,7 +145,7 @@ func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions diction
 func dictToolbar(c *ui.Context, local *dictionaryLocalUI, trailing func()) {
 	t := c.Theme()
 	ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Shrink(0).Children(func() {
-		segmentedFit(c.Key("dict-tab"), &local.tab, i18n.T("Terms"), i18n.T("Personal dictionary")).Label(i18n.T("Dictionary view")).Shrink(0)
+		segmentedFit(c.Key("dict-tab"), &local.tab, i18n.T("Terms"), i18n.T("Word rules")).Label(i18n.T("Dictionary view")).Shrink(0)
 		ui.Spacer(c)
 		trailing()
 	})
@@ -328,7 +328,7 @@ func termDialog(c *ui.Context, actions dictionaryActions, local *dictionaryLocal
 			}
 		})
 		fieldInfo(c, i18n.T("Heard as"), i18n.T("Wrong spellings to replace, separated by commas: Vox T, 沃克斯特."), func() {
-			ui.TextInput(c.Key("term-aliases"), &edit.aliases).Label(i18n.T("Aliases of the term")).Placeholder(i18n.T("Vox T, 沃克斯特"))
+			ui.TextInput(c.Key("term-aliases"), &edit.aliases).Label(i18n.T("Heard as for the term")).Placeholder(i18n.T("Vox T, 沃克斯特"))
 		})
 		fieldInfo(c, i18n.T("Note"), i18n.T("Only for you, never sent."), func() {
 			ui.TextArea(c.Key("term-note"), &edit.note).Label(i18n.T("Note on the term")).MinHeight(px(t, 56))

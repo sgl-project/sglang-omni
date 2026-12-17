@@ -168,7 +168,7 @@ func buildFeatureModelsViewState(translator *i18n.Translator, input featureModel
 	if feature == hotkey.Transcribe && len(input.ReadyLLM) == 0 && enhance {
 		setUpLLM.Key = "tr-no-llm"
 		setUpLLM.Warning = false
-		setUpLLM.Text = translator.T("No language model is set up, so the text is typed as recognised, without clean-up.")
+		setUpLLM.Text = translator.T("No language model is set up, so the text is typed as recognized, without cleanup.")
 		state.After = append(state.After, setUpLLM)
 	}
 	return state
@@ -286,15 +286,15 @@ func featureCleanWhen(translator *i18n.Translator, when string) featureSelectVie
 			Note: translator.T("Sends each sentence once you finish it. Fewer requests; the result comes a little later."),
 			Effects: []string{
 				translator.T("After you stop: about a second, however long you spoke."),
-				translator.T("Clean-up within 2 points of Fewest requests in the evaluation."),
+				translator.T("Cleanup within 2 points of Fewest requests in the evaluation."),
 				translator.T("One request per block of sentences."),
 			}},
 		{Label: translator.T("Fewest requests: clean up once you stop"), Short: translator.T("Fewest requests"), Value: settings.CleanAtStop,
-			Note: translator.T("Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."),
+			Note: translator.T("Sends one request after you stop. The fewest requests and the longest wait, with the best cleanup."),
 			Effects: []string{
 				translator.T("One request: the fewest tokens."),
 				translator.T("The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model."),
-				translator.T("The model reads the whole text at once and catches every correction: the best clean-up in the evaluation."),
+				translator.T("The model reads the whole text at once and catches every correction: the best cleanup in the evaluation."),
 			}},
 	}}
 	for _, option := range state.Options {

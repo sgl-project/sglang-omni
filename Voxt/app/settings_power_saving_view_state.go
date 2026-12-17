@@ -113,7 +113,7 @@ func buildPowerSavingViewState(translator *i18n.Translator, input settingsExperi
 		// loaded engine predates Nemotron 3 and the new one is next.
 		state.Status = preparing
 	case state.On:
-		state.Status = translator.T("Meetings are recognised on the Neural Engine.")
+		state.Status = translator.T("Meetings are recognized on the Neural Engine.")
 	default:
 		state.CanTurnOn = true
 		state.Status = translator.T("The model is ready. Turn on Power-saving meeting mode to use it.")

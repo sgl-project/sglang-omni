@@ -13,7 +13,7 @@ import (
 )
 
 func notesPlaceholder() string {
-	return i18n.T("| Standard spelling | Heard as | Condition |\n|---|---|---|\n| 101; I-80 | `one oh one` → 101 | Bay Area highways |\n| Roth | `wrath` → Roth | retirement accounts |\n| NVDA | — | tickers, all caps |")
+	return i18n.T("- Write numbers as digits for routes and quarters (e.g. \"101\", \"Q3\")\n- Keep product names like Figma and Voxt in English\n- Write stock tickers in ALL CAPS")
 }
 
 // dictionaryNotesView is the switch that sends it, then the Markdown,
@@ -25,7 +25,7 @@ func dictionaryNotesView(c *ui.Context, state *dictionaryNotesViewState, actions
 		ui.Column(c).Gap(px(t, sp3)).Children(func() {
 			off := !state.Enabled
 			if off {
-				notice(c, "dict-notes-off", noticeInfo, i18n.T("The dictionary is off, so the personal dictionary is not used."), "", func() {
+				notice(c, "dict-notes-off", noticeInfo, i18n.T("The dictionary is off, so word rules are not used."), "", func() {
 					if ghostButton(c.Key("dict-notes-turn-on"), i18n.T("Turn on")).Label(i18n.T("Turn on the dictionary")).Clicked() {
 						actions.setDictionaryEnabled(true)
 					}
@@ -39,7 +39,7 @@ func dictionaryNotesView(c *ui.Context, state *dictionaryNotesViewState, actions
 					actions.setDictionaryNotesOff(!on)
 				}
 			})
-			input := ui.TextArea(c.Key("dict-notes"), &local.notes.text).Label(i18n.T("Personal dictionary in Markdown")).Placeholder(notesPlaceholder()).Lines(10, math.MaxInt32)
+			input := ui.TextArea(c.Key("dict-notes"), &local.notes.text).Label(i18n.T("Word rules editor")).Placeholder(notesPlaceholder()).Lines(10, math.MaxInt32)
 			if len(matches) > 0 {
 				ranges := make([]ui.TextRange, len(matches))
 				for index, match := range matches {

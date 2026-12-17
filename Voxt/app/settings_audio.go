@@ -103,14 +103,14 @@ func audioSettings(c *ui.Context, state settingsAudioViewState, actions settings
 			actions.setSkipSilence(local.skipSilence)
 		}
 	})
-	settingRow(c, "audio-clean", i18n.T("Optimise sound"), i18n.T("Filters out low hum and evens out the volume before recognition. History keeps the original recording."), func() {
-		if ui.Switch(c.Key("audio-clean-switch"), &local.cleanSound).Label(i18n.T("Optimise sound")).Changed() {
+	settingRow(c, "audio-clean", i18n.T("Optimize sound"), i18n.T("Filters out low hum and evens out the volume before recognition. History keeps the original recording."), func() {
+		if ui.Switch(c.Key("audio-clean-switch"), &local.cleanSound).Label(i18n.T("Optimize sound")).Changed() {
 			actions.setCleanSound(local.cleanSound)
 		}
 	})
-	settingRow(c, "audio-final", i18n.T("Recognise the whole recording again"), i18n.T("More accurate than the live text, but takes a moment after you stop. Only for speech models that show text as you speak."), func() {
+	settingRow(c, "audio-final", i18n.T("Recognize the whole recording again"), i18n.T("More accurate than the live text, but takes a moment after you stop. Only for speech models that show text as you speak."), func() {
 		again := !local.liveResult
-		if ui.Switch(c.Key("audio-final-switch"), &again).Label(i18n.T("Recognise the whole recording again")).Changed() {
+		if ui.Switch(c.Key("audio-final-switch"), &again).Label(i18n.T("Recognize the whole recording again")).Changed() {
 			local.liveResult = !again
 			actions.setLiveResult(local.liveResult)
 		}
@@ -122,7 +122,7 @@ func audioSettings(c *ui.Context, state settingsAudioViewState, actions settings
 		}
 		unitCaption(c, i18n.T("MB"), unitWidth)
 	})
-	settingRow(c, "audio-length", i18n.T("Recording length limit"), i18n.T("Stops a recording at this length and recognises it; the recording window warns in the last minute. 0 means no limit."), func() {
+	settingRow(c, "audio-length", i18n.T("Recording length limit"), i18n.T("Stops a recording at this length and recognizes it; the recording window warns in the last minute. 0 means no limit."), func() {
 		if numberInput(c.Key("audio-length-min"), &local.maxMinutes, 0, 240, 5, numOpts{Label: i18n.T("Recording length limit in minutes")}) {
 			actions.setMaxMinutes(local.maxMinutes)
 		}

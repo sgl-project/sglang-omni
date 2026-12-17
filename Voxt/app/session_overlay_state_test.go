@@ -28,7 +28,7 @@ func TestSessionOverlayProjectionLocaleAndTime(t *testing.T) {
 	if english.ElapsedText != "1:15" || english.LiveText != "The length limit stops the recording in 0:45" || !english.LiveHint {
 		t.Fatalf("English time and limit: %+v", english)
 	}
-	if english.Title != "Translate" || english.WorkingLabel != "Recognising…" {
+	if english.Title != "Translate" || english.WorkingLabel != "Recognizing…" {
 		t.Errorf("English labels: %+v", english)
 	}
 	if english.Levels != ([session.Bars]float64{13: 0.1, 14: 0.2, 15: 0.3}) {
@@ -37,7 +37,7 @@ func TestSessionOverlayProjectionLocaleAndTime(t *testing.T) {
 
 	translator := i18n.NewTranslator("zh-Hans")
 	chinese := buildSessionPillViewState(translator, input, now)
-	if chinese.LiveText != translator.T("The length limit stops the recording in %s", "0:45") || chinese.Title != translator.T("Translate") || chinese.WorkingLabel != translator.T("Recognising…") {
+	if chinese.LiveText != translator.T("The length limit stops the recording in %s", "0:45") || chinese.Title != translator.T("Translate") || chinese.WorkingLabel != translator.T("Recognizing…") {
 		t.Errorf("Chinese labels: %+v", chinese)
 	}
 	if chinese.ElapsedText != "1:15" {

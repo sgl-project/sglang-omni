@@ -606,7 +606,7 @@ func TestSessionEscapeAndFailures(t *testing.T) {
 		if p := a.pasted(); len(p) != 1 || p[0].Text != "hello there" {
 			t.Errorf("pasted %+v", p)
 		}
-		if a.notice == nil || !a.notice.warn || a.ov.mode != ovNotice || a.notice.text != "The language model failed, so the recognised text was inserted." {
+		if a.notice == nil || !a.notice.warn || a.ov.mode != ovNotice || a.notice.text != "The language model failed, so the recognized text was inserted." {
 			t.Errorf("notice %+v, overlay %s", a.notice, a.ov.mode)
 		}
 		if es := a.history(); len(es) != 1 || es[0].Error == "" || es[0].Status != store.StatusDone {
@@ -716,7 +716,7 @@ func TestSessionSystemDictation(t *testing.T) {
 	t.Run("no on-device model", func(t *testing.T) {
 		a := newSessionApp(t, "speech,"+keys(t), func(s *settings.Settings) { s.General.MainLanguage = "fr" }, nil)
 		a.pump("the end", func() bool { return a.sess.State.Ended() })
-		if a.sess.State != session.Failed || a.notice == nil || !strings.Contains(a.notice.text, "cannot recognise your main language") {
+		if a.sess.State != session.Failed || a.notice == nil || !strings.Contains(a.notice.text, "cannot recognize your main language") {
 			t.Fatalf("end %+v, notice %+v", a.sess, a.notice)
 		}
 	})

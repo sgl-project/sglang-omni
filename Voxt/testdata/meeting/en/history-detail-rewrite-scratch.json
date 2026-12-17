@@ -34,7 +34,7 @@
           "disabled": false,
           "stage": "",
           "stage_text": "",
-          "tooltip": "Recognise the recording again. Nothing is inserted."
+          "tooltip": "Recognize the recording again. Nothing is inserted."
         },
         "marks": [
           {
@@ -59,7 +59,7 @@
         "disabled": false,
         "stage": "",
         "stage_text": "",
-        "tooltip": "Recognise the recording again. Nothing is inserted."
+        "tooltip": "Recognize the recording again. Nothing is inserted."
       },
       "recording_kept_text": "",
       "text_blocks": [
@@ -108,7 +108,7 @@
               "empty": false
             },
             {
-              "label": "Sound optimisation",
+              "label": "Sound optimization",
               "value": "Volume +2.0 dB",
               "empty": false
             },

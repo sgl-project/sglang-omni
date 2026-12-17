@@ -33,7 +33,7 @@
           "label": "Retry",
           "disabled": true,
           "stage": "recognizing",
-          "stage_text": "Recognising…",
+          "stage_text": "Recognizing…",
           "tooltip": ""
         },
         "marks": null

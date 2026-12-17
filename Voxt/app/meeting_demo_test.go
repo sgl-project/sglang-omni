@@ -338,7 +338,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 			return i18n.T("Add term")
 		}
 		if dictionary.Tab == dictNotesTab {
-			return i18n.T("Personal dictionary")
+			return i18n.T("Word rules")
 		}
 		if dictionary.Error != "" {
 			return dictionary.Error

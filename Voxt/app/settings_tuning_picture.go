@@ -85,7 +85,7 @@ func partsBar(translator *i18n.Translator, words, together float64) tuningBarVie
 	parts := int(math.Ceil(pictureTextWords / max(words, 1)))
 	lanes := min(max(int(together), 1), parts)
 	rounds := (parts + lanes - 1) / lanes
-	bar := tuningBarViewState{Label: translator.T("Clean-up of a long text"), Lanes: lanes}
+	bar := tuningBarViewState{Label: translator.T("Cleanup of a long text"), Lanes: lanes}
 	for i := range parts {
 		bar.Blocks = append(bar.Blocks, tuningBlockViewState{From: float64(i/lanes) / float64(rounds), Size: 1 / float64(rounds), Lane: i % lanes, Dark: true})
 	}

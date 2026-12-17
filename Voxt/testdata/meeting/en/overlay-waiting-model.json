@@ -9,7 +9,7 @@
     "pill": {
       "kind": "",
       "title": "Transcribe",
-      "working_label": "Recognising…",
+      "working_label": "Recognizing…",
       "waiting_label": "Loading the speech model…",
       "elapsed_text": "0:02",
       "levels": [

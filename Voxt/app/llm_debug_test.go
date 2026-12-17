@@ -81,7 +81,7 @@ func TestLLMDebugButtonsFit(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 2400)
 	for _, c := range []struct{ path, caption, label string }{
-		{remotePath, "Voxt sends the language model the recognised or selected text, never your audio.", "Try prompts on a model…"},
+		{remotePath, "Voxt sends the language model the recognized or selected text, never your audio.", "Try prompts on a model…"},
 		{llmDebugPath, "Try a prompt on your own text. Nothing is saved until you click Use this prompt.", "Open Language models"},
 	} {
 		a.navigate(c.path)

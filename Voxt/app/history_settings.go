@@ -93,7 +93,7 @@ func histWorkRow(c *ui.Context, state *historySettingsViewState, actions history
 
 func histCleanupSection(c *ui.Context, state *historySettingsViewState, actions historySettingsActions, local *historySettingsLocalUI) {
 	t := c.Theme()
-	sectionTitleText(c, i18n.T("Automatic clean-up")).Margin(px(t, sp4), 0, 0, 0)
+	sectionTitleText(c, i18n.T("Automatic cleanup")).Margin(px(t, sp4), 0, 0, 0)
 	settingRow(c, "hist-set-clean", i18n.T("Clean up automatically"), "", func() {
 		if ui.Switch(c.Key("hist-set-clean"), &local.cleanOn).Label(i18n.T("Clean up history")).Changed() {
 			actions.setHistoryCleanup(local.cleanOn)

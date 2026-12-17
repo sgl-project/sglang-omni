@@ -16,9 +16,9 @@ func speechContextSection(c *ui.Context, unused bool, saved string, actions mode
 	}
 	sectionTitle(c, i18n.T("Speech context"))
 	if unused { // still offered: meeting transcript correction reads it (meeting_link.go)
-		caption(c, i18n.T("The speech models in use do not take it while they recognise. The language model still gets it when it corrects a meeting's transcript, and your dictionary still guides its clean-up."))
+		caption(c, i18n.T("The speech models in use do not take it while they recognize. The language model still gets it when it corrects a meeting's transcript, and your dictionary still guides its cleanup."))
 	}
 	in := ui.TextArea(c.Key("models-speech-context"), &sc.text).Label(i18n.T("Speech context")).
-		Placeholder(i18n.T("For example: I work on LLM serving and speak Chinese with English technical terms.")).MinHeight(px(t, 72))
+		Placeholder(i18n.T("For example: I work in product design and often mention Figma, Notion, and team acronyms.")).MinHeight(px(t, 72))
 	actions.autosaveSpeechContext(in.Changed(), in.Focused())
 }

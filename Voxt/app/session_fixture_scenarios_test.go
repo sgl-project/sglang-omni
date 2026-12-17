@@ -99,7 +99,7 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 			snapshot.Raw, snapshot.Selection = "make this formal", "the release slips"
 		}),
 		sessionProblemFixture("session-problem-llm-degraded", session.ProblemLLM, func(snapshot *session.Snapshot) {
-			snapshot.State, snapshot.Result, snapshot.Inserted = session.Done, "Recognised text", true
+			snapshot.State, snapshot.Result, snapshot.Inserted = session.Done, "Recognized text", true
 			snapshot.Problem.Degraded = true
 		}),
 		sessionProblemFixture("session-problem-llm-sign-in", session.ProblemLLM, func(snapshot *session.Snapshot) {
@@ -214,7 +214,7 @@ func sessionNoticeChainFixture(name string, advance bool) sessionFixtureScenario
 		timers := new(fakeTimers).install(a)
 		snap(a, session.Snapshot{ID: "session-notice-chain", State: session.Recording})
 		snap(a, session.Snapshot{
-			ID: "session-notice-chain", State: session.Done, Result: "Recognised text", Delivery: deliver.ReasonNotEditable,
+			ID: "session-notice-chain", State: session.Done, Result: "Recognized text", Delivery: deliver.ReasonNotEditable,
 			Problem: &session.Problem{Code: session.ProblemLLM, Degraded: true, Err: errors.New("fixture timeout")},
 		})
 		if advance {

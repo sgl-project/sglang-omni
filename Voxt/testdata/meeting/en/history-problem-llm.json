@@ -34,7 +34,7 @@
           "disabled": false,
           "stage": "",
           "stage_text": "",
-          "tooltip": "Recognise the recording again. Nothing is inserted."
+          "tooltip": "Recognize the recording again. Nothing is inserted."
         },
         "marks": [
           {
@@ -47,8 +47,8 @@
     ],
     "detail": {
       "id": "history-problem-llm",
-      "error_text": "Done, but with a problem: The language model failed, so the recognised text was inserted.",
-      "error_detail": "The language model failed, so the recognised text was inserted.",
+      "error_text": "Done, but with a problem: The language model failed, so the recognized text was inserted.",
+      "error_detail": "The language model failed, so the recognized text was inserted.",
       "error_warning": true,
       "can_reveal": false,
       "retry": {
@@ -59,14 +59,14 @@
         "disabled": false,
         "stage": "",
         "stage_text": "",
-        "tooltip": "Recognise the recording again. Nothing is inserted."
+        "tooltip": "Recognize the recording again. Nothing is inserted."
       },
       "recording_kept_text": "",
       "text_blocks": [
         {
           "key": "hist-raw",
-          "title": "Recognised text",
-          "copy_label": "Copy recognised text",
+          "title": "Recognized text",
+          "copy_label": "Copy recognized text",
           "text": "weekly plan\nI'll send the new agenda tonight"
         }
       ],
@@ -96,7 +96,7 @@
               "empty": true
             },
             {
-              "label": "Sound optimisation",
+              "label": "Sound optimization",
               "value": "Hum filtered, volume +1.5 dB",
               "empty": false
             },

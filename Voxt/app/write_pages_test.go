@@ -29,7 +29,7 @@ func TestTranslatePage(t *testing.T) {
 	for _, s := range []string{
 		"Translate", "Shortcuts", "Right ⌥ ⇧", "Models", "No speech model is installed, so only selected text can be translated.",
 		"No language model is set up. Set one up to translate.", "Translation", "Target language", "Automatic (now: Simplified Chinese)",
-		"Basic clean-up", "Show the result in a card", "Your rules", "Try it",
+		"Basic cleanup", "Show the result in a card", "Your rules", "Try it",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
@@ -42,7 +42,7 @@ func TestTranslatePage(t *testing.T) {
 	if !a.lib.settings.Get().Features.Translate.ShowCard {
 		t.Error("show card not saved")
 	}
-	clickSwitch(t, tt, "Basic clean-up")
+	clickSwitch(t, tt, "Basic cleanup")
 	if a.lib.settings.Get().Features.Translate.Cleanup {
 		t.Error("clean-up not saved")
 	}

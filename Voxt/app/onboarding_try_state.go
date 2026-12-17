@@ -33,7 +33,7 @@ func onboardingWorkingText(translator *i18n.Translator, snapshot session.Snapsho
 	case session.Delivering:
 		return translator.T("Inserting…")
 	}
-	return translator.T("Recognising…")
+	return translator.T("Recognizing…")
 }
 
 func onboardingTimingsText(translator *i18n.Translator, snapshot session.Snapshot) string {
@@ -53,7 +53,7 @@ func onboardingTimingsText(translator *i18n.Translator, snapshot session.Snapsho
 		case store.KindRewrite:
 			parts = append(parts, translator.T("Writing %s", seconds(timings.LLM)))
 		default:
-			parts = append(parts, translator.T("Clean-up %s", seconds(timings.LLM)))
+			parts = append(parts, translator.T("Cleanup %s", seconds(timings.LLM)))
 		}
 	}
 	if timings.Total > 0 {
@@ -228,7 +228,7 @@ func buildOnboardingTry(translator *i18n.Translator, input onboardingViewStateIn
 	if mine && snapshot.State.Ended() {
 		card.Result, card.Highlights, card.Raw = snapshot.Result, snapshot.Highlights, strings.TrimSpace(snapshot.Raw)
 		card.ShowRaw = card.Raw != "" && card.Raw != strings.TrimSpace(snapshot.Result)
-		card.RawTitle = translator.T("As recognised")
+		card.RawTitle = translator.T("As recognized")
 		if snapshot.Kind == store.KindRewrite {
 			card.RawTitle = translator.T("Your instruction")
 		}

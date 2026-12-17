@@ -174,7 +174,7 @@
           "status_tone": "info"
         }
       ],
-      "others_text": "Also recognised when installed: Safari Technology Preview, Google Chrome, Google Chrome Beta, Google Chrome Dev, Google Chrome Canary, Chromium, Microsoft Edge, Microsoft Edge Beta, Microsoft Edge Dev, Microsoft Edge Canary, Brave Browser, Brave Browser Beta, Brave Browser Nightly, Arc, Dia, Vivaldi, Opera, Firefox, Zen.",
+      "others_text": "Also recognized when installed: Safari Technology Preview, Google Chrome, Google Chrome Beta, Google Chrome Dev, Google Chrome Canary, Chromium, Microsoft Edge, Microsoft Edge Beta, Microsoft Edge Dev, Microsoft Edge Canary, Brave Browser, Brave Browser Beta, Brave Browser Nightly, Arc, Dia, Vivaldi, Opera, Firefox, Zen.",
       "bundle_input": "",
       "name_input": "",
       "add_disabled": true

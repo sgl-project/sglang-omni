@@ -96,7 +96,7 @@ func WorkingTextFor(translator *i18n.Translator, s session.Snapshot) string {
 	case session.Delivering:
 		return translator.T("Inserting…")
 	}
-	return translator.T("Recognising…")
+	return translator.T("Recognizing…")
 }
 
 // WaitTextFor says what a session waits for (session.Snapshot.Waiting):
@@ -146,7 +146,7 @@ func TimingsTextFor(translator *i18n.Translator, s session.Snapshot) string {
 		case store.KindRewrite:
 			parts = append(parts, translator.T("Writing %s", secs(tm.LLM)))
 		default:
-			parts = append(parts, translator.T("Clean-up %s", secs(tm.LLM)))
+			parts = append(parts, translator.T("Cleanup %s", secs(tm.LLM)))
 		}
 	}
 	if tm.Total > 0 {

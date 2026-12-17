@@ -382,7 +382,7 @@ func TestRewriteTypedFollowUpSurvivesNoLLM(t *testing.T) {
 
 // TestRewriteKeepsTheLiveTextWhileRecognising: once the shortcut ends, the
 // card keeps the words heard so far until the recognition finishes; it shows
-// "Recognising…" only when nothing was heard live (VX-141).
+// "Recognizing…" only when nothing was heard live (VX-141).
 func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, session: "r1"}
@@ -392,14 +392,14 @@ func TestRewriteKeepsTheLiveTextWhileRecognising(t *testing.T) {
 		t.Errorf("recognising replaced the live text with %q", got)
 	}
 	snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: session.Recognizing})
-	if got := a.boxVoiceLine(); got != i18n.T("Recognising…") {
+	if got := a.boxVoiceLine(); got != i18n.T("Recognizing…") {
 		t.Errorf("with nothing heard live the card shows %q", got)
 	}
 }
 
 // TestRewriteCardSaysThePolish: while Rewrite's spoken instruction goes
 // through Transcribe's clean-up, the card says so instead of
-// "Recognising…" (wall 162: the words as heard looked like no polish);
+// "Recognizing…" (wall 162: the words as heard looked like no polish);
 // when the clean-up failed, the answer card says the instruction went as
 // heard.
 func TestRewriteCardSaysThePolish(t *testing.T) {
