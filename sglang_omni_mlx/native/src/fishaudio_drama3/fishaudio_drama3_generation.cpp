@@ -289,6 +289,7 @@ Drama3Model::GetVoice(const std::vector<ReferenceInput> &references) {
 
 std::shared_ptr<Voice>
 Drama3Model::EncodeVoice(const std::vector<ReferenceInput> &references) const {
+  fish_dac::AudioEncoder encoder(model_directory_);
   auto voice = std::make_shared<Voice>();
   for (const ReferenceInput &reference : references) {
     if (reference.codes.has_value()) {
@@ -309,9 +310,7 @@ Drama3Model::EncodeVoice(const std::vector<ReferenceInput> &references) const {
                                      mx::int32)});
     } else {
       voice->references.push_back(
-          {reference.text, codec_.Encode(reference.samples)});
-      // Temporaries sized by this reference rarely fit a later allocation.
-      mx::clear_cache();
+          {reference.text, encoder.Encode(reference.samples)});
     }
   }
   return voice;

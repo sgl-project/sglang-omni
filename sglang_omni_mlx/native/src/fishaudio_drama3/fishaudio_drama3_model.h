@@ -169,6 +169,7 @@ private:
       int max_frames, const std::atomic<bool> &cancel,
       const std::function<void(const mlx::core::array &)> &on_frame) const;
 
+  std::filesystem::path model_directory_;
   nlohmann::json config_;
   std::unique_ptr<ExpertCache> expert_cache_;
   omni_common::Checkpoint checkpoint_;

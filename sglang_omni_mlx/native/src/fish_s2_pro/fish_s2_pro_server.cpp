@@ -234,7 +234,7 @@ public:
                    int max_queued_requests, double request_timeout_seconds)
       : SpeechServedModel(kMaxRequestBodyBytes, max_queued_requests,
                           request_timeout_seconds),
-        model_(model_directory) {
+        model_directory_(model_directory), model_(model_directory) {
     mlx::core::set_cache_limit(fish_s2_pro::kCacheLimitBytes);
   }
 
@@ -407,9 +407,13 @@ private:
     return job;
   }
 
-  speech_service::SpeechResult
-  Synthesize(const SpeechRequest &request,
-             const speech_service::SpeechContext &context) {
+  // The request's references as codes. A recording not cached loads the
+  // codec's encoder, once for them all; it is freed on return, before the
+  // speech is generated.
+  std::vector<fish_s2_pro::VoiceReference>
+  EncodeReferences(const SpeechRequest &request,
+                   const speech_service::SpeechContext &context) {
+    fish_dac::AudioEncoder encoder(model_directory_);
     std::vector<fish_s2_pro::VoiceReference> references;
     for (const ParsedReference &reference : request.references) {
       context.check_deadline();
@@ -425,7 +429,7 @@ private:
             {reference.text,
              reference_codes_.Get(
                  omni_common::ReferenceKey({omni_common::BytesOf(samples)}),
-                 [&] { return model_.codec().Encode(samples); })});
+                 [&] { return encoder.Encode(samples); })});
       } else {
         references.push_back(
             {reference.text,
@@ -434,8 +438,14 @@ private:
                               mlx::core::int32)});
       }
     }
+    return references;
+  }
+
+  speech_service::SpeechResult
+  Synthesize(const SpeechRequest &request,
+             const speech_service::SpeechContext &context) {
     const fish_s2_pro::SpeechPrompt prompt =
-        model_.BuildPrompt(request.text, references);
+        model_.BuildPrompt(request.text, EncodeReferences(request, context));
     fish_s2_pro::VocoderStream stream(model_.codec());
     std::vector<mlx::core::array> frames;
     int frame_count = 0;
@@ -470,6 +480,7 @@ private:
                                         frame_count};
   }
 
+  const std::filesystem::path model_directory_;
   fish_s2_pro::FishS2ProModel model_;
   omni_common::ReferenceCache<mlx::core::array> reference_codes_{
       kReferenceCacheSize};

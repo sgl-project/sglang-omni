@@ -7,8 +7,11 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -28,22 +31,11 @@ struct ConvolutionWeights {
   std::optional<mlx::core::array> bias;
 };
 
-class AudioCodec {
-public:
-  // Loads the decoding weights; Encode loads the encoding ones for each call
-  // and frees them after it.
-  explicit AudioCodec(const std::filesystem::path &model_directory);
-
-  // Codes [codebooks, frames] int32 of mono samples at kSampleRate.
-  mlx::core::array Encode(const std::vector<float> &samples) const;
-  // Float32 samples [frames * kFrameSamples] of codes [codebooks, frames].
-  mlx::core::array Decode(const mlx::core::array &codes) const;
-
-private:
-  friend class CodecStream;
-
-  AudioCodec(std::filesystem::path model_directory,
-             omni_common::WeightMap weights);
+// The layers the decoder and the encoder are both built from, over the weights
+// of one of them.
+class CodecLayers {
+protected:
+  explicit CodecLayers(omni_common::WeightMap weights);
 
   static constexpr int kDecoderStrides[] = {8, 8, 4, 2};
   static constexpr int kResidualDilations[] = {1, 3, 9};
@@ -53,10 +45,11 @@ private:
   static constexpr const char *kPostModule = "quantizer.post_module";
 
   static std::string Index(const std::string &prefix, int index);
-  // The checkpoint's weights Encode reads (for_encoding) or decoding reads,
-  // each convolution's as one MLX kernel.
+  // The checkpoint's weights but those under skipped_prefixes, each
+  // convolution's as one MLX kernel.
   static omni_common::WeightMap
-  LoadWeights(const std::filesystem::path &model_directory, bool for_encoding);
+  LoadWeights(const std::filesystem::path &model_directory,
+              std::span<const std::string_view> skipped_prefixes);
   static mlx::core::array Snake(const mlx::core::array &x,
                                 const mlx::core::array &alpha);
   static mlx::core::array TransformerNorm(const mlx::core::array &x,
@@ -98,22 +91,45 @@ private:
   // The transformer under prefix over a whole sequence, NCL in and out.
   mlx::core::array Transformer(const mlx::core::array &x,
                                const std::string &prefix, int window) const;
-  // A quantizer's codes [batch, time] of latents [batch, dim, time], and its
-  // quantized output [batch, input_dim, time].
-  std::pair<mlx::core::array, mlx::core::array>
-  Quantize(const mlx::core::array &latents, const std::string &prefix) const;
   mlx::core::array DecodeCode(const mlx::core::array &codes,
                               const std::string &prefix) const;
-  // The summed quantizer outputs [1, dim, frames] of codes [codebooks, frames],
-  // in the decoder's dtype.
-  mlx::core::array QuantizedFeatures(const mlx::core::array &codes) const;
-  // Encode on a codec that holds the encoding weights.
-  mlx::core::array EncodeLoaded(const std::vector<float> &samples) const;
 
-  std::filesystem::path model_directory_;
   omni_common::Checkpoint checkpoint_;
   // Each convolution's weights by prefix, sharing checkpoint_'s arrays.
   std::unordered_map<std::string, ConvolutionWeights> convolutions_;
+};
+
+// The decoding half.
+class AudioCodec : private CodecLayers {
+public:
+  explicit AudioCodec(const std::filesystem::path &model_directory);
+
+  // Float32 samples [frames * kFrameSamples] of codes [codebooks, frames].
+  mlx::core::array Decode(const mlx::core::array &codes) const;
+
+private:
+  friend class CodecStream;
+
+  // The summed quantizer outputs [1, dim, frames] of codes [codebooks, frames],
+  // in the decoder's dtype.
+  mlx::core::array QuantizedFeatures(const mlx::core::array &codes) const;
+};
+
+// The encoding half. The first Encode loads its weights, about 0.8 GB, and
+// they are freed with it, so a server holds them only while it encodes voices.
+class AudioEncoder {
+public:
+  explicit AudioEncoder(std::filesystem::path model_directory);
+  ~AudioEncoder();
+
+  // Codes [codebooks, frames] int32 of mono samples at kSampleRate.
+  mlx::core::array Encode(const std::vector<float> &samples);
+
+private:
+  class Layers;
+
+  const std::filesystem::path model_directory_;
+  std::unique_ptr<const Layers> layers_;
 };
 
 // Decodes codes into audio as they arrive; concatenating the audio of

@@ -38,9 +38,9 @@ constexpr int kConvolutionWindowFrames = 256;
 constexpr int kConvolutionContextFrames = 32;
 constexpr const char *kEncoderTransformer = "encoder.block.4.block.5";
 constexpr const char *kPreModule = "quantizer.pre_module";
-// The weights only Encode reads, as kDecoderPrefixes are those only decoding
-// reads; the codebooks both read are in neither.
-constexpr std::string_view kEncodingPrefixes[] = {
+// The weights only the encoder reads, as kDecoderPrefixes are the decoder's;
+// the codebooks both read are in neither.
+constexpr std::string_view kEncoderPrefixes[] = {
     "encoder.", "quantizer.downsample.", "quantizer.pre_module."};
 // The (g, v) name suffixes of a weight-normed convolution: parametrized, or
 // the older weight_g and weight_v.
@@ -78,11 +78,11 @@ mx::array ApplyRotary(const mx::array &x, const mx::array &freqs_cis) {
 
 } // namespace
 
-std::string AudioCodec::Index(const std::string &prefix, int index) {
+std::string CodecLayers::Index(const std::string &prefix, int index) {
   return prefix + "." + std::to_string(index);
 }
 
-int AudioCodec::LayerCount(const std::string &prefix) const {
+int CodecLayers::LayerCount(const std::string &prefix) const {
   int count = 0;
   while (
       checkpoint_.Has(Index(prefix + ".layers", count) + ".ffn_norm.weight")) {
@@ -91,20 +91,20 @@ int AudioCodec::LayerCount(const std::string &prefix) const {
   return count;
 }
 
-mx::array AudioCodec::Snake(const mx::array &x, const mx::array &alpha) {
+mx::array CodecLayers::Snake(const mx::array &x, const mx::array &alpha) {
   return omni_common::Snake(x, alpha, alpha);
 }
 
 // The transformers' RMSNorm, computed in float32 and cast back before the
 // gain.
-mx::array AudioCodec::TransformerNorm(const mx::array &x,
-                                      const mx::array &weight) {
+mx::array CodecLayers::TransformerNorm(const mx::array &x,
+                                       const mx::array &weight) {
   return mx::fast::rms_norm(x, weight, kTransformerNormEps);
 }
 
-mx::array AudioCodec::Convolve(const mx::array &x,
-                               const ConvolutionWeights &weights, int stride,
-                               int dilation, int groups) {
+mx::array CodecLayers::Convolve(const mx::array &x,
+                                const ConvolutionWeights &weights, int stride,
+                                int dilation, int groups) {
   mx::array y = mx::conv1d(mx::swapaxes(x, 1, 2), weights.kernel, stride, 0,
                            dilation, groups);
   if (weights.bias.has_value()) {
@@ -114,9 +114,9 @@ mx::array AudioCodec::Convolve(const mx::array &x,
   return mx::swapaxes(y, 1, 2);
 }
 
-mx::array AudioCodec::ConvolveTransposed(const mx::array &x,
-                                         const ConvolutionWeights &weights,
-                                         int stride) {
+mx::array CodecLayers::ConvolveTransposed(const mx::array &x,
+                                          const ConvolutionWeights &weights,
+                                          int stride) {
   mx::array y =
       omni_common::ConvolveTransposed(mx::swapaxes(x, 1, 2), weights.kernel,
                                       stride, weights.kernel.shape(1) * stride);
@@ -127,12 +127,12 @@ mx::array AudioCodec::ConvolveTransposed(const mx::array &x,
   return mx::swapaxes(y, 1, 2);
 }
 
-mx::array AudioCodec::SliceTime(const mx::array &x, int begin, int end) {
+mx::array CodecLayers::SliceTime(const mx::array &x, int begin, int end) {
   return mx::slice(x, {0, 0, begin}, {x.shape(0), x.shape(1), end});
 }
 
-mx::array AudioCodec::WindowMask(int query_begin, int total, int window,
-                                 mx::Dtype dtype) {
+mx::array CodecLayers::WindowMask(int query_begin, int total, int window,
+                                  mx::Dtype dtype) {
   const mx::array rows =
       mx::expand_dims(mx::arange(query_begin, total, mx::int32), 1);
   const mx::array columns = mx::expand_dims(mx::arange(total, mx::int32), 0);
@@ -151,12 +151,10 @@ mx::array AudioCodec::WindowMask(int query_begin, int total, int window,
 // Note (Yitong Li): the fold keeps the reference's operation order, which
 // Voxtral's differs from, for bit-identical audio.
 omni_common::WeightMap
-AudioCodec::LoadWeights(const std::filesystem::path &model_directory,
-                        bool for_encoding) {
+CodecLayers::LoadWeights(const std::filesystem::path &model_directory,
+                         std::span<const std::string_view> skipped_prefixes) {
   auto [loaded, metadata] =
       mx::load_safetensors((model_directory / "codec.safetensors").string());
-  const auto &skipped_prefixes =
-      for_encoding ? kDecoderPrefixes : kEncodingPrefixes;
   const std::string_view plain_kernel = ".conv.weight";
   // Each transposed convolution's stride.
   std::map<std::string, int> transposed_strides;
@@ -186,7 +184,7 @@ AudioCodec::LoadWeights(const std::filesystem::path &model_directory,
                  name.ends_with(suffixes.second);
         });
     if (name.ends_with(".causal_mask") ||
-        std::any_of(std::begin(skipped_prefixes), std::end(skipped_prefixes),
+        std::any_of(skipped_prefixes.begin(), skipped_prefixes.end(),
                     [&name](std::string_view prefix) {
                       return name.starts_with(prefix);
                     }) ||
@@ -227,13 +225,8 @@ AudioCodec::LoadWeights(const std::filesystem::path &model_directory,
   return weights;
 }
 
-AudioCodec::AudioCodec(const std::filesystem::path &model_directory)
-    : AudioCodec(model_directory, LoadWeights(model_directory, false)) {}
-
-AudioCodec::AudioCodec(std::filesystem::path model_directory,
-                       omni_common::WeightMap weights)
-    : model_directory_(std::move(model_directory)),
-      checkpoint_(weights, nlohmann::json::object()) {
+CodecLayers::CodecLayers(omni_common::WeightMap weights)
+    : checkpoint_(weights, nlohmann::json::object()) {
   const std::string_view kernel_suffix = ".kernel";
   for (const auto &[name, kernel] : weights) {
     if (name.ends_with(kernel_suffix)) {
@@ -254,14 +247,14 @@ AudioCodec::AudioCodec(std::filesystem::path model_directory,
 }
 
 const ConvolutionWeights &
-AudioCodec::Convolution(const std::string &prefix) const {
+CodecLayers::Convolution(const std::string &prefix) const {
   return convolutions_.at(prefix);
 }
 
-mx::array AudioCodec::CausalConvolve(const mx::array &x,
-                                     const std::string &prefix, int kernel_size,
-                                     int stride, int dilation,
-                                     int groups) const {
+mx::array CodecLayers::CausalConvolve(const mx::array &x,
+                                      const std::string &prefix,
+                                      int kernel_size, int stride, int dilation,
+                                      int groups) const {
   const int effective_kernel = (kernel_size - 1) * dilation + 1;
   const int padding = effective_kernel - stride;
   const int length = x.shape(2);
@@ -275,9 +268,9 @@ mx::array AudioCodec::CausalConvolve(const mx::array &x,
                   Convolution(prefix), stride, dilation, groups);
 }
 
-mx::array AudioCodec::ResidualUnit(const mx::array &x,
-                                   const std::string &prefix,
-                                   int dilation) const {
+mx::array CodecLayers::ResidualUnit(const mx::array &x,
+                                    const std::string &prefix,
+                                    int dilation) const {
   mx::array y = Snake(x, checkpoint_.Weight(prefix + ".block.0.alpha"));
   y = CausalConvolve(y, prefix + ".block.1", 7, 1, dilation, 1);
   y = Snake(y, checkpoint_.Weight(prefix + ".block.2.alpha"));
@@ -285,9 +278,9 @@ mx::array AudioCodec::ResidualUnit(const mx::array &x,
   return mx::add(x, y);
 }
 
-mx::array AudioCodec::ConvNeXtPointwise(const mx::array &input,
-                                        const mx::array &convolved,
-                                        const std::string &prefix) const {
+mx::array CodecLayers::ConvNeXtPointwise(const mx::array &input,
+                                         const mx::array &convolved,
+                                         const std::string &prefix) const {
   mx::array x = mx::swapaxes(convolved, 1, 2);
   x = mx::fast::layer_norm(x, checkpoint_.Weight(prefix + ".norm.weight"),
                            checkpoint_.Weight(prefix + ".norm.bias"),
@@ -298,7 +291,7 @@ mx::array AudioCodec::ConvNeXtPointwise(const mx::array &input,
   return mx::add(input, mx::swapaxes(x, 1, 2));
 }
 
-mx::array AudioCodec::TransformerLayer(
+mx::array CodecLayers::TransformerLayer(
     const mx::array &x, const std::string &prefix, const mx::array &freqs_cis,
     const mx::array &mask,
     std::optional<std::pair<mx::array, mx::array>> &cache) const {
@@ -353,8 +346,9 @@ mx::array AudioCodec::TransformerLayer(
                                           prefix + ".ffn_layer_scale.gamma")));
 }
 
-mx::array AudioCodec::Transformer(const mx::array &x, const std::string &prefix,
-                                  int window) const {
+mx::array CodecLayers::Transformer(const mx::array &x,
+                                   const std::string &prefix,
+                                   int window) const {
   mx::array hidden = mx::swapaxes(x, 1, 2);
   const int time = hidden.shape(1);
   const mx::array freqs_cis =
@@ -370,9 +364,23 @@ mx::array AudioCodec::Transformer(const mx::array &x, const std::string &prefix,
   return mx::swapaxes(hidden, 1, 2);
 }
 
+class AudioEncoder::Layers : private CodecLayers {
+public:
+  explicit Layers(const std::filesystem::path &model_directory)
+      : CodecLayers(LoadWeights(model_directory, kDecoderPrefixes)) {}
+
+  mx::array Encode(const std::vector<float> &samples) const;
+
+private:
+  // A quantizer's codes [batch, time] of latents [batch, dim, time], and its
+  // quantized output [batch, input_dim, time].
+  std::pair<mx::array, mx::array> Quantize(const mx::array &latents,
+                                           const std::string &prefix) const;
+};
+
 std::pair<mx::array, mx::array>
-AudioCodec::Quantize(const mx::array &latents,
-                     const std::string &prefix) const {
+AudioEncoder::Layers::Quantize(const mx::array &latents,
+                               const std::string &prefix) const {
   const mx::array projected =
       Convolve(latents, Convolution(prefix + ".in_proj"), 1, 1, 1);
   const int batch = projected.shape(0);
@@ -410,24 +418,15 @@ AudioCodec::Quantize(const mx::array &latents,
                           1, 1, 1)};
 }
 
-mx::array AudioCodec::DecodeCode(const mx::array &codes,
-                                 const std::string &prefix) const {
+mx::array CodecLayers::DecodeCode(const mx::array &codes,
+                                  const std::string &prefix) const {
   return mx::transpose(
       mx::take(checkpoint_.Weight(prefix + ".codebook.weight"), codes, 0),
       {0, 2, 1});
 }
 
-mx::array AudioCodec::Encode(const std::vector<float> &samples) const {
-  const mx::array codes =
-      AudioCodec(model_directory_, LoadWeights(model_directory_, true))
-          .EncodeLoaded(samples);
-  // Note (Minyi Tang): the freed encoding weights would otherwise stay in
-  // MLX's buffer cache.
-  mx::clear_cache();
-  return codes;
-}
-
-mx::array AudioCodec::EncodeLoaded(const std::vector<float> &samples) const {
+mx::array
+AudioEncoder::Layers::Encode(const std::vector<float> &samples) const {
   const int length = static_cast<int>(samples.size());
   const int padded_length =
       (length + kFrameSamples - 1) / kFrameSamples * kFrameSamples;
@@ -505,6 +504,33 @@ mx::array AudioCodec::EncodeLoaded(const std::vector<float> &samples) const {
   return stacked;
 }
 
+AudioEncoder::AudioEncoder(std::filesystem::path model_directory)
+    : model_directory_(std::move(model_directory)) {}
+
+AudioEncoder::~AudioEncoder() {
+  if (layers_ != nullptr) {
+    layers_.reset();
+    // Note (Minyi Tang): the freed weights would otherwise stay in MLX's
+    // buffer cache.
+    mx::clear_cache();
+  } else {
+  }
+}
+
+mx::array AudioEncoder::Encode(const std::vector<float> &samples) {
+  if (layers_ == nullptr) {
+    layers_ = std::make_unique<const Layers>(model_directory_);
+  } else {
+  }
+  const mx::array codes = layers_->Encode(samples);
+  // Temporaries sized by this recording rarely fit a later allocation. The GPU
+  // may still hold the last of them, and of the weights, when the codes are
+  // ready.
+  mx::synchronize();
+  mx::clear_cache();
+  return codes;
+}
+
 std::vector<float> CodecStream::Decode(
     const std::vector<mx::array> &codes, size_t begin, size_t end,
     bool limit_idle_cache, bool synchronize,
@@ -551,6 +577,9 @@ std::vector<float> CodecStream::Decode(
   }
   return audio;
 }
+
+AudioCodec::AudioCodec(const std::filesystem::path &model_directory)
+    : CodecLayers(LoadWeights(model_directory, kEncoderPrefixes)) {}
 
 mx::array AudioCodec::QuantizedFeatures(const mx::array &codes) const {
   const int frames = codes.shape(1);
