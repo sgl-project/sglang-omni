@@ -25,6 +25,7 @@ from sglang_omni.client import (
     GenerateRequest,
     SamplingParams,
 )
+from sglang_omni.scheduling.types import SpecTokensDetailsDict
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import (
     SglExt,
@@ -666,20 +667,36 @@ async def speech_to_text_stream(
     adapter: TranscriptionAdapter,
     duration_s: float,
     operation_name: str = "transcription",
+    language: str | None = None,
     return_spec_tokens_details: bool = False,
+    return_no_speech_prob: bool = False,
+    return_language_probability: bool = False,
 ) -> AsyncIterator[str]:
     """Keep terminal event ordering stable for OpenAI-compatible clients."""
     final_text: str | None = None
     finish_reason: str | None = None
-    sglext: SglExt | None = None
+    spec_tokens_details: SpecTokensDetailsDict | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
+    chunk_language: str | None = None
 
     def _event_for(chunk: GenerateChunk) -> str | None:
-        nonlocal final_text, finish_reason, sglext
-        chunk_sglext = build_sglext(
-            return_spec_tokens_details, chunk.spec_tokens_details
-        )
-        if chunk_sglext is not None:
-            sglext = chunk_sglext
+        nonlocal final_text, finish_reason, spec_tokens_details
+        nonlocal no_speech_prob, language_probability, chunk_language
+        if chunk.spec_tokens_details is not None:
+            spec_tokens_details = chunk.spec_tokens_details
+        else:
+            pass
+        if chunk.no_speech_prob is not None:
+            no_speech_prob = chunk.no_speech_prob
+        else:
+            pass
+        if chunk.language_probability is not None:
+            language_probability = chunk.language_probability
+        else:
+            pass
+        if chunk.language is not None:
+            chunk_language = chunk.language
         else:
             pass
         if chunk.finish_reason is not None:
@@ -726,6 +743,19 @@ async def speech_to_text_stream(
     usage = (
         TranscriptionUsage(seconds=math.ceil(duration_s)) if duration_s > 0 else None
     )
+    sglext = build_sglext(
+        return_spec_tokens_details,
+        spec_tokens_details,
+        no_speech_prob=(no_speech_prob if return_no_speech_prob else None),
+        language_probability=(
+            language_probability if return_language_probability else None
+        ),
+        language=(
+            adapter.reported_language(chunk_language or language)
+            if return_language_probability
+            else None
+        ),
+    )
     done_event = TranscriptionTextDoneEvent(
         text=text,
         usage=usage,
@@ -746,7 +776,10 @@ async def create_speech_to_text_streaming_response(
     architectures: list[str] | None,
     operation_name: str = "transcription",
     duration_s: float | None = None,
+    language: str | None = None,
     return_spec_tokens_details: bool = False,
+    return_no_speech_prob: bool = False,
+    return_language_probability: bool = False,
 ) -> Response:
     """Delay headers until backend admission can still return an HTTP error."""
     adapter = resolve_speech_to_text_adapter(architectures)
@@ -784,7 +817,10 @@ async def create_speech_to_text_streaming_response(
             adapter=adapter,
             duration_s=duration_s,
             operation_name=operation_name,
+            language=language,
             return_spec_tokens_details=return_spec_tokens_details,
+            return_no_speech_prob=return_no_speech_prob,
+            return_language_probability=return_language_probability,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Request-Id": request_id},
