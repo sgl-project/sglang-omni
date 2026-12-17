@@ -674,6 +674,7 @@
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
 <p>Install SGLang-Omni by following <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">Installation</span></a>. LiveAct needs no other package.</p>
+<p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#soulx-liveact-avatar-rendering-stage-two-xpus"><span class="std std-ref">LiveAct XPU recipe</span></a>.</p>
 <p>The bundled profile <code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact</span></code> runs on 4× H100:</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
@@ -792,7 +793,7 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">fp8</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>default</p></td>
-<td><p>On H100 and H200, runs the transformer blocks’ linear layers in FP8; <code class="docutils literal notranslate"><span class="pre">false</span></code> keeps them in bf16.</p></td>
+<td><p>On H100 and H200, runs the transformer blocks’ linear layers in FP8; on Intel XPU, keeps their weights in FP8 and multiplies in bf16; <code class="docutils literal notranslate"><span class="pre">false</span></code> keeps them in bf16.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">prime</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
