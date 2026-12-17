@@ -139,8 +139,7 @@ def test_the_starting_noise_stays_inside_its_truncation_and_continues_the_previo
         truncation=1.2,
         device=torch.device("cpu"),
     )
-    # Note (Junnan Li): the two paths take the normal CDF from tensor and scalar erf, which round apart.
-    assert torch.allclose(independent, unanchored, atol=1e-5)
+    assert torch.allclose(independent, unanchored, atol=1e-6)
 
 
 @pytest.mark.parametrize("angle", [0.0, 1e-9, 0.7, math.pi - 1e-4])

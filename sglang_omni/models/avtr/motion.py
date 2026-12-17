@@ -444,17 +444,11 @@ class AvtrMotionModel(nn.Module):
 
 
 def truncated_normal(
-    uniform: torch.Tensor, low: torch.Tensor | None, high: torch.Tensor | float
+    uniform: torch.Tensor, low: torch.Tensor, high: torch.Tensor
 ) -> torch.Tensor:
-    """Truncated standard normals by the inverse CDF: per coordinate on [low, high] when the bounds are tensors, on [-high, high] when high is the scalar truncation."""
-    if isinstance(high, torch.Tensor):
-        low_cdf = 0.5 * (1 + torch.erf(low / math.sqrt(2)))
-        width = (0.5 * (1 + torch.erf(high / math.sqrt(2))) - low_cdf).clamp(min=1e-8)
-    else:
-        # Note (Junnan Li): the scalar bounds of a cold start take the lower CDF as one minus the upper and leave the width unclamped, as the official sampler does.
-        high_cdf = 0.5 * (1 + math.erf(high / math.sqrt(2)))
-        low_cdf = 1 - high_cdf
-        width = high_cdf - low_cdf
+    """Standard normals truncated to [low, high] per coordinate, by the inverse CDF of uniform draws."""
+    low_cdf = 0.5 * (1 + torch.erf(low / math.sqrt(2)))
+    width = (0.5 * (1 + torch.erf(high / math.sqrt(2))) - low_cdf).clamp(min=1e-8)
     u = (low_cdf + uniform * width).clamp(1e-6, 1 - 1e-6)
     return math.sqrt(2) * torch.erfinv(2 * u - 1)
 
@@ -468,25 +462,23 @@ def chunk_noise(
     device: torch.device,
 ) -> torch.Tensor:
     """A chunk's starting noise, frame after frame an AR(1) chain of normals truncated to [-truncation, truncation] that continues from the previous chunk's last frame."""
-    carry = alpha / math.sqrt(1 + alpha * alpha)
-    sigma = 1 / math.sqrt(1 + alpha * alpha)
+    uniforms = torch.rand(
+        (CHUNK_FRAMES, 1, MOTION_FEATURES),
+        generator=generator,
+        device=device,
+        dtype=torch.float32,
+    )
     frames = []
-    for _ in range(CHUNK_FRAMES):
-        uniform = torch.rand(
-            (1, MOTION_FEATURES),
-            generator=generator,
-            device=device,
-            dtype=torch.float32,
-        )
+    for uniform in uniforms:
+        # note (XXXXRT666): A chunk with no frame before it starts from the chain's stationary distribution, the standard normal.
         if previous is None:
-            frame = truncated_normal(uniform, None, truncation)
+            mean, sigma = torch.zeros_like(uniform), 1.0
         else:
-            mean = carry * previous
-            frame = mean + sigma * truncated_normal(
-                uniform,
-                (-truncation - mean) / sigma,
-                (truncation - mean) / sigma,
-            )
+            mean = alpha / math.sqrt(1 + alpha * alpha) * previous
+            sigma = 1 / math.sqrt(1 + alpha * alpha)
+        frame = mean + sigma * truncated_normal(
+            uniform, (-truncation - mean) / sigma, (truncation - mean) / sigma
+        )
         frames.append(frame)
         previous = frame
     return torch.stack(frames, dim=1)
