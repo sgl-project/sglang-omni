@@ -226,6 +226,8 @@ jobs:
     name: xpu-ci (device_layer)
     needs: [check-changes, preflight]
     if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
+      needs.check-changes.result == 'success' &&
       needs.check-changes.outputs.xpu == 'true' &&
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
