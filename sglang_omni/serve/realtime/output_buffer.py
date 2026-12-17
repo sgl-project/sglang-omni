@@ -124,10 +124,11 @@ class OutputBuffer:
                 return False
             else:
                 self.ensure_priority_capacity()
+            # note (wenyao): A renderer can queue the last frames after response.done.
+            self.purge_response_media(event.response_id)
             if response_state is None:
                 output_modalities = ()
             else:
-                self.purge_response_audio(event.response_id)
                 response_state.is_presentation_interrupted = True
                 output_modalities = response_state.output_modalities
             if self.held_response_id == event.response_id:
@@ -159,7 +160,7 @@ class OutputBuffer:
         self.priority_envelopes.append(envelope)
         self.output_ready.set()
 
-    def purge_response_audio(self, response_id: str) -> None:
+    def purge_response_media(self, response_id: str) -> None:
         self.queued_envelopes = deque(
             (envelope, size_bytes)
             for envelope, size_bytes in self.queued_envelopes
@@ -215,6 +216,7 @@ class OutputBuffer:
             event,
             (
                 AudioDelta,
+                PluginChunk,
                 ResponseProgress,
                 TextFinished,
                 AudioFinished,
@@ -237,7 +239,11 @@ class OutputBuffer:
         unit: Unit | None,
         output_modalities: tuple[str, ...],
     ) -> None:
-        response_id = event.response_id if isinstance(event, ResponseEvent) else None
+        response_id = (
+            event.response_id
+            if isinstance(event, (ResponseEvent, PluginChunk))
+            else None
+        )
         # Note (Junnan Li): Keep each response's negotiated modalities across hot updates.
         response_state = (
             self.responses.get(response_id) if response_id is not None else None
@@ -245,7 +251,7 @@ class OutputBuffer:
         if (
             response_state is not None
             and response_state.is_presentation_interrupted
-            and (isinstance(event, (AudioDelta, ResponseProgress)))
+            and isinstance(event, (AudioDelta, ResponseProgress, PluginChunk))
         ):
             return
         else:
@@ -306,7 +312,7 @@ class OutputBuffer:
             elif isinstance(event, ResponseFinished):
                 response_state.is_terminal = True
                 if event.status == "cancelled":
-                    self.purge_response_audio(event.response_id)
+                    self.purge_response_media(event.response_id)
                     if self.held_response_id == event.response_id:
                         self.held_response_id = None
                     else:

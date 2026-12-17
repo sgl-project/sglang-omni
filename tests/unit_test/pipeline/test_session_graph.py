@@ -17,6 +17,7 @@ import yaml
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client import Client
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.schema import SessionControlEdgeConfig
 from sglang_omni.models.streaming_cascade.base import (
     messages_chunk,
@@ -2689,6 +2690,61 @@ async def test_yield_retains_unread_audio_prefix_and_terminal_before_resume(
         RESUME_OUTPUT,
     ]
     await close_output_stream(delivery, outputs)
+
+
+@pytest.mark.asyncio
+async def test_avatar_hold_preserves_frame_positions_and_bytes_until_resume_or_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = (
+        Path(__file__).resolve().parents[3]
+        / "examples/streaming_cascade/profiles"
+        / "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk-one-gpu/launch.yaml"
+    )
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    graph.graph = ConfigManager.from_file(str(profile)).config.session_graph()
+    leave_graph_open(monkeypatch, runner)
+    bind_reply(runner, dialog, 1)
+    frame = OutputChunk(
+        graph.session_identity, 0, 0, "video", 200, 40, b"jpeg", "jpeg_frame", turn=1
+    )
+    outputs = runner.graph_outputs(graph)
+
+    async def publish(chunk: OutputChunk) -> None:
+        size = runner.reserve_graph_output(graph, "speech_video", chunk)
+        await runner.publish_graph_output(graph, "speech_video", chunk, size)
+
+    await publish(frame)
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=1)
+    )
+    await publish(replace(frame, t_start_ms=240))
+    held_bytes = graph.output_bytes
+    await publish(replace(frame, turn=None))
+    (idle,) = await collect(outputs, 1)
+    assert idle.turn is None
+    assert graph.output_bytes == held_bytes
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(RESUME_OUTPUT, turn=1)
+    )
+    assert [output.t_start_ms for output in await collect(outputs, 2)] == [200, 240]
+    assert graph.output_bytes == 0
+
+    await publish(frame)
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(YIELD_OUTPUT, turn=1)
+    )
+    assert runner.apply_output_control(
+        graph.session_identity, control_chunk(INTERRUPT, turn=1)
+    )
+    assert graph.output_bytes == 0
+    await publish(frame)
+    await publish(replace(frame, turn=2))
+    (next_frame,) = await collect(outputs, 1)
+    assert next_frame.turn == 2
+    assert graph.output_bytes == 0
+    await outputs.aclose()
 
 
 @pytest.mark.asyncio

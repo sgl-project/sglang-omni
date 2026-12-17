@@ -352,7 +352,11 @@ The cascade composes independent speech recognition, language model and speech s
 
 The coordinator has three reply presentation commands: `yield_output` pauses delivery for one exact reply turn, `resume_output` releases that same held turn, and `interrupt` fences that turn's remaining presentation. These commands control delivery; `interrupt` alone does not cancel model work.
 
-Tentative recovery is an internal session-open opt-in named `tentative_barge_in`, disabled by default and not exposed through the Realtime API. It requires one Dialog reply owner, one VAD or fused semantic boundary source, one utterance-based OpenAI transcription node, reliable boundary-to-ASR and boundary-to-Dialog routes, an ASR-to-Dialog transcript route, and at least one published paced audio source reached by Dialog's canonical interrupt edges. Diverted recovery events, unsupported published formats, avatar or plugin output, and streaming-transcription profiles are ineligible. Sessions using manual turn detection or unsupported graphs keep their existing interruption behavior. When enabled, `turn_detection` is admission-only; component updates must retain the admitted Dialog, transcript source, and single conversation-transcript producer.
+Tentative recovery is off by default. Set `tentative_barge_in` when opening an internal session. Manual turn detection and the Realtime API keep their existing interruption behavior.
+
+- The graph needs one Dialog, one VAD or fused boundary detector and one utterance-based OpenAI transcription node. Boundary and transcript events must reach their readers without loss or diversion.
+- Dialog must interrupt every published audio source. One MuseTalk renderer can pause with the reply if it reads the same PCM stream over a lossless route and receives Dialog's interrupt.
+- Other plugin outputs and streaming transcription are ineligible. Once admitted, the session cannot change `turn_detection`, replace these roles or add a second conversation-transcript source.
 
 For an enabled session, `speech.started` yields the active reply before ordinary graph routing. Speech stops and partial transcripts make no presentation decision. A successful final resolves all speech IDs associated with its ASR utterance atomically; the held reply resumes after every pending ID in that input group resolves, if no newer confirmed input requires interruption. A failed or missing final is an error and never means an empty transcript. A successful nonempty final fences the exact older reply's presentation immediately, even while the group is incomplete. The transcript still reaches Dialog, which decides semantic interruption and emits the canonical ordered `interrupt` that cancels LLM/TTS work. That path also reports delivered audio so Dialog can keep only the heard portion in conversation history.
 
@@ -536,7 +540,7 @@ Measured before these profiles set `pause_duration_ms`, on two H100s one job ran
 
 ### Priority output control
 
-`GET /v1/realtime/capabilities` advertises `supports_priority_output_control`. It is available only for a reply-owned audio graph without plugin output. The setting is admission-only, defaults to off, and sends no extension events unless the first `session.update` opts in:
+`GET /v1/realtime/capabilities` advertises `supports_priority_output_control`. It is available for reply-owned audio graphs and for MuseTalk graphs eligible for false barge-in recovery. The setting is admission-only, defaults to off, and sends no extension events unless the first `session.update` opts in:
 
 ```json
 {"type":"session.update","event_id":"cfg-1","session":{"output_modalities":["text","audio"],"sglang":{"priority_output_control":true}}}
@@ -546,11 +550,18 @@ Before using the extension, verify that `session.updated.session.sglang.priority
 
 | Event | Client behavior |
 | --- | --- |
-| `sglang.output.pause` | Stop local playback consumption for this response while retaining already-queued and newly arriving PCM. |
+| `sglang.output.pause` | Freeze playback for this response and retain queued PCM and video frames. |
 | `sglang.output.resume` | Continue that same response from its retained playback position. |
-| `sglang.output.stop` | Discard the response's remaining queued PCM and reject later stale PCM for it. |
+| `sglang.output.stop` | Discard this response's queued media and ignore late frames and audio. |
 
-These server events do not replace `response.done`. They cannot recall bytes already sent or interrupt a websocket send already in progress. Speech-start, speech-stop and input-transcription events may overtake held reply output; the retained reply keeps its original order, and chunk metadata continues to describe emission order rather than a globally reordered sequence. Input EOS releases an unresolved hold so the graph can drain. A confirmed interrupt still drops the interrupted reply's queued presentation. A canonical `response.done` with `status: cancelled` ends that response's local hold even if no playback STOP arrived, and session close ends all local holds. `response.cancel` interrupts the reply owner's currently open response when its ordered control is processed. Clients should not send `sglang.output.*` events, and the browser demo does not enable or implement this extension.
+Held frames keep their original timestamps and count toward the existing output byte limits. Idle frames have no response ID.
+
+Clients receive these events alongside `response.done`. A control cannot recall sent bytes or interrupt a WebSocket send in progress. Clients should never send `sglang.output.*` events.
+
+- Speech-start, speech-stop and transcription events can pass a held reply. The reply retains its order and chunk indexes.
+- End of input releases an unresolved hold so the graph can drain. A confirmed interrupt drops the queued media for that reply.
+- A cancelled `response.done` ends the local hold even without a Stop event. Closing the session ends all holds.
+- `response.cancel` interrupts the response open when the reply owner processes the command.
 
 ## Connect a Client
 

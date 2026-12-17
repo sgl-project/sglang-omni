@@ -44,8 +44,12 @@ from sglang_omni.models.nemotron3_5_asr.config import (
     Nemotron3_5ASRPipelineConfig,
     Nemotron3_5ASRStageConfig,
 )
+from sglang_omni.models.speech_video_common.formats import JPEG_FRAME
 from sglang_omni.models.speech_video_common.node import ChunkRendererStageConfig
-from sglang_omni.models.streaming_cascade.base import ComponentConfig
+from sglang_omni.models.streaming_cascade.base import (
+    SPEECH_SAMPLE_RATE_HZ,
+    ComponentConfig,
+)
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.dialog import DialogConfig
 from sglang_omni.models.streaming_cascade.generators import OpenAIChatGeneratorConfig
@@ -73,6 +77,7 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     PAUSE_COMPLETE,
     PCM16,
+    PCM_F32,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
     SEGMENTATION_MODE,
@@ -85,6 +90,7 @@ from sglang_omni.proto.streams import (
     TOOL_CALL,
     TRANSCRIPT_FORMAT,
     TRUNCATE,
+    TURN_DONE,
     AudioPort,
     ImagePort,
     SessionPorts,
@@ -914,6 +920,39 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             tentative_barge_in_sources=self.tentative_barge_in_sources(graph),
         )
 
+    def supports_video_recovery(
+        self, graph: SessionGraph, audio_sources: set[str]
+    ) -> bool:
+        """MuseTalk must render the same unbroken PCM stream the caller hears."""
+        if len(graph.plugin_streams) != 1 or len(audio_sources) != 1:
+            return False
+        else:
+            pass
+        ((video, frame_format),) = graph.plugin_streams
+        (speaker,) = audio_sources
+        node = graph.nodes[video]
+        stage = self.stage_named(node.stages[0])
+        routes = {GRAPH_INPUT: {PCM16}, speaker: {PCM_F32, SESSION_CONTROL}}
+        return (
+            frame_format == JPEG_FRAME
+            and len(node.stages) == 1
+            and isinstance(stage, SpeechVideoStageConfig)
+            and self.session_nodes[speaker].kind == "openai_speech"
+            and stage.factory.speech_sample_rate_hz == SPEECH_SAMPLE_RATE_HZ
+            and stage.factory.input_sample_rate_hz
+            in (None, SESSION_INPUT_SAMPLE_RATE_HZ)
+            and PCM_F32 in graph.publish[speaker]
+            and node.edges() == routes
+            and all(node.bound(source).overflow == "block" for source in routes)
+            and not graph.control_targets(speaker, PCM_F32)
+            and not graph.control_targets(speaker, TURN_DONE)
+            and not graph.control_targets(video, JPEG_FRAME)
+            and any(
+                edge.source == graph.reply_owner and edge.event == INTERRUPT
+                for edge in node.controls
+            )
+        )
+
     def tentative_barge_in_sources(
         self, graph: SessionGraph
     ) -> TentativeBargeInSources | None:
@@ -939,12 +978,17 @@ class StreamingCascadePipelineConfig(AudioSessionPipelineConfig):
             TEXT_DELTA,
             TRANSCRIPT_FORMAT,
         }
+        if self.supports_video_recovery(graph, audio_sources):
+            supported_published_formats |= {JPEG_FRAME}
+        elif graph.plugin_streams:
+            return None
+        else:
+            pass
         if (
             len(boundary_sources) != 1
             or len(dialog_nodes) != 1
             or graph.reply_owner != dialog_nodes[0]
             or not audio_sources
-            or graph.plugin_streams
             or not published_formats <= supported_published_formats
         ):
             return None

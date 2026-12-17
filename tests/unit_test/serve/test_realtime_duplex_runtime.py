@@ -56,6 +56,7 @@ from sglang_omni.serve.realtime.output import (
     InputTranscription,
     OutputEvent,
     PlaybackControl,
+    PluginChunk,
     ResponseFinished,
     ResponseProgress,
     ResponseStarted,
@@ -1101,6 +1102,7 @@ def test_priority_controls_hold_and_resume_the_unchanged_fifo_after_response_cre
     item_id = "item_priority"
     audio_a = AudioDelta(response_id, item_id, b"\1\2")
     text_delta = TextDelta(response_id, item_id, "text can continue")
+    frame = PluginChunk(response_id, "video", "jpeg_frame", 40.0, 40.0, b"frame")
     progress = ResponseProgress(response_id, item_id, 1, 20.0)
     audio_b = AudioDelta(response_id, item_id, b"\3\4")
     speech_started = SpeechStarted(item_id, 20.0)
@@ -1112,6 +1114,7 @@ def test_priority_controls_hold_and_resume_the_unchanged_fifo_after_response_cre
     for event in (
         ResponseStarted(response_id),
         text_delta,
+        frame,
         audio_a,
         progress,
         speech_started,
@@ -1139,7 +1142,7 @@ def test_priority_controls_hold_and_resume_the_unchanged_fifo_after_response_cre
         speech_stopped,
         transcription,
     ]
-    assert [envelope.chunk_index for envelope in bypassed] == [4, 6, 7]
+    assert [envelope.chunk_index for envelope in bypassed] == [5, 7, 8]
     held_bytes -= sum(envelope_size_bytes(envelope) for envelope in bypassed)
     assert buffer.queued_bytes == held_bytes
     assert buffer.dequeue() is None
@@ -1152,13 +1155,14 @@ def test_priority_controls_hold_and_resume_the_unchanged_fifo_after_response_cre
     assert resume is not None
     assert resume.event == PlaybackControl(response_id, "resume_output")
     assert buffer.held_response_id is None
-    assert [buffer.dequeue().event for _ in range(4)] == [
+    assert [buffer.dequeue().event for _ in range(5)] == [
+        frame,
         audio_a,
         progress,
         audio_b,
         completion,
     ]
-    assert buffer.next_chunk_index == 9
+    assert buffer.next_chunk_index == 10
 
 
 @pytest.mark.asyncio
@@ -1227,18 +1231,21 @@ async def test_priority_reserve_is_bounded_and_fails_through_session_close() -> 
     ]
 
 
-def test_interrupt_purges_only_target_queued_audio() -> None:
+def test_interrupt_purges_only_target_media_and_drops_late_frames() -> None:
     buffer = OutputBuffer(RuntimeLimits())
     target_id = "resp_target"
     other_id = "resp_other"
     target_audio = AudioDelta(target_id, "item_target", b"\1\2")
+    frame = PluginChunk(target_id, "video", "jpeg_frame", 40.0, 40.0, b"frame")
     other_audio = AudioDelta(other_id, "item_other", b"\3\4")
     buffer.emit(ResponseStarted(target_id), None, ("text", "audio"))
     buffer.emit(target_audio, None, ("text", "audio"))
+    buffer.emit(frame, None, ("text", "audio"))
     buffer.emit(ResponseStarted(other_id), None, ("text", "audio"))
     buffer.emit(other_audio, None, ("text", "audio"))
 
     assert buffer.enqueue_playback_control(PlaybackControl(target_id, "interrupt"))
+    buffer.emit(frame, None, ("text", "audio"))
     assert not any(
         isinstance(envelope.event, AudioDelta)
         and envelope.event.response_id == target_id
@@ -1261,6 +1268,27 @@ def test_interrupt_purges_only_target_queued_audio() -> None:
     )
     buffer.before_send(other_created)
     assert buffer.dequeue().event == other_audio
+    assert buffer.dequeue() is None
+    assert buffer.queued_bytes == 0
+
+
+def test_stop_after_response_done_drops_the_queued_video_tail() -> None:
+    buffer = OutputBuffer(RuntimeLimits())
+    for event in (
+        ResponseStarted("r"),
+        ResponseFinished("r", "i", "", True, "completed", "stop"),
+    ):
+        buffer.emit(event, None, ("audio",))
+        envelope = buffer.dequeue()
+        buffer.before_send(envelope)
+        buffer.sent(envelope)
+    buffer.emit(
+        PluginChunk("r", "video", "jpeg_frame", 40, 40, b"tail"), None, ("audio",)
+    )
+    assert buffer.enqueue_playback_control(PlaybackControl("r", "interrupt"))
+    assert buffer.dequeue().event == PlaybackControl("r", "interrupt")
+    assert buffer.dequeue() is None
+    assert buffer.queued_bytes == 0
 
 
 def test_closing_a_held_visible_response_releases_its_terminal() -> None:
