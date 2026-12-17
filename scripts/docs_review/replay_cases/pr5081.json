@@ -5,7 +5,7 @@
     "base_commit_sha": "4c9e486a1d1b0e5811d0a4024864bdcff4b6b7a5",
     "head_commit_sha": "5cb05be109b58677ec39a0304b257d37563de823",
     "review_cutoff_time": "2026-12-08T07:24:03Z",
-    "split": "held_out",
+    "split": "calibration",
     "title": "[Docs][NPU] Add Ascend launch instructions to eight model cookbooks",
     "merged_at": "2026-12-08T07:36:13Z",
     "labeled_defects": [

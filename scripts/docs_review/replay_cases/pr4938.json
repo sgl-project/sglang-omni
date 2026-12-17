@@ -5,7 +5,7 @@
     "base_commit_sha": "1482c810711dca092b26be52f50ff55ab49396e0",
     "head_commit_sha": "db39c1f9ccdba6b4d003a48624a8d783e1e7e218",
     "review_cutoff_time": "2026-12-08T10:02:19Z",
-    "split": "held_out",
+    "split": "calibration",
     "title": "[Docs][Ascend][MiniCPM-o] Document eager speech queue tuning for full duplex",
     "merged_at": "2026-12-11T00:58:35Z",
     "labeled_defects": [

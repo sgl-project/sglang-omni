@@ -5,7 +5,7 @@
     "base_commit_sha": "cbefbdf4c2774b3adf26b0bb2acffd924868f3bf",
     "head_commit_sha": "326a5a8330312dda81447c9b75b3b3d1969ebf76",
     "review_cutoff_time": "2026-11-23T11:15:46Z",
-    "split": "held_out",
+    "split": "calibration",
     "title": "[NPU] Nemotron 3.5 ASR: eager execution and realtime session limits",
     "merged_at": "2026-12-06T06:22:09Z",
     "labeled_defects": [
