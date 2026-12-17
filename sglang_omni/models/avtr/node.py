@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -44,7 +45,7 @@ TRANSPARENT_BACKGROUND = "transparent"
 
 
 def avatar_settings_for(
-    portraits: dict[str, str], backgrounds: dict[str, str]
+    portraits: Collection[str], backgrounds: Collection[str]
 ) -> tuple[AvatarSetting, ...]:
     # Note (Junnan Li): a portrait is prepared offline and the motion model reads no prompt, so a Session picks among the stage's own and brings neither.
     settings: list[AvatarSetting] = ["seed", "guidance", "noise"]
