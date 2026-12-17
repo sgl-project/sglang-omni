@@ -71,7 +71,7 @@ func buildLLMDebugViewState(translator *i18n.Translator, input llmDebugStateInpu
 	state := llmDebugViewState{
 		Ready: len(input.ModelNames) > 0, Models: input.ModelNames, SavedPrompt: input.SavedPrompt,
 		Edited:  ui.prompt != input.SavedPrompt,
-		Running: ui.running, PromptLabel: translator.T("System prompt"), InputLabel: translator.T("Recognised text"),
+		Running: ui.running, PromptLabel: translator.T("System prompt"), InputLabel: translator.T("Recognized text"),
 		Form: llmDebugFormViewState{Model: ui.model, Preset: ui.preset, Filled: ui.filled, Prompt: ui.prompt, Input: ui.input, Instruction: ui.instruction},
 	}
 	for _, preset := range input.Presets {
@@ -98,7 +98,7 @@ func buildLLMDebugViewState(translator *i18n.Translator, input llmDebugStateInpu
 
 func llmDebugPresetViewStateFor(translator *i18n.Translator, preset llmDebugPreset, saved string) llmDebugPresetViewState {
 	state := llmDebugPresetViewState{Title: preset.title, Feature: preset.feature, Group: preset.group,
-		SavedPrompt: saved, PromptLabel: translator.T("System prompt"), InputLabel: translator.T("Recognised text")}
+		SavedPrompt: saved, PromptLabel: translator.T("System prompt"), InputLabel: translator.T("Recognized text")}
 	if preset.group != "" {
 		state.PromptLabel = translator.T("Group prompt")
 	}

@@ -91,17 +91,17 @@ func degradedLLMTextFor(translator *i18n.Translator, p *session.Problem, note bo
 	usage := llm.Code(p.Err) == llm.CodeUsageLimit
 	switch {
 	case note && usage:
-		return translator.T("Your ChatGPT plan has no usage left, so the recognised text was saved to Notes.")
+		return translator.T("Your ChatGPT plan has no usage left, so the recognized text was saved to Notes.")
 	case usage:
-		return translator.T("Your ChatGPT plan has no usage left, so the recognised text was inserted.")
+		return translator.T("Your ChatGPT plan has no usage left, so the recognized text was inserted.")
 	case note && timeout:
-		return translator.T("The language model did not answer in time, so the recognised text was saved to Notes.")
+		return translator.T("The language model did not answer in time, so the recognized text was saved to Notes.")
 	case note:
-		return translator.T("The language model failed, so the recognised text was saved to Notes.")
+		return translator.T("The language model failed, so the recognized text was saved to Notes.")
 	case timeout:
-		return translator.T("The language model did not answer in time, so the recognised text was inserted.")
+		return translator.T("The language model did not answer in time, so the recognized text was inserted.")
 	}
-	return translator.T("The language model failed, so the recognised text was inserted.")
+	return translator.T("The language model failed, so the recognized text was inserted.")
 }
 
 // llmAction is the notice's button for a language model's failure: the

@@ -9,7 +9,7 @@
     "pill": {
       "kind": "",
       "title": "Transcribe",
-      "working_label": "Recognising…",
+      "working_label": "Recognizing…",
       "live_text": "The length limit stops the recording in 0:42",
       "elapsed_text": "9:18",
       "levels": [

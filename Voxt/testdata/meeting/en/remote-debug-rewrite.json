@@ -17,7 +17,7 @@
         "feature": "transcribe",
         "saved_prompt": "Fixture saved prompt · Transcribe",
         "prompt_label": "System prompt",
-        "input_label": "Recognised text",
+        "input_label": "Recognized text",
         "instruction": false
       },
       {

@@ -37,7 +37,7 @@
       "can_think": false
     },
     "notice": {
-      "text": "The language model failed, so the recognised text was inserted.",
+      "text": "The language model failed, so the recognized text was inserted.",
       "tone": "warning"
     }
   },

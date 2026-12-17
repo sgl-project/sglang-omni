@@ -86,7 +86,7 @@ func TestHistoryRetryRow(t *testing.T) {
 		t.Fatalf("%d transcriptions", tr.count())
 	}
 	a.loadHistory()
-	if !has(tt, "Recovered dictation.") || hasExact(tt, "Retry") || !hasPrefix(tt, "Recognised again in") {
+	if !has(tt, "Recovered dictation.") || hasExact(tt, "Retry") || !hasPrefix(tt, "Recognized again in") {
 		t.Fatalf("after Retry: %q", firstTexts(tt))
 	}
 	e, err := a.lib.store.History().Get(context.Background(), histRetry)

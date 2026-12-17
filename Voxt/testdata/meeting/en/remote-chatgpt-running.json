@@ -8,7 +8,7 @@
     "account": "llm.fixture",
     "name": "Fixture service",
     "subtitle": "Remote language model · your ChatGPT plan",
-    "what": "Recognised and selected text is sent to the server at the address below.",
+    "what": "Recognized and selected text is sent to the server at the address below.",
     "has_key_url": true,
     "chatgpt": {
       "running": true,

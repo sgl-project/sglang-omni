@@ -9,7 +9,7 @@
     "pill": {
       "kind": "",
       "title": "Transcribe",
-      "working_label": "Recognising…",
+      "working_label": "Recognizing…",
       "live_text": "Near the upload size limit: Voxt will send the recording in pieces",
       "elapsed_text": "13:20",
       "levels": [

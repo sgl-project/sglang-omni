@@ -149,8 +149,8 @@ func TestNoteNoticesLanguageModel(t *testing.T) {
 		err  error
 		want string
 	}{
-		{errors.New("bad gateway"), "The language model failed, so the recognised text was saved to Notes."},
-		{context.DeadlineExceeded, "The language model did not answer in time, so the recognised text was saved to Notes."},
+		{errors.New("bad gateway"), "The language model failed, so the recognized text was saved to Notes."},
+		{context.DeadlineExceeded, "The language model did not answer in time, so the recognized text was saved to Notes."},
 	} {
 		a.sessionEnded(session.Snapshot{ID: "s3", Kind: store.KindTranscribe, State: session.Done, Note: true, Result: "buy milk",
 			Problem: &session.Problem{Code: session.ProblemLLM, Err: tc.err, Degraded: true}})

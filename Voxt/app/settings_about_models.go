@@ -67,7 +67,7 @@ func modelChecksFor(translator *i18n.Translator, in modelCheckInput, add func(id
 	title = translator.T("Language models")
 	switch {
 	case len(in.llm) == 0:
-		add("language", title, "warn", translator.T("No model set up, so Transcribe types the text as recognised."))
+		add("language", title, "warn", translator.T("No model set up, so Transcribe types the text as recognized."))
 	default:
 		add("language", title, "pass", strings.Join(in.llm, ", "))
 	}

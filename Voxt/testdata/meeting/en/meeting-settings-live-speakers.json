@@ -236,7 +236,7 @@
           "label": "Off: the fastest summary",
           "value": "off",
           "custom": false,
-          "note": "Both tracks are recognised while the meeting records, so the summary is ready soon after it ends.",
+          "note": "Both tracks are recognized while the meeting records, so the summary is ready soon after it ends.",
           "short": "MOSS off",
           "effects": [
             "After it ends: the summary in about 20 s (19–27 s in the test).",

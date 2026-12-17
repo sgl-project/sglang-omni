@@ -45,7 +45,7 @@ func buildHomeReadinessList(translator *i18n.Translator, features settings.Featu
 	out = append(out, buildHomeSpeechReadiness(translator, input))
 	if !input.LanguageModelReady {
 		out = append(out, homeReadinessViewState{Key: "home-llm", Title: translator.T("Language model"), Kind: "warn",
-			Text:   translator.T("No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised."),
+			Text:   translator.T("No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognized."),
 			Action: translator.T("Open Language models"), Fix: homeFixLanguageModels})
 	} else {
 		out = append(out, homeReadinessViewState{Key: "home-llm", Title: translator.T("Language model"), OK: true, Text: input.LanguageModelName})

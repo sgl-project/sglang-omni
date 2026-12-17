@@ -101,7 +101,7 @@ func assignmentRowViewState(translator *i18n.Translator, input modelAssignmentSt
 	case available && !model.For(feature):
 		row.Note = translator.T("This model does not support this feature.")
 	case feature == hotkey.Transcribe && input.Kind == local.LLM && !input.Settings.Features.Transcribe.Enhance:
-		row.Note = translator.T("Clean-up is off. This model will be used when you turn it on.")
+		row.Note = translator.T("Cleanup is off. This model will be used when you turn it on.")
 	default:
 	}
 	return row
@@ -125,7 +125,7 @@ func assignmentCurrentLabel(translator *i18n.Translator, input modelAssignmentSt
 
 func assignmentFeatureTitle(translator *i18n.Translator, kind local.Kind, feature string) string {
 	if feature == hotkey.Transcribe && kind == local.LLM {
-		return translator.T("Transcribe clean-up")
+		return translator.T("Transcribe cleanup")
 	}
 	return uitext.FeatureTitleFor(translator, feature)
 }

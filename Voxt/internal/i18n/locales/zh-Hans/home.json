@@ -18,7 +18,7 @@
   "macOS asks for the microphone the first time you record.": "第一次录音时 macOS 会请求麦克风权限。",
   "More often": "较多",
   "No activity": "没有活动",
-  "No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised.": "还没设置语言模型。翻译和改写需要它，转录会直接输入识别出的原文。",
+  "No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognized.": "还没设置语言模型。翻译和改写需要它，转录会直接输入识别出的原文。",
   "No speech model is installed. Install one to transcribe, translate and rewrite by voice.": "还没安装语音识别模型。安装后才能用语音转录、翻译和改写。",
   "Per minute": "字/分钟",
   "Press %s to start": "按 %s 开始",

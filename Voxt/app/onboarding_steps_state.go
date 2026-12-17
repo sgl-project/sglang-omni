@@ -18,7 +18,7 @@ func onboardingPermission(translator *i18n.Translator, state permission.State, a
 	case permission.Denied:
 		row.Code, row.Text = "denied", translator.T("Not allowed")
 	case permission.Restricted:
-		row.Code, row.Text = "restricted", translator.T("Restricted by your organisation")
+		row.Code, row.Text = "restricted", translator.T("Restricted by your organization")
 	case permission.NotDetermined:
 		row.Code, row.Text, row.CanAsk = "notDetermined", translator.T("Not asked yet"), true
 	default:

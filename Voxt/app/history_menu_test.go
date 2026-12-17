@@ -73,7 +73,7 @@ func TestEntryMenuItems(t *testing.T) {
 	}{
 		// Done, the recognised text differs from the result, a recording.
 		{"Let's move the design review to Thursday afternoon.",
-			[]string{"Copy", "Copy recognised text", "Show details", "Show recording in Finder", "Transcribe again", "-", "Delete"}},
+			[]string{"Copy", "Copy recognized text", "Show details", "Show recording in Finder", "Transcribe again", "-", "Delete"}},
 		// Done, the result is the recognised text: one Copy.
 		{"Buy milk and eggs.", []string{"Copy", "Show details", "-", "Delete"}},
 		// Failed after recognition: Copy copies the recognised text.
@@ -116,7 +116,7 @@ func TestEntryMenuActions(t *testing.T) {
 		t.Error("no Copied toast")
 	}
 	openMenu(t, tt, row)
-	choose(t, tt, "Copy recognised text")
+	choose(t, tt, "Copy recognized text")
 	if got := tt.Clipboard(); got != "um so let's move the design review to thursday afternoon and I'll send the new agenda tonight" {
 		t.Errorf("clipboard = %q", got)
 	}

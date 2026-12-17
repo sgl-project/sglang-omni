@@ -17,7 +17,7 @@ struct DictionarySettings: View {
             Section {
                 TextEditor(text: dict.notes).frame(minHeight: 100)
             } header: {
-                Text(L("Notes"))
+                Text(L("Word rules"))
             } footer: {
                 Text(L("Who you are, the names and words you use: the language model reads these with every request."))
             }

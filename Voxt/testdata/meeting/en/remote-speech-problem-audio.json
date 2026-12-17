@@ -8,7 +8,7 @@
     "account": "asr.fixture",
     "name": "Fixture service",
     "subtitle": "Remote speech recognition · the recording, once you stop",
-    "what": "Your recordings are sent to Fixture service to be recognised.",
+    "what": "Your recordings are sent to Fixture service to be recognized.",
     "has_key_url": true,
     "key": {
       "info": "Optional for a server on this Mac. Saved in this Mac's Keychain.",

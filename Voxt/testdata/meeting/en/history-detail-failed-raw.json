@@ -65,8 +65,8 @@
       "text_blocks": [
         {
           "key": "hist-raw",
-          "title": "Recognised text",
-          "copy_label": "Copy recognised text",
+          "title": "Recognized text",
+          "copy_label": "Copy recognized text",
           "text": "recognised before the failure"
         }
       ],
@@ -96,7 +96,7 @@
               "empty": false
             },
             {
-              "label": "Sound optimisation",
+              "label": "Sound optimization",
               "value": "—",
               "empty": true
             },

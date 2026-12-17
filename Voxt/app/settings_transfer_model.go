@@ -44,7 +44,7 @@ func transferSection(id string) string {
 	case transfer.Preferences:
 		return i18n.T("Languages and text cleanup")
 	case transfer.Dictionary:
-		return i18n.T("Personal dictionaries")
+		return i18n.T("Dictionary and word rules")
 	case transfer.Rules:
 		return i18n.T("App and website rules")
 	case transfer.Snippets:

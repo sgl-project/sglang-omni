@@ -108,7 +108,7 @@ struct HistoryDetail: View {
                 .buttonStyle(.borderless)
             }
             if !entry.warning.isEmpty {
-                Section(L("Kept as recognised")) { Text(entry.warning).font(.callout) }
+                Section(L("Kept as recognized")) { Text(entry.warning).font(.callout) }
             }
             if !entry.source.isEmpty {
                 Section(entry.feature == .rewrite ? L("Text to rewrite") : L("Text to translate")) {
@@ -116,7 +116,7 @@ struct HistoryDetail: View {
                 }
             }
             if !entry.speech.isEmpty {
-                Section(entry.feature == .rewrite ? L("Instruction") : L("What was recognised")) {
+                Section(entry.feature == .rewrite ? L("Instruction") : L("What was recognized")) {
                     Text(entry.speech).textSelection(.enabled)
                 }
             }

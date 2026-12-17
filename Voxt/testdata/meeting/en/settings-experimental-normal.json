@@ -90,12 +90,12 @@
       "tuning": [
         {
           "title": "Speech pieces",
-          "note": "While you speak, a long recording is recognised piece by piece, so less is left after you stop. A meeting's last pass is cut into the same pieces. Speech models on this Mac only.",
+          "note": "While you speak, a long recording is recognized piece by piece, so less is left after you stop. A meeting's last pass is cut into the same pieces. Speech models on this Mac only.",
           "rows": [
             {
               "key": "asr.after",
               "title": "Split recordings longer than",
-              "help": "Shorter recordings are recognised in one go after you stop.",
+              "help": "Shorter recordings are recognized in one go after you stop.",
               "kind": "number",
               "value": 60,
               "lo": 10,
@@ -106,7 +106,7 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "More recordings are recognised whole, with full context; after a long one you wait longer."
+                  "text": "More recordings are recognized whole, with full context; after a long one you wait longer."
                 },
                 {
                   "label": "Lower",
@@ -150,7 +150,7 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Longer pieces; up to this much is left to recognise after you stop."
+                  "text": "Longer pieces; up to this much is left to recognize after you stop."
                 },
                 {
                   "label": "Lower",
@@ -217,7 +217,7 @@
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Better clean-up: in the evaluation, 30 s pieces lost about 2 points."
+                  "text": "Better cleanup: in the evaluation, 30 s pieces lost about 2 points."
                 },
                 {
                   "label": "Lower",
@@ -334,7 +334,7 @@
           ]
         },
         {
-          "title": "Dictation clean-up",
+          "title": "Dictation cleanup",
           "note": "How Transcribe splits a text for the language model, and when it asks. Pick when to clean up on the Transcribe page. After you stop, you mostly wait for the model to write its answer (decode); reading the input (prefill) takes a few percent of that.",
           "rows": [
             {
@@ -556,7 +556,7 @@
             {
               "key": "clean.terms",
               "title": "Largest dictionary for cleaning up while you speak",
-              "help": "With more terms than this in the dictionary, the clean-up waits until you stop.",
+              "help": "With more terms than this in the dictionary, the cleanup waits until you stop.",
               "kind": "number",
               "value": 30,
               "hi": 1000,
@@ -569,7 +569,7 @@
                 },
                 {
                   "label": "Lower",
-                  "text": "With a large dictionary, the clean-up waits until you stop, so you wait longer."
+                  "text": "With a large dictionary, the cleanup waits until you stop, so you wait longer."
                 }
               ],
               "stage": "Affects reading the input (prefill)"
@@ -587,7 +587,7 @@
                 },
                 {
                   "label": "Turned off",
-                  "text": "With a model on this Mac, the clean-up waits until you stop."
+                  "text": "With a model on this Mac, the cleanup waits until you stop."
                 }
               ],
               "stage": "Affects reading and writing (prefill and decode)"
@@ -595,7 +595,7 @@
           ],
           "picture": [
             {
-              "label": "Clean-up of a long text",
+              "label": "Cleanup of a long text",
               "blocks": [
                 {
                   "from": 0,
@@ -659,7 +659,7 @@
         },
         {
           "title": "Meetings",
-          "note": "How a meeting is recognised, corrected and summarised. A meeting runs as a long dictation: while it records, its pieces are recognised, corrected and summarised. Its correction is cut into parts and asked as a dictation's clean-up is, by the Dictation clean-up rows.",
+          "note": "How a meeting is recognized, corrected and summarized. A meeting runs as a long dictation: while it records, its pieces are recognized, corrected and summarized. Its correction is cut into parts and asked as a dictation's cleanup is, by the Dictation cleanup rows.",
           "rows": [
             {
               "key": "meeting.thinking",
@@ -689,7 +689,7 @@
             {
               "key": "meeting.window",
               "title": "Summary chunk size",
-              "help": "The summary reads the whole meeting in one request. Only when the model cannot take it all, the transcript is summarised in chunks of this size, each on its own, then joined.",
+              "help": "The summary reads the whole meeting in one request. Only when the model cannot take it all, the transcript is summarized in chunks of this size, each on its own, then joined.",
               "kind": "number",
               "value": 3000,
               "lo": 500,
@@ -732,18 +732,18 @@
             },
             {
               "key": "meeting.summaryWindows",
-              "title": "Summarise in chunks",
-              "help": "Summarise the meeting chunk by chunk (Summary chunk size), then join the chunks' summaries, even when the model can take the whole meeting.",
+              "title": "Summarize in chunks",
+              "help": "Summarize the meeting chunk by chunk (Summary chunk size), then join the chunks' summaries, even when the model can take the whole meeting.",
               "kind": "switch",
               "default": "Default: off",
               "effects": [
                 {
                   "label": "Turned on",
-                  "text": "The chunks are summarised at the same time; joining them takes another request, and points far apart meet only there."
+                  "text": "The chunks are summarized at the same time; joining them takes another request, and points far apart meet only there."
                 },
                 {
                   "label": "Turned off",
-                  "text": "The whole meeting is summarised in one request."
+                  "text": "The whole meeting is summarized in one request."
                 }
               ],
               "stage": "Affects reading and writing (prefill and decode)"
@@ -751,20 +751,20 @@
             {
               "key": "meeting.summaryLive",
               "title": "Summary while recording",
-              "help": "While the meeting records, each part (Minutes per part while recording) goes to the language model once it is corrected. Warm up: the meeting so far, for one token, so that the service has it read when the meeting ends. Notes: each part is summarised as a turn of one conversation, and after the end one more turn writes the whole summary. Summarise each part: the same turns, and after the end only the last part is summarised; the summary is the parts in order.",
+              "help": "While the meeting records, each part (Minutes per part while recording) goes to the language model once it is corrected. Warm up: the meeting so far, for one token, so that the service has it read when the meeting ends. Notes: each part is summarized as a turn of one conversation, and after the end one more turn writes the whole summary. Summarize each part: the same turns, and after the end only the last part is summarized; the summary is the parts in order.",
               "kind": "select",
               "choice": "Off",
               "options": [
                 "Off",
                 "Warm up the cache",
                 "Notes, then the whole summary",
-                "Summarise each part"
+                "Summarize each part"
               ],
               "default": "Default: Off",
               "effects": [
                 {
                   "label": "Higher",
-                  "text": "Less to read, and with Summarise each part less to write, after the meeting ends; requests run while you record."
+                  "text": "Less to read, and with Summarize each part less to write, after the meeting ends; requests run while you record."
                 },
                 {
                   "label": "Lower",
@@ -799,7 +799,7 @@
             {
               "key": "meeting.afterStop",
               "title": "Work only after the meeting ends",
-              "help": "Off: a meeting is recognised, corrected and summarised in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends.",
+              "help": "Off: a meeting is recognized, corrected and summarized in pieces while it records, as a long dictation is. On: all of it waits until the meeting ends.",
               "kind": "switch",
               "default": "Default: off",
               "effects": [

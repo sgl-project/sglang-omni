@@ -25,9 +25,9 @@ func translateSettings(c *ui.Context, state *featurePromptViewState, actions fea
 		}, nil)
 	}
 	cleanup := state.Cleanup
-	settingRow(c, "tl-cleanup", i18n.T("Basic clean-up"),
+	settingRow(c, "tl-cleanup", i18n.T("Basic cleanup"),
 		i18n.T("Cleans up what you say before translating it. Selected text is translated as it is."), func() {
-			if ui.Switch(c.Key("tl-cleanup-switch"), &cleanup).Label(i18n.T("Basic clean-up")).Changed() {
+			if ui.Switch(c.Key("tl-cleanup-switch"), &cleanup).Label(i18n.T("Basic cleanup")).Changed() {
 				actions.setFeatureTranslateCleanup(cleanup)
 			}
 		})
@@ -44,7 +44,7 @@ func rewriteSettings(c *ui.Context, state *featurePromptViewState, actions featu
 		})
 	polish := state.Polish
 	settingRow(c, "rw-polish", i18n.T("Polish the instruction like Transcribe"),
-		i18n.T("Runs what you say through Transcribe's clean-up and dictionary first, so names and terms come out as they do in Transcribe. One more language model request."), func() {
+		i18n.T("Runs what you say through Transcribe's cleanup and dictionary first, so names and terms come out as they do in Transcribe. One more language model request."), func() {
 			if ui.Switch(c.Key("rw-polish-switch"), &polish).Label(i18n.T("Polish the instruction like Transcribe")).Changed() {
 				actions.setFeatureRewritePolish(polish)
 			}
@@ -158,7 +158,7 @@ func featureRules(c *ui.Context, prefix, feature string, state *featureRulesView
 func featurePreviewBody(c *ui.Context, prefix string, state *featureRulesViewState) {
 	t := c.Theme()
 	if state.EnhanceOff {
-		caption(c, i18n.T("Clean-up is off, so nothing is sent to a language model."))
+		caption(c, i18n.T("Cleanup is off, so nothing is sent to a language model."))
 	}
 	if state.PreviewError != "" {
 		caption(c, state.PreviewError)

@@ -115,7 +115,7 @@ func TestSuggestionEditOpensDialogAndSaveAccepts(t *testing.T) {
 	if !a.dictUI.editOpen || a.dictUI.edit.term != "Claude Code" || a.dictUI.edit.aliases != "" || a.dictUI.edit.id != "" {
 		t.Fatalf("dialog %+v", a.dictUI.edit)
 	}
-	click(t, tt, "词条的别名")
+	click(t, tt, "词条的可能听成")
 	tt.Type("Cloud Code")
 	click(t, tt, "保存")
 	ts := terms(t, a)

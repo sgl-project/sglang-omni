@@ -53,12 +53,12 @@ func TestRecogniseAgainSwitch(t *testing.T) {
 	tt.SetSize(windowWidth, 2400)
 	a.navigate("/settings/audio")
 	frames(tt)
-	if r, ok := tt.Find("Recognise the whole recording again"); ok {
+	if r, ok := tt.Find("Recognize the whole recording again"); ok {
 		tt.Scroll(windowWidth/2, 1200, 0, r.Y-600)
 		frames(tt)
 	}
 	for _, want := range []bool{true, false} {
-		if err := tt.ClickControl("Recognise the whole recording again"); err != nil {
+		if err := tt.ClickControl("Recognize the whole recording again"); err != nil {
 			t.Fatal(err)
 		}
 		frames(tt)
@@ -77,7 +77,7 @@ func TestAudioSettingsDevices(t *testing.T) {
 	if !has(tt, "No microphone chosen, so Voxt records from the system's default input.") || !has(tt, "MacBook Air Microphone") {
 		t.Fatalf("empty list: %q", firstTexts(tt))
 	}
-	if !has(tt, "Skip silence") || !has(tt, "Optimise sound") {
+	if !has(tt, "Skip silence") || !has(tt, "Optimize sound") {
 		t.Errorf("no recognition switches: %q", firstTexts(tt))
 	}
 	click(t, tt, "Add AirPods Pro")

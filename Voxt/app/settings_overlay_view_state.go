@@ -58,13 +58,13 @@ func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings
 	}
 	colors := map[string]int{settings.FaceLight: 1, settings.FaceDark: 2}[overlay.Face]
 	return settingsOverlayViewState{
-		Position: position, PositionOptions: []string{translator.T("Bottom centre"), translator.T("Top centre")},
+		Position: position, PositionOptions: []string{translator.T("Bottom center"), translator.T("Top center")},
 		Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin, ShowTime: overlay.ShowTime,
 		LiveText: !overlay.HideLiveText, LiveLayout: liveLayout,
 		LiveLayoutOptions: []string{translator.T("One line"), translator.T("Lines")},
 		Colors:            colors, ColorsOptions: []string{translator.T("As Appearance"), translator.T("Light"), translator.T("Dark")},
 		Align:        map[string]int{settings.AlignLeft: 1}[overlay.Align],
-		AlignOptions: []string{translator.T("Centred"), translator.T("Left")},
+		AlignOptions: []string{translator.T("Centered"), translator.T("Left")},
 	}
 }
 

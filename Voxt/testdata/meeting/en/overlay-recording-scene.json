@@ -9,7 +9,7 @@
     "pill": {
       "kind": "",
       "title": "Transcribe",
-      "working_label": "Recognising…",
+      "working_label": "Recognizing…",
       "scene_text": "Team chat",
       "scene_label": "Slack · Team chat",
       "elapsed_text": "0:05",

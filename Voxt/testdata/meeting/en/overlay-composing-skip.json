@@ -13,7 +13,7 @@
       "live_text": "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划",
       "elapsed_text": "0:00",
       "skip_label": "Use transcript",
-      "skip_tooltip": "Insert the recognised text without waiting for the language model",
+      "skip_tooltip": "Insert the recognized text without waiting for the language model",
       "levels": [
         0,
         0,

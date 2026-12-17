@@ -304,7 +304,7 @@ func TestDictionaryNotesFind(t *testing.T) {
 	frames(tt)
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Notes = longNotes(200) })
 	clickSegment(t, tt, "Dictionary view", dictNotesTab, 2)
-	click(t, tt, "Search personal dictionary")
+	click(t, tt, "Search word rules")
 	tt.Type("term15")
 	frames(tt)
 	if !has(tt, "10 matches") {
@@ -315,7 +315,7 @@ func TestDictionaryNotesFind(t *testing.T) {
 	if !has(tt, "10 of 10") {
 		t.Errorf("Shift+Return first: no “10 of 10” in %q", firstTexts(tt))
 	}
-	field, ok := tt.Find("Personal dictionary in Markdown")
+	field, ok := tt.Find("Word rules editor")
 	if !ok {
 		t.Fatal("no editor")
 	}

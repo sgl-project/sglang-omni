@@ -68,7 +68,7 @@ extension SessionProblem {
         case .microphoneBusy: return L("Another recording is already in progress.")
         case .speechNotAuthorized: return L("Speech recognition is not allowed. Allow it in Settings → Privacy → Speech Recognition.")
         case .noSpeech: return L("No speech was heard.")
-        case .notOffline(let locale): return L("This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.", locale)
+        case .notOffline(let locale): return L("This iPhone cannot recognize %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.", locale)
         case .speech(let detail): return L("Speech recognition failed: %@", detail)
         case .languageModel(let detail): return L("The language model failed: %@", detail)
         case .config(let detail): return L("Check Settings → Language models: %@", detail)

@@ -483,7 +483,7 @@ func buildAppEnhancementBrowsersDialog(translator *i18n.Translator, input appEnh
 		})
 	}
 	if len(others) > 0 {
-		state.OthersText = translator.T("Also recognised when installed: %s.", strings.Join(others, translator.T(", ")))
+		state.OthersText = translator.T("Also recognized when installed: %s.", strings.Join(others, translator.T(", ")))
 	}
 	bundleID := strings.TrimSpace(input.BrowserIDInput)
 	state.AddDisabled = bundleID == "" || strings.ContainsAny(bundleID, " /") || appctx.IsBrowser(bundleID, input.CustomBrowsers)

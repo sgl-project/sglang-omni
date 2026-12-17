@@ -15,7 +15,7 @@
         "title": "Language model",
         "ok": false,
         "warn": false,
-        "text": "No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised.",
+        "text": "No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognized.",
         "kind": "warn",
         "action": "Open Language models",
         "fix": "language-models"

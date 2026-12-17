@@ -24,13 +24,13 @@ func aboutDetails(c *ui.Context, state settingsAboutViewState) {
 	caption(c, i18n.T("Copyright © 2026 the SGLang-Omni Team."))
 	caption(c, i18n.T("Voxt is licensed under the Apache License 2.0 and comes with no warranty."))
 	ui.Row(c.Key("about-licence")).Gap(px(t, sp3)).AlignItems(ui.Center).Wrap().Children(func() {
-		ui.Link(c.Key("about-licence-apache"), i18n.T("Licence"), licenceURL).FontSize(px(t, fsCaption))
+		ui.Link(c.Key("about-licence-apache"), i18n.T("License"), licenceURL).FontSize(px(t, fsCaption))
 		ui.Link(c.Key("about-licence-source"), i18n.T("Source code"), sourceURL).FontSize(px(t, fsCaption))
 		ui.Link(c.Key("about-licence-notices"), i18n.T("Third-party notices"), noticeURL).FontSize(px(t, fsCaption))
 	})
 	ui.Row(c.Key("about-icons")).Gap(px(t, 6)).AlignItems(ui.Center).Wrap().Children(func() {
 		caption(c, i18n.T("Icons: Solar by 480 Design, under CC BY 4.0 (@iconify-json/solar %s).", icons.SolarVersion))
-		ui.Link(c, i18n.T("Licence"), "https://creativecommons.org/licenses/by/4.0/").FontSize(px(t, fsCaption))
+		ui.Link(c, i18n.T("License"), "https://creativecommons.org/licenses/by/4.0/").FontSize(px(t, fsCaption))
 	})
 }
 

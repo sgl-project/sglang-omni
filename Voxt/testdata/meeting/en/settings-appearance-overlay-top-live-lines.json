@@ -65,8 +65,8 @@
     "overlay": {
       "position": 1,
       "position_options": [
-        "Bottom centre",
-        "Top centre"
+        "Bottom center",
+        "Top center"
       ],
       "opacity": 0.8,
       "radius": 24,
@@ -86,7 +86,7 @@
       ],
       "align": 0,
       "align_options": [
-        "Centred",
+        "Centered",
         "Left"
       ],
       "palette": "#0d9384"

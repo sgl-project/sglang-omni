@@ -29,7 +29,7 @@
       "ask_required": true,
       "microphone": {
         "code": "restricted",
-        "text": "Restricted by your organisation",
+        "text": "Restricted by your organization",
         "ok": false,
         "can_ask": false,
         "can_open": true,
@@ -47,7 +47,7 @@
       },
       "speech": {
         "code": "restricted",
-        "text": "Restricted by your organisation",
+        "text": "Restricted by your organization",
         "ok": false,
         "can_ask": false,
         "can_open": true,

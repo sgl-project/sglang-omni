@@ -1,0 +1,367 @@
+{
+  "schemaVersion": 1,
+  "englishSpelling": "us",
+  "locales": [
+    { "tag": "en", "name": "English", "status": "active", "pluralRule": "en" },
+    { "tag": "zh-Hans", "name": "简体中文", "status": "active", "pluralRule": "other_only" },
+    { "tag": "zh-Hant", "name": "繁體中文", "status": "planned", "pluralRule": "other_only" },
+    { "tag": "ja", "name": "日本語", "status": "planned", "pluralRule": "other_only" },
+    { "tag": "ko", "name": "한국어", "status": "planned", "pluralRule": "other_only" },
+    { "tag": "es", "name": "Español", "status": "planned", "pluralRule": "one_other" },
+    { "tag": "fr", "name": "Français", "status": "planned", "pluralRule": "zero_one_other" },
+    { "tag": "hi", "name": "हिन्दी", "status": "planned", "pluralRule": "zero_one_other" },
+    { "tag": "ru", "name": "Русский", "status": "planned", "pluralRule": "east_slavic" }
+  ],
+  "concepts": [
+    {
+      "id": "transcribe",
+      "scope": "shared",
+      "meaning": "Turn spoken audio into clean written text.",
+      "canonical": {
+        "en": "Transcribe",
+        "zh-Hans": "转录"
+      },
+      "requiredKeys": {
+        "desktop": ["Transcribe"],
+        "ios_ui": ["Transcribe"],
+        "ios_keyboard": ["Transcribe"]
+      },
+      "forbidden": {
+        "zh-Hans": ["转写"]
+      }
+    },
+    {
+      "id": "translate",
+      "scope": "shared",
+      "meaning": "Translate spoken audio or selected text into another language.",
+      "canonical": {
+        "en": "Translate",
+        "zh-Hans": "翻译"
+      },
+      "requiredKeys": {
+        "desktop": ["Translate"],
+        "ios_ui": ["Translate"],
+        "ios_keyboard": ["Translate"]
+      }
+    },
+    {
+      "id": "rewrite",
+      "scope": "shared",
+      "meaning": "Rewrite selected text or draft new text by spoken instruction.",
+      "canonical": {
+        "en": "Rewrite",
+        "zh-Hans": "改写"
+      },
+      "requiredKeys": {
+        "desktop": ["Rewrite"],
+        "ios_ui": ["Rewrite"]
+      }
+    },
+    {
+      "id": "dictionary",
+      "scope": "shared",
+      "meaning": "User vocabulary and spelling guidance shared across features.",
+      "canonical": {
+        "en": "Dictionary",
+        "zh-Hans": "词典"
+      },
+      "requiredKeys": {
+        "desktop": ["Dictionary"],
+        "ios_ui": ["Dictionary"]
+      }
+    },
+    {
+      "id": "terms",
+      "scope": "shared",
+      "meaning": "Individual words, names, and mishearings inside the dictionary.",
+      "canonical": {
+        "en": "Terms",
+        "zh-Hans": "词条"
+      },
+      "requiredKeys": {
+        "desktop": ["Terms"],
+        "ios_ui": ["Terms"]
+      }
+    },
+    {
+      "id": "word_rules",
+      "scope": "shared",
+      "meaning": "Free-form notes telling the language model how to spell or format terms in context.",
+      "canonical": {
+        "en": "Word rules",
+        "zh-Hans": "校对规则"
+      },
+      "requiredKeys": {
+        "desktop": ["Word rules"],
+        "ios_ui": ["Word rules"]
+      },
+      "forbidden": {
+        "en": ["Personal dictionary"],
+        "zh-Hans": ["个人词典"]
+      }
+    },
+    {
+      "id": "snippets",
+      "scope": "shared",
+      "meaning": "Spoken triggers that expand verbatim into saved text.",
+      "canonical": {
+        "en": "Snippets",
+        "zh-Hans": "常用短语"
+      },
+      "requiredKeys": {
+        "desktop": ["Snippets"],
+        "ios_ui": ["Snippets"]
+      },
+      "forbidden": {
+        "zh-Hans": ["片段"]
+      }
+    },
+    {
+      "id": "smart_formatting",
+      "scope": "shared",
+      "meaning": "Automatically organize dictated text into paragraphs, lists, and clean structure.",
+      "canonical": {
+        "en": "Smart formatting",
+        "zh-Hans": "自动排版"
+      },
+      "requiredKeys": {
+        "desktop": ["Smart formatting"],
+        "ios_ui": ["Smart formatting"]
+      },
+      "forbidden": {
+        "en": ["Lists and paragraphs"],
+        "zh-Hans": ["结构整理", "列表和分段"]
+      },
+      "allowForbiddenInKeys": {
+        "desktop": ["Makes lists and paragraphs when you dictate steps or a long text."]
+      }
+    },
+    {
+      "id": "speech_models",
+      "scope": "shared",
+      "meaning": "Models and services that recognize spoken audio into text.",
+      "canonical": {
+        "en": "Speech models",
+        "zh-Hans": "语音识别模型"
+      },
+      "requiredKeys": {
+        "desktop": ["Speech models"],
+        "ios_ui": ["Speech models"]
+      },
+      "forbidden": {
+        "zh-Hans": ["语音模型", "语音引擎"]
+      }
+    },
+    {
+      "id": "language_models",
+      "scope": "shared",
+      "meaning": "Models and services that clean up, translate, and rewrite text.",
+      "canonical": {
+        "en": "Language models",
+        "zh-Hans": "语言模型"
+      },
+      "requiredKeys": {
+        "desktop": ["Language models"],
+        "ios_ui": ["Language models"]
+      }
+    },
+    {
+      "id": "api_key",
+      "scope": "shared",
+      "meaning": "Credential used to authenticate with a remote model service.",
+      "canonical": {
+        "en": "API key",
+        "zh-Hans": "API Key"
+      },
+      "requiredKeys": {
+        "desktop": ["API key"],
+        "ios_ui": ["API key"]
+      },
+      "forbidden": {
+        "zh-Hans": ["API 密钥", "API key"]
+      }
+    },
+    {
+      "id": "heard_as",
+      "scope": "shared",
+      "meaning": "Common speech-recognition mishearings mapped to a dictionary term.",
+      "canonical": {
+        "en": "Heard as",
+        "zh-Hans": "可能听成"
+      },
+      "requiredKeys": {
+        "desktop": ["Heard as"]
+      },
+      "forbidden": {
+        "en": ["Aliases of the term"],
+        "zh-Hans": ["常被识别成", "词条的别名"]
+      }
+    },
+    {
+      "id": "history",
+      "scope": "shared",
+      "meaning": "Past transcriptions, translations, rewrites, and saved recordings.",
+      "canonical": {
+        "en": "History",
+        "zh-Hans": "历史"
+      },
+      "requiredKeys": {
+        "desktop": ["History"],
+        "ios_ui": ["History"],
+        "ios_keyboard": ["History"]
+      }
+    },
+    {
+      "id": "settings",
+      "scope": "shared",
+      "meaning": "Application preferences and configuration.",
+      "canonical": {
+        "en": "Settings",
+        "zh-Hans": "设置"
+      },
+      "requiredKeys": {
+        "desktop": ["Settings"],
+        "ios_ui": ["Settings"]
+      }
+    },
+    {
+      "id": "speech_context",
+      "scope": "desktop",
+      "meaning": "Background domain and language-mix context provided to speech recognition.",
+      "canonical": {
+        "en": "Speech context",
+        "zh-Hans": "识别上下文"
+      },
+      "requiredKeys": {
+        "desktop": ["Speech context"]
+      }
+    },
+    {
+      "id": "app_enhancement",
+      "scope": "desktop",
+      "meaning": "Per-app and per-website formatting and post-insert rules on desktop.",
+      "canonical": {
+        "en": "App enhancement",
+        "zh-Hans": "应用增强"
+      },
+      "requiredKeys": {
+        "desktop": ["App enhancement"]
+      }
+    },
+    {
+      "id": "meetings",
+      "scope": "desktop",
+      "meaning": "Long-form meeting recording, transcription, and summary on desktop.",
+      "canonical": {
+        "en": "Meetings",
+        "zh-Hans": "会议"
+      },
+      "requiredKeys": {
+        "desktop": ["Meetings"]
+      }
+    },
+    {
+      "id": "voxt_keyboard",
+      "scope": "ios",
+      "meaning": "The iOS system keyboard extension for voice input in any app.",
+      "canonical": {
+        "en": "Voxt keyboard",
+        "zh-Hans": "Voxt 键盘"
+      },
+      "requiredKeys": {
+        "ios_ui": ["Voxt keyboard"]
+      }
+    }
+  ],
+  "sharedKeyDivergences": [
+    {
+      "key": "Return",
+      "locale": "zh-Hans",
+      "catalogs": {
+        "desktop": "回车",
+        "ios_keyboard": "换行"
+      },
+      "reason": "macOS physical Return key vs iOS keyboard soft newline keycap."
+    },
+    {
+      "key": "Start recording",
+      "locale": "zh-Hans",
+      "catalogs": {
+        "desktop": "开始记录",
+        "ios_ui": "开始录音"
+      },
+      "reason": "Desktop meeting auto-detect prompt vs iOS voice microphone button."
+    }
+  ],
+  "styleRules": {
+    "bannedBrands": ["VoxtNew", "ActNow", "actnow.dev"],
+    "bannedPatterns": {
+      "en": [
+        {
+          "pattern": "\\brecognis(e|ed|es|ing)\\b",
+          "suggest": "recognize/recognized/recognizing",
+          "scope": "shared",
+          "reason": "Use US English spelling across all platforms."
+        },
+        {
+          "pattern": "\\bsummaris(e|ed|es|ing)\\b",
+          "suggest": "summarize/summarized/summarizing",
+          "scope": "shared",
+          "reason": "Use US English spelling across all platforms."
+        },
+        {
+          "pattern": "\\boptimis(e|ed|es|ing|ation)\\b",
+          "suggest": "optimize/optimization",
+          "scope": "shared",
+          "reason": "Use US English spelling across all platforms."
+        },
+        {
+          "pattern": "\\bcentr(e|ed)\\b",
+          "suggest": "center/centered",
+          "scope": "shared",
+          "reason": "Use US English spelling across all platforms."
+        },
+        {
+          "pattern": "\\bcolours?\\b",
+          "suggest": "color/colors",
+          "scope": "shared",
+          "reason": "Use US English spelling across all platforms."
+        },
+        {
+          "pattern": "\\blicenc(e|ed)\\b",
+          "suggest": "license/licensed",
+          "scope": "shared",
+          "reason": "Use US English spelling across all platforms."
+        },
+        {
+          "pattern": "\\borganis(e|ed|ation)\\b",
+          "suggest": "organize/organization",
+          "scope": "shared",
+          "reason": "Use US English spelling across all platforms."
+        },
+        {
+          "pattern": "\\bfinalis(e|ed|ing)\\b",
+          "suggest": "finalize/finalizing",
+          "scope": "shared",
+          "reason": "Use US English spelling across all platforms."
+        },
+        {
+          "pattern": "\\bclean-up\\b",
+          "suggest": "cleanup",
+          "scope": "shared",
+          "reason": "Use unhyphenated US English 'cleanup' (noun) or 'clean up' (verb)."
+        }
+      ]
+    },
+    "bannedLiterals": {
+      "zh-Hans": [
+        { "literal": "及其", "suggest": "和它们的", "scope": "shared", "reason": "Plain Chinese, not stiff translationese." },
+        { "literal": "以便", "suggest": "方便", "scope": "shared", "reason": "Plain Chinese, not stiff translationese." },
+        { "literal": "无权", "suggest": "没有……权限", "scope": "shared", "reason": "Plain Chinese, not stiff translationese." },
+        { "literal": "将被", "suggest": "会", "scope": "shared", "reason": "Plain Chinese, not stiff translationese." },
+        { "literal": "：请", "suggest": "，请", "scope": "shared", "reason": "Plain Chinese punctuation." },
+        { "literal": "Dock", "suggest": "程序坞", "scope": "desktop", "reason": "macOS Simplified Chinese calls Dock 程序坞." }
+      ]
+    }
+  }
+}

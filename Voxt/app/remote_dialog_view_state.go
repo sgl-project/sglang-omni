@@ -152,7 +152,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 	state := remoteDialogViewState{
 		Open: d.open, Kind: string(d.kind), ID: d.id, Account: providers.Account(d.kind, d.id), Name: sv.name,
 		Subtitle:  translator.T("Remote language model · OpenAI-compatible API"),
-		What:      translator.T("Recognised and selected text is sent to %s.", sv.name),
+		What:      translator.T("Recognized and selected text is sent to %s.", sv.name),
 		HasKeyURL: sv.keyURL != "", ShowAppID: sv.appID,
 		ModelOptions: remoteModelOptions(sv.models, d.served, d.model, otherModelFor(translator)), OtherModel: otherModelFor(translator),
 		RecognitionPrompt: d.kind == local.ASR,
@@ -169,9 +169,9 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		state.Subtitle = translator.T("Remote speech recognition · the recording, once you stop")
 	}
 	if d.kind == local.ASR {
-		state.What = translator.T("Your recordings are sent to %s to be recognised.", sv.name)
+		state.What = translator.T("Your recordings are sent to %s to be recognized.", sv.name)
 	} else if sv.endpoint == "" {
-		state.What = translator.T("Recognised and selected text is sent to the server at the address below.")
+		state.What = translator.T("Recognized and selected text is sent to the server at the address below.")
 	}
 	if sv.signIn {
 		state.ChatGPT = &remoteChatGPTViewState{Running: input.ChatLogin.running, SignedIn: input.ChatEmail != "", Email: input.ChatEmail,

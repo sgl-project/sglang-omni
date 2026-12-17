@@ -34,7 +34,7 @@
           "disabled": false,
           "stage": "",
           "stage_text": "",
-          "tooltip": "Recognise the recording again. Nothing is inserted."
+          "tooltip": "Recognize the recording again. Nothing is inserted."
         },
         "marks": null
       }
@@ -53,7 +53,7 @@
         "disabled": false,
         "stage": "",
         "stage_text": "",
-        "tooltip": "Recognise the recording again. Nothing is inserted."
+        "tooltip": "Recognize the recording again. Nothing is inserted."
       },
       "recording_kept_text": "",
       "text_blocks": [
@@ -66,8 +66,8 @@
         },
         {
           "key": "hist-raw",
-          "title": "Recognised text",
-          "copy_label": "Copy recognised text",
+          "title": "Recognized text",
+          "copy_label": "Copy recognized text",
           "text": "weekly plan\nI'll send the new agenda tonight"
         }
       ],
@@ -97,7 +97,7 @@
               "empty": false
             },
             {
-              "label": "Sound optimisation",
+              "label": "Sound optimization",
               "value": "Hum filtered, volume unchanged",
               "empty": false
             },

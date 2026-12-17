@@ -104,7 +104,7 @@ func settingsLanguageCode(label string, options []settingsLanguageViewState) str
 func otherLanguagesRow(c *ui.Context, state settingsGeneralViewState, actions settingsGeneralActions) {
 	t := c.Theme()
 	k := tok(t)
-	settingRow(c, "other-languages", i18n.T("Other languages"), i18n.T("Languages you mix in. Clean-up keeps them as they are."), func() {
+	settingRow(c, "other-languages", i18n.T("Other languages"), i18n.T("Languages you mix in. Cleanup keeps them as they are."), func() {
 		for _, language := range state.OtherLanguages {
 			ui.Row(c.Key("other-lang-"+language.Code)).Gap(px(t, 2)).AlignItems(ui.Center).Padding(px(t, 2), px(t, 2), px(t, 2), px(t, 10)).
 				Radius(px(t, radiusControl)).Background(k.Hover).Shrink(0).Children(func() {

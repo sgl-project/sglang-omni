@@ -120,7 +120,7 @@ struct VoiceView: View {
             switch session.state {
             case .idle, .starting, .done: EmptyView()
             case .recording: Text(L("Listening… tap to stop"))
-            case .recognizing: Label(L("Recognising speech…"), systemImage: "waveform")
+            case .recognizing: Label(L("Recognizing speech…"), systemImage: "waveform")
             case .composing: Label(L("Asking the language model…"), systemImage: "sparkles")
             case .failed(let problem):
                 Label(problem.message, systemImage: "exclamationmark.triangle")
@@ -186,7 +186,7 @@ struct ResultCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("voice.result")
                 if let problem = session.warningProblem {
-                    Label(L("Kept as recognised: %@", problem.message), systemImage: "info.circle")
+                    Label(L("Kept as recognized: %@", problem.message), systemImage: "info.circle")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }
@@ -196,7 +196,7 @@ struct ResultCard: View {
                 }
                 .buttonStyle(.bordered)
                 if !session.speech.isEmpty && session.speech != session.result {
-                    DisclosureGroup(L("What was recognised")) {
+                    DisclosureGroup(L("What was recognized")) {
                         Text(session.speech)
                             .font(.callout)
                             .foregroundStyle(.secondary)

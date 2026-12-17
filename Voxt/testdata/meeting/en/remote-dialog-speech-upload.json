@@ -8,7 +8,7 @@
     "account": "asr.fixture-speech",
     "name": "Fixture speech",
     "subtitle": "Remote speech recognition · the recording, once you stop",
-    "what": "Your recordings are sent to Fixture speech to be recognised.",
+    "what": "Your recordings are sent to Fixture speech to be recognized.",
     "has_key_url": true,
     "show_app_id": true,
     "key": {

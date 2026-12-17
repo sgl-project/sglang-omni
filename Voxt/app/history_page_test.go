@@ -141,7 +141,7 @@ func TestHistoryRewriteTypedText(t *testing.T) {
 		if block.Title == "Typed text" && block.CopyLabel == "Copy typed text" && block.Text == "typed context" {
 			typed = true
 		}
-		if block.Title == "Recognised text" && block.Text == "typed context" {
+		if block.Title == "Recognized text" && block.Text == "typed context" {
 			mislabeled = true
 		}
 	}
@@ -155,7 +155,7 @@ func TestHistoryRewriteTypedText(t *testing.T) {
 		if block.Title == "Typed text" {
 			typed = true
 		}
-		if block.Title == "Recognised text" && block.Text == "legacy answer" {
+		if block.Title == "Recognized text" && block.Text == "legacy answer" {
 			recognised = true
 		}
 	}
@@ -221,7 +221,7 @@ func TestHistoryTranslateAndRewrite(t *testing.T) {
 			t.Errorf("translate detail: no %q in %q", s, firstTexts(tt))
 		}
 	}
-	if has(tt, "Recognised text") {
+	if has(tt, "Recognized text") {
 		t.Error("a selection shows a recognised text")
 	}
 	a.histUI.tab, a.histUI.sel = 2, histRewritten
@@ -429,9 +429,9 @@ func TestHistoryDetail(t *testing.T) {
 		t.Fatalf("selected %q", a.histUI.sel)
 	}
 	for _, s := range []string{
-		"Entry details", "Result", "Recognised text", "Inserted", "Notes",
+		"Entry details", "Result", "Recognized text", "Inserted", "Notes",
 		"Qwen3-ASR 1.7B (8bit)", "Qwen3.5 4B OptiQ (4bit)", "7.4 s", "620 ms", "1.2 s", "9.3 s",
-		"Sound optimisation", "Hum filtered, volume +7.5 dB",
+		"Sound optimization", "Hum filtered, volume +7.5 dB",
 	} {
 		if !has(tt, s) {
 			t.Errorf("the details do not show %q (texts: %q)", s, tt.Texts())
@@ -441,7 +441,7 @@ func TestHistoryDetail(t *testing.T) {
 	if got := tt.Clipboard(); got != "Let's move the design review to Thursday afternoon.\nI'll send the new agenda tonight." {
 		t.Errorf("clipboard = %q", got)
 	}
-	click(t, tt, "Copy recognised text")
+	click(t, tt, "Copy recognized text")
 	if got := tt.Clipboard(); got != "um so let's move the design review to thursday afternoon and I'll send the new agenda tonight" {
 		t.Errorf("clipboard = %q", got)
 	}

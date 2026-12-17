@@ -377,7 +377,7 @@
               "short": "Balanced",
               "effects": [
                 "After you stop: about a second, however long you spoke.",
-                "Clean-up within 2 points of Fewest requests in the evaluation.",
+                "Cleanup within 2 points of Fewest requests in the evaluation.",
                 "One request per block of sentences."
               ]
             },
@@ -385,12 +385,12 @@
               "label": "Fewest requests: clean up once you stop",
               "value": "stop",
               "custom": false,
-              "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up.",
+              "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best cleanup.",
               "short": "Fewest requests",
               "effects": [
                 "One request: the fewest tokens.",
                 "The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model.",
-                "The model reads the whole text at once and catches every correction: the best clean-up in the evaluation."
+                "The model reads the whole text at once and catches every correction: the best cleanup in the evaluation."
               ]
             }
           ],
@@ -444,9 +444,9 @@
             "End": 29
           }
         ],
-        "raw_title": "As recognised",
+        "raw_title": "As recognized",
         "raw": "um so the meeting moves to Thursday at three, no, at four",
-        "timings_text": "Recording 3.2 s · Recognition 0.8 s · Clean-up 1.1 s · Total 5.3 s · Fixture speech model, Fixture language model"
+        "timings_text": "Recording 3.2 s · Recognition 0.8 s · Cleanup 1.1 s · Total 5.3 s · Fixture speech model, Fixture language model"
       },
       "transcript": true
     }

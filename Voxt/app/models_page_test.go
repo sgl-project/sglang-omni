@@ -703,7 +703,7 @@ func TestSpeechContextNoteWithoutTaker(t *testing.T) {
 	})
 	a.navigate(modelsPath)
 	frames(tt)
-	note := "The speech models in use do not take it while they recognise. The language model still gets it when it corrects a meeting's transcript, and your dictionary still guides its clean-up."
+	note := "The speech models in use do not take it while they recognize. The language model still gets it when it corrects a meeting's transcript, and your dictionary still guides its cleanup."
 	if !has(tt, note) {
 		t.Errorf("Cohere everywhere: no note: %q", tt.Texts())
 	}

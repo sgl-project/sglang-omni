@@ -69,7 +69,7 @@ func ModelLanguagesFor(translator *i18n.Translator, id string) string {
 	case models.LLMTranslate:
 		return translator.T("Translates between 33 languages, including Chinese, English, Japanese, Korean and Cantonese")
 	case dictation.ModelID:
-		return translator.T("The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)")
+		return translator.T("The languages of macOS dictation that this Mac recognizes on device (System Settings → Keyboard → Dictation)")
 	}
 	return ""
 }

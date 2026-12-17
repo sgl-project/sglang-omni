@@ -65,8 +65,8 @@
       "text_blocks": [
         {
           "key": "hist-raw",
-          "title": "Recognised text",
-          "copy_label": "Copy recognised text",
+          "title": "Recognized text",
+          "copy_label": "Copy recognized text",
           "text": "weekly plan\nI'll send the new agenda tonight"
         }
       ],
@@ -96,7 +96,7 @@
               "empty": true
             },
             {
-              "label": "Sound optimisation",
+              "label": "Sound optimization",
               "value": "Hum filtered, volume +1.5 dB",
               "empty": false
             },

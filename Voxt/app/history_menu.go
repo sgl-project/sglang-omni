@@ -16,7 +16,7 @@ func entryMenu(c *ui.Context, row ui.Element, state *historyRowViewState, action
 		if copyItem.Chosen() {
 			actions.copyHistoryText(state.CopyText)
 		}
-		if state.RawCopyText != "" && menu.Item(i18n.T("Copy recognised text")).Chosen() {
+		if state.RawCopyText != "" && menu.Item(i18n.T("Copy recognized text")).Chosen() {
 			actions.copyHistoryText(state.RawCopyText)
 		}
 		if menu.Item(i18n.T("Show details")).Chosen() {

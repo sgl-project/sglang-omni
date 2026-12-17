@@ -86,7 +86,7 @@ func TestModelsDemoActionControls(t *testing.T) {
 		}},
 		{name: "assign remote notice", fixture: "en/models-assign-remote", wantText: "Recordings from the selected features will be sent to this speech service."},
 		{name: "assign unsupported", fixture: "en/models-assign-llm", wantText: "This model does not support this feature."},
-		{name: "assign cleanup off", fixture: "en/models-assign-cleanup-off", wantText: "Clean-up is off. This model will be used when you turn it on."},
+		{name: "assign cleanup off", fixture: "en/models-assign-cleanup-off", wantText: "Cleanup is off. This model will be used when you turn it on."},
 		{name: "assign unavailable", fixture: "en/models-assign-unavailable", wantText: "This model is no longer available. Close this dialog and set it up again."},
 		{name: "assign toggle disables apply", fixture: "en/models-assign-asr", steps: historySteps("Apply model to Transcribe", "Apply model to Rewrite"), check: func(t *testing.T, host *meetingDemoHost) {
 			state := host.modelsViewState()

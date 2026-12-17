@@ -90,11 +90,11 @@ func onboardingSessionProblemNotice(translator *i18n.Translator, problem *sessio
 func onboardingDegradedLLMText(translator *i18n.Translator, problem *session.Problem) string {
 	switch {
 	case llm.Code(problem.Err) == llm.CodeUsageLimit:
-		return translator.T("Your ChatGPT plan has no usage left, so the recognised text was inserted.")
+		return translator.T("Your ChatGPT plan has no usage left, so the recognized text was inserted.")
 	case session.TimedOut(problem.Err):
-		return translator.T("The language model did not answer in time, so the recognised text was inserted.")
+		return translator.T("The language model did not answer in time, so the recognized text was inserted.")
 	}
-	return translator.T("The language model failed, so the recognised text was inserted.")
+	return translator.T("The language model failed, so the recognized text was inserted.")
 }
 
 func onboardingModelErrorText(translator *i18n.Translator, err error) (string, string) {
@@ -112,7 +112,7 @@ func onboardingModelErrorText(translator *i18n.Translator, err error) (string, s
 		return translator.T("Voxt does not have Speech Recognition access. Allow it in Settings → Permissions."), more
 	}
 	if errors.Is(err, dictation.ErrNoLanguage) {
-		return translator.T("macOS cannot recognise your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model."), more
+		return translator.T("macOS cannot recognize your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model."), more
 	}
 	var speechError *asr.Error
 	if errors.As(err, &speechError) {

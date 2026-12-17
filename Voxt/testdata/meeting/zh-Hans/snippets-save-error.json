@@ -3,7 +3,7 @@
   "kind": "snippets",
   "snippets": {
     "ready": true,
-    "error": "无法保存片段：fixture write failed",
+    "error": "无法保存常用短语：fixture write failed",
     "rows": [
       {
         "id": "s-sign",

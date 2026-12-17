@@ -52,24 +52,24 @@ func featureModelStatus(c *ui.Context, state *featureModelStatusViewState, actio
 }
 
 func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureActions) {
-	sectionTitle(c, i18n.T("Clean-up"))
+	sectionTitle(c, i18n.T("Cleanup"))
 	enhance, cleanup, structure, when := state.Enhance, state.Cleanup, state.Structure, state.When.Value
 	settingRowNoteTip(c, "tr-enhance", i18n.T("Clean up with a language model"),
-		i18n.T("When off, or if the model fails, the text is typed as recognised."),
+		i18n.T("When off, or if the model fails, the text is typed as recognized."),
 		i18n.T("Add a prompt to translate or reformat what you said."), func() {
 			if ui.Switch(c.Key("tr-enhance-switch"), &enhance).Label(i18n.T("Clean up with a language model")).Changed() {
 				actions.setFeatureEnhance(enhance)
 			}
 		})
-	settingRow(c, "tr-cleanup", i18n.T("Basic clean-up"),
+	settingRow(c, "tr-cleanup", i18n.T("Basic cleanup"),
 		i18n.T("Removes fillers and false starts, fixes punctuation, and turns spoken punctuation (\"comma\") into marks."), func() {
-			if ui.Switch(c.Key("tr-cleanup-switch"), &cleanup).Label(i18n.T("Basic clean-up")).Disabled(!enhance).Changed() {
+			if ui.Switch(c.Key("tr-cleanup-switch"), &cleanup).Label(i18n.T("Basic cleanup")).Disabled(!enhance).Changed() {
 				actions.setFeatureCleanup(cleanup)
 			}
 		})
-	settingRow(c, "tr-structure", i18n.T("Structure"),
+	settingRow(c, "tr-structure", i18n.T("Smart formatting"),
 		i18n.T("Makes lists and paragraphs when you dictate steps or a long text."), func() {
-			if ui.Switch(c.Key("tr-structure-switch"), &structure).Label(i18n.T("Structure")).Disabled(!enhance).Changed() {
+			if ui.Switch(c.Key("tr-structure-switch"), &structure).Label(i18n.T("Smart formatting")).Disabled(!enhance).Changed() {
 				actions.setFeatureStructure(structure)
 			}
 		})
@@ -80,7 +80,7 @@ func trEnhance(c *ui.Context, state *featureCleanupViewState, actions featureAct
 		}
 	}
 	settingRowNoteTip(c, "tr-clean-when", i18n.T("When to clean up"),
-		i18n.T("A language model on this Mac, or a clean-up that sends a picture, always waits until you stop."), note, func() {
+		i18n.T("A language model on this Mac, or a cleanup that sends a picture, always waits until you stop."), note, func() {
 			options := make([]string, len(state.When.Options))
 			for index, option := range state.When.Options {
 				options[index] = option.Label

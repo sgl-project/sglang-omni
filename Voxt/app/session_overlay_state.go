@@ -181,7 +181,7 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 	state.LivePreview = !state.LiveHint && !noted && livePreview(snapshot)
 	if state.CanSkip {
 		state.SkipLabel = translator.T("Use transcript")
-		state.SkipTooltip = translator.T("Insert the recognised text without waiting for the language model")
+		state.SkipTooltip = translator.T("Insert the recognized text without waiting for the language model")
 	}
 	if !state.CanThink {
 		state.ThinkingLabel = ""

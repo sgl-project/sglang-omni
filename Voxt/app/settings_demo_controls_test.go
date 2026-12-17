@@ -80,7 +80,7 @@ func settingsDemoKeyRecorderCases() []settingsDemoCase {
 
 func settingsDemoControlCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "overlay position", fixture: "en/settings-appearance-normal", steps: historySteps("Top centre"), want: []string{"overlayEdited"}},
+		{name: "overlay position", fixture: "en/settings-appearance-normal", steps: historySteps("Top center"), want: []string{"overlayEdited"}},
 		{name: "overlay margin slider", fixture: "en/settings-appearance-normal", scroll: "Distance from the edge", slider: "96", steps: []historyDemoStep{{key: ui.KeyRight}}, want: []string{"overlayEdited", "overlayEdited"}},
 		{name: "overlay opacity slider", fixture: "en/settings-appearance-normal", scroll: "Opacity", slider: "80%", steps: []historyDemoStep{{key: ui.KeyRight}}, want: []string{"overlayEdited", "overlayEdited"}},
 		{name: "overlay radius slider", fixture: "en/settings-appearance-normal", scroll: "Corner radius", slider: "24", steps: []historyDemoStep{{key: ui.KeyRight}}, want: []string{"overlayEdited", "overlayEdited"}},

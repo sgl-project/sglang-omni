@@ -150,7 +150,7 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 func meetingSpeakersChoice(translator *i18n.Translator, on, mtd bool) featureSelectViewState {
 	state := featureSelectViewState{Options: []featureOptionViewState{
 		{Label: translator.T("Off: the fastest summary"), Short: translator.T("MOSS off"), Value: "off",
-			Note: translator.T("Both tracks are recognised while the meeting records, so the summary is ready soon after it ends."),
+			Note: translator.T("Both tracks are recognized while the meeting records, so the summary is ready soon after it ends."),
 			Effects: []string{
 				translator.T("After it ends: the summary in about 20 s (19–27 s in the test)."),
 				translator.T("Fewer recognition errors than with labels in the test."),
