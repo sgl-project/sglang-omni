@@ -21,7 +21,8 @@ AVATAR_NAME_LISTS: dict[AvatarSetting, str] = {
 AvatarNumber = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
-@with_config(ConfigDict(extra="forbid"))
+# note (ratish): A TypedDict with a config of its own does not take the strictness of the request model around it.
+@with_config(ConfigDict(extra="forbid", strict=True))
 class AvatarGuidance(TypedDict, total=False):
     """The weights of the agent's speech, the user's speech and the portrait's identity."""
 
@@ -30,7 +31,7 @@ class AvatarGuidance(TypedDict, total=False):
     identity: AvatarNumber
 
 
-@with_config(ConfigDict(extra="forbid"))
+@with_config(ConfigDict(extra="forbid", strict=True))
 class AvatarNoise(TypedDict, total=False):
     """The pull of each frame's starting noise toward the previous frame's, and the bound of the noise."""
 

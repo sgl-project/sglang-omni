@@ -234,6 +234,8 @@ def test_an_avatar_picture_is_never_echoed() -> None:
         {"guidance": {"lips": 1.0}},
         {"noise": {"truncation": 0.0}},
         {"noise": {"alpha": float("inf")}},
+        {"guidance": {"own_speech": True}},
+        {"noise": {"alpha": "2"}},
         {"portrait": 3},
     ],
 )
@@ -249,6 +251,18 @@ def test_an_avatar_number_or_name_out_of_its_range_is_refused_on_both_protocols(
         SessionSettings.from_request(
             OmniRequest(None, params={"avatar": avatar}), settings
         )
+
+
+def test_a_whole_number_is_an_avatar_number_on_both_protocols() -> None:
+    avatar = {"guidance": {"identity": 3}, "noise": {"alpha": 2}}
+    settings = ("guidance", "noise")
+    negotiation(Capabilities(avatar_settings=settings)).negotiate(
+        {}, "CREATED", {"sglang": {"avatar": avatar}}
+    )
+    opened = SessionSettings.from_request(
+        OmniRequest(None, params={"avatar": avatar}), settings
+    )
+    assert (opened.guidance, opened.noise) == ({"identity": 3.0}, {"alpha": 2.0})
 
 
 @pytest.mark.parametrize("setting", ["portrait", "background"])
