@@ -2,7 +2,7 @@
 # Inside the container: MiniCPM-o duplex on cards 0,1; Qwen3.8-27B TP4 on 2-5; Qwen3-ASR on 6. Loopback only.
 W=${WORK_DIR:?set WORK_DIR to the folder with venv/, src/sglang-omni, models/ and hf/}; L=${LOG_DIR:-$W/logs}; V=$W/venv; REPO=$W/src/sglang-omni
 mkdir -p $L
-export HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_STARTUP_TIMEOUT=3600 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
+export PATH=$V/bin:$PATH HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_STARTUP_TIMEOUT=3600 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
 cd $REPO
 ( CUDA_VISIBLE_DEVICES=2,3,4,5 exec $V/bin/python -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 ) > $L/llm.log 2>&1 &
 echo $! > $L/llm.pid

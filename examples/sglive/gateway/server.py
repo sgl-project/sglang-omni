@@ -73,7 +73,6 @@ DICTATION_ON = re.compile(
 DICTATION_OFF = re.compile(
     rf"(?:结束|退出|停止|关闭){DICTATION_NAMES}\W*$|(?:听写|笔记)(?:结束|完毕)\W*$"
 )
-NO_WORDS = re.compile(r"不确认|不确定|取消|不要|不行|别发|\bno\b|cancel", re.IGNORECASE)
 FRONT_INSTRUCTIONS = (
     "You are the voice of a browser assistant. A separate executor clicks and types for the user; you see the screen. "
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
@@ -318,10 +317,10 @@ class Gateway:
             await final.wait()
             if pending.done() or pending is not self.pending_confirm:
                 return
-            approved = bool(YES_WORDS.fullmatch(text))
-            pending.set_result(approved)
-            if approved or NO_WORDS.search(text):
-                return
+            # Note (Jiaxin Deng): the reply is consumed, not routed, so a refusal such as "不可以" can never start a
+            # new task that submits anyway. Only a plain yes approves.
+            pending.set_result(bool(YES_WORDS.fullmatch(text)))
+            return
         if not await self.dictate(text, since, final):
             started = time.perf_counter()
             route = await route_request(
@@ -684,18 +683,27 @@ async def metrics() -> dict:
     return gateway.summary()
 
 
+def same_origin(socket: WebSocket) -> bool:
+    # Note (Jiaxin Deng): any web page the user visits can open a WebSocket to localhost; only the client page
+    # this gateway serves may connect. Clients that send no Origin (scripts) are not browsers.
+    origin = socket.headers.get("origin")
+    host = socket.headers.get("host")
+    return origin is None or origin in (f"http://{host}", f"https://{host}")
+
+
 def local_client(socket: WebSocket) -> bool:
     if not socket.client or socket.client.host not in ("127.0.0.1", "::1"):
         return False
     if socket.url.hostname not in ("127.0.0.1", "::1", "localhost"):
         return False
-    origin = socket.headers.get("origin")
-    return origin is None or origin == f"http://{socket.headers.get('host')}"
+    return same_origin(socket)
 
 
 @app.websocket("/ws")
 async def client_socket(socket: WebSocket) -> None:
-    if DESKTOP and (not local_client(socket) or gateway.desktop_connected):
+    if not same_origin(socket) or (
+        DESKTOP and (not local_client(socket) or gateway.desktop_connected)
+    ):
         await socket.close(code=1008)
         return
     gateway.desktop_connected = DESKTOP
@@ -735,3 +743,6 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.log.clear()
             await gateway.close_front()
             gateway.desktop_connected = False
+        elif not gateway.clients:
+            # Note (Jiaxin Deng): a new connection is a new session; old requests in the log steered new tasks.
+            gateway.log.clear()

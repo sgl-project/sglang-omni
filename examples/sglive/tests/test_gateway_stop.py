@@ -16,6 +16,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway = server.Gateway()
         await self.gateway.http.aclose()
         self.page = AsyncMock()
+        self.page.evaluate.return_value = False
         self.gateway.tabs = Tabs([self.page])
         self.gateway.broadcast = AsyncMock()
         self.started = asyncio.Event()
@@ -39,6 +40,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
     async def send_text(self, text: str) -> None:
         socket = AsyncMock()
+        socket.headers = {}
         socket.receive.side_effect = [
             {
                 "type": "websocket.receive",
