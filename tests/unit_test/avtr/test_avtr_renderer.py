@@ -207,6 +207,9 @@ def scheduler_on(monkeypatch, model: SimpleNamespace):
         speech_sample_rate_hz=24000,
         max_output_lead_ms=1000,
         background="transparent",
+        width=1280,
+        height=720,
+        listen=True,
     )
 
 

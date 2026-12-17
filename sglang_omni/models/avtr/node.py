@@ -67,8 +67,9 @@ class AvtrFactoryArgs(FactoryArgs):
     "More prepared portraits by the name a Session picks one by; a Session that picks none shows avatar_dir."
     backgrounds: dict[str, str] | None = None
     "More backgrounds by the name a Session picks one by; a Session that picks none shows background."
-    width: int | None = Field(default=None, ge=16, le=FRAME_WIDTH)
-    height: int | None = Field(default=None, ge=9, le=FRAME_HEIGHT)
+    # Note (Junnan Li): listen and the frame size set the port the deployment declares, so they hold their defaults here rather than in the stage's factory.
+    width: int = Field(default=FRAME_WIDTH, ge=16, le=FRAME_WIDTH)
+    height: int = Field(default=FRAME_HEIGHT, ge=9, le=FRAME_HEIGHT)
     jpeg_quality: int | None = Field(default=None, ge=1, le=100)
     precision: Precision | None = None
     speech_sample_rate_hz: int | None = Field(default=None, gt=0)
@@ -76,7 +77,7 @@ class AvtrFactoryArgs(FactoryArgs):
     render_lead_ms: float | None = Field(default=None, ge=0)
     tail_ms: float | None = Field(default=None, ge=0)
     max_open_sessions: int | None = Field(default=None, ge=1)
-    listen: bool | None = None
+    listen: bool = True
     "Whether the avatar hears the user: it reacts to the user's audio before each chunk and moves while the agent is silent."
     guidance_own_speech: float | None = Field(default=None, ge=0)
     guidance_other_speech: float | None = Field(default=None, ge=0)
@@ -90,7 +91,7 @@ class AvtrStageConfig(ChunkRendererStageConfig):
 
     def check_launch_inputs(self) -> None:
         factory = self.factory
-        width, height = self.frame_size()
+        width, height = factory.width, factory.height
         if factory.avatar_dir is None:
             raise ValueError(
                 f"stage {self.name} needs factory.avatar_dir, a directory prepared with python -m sglang_omni.models.avtr.prepare"
@@ -128,20 +129,16 @@ class AvtrStageConfig(ChunkRendererStageConfig):
                 with Image.open(background) as picture:
                     picture.load()
 
-    def frame_size(self) -> tuple[int, int]:
-        return self.factory.width or FRAME_WIDTH, self.factory.height or FRAME_HEIGHT
-
     def session_ports(self) -> SessionPorts:
         # Note (Junnan Li): The chunk a Session that listens renders as a reply arrives does not speak it, so the reply can start a chunk later.
         factory = self.factory
-        listening_chunk_ms = 0 if factory.listen is False else CHUNK_MS
+        listening_chunk_ms = CHUNK_MS if factory.listen else 0
         portraits = factory.portraits or {}
         backgrounds = factory.backgrounds or {}
-        width, height = self.frame_size()
         port = jpeg_frame_port(
             fps=FPS,
-            width=width,
-            height=height,
+            width=factory.width,
+            height=factory.height,
             chunk_ms=CHUNK_MS,
             lookahead_ms=LOOKAHEAD_MS,
             render_lead_ms=render_lead_or_chunk_ms(factory.render_lead_ms)
