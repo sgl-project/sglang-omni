@@ -291,6 +291,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                     f"{self.model_name} on a CPU without AMX needs torch_native "
                     f"attention; got prefill {backends[0]} and decode {backends[1]}"
                 )
+            elif view.dtype in ("float", "float32"):
+                raise ValueError(
+                    f"{self.model_name} on CPU needs dtype bfloat16, since SGLang's CPU "
+                    f"attention and RMSNorm kernels reject float32; got {view.dtype}"
+                )
             elif (
                 self.cpu_kv_pool_page_size is not None
                 and view.page_size != self.cpu_kv_pool_page_size

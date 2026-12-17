@@ -385,6 +385,7 @@ def test_supported_attention_backend_reaches_the_shared_validation(
         prefill_attention_backend=None,
         decode_attention_backend=None,
         page_size=1,
+        dtype="bfloat16",
     )
 
     with override_platform(has_amx=has_amx):
@@ -448,6 +449,24 @@ def test_cpu_stage_refuses_an_ascend_base_backend(
             },
         )
         with pytest.raises(ValueError, match="selects the Ascend KV cache"):
+            builder.validate_before_infrastructure(server_args)
+
+
+@pytest.mark.parametrize(
+    "server_args_overrides",
+    [{"dtype": "float32"}, {"dtype": "float", "attention_backend": "torch_native"}],
+    ids=["float32_intel_amx", "float_torch_native"],
+)
+def test_cpu_stage_refuses_float32(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    server_args_overrides: dict[str, object],
+) -> None:
+    builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
+
+    with override_platform(has_amx=True):
+        server_args = resolve_cpu_server_args(builder, tmp_path, server_args_overrides)
+        with pytest.raises(ValueError, match="reject float32"):
             builder.validate_before_infrastructure(server_args)
 
 
