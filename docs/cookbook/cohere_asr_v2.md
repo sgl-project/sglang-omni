@@ -19,6 +19,22 @@ MODEL_PATH="$(
 
 For Intel XPU installation and launch, see the [Cohere Transcribe 2 Nano XPU recipe](../other_platforms/installation_xpu.md#cohere-transcribe-2-nano-speech-to-text-single-xpu).
 
+## Apple Silicon
+
+`cohere2_transcribe_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves Cohere Transcribe 2 and this Nano through the same `/v1/audio/transcriptions` API as one C++ process without PyTorch or Python, plus `/v1/realtime`. It loads the official BF16 checkpoints, runs the encoder in FP16 and quantizes the decoder to 8 bits at load, decodes greedily by default, and cuts audio longer than 35 seconds into windows at quiet points and joins their text.
+
+```bash
+sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
+
+hf download CohereLabs/cohere-transcribe-2.0-nano config.json model.safetensors tokenizer.json \
+  --revision 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8 --local-dir cohere-transcribe-2-nano
+
+~/omni-runtime/bin/cohere2_transcribe_server --model-path cohere-transcribe-2-nano \
+  --model-name CohereLabs/cohere-transcribe-2.0-nano --port 8000
+```
+
+Requests take `language`, `transcript_mode` (`verbatim` by default, or `clean`), `max_new_tokens` as one budget for the whole request, `stream` and `include_generation_metadata`; `prompt` is accepted and has no effect. For the 2B model, use `CohereLabs/cohere-transcribe-2.0` at revision `48365bd792a8542f8a833ee468c261106a9dc80d`.
+
 ## Server Configuration
 
 Start the server with the downloaded checkpoint:
