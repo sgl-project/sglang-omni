@@ -696,6 +696,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-omni-chat-and-speech-one-or-two-xpus">Ming-Omni (omni chat and speech, one or two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-16-8b-a3b-moe-two-xpus">Ming-Omni-TTS (16.8B-A3B MoE, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-3-0-audio-tiny-transcription-audio-chat-and-speech-two-xpus">Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#llada2-0-uni-text-image-understanding-image-generation-and-editing-three-xpus">LLaDA2.0-Uni (text, image understanding, image generation and editing, three XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding-dflash-and-dspark-drafts">Speculative decoding (DFlash and DSpark drafts)</a></li>
 </ul>
 </li>
@@ -1944,6 +1945,25 @@ in a graph.</p>
 </pre></div>
 </div>
 <p><strong>Expected result:</strong> The JSON response contains the transcription in <code class="docutils literal notranslate"><span class="pre">text</span></code>.</p>
+</section>
+<section id="llada2-0-uni-text-image-understanding-image-generation-and-editing-three-xpus">
+<span id="llada20-uni-text-image-understanding-image-generation-and-editing-three-xpus"></span><h3>LLaDA2.0-Uni (text, image understanding, image generation and editing, three XPUs)<a class="headerlink" href="#llada2-0-uni-text-image-understanding-image-generation-and-editing-three-xpus" title="Link to this heading">#</a></h3>
+<p>The thinker holds 30.4 GB of bf16 weights, so on 24 GB Intel Arc Pro B60 cards it runs tensor-parallel across two cards, and the image encoder and image decoder share a third. On XPU the thinker masks classifier-free guidance padding with Triton instead of FlashInfer.</p>
+<p><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>inclusionAI/LLaDA2.0-Uni<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.enable_torch_compile<span class="w"> </span><span class="nb">false</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.process<span class="w"> </span>thinker<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">2</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s1">'[0, 1]'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--image_encoder.gpu<span class="w"> </span><span class="m">2</span><span class="w"> </span>--image_decode.gpu<span class="w"> </span><span class="m">2</span>
+</pre></div>
+</div>
+<p>The <code class="docutils literal notranslate"><span class="pre">interleaved</span></code> variant has no image encoder, so launch it with <code class="docutils literal notranslate"><span class="pre">--variant</span> <span class="pre">interleaved</span></code> and without <code class="docutils literal notranslate"><span class="pre">--image_encoder.gpu</span> <span class="pre">2</span></code>.</p>
+<p><strong>Request</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:8000/v1/images/generations<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"model":"inclusionAI/LLaDA2.0-Uni","prompt":"A sailboat on a calm lake.","size":"1024x1024","response_format":"b64_json","decode_mode":"decoder-turbo","num_inference_steps":8,"dllm_steps":32,"guidance_scale":4.0,"seed":42}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="p">|</span><span class="w"> </span>python3<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import base64, json, sys; open('generated.png', 'wb').write(base64.b64decode(json.load(sys.stdin)['data'][0]['b64_json']))"</span>
+</pre></div>
+</div>
+<p><strong>Expected result:</strong> Open <code class="docutils literal notranslate"><span class="pre">generated.png</span></code> to see a 1024x1024 sailboat on a lake. Text, image understanding, editing and thinking requests from the <a class="reference internal" href="../cookbook/llada2_uni.html"><span class="std std-doc">LLaDA2.0-Uni cookbook</span></a> work unchanged. The thinker stays eager on XPU, because its Triton padding mask does not run in graph replay. Serial stage offload and the <code class="docutils literal notranslate"><span class="pre">sglang</span></code> image decoder backend are CUDA-only.</p>
 <p>Health check for any of the above: <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">http://localhost:8000/v1/models</span></code>.</p>
 <blockquote>
 <div><p><strong>Expected on XPU:</strong> <code class="docutils literal notranslate"><span class="pre">Failed</span> <span class="pre">to</span> <span class="pre">import</span> <span class="pre">mooncake</span></code> / <code class="docutils literal notranslate"><span class="pre">Failed</span> <span class="pre">to</span> <span class="pre">import</span> <span class="pre">nixl</span></code> warnings are harmless
@@ -1951,10 +1971,11 @@ in a graph.</p>
 </div></blockquote>
 <blockquote>
 <div><p>Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
-Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU</strong>
+Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU</strong>
 (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
 Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 Cosmos3 Nano one card per stage, per its <a class="reference internal" href="../cookbook/cosmos3_nano.html#intel-xpu"><span class="std std-ref">cookbook</span></a>;
+LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
 Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;
 Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker across 8 cards with tensor parallelism).</p>
 </div></blockquote>
@@ -2142,6 +2163,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-omni-chat-and-speech-one-or-two-xpus">Ming-Omni (omni chat and speech, one or two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-16-8b-a3b-moe-two-xpus">Ming-Omni-TTS (16.8B-A3B MoE, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-3-0-audio-tiny-transcription-audio-chat-and-speech-two-xpus">Ming-3.0-audio-tiny (transcription, audio chat and speech, two XPUs)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#llada2-0-uni-text-image-understanding-image-generation-and-editing-three-xpus">LLaDA2.0-Uni (text, image understanding, image generation and editing, three XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding-dflash-and-dspark-drafts">Speculative decoding (DFlash and DSpark drafts)</a></li>
 </ul>
 </li>
