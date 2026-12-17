@@ -775,6 +775,25 @@ def create_scheduler(
         renderer.render_batch(
             [ChunkInput(state=state, speech=speech, listen=speech)] * batch_size
         )
+    matted_portrait = next(
+        (
+            name
+            for name, portrait in renderer.portraits.items()
+            if portrait.avatar.has_matting
+        ),
+        None,
+    )
+    # note (ratish): MODNet compiles at a chunk's first matte, which the chunks above never reach when the default portrait has none.
+    if (
+        matted_portrait is not None
+        and not renderer.default_look.portrait.avatar.has_matting
+    ):
+        matted = renderer.prepare_state(SessionSettings(portrait=matted_portrait))
+        renderer.render_batch(
+            [ChunkInput(state=matted.result(), speech=speech, listen=speech)]
+        )
+    else:
+        pass
     logger.info(f"avtr warm-up chunks: {(time.perf_counter() - start) * 1000:.1f} ms")
     render_lead_ms = render_lead_or_chunk_ms(render_lead_ms)
     scheduler = SessionScheduler(

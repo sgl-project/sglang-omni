@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import io
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -204,16 +205,25 @@ def test_an_avatar_that_does_not_listen_hears_silence(renderer):
     assert not torch.equal(heard.past_motion, silent.past_motion)
 
 
-def scheduler_on(monkeypatch, model: SimpleNamespace):
+def scheduler_on(
+    monkeypatch, model: SimpleNamespace, matted_portraits: tuple[str, ...] = ()
+):
     monkeypatch.setattr(
         avtr_renderer,
         "resolve_concrete_device",
         lambda device, gpu_id: torch.device("cpu"),
     )
     monkeypatch.setattr(avtr_renderer, "AvtrModel", lambda device: model)
-    monkeypatch.setattr(Avatar, "load", lambda directory, device: fake_avatar())
+    monkeypatch.setattr(
+        Avatar,
+        "load",
+        lambda directory, device: replace(
+            fake_avatar(), has_matting=directory in matted_portraits
+        ),
+    )
     return avtr_renderer.create_scheduler(
         avatar_dir="avatar",
+        portraits={name: name for name in matted_portraits},
         speech_sample_rate_hz=24000,
         max_output_lead_ms=1000,
         background="transparent",
@@ -239,6 +249,21 @@ def test_a_stage_whose_warm_up_fails_does_not_start(monkeypatch):
     model.warp = out_of_memory
     with pytest.raises(RuntimeError, match="out of memory"):
         scheduler_on(monkeypatch, model)
+
+
+def test_a_stage_whose_named_portrait_cannot_be_matted_does_not_start(monkeypatch):
+    """A matted portrait beside a default without a matte renders its first chunk as the stage starts, not in a Session."""
+
+    def matte(pictures):
+        if pictures.shape[0] == CHUNK_FRAMES:
+            raise RuntimeError("out of memory")
+        else:
+            return torch.ones(pictures.shape[0], 1, 288, 512)
+
+    model = fake_model()
+    model.modnet = matte
+    with pytest.raises(RuntimeError, match="out of memory"):
+        scheduler_on(monkeypatch, model, matted_portraits=("cutout",))
 
 
 @pytest.mark.parametrize("size", [(1280, 720), (640, 360)])
