@@ -58,7 +58,7 @@ jobs:
   preflight:
     name: mac-metal-ci-gate
     needs: [secbot-gate]
-    if: always() && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.secbot-gate.result != 'cancelled'
     concurrency:
       group: mac-metal-ci-preflight-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true

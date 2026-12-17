@@ -72,7 +72,7 @@ jobs:
   preflight:
     name: npu-ci-gate
     needs: [check-changes, secbot-gate]
-    if: always() && needs.check-changes.result == 'success' && needs.check-changes.outputs.npu == 'true' && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.npu == 'true' && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
