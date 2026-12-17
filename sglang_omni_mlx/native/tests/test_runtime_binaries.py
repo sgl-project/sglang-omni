@@ -211,8 +211,7 @@ def test_the_runtime_links_only_the_system_and_itself(runtime_bin: Path) -> None
     """A build-tree path left in a binary works on the build machine and nowhere else."""
     assert (runtime_bin / "mlx.metallib").is_file()
     for path in sorted(runtime_bin.iterdir()):
-        # gpt_sovits_text_data holds dictionaries.
-        if path.suffix == ".metallib" or path.is_dir():
+        if path.suffix == ".metallib" or path.name == "gpt_sovits_text_data":
             continue
         else:
             pass
