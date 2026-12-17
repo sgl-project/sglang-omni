@@ -7,7 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexPipelineConfig
+from sglang_omni.models.minicpm_o.native_config import (
+    MiniCPMODuplexPipelineConfig,
+    MiniCPMODuplexSampling,
+)
 from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
 from sglang_omni.models.minicpm_o.session_adapters import (
     MAX_CALL_OUTPUT_CHARS,
@@ -21,13 +24,9 @@ from sglang_omni.models.minicpm_o.special_tokens import (
     MiniCPMOSpecialTokenIds,
 )
 from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
+from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
-from sglang_omni.proto.streams import (
-    CONFIGURE,
-    CONTROL,
-    INJECT_TEXT,
-    SESSION_CONTROL,
-)
+from sglang_omni.proto.streams import CONFIGURE, CONTROL, INJECT_TEXT, SESSION_CONTROL
 from sglang_omni.serve.realtime.types import ProtocolError
 
 IDENTITY = SessionIdentity("session", 0)
@@ -180,3 +179,72 @@ async def test_realtime_adapter_create_item_and_update_send_control_chunks() -> 
     _, cfg_chunk = client.control_session.call_args.args
     assert client.control_session.call_args.kwargs == {"stages": [THINKER_STAGE]}
     assert cfg_chunk.payload == {"type": CONFIGURE, "instructions": "New prompt"}
+
+
+def test_thinker_build_holds_injected_tokens_until_idle_and_skips_stale_draft() -> None:
+    adapter, _ = make_thinker_adapter(with_delegate=True)
+    state = MagicMock()
+    state.backend_token_ids = []
+    state.speech_detector = MagicMock()
+    adapter.states = {IDENTITY: state}
+    adapter.unit_request = lambda req_id, token_ids, sampling: MagicMock()
+    state.sampling = MiniCPMODuplexSampling(force_listen_count=0)
+    state.is_interrupt_pending = False
+    state.is_listen_held = False
+    state.drain_units_left = 0
+    state.is_prefix_pending = True
+    state.refill_token_ids = []
+    state.refill_embedding_spans = []
+    state.force_listen_counter = 0
+    state.built_unit_count = 0
+    state.draft_token_ids = [999, 998]
+    state.generated_history = []
+    state.session_noise_seed = 0
+
+    adapter.control(
+        IDENTITY,
+        TimedChunk(
+            CONTROL,
+            0,
+            0,
+            0,
+            {"type": INJECT_TEXT, "role": "system", "text": "OK"},
+            format=SESSION_CONTROL,
+        ),
+    )
+    expected_injected = [1003, ord("O"), ord("K"), 1004]
+    assert state.backend_token_ids == expected_injected
+
+    def run_build() -> list[int]:
+        payload = StagePayload(
+            request_id="req",
+            request=OmniRequest(inputs=None),
+            data={"token_ids": [adapter.special.unit], "embedding_spans": []},
+        )
+        chunk = TimedChunk("audio", 0, 0, 1000, b"\x00\x00" * 16000)
+        built = adapter.build(IDENTITY, chunk, payload)
+        return built.input_ids.tolist()
+
+    # 1. While the model is still speaking, injected tokens stay queued.
+    state.is_turn_ended = False
+    state.speech_detector.score.return_value = []
+    ids_speaking = run_build()
+    assert state.backend_token_ids == expected_injected
+    assert 1003 not in ids_speaking
+
+    # 2. While the user is speaking, injected tokens still stay queued.
+    state.is_turn_ended = True
+    state.speech_detector.score.return_value = [0.9]
+    state.speech_detector.step.return_value = "speech"
+    ids_user_speaking = run_build()
+    assert state.backend_token_ids == expected_injected
+    assert 1003 not in ids_user_speaking
+
+    # 3. On the next idle unit, injected tokens drain and stale draft tokens are skipped.
+    state.draft_token_ids = [999, 998]
+    state.speech_detector.score.return_value = [0.0]
+    state.speech_detector.step.return_value = None
+    ids_idle = run_build()
+    assert state.backend_token_ids == []
+    assert ids_idle == [adapter.special.unit, *expected_injected]
+    assert 999 not in ids_idle and 998 not in ids_idle

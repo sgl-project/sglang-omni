@@ -4,7 +4,11 @@
 from __future__ import annotations
 
 import pytest
+from fastapi.testclient import TestClient
 
+from sglang_omni.client.client import Client
+from sglang_omni.serve.openai_api import create_app
+from sglang_omni.serve.realtime.manager import RealtimeDeployment
 from sglang_omni.serve.realtime.runtime import SessionRuntime
 from sglang_omni.serve.realtime.schema import (
     CLIENT_EVENT,
@@ -21,6 +25,7 @@ from sglang_omni.serve.realtime.types import (
     RuntimeLimits,
     Unit,
 )
+from tests.unit_test.fixtures.realtime_fakes import MODEL_NAME, HealthCoordinator
 
 
 class RecordingAdapter(InteractionAdapter):
@@ -41,6 +46,9 @@ class RecordingAdapter(InteractionAdapter):
 
     async def update(self, config: SessionConfiguration) -> None:
         self.updates.append(config)
+
+    async def close(self) -> None:
+        pass
 
 
 class ReadOnlyAdapter(InteractionAdapter):
@@ -134,3 +142,68 @@ async def test_runtime_rejects_create_item_when_adapter_does_not_support_it() ->
         await runtime.create_item("user", "hello")
     assert exc_info.value.code == "not_supported"
     await runtime.close("client_closed", "evt-close")
+
+
+def test_websocket_wire_injects_message_and_updates_instructions() -> None:
+    adapter = RecordingAdapter()
+    capabilities = Capabilities(
+        supports_text_injection=True,
+        supports_instruction_updates=True,
+    )
+    app = create_app(
+        Client(HealthCoordinator(is_running=True)),
+        model_name=MODEL_NAME,
+        realtime_deployment=RealtimeDeployment(
+            capabilities,
+            lambda: adapter,
+            limits=RuntimeLimits(),
+        ),
+    )
+    with TestClient(app).websocket_connect("/v1/realtime") as websocket:
+        created = websocket.receive_json()
+        assert created["type"] == "session.created"
+
+        websocket.send_json(
+            {
+                "event_id": "evt-open",
+                "type": "session.update",
+                "session": {"instructions": "Initial front prompt"},
+            }
+        )
+        updated = websocket.receive_json()
+        assert updated["type"] == "session.updated"
+        granted = updated["session"]["sglang"]["granted"]
+        assert granted["supports_text_injection"] is True
+        assert granted["supports_instruction_updates"] is True
+
+        websocket.send_json(
+            {
+                "event_id": "evt-inject",
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "system",
+                    "content": [
+                        {"type": "input_text", "text": "Task result: first paragraph"}
+                    ],
+                },
+            }
+        )
+        websocket.send_json(
+            {
+                "event_id": "evt-reconfigure",
+                "type": "session.update",
+                "session": {"instructions": "Current task: search SGLang"},
+            }
+        )
+        reupdated = websocket.receive_json()
+        assert reupdated["type"] == "session.updated"
+        assert reupdated["client_event_id"] == "evt-reconfigure"
+
+        websocket.send_json({"event_id": "evt-close", "type": "session.close"})
+        closed = websocket.receive_json()
+        assert closed["type"] == "session.closed"
+
+    assert adapter.injected == [("system", "Task result: first paragraph")]
+    assert len(adapter.updates) == 1
+    assert adapter.updates[0]["instructions"] == "Current task: search SGLang"
