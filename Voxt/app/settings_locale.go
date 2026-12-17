@@ -17,7 +17,11 @@ func (a *app) applyLocale() {
 	if tag == "" {
 		tag = a.systemLocale
 	}
+	previous := i18n.Locale()
 	i18n.SetLocale(tag)
+	if previous != i18n.Locale() && !a.transferUI.warning {
+		a.transferUI.status, a.transferUI.last = "", ""
+	}
 	if len(a.problemCode) > 0 {
 		// The problems' cards hold text translated when they were posted.
 		a.checkModels()

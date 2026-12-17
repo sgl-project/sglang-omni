@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sglang_omni.config.schema import ServiceConfig
+from sglang_omni.utils import gpu_compat
 from sglang_omni.utils.gpu_memory import narrow_visible_devices
 
 logger = logging.getLogger(__name__)
@@ -128,7 +129,18 @@ class ServiceProcesses:
         await self.start(service)
 
     def service_environment(self, service: ServiceConfig) -> dict[str, str]:
-        environment = {**os.environ, **service.env}
+        environment = os.environ.copy()
+        if (
+            "SGLANG_CACHE_DIR" in service.env
+            and gpu_compat.DEFAULTED_JIT_CACHE_DIR is not None
+            and environment.get("SGLANG_JIT_CACHE_DIR")
+            == gpu_compat.DEFAULTED_JIT_CACHE_DIR
+        ):
+            environment.pop("SGLANG_JIT_CACHE_DIR", None)
+        else:
+            pass
+        environment.update(service.env)
+        gpu_compat.apply_sglang_jit_cache_env(environment)
         pinned_devices = [
             device.strip()
             for device in service.env.get("CUDA_VISIBLE_DEVICES", "").split(",")
