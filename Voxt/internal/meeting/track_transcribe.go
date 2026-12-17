@@ -113,6 +113,9 @@ func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, 
 		}
 	}
 	tr.silero = vadStream != nil
+	m.mu.Lock()
+	limit := m.captionLimit
+	m.mu.Unlock()
 	path := PickLivePath(ta.Caps)
 	tr.path = path
 	// A file request's, and the filter the stream's pieces go through too.
@@ -128,6 +131,7 @@ func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, 
 			streamer = ta.Stereo
 		}
 		live := &Live{
+			committer:    Committer{captionLimit: limit},
 			Clock:        m.cfg.Now,
 			Streamer:     streamer,
 			Req:          ta.StreamReq,
@@ -137,6 +141,15 @@ func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, 
 			OnPiece:      tr.piece,
 			PieceCommits: ta.SentencePieces,
 			KeepStream:   merged,
+		}
+		// Captions turn on and off mid-meeting; until they do, the stream
+		// works as an ordinary meeting's (spokenLang keeps its language).
+		live.LimitNow = m.currentCaptionLimit
+		live.LangNow = func() string { return m.spokenLang(ta.StreamReq.Lang) }
+		live.OnOpen = func(lang string) {
+			if m.currentCaptionLimit() > 0 {
+				m.noteTrackLang(src, lang)
+			}
 		}
 		if err := live.Open(ctx); err != nil {
 			tr.closeVADStream()
@@ -148,6 +161,7 @@ func (m *Manager) openTranscriber(ctx context.Context, ta TrackASR, src Source, 
 			tr.closeVADStream()
 			return nil, fmt.Errorf("meeting: file ASR missing for %s", src)
 		}
+		tr.cutter.captionLimit = limit
 		tr.cutter.SetModel(vadStream)
 		tr.file = scriptedFile{ta.File, ta.Script}
 		tr.utterCh = make(chan Utterance, 8)
@@ -173,11 +187,12 @@ func (tr *trackTranscriber) onPCM(ctx context.Context, pcm []byte) error {
 			return err
 		}
 		if tr.silero && tr.live.spoke() != was {
-			tr.mgr.noteSpeech()
+			tr.mgr.noteSpeech(tr.src)
 		}
 		tr.updateLive(inScript(tr.live.LiveText(), "", tr.script))
 		return nil
 	}
+	tr.cutter.captionLimit = tr.mgr.currentCaptionLimit()
 	for _, u := range tr.cutter.Push(pcm) {
 		dur := u.End - u.Start
 		tr.queueDur += dur
@@ -305,12 +320,14 @@ func (tr *trackTranscriber) fileWorker(ctx context.Context) {
 
 func (tr *trackTranscriber) transcribeFile(ctx context.Context, u Utterance) {
 	req := tr.fileReq
+	req.Lang = tr.mgr.spokenLang(req.Lang)
 	req.Audio = u.PCM
 	res, err := tr.file.Transcribe(ctx, req)
 	if err != nil {
+		tr.mgr.noteTrackError(tr.src, err)
 		return
 	}
-	text := sanitizeSegmentText(res.Text, tr.fileReq, true)
+	text := sanitizeSegmentText(res.Text, req, true)
 	if text == "" {
 		return
 	}
@@ -337,7 +354,7 @@ func (tr *trackTranscriber) updateLive(text string) {
 		return
 	}
 	if src == SourceSystem {
-		m.snap.LiveSystemStart = tr.timeBase + tr.live.committer.phraseStart
+		m.snap.LiveSystemStart = tr.timeBase + tr.live.committer.start()
 		m.snap.LiveSystemEnd = tr.timeBase + tr.live.timeline
 	}
 	live := map[Source]string{} // a new map: snapshots handed out keep theirs
@@ -348,6 +365,9 @@ func (tr *trackTranscriber) updateLive(text string) {
 	}
 	if text != "" {
 		live[src] = text
+		if text != m.snap.Live[src] {
+			m.diag.track(src).partial = m.cfg.Now()
+		}
 	}
 	m.snap.Live = live
 	s := m.snap
@@ -385,12 +405,16 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		m.snap.Segments = []Segment{}
 	}
 	m.snap.Segments = append(m.snap.Segments, seg)
+	m.diag.track(seg.Source).commit = m.cfg.Now()
 	if len(m.snap.Segments) > maxSnapshotSegments {
 		m.snap.Segments = m.snap.Segments[len(m.snap.Segments)-maxSnapshotSegments:]
 	}
 	seq := m.seq
 	target := m.snap.Translate
 	tr := m.translator
+	if m.captions != nil {
+		m.queueCaption(seg)
+	}
 	s := m.snap
 	mic := seg.Source == SourceMic
 	m.mu.Unlock()

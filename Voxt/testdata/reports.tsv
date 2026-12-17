@@ -98,3 +98,4 @@ report	fix	symptom	level	check
 #5187	#5220	Transcribe pastes a streamed cleanup error instead of the recognized speech and logs a successful request	L	TestCleanupErrorEnvelope
 #5239	#5240	A delayed editor read can paste the previous clipboard after a caret-only change or no readable field	L	testLatePasteboardRead
 #5274	#5316	Adding Return when recording starts drops the held shortcut's release	M	testLongPressReleaseAfterBindingsChange
+#5302	#5303	The pre-upgrade backup omits a committed write while another connection keeps the WAL open	L	TestBackupBeforeMigrating

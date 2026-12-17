@@ -21,6 +21,7 @@ asr/openai asr
 asr/openai core
 compose lang
 compose snippet
+datadir settings
 datadir store/sqlitestore
 deliver helper/proto
 dict store
@@ -29,6 +30,7 @@ dictation helper/proto
 dictation local
 dsp vad
 fileasr asr
+fileasr historyapi
 fileasr meeting
 helper core
 helper helper/proto

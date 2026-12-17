@@ -9,23 +9,26 @@
 //    the homepage even though the user never clicked them. The native
 //    <details> chevron still toggles a group open/closed after load.
 //
-// 2. On Cookbook company pages only, clicking the company heading toggles its
-//    model sub-items in place instead of navigating (mirrors the SGLang docs /
-//    Mintlify model sidebar). Sub-item links (models) keep normal navigation.
+// 2. On Cookbook company pages and Developer Reference section pages, clicking
+//    the group heading toggles its sub-items in place instead of navigating
+//    (mirrors the SGLang docs / Mintlify sidebar). Sub-item links keep normal
+//    navigation.
 //
 // Rendered DOM (sphinx-book-theme, with collapse_navbar: False):
 //   <li class="toctree-l1 has-children">          <- + "current active" on the
 //     <a class="reference internal" href="...">Qwen</a>   page's own group
-//     <details open="open"><summary>...</summary><ul> ...models... </ul></details>
+//     <details open="open"><summary>...</summary><ul> ...items... </ul></details>
 //   </li>
-// Note (kaizuo li): Platform parents also have children. The custom animated
-// toggle is limited to Cookbook company pages so platform links can open their
-// guides; the universal collapse pass above still applies to them.
+// Note (kaizuo li): Platform parents and Native MLX also have children. The
+// custom animated toggle is limited to Cookbook company pages and Developer
+// Reference section pages so those links can still open their guides; the
+// universal collapse pass above still applies to them.
 (function () {
   "use strict";
 
   var NAV_GROUP_SELECTOR = "nav.bd-links li.has-children";
-  var COMPANY_PAGE = /\/cookbook\/companies\/[^/]+\.html$/;
+  var TOGGLE_GROUP_PAGE =
+    /\/(?:cookbook\/companies|developer_reference\/sections)\/[^/]+\.html$/;
   var EXPAND_MS = 250;
   var COLLAPSE_MS = 200;
   // Fallback: if a transitionend/transitioncancel is never delivered (e.g.
@@ -46,8 +49,8 @@
     return !!li.querySelector(".current, .active");
   }
 
-  // One controller per company group. It owns the <details> state, all
-  // animation listeners and the fallback timer, so that rapid consecutive
+  // One controller per toggleable sidebar group. It owns the <details> state,
+  // all animation listeners and the fallback timer, so that rapid consecutive
   // clicks always converge on a consistent open/closed state.
   function GroupController(link) {
     this.link = link;
@@ -60,7 +63,7 @@
     this.onExpandEnd = null;
     this.onCollapseEnd = null;
     if (this.details && !this.details.id) {
-      this.details.id = "sidebar-company-" + idSeq++;
+      this.details.id = "sidebar-group-" + idSeq++;
     }
   }
 
@@ -269,9 +272,9 @@
           details.removeAttribute("open");
         }
 
-        // Pass 2 (Cookbook company pages only): replace native navigation
-        // with an animated expand/collapse toggle.
-        if (!link || !COMPANY_PAGE.test(link.pathname)) continue;
+        // Pass 2 (Cookbook company pages and Developer Reference section pages):
+        // replace native navigation with an animated expand/collapse toggle.
+        if (!link || !TOGGLE_GROUP_PAGE.test(link.pathname)) continue;
         if (!li.classList.contains("has-children")) continue;
         var ctrl = new GroupController(link);
         ctrl.setAria();
