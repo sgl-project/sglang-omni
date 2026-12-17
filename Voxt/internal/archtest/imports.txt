@@ -21,6 +21,7 @@ asr/openai asr
 asr/openai core
 compose lang
 compose snippet
+datadir settings
 datadir store/sqlitestore
 deliver helper/proto
 dict store
@@ -130,3 +131,13 @@ local speaker
 meeting speaker
 providers speaker
 speakerrt speaker
+transfer appctx
+transfer datadir
+transfer dict
+transfer hotkey
+transfer llm
+transfer providers
+transfer settings
+transfer snippet
+transfer store
+transfer store/sqlitestore
