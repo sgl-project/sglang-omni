@@ -716,7 +716,7 @@ def create_scheduler(
     listen: bool,
     guidance_own_speech: float = 2.0,
     guidance_other_speech: float = 2.0,
-    guidance_identity: float = 4.0,
+    guidance_identity: float = 3.0,
     noise_alpha: float = 2.0,
     noise_truncation: float = 1.2,
     timed_speech_format: str | None = None,

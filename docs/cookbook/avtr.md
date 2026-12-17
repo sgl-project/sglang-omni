@@ -39,7 +39,7 @@ sgl-omni serve --config examples/streaming_cascade/profiles/qwen3-asr-inkling-2-
   --avtr.factory.avatar_dir /path/to/avatar --avtr.factory.background /path/to/background.png --enable-realtime --port 8765
 ```
 
-`--avtr.factory.background` is required: the stage composites an RGBA portrait onto that picture through MODNet matting, such as one of `avatars_artifacts/backgrounds/*.png` in the AVTR-1 repository, or onto black with the reserved value `transparent`. A three-channel portrait is shown as it is. `--avtr.factory.listen false` stops the avatar from hearing the user: it then renders only while the agent speaks, as the other avatar stages do. `guidance_own_speech`, `guidance_other_speech` and `guidance_identity` (2, 2 and 4) weigh the agent's speech, the user's speech and the portrait's identity, and `noise_alpha` and `noise_truncation` (2 and 1.2) shape the starting noise of each chunk; a Session's `guidance` and `noise` below set the same numbers by the same names.
+`--avtr.factory.background` is required: the stage composites an RGBA portrait onto that picture through MODNet matting, such as one of `avatars_artifacts/backgrounds/*.png` in the AVTR-1 repository, or onto black with the reserved value `transparent`. A three-channel portrait is shown as it is. `--avtr.factory.listen false` stops the avatar from hearing the user: it then renders only while the agent speaks, as the other avatar stages do. `guidance_own_speech`, `guidance_other_speech` and `guidance_identity` (2, 2 and 3) weigh the agent's speech, the user's speech and the portrait's identity, and `noise_alpha` and `noise_truncation` (2 and 1.2) shape the starting noise of each chunk; a Session's `guidance` and `noise` below set the same numbers by the same names.
 
 `width` and `height` (1280 and 720, the size the model renders) take any smaller 16:9 size, and `jpeg_quality` is 80. `precision` is `fp16`, as the release's TensorRT engines run, with the normalizations in fp32; `fp32` runs everything in fp32. `max_open_sessions` Sessions share the GPU, and the chunks that are ready together render in one batch. One H200 renders a chunk of 200 ms in 43 ms for one Session and in 182 ms (p95) for six, with nothing else on the GPU; the profile serves one Session beside the speech models, where a chunk takes 47 ms at the median and 131 ms at p95, within the default `render_lead_ms`. Three Sessions talking at once there take up to 242 ms at p95, so raise `render_lead_ms` to 250 with `max_open_sessions` 3. The stage compiles its networks and records CUDA graphs as it starts, which takes about a minute and a half; each batch size up to `max_open_sessions` records a graph and renders a warm-up chunk of its own, so a larger `max_open_sessions` starts more slowly.
 
@@ -58,7 +58,7 @@ A Session sets its avatar once, as it opens: `session.sglang.avatar` in its firs
 | Field | Value |
 | --- | --- |
 | `portrait`, `background` | One of the names in the `jpeg_frame` port's `portraits` and `backgrounds` |
-| `guidance` | `{"own_speech": 2, "other_speech": 2, "identity": 4}`, or some of them |
+| `guidance` | `{"own_speech": 2, "other_speech": 2, "identity": 3}`, or some of them |
 | `noise` | `{"alpha": 2, "truncation": 1.2}`, or one of them |
 | `seed` | An integer from 0 to 2^64 - 1, 0 by default |
 
