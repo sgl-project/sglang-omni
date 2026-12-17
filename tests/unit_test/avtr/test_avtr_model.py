@@ -17,6 +17,7 @@ from sglang_omni.models.avtr.motion import (
     chunk_noise,
     rotmat_to_rotvec,
     rotvec_to_rotmat,
+    truncated_normal,
 )
 
 
@@ -140,6 +141,27 @@ def test_the_starting_noise_stays_inside_its_truncation_and_continues_the_previo
         device=torch.device("cpu"),
     )
     assert torch.allclose(independent, unanchored, atol=1e-6)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_a_chunks_noise_on_the_gpu_is_the_global_generators_frame_by_frame():
+    """A seed gives the uniforms a run that draws each frame from the global CUDA generator gets."""
+    device = torch.device("cuda")
+    noise = chunk_noise(
+        None,
+        torch.Generator(device=device).manual_seed(3),
+        alpha=0.0,
+        truncation=1.2,
+        device=device,
+    )
+    torch.manual_seed(3)
+    bound = torch.full((1, MOTION_FEATURES), 1.2, device=device)
+    frames = [
+        truncated_normal(torch.rand((1, MOTION_FEATURES), device=device), -bound, bound)
+        for _ in range(CHUNK_FRAMES)
+    ]
+    assert torch.allclose(noise, torch.stack(frames, dim=1), atol=1e-6)
 
 
 @pytest.mark.parametrize("angle", [0.0, 1e-9, 0.7, math.pi - 1e-4])
