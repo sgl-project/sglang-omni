@@ -149,8 +149,17 @@ def test_registry_pins_each_draft_and_turns_on_at_most_one_per_stage() -> None:
     for draft in DRAFT_REGISTRY:
         assert re.fullmatch(r"[0-9a-f]{40}", draft.draft_model_revision), draft
         assert all(key.startswith("speculative_") for key in draft.engine_settings)
-    draft_repos = Counter(draft.draft_model_path for draft in DRAFT_REGISTRY)
+    # EngineArgs.overrides looks the revision up by draft path, so targets that share a draft share its revision.
+    pinned_revisions = {
+        (draft.draft_model_path, draft.draft_model_revision) for draft in DRAFT_REGISTRY
+    }
+    draft_repos = Counter(draft_path for draft_path, _ in pinned_revisions)
     assert all(count == 1 for count in draft_repos.values()), draft_repos
+    targets = Counter(
+        (draft.model_path, draft.stage, draft.draft_model_path)
+        for draft in DRAFT_REGISTRY
+    )
+    assert all(count == 1 for count in targets.values()), targets
     default_on = Counter(
         (draft.model_path, draft.stage)
         for draft in DRAFT_REGISTRY

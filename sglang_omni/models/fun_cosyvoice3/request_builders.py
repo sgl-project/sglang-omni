@@ -727,11 +727,19 @@ def prepare_cosyvoice3_request(
     state: FunCosyVoice3State,
     reference_artifact: CosyVoice3ReferenceArtifact | None,
     stream: torch.cuda.Stream | None,
+    target_embeddings: torch.Tensor | None = None,
 ) -> CosyVoice3PreparedRequest:
     gen_kwargs = state.generation_kwargs
 
-    text_token = tokenizer(state.text)
-    target_text_token_count = int(text_token.shape[1])
+    if target_embeddings is None:
+        text_token = tokenizer(state.text)
+        target_text_token_count = int(text_token.shape[1])
+    elif target_embeddings.ndim != 2 or not len(target_embeddings):
+        raise ValueError("CosyVoice3 projected text must contain target embedding rows")
+    else:
+        # A speech translator has already tokenized and projected the spoken form.
+        text_token = torch.empty((1, 0), dtype=torch.int32)
+        target_text_token_count = len(target_embeddings)
     prompt_text = build_cosyvoice3_prompt_text(state)
     if prompt_text is not None:
         prompt_text_token = tokenizer(prompt_text)
@@ -774,6 +782,15 @@ def prepare_cosyvoice3_request(
     else:
         pass
     device = next(model.parameters()).device
+    if (
+        target_embeddings is not None
+        and target_embeddings.shape[1] != model.config.hidden_size
+    ):
+        raise ValueError(
+            "CosyVoice3 target embedding width does not match the language model"
+        )
+    else:
+        pass
     if stream is not None:
         text_token_count = len(text_token_ids)
         with torch.cuda.stream(stream), torch.no_grad():
@@ -783,17 +800,27 @@ def prepare_cosyvoice3_request(
                 pin_memory=True,
             ).to(device=device, non_blocking=True)
             text_rows = model.text_embed_tokens(prompt_token_ids[:text_token_count])
+            if target_embeddings is not None:
+                text_rows = torch.cat([text_rows, target_embeddings.to(text_rows)])
+            else:
+                pass
             speech_rows = model.speech_embedding(prompt_token_ids[text_token_count:])
             prompt_input_embeds = torch.cat(
                 [speech_rows[:1], text_rows, speech_rows[1:]]
             )
             ready_event = torch.cuda.Event()
             ready_event.record(stream)
-        # note (ratish): every prompt row is a lookup by one id, so the ids are exact
-        # radix keys, text ids shifted past the speech table.
+        # Lookup rows use disjoint speech and text ids. Projected rows also
+        # depend on the source speech, even when the visible translations match.
+        target_keys = (
+            build_embedding_cache_key_ids(target_embeddings)
+            if target_embeddings is not None
+            else []
+        )
         input_ids_list = (
             [SOS_ID]
             + [TOTAL_VOCAB_SIZE + token_id for token_id in text_token_ids]
+            + target_keys
             + [TASK_ID]
             + llm_prompt_speech_token_ids
         )
@@ -801,6 +828,12 @@ def prepare_cosyvoice3_request(
         dtype = next(model.parameters()).dtype
         with torch.no_grad():
             text_embed = model.text_embed_tokens(text_token.to(device=device))
+            if target_embeddings is not None:
+                text_embed = torch.cat(
+                    [text_embed, target_embeddings.to(text_embed).unsqueeze(0)], dim=1
+                )
+            else:
+                pass
 
         prompt_input_embeds = build_llm_prompt_embeddings(
             text_token=text_token.to(device=device),
@@ -854,6 +887,11 @@ def preprocess_cosyvoice3_payload(payload: StagePayload) -> StagePayload:
     else:
         pass
 
+    target = (
+        payload.data.get("target_embeddings")
+        if isinstance(payload.data, dict)
+        else None
+    )
     with _PREPROCESSING_FINALIZE_LOCK:
         prepared = prepare_cosyvoice3_request(
             model=context.model,
@@ -861,6 +899,7 @@ def preprocess_cosyvoice3_payload(payload: StagePayload) -> StagePayload:
             state=state,
             reference_artifact=reference_artifact,
             stream=context.stream,
+            target_embeddings=target if isinstance(target, torch.Tensor) else None,
         )
 
     prepared.state.flow_embedding = prepared.flow_embedding

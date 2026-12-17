@@ -46,7 +46,9 @@ class RecordingTranslationClient:
                 request_id=request_id,
                 text=self.timestamp_text,
             )
-        return CompletionResult(request_id=request_id, text="hello world")
+        return CompletionResult(
+            request_id=request_id, text="hello world", language=self.detected_language
+        )
 
     async def generate(
         self,
@@ -86,11 +88,13 @@ def post_translation(
     stream: bool = False,
     language: str | None = "fr",
     audio: bytes = b"RIFF",
+    return_language_probability: bool = False,
 ) -> httpx.Response:
     data: dict[str, str] = {
         "model": model,
         "response_format": response_format,
         "stream": str(stream).lower(),
+        "return_language_probability": str(return_language_probability).lower(),
     }
     if language is not None:
         data["language"] = language
@@ -211,6 +215,51 @@ def test_omitted_language_detects_the_source() -> None:
     assert response.json()["text"] == "hello world"
     assert response.json()["language"] == "chinese"
     assert backend.requests[-1].extra_params["language"] == "zh"
+
+
+@pytest.mark.parametrize("architecture", ["IndexTranslateOmni", "IndexEchoS2TT"])
+@pytest.mark.parametrize("language", [None, "en"])
+def test_translation_without_language_detection(
+    architecture: str, language: str | None
+) -> None:
+    backend = RecordingTranslationClient()
+    app = create_app(
+        backend,
+        model_name=architecture,
+        architectures=[architecture],
+        supports_audio_translation=True,
+    )
+    response = post_translation(
+        app,
+        model=architecture,
+        language=language,
+        response_format="verbose_json",
+        return_language_probability=True,
+    )
+    assert response.status_code == 200
+    assert (
+        response.json()["language"]
+        == response.json()["sglext"]["language"]
+        == (language or "zh")
+    )
+    assert len(backend.requests) == 1
+    assert backend.requests[0].extra_params["task"] == "translate"
+    assert not backend.requests[0].extra_params.get("detect_language")
+
+
+def test_echo_translation_returns_bilingual_subtitles() -> None:
+    backend = RecordingTranslationClient(
+        timestamp_text="[00:00.30-00:02.15]\n你好\nHello"
+    )
+    app = create_app(
+        backend,
+        model_name="echo",
+        architectures=["IndexEchoS2TT"],
+        supports_audio_translation=True,
+    )
+    response = post_translation(app, model="echo", language="zh", response_format="srt")
+    assert response.status_code == 200
+    assert response.text == "1\n00:00:00,300 --> 00:00:02,150\n你好\nHello\n\n"
 
 
 def test_invalid_response_format_returns_openai_400() -> None:

@@ -184,6 +184,7 @@ class ModelRunner(Generic[RequestDataInput]):
 
     # note(YzXiao): opt in when next-round inputs are ready before CPU result collection and pending outputs retain their own storage.
     supports_speculative_async_decode: bool = False
+    blocking_completion: bool = False
 
     # What applies repetition_penalty exactly in speculative verify: the model's own draft worker, or apply_speculative_output_penalties on SGLang's verify rows, which also applies the presence_penalty that select_decode_path takes over from SGLang. None refuses a request that sets either.
     speculative_repetition_penalty_owner: (
