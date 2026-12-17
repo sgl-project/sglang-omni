@@ -85,6 +85,8 @@ class MiniCPMODuplexSampling(BaseModel):
     force_listen_count: int = Field(default=3, ge=0)
     quiet_unit_gain_limit: float = Field(default=1.0, ge=1)
     "Scale a unit of input that stands above the session's noise floor up toward the level of normal speech, by at most this factor; 1 leaves the input as it arrives."
+    quiet_unit_gain_scope: Literal["unit", "utterance"] = "unit"
+    "Whether each unit takes its own gain, or the units of one utterance share a gain that only falls and is skipped under a factor of 2."
     max_new_tokens_per_unit: int = Field(default=20, ge=1)
     repetition_window_size: int = Field(default=512, ge=1)
     talker_temperature: float = Field(default=0.8, ge=0, le=2)

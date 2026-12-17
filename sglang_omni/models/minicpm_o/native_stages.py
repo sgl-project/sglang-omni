@@ -150,6 +150,7 @@ class PerceptionHooks(BatchedSessionHooks):
             max_slice_nums=request.params["max_slice_nums"],
             mel_filter_bank=self.mel_filter_bank,
             quiet_unit_gain_limit=request.params["quiet_unit_gain_limit"],
+            quiet_unit_gain_scope=request.params["quiet_unit_gain_scope"],
         )
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:

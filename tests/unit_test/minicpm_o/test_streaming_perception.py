@@ -129,6 +129,45 @@ def test_quiet_unit_gain_raises_only_units_above_the_noise_floor(
     np.testing.assert_allclose(consumed[-1], unit * expected_gain, rtol=1e-5)
 
 
+@pytest.mark.parametrize(
+    ("units", "expected_gains"),
+    [
+        # The quieter end of an utterance keeps the gain its first unit took.
+        ([tone(0.022), tone(0.011)], [10.0, 10.0]),
+        # A louder unit lowers the gain, and the units after it do not raise it again.
+        ([tone(0.022), tone(0.044), tone(0.022)], [10.0, 5.0, 5.0]),
+        # A pause ends the utterance, so the next one takes its own gain.
+        ([tone(0.044), tone(0.0), tone(0.022)], [5.0, 1.0, 10.0]),
+        # Speech within a factor of 2 of normal level passes as it arrives, to its end.
+        ([tone(0.15), tone(0.022)], [1.0, 1.0]),
+    ],
+)
+def test_utterance_scope_holds_one_falling_gain_per_utterance(
+    state: MiniCPMOPerceptionState,
+    units: list[np.ndarray],
+    expected_gains: list[float],
+) -> None:
+    state.quiet_unit_gain_limit = 30.0
+    state.quiet_unit_gain_scope = "utterance"
+    consumed = consumed_units(state, [tone(0.0), *units])
+    for unit, consumed_unit, expected_gain in zip(
+        units, consumed[1:], expected_gains, strict=True
+    ):
+        np.testing.assert_allclose(consumed_unit, unit * expected_gain, rtol=1e-5)
+
+
+def test_utterance_scope_raises_a_click_no_higher_than_the_peak_of_normal_speech(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    state.quiet_unit_gain_limit = 30.0
+    state.quiet_unit_gain_scope = "utterance"
+    unit = tone(0.022)
+    # The 100 ms level alone asks for a gain near 10, which would take this click past full scale.
+    unit[3200] = 0.14
+    consumed = consumed_units(state, [tone(0.0), unit])
+    np.testing.assert_allclose(consumed[-1], unit * 5.0, rtol=1e-5)
+
+
 def test_quiet_unit_gain_clips_a_raised_unit_to_full_scale(
     state: MiniCPMOPerceptionState,
 ) -> None:
@@ -630,6 +669,7 @@ def test_sessions_share_one_encoding_per_reference_audio() -> None:
                     "instructions": "",
                     "max_slice_nums": 1,
                     "quiet_unit_gain_limit": 1.0,
+                    "quiet_unit_gain_scope": "unit",
                     **params,
                 },
             ),

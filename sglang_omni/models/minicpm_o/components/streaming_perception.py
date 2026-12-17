@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Literal, Protocol, TypedDict
@@ -52,6 +53,10 @@ NOISE_FLOOR_FRAMES = 50
 NOISE_FLOOR_PERCENTILE = 10
 MIN_NOISE_FLOOR_RMS = 1e-4
 SPEECH_TO_NOISE_FLOOR_RATIO = 3.0
+# note (yaourt): In the utterance scope a gain under this is not applied, so speech within 6 dB of normal level passes as it arrives.
+UTTERANCE_MIN_GAIN = 2.0
+# note (yaourt): Spoken clips peak at 2.5 to 2.9 times their loudest 100 ms; a cough or a key click peaks far higher and would be raised into clipping.
+NORMAL_SPEECH_PEAK = 0.7
 
 
 class ImageEncoder(Protocol):
@@ -168,6 +173,9 @@ class MiniCPMOPerceptionState:
     image_encoder: ImageEncoder
     mel_filter_bank: LogMelFilterBank
     quiet_unit_gain_limit: float = 1.0
+    quiet_unit_gain_scope: Literal["unit", "utterance"] = "unit"
+    # note (yaourt): The gain of the utterance in progress, which its later units may lower but not raise; infinite between utterances.
+    utterance_gain: float = math.inf
     frame_levels: np.ndarray = field(
         default_factory=lambda: np.zeros(0, dtype=np.float32)
     )
@@ -217,6 +225,7 @@ class MiniCPMOPerceptionState:
         max_slice_nums: int,
         mel_filter_bank: LogMelFilterBank,
         quiet_unit_gain_limit: float,
+        quiet_unit_gain_scope: Literal["unit", "utterance"],
     ) -> MiniCPMOPerceptionState:
         state = cls(
             tokenizer=tokenizer,
@@ -226,6 +235,7 @@ class MiniCPMOPerceptionState:
             max_slice_nums=max_slice_nums,
             mel_filter_bank=mel_filter_bank,
             quiet_unit_gain_limit=quiet_unit_gain_limit,
+            quiet_unit_gain_scope=quiet_unit_gain_scope,
         )
         prompt_ids = list(
             tokenizer.encode(
@@ -303,9 +313,18 @@ class MiniCPMOPerceptionState:
                     max(NORMAL_SPEECH_FRAME_RMS / loudest_level, 1.0),
                     self.quiet_unit_gain_limit,
                 )
+                if self.quiet_unit_gain_scope == "utterance":
+                    gain = min(gain, NORMAL_SPEECH_PEAK / float(np.abs(waveform).max()))
+                    gain = min(
+                        gain if gain >= UTTERANCE_MIN_GAIN else 1.0,
+                        self.utterance_gain,
+                    )
+                    self.utterance_gain = gain
+                else:
+                    pass
                 waveform = np.clip(waveform * np.float32(gain), -1.0, 1.0)
             else:
-                pass
+                self.utterance_gain = math.inf
         else:
             pass
         # note (Junnan Li): The checkpoint front-pads the first chunk to 1035 ms so the encoder's CNN context is full.

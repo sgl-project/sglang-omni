@@ -552,6 +552,7 @@ async def test_session_overrides_stay_local_to_the_session() -> None:
         listen_prob_scale=0.5,
         force_listen_count=0,
         quiet_unit_gain_limit=30.0,
+        quiet_unit_gain_scope="utterance",
         max_new_tokens_per_unit=8,
         repetition_window_size=64,
         talker_temperature=0.6,
@@ -619,6 +620,7 @@ def test_stage_reference_precedence_is_per_session(
                 "instructions": "",
                 "max_slice_nums": 1,
                 "quiet_unit_gain_limit": 1.0,
+                "quiet_unit_gain_scope": "unit",
                 **params,
             },
         )
