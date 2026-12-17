@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: Apache-2.0
+"""SGLive gateway injects executor results and confirmations into a capable front session."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+SGLIVE_ROOT = Path(__file__).resolve().parents[1]
+if str(SGLIVE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SGLIVE_ROOT))
+
+# Allow running without optional browser/Anthropic SDK dependencies installed.
+if "playwright" not in sys.modules:
+    try:
+        import playwright  # noqa: F401
+    except ModuleNotFoundError:
+        pw = types.ModuleType("playwright")
+        pw_async = types.ModuleType("playwright.async_api")
+        pw_async.Error = RuntimeError
+        pw_async.Page = object
+        pw_async.async_playwright = lambda: None
+        sys.modules["playwright"] = pw
+        sys.modules["playwright.async_api"] = pw_async
+if "anthropic" not in sys.modules:
+    try:
+        import anthropic  # noqa: F401
+    except ModuleNotFoundError:
+        sys.modules["anthropic"] = types.ModuleType("anthropic")
+
+
+class FakeFront:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send(self, raw: str) -> None:
+        self.sent.append(json.loads(raw))
+
+
+@pytest.mark.asyncio
+async def test_gateway_injects_done_and_confirm_when_front_supports_it() -> None:
+    from gateway.server import Gateway
+
+    gw = Gateway()
+    front = FakeFront()
+    gw.front = front
+    gw.front_supports_inject = True
+    gw.front_supports_instruction_updates = True
+
+    broadcasts: list[dict] = []
+
+    async def capture(event: dict) -> None:
+        broadcasts.append(event)
+
+    gw.broadcast = capture
+
+    await gw.on_executor_event({"type": "done", "answer": "First paragraph."})
+    assert len(front.sent) == 1
+    assert front.sent[0]["type"] == "conversation.item.create"
+    assert front.sent[0]["item"]["type"] == "message"
+    assert front.sent[0]["item"]["role"] == "system"
+    assert "First paragraph." in front.sent[0]["item"]["content"][0]["text"]
+    assert broadcasts[-1]["spoken_by_front"] is True
+
+    confirm_task = asyncio.create_task(gw.ask_confirm({"action": "click", "target": "Submit"}))
+    await asyncio.sleep(0)
+    assert len(front.sent) == 2
+    assert front.sent[1]["type"] == "conversation.item.create"
+    assert "Submit" in front.sent[1]["item"]["content"][0]["text"]
+    assert broadcasts[-1]["type"] == "confirm_request"
+    assert broadcasts[-1]["spoken_by_front"] is True
+    gw.pending_confirm.set_result(True)
+    assert await confirm_task is True
+
+    updated = await gw.front_update_instructions("Current task: search SGLang")
+    assert updated is True
+    assert front.sent[2]["type"] == "session.update"
+    assert front.sent[2]["session"] == {"instructions": "Current task: search SGLang"}
+
+
+@pytest.mark.asyncio
+async def test_gateway_skips_injection_when_front_lacks_capability() -> None:
+    from gateway.server import Gateway
+
+    gw = Gateway()
+    front = FakeFront()
+    gw.front = front
+    gw.front_supports_inject = False
+    gw.front_supports_instruction_updates = False
+
+    assert await gw.front_inject("hello") is False
+    assert await gw.front_update_instructions("new") is False
+    assert front.sent == []

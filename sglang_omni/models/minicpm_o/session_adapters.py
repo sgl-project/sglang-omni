@@ -7,6 +7,7 @@ from array import array
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from itertools import compress
+from typing import Literal
 
 import torch
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
@@ -44,7 +45,9 @@ from sglang_omni.models.minicpm_o.thinker_state import (
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
+    CONFIGURE,
     CONTROL,
+    INJECT_TEXT,
     INTERRUPT,
     PCM16_BYTES_PER_SAMPLE,
     SESSION_CONTROL,
@@ -75,8 +78,10 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
 )
+from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     Capabilities,
+    OutputSink,
     ProtocolError,
     Unit,
     samples_to_ms,
@@ -92,6 +97,15 @@ MAX_CALL_OUTPUT_CHARS = 3000
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
 # note (bianyutong): Eight digest bytes give the sampler a 64-bit seed per session, drawn from the server seed and the session's identity.
 NOISE_SEED_BYTES = 8
+
+
+def sanitize_protocol_text(text: str) -> str:
+    """Strip MiniCPM-o protocol tokens until none remain, even when nested."""
+    sanitized = text
+    while any(token in sanitized for token in PROTOCOL_TOKENS):
+        for token in PROTOCOL_TOKENS:
+            sanitized = sanitized.replace(token, "")
+    return sanitized
 
 
 def plan_embedding_spans(
@@ -193,21 +207,13 @@ class ThinkerAdapter(ARSessionAdapter):
         elif event.format == TOOL_RESPONSE:
             state = self.states[session_identity]
             delegate_tokens = self.special.delegate_tokens
-            if state.backend_token_ids:
-                pass
-            else:
-                # note (cuzmi): Like a hold, a result's wait may follow units the detector never heard, so it starts the detector afresh.
-                state.speech_detector.reset()
+            token_ids: list[int] = []
             for response in tool_responses_of(event):
                 assert isinstance(response.response, str)
                 assert delegate_tokens is not None
                 # note (cuzmi): No text in a result's backend span reads as a special token, so a result can neither open a span nor switch the model between speaking and listening.
-                sanitized = response.response
-                # note (cuzmi): One pass would join a token spelled across another back together, so the tokens are stripped until none is left.
-                while any(token in sanitized for token in PROTOCOL_TOKENS):
-                    for token in PROTOCOL_TOKENS:
-                        sanitized = sanitized.replace(token, "")
-                state.backend_token_ids += [
+                sanitized = sanitize_protocol_text(response.response)
+                token_ids += [
                     delegate_tokens.backend_start,
                     *self.tokenizer.encode(
                         sanitized.strip(),
@@ -216,8 +222,78 @@ class ThinkerAdapter(ARSessionAdapter):
                     ),
                     delegate_tokens.backend_end,
                 ]
+            self.queue_injected_tokens(state, token_ids)
+        elif control_type(event) == INJECT_TEXT:
+            state = self.states[session_identity]
+            payload = event.payload
+            if isinstance(payload, dict):
+                role = payload.get("role", "system")
+                text = payload.get("text", "")
+                if isinstance(role, str) and isinstance(text, str):
+                    self.queue_injected_tokens(
+                        state, self.encode_injected_text(text, role=role)
+                    )
+                else:
+                    pass
+            else:
+                pass
+        elif control_type(event) == CONFIGURE:
+            state = self.states[session_identity]
+            payload = event.payload
+            if isinstance(payload, dict):
+                instructions = payload.get("instructions")
+                if isinstance(instructions, str):
+                    self.queue_injected_tokens(
+                        state, self.encode_injected_text(instructions, role="system")
+                    )
+                else:
+                    pass
+            else:
+                pass
         else:
             pass
+
+    def queue_injected_tokens(
+        self, state: MiniCPMOThinkerSessionState, token_ids: list[int]
+    ) -> None:
+        """Append injected tokens to the thinker's pending idle-unit queue."""
+        if not token_ids:
+            return
+        else:
+            pass
+        if state.backend_token_ids:
+            pass
+        else:
+            # note (cuzmi): Like a hold, a result's wait may follow units the detector never heard, so it starts the detector afresh.
+            state.speech_detector.reset()
+        state.backend_token_ids += token_ids
+
+    def encode_injected_text(self, text: str, *, role: str) -> list[int]:
+        """Encode mid-session injected text with protocol tokens stripped."""
+        sanitized = sanitize_protocol_text(text).strip()
+        if not sanitized:
+            return []
+        else:
+            pass
+        delegate_tokens = self.special.delegate_tokens
+        if delegate_tokens is not None and role == "system":
+            return [
+                delegate_tokens.backend_start,
+                *self.tokenizer.encode(
+                    sanitized,
+                    add_special_tokens=False,
+                    split_special_tokens=True,
+                ),
+                delegate_tokens.backend_end,
+            ]
+        else:
+            return list(
+                self.tokenizer.encode(
+                    f"<|im_start|>{role}\n{sanitized}<|im_end|>\n",
+                    add_special_tokens=False,
+                    split_special_tokens=True,
+                )
+            )
 
     def cut_reply(
         self, state: MiniCPMOThinkerSessionState, keep_through_unit: int | None
@@ -905,9 +981,16 @@ class OutputConverter:
 
 
 class RealtimeAdapter(CoordinatorAdapter):
-    """The coordinator adapter with the client stop, the client truncate and the client's answers to the calls of a native duplex reply."""
+    """The coordinator adapter with the client stop, the client truncate, mid-session text and instruction updates, and the client's answers to the calls of a native duplex reply."""
 
     output_converter: OutputConverter
+    last_instructions: str | None = None
+
+    async def open(
+        self, session_id: str, config: SessionConfiguration, emit: OutputSink
+    ) -> None:
+        self.last_instructions = config.get("instructions")
+        await super().open(session_id, config, emit)
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Feed bounded silence so the reply can end without more client audio."""
@@ -1055,6 +1138,60 @@ class RealtimeAdapter(CoordinatorAdapter):
             stages=[THINKER_STAGE],
         )
 
+    async def create_item(self, role: Literal["user", "system"], text: str) -> None:
+        """Inject a text message into the running thinker at its next idle unit."""
+        assert self.session_identity is not None
+        if not text.strip():
+            raise ProtocolError(
+                "invalid_request", "injected message text is blank", "item.content"
+            )
+        elif len(text) > MAX_CALL_OUTPUT_CHARS:
+            raise ProtocolError(
+                "invalid_request",
+                f"injected message exceeds {MAX_CALL_OUTPUT_CHARS} characters",
+                "item.content",
+            )
+        else:
+            pass
+        await self.client.control_session(
+            self.session_identity,
+            TimedChunk(
+                CONTROL,
+                0,
+                0,
+                0,
+                {"type": INJECT_TEXT, "role": role, "text": text},
+                format=SESSION_CONTROL,
+            ),
+            stages=[THINKER_STAGE],
+        )
+
+    async def update(self, config: SessionConfiguration) -> None:
+        """Forward mid-session instruction changes to the running thinker."""
+        assert self.session_identity is not None
+        instructions = config.get("instructions")
+        if instructions is None or instructions == self.last_instructions:
+            return
+        else:
+            pass
+        self.last_instructions = instructions
+        if not instructions.strip():
+            return
+        else:
+            pass
+        await self.client.control_session(
+            self.session_identity,
+            TimedChunk(
+                CONTROL,
+                0,
+                0,
+                0,
+                {"type": CONFIGURE, "instructions": instructions},
+                format=SESSION_CONTROL,
+            ),
+            stages=[THINKER_STAGE],
+        )
+
 
 def build_realtime_deployment(
     client: Client, config: MiniCPMODuplexPipelineConfig
@@ -1109,6 +1246,8 @@ def build_realtime_deployment(
             tail_policy="pad",
             supports_natural_finish=True,
             supports_reference_audio=True,
+            supports_instruction_updates=True,
+            supports_text_injection=True,
             supports_truncate=True,
             supports_cancel=True,
             sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),

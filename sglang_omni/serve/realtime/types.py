@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from typing import Protocol, get_args
+from typing import Literal, Protocol, get_args
 
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
@@ -128,6 +128,7 @@ class Capabilities:
     voices: tuple[str, ...] = ()
     supports_instruction_updates: bool = False
     supports_sampling_updates: bool = False
+    supports_text_injection: bool = False
     supports_truncate: bool = False
     supports_cancel: bool = False
     supports_client_commit: bool = False
@@ -230,6 +231,10 @@ class Capabilities:
 
         if self.supports_natural_finish:
             granted["supports_natural_finish"] = True
+        else:
+            pass
+        if self.supports_text_injection:
+            granted["supports_text_injection"] = True
         else:
             pass
 
@@ -338,6 +343,11 @@ class InteractionAdapter:
 
     async def answer_call(self, call_id: str, output: str) -> None:
         raise ProtocolError("not_supported", "this session makes no function calls")
+
+    async def create_item(self, role: Literal["user", "system"], text: str) -> None:
+        raise ProtocolError(
+            "not_supported", "this session does not accept injected messages"
+        )
 
     async def commit(self) -> None:
         raise ProtocolError(
