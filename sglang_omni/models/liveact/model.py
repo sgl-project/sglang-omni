@@ -156,7 +156,9 @@ class LiveActModel:
             state.update(
                 {
                     key: value.to(torch.bfloat16)
-                    for key, value in load_file(shard).items()
+                    for key, value in load_file(
+                        shard, device="cpu" if device.type == "xpu" else str(device)
+                    ).items()
                     if key in expected
                 }
             )
