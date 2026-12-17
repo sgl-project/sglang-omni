@@ -7,10 +7,11 @@ once and evaluates:
 - lazy percent-style stdlib logger calls
 - if TYPE_CHECKING blocks
 
-Legacy counts are tracked in per-rule JSON baselines. The checker rejects new
-violations, stale inflated baseline counts on checked files, and deleted
-baseline entries so legacy baselines tighten monotonically. Read AGENTS.md
-before fixing violations.
+Legacy counts are tracked in per-rule JSON baselines. Normal checks reject
+only counts exceeding the baseline (actual <= allowed), so unrelated PRs that
+clean up or delete legacy files do not have to edit shared baseline JSONs. Run
+with --update-baseline to tighten baselines monotonically without allowing any
+count to increase. Read AGENTS.md before fixing violations.
 """
 
 from __future__ import annotations
@@ -177,34 +178,6 @@ def format_exceeded_violation(
     )
 
 
-def format_stale_baseline(
-    rule: StyleRule,
-    relative_path: str,
-    actual_count: int,
-    allowed_count: int,
-    root_dir: Path = REPO_ROOT,
-) -> str:
-    baseline_label = repo_relative(rule.baseline_path, root_dir)
-    return (
-        f"{relative_path}: [{rule.name}] found {actual_count} {rule.label}, "
-        f"below baseline {allowed_count}. Lower this entry in {baseline_label} "
-        f"(or run python3 scripts/check_coding_style.py --update-baseline)."
-    )
-
-
-def format_missing_baseline_file(
-    rule: StyleRule,
-    relative_path: str,
-    root_dir: Path = REPO_ROOT,
-) -> str:
-    baseline_label = repo_relative(rule.baseline_path, root_dir)
-    return (
-        f"{relative_path}: [{rule.name}] file no longer exists on disk. "
-        f"Remove this entry from {baseline_label} "
-        f"(or run python3 scripts/check_coding_style.py --update-baseline)."
-    )
-
-
 def run_checks(
     paths: list[Path],
     rules: list[StyleRule],
@@ -296,20 +269,6 @@ def run_checks(
                     format_exceeded_violation(
                         rule, relative_path, findings, allowed_count
                     )
-                )
-            elif len(findings) < allowed_count:
-                error_messages.append(
-                    format_stale_baseline(
-                        rule, relative_path, len(findings), allowed_count, root_dir
-                    )
-                )
-            else:
-                pass
-
-        for relative_path in sorted(baseline):
-            if not (root_dir / relative_path).exists():
-                error_messages.append(
-                    format_missing_baseline_file(rule, relative_path, root_dir)
                 )
             else:
                 pass

@@ -103,8 +103,8 @@ repos:
         files: ^(sglang_omni|tests|benchmarks|examples|scripts|playground)/
         exclude: ^sglang_omni/vendor/
       # Check only. Rejects new lazy percent-style logger calls and new
-      # TYPE_CHECKING blocks against per-file baselines, and requires lowering
-      # stale baseline entries as legacy sites are removed; see AGENTS.md.
+      # TYPE_CHECKING blocks exceeding per-file baselines (actual <= allowed);
+      # see AGENTS.md.
       - id: coding-style-ast-checks
         name: baseline AST coding-style checks (logging and TYPE_CHECKING)
         entry: python3 scripts/check_coding_style.py
