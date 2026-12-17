@@ -5,7 +5,7 @@ package settings
 // match Voxt 1.x defaults (mode "" = full meeting, no extra hotkeys).
 type Meeting struct {
 	Feature
-	Mode string `json:"mode,omitempty"` // "" = meeting; translate | subtitles (captions) | recording
+	Mode string `json:"mode,omitempty"` // "" = meeting; translate | captions | recording; subtitles (system audio only) is kept from before captions
 	// Lang is the language the speech model listens for (a lang code);
 	// "" = the main language, as dictation (session.SpeechLang).
 	Lang string `json:"lang,omitempty"`

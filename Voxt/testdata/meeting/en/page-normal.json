@@ -41,7 +41,7 @@
         "meeting": {
           "id": "meeting-interrupted",
           "title": "Meeting at 15:04",
-          "snippet": "Subtitles",
+          "snippet": "System audio only",
           "status_code": "interrupted",
           "status_label": "Interrupted",
           "mode_code": "subtitles",
@@ -90,7 +90,7 @@
         "meeting": {
           "id": "meeting-done",
           "title": "Fixture done",
-          "snippet": "Subtitles",
+          "snippet": "System audio only",
           "status_code": "done",
           "status_label": "",
           "mode_code": "subtitles",

@@ -224,7 +224,12 @@ func (c meetingCardWindow) face() (mygo.Rectangle, int, int) {
 }
 func (c meetingCardWindow) minFace() (int, int) {
 	if c.meetSnap.Presenting { // a band of one line
-		return captionCompactW, layout.CardHeadH + 2*captionPadY
+		// Expanded, the hover bar is the card's head: as narrow as the card.
+		width := captionCompactW
+		if !c.meetOvUI.collapsed {
+			width = meetingOvWidths[0]
+		}
+		return width, layout.CardHeadH + 2*captionPadY
 	}
 	return meetingOvWidths[0], meetingOvChrome + cardResizeBodyMin
 }
@@ -262,19 +267,21 @@ func (a *app) meetingSetModeID(id string) {
 	if pick == meetingModeTranslate {
 		mode = meeting.ModeMeeting
 	}
-	if mode != s.Mode {
+	target, main := a.meetingTranslateTarget()
+	captions := pick == meeting.ModeCaptions
+	var err error
+	if captions && !s.Presenting {
+		// Captions need the meeting model: check it before the capture changes,
+		// so a failed switch leaves the meeting as it was.
+		err = a.meetMgr.SetPresenting(s.ID, target, main)
+	}
+	if err == nil && mode != s.Mode {
 		a.meetingSetMode(mode)
 	}
-	target, main := a.meetingTranslateTarget()
-	var err error
-	if captions := pick == meeting.ModeSubtitles; captions != s.Presenting {
-		if !captions {
-			target, main = "", ""
-		}
-		err = a.meetMgr.SetPresenting(s.ID, target, main)
-		target, main = a.meetingTranslateTarget()
+	if err == nil && !captions && s.Presenting {
+		err = a.meetMgr.SetPresenting(s.ID, "", "")
 	}
-	if err == nil && pick != meeting.ModeSubtitles {
+	if err == nil && !captions {
 		if pick != meetingModeTranslate {
 			target, main = "", ""
 		}

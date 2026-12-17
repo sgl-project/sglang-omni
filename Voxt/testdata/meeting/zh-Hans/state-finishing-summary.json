@@ -95,7 +95,7 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "captions",
         "title": "字幕",
         "hint": "字幕条，原文和译文，像屏幕上的字幕",
         "selected": false

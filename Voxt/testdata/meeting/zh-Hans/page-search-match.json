@@ -41,7 +41,7 @@
         "meeting": {
           "id": "meeting-interrupted",
           "title": "15:04 的会议",
-          "snippet": "字幕",
+          "snippet": "仅系统音频",
           "status_code": "interrupted",
           "status_label": "已中断",
           "mode_code": "subtitles",

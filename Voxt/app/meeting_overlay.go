@@ -259,7 +259,7 @@ func meetingBarRule(c *ui.Context) {
 func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
 	open := local.menu == meetingMenuMode
 	button := ui.ButtonBase(c.Key("mt-mode")).Label(i18n.T("Meeting mode")).Checked(open).Tooltip(state.ModeHint)
-	if cardMenuCapsule(c, button, state.ModeTitle, open, open, true, 1).Clicked() {
+	if cardMenuCapsule(c, button, state.ModeTitle, open, open, true, 1).Shrink(1).MinWidth(2 * layout.CardBtn).Clicked() {
 		actions.toggleMeetingMenu(meetingMenuMode)
 	}
 }
@@ -310,7 +310,8 @@ func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meet
 func meetingTargetCapsule(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
 	open := local.menu == meetingMenuTarget
 	button := ui.ButtonBase(c.Key("mt-target")).Label(i18n.T("Translate into")).Checked(open)
-	if cardMenuCapsule(c, button, state.TargetTitle, open, open, true, 1).Clicked() {
+	// The language gives way first in a narrow bar (its name ellipsized), the buttons stay.
+	if cardMenuCapsule(c, button, state.TargetTitle, open, open, true, 1).Shrink(1).MinWidth(2 * layout.CardBtn).Clicked() {
 		actions.toggleMeetingMenu(meetingMenuTarget)
 	}
 }

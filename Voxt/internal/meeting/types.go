@@ -20,7 +20,8 @@ type Mode string
 
 const (
 	ModeMeeting   Mode = "meeting"
-	ModeSubtitles Mode = "subtitles"
+	ModeSubtitles Mode = "subtitles" // system audio only, as before captions; no longer offered
+	ModeCaptions  Mode = "captions"  // the caption band: microphone and system audio
 	ModeRecording Mode = "recording"
 )
 

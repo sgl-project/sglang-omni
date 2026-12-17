@@ -17,7 +17,7 @@
         "label": "实时翻译（每句附上译文）"
       },
       {
-        "code": "subtitles",
+        "code": "captions",
         "label": "字幕（字幕条，原文和译文）"
       },
       {

@@ -94,7 +94,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		Presenting:       snapshot.Presenting,
 		ModeHint:         meetingOverlayModeHint(translator, meetingModeOf(snapshot)),
 		FinishingText:    meetingOverlayFinishingText(translator, snapshot),
-		ShowMicrophone:   true,
+		ShowMicrophone:   snapshot.Mode != meeting.ModeSubtitles,
 		ShowSystem:       snapshot.Mode != meeting.ModeRecording,
 		MicrophoneLevels: snapshot.Levels[meeting.SourceMic],
 		SystemLevels:     snapshot.Levels[meeting.SourceSystem],
@@ -119,7 +119,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		state.ProblemKey = "caption_missed"
 		state.ProblemText = translator.T("A caption was skipped. Check the meeting language model and connection.")
 	}
-	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meetingModeTranslate, meeting.ModeSubtitles, meeting.ModeRecording} {
+	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meetingModeTranslate, meeting.ModeCaptions, meeting.ModeRecording} {
 		option := meetingModeOptionState{
 			ID: string(mode), Title: meetingOverlayModeTitle(translator, mode), Hint: meetingOverlayModeHint(translator, mode), Selected: meetingModeOf(snapshot) == mode,
 		}
@@ -142,8 +142,10 @@ func meetingOverlayModeTitle(translator *i18n.Translator, mode meeting.Mode) str
 	switch mode {
 	case meetingModeTranslate:
 		return translator.T("Live translation")
-	case meeting.ModeSubtitles:
+	case meeting.ModeCaptions:
 		return translator.T("Subtitles")
+	case meeting.ModeSubtitles:
+		return translator.T("System audio only")
 	case meeting.ModeRecording:
 		return translator.T("Recording")
 	default:
@@ -155,8 +157,10 @@ func meetingOverlayModeHint(translator *i18n.Translator, mode meeting.Mode) stri
 	switch mode {
 	case meetingModeTranslate:
 		return translator.T("Each line with its translation")
-	case meeting.ModeSubtitles:
+	case meeting.ModeCaptions:
 		return translator.T("Captions with their translation, as on a screen")
+	case meeting.ModeSubtitles:
+		return translator.T("System audio only")
 	case meeting.ModeRecording:
 		return translator.T("Microphone only")
 	default:

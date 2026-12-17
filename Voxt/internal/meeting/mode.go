@@ -5,6 +5,8 @@ import "github.com/sgl-project/sglang-omni/Voxt/internal/store"
 // Sources lists which tracks mode uses.
 func (m Mode) Sources() []Source {
 	switch m {
+	case ModeSubtitles:
+		return []Source{SourceSystem}
 	case ModeRecording:
 		return []Source{SourceMic}
 	default:
@@ -23,6 +25,10 @@ func StoreMode(m Mode) store.MeetingMode {
 	switch m {
 	case ModeSubtitles:
 		return store.MeetingModeSubtitles
+	case ModeCaptions:
+		// The captions' sources are a meeting's; the store keeps the three
+		// modes it always had, so stored captions reprocess as a meeting.
+		return store.MeetingModeMeeting
 	case ModeRecording:
 		return store.MeetingModeRecording
 	default:

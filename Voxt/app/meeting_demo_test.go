@@ -101,20 +101,19 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 	case "start":
 		return state.Start.Text
 	case "overlay":
-		overlay := state.Overlay
-		if !overlay.Visible {
+		switch overlay := state.Overlay; {
+		case !overlay.Visible:
 			return fixture.name
-		}
-		if overlay.ShowAsking {
+		case overlay.ShowAsking:
 			return overlay.AskingText
-		}
-		if overlay.ShowFinishing {
+		case overlay.ShowFinishing:
 			return overlay.FinishingText
-		}
-		if overlay.ProblemText != "" {
+		case overlay.ProblemText != "":
 			return overlay.ProblemText[:min(20, len(overlay.ProblemText))]
+		case overlay.Presenting && !overlay.CaptionHover: // the band shows the time on hover only
+			return i18n.T("Listening…")
 		}
-		return overlay.ElapsedText
+		return state.Overlay.ElapsedText
 	case "page":
 		page := state.Page
 		if page.Detail != nil {
@@ -726,7 +725,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "save", fixture: "en/state-asking", steps: steps("Save"), want: []string{"meetingSave"}},
 		{name: "discard", fixture: "en/state-asking", steps: steps("Discard"), want: []string{"meetingDiscard"}},
 		{name: "mode meeting", fixture: "en/state-recording-subtitles", steps: steps("Meeting mode", "Meeting"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID meeting"}},
-		{name: "mode subtitles", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Subtitles"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID subtitles"}},
+		{name: "mode subtitles", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Subtitles"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID captions"}},
 		{name: "mode recording", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Recording"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID recording"}},
 		{name: "mode close", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Meeting mode"), want: []string{"toggleMeetingMenu 1", "toggleMeetingMenu 0"}},
 		{name: "translate", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Live translation"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID translate"}},

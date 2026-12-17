@@ -355,7 +355,7 @@ func meetingMeta(translator *i18n.Translator, stored store.Meeting) string {
 	}
 	switch stored.Mode {
 	case store.MeetingModeSubtitles:
-		parts = append(parts, translator.T("Subtitles"))
+		parts = append(parts, translator.T("System audio only"))
 	case store.MeetingModeRecording:
 		parts = append(parts, translator.T("Microphone only"))
 	default:
@@ -399,7 +399,7 @@ func meetingSnippet(translator *i18n.Translator, stored store.Meeting) string {
 	}
 	switch stored.Mode {
 	case store.MeetingModeSubtitles:
-		return translator.T("Subtitles")
+		return translator.T("System audio only")
 	case store.MeetingModeRecording:
 		return translator.T("Microphone only")
 	default:

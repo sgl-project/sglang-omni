@@ -95,7 +95,7 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "captions",
         "title": "Subtitles",
         "hint": "Captions with their translation, as on a screen",
         "selected": false

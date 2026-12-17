@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -20,7 +21,7 @@ func TestPresentationStartsWithCaptions(t *testing.T) {
 	chat := &fakeChat{text: `{"text":"Welcome, everyone!","translation":"欢迎大家！"}`}
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
 		m := &p.Features.Meeting
-		m.Mode, m.TranslateTarget = "subtitles", "zh-Hans"
+		m.Mode, m.TranslateTarget = "captions", "zh-Hans"
 		m.NoFinalPass, m.NoAutoSummary, m.Collapsed = true, true, true
 	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: raw, final: raw}}, chat))
 	s.setMeetingPresentation(5)
@@ -178,14 +179,15 @@ func TestPresentationChangesLanguageInTheCard(t *testing.T) {
 func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
 	stored := store.Meeting{ID: "a", Status: store.MeetingRecording, Mode: store.MeetingModeRecording}
 	input := meetingsViewStateInput{List: []store.Meeting{stored},
-		Live: meeting.Snapshot{ID: "a", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true}}
+		Live: meeting.Snapshot{ID: "a", State: meeting.StateRecording, Mode: meeting.ModeCaptions, Presenting: true}}
 	var row *meetingRowViewState
 	for _, item := range buildMeetingsViewState(i18n.NewTranslator("en"), input).Items {
 		if item.Meeting != nil {
 			row = item.Meeting
 		}
 	}
-	if row == nil || row.ModeCode != string(store.MeetingModeSubtitles) || row.Snippet != "Subtitles" {
+	// Captions are stored as a meeting: the same two sources.
+	if row == nil || row.ModeCode != string(store.MeetingModeMeeting) || row.Snippet != "Microphone and system audio" {
 		t.Fatalf("list row: %+v", row)
 	}
 }
@@ -211,7 +213,7 @@ func TestStartMeetingIsUnchangedByCaptions(t *testing.T) {
 	}
 	stored := store.Meeting{ID: s.meetSnap.ID, Status: store.MeetingRecording, Mode: store.MeetingModeRecording}
 	live := s.meetSnap
-	live.Mode = meeting.ModeSubtitles
+	live.Mode = meeting.ModeCaptions
 	for _, item := range buildMeetingsViewState(i18n.NewTranslator("en"), meetingsViewStateInput{List: []store.Meeting{stored}, Live: live}).Items {
 		if item.Meeting != nil && item.Meeting.ModeCode != string(store.MeetingModeRecording) {
 			t.Fatalf("the list row changed mode to %s", item.Meeting.ModeCode)
@@ -236,7 +238,7 @@ func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	if s.meetSnap.Presenting {
 		t.Fatal("Start meeting opened captions")
 	}
-	s.meetingSetModeID("subtitles")
+	s.meetingSetModeID("captions")
 	s.pump("captions", func() bool { return s.meetSnap.Presenting && len(s.meetOvView.Rows) > 0 })
 	s.meetingSetModeID("translate")
 	s.pump("live translation", func() bool {
@@ -303,7 +305,7 @@ func hoverBand(a *app) (*ui.Tester, meetingOverlayModel) {
 // still fits in it.
 func TestCaptionBandFitsItsWarning(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true, CaptionMissed: true}
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeCaptions, Presenting: true, CaptionMissed: true}
 	a.syncMeetingOverlay()
 	tt, model := hoverBand(a)
 	r, ok := tt.Find("A caption was skipped. Check the meeting language model and connection.")
@@ -415,6 +417,15 @@ func TestCaptionBandKeepsItsButtonsInSight(t *testing.T) {
 	tt = ui.NewTester(b.meetingOverlayView, model.Layout.Width, model.Layout.Height)
 	frames(tt)
 	inside(tt, model, "Keep recording", "Cancel meeting")
+	// Review, 12-16: expanded and narrowed to the least, the bar put Pause,
+	// End, More and Collapse outside the window.
+	c, _, _ := newTestApp(t)
+	c.meetSnap = a.meetSnap
+	c.setMeetingOverlayCollapsed(false)
+	c.resizeMeetingCard(cardEdgeRight, -2000, 0)
+	c.endMeetingCardResize()
+	tt, model = hoverBand(c)
+	inside(tt, model, "Pause meeting", "End meeting", "More", "Collapse")
 }
 
 // 12-16 on a real Chinese meeting: two captions of one line each, source
@@ -424,7 +435,7 @@ func TestCaptionBandKeepsItsButtonsInSight(t *testing.T) {
 func TestCaptionBandSameLinesSameHeight(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	band := func(text, translation string) (meetingOverlayModel, *ui.Tester) {
-		a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true, Translate: "en",
+		a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeCaptions, Presenting: true, Translate: "en",
 			Captions: []meeting.Caption{{ID: "1", Text: text, Translation: translation}}}
 		a.syncMeetingOverlay()
 		model := a.meetingOverlayModel()
@@ -488,7 +499,7 @@ func TestModeMenuOffersTheFourViews(t *testing.T) {
 		t.Fatalf("calls %q, want %q", host.calls, want)
 	}
 	a, _, _ := newTestApp(t)
-	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true, Translate: "en",
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeCaptions, Presenting: true, Translate: "en",
 		Captions: []meeting.Caption{{ID: "1", Text: "你好", Translation: "Hello"}}}
 	a.syncMeetingOverlay()
 	tt, _ := hoverBand(a)
@@ -500,7 +511,7 @@ func TestModeMenuOffersTheFourViews(t *testing.T) {
 // 12-16 on the real app: with four modes the band's menu cut off Recording.
 func TestCaptionBandShowsEveryMode(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeSubtitles, Presenting: true, Translate: "zh-Hans",
+	a.meetSnap = meeting.Snapshot{ID: "talk", State: meeting.StateRecording, Mode: meeting.ModeCaptions, Presenting: true, Translate: "zh-Hans",
 		Captions: []meeting.Caption{{ID: "1", Text: "Hello.", Translation: "你好。"}}}
 	a.syncMeetingOverlay()
 	tt, _ := hoverBand(a)
@@ -514,5 +525,46 @@ func TestCaptionBandShowsEveryMode(t *testing.T) {
 	r, ok := tt.Find("Microphone only")
 	if !ok || r.Y+r.H > float32(model.Layout.Height-layout.Pad) {
 		t.Fatalf("Recording's hint at %+v (%v) in a band %d high", r, ok, model.Layout.Height)
+	}
+}
+
+// Review, 12-16: with no meeting model, switching Recording to Subtitles
+// showed the setup error but still added system audio. The switch checks
+// the model first: on failure the meeting records as it did.
+func TestFailedSubtitlesSwitchKeepsTheCapture(t *testing.T) {
+	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
+		m := &p.Features.Meeting
+		m.Mode, m.TranslateTarget = "recording", "zh-Hans"
+		m.NoFinalPass, m.NoAutoSummary, m.Collapsed = true, true, true
+	}, &fakeLocal{ASRP: fakeStreamer{partial: "hello", final: "hello"}})
+	s.startMeeting()
+	s.pump("the meeting to record", func() bool { return s.meetSnap.State == meeting.StateRecording })
+	s.meetingSetModeID(string(meeting.ModeCaptions))
+	s.drain(200 * time.Millisecond)
+	if got := s.meetMgr.Current(); got.Mode != meeting.ModeRecording || got.Presenting || s.notice == nil {
+		t.Fatalf("after a failed switch: mode %s, captions %v, notice %v", got.Mode, got.Presenting, s.notice)
+	}
+	s.meetingFinish()
+}
+
+// Review, 12-16: Subtitles saved before captions meant system audio only;
+// after the upgrade it opened the microphone and sent phrases to the model.
+// That choice still records system audio alone, without captions, and
+// Settings names it until the user picks another.
+func TestSubtitlesSavedBeforeCaptionsStaySystemOnly(t *testing.T) {
+	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
+		m := &p.Features.Meeting
+		m.Mode, m.TranslateTarget = "subtitles", "zh-Hans"
+		m.NoFinalPass, m.NoAutoSummary, m.Collapsed = true, true, true
+	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: "hello", final: "hello"}}, &fakeChat{text: "{}"}))
+	s.startMeeting()
+	s.pump("the meeting to record", func() bool { return s.meetSnap.State == meeting.StateRecording })
+	if got := s.meetMgr.Current(); got.Mode != meeting.ModeSubtitles || got.Presenting || s.meetOvView.ShowMicrophone {
+		t.Fatalf("an old Subtitles choice recorded as mode %s, captions %v, microphone %v", got.Mode, got.Presenting, s.meetOvView.ShowMicrophone)
+	}
+	s.meetingFinish()
+	view := buildSettingsMeetingViewState(i18n.NewTranslator("en"), settingsMeetingStateInput{Meeting: settings.Meeting{Mode: "subtitles"}})
+	if view.CaptureModeSelected != "System audio only" {
+		t.Fatalf("Settings shows %q", view.CaptureModeSelected)
 	}
 }

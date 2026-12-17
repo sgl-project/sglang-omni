@@ -69,7 +69,7 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 		CaptureModeOptions: []settingsLanguageViewState{
 			{Label: translator.T("Full meeting (microphone and system audio)")},
 			{Code: "translate", Label: translator.T("Live translation (each line with its translation)")},
-			{Code: "subtitles", Label: translator.T("Subtitles (captions with their translation)")},
+			{Code: "captions", Label: translator.T("Subtitles (captions with their translation)")},
 			{Code: "recording", Label: translator.T("Recording (microphone only)")},
 		},
 		DetectMeetings:               !input.Meeting.NoDetect,
@@ -80,6 +80,10 @@ func buildSettingsMeetingViewState(translator *i18n.Translator, input settingsMe
 		CorrectionStyle:              input.CorrectionText,
 		CorrectionStyleResetDisabled: input.Meeting.CorrectionStyle == "" && strings.TrimSpace(input.CorrectionText) == strings.TrimSpace(meeting.DefaultCorrectionStyle),
 		Speakers:                     meetingSpeakersChoice(translator, input.Meeting.Speakers, slices.ContainsFunc(input.ReadyASR, func(m local.Model) bool { return m.ID == models.ASRMoss })),
+	}
+	if input.Meeting.Mode == "subtitles" {
+		// Saved before captions: system audio only. Kept until the user picks another.
+		state.CaptureModeOptions = append(state.CaptureModeOptions, settingsLanguageViewState{Code: "subtitles", Label: translator.T("System audio only")})
 	}
 	state.CaptureModeSelected = state.CaptureModeOptions[0].Label
 	for _, option := range state.CaptureModeOptions {

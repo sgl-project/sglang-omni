@@ -512,23 +512,23 @@ func TestMergedStreamEndClearsLiveText(t *testing.T) {
 func TestMixerOnlyWaitsForTheModesTracks(t *testing.T) {
 	var out []pushed
 	var told [][2]bool
-	x := newMixerFor(ModeRecording)
+	x := newMixerFor(ModeSubtitles)
 	x.attach(collect(&out), func(mic, system bool) { told = append(told, [2]bool{mic, system}) })
-	x.add(SourceMic, constPCM(800, 2), 800)
+	x.add(SourceSystem, constPCM(800, 1), 800)
 	if len(out) != 1 || len(out[0].stereo) != 2*800 {
-		t.Fatalf("pushed %d chunks, want the microphone's 800 samples at once", len(out))
+		t.Fatalf("pushed %d chunks, want the system track's 800 samples at once", len(out))
 	}
 	x.setTracks(true, true)
-	x.add(SourceMic, constPCM(800, 2), 1600)
-	if len(out) != 1 {
-		t.Fatal("pushed microphone audio system audio has not reached")
-	}
 	x.add(SourceSystem, constPCM(800, 1), 1600)
+	if len(out) != 1 {
+		t.Fatal("pushed system audio the microphone has not reached")
+	}
+	x.add(SourceMic, constPCM(800, 2), 1600)
 	if len(out) != 2 || out[1].at != 800 || out[1].stereo[0] != 2 {
 		t.Fatalf("pushed %+v, want both tracks from 800", out[1:])
 	}
-	if len(told) != 2 || told[0] != [2]bool{true, false} || told[1] != [2]bool{true, true} {
-		t.Errorf("told %v, want the microphone channel, then both", told)
+	if len(told) != 2 || told[0] != [2]bool{false, true} || told[1] != [2]bool{true, true} {
+		t.Errorf("told %v, want the system channel, then both", told)
 	}
 }
 

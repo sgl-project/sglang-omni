@@ -17,15 +17,19 @@
         "label": "Live translation (each line with its translation)"
       },
       {
-        "code": "subtitles",
+        "code": "captions",
         "label": "Subtitles (captions with their translation)"
       },
       {
         "code": "recording",
         "label": "Recording (microphone only)"
+      },
+      {
+        "code": "subtitles",
+        "label": "System audio only"
       }
     ],
-    "capture_mode_selected": "Subtitles (captions with their translation)",
+    "capture_mode_selected": "System audio only",
     "detect_meetings": true,
     "auto_start": false,
     "hide_from_sharing": true,

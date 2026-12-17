@@ -219,8 +219,10 @@ func meetingModeOf(s meeting.Snapshot) meeting.Mode {
 
 func meetingModeFrom(s settings.Meeting) meeting.Mode {
 	switch s.Mode {
-	case "subtitles":
+	case "subtitles": // saved before captions: system audio only, kept on upgrade
 		return meeting.ModeSubtitles
+	case "captions":
+		return meeting.ModeCaptions
 	case string(meetingModeTranslate):
 		return meeting.ModeMeeting
 	case "recording":
@@ -241,7 +243,7 @@ func (a *app) startMeetingThen(failed func(msg string, err error)) {
 	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
 	target, main := a.meetingTranslateTarget()
 	pick := meeting.Mode(a.prefs.Features.Meeting.Mode)
-	if pick == meeting.ModeSubtitles {
+	if pick == meeting.ModeCaptions {
 		req.CaptionTarget, req.CaptionMain = target, main
 	}
 	a.async(func() {

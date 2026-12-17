@@ -17,7 +17,7 @@
         "label": "Live translation (each line with its translation)"
       },
       {
-        "code": "subtitles",
+        "code": "captions",
         "label": "Subtitles (captions with their translation)"
       },
       {

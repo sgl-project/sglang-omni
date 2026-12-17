@@ -22,12 +22,12 @@
     "starting": false,
     "status_text": "会议进行中",
     "elapsed_text": "1:05:02",
-    "mode_title": "字幕",
-    "mode_hint": "字幕条，原文和译文，像屏幕上的字幕",
+    "mode_title": "仅系统音频",
+    "mode_hint": "仅系统音频",
     "finishing_text": "正在结束会议…",
     "problem_key": "",
     "problem_text": "",
-    "show_microphone": true,
+    "show_microphone": false,
     "show_system": true,
     "microphone_levels": [
       0.1,
@@ -95,10 +95,10 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "captions",
         "title": "字幕",
         "hint": "字幕条，原文和译文，像屏幕上的字幕",
-        "selected": true
+        "selected": false
       },
       {
         "id": "recording",

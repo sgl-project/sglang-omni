@@ -22,12 +22,12 @@
     "starting": false,
     "status_text": "Meeting in progress",
     "elapsed_text": "1:05:02",
-    "mode_title": "Subtitles",
-    "mode_hint": "Captions with their translation, as on a screen",
+    "mode_title": "System audio only",
+    "mode_hint": "System audio only",
     "finishing_text": "Finishing the meeting…",
     "problem_key": "meeting.track.degraded.mic",
     "problem_text": "One audio track stopped. Voxt switched to a simpler capture mode.",
-    "show_microphone": true,
+    "show_microphone": false,
     "show_system": true,
     "microphone_levels": [
       0.1,
@@ -95,10 +95,10 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "captions",
         "title": "Subtitles",
         "hint": "Captions with their translation, as on a screen",
-        "selected": true
+        "selected": false
       },
       {
         "id": "recording",
