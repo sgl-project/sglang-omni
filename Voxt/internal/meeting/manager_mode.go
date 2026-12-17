@@ -34,11 +34,13 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		return nil
 	}
 	runCtx := m.runCtx
+	m.nextMode = mode
 	m.mu.Unlock()
 	added, dropped := sourcesToAdd(old, next), sourcesToAdd(next, old)
 	for _, src := range added {
 		if se := m.runTrack(runCtx, src, m.audioFor(src)); se != nil {
 			m.mu.Lock()
+			m.nextMode = ""
 			m.dropTracksLocked(added)
 			m.mu.Unlock()
 			return se
@@ -48,6 +50,7 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.modeStarted()
 	}
 	m.mu.Lock()
+	m.nextMode = ""
 	if m.id == id && m.state == StatePaused {
 		// Paused while the tracks started: Pause stopped them, and Resume
 		// starts the new mode's, as when SetMode found it paused.
@@ -75,6 +78,12 @@ func (m *Manager) SetMode(_ context.Context, id string, mode Mode) error {
 		m.switchSpeakerModeLocked()
 	}
 	m.dropTracksLocked(dropped)
+	if mix := m.mix; mix != nil {
+		// The merged stream goes on with the tracks the mode records.
+		m.mu.Unlock()
+		mix.setTracks(slices.Contains(next, SourceMic), slices.Contains(next, SourceSystem))
+		m.mu.Lock()
+	}
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s)

@@ -18,6 +18,8 @@ LLaDA2.0-Uni unifies multimodal understanding and generation into a simple Mask 
 
 Install `sglang-omni` by following [Installation](../get_started/installation.md).
 
+For Intel GPUs, follow the [LLaDA2.0-Uni XPU recipe](../other_platforms/installation_xpu.md#llada20-uni-text-image-understanding-image-generation-and-editing-three-xpus).
+
 ## Server Configuration
 
 The default `omni` pipeline runs preprocessing, image encoding, and the

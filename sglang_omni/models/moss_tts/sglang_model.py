@@ -94,7 +94,7 @@ def validate_npu_sampling_graph_buckets(
 
 
 class ChannelLogitsList(list[torch.Tensor | None]):
-    """Per-channel logits; ``fused_audio`` carries the [B, n_vq, vocab] fp32
+    """Per-channel logits; fused_audio carries the [B, n_vq, vocab] fp32
     tensor the audio entries are views of, so consumers can skip re-stacking."""
 
     fused_audio: torch.Tensor | None = None
@@ -483,7 +483,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     ) -> LogitsProcessor:
         """Per-channel LogitsProcessor sized to that channel's own vocab.
 
-        sglang's ``_get_logits`` slices the head output to ``config.vocab_size``
+        sglang's _get_logits slices the head output to config.vocab_size
         to strip the ParallelLMHead vocab padding (1025 -> 1088 for the audio
         heads). Sharing the text config (vocab 152k) for the audio heads leaves
         the padding columns 1025..1087 in the audio logits; with the padding
@@ -845,7 +845,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     ) -> DelaySamplingOutput:
         """Run one fixed-shape full-text-vocabulary sampling/FSM step.
 
-        ``text_rows`` restricts the text draw to the rows that can still choose
+        text_rows restricts the text draw to the rows that can still choose
         a free token at this step; omitting it draws every row.
         """
 
@@ -935,7 +935,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     ) -> DelaySamplingOutput:
         """Replay one full-text-vocabulary sampling/FSM CUDA graph.
 
-        ``text_rows`` selects a captured compacted text-draw graph when one
+        text_rows selects a captured compacted text-draw graph when one
         covers the live row count; otherwise the full-width graph runs.
         """
 

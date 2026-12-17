@@ -127,7 +127,7 @@ class Relay(ABC):
     ) -> RelayOperation:
         """
         Asynchronously sends a tensor.
-        ``receiver_id`` names the destination import owner when a backend
+        receiver_id names the destination import owner when a backend
         resource carries one-consumer ownership.
         Returns an operation handle containing metadata for the receiver.
         """

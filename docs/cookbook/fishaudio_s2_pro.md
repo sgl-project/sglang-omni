@@ -12,7 +12,7 @@ S2-Pro uses the `fishaudio` extra for the Descript DAC codec. For a source insta
 uv pip install --prerelease=allow -e ".[fishaudio]"
 ```
 
-If you installed the wheel, get `examples/configs/s2pro_tts.yaml` from the checkout matching your installed version (for example, [the launch YAML for v0.2.0](https://github.com/sgl-project/sglang-omni/blob/v0.2.0/examples/configs/s2pro_tts.yaml)). Run the server commands below from the checkout root or pass the path to your copy with `--config`.
+If you installed the wheel, get `examples/configs/s2pro_tts.yaml` from the checkout matching your installed version (for example, [the launch YAML for v0.3.0](https://github.com/sgl-project/sglang-omni/blob/v0.3.0/examples/configs/s2pro_tts.yaml)). Run the server commands below from the checkout root or pass the path to your copy with `--config`.
 
 To download the checkpoint before starting the server, run:
 
@@ -142,7 +142,7 @@ This is opt-in. A decode batch enters the lookahead path only after its request 
 
 ## Apple Silicon
 
-`fish_s2_pro_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves the same `/v1/audio/speech` API on an Apple Silicon Mac, from the 8-bit [`mlx-community/fish-audio-s2-pro-8bit`](https://huggingface.co/mlx-community/fish-audio-s2-pro-8bit) checkpoint, as one C++ process without CUDA, PyTorch, or Python. It needs about 10 GB of memory, so use a Mac with 16 GB or more. See the [Apple Silicon installation guide](../other_platforms/installation_apple_silicon.md) and [Native MLX](../developer_reference/mlx/index.md).
+`fish_s2_pro_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves the same `/v1/audio/speech` API on an Apple Silicon Mac, from the 8-bit [`mlx-community/fish-audio-s2-pro-8bit`](https://huggingface.co/mlx-community/fish-audio-s2-pro-8bit) checkpoint, as one C++ process without CUDA, PyTorch, or Python. Use a Mac with 16 GB or more. See the [Apple Silicon installation guide](../other_platforms/installation_apple_silicon.md) and [Native MLX](../developer_reference/mlx/index.md).
 
 ```bash
 sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
@@ -165,7 +165,13 @@ The text-only request above works unchanged. Sampling defaults (`temperature` 0.
 - A request not finished `--request-timeout-s` (default 600) seconds after it arrives, time in the queue included, is cancelled: it returns 504, or its stream ends early. A client that disconnects cancels its request.
 - A request body over 16 MiB returns 413; that fits 60 s of 48 kHz stereo 16-bit WAV as base64.
 
-Validated on an Apple M5 (24 GB), MLX 0.32.3, 15 utterances: 1.0 s load, real-time factor 1.99 (it generates about 11 of the 21.5 frames in a second of audio, so streamed speech arrives slower than it plays), and 9.8 GB peak memory (10.1 GB for an 80 s utterance, 8.4 GB with a 60 s reference, which takes 4.4 s to encode). Transcribed back with Qwen3-ASR-1.7B, 10 English sentences give 0.0% WER and 5 Chinese sentences give 0.0% CER. Seeded speech differs from mlx-audio's Fish Speech port on the same checkpoint. `sglang_omni_mlx/native/ci/check_model_golden.py` checks five seeded requests against `sglang_omni_mlx/native/ci/model_golden/fish-s2-pro-8bit.json`. Mac CI runs no model, so this check is run by hand.
+Measurements on an Apple M5 (24 GB) with MLX 0.32.3 for 15 utterances reported 1.0 s load, real-time factor 1.99 (it generates about 11 of the 21.5 frames in a second of audio, so streamed speech arrives slower than it plays), and 9.8 GB peak memory (10.1 GB for an 80 s utterance, 8.4 GB with a 60 s reference, which takes 4.4 s to encode). Transcribed back with Qwen3-ASR-1.7B, 10 English sentences give 0.0% WER and 5 Chinese sentences give 0.0% CER. Seeded speech differs from mlx-audio's Fish Speech port on the same checkpoint. `sglang_omni_mlx/native/ci/check_model_golden.py` checks five seeded requests against `sglang_omni_mlx/native/ci/model_golden/fish-s2-pro-8bit.json`. Mac CI runs no model, so this check is run by hand.
+
+The native server caches audio codes for the 16 most recently used recordings. On a cache miss, it loads the DAC encoder once for all uncached recordings in the request and releases the encoding weights before synthesis. A cached recording reuses its audio codes with the transcript supplied in the current request.
+
+On an Apple M5 Max (128 GB, macOS 27.2, MLX 0.32.5), on-demand encoding reduced idle memory from 6.15 GB to 5.32 GB and peak memory for a mixed synthesis and cloning workload from 8.04 GB to 7.59 GB. A new recording added about 30 ms to first audio. A cached 2–5 s recording saved about 50 ms of encoding. The measured requests produced identical codes and audio in both configurations, including streams.
+
+On a 32 GB M4 MacBook Air, a new reference added about 40 ms, or 0.2–0.4 s after the codec file left the OS page cache. A cached reference saved about 0.35 s. With two voices of four references each sent in turn, time to first audio fell from 3.0 s to 2.0 s.
 
 ## Ascend NPU
 

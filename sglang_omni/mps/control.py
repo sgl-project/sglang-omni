@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Strict subprocess and ``/proc`` operations for CUDA MPS lifecycle control."""
+"""Strict subprocess and /proc operations for CUDA MPS lifecycle control."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _QUERY_TIMEOUT_SECONDS = 10
 
 
 def stat_says_alive(stat_text: str) -> bool:
-    """Parse ``/proc/<pid>/stat``; the state field follows the last ``)``."""
+    """Parse /proc/<pid>/stat; the state field follows the last ')'."""
 
     fields = stat_text.rsplit(")", 1)[1].split()
     return bool(fields) and fields[0] != "Z"
@@ -88,7 +88,7 @@ class SubprocessMpsControlClient:
             raise MpsControlError(f"failed to start {_CONTROL_BINARY}: {exc}") from exc
 
     def read_daemon_identity(self, pipe_dir: Path) -> int:
-        """Read and prove the native control-daemon identity for ``pipe_dir``."""
+        """Read and prove the native control-daemon identity for pipe_dir."""
 
         pid_file = pipe_dir / f"{_CONTROL_BINARY}.pid"
         try:

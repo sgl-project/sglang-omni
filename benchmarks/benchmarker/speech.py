@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Score the audio a speech benchmark saved: `python -m benchmarks score` transcribes and rates each pass of a run.
+"""Score the audio a speech benchmark saved: python -m benchmarks score transcribes and rates each pass of a run.
 
-Generation and scoring are two commands because scoring needs the GPU the TTS server holds: `run` measures speed, `score` adds WER, speaker similarity and UTMOS to the same results.json.
+Generation and scoring are two commands because scoring needs the GPU the TTS server holds: run measures speed, score adds WER, speaker similarity and UTMOS to the same results.json.
 """
 
 from __future__ import annotations

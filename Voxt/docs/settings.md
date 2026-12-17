@@ -14,6 +14,40 @@ Every setting on Voxt's pages is stored as data on this Mac. This page lists eve
 
 The database is `voxtnew.db` in the data folder, by default `~/Library/Application Support/VoxtNew/`. If the data folder was moved in Settings → Storage, `location.json` in that default folder names the folder in use in its `"dir"` field.
 
+## Compare a saved Rewrite prompt
+
+`export-rewrite` and `preview-rewrite` read the library named by `--db` without starting the app, migrating the library or applying changes. They use the last saved prompt. The export contains only that prompt and format metadata. Check for private text first.
+
+In a Bash shell, set `source_db` and `target_db` to the respective library paths. Run the first command on the source Mac and the second on the receiving Mac. Move only the encrypted file between machines and share the password separately.
+
+```bash
+read -r -s -p 'New transfer password: ' password
+printf '%s\n' "$password" | Voxt settings export-rewrite --db "$source_db" --password-stdin rewrite.voxtsettings
+unset password
+
+read -r -s -p 'Transfer password: ' password
+printf '%s\n' "$password" | Voxt settings preview-rewrite --db "$target_db" --password-stdin rewrite.voxtsettings
+unset password
+```
+
+Use a strong single-line password of 8 to 1,024 bytes. Export requires a new file. The preview accepts only an encrypted file with one Rewrite prompt. It prints both prompts as JSON to standard output, so keep terminal logs private. A full library backup contains unencrypted history.
+
+## Apply or undo a Rewrite prompt
+
+Quit Voxt and back up the target library. Writes require an existing library and settings saved by the current version. Start with a review. Check both prompts before copying the token from the output of that command.
+
+```bash
+read -r -s -p 'Transfer password: ' password
+printf '%s\n' "$password" | Voxt settings apply-rewrite --db "$target_db" --password-stdin rewrite.voxtsettings
+read -r -p 'Reviewed token: ' token
+printf '%s\n' "$password" | Voxt settings apply-rewrite --db "$target_db" --password-stdin --expect "$token" rewrite.voxtsettings
+unset password token
+```
+
+Stop after the review to cancel. A changed source file or destination invalidates the review. The library keeps one encrypted previous Rewrite prompt in a separate document and updates it in the same transaction. A new change replaces the previous undo record when `replacesUndo` is true. Repeating the same value leaves the record intact.
+
+To undo, use `undo-rewrite` in both commands and omit the filename. Use the password for the last applied file and a new token from the undo review. Undo keeps all other settings and refuses to overwrite a prompt edited since import. A successful undo consumes its record. Keep the password until you no longer need to undo.
+
 ## Changing a setting
 
 Voxt reads the document once when it starts, keeps it in memory, and writes the whole document back on every change it makes. A change made while Voxt runs is therefore not seen, and the next change from the app overwrites it. So:
@@ -259,14 +293,18 @@ And their own fields:
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `features.meeting.mode` | string | `""` | `""` (meeting), `subtitles`, `recording` | Capture mode |
+| `features.meeting.mode` | string | `""` | `""` (meeting: microphone and system audio), `translate` (a meeting with each line translated), `captions` (Subtitles: captions with their translation, microphone and system audio), `recording` (microphone only, the audio kept). `subtitles` (system audio only) is a choice saved by an earlier version; it is kept until you pick another | Capture mode |
 | `features.meeting.lang` | string | `""` | a language code; `""` = the main language | Spoken language |
 | `features.meeting.correctionStyle` | string | `""` | correction rules for the language model; `""` = the built-in rules | Transcript correction |
 | `features.meeting.noDetect` | bool | `false` | | Detect meetings (the switch is on while this is `false`). The detected-meeting card’s “Don't remind me again” saves `true`; enable this switch again to restore detection |
 | `features.meeting.autoStart` | bool | `false` | | Start recording automatically (shown while Detect meetings is on; also set by the card's menu). Feishu/Lark, DingTalk, WeCom, Slack and Discord always require confirmation after two minutes of microphone use because they can also record voice messages |
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
+| `features.meeting.powerSaving` | bool | `false` | `true` recognises meetings on the Neural Engine with Cohere Transcribe 2 instead of the speech model, with Nemotron 3 telling speakers apart. It can be set only once the chosen model and Nemotron 3 are downloaded and loaded, not during a meeting, and turns off when that model is deleted | Settings → Experimental → Power-saving meeting mode |
+| `features.meeting.powerSavingModel` | string | `""` | `ane.cohere-2b`, `ane.cohere-nano`; `""` = 2B. Locked while Power-saving meeting mode is on | Settings → Experimental → Power-saving meeting mode → Model |
+| `features.meeting.powerSavingLiveOnly` | bool | `false` | `true` keeps a power-saving meeting's live transcript when it ends, with no final pass (Reprocess transcript still runs one) | Settings → Experimental → Power-saving meeting mode → Keep the live transcript |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
-| `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
+| `features.meeting.translateTarget` | string | `""` | a language code or `""` for Automatic | Live translation target |
+| `features.meeting.presentationSeconds` | integer | `0` (3) | `3`, `5`, or `8` (`0` is 3): the phrase length after which a caption ends at its last punctuation; without punctuation it ends at twice this length, at most 8 seconds. Only Subtitles reads it. The meeting language model edits and translates each phrase before it appears in the overlay. | Presentation captions |
 | `features.meeting.liveSpeakers` | bool | `false` | `true` uses a local model to number remote voices while recording a meeting. This works independently of the MOSS setting below. | Live speaker labels |
 | `features.meeting.speakers` | bool | `false` | `true` numbers remote speakers after the meeting with MOSS-Transcribe-Diarize, independently of live labels; a document from before version 8 gets `true` | Speaker labels |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |

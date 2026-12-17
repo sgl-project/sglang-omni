@@ -76,7 +76,7 @@ class ProfilerControlClient:
     async def broadcast_stop(
         self, run_id: str | None = None, stages: list[str] | None = None
     ) -> None:
-        """Broadcast stop. ``run_id=None`` is a wildcard."""
+        """Broadcast stop. run_id=None is a wildcard."""
         await self.start()
         assert self.socks is not None
         targets = stages or list(self.socks.keys())
