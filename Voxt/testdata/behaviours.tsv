@@ -87,6 +87,8 @@ Notes	L	TestSessionNote	none
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none
+Presentation captions	L	TestPresentationStartsWithCaptions	Check the microphone, model quality and projector in docs/manual-test.md
+Presentation captions	L	TestPresentationDoesNotExposeDrafts	none
 Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
