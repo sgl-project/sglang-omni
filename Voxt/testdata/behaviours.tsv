@@ -87,6 +87,8 @@ Notes	L	TestSessionNote	none
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none
+Presentation captions	L	TestPresentationStartsWithCaptions	Check the microphone, model quality and projector in docs/manual-test.md
+Presentation captions	L	TestPresentationDoesNotExposeDrafts	none
 Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
@@ -116,6 +118,7 @@ Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessR
 Local speech models	L	TestKeepIdle	none
 Local speech models	L	TestModelsPageMatchesCatalogue	none
 Local speech models	L	TestModelsMemory	none
+Local speech models	L	TestModelsViewStateNoRuntime	none
 Local speech models	M	TestMacE2EOmni	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechUpload	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechStreaming	none
@@ -203,6 +206,8 @@ Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
 Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
 Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
 Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Storage export privacy notice in both languages	L	TestStorageLibraryExportNotice	none
+Settings transfer controls, conflict review and stopping sync	L	TestSettingsTransferPanel	Native file pickers need a desktop
 Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
 Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
 Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none
@@ -221,3 +226,23 @@ Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSR
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
+Power-saving meeting mode on the Neural Engine	L	TestMeetingANESetup	none
+Power-saving meeting mode on the Neural Engine	L	TestPowerSavingRow	none
+Power-saving meeting mode on the Neural Engine	L	TestMeetingDetailOffersSpeechModel	none
+Power-saving meeting mode on the Neural Engine	M	TestEvalANE	The download, Core ML's first compile and a real meeting's captions are checked by hand on a Mac
+Power-saving meeting mode on the Neural Engine	L	TestLiveCaptionsFollowSentencePieces	none
+Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingRunsOneSpeakerLabeller	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestSetModeKeepsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestLostSystemAudioKeepsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestReconnectedSystemAudioRejoinsTheMergedStream	none
+Power-saving meeting mode keeps the merged stream when a track is lost	L	TestMixerGoesOnAtOnceWithoutALostTrack	none
+Power-saving meeting mode ends the merged stream once when a pause and the end overlap	L	TestPauseAndFinishEndTheMergedStreamOnce	none
+Power-saving meeting mode reopens the merged stream after voxtnew-ane exits	L	TestLiveReopensAKeptStreamThatEnded	The open sentence when it exits is lost; the final pass has it unless Keep the live transcript is on
+Power-saving meeting mode keeps the merged stream across modes	L	TestMixerOnlyWaitsForTheModesTracks	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestMixerDropsATrackTheModeStops	none
+Power-saving meeting mode keeps the merged stream across modes	L	TestLiveTellsAReopenedStreamItsChannels	none
+Power-saving meeting mode skips a channel without audio	L	TestChannels	none
+Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingSwitchWaitsForModel	none
+Power-saving meeting live text ends with its stream	L	TestMergedStreamEndClearsLiveText	none
+Power-saving meeting Keep the live transcript retries a refused save	L	TestKeepLiveRetriesAfterAConcurrentEdit	none
+Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """RMSNorm calls dispatched to the platform's kernels.
 
-``F.rms_norm`` decomposes into several elementwise kernels per call, which on
+F.rms_norm decomposes into several elementwise kernels per call, which on
 ZONOS2 decode adds up to ~140 launches per step; the platform kernels fold that
 into one, and the fused add variant also returns the residual sum so the
 separate add disappears.
 
-The platform kernel replaces ``F.rms_norm`` only where the platform also
+The platform kernel replaces F.rms_norm only where the platform also
 provides the fused add variant, i.e. where it ships both. On the remaining
 platforms the plain normalization is left untouched, so this module adds no
 kernel change there.
@@ -43,10 +43,10 @@ def no_affine_gamma(x: torch.Tensor) -> torch.Tensor:
 
 
 def platform_rms_norm(kernel: RMSNormKernel) -> RMSNormCall:
-    """Adapt a platform kernel to the ``F.rms_norm`` call signature.
+    """Adapt a platform kernel to the F.rms_norm call signature.
 
-    The kernels reject ``weight=None``, so a no-affine call reaches them with
-    the cached all-ones gamma instead; ``normalized_shape`` is implicit in the
+    The kernels reject weight=None, so a no-affine call reaches them with
+    the cached all-ones gamma instead; normalized_shape is implicit in the
     kernel and is ignored.
     """
 
@@ -64,7 +64,7 @@ def platform_rms_norm(kernel: RMSNormKernel) -> RMSNormCall:
 def plain_add_rms_norm(
     x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor, eps: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """``residual = x + residual`` then RMSNorm; returns ``(normed, residual)``."""
+    """residual = x + residual then RMSNorm; returns (normed, residual)."""
     residual = x + residual
     return F.rms_norm(residual, (residual.shape[-1],), weight, eps), residual
 
@@ -72,11 +72,11 @@ def plain_add_rms_norm(
 def bind_norm_kernels(
     platform: OmniPlatform,
 ) -> tuple[RMSNormAddKernel, RMSNormCall]:
-    """Bind both norm call sites once for ``platform``.
+    """Bind both norm call sites once for platform.
 
     The platform norm kernel is only taken when the fused add kernel exists, so
     the two always come from the same platform; everywhere else both call sites
-    stay on ``F.rms_norm`` and no wrapper is added.
+    stay on F.rms_norm and no wrapper is added.
     """
     add_kernel = platform.get_add_rmsnorm()
     if add_kernel is None:

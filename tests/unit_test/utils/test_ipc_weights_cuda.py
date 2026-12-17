@@ -3,7 +3,7 @@
 
 The CPU protocol tests use an identity serializer in one process; this proves
 the real property: a leader's in-place write lands on a follower in a separate
-process through the shared CUDA storage. A ``copy_``-instead-of-alias
+process through the shared CUDA storage. A copy_-instead-of-alias
 regression would read the pre-mutation values and fail here.
 """
 

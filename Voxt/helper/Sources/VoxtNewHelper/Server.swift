@@ -272,6 +272,9 @@ final class Server: @unchecked Sendable {
             return try await textio.selection(try msg.decodeParams(SelectionParams.self))
         case Method.textPaste:
             return try await textio.paste(try msg.decodeParams(PasteParams.self))
+        case Method.textWaitForRestore:
+            await textio.clipboard.waitForRestore()
+            return Empty()
         case Method.textRead:
             return try await textio.read(try msg.decodeParams(ReadParams.self))
         case Method.appList:
@@ -281,7 +284,7 @@ final class Server: @unchecked Sendable {
         case Method.screenWindow:
             return try await ScreenWindow.capture(try msg.decodeParams(ScreenWindowParams.self))
         case Method.clipboardImage:
-            return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self))
+            return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self), from: textio.clipboard)
         case Method.appConfigure:
             front.configure(try msg.decodeParams(AppConfigureParams.self))
             return Empty()

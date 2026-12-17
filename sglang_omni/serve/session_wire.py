@@ -33,7 +33,7 @@ def unpack(frame: bytes) -> dict[str, object]:
 
 
 class SessionWire:
-    """One WebSocket serving one Session through the Client session API, with the deployment's `limits`."""
+    """One WebSocket serving one Session through the Client session API, with the deployment's limits."""
 
     def __init__(
         self, client: Client, websocket: WebSocket, limits: SessionLimits
@@ -138,7 +138,7 @@ class SessionWire:
     async def report(
         self, operation: Coroutine[None, None, object], seq: int, done: str
     ) -> None:
-        """Run an append or a control and answer it with `done`; a full queue rejects it and keeps the session open."""
+        """Run an append or a control and answer it with done; a full queue rejects it and keeps the session open."""
         try:
             await operation
         except Exception as exc:
@@ -169,7 +169,7 @@ def register_session_wire(
     *,
     readiness_denial: Callable[[], JSONResponse | None],
 ) -> None:
-    """Mount the Session protocol WebSocket on /v1/session; every Session opens with the deployment's `limits`."""
+    """Mount the Session protocol WebSocket on /v1/session; every Session opens with the deployment's limits."""
 
     @app.websocket(SESSION_WIRE_PATH)
     async def session(websocket: WebSocket) -> None:

@@ -30,13 +30,13 @@ active_stage_context: contextvars.ContextVar[str | None] = contextvars.ContextVa
 
 
 def set_active_stage(stage: str | None) -> contextvars.Token[str | None]:
-    """Bind ``stage`` for this thread / task. Returns a Token for reset."""
+    """Bind stage for this thread / task. Returns a Token for reset."""
     thread_active_stage.stage = stage
     return active_stage_context.set(stage)
 
 
 def reset_active_stage(token: contextvars.Token[str | None] | None) -> None:
-    """Undo :func:`set_active_stage`. ``token=None`` clears the binding."""
+    """Undo set_active_stage. token=None clears the binding."""
     if token is not None:
         active_stage_context.reset(token)
     else:

@@ -2,13 +2,13 @@
 """OmniScheduler — stage-facing AR scheduler using composition.
 
 Uses SGLang's batch selection and result processing logic via **unbound
-method calls** on the upstream ``Scheduler`` class.  No inheritance.
+method calls** on the upstream Scheduler class.  No inheritance.
 
-When an upstream method (e.g. ``get_next_batch_to_run``) internally calls
-``self.get_new_batch_prefill()``, Python finds it through
-``OmniScheduler.__getattr__`` → looks it up on the upstream class → binds
+When an upstream method (e.g. get_next_batch_to_run) internally calls
+self.get_new_batch_prefill(), Python finds it through
+OmniScheduler.__getattr__ → looks it up on the upstream class → binds
 it to this instance.  This gives us the full scheduling MRO without
-inheriting from ``SGLangScheduler``.
+inheriting from SGLangScheduler.
 """
 
 from __future__ import annotations
@@ -437,21 +437,21 @@ class OmniScheduler(Generic[RequestDataT]):
     """Stage-facing scheduler for AR stages.
 
     Public contract (used by Stage):
-        ``inbox``, ``outbox``, ``start()``, ``stop()``, ``abort(request_id)``
+        inbox, outbox, start(), stop(), abort(request_id)
 
     Composition strategy:
-        SGLang scheduling methods (``get_next_batch_to_run``,
-        ``process_batch_result``, …) are looked up on the upstream
-        ``Scheduler`` *class* via ``__getattr__`` and called with this
-        instance as ``self``.  Methods we override (``recv_requests``,
-        ``process_input_requests``, ``run_batch``, ``send_to_tokenizer``)
+        SGLang scheduling methods (get_next_batch_to_run,
+        process_batch_result, …) are looked up on the upstream
+        Scheduler *class* via __getattr__ and called with this
+        instance as self.  Methods we override (recv_requests,
+        process_input_requests, run_batch, send_to_tokenizer)
         are defined directly on this class and take precedence.
 
     Session admission:
         A queued session unit whose retained KV holds a request row reuses
         that row, so a prefill batch admits it beyond the free rows: the
         session bridge counts the queued units that reuse a row.
-        ``continuation_aware_admission=False`` leaves the count to upstream,
+        continuation_aware_admission=False leaves the count to upstream,
         which credits a unit's held row once the unit is in the batch, so a
         batch admits such units only when it has a free row for the first
         one; the KV is still retained and the row still reused.
@@ -1055,8 +1055,8 @@ class OmniScheduler(Generic[RequestDataT]):
 
         Some pipelines need the scheduler-owned outbox before they can build
         their model runner. They must use this method instead of assigning
-        ``model_runner`` so late-bound runners receive the same execution
-        bridge and FutureMap contract as runners supplied to ``__init__``.
+        model_runner so late-bound runners receive the same execution
+        bridge and FutureMap contract as runners supplied to __init__.
         """
         if model_runner is None:
             raise ValueError("model_runner must not be None")
@@ -1183,7 +1183,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
         # Instance state upstream's Scheduler.__init__ sets. We
         # borrow upstream methods rather than inheriting, so anything they read
-        # off ``self`` has to be mirrored here or __getattr__ raises.
+        # off self has to be mirrored here or __getattr__ raises.
         # init_req_max_new_tokens() clamps against this one.
         self.max_new_tokens_limit = envs.SGLANG_MAX_NEW_TOKENS_LIMIT.get()
         self.cur_batch_for_debug = None
@@ -3517,9 +3517,9 @@ class OmniScheduler(Generic[RequestDataT]):
 
         The custom model runner (for example ThinkerModelRunner or a
         model-specific talker runner)
-        accepts a ``SchedulerOutput`` wrapper and returns a
-        ``ModelRunnerOutput``.  The upstream ``process_batch_result`` expects
-        a ``GenerationBatchResult``.  We bridge the two formats here.
+        accepts a SchedulerOutput wrapper and returns a
+        ModelRunnerOutput.  The upstream process_batch_result expects
+        a GenerationBatchResult.  We bridge the two formats here.
         """
         del pp_proxy_tensors
         self.emit_prefill_start_for_batch(batch)
@@ -3719,7 +3719,7 @@ class OmniScheduler(Generic[RequestDataT]):
         skip_rids: Iterable[str] = (),
     ) -> None:
         """Emit per-request stream chunks from a ModelRunnerOutput. Shared by
-        the sync and async (resolve) paths. ``skip_rids`` suppresses emission
+        the sync and async (resolve) paths. skip_rids suppresses emission
         for requests already finished in an earlier step (the lookahead
         overrun) — emitting their extra chunk would corrupt the downstream
         vocoder's delayed-code stream. Aborted requests are suppressed for the
@@ -3835,8 +3835,8 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def run_batch_launch(self, batch):
         """Async: build SchedulerOutput and launch the decode step on the GPU
-        (forward + sample, then ``post_decode_launch`` publishes the resolve
-        payload), without waiting. Returns ``(sched_output, pending_step)``; the
+        (forward + sample, then post_decode_launch publishes the resolve
+        payload), without waiting. Returns (sched_output, pending_step); the
         caller holds the pending step (launch-first keeps two steps in flight)."""
         self.emit_prefill_start_for_batch(batch)
         # note (ratish): a static pool's launch record is None, so the lookahead
@@ -3854,7 +3854,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def run_batch_resolve(self, batch, sched_output, pending_step, skip_rids=()):
         """Async: resolve the given launched step (wait event, host collect),
-        emit its stream chunks (except overrun reqs in ``skip_rids``), and
+        emit its stream chunks (except overrun reqs in skip_rids), and
         return its GenerationBatchResult.
 
         next_token_ids comes from the resolved step's own batch_result; the
@@ -3911,7 +3911,7 @@ class OmniScheduler(Generic[RequestDataT]):
     def emit_prefill_end_for_batch(self, batch: ScheduleBatch) -> None:
         """Emit once after a request's first executed batch returns.
 
-        Paired with ``scheduler_prefill_start`` this frames the request's
+        Paired with scheduler_prefill_start this frames the request's
         first model forward — for multimodal models that is encoder plus
         prefill — for streaming and non-streaming requests alike. The
         metadata carries the realized batch size (issue #1324 Q-PR2).
@@ -4163,15 +4163,14 @@ class OmniScheduler(Generic[RequestDataT]):
 
             self.first_emit_done.discard(rid)
             if result is not None:
-                self.outbox.put(
-                    OutgoingMessage(
-                        request_id=rid,
-                        type="result",
-                        data=result,
-                    )
-                )
+                self.emit_request_result(rid, result)
             else:
                 pass
+
+    def emit_request_result(self, request_id: str, result: StagePayload) -> None:
+        self.outbox.put(
+            OutgoingMessage(request_id=request_id, type="result", data=result)
+        )
 
     def emit_speculative_tokens(
         self, request: Req, request_data: SGLangARRequestData
@@ -5877,7 +5876,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 # the drain call when nothing is pending, since it would no-op.
                 if self.async_pending is not None:
                     self.resolve_pending_async()
-                    # Stale-batch overrun: `batch` was built (get_next_batch_to_run,
+                    # Stale-batch overrun: batch was built (get_next_batch_to_run,
                     # top of loop) BEFORE this drain, which can finish OR retract reqs
                     # still present in it. Drop them before run_batch so they are not
                     # forwarded/finalized a second time (double-free of already-freed

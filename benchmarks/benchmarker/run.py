@@ -659,7 +659,7 @@ def run(benchmark_id: str, options: RunOptions) -> Results:
             asyncio.run(measure())
         finally:
             # note (wilsonzheng0327): a run that is interrupted or fails still writes every repeat it finished, marked partial.
-            # note (wilsonzheng0327): a speech pass has no accuracy until `score` rates it, and prints its own line per pass.
+            # note (wilsonzheng0327): a speech pass has no accuracy until score rates it, and prints its own line per pass.
             if loads and loads[0].repeats[0].accuracy:
                 print_table(loads)
             else:
