@@ -43,7 +43,7 @@ Environment:
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 * Set `EXECUTOR_STYLE=tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
-* `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
+* `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `FRONT_DELEGATE=1` (opt in when `FRONT_WS` points to a Realtime-Venus session with `delegate` function calls; declares `delegate` in `session.tools`, routes `response.function_call_arguments.done` directly to the executor without a duplicate local ASR + router pass, and returns results via `conversation.item.create` `function_call_output`), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window, `DUMP_DIR` to keep screenshots and the action log.
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
