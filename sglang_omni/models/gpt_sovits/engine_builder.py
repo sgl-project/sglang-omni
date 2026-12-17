@@ -53,6 +53,8 @@ MAX_AUTOMATIC_KV_TOKENS = 131_072
 CUDA_MAX_PREFILL_TOKENS = 40_960
 # note (XXXXRT666): The generic full-prefill estimate exceeds 16 GiB even though the AR weights and 6 GiB KV pool fit.
 CUDA_STATIC_MEMORY_FRACTION = 0.60
+# note (siju-samuel): Measured on an Arc Pro B60 (23.91 GiB): the automatic fraction reserves activations for the whole unchunked prefill budget and resolves to -0.116.
+XPU_STATIC_MEMORY_FRACTION = 0.60
 
 
 class TextToSemanticRequestBuilder:
@@ -249,6 +251,8 @@ class GPTSoVITSEngineBuilder(TtsEngineBuilder[GPTSoVITSRequestData]):
         if current_platform.is_cuda():
             defaults["max_prefill_tokens"] = CUDA_MAX_PREFILL_TOKENS
             defaults["mem_fraction_static"] = CUDA_STATIC_MEMORY_FRACTION
+        elif current_platform.is_xpu():
+            defaults["mem_fraction_static"] = XPU_STATIC_MEMORY_FRACTION
         else:
             pass
         return defaults
