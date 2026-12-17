@@ -161,8 +161,8 @@ def resolve_coordinator_max_in_flight(
 ) -> int | None:
     """Return the in-flight cap: the generation stage capacity, or an entry
     stage limit no larger than any engine stage capacity, across replicas.
-    If the entry limit is ``None``, use ``engine_stages[0]`` (first declared,
-    e.g., Qwen3-Omni's ``thinker``) and assume unbounded downstream queues."""
+    If the entry limit is None, use engine_stages[0] (first declared,
+    e.g., Qwen3-Omni's thinker) and assume unbounded downstream queues."""
     config_cls = type(config)
     engine_stages = [
         stage
