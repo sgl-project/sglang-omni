@@ -1,122 +1,206 @@
 package datadir
 
-// Taking the library to another Mac: Settings → Storage exports the
-// database (settings, history, meetings, dictionary, snippets) as one
-// file, and imports one by replacing the database at the next start,
-// while it is closed, keeping the replaced one beside it. Recordings,
-// models and the Keychain's API keys stay on each Mac.
+// A library is a complete, unencrypted SQLite snapshot. Selective settings
+// transfers use a different entry point and never replace this file.
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
 const (
-	// ImportFile in the data folder asks the next start to swap in the
-	// staged library (importedDB).
-	ImportFile = "import.json"
-	importedDB = "import.voxtlibrary"
-	// BeforeImport is the replaced database, kept in the data folder.
+	ImportFile   = "import.json"
+	importedDB   = "import.voxtlibrary"
 	BeforeImport = sqlitestore.FileName + ".before-import"
-	// exportedRoot stands for the data folder in an exported file: the
-	// import rewrites it to the folder the file lands in.
 	exportedRoot = "/voxt-exported-library"
 )
 
-// ExportLibrary writes the database of dataDir to dst as one file.
+var staging sync.Mutex
+
+type importIntent struct {
+	SHA256 []byte `json:"sha256"`
+}
+
+// ExportLibrary shares the same snapshot path as the command-line exporter.
 func ExportLibrary(ctx context.Context, dataDir, dst string) error {
-	tmp, err := os.MkdirTemp("", "voxt-export-")
+	return ExportSnapshot(ctx, filepath.Join(dataDir, sqlitestore.FileName), dst)
+}
+
+// StageImport checks the library before arming a restart. Re-check its
+// fingerprint and the current local settings at the actual swap.
+func StageImport(ctx context.Context, dataDir, src string) error {
+	staging.Lock()
+	defer staging.Unlock()
+	intent := filepath.Join(dataDir, ImportFile)
+	if _, err := os.Lstat(intent); err == nil {
+		return errors.New("a library is already staged for import")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.MkdirTemp(dataDir, ".voxt-stage-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	snap := filepath.Join(tmp, "library.db")
-	if err := backupDB(ctx, filepath.Join(dataDir, sqlitestore.FileName), snap); err != nil {
+	candidate := filepath.Join(tmp, importedDB)
+	if err := checkedLibraryCopy(ctx, src, candidate); err != nil {
 		return err
 	}
-	if _, err := sqlitestore.RewritePaths(ctx, snap, dataDir, exportedRoot); err != nil {
+	if _, _, err := librarySettings(ctx, candidate); err != nil {
 		return err
 	}
-	if _, err := sqlitestore.CheckFile(ctx, snap); err != nil {
-		return err
-	}
-	_, err = copyVerified(snap, dst)
-	return err
-}
-
-// StageImport checks the library file src and leaves a copy in dataDir
-// for the next start to swap in.
-func StageImport(ctx context.Context, dataDir, src string) error {
-	staged := filepath.Join(dataDir, importedDB)
-	if _, err := copyVerified(src, staged); err != nil {
-		os.Remove(staged)
-		return err
-	}
-	v, err := sqlitestore.CheckFile(ctx, staged)
-	if err == nil && (v < 1 || v > sqlitestore.Version()) {
-		err = fmt.Errorf("not a Voxt library this version can read (schema %d, this Voxt reads 1 to %d)", v, sqlitestore.Version())
-	}
-	if err == nil {
-		err = WriteJSON(filepath.Join(dataDir, ImportFile), struct{}{})
-	}
+	sum, err := fileHash(candidate)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	staged := filepath.Join(dataDir, importedDB)
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.Remove(staged + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := os.Rename(candidate, staged); err != nil {
+		return err
+	}
+	if err := WriteJSON(intent, importIntent{sum}); err != nil {
 		removeDB(staged)
 		return err
 	}
 	return nil
 }
 
-// finishImport swaps the staged library in for dir's database, keeping
-// the database it replaces as BeforeImport. Any failure keeps the
-// current database.
 func finishImport(ctx context.Context, dir string) {
-	os.Remove(filepath.Join(dir, ImportFile))
+	staging.Lock()
+	defer staging.Unlock()
+	intent := filepath.Join(dir, ImportFile)
 	staged := filepath.Join(dir, importedDB)
+	var pending importIntent
+	ok := readJSON(intent, &pending)
+	if err := os.Remove(intent); err != nil {
+		log.Printf("data folder: unable to consume library import: %v", err)
+		return
+	}
 	defer removeDB(staged)
-	fail := func(err error) {
+	if !ok || len(pending.SHA256) == 0 {
+		log.Print("data folder: missing library confirmation, please choose the file again")
+		return
+	}
+	if err := replaceLibrary(ctx, dir, staged, pending.SHA256); err != nil {
 		log.Printf("data folder: the library import failed, keeping the current one: %v", err)
-	}
-	if _, err := sqlitestore.RewritePaths(ctx, staged, exportedRoot, dir); err != nil {
-		fail(err)
 		return
 	}
-	if _, err := sqlitestore.CheckFile(ctx, staged); err != nil {
-		fail(err)
-		return
-	}
-	db, before := filepath.Join(dir, sqlitestore.FileName), filepath.Join(dir, BeforeImport)
-	removeDB(before)
-	if err := renameDB(db, before); err != nil {
-		renameDB(before, db)
-		fail(err)
-		return
-	}
-	if err := renameDB(staged, db); err != nil {
-		removeDB(db)
-		renameDB(before, db)
-		fail(err)
-		return
-	}
-	log.Printf("data folder: imported a library into %s, the replaced one is %s", dir, before)
+	log.Printf("data folder: imported a library into %s, previous library kept as %s", dir, BeforeImport)
 }
 
-// renameDB moves a closed database with its write-ahead log; a missing
-// log is fine.
-func renameDB(from, to string) error {
-	os.Remove(from + "-shm")
-	if err := os.Rename(from+"-wal", to+"-wal"); err != nil && !os.IsNotExist(err) {
+func replaceLibrary(ctx context.Context, dir, staged string, want []byte) error {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(staged + suffix); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("unexpected staged library sidecar")
+		}
+	}
+	sum, err := fileHash(staged)
+	if err != nil {
 		return err
 	}
-	return os.Rename(from, to)
+	if !bytes.Equal(want, sum) {
+		return errors.New("staged library changed")
+	}
+	if _, err := sqlitestore.CheckFile(ctx, staged); err != nil {
+		return err
+	}
+	if _, err := sqlitestore.RewritePaths(ctx, staged, exportedRoot, dir); err != nil {
+		return err
+	}
+	db := filepath.Join(dir, sqlitestore.FileName)
+	protected, err := protectedSettings(ctx, db, staged)
+	if err != nil {
+		return err
+	}
+	if err := standalone(ctx, staged, protected); err != nil {
+		return err
+	}
+	if _, err := sqlitestore.CheckFile(ctx, staged); err != nil {
+		return err
+	}
+	// A read-only integrity check may have recreated an empty WAL.
+	if err := standalone(ctx, staged, nil); err != nil {
+		return err
+	}
+	if err := standalone(ctx, db, nil); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(dir, ".voxt-preserve-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	snap := filepath.Join(tmp, "original")
+	if err := sqlitestore.BackupFile(ctx, db, snap); err != nil {
+		return err
+	}
+	if _, err := sqlitestore.CheckFile(ctx, snap); err != nil {
+		return err
+	}
+	if err := standalone(ctx, snap, nil); err != nil {
+		return err
+	}
+	if err := standalone(ctx, db, nil); err != nil {
+		return err
+	}
+	before := filepath.Join(dir, BeforeImport)
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	if old, err := os.Lstat(before); err == nil {
+		if !old.Mode().IsRegular() {
+			return errors.New("invalid previous backup path")
+		}
+		if err := standalone(ctx, before, nil); err != nil {
+			return err
+		}
+		if err := os.Rename(before, before+"."+stamp); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(snap, before); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Never let an old sync identity publish a mass deletion after a
+	// library replacement. Retain encrypted rollback history and its key reference.
+	state := filepath.Join(dir, ".voxt-sync")
+	archived := before + "." + stamp + ".sync"
+	moved := false
+	if err := os.Rename(state, archived); err == nil {
+		moved = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("pause settings sync: %w", err)
+	}
+	if err := os.Rename(staged, db); err != nil {
+		if moved {
+			return errors.Join(err, os.Rename(archived, state))
+		}
+		return err
+	}
+	return nil
 }
 
 func removeDB(path string) {
-	for _, suffix := range []string{"", "-wal", "-shm"} {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		os.Remove(path + suffix)
 	}
 }
