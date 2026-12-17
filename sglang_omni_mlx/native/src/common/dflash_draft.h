@@ -47,10 +47,8 @@ struct LoadedDraft;
 // A sequence prefilled alone, with the draft's context over its prompt, to
 // decode in a batch with others.
 struct DraftSequence {
-  std::vector<omni_common::KVCache> caches;
+  PrefilledSequence target;
   std::vector<omni_common::KVCache> draft_caches;
-  // The greedy token after the prompt, a single id of any shape.
-  mlx::core::array first_token;
   int max_new_tokens = 0;
 };
 
@@ -94,13 +92,14 @@ public:
   // Decodes the sequences together, each round proposing every unfinished
   // sequence's block in one draft pass and verifying them in one target pass.
   // commit(index, token_id) takes each sequence's tokens and returns true once
-  // that sequence is done; on_finished(index, statistics) follows its last
-  // round. Neither guesses nor the adaptive backoff apply.
-  void DecodeBatch(const Qwen3Decoder &target,
-                   std::vector<DraftSequence> &sequences,
-                   const std::function<bool(size_t, int)> &commit,
-                   const std::function<void(size_t, const DraftStatistics &)>
-                       &on_finished) const;
+  // that sequence is done, at its max_new_tokens tokens at the latest;
+  // on_finished(index, statistics) follows its last round. Neither guesses
+  // nor the adaptive backoff apply.
+  void DecodeGreedyBatch(
+      const Qwen3Decoder &target, std::vector<DraftSequence> &sequences,
+      const std::function<bool(size_t, int)> &commit,
+      const std::function<void(size_t, const DraftStatistics &)> &on_finished)
+      const;
   // Extends caches the caller keeps, the target's and the draft's over the
   // same positions, by embeddings [1, length, hidden] without decoding;
   // returns the target's last hidden states.

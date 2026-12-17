@@ -62,7 +62,7 @@ private:
 struct PrefilledSequence {
   std::vector<omni_common::KVCache> caches;
   int prompt_length = 0;
-  // The greedy token after the prompt, [1].
+  // The greedy token after the prompt, a single id of any shape.
   mlx::core::array first_token;
 };
 

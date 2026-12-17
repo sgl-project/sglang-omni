@@ -363,7 +363,7 @@ mx::array DFlashDraft::Prefill(const Qwen3Decoder &target,
   return hidden;
 }
 
-void DFlashDraft::DecodeBatch(
+void DFlashDraft::DecodeGreedyBatch(
     const Qwen3Decoder &target, std::vector<DraftSequence> &sequences,
     const std::function<bool(size_t, int)> &commit,
     const std::function<void(size_t, const DraftStatistics &)> &on_finished)
@@ -371,7 +371,7 @@ void DFlashDraft::DecodeBatch(
   std::vector<mx::array> first_tokens;
   for (const DraftSequence &sequence : sequences) {
     first_tokens.push_back(
-        mx::astype(mx::reshape(sequence.first_token, {1}), mx::int32));
+        mx::astype(mx::reshape(sequence.target.first_token, {1}), mx::int32));
   }
   const mx::array first_ids = mx::concatenate(first_tokens, 0);
   mx::eval(first_ids);
@@ -382,7 +382,7 @@ void DFlashDraft::DecodeBatch(
   // Each sequence's caches hold its prompt on entry.
   std::vector<int> entry_offsets;
   for (const DraftSequence &sequence : sequences) {
-    entry_offsets.push_back(sequence.caches[0].offset());
+    entry_offsets.push_back(sequence.target.caches[0].offset());
   }
   // The indices of the sequences still decoding.
   std::vector<size_t> active;
@@ -400,7 +400,7 @@ void DFlashDraft::DecodeBatch(
     std::vector<std::vector<KVCache> *> row_draft_caches;
     for (const size_t i : active) {
       row_anchor_ids.push_back(anchor_ids[i]);
-      row_caches.push_back(&sequences[i].caches);
+      row_caches.push_back(&sequences[i].target.caches);
       row_draft_caches.push_back(&sequences[i].draft_caches);
     }
     const mx::array proposed_ids =
@@ -451,7 +451,7 @@ void DFlashDraft::DecodeBatch(
       ++statistics[i].verify_round_count;
       statistics[i].proposed_token_count += verify_count - 1;
       statistics[i].accepted_token_count += block.accepted_count;
-      for (KVCache &cache : sequences[i].caches) {
+      for (KVCache &cache : sequences[i].target.caches) {
         cache.Trim(verify_count - 1 - block.accepted_count);
       }
       row_starts.push_back(row_start);
@@ -468,7 +468,7 @@ void DFlashDraft::DecodeBatch(
     AppendContext(aux_hidden_states, row_starts, context_token_counts,
                   row_draft_caches);
     for (const size_t i : active) {
-      CheckAlignment(sequences[i].caches, sequences[i].draft_caches,
+      CheckAlignment(sequences[i].target.caches, sequences[i].draft_caches,
                      entry_offsets[i] + committed_token_counts[i] - 1);
     }
     active = std::move(still_active);

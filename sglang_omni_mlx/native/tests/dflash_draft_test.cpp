@@ -880,7 +880,7 @@ struct BatchRowCase {
   int stop_token_count;
 };
 
-// Each row of DecodeBatch commits the tokens, reports the statistics and
+// Each row of DecodeGreedyBatch commits the tokens, reports the statistics and
 // leaves the caches that Decode gives the same sequence alone.
 void RequireBatchMatchesSerial(const TargetModel &model,
                                const omni_common::DFlashDraft &draft,
@@ -911,14 +911,16 @@ void RequireBatchMatchesSerial(const TargetModel &model,
     const mx::array first_token =
         mx::argmax(model.decoder.LastLogits(draft.Prefill(
             model.decoder, embeddings[i], batch_caches, batch_draft_caches)));
-    sequences.push_back({std::move(batch_caches), std::move(batch_draft_caches),
-                         first_token, cases[i].max_new_tokens});
+    sequences.push_back(
+        {{std::move(batch_caches), embeddings[i].shape(1), first_token},
+         std::move(batch_draft_caches),
+         cases[i].max_new_tokens});
   }
 
   std::vector<std::vector<int>> batch_tokens(cases.size());
   std::vector<std::optional<omni_common::DraftStatistics>> batch_statistics(
       cases.size());
-  draft.DecodeBatch(
+  draft.DecodeGreedyBatch(
       model.decoder, sequences,
       [&](size_t i, int token_id) {
         Require(!batch_statistics[i].has_value(),
@@ -946,7 +948,7 @@ void RequireBatchMatchesSerial(const TargetModel &model,
                     serial_statistics[i].accepted_token_count,
             row_label + ": statistics differ from Decode's");
     VerifyCaches(model.decoder, draft, embeddings[i], batch_tokens[i],
-                 sequences[i].caches, sequences[i].draft_caches,
+                 sequences[i].target.caches, sequences[i].draft_caches,
                  serial_offsets[i], row_label);
   }
 }

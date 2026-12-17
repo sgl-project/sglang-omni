@@ -785,20 +785,19 @@ void Qwen3ASRTranscriber::DecodeRows(const std::vector<BatchRequest> &requests,
   if (draft_.has_value()) {
     std::vector<omni_common::DraftSequence> sequences;
     for (BatchRow &row : rows) {
-      sequences.push_back({std::move(row.sequence.caches),
-                           std::move(row.draft_caches),
-                           row.sequence.first_token, row.max_new_tokens});
+      sequences.push_back({std::move(row.sequence), std::move(row.draft_caches),
+                           row.max_new_tokens});
     }
-    draft_->DecodeBatch(model_.decoder(), sequences, accept,
-                        [&](size_t index, const DraftStatistics &statistics) {
-                          BatchRow &row = rows[index];
-                          if (row.outcome.result.has_value()) {
-                            row.outcome.result->draft_statistics = statistics;
-                          } else {
-                          }
-                          on_finished(row.request_index,
-                                      std::move(row.outcome));
-                        });
+    draft_->DecodeGreedyBatch(
+        model_.decoder(), sequences, accept,
+        [&](size_t index, const DraftStatistics &statistics) {
+          BatchRow &row = rows[index];
+          if (row.outcome.result.has_value()) {
+            row.outcome.result->draft_statistics = statistics;
+          } else {
+          }
+          on_finished(row.request_index, std::move(row.outcome));
+        });
   } else {
     std::vector<omni_common::PrefilledSequence> sequences;
     for (BatchRow &row : rows) {
