@@ -544,7 +544,7 @@ func (s *cancelVoiceSave) SaveMatchedTracks(ctx context.Context, mt store.Meetin
 }
 
 func TestIndependentVoiceSave(t *testing.T) {
-	for _, mode := range []string{"matched", "revoked during save", "no evidence"} {
+	for _, mode := range []string{"matched", "revoked during save", "no evidence", "all anchored on error"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 12, nil, nil)
 			permission, revoke := context.WithCancel(ctx)
@@ -553,6 +553,12 @@ func TestIndependentVoiceSave(t *testing.T) {
 			cfg.VoiceModel = func() *VoiceModel { return model }
 			proposed := voicePass{independent: true, model: model, labels: map[int]string{0: "s1", 1: "s1", 2: "s161", 3: "s161"}}
 			rows := []Segment{voiceTurn(0, "s1", 0, 3), voiceTurn(1, "s1", 3, 6), voiceTurn(40, "s161", 6, 9), voiceTurn(41, "s165", 9, 12)}
+			if mode == "all anchored on error" {
+				rows[2].Speaker, rows[3].Speaker = "s1", "s1"
+				proposed.matchFailed, proposed.labels = true, nil
+			}
+			var warnings []string
+			cfg.Warn = func(s string) { warnings = append(warnings, s) }
 			before := slices.Clone(rows)
 			interrupted := &cancelVoiceSave{Meetings: repo, revoke: revoke}
 			if mode == "revoked during save" {
@@ -574,6 +580,16 @@ func TestIndependentVoiceSave(t *testing.T) {
 			want := []string{"s1", "s1", "", ""}
 			if mode == "matched" {
 				want[2], want[3] = "s2", "s2"
+				if len(warnings) != 0 {
+					t.Fatal(warnings)
+				}
+			} else if len(warnings) != 1 {
+				t.Fatalf("expected a single warning, got %q", warnings)
+			} else if mode == "all anchored on error" {
+				want[2], want[3] = "s1", "s1"
+				if strings.Contains(warnings[0], "blank") {
+					t.Fatal(warnings)
+				}
 			}
 			for i, row := range saved {
 				if row.Speaker != want[i] || row.Text != rows[i].Text {

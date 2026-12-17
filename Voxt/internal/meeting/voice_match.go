@@ -14,6 +14,7 @@ import (
 
 type voicePass struct {
 	independent bool
+	matchFailed bool
 	model       *VoiceModel
 	labels      map[int]string
 	liveLabels  map[int]string
@@ -95,8 +96,14 @@ func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previ
 	if !saved {
 		return ErrFinalizeRetry
 	}
-	if fallback && cfg.Warn != nil {
-		cfg.Warn("Voice matching unavailable. Left unconfirmed speakers in later independent segments blank.")
+	if cfg.Warn != nil {
+		switch {
+		case fallback:
+			cfg.Warn("Voice matching unavailable. Left unconfirmed speakers in later independent segments blank.")
+		case v.matchFailed:
+			// An overlap can already anchor every turn, even if the encoder failed.
+			cfg.Warn("Voice matching failed. Kept the original speaker labels.")
+		}
 	}
 	return nil
 }
