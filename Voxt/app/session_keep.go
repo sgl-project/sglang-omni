@@ -55,10 +55,7 @@ func (a *app) keepSessions() {
 		for _, p := range a.sessions() {
 			answer, under := p.answer, p.under
 			if p.id == a.slot && (a.answer.open || !answer.open) {
-				answer, under = a.answer, a.under
-				if answer.open && answer.temporary {
-					answer, under = under, answerCard{} // a card outside the sessions: the one under it is the session's
-				}
+				answer, under = a.cardsForSlot()
 			}
 			saved.Sessions = append(saved.Sessions, savedSession{ID: p.id, Title: p.title, Name: p.name, Card: cmp.Or(answer.conv, p.conv), Under: under.conv})
 		}

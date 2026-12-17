@@ -289,6 +289,12 @@ func (a *app) closeAnswer() {
 // takes its place. A try (a settings page's) clears it, as before.
 func (a *app) setAside(try bool) {
 	c := a.answer
+	// A second fallback translation must not displace the session's
+	// original answer with the first temporary result.
+	if a.prefs.Features.SessionsOn && c.temporary {
+		a.answer = answerCard{}
+		return
+	}
 	if held := c.kind == store.KindRewrite && len(c.turns) > 0 || c.kind == store.KindTranslate && c.text != ""; !try && c.open && held && c.problem == nil && !c.inserting {
 		c.msg, c.ui.langOpen, c.ui.thinkMenu, c.ui.pillMenu, c.copied, c.redo, c.redoLang, c.redoThink = "", false, false, false, false, "", "", nil
 		a.under = c
