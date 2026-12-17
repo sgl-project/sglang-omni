@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
 from sglang.srt.runtime_context import get_context, get_parallel
@@ -79,6 +80,71 @@ def test_talker_overlap_mode_reaches_worker_construction(
     assert create_infrastructure.call_args.kwargs["enable_async_decode"] is (
         enable_async_decode and not session_mode
     )
+
+
+@pytest.mark.parametrize(
+    (
+        "session_mode",
+        "tp_size",
+        "speculative_algorithm",
+        "disable_decode_graph",
+        "needs_host_lengths",
+        "rejects",
+    ),
+    [
+        pytest.param(False, 1, None, False, False, True, id="batch"),
+        pytest.param(True, 2, None, False, False, True, id="tensor-parallel"),
+        pytest.param(True, 1, "DSPARK", False, False, True, id="speculative"),
+        pytest.param(True, 1, None, False, False, False, id="native-single-rank"),
+        pytest.param(False, 1, None, True, False, False, id="eager"),
+        pytest.param(False, 1, None, False, True, False, id="host-lengths"),
+    ],
+)
+def test_npu_talker_rejects_unsupported_device_length_graphs_before_loading(
+    monkeypatch: pytest.MonkeyPatch,
+    session_mode: bool,
+    tp_size: int,
+    speculative_algorithm: str | None,
+    disable_decode_graph: bool,
+    needs_host_lengths: bool,
+    rejects: bool,
+) -> None:
+    server_args = SimpleNamespace(
+        disable_cuda_graph=disable_decode_graph,
+        tp_size=tp_size,
+        speculative_algorithm=speculative_algorithm,
+        cuda_graph_config=SimpleNamespace(
+            prefill=SimpleNamespace(backend=CudaGraphBackend.DISABLED)
+        ),
+    )
+    monkeypatch.setattr(bootstrap_module.current_platform, "is_npu", lambda: True)
+    monkeypatch.setattr(
+        "sglang_omni.vendor.sglang.server_args.override_server_args",
+        Mock(spec=override_server_args),
+    )
+    create_infrastructure = Mock(
+        spec=create_sglang_infrastructure,
+        side_effect=RuntimeError("worker construction reached"),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        create_infrastructure,
+    )
+
+    error_type = ValueError if rejects else RuntimeError
+    error_message = (
+        "SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS=0"
+        if rejects
+        else "worker construction reached"
+    )
+    with (
+        envs.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS.override(needs_host_lengths),
+        pytest.raises(error_type, match=error_message),
+    ):
+        bootstrap_module.create_talker_scheduler(
+            server_args, session_mode=session_mode, enable_async_decode=False
+        )
+    assert create_infrastructure.called is not rejects
 
 
 def make_talker_request(

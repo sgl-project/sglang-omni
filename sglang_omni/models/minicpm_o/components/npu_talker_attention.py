@@ -49,30 +49,34 @@ class TalkerPagedAttention:
         forward_batch: ForwardBatch,
         save_kv_cache: bool = True,
     ) -> torch.Tensor:
-        pool = self.token_to_kv_pool
+        token_to_kv_pool = self.token_to_kv_pool
         if save_kv_cache:
-            pool.set_kv_buffer(layer, KVWriteLoc(forward_batch.out_cache_loc), k, v)
+            token_to_kv_pool.set_kv_buffer(
+                layer, KVWriteLoc(forward_batch.out_cache_loc), k, v
+            )
         else:
             pass
-        heads = layer.tp_q_head_num
-        head_dim = layer.qk_head_dim
-        width = layer.tp_k_head_num * head_dim
+        query_head_count = layer.tp_q_head_num
+        head_size = layer.qk_head_dim
+        kv_hidden_size = layer.tp_k_head_num * head_size
         # note (GitWJW): Regular decode lengths already include the single query in each row.
-        output = paged_mtp_attention_decode(
-            query=q.reshape(-1, heads, head_dim).contiguous(),
-            k_cache=pool.get_key_buffer(layer.layer_id).view(-1, self.page_size, width),
-            v_cache=pool.get_value_buffer(layer.layer_id).view(
-                -1, self.page_size, width
+        attention_output = paged_mtp_attention_decode(
+            query=q.reshape(-1, query_head_count, head_size).contiguous(),
+            k_cache=token_to_kv_pool.get_key_buffer(layer.layer_id).view(
+                -1, self.page_size, kv_hidden_size
+            ),
+            v_cache=token_to_kv_pool.get_value_buffer(layer.layer_id).view(
+                -1, self.page_size, kv_hidden_size
             ),
             seq_lens=self.sequence_lengths,
             cu_q_lens=self.cumulative_query_lengths,
             block_tables=self.block_tables,
             page_size=self.page_size,
-            num_q_heads=heads,
+            num_q_heads=query_head_count,
             num_kv_heads=layer.tp_k_head_num,
-            head_dim=head_dim,
+            head_dim=head_size,
             gamma=1,
             softmax_scale=layer.scaling,
             max_kv_len=self.max_context_len,
         )
-        return output.view(-1, heads * head_dim)
+        return attention_output.view(-1, query_head_count * head_size)

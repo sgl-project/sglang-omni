@@ -140,12 +140,16 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
             and forward_mode.is_decode()
             and get_forward_context().attn_backend.graph_mode
         ):
-            ctx = get_forward_context()
-            attention = TalkerPagedAttention(ctx.attn_backend, input_ids.shape[0])
-            scope = forward_context(replace(ctx, attn_backend=attention))
+            active_context = get_forward_context()
+            paged_attention = TalkerPagedAttention(
+                active_context.attn_backend, input_ids.shape[0]
+            )
+            attention_scope = forward_context(
+                replace(active_context, attn_backend=paged_attention)
+            )
         else:
-            scope = nullcontext()
-        with scope:
+            attention_scope = nullcontext()
+        with attention_scope:
             hidden_states = self.llama.model(
                 input_ids=input_ids,
                 positions=positions,
