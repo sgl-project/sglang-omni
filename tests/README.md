@@ -30,7 +30,8 @@ tests/
     │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
     │   ├── test_pr_labeler.py
-    │   └── test_run_accelerator_unit_tests.py
+    │   ├── test_run_accelerator_unit_tests.py
+    │   └── test_workflows.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/
