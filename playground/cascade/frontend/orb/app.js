@@ -69,7 +69,7 @@ const videoView = new VideoFrameView(ui.avatarView, {
   now: () => performance.now(),
   onReplyShown: (responseId) => mediaGate.shown(responseId),
   onFirstPicture: () => {
-    if (session.granted?.interaction === "native") mediaGate.pictureStarted();
+    if (session.native) mediaGate.pictureStarted();
   },
 });
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));

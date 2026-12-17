@@ -223,6 +223,10 @@ export class DuplexSession {
     return Boolean(this.granted) && this.granted.interaction === "turn_based";
   }
 
+  get native() {
+    return Boolean(this.granted) && this.granted.interaction === "native";
+  }
+
   // note (Haoling Pu): only a profile whose reply audio skips screen blocks has a screen; in any other a screen tag is spoken, so the caption keeps it.
   get skipsScreenBlocks() {
     return Boolean(this.granted) && this.granted.skips_screen_blocks === true;
