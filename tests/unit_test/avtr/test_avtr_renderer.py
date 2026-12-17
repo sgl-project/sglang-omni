@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import io
-from dataclasses import replace
+from dataclasses import fields, replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -30,6 +30,7 @@ from sglang_omni.models.speech_video_common.session import (
     ChunkInput,
     SessionSettings,
 )
+from sglang_omni.proto.avatar import AvatarGuidance, AvatarNoise
 
 WINDOW_SAMPLES = CONTEXT_SAMPLES + CHUNK_FRAMES * 16000 // FPS + LOOKAHEAD_SAMPLES
 GEOMETRY = ChunkGeometry(
@@ -317,6 +318,17 @@ def test_a_session_sets_some_guidance_and_noise_and_keeps_the_stages_others(rend
         own_speech=2.0, other_speech=0.0, identity=4.0
     )
     assert state.look.noise == Noise(alpha=2.0, truncation=0.5)
+
+
+@pytest.mark.parametrize(
+    "wire_type, renderer_type", [(AvatarGuidance, Guidance), (AvatarNoise, Noise)]
+)
+def test_a_sessions_guidance_and_noise_name_the_renderers_fields(
+    wire_type, renderer_type
+):
+    assert set(wire_type.__annotations__) == {
+        field.name for field in fields(renderer_type)
+    }
 
 
 @pytest.mark.accelerator

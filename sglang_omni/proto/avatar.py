@@ -121,7 +121,6 @@ __all__ = [
     "AVATAR_NAME_LISTS",
     "AvatarGuidance",
     "AvatarNoise",
-    "AvatarNumber",
     "AvatarSetting",
     "MAX_AVATAR_IMAGE_ASPECT_RATIO",
     "MAX_AVATAR_IMAGE_BYTES",
