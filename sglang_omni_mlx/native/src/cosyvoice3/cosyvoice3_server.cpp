@@ -47,6 +47,7 @@
 #include "common/asr_service.h"
 #include "common/generation.h"
 #include "common/reference_audio.h"
+#include "common/reference_cache.h"
 #include "common/speech_service.h"
 #include "common/text.h"
 #include "cosyvoice3/cosyvoice3_model.h"
@@ -64,6 +65,8 @@ constexpr size_t kMaxRequestBodyBytes = 32 * 1024 * 1024;
 constexpr size_t kMaxReferenceFileBytes = 24 * 1024 * 1024;
 // The reference speech tokens a prompt can hold: 30 s at 25 a second.
 constexpr size_t kMaxReferenceSpeechTokens = 750;
+// Voices kept encoded; 30 s of reference audio takes 0.5 MB.
+constexpr size_t kReferenceCacheSize = 16;
 // The most a repetition penalty may be, as SGLang's sampler allows.
 constexpr double kMaxRepetitionPenalty = 2.0;
 // Note (Minyi Tang): fields this server does not serve, each counted as
@@ -577,7 +580,7 @@ private:
 
   speech_service::SpeechResult
   Synthesize(const SpeechRequest &request,
-             const speech_service::SpeechContext &context) const {
+             const speech_service::SpeechContext &context) {
     const auto check = [&] {
       if (context.cancel.load()) {
         throw omni_common::GenerationCancelled();
@@ -587,11 +590,15 @@ private:
     };
     const std::vector<int> &prompt_ids = request.prompt_ids;
     const std::vector<int> &target_ids = request.target_ids;
-    const std::optional<cosyvoice3::Reference> reference =
-        request.reference_audio.has_value()
-            ? std::optional<cosyvoice3::Reference>(
-                  model_.EncodeReference(*request.reference_audio))
-            : std::nullopt;
+    std::optional<cosyvoice3::Reference> reference;
+    if (request.reference_audio.has_value()) {
+      const cosyvoice3::ReferenceAudio &audio = *request.reference_audio;
+      reference = references_.Get(
+          omni_common::ReferenceKey({omni_common::BytesOf(audio.samples_16k),
+                                     omni_common::BytesOf(audio.samples_24k)}),
+          [&] { return model_.EncodeReference(audio); });
+    } else {
+    }
     // Note (Jiaxin Deng): as on CUDA, the LLM's speech prompt is the
     // reference's tokens only when its transcript is given.
     const std::vector<int> prompt_speech_tokens =
@@ -622,6 +629,8 @@ private:
   }
 
   cosyvoice3::CosyVoice3Model model_;
+  omni_common::ReferenceCache<cosyvoice3::Reference> references_{
+      kReferenceCacheSize};
   const std::optional<std::filesystem::path> allowed_directory_;
 };
 

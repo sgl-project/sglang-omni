@@ -640,12 +640,6 @@ CosyVoice3Model::EncodeText(const SpeechText &text) const {
 }
 
 Reference CosyVoice3Model::EncodeReference(const ReferenceAudio &audio) const {
-  return references_.Get(
-      omni_common::ReferenceKey({&audio.samples_16k, &audio.samples_24k}),
-      [&] { return EncodeUncached(audio); });
-}
-
-Reference CosyVoice3Model::EncodeUncached(const ReferenceAudio &audio) const {
   std::vector<int> speech_tokens;
   {
     const omni_common::Checkpoint speech_tokenizer_checkpoint(

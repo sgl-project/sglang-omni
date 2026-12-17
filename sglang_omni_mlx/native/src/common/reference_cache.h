@@ -8,27 +8,30 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <initializer_list>
 #include <list>
-#include <mutex>
-#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace omni_common {
 
-// The SHA-256 of sample vectors, each prefixed by its length so samples moved
-// from one vector to the next give another key.
-inline std::string
-ReferenceKey(std::initializer_list<const std::vector<float> *> samples) {
+// The bytes of values, as a part of a ReferenceKey.
+template <typename Value>
+std::string_view BytesOf(const std::vector<Value> &values) {
+  return {reinterpret_cast<const char *>(values.data()),
+          values.size() * sizeof(Value)};
+}
+
+// The SHA-256 of parts, each prefixed by its length so bytes moved from one
+// part to the next give another key.
+inline std::string ReferenceKey(const std::vector<std::string_view> &parts) {
   CC_SHA256_CTX digest;
   CC_SHA256_Init(&digest);
-  for (const std::vector<float> *vector : samples) {
-    const uint64_t sample_count = vector->size();
-    CC_SHA256_Update(&digest, &sample_count, sizeof(sample_count));
-    CC_SHA256_Update(&digest, vector->data(),
-                     static_cast<CC_LONG>(sample_count * sizeof(float)));
+  for (const std::string_view part : parts) {
+    const uint64_t byte_count = part.size();
+    CC_SHA256_Update(&digest, &byte_count, sizeof(byte_count));
+    CC_SHA256_Update(&digest, part.data(), static_cast<CC_LONG>(byte_count));
   }
   std::string reference_key(CC_SHA256_DIGEST_LENGTH, '\0');
   CC_SHA256_Final(reinterpret_cast<unsigned char *>(reference_key.data()),
@@ -36,21 +39,15 @@ ReferenceKey(std::initializer_list<const std::vector<float> *> samples) {
   return reference_key;
 }
 
-// Least-recently-used encodings by reference key. One lookup or encode runs at
-// a time; an encode that throws caches nothing.
+// Least-recently-used encodings by reference key, for a server's one worker
+// thread. An encode that throws caches nothing.
 template <typename Encoded> class ReferenceCache {
 public:
-  explicit ReferenceCache(size_t capacity) : capacity_(capacity) {
-    if (capacity == 0) {
-      throw std::invalid_argument("a reference cache needs a capacity");
-    } else {
-    }
-  }
+  explicit ReferenceCache(size_t capacity) : capacity_(capacity) {}
 
   // The encoding of reference_key, made by encode when it is not cached.
   Encoded Get(const std::string &reference_key,
               const std::function<Encoded()> &encode) {
-    const std::lock_guard<std::mutex> lock(mutex_);
     for (auto cached = entries_.begin(); cached != entries_.end(); ++cached) {
       if (cached->first == reference_key) {
         entries_.splice(entries_.begin(), entries_, cached);
@@ -58,17 +55,16 @@ public:
       } else {
       }
     }
-    Encoded encoded = encode();
-    entries_.emplace_front(reference_key, encoded);
-    while (entries_.size() > capacity_) {
+    entries_.emplace_front(reference_key, encode());
+    if (entries_.size() > capacity_) {
       entries_.pop_back();
+    } else {
     }
-    return encoded;
+    return entries_.front().second;
   }
 
 private:
   const size_t capacity_;
-  std::mutex mutex_;
   // Most recently used first.
   std::list<std::pair<std::string, Encoded>> entries_;
 };

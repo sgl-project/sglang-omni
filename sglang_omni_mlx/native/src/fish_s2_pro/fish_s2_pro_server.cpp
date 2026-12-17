@@ -39,6 +39,7 @@
 #include "common/asr_service.h"
 #include "common/generation.h"
 #include "common/reference_audio.h"
+#include "common/reference_cache.h"
 #include "common/speech_service.h"
 #include "common/text.h"
 #include "fish_s2_pro/fish_s2_pro_model.h"
@@ -54,6 +55,8 @@ constexpr size_t kMaxInputCharacters = 4096;
 constexpr size_t kMaxReferences = 4;
 constexpr double kMaxReferenceSeconds = 60.0;
 constexpr size_t kMaxReferenceCharacters = 2048;
+// Four voices of kMaxReferences recordings; 60 s of codes take 52 KB.
+constexpr size_t kReferenceCacheSize = 4 * kMaxReferences;
 // Room for 60 s of 48 kHz stereo 16-bit reference audio in base64.
 constexpr size_t kMaxRequestBodyBytes = 16 * 1024 * 1024;
 constexpr int kMaxTopK = 30;
@@ -406,7 +409,7 @@ private:
 
   speech_service::SpeechResult
   Synthesize(const SpeechRequest &request,
-             const speech_service::SpeechContext &context) const {
+             const speech_service::SpeechContext &context) {
     std::vector<fish_s2_pro::VoiceReference> references;
     for (const ParsedReference &reference : request.references) {
       context.check_deadline();
@@ -415,11 +418,14 @@ private:
       } else {
       }
       if (reference.codes.empty()) {
+        const std::vector<float> samples = omni_common::Resample(
+            reference.wav.samples, reference.wav.sample_rate,
+            fish_dac::kSampleRate);
         references.push_back(
             {reference.text,
-             model_.EncodeReference(omni_common::Resample(
-                 reference.wav.samples, reference.wav.sample_rate,
-                 fish_dac::kSampleRate))});
+             reference_codes_.Get(
+                 omni_common::ReferenceKey({omni_common::BytesOf(samples)}),
+                 [&] { return model_.codec().Encode(samples); })});
       } else {
         references.push_back(
             {reference.text,
@@ -465,6 +471,8 @@ private:
   }
 
   fish_s2_pro::FishS2ProModel model_;
+  omni_common::ReferenceCache<mlx::core::array> reference_codes_{
+      kReferenceCacheSize};
 };
 
 } // namespace
