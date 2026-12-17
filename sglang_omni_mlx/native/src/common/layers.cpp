@@ -6,9 +6,9 @@
 #include <cmath>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <vector>
 
 #include "yaml-cpp/yaml.h"
@@ -278,16 +278,14 @@ mx::array RouteToExperts(const mx::array &hidden, const mx::array &indices,
 }
 
 std::string ReadFile(const std::filesystem::path &path) {
-  std::error_code error;
-  const auto size = std::filesystem::file_size(path, error);
-  std::string contents(error ? 0 : size, '\0');
   std::ifstream stream(path, std::ios::binary);
-  if (error || !stream.read(contents.data(),
-                            static_cast<std::streamsize>(contents.size()))) {
+  if (!stream) {
     throw std::runtime_error("cannot read " + path.string());
   } else {
   }
-  return contents;
+  std::ostringstream contents;
+  contents << stream.rdbuf();
+  return contents.str();
 }
 
 nlohmann::json ReadJson(const std::filesystem::path &path) {
