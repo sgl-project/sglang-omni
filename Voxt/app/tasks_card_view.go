@@ -310,10 +310,16 @@ func taskProgressBlock(c *ui.Context, task *taskViewState, local *tasksLocalUI) 
 				ui.Text(c, task.Progress).FontSize(12.5).TextColor(k.Text2).Grow(1).MinWidth(0).MaxLines(3).Ellipsis("…").Selectable()
 			})
 		}
-		if task.DetailsLine == "" || !disclosure(c.Key("details"), task.DetailsLine, local, "details/"+task.ID) {
+		key := "details/" + task.ID
+		wasOpen := local.open[key]
+		if task.DetailsLine == "" || !disclosure(c.Key("details"), task.DetailsLine, local, key) {
 			return
 		}
-		ui.Column(c.Key("details-list")).Gap(4).Children(func() {
+		details := ui.Column(c.Key("details-list")).Gap(4)
+		if !wasOpen {
+			details.ScrollIntoView()
+		}
+		details.Children(func() {
 			for i, todo := range task.Todos {
 				dot := k.Text3
 				switch todo.Status {

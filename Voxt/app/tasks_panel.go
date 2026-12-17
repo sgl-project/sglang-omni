@@ -269,7 +269,7 @@ func (a *app) panelOpenMain() {
 		a.tasksUI.query = ""
 		a.tasksUI.seen = a.now()
 		a.tasksUI.shown = len(a.tasks.items)
-		a.openTaskRow(id, true)
+		a.openTaskRow(id, false)
 		a.tasksUI.reveal = id
 	}
 	a.showMainWindow()

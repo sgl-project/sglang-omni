@@ -130,7 +130,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 						if task := &day.Tasks[i]; task.Open {
 							taskCard(c, state, task, actions, local)
 						} else {
-							taskRow(c, task, actions)
+							taskRow(c, task, actions, local)
 						}
 					}
 				})
@@ -149,10 +149,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
 	row := card(c.Key("task-" + task.ID))
-	if local.reveal == task.ID {
-		row.ScrollIntoView()
-		local.reveal = ""
-	}
+	local.revealTask(row, task.ID)
 	row.Children(func() {
 		ui.Row(c.Key("head")).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
 			ui.Column(c).Gap(px(t, 4)).Grow(1).MinWidth(0).Children(func() { taskCardHead(c, task) })
@@ -178,11 +175,19 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 	})
 }
 
+func (l *tasksLocalUI) revealTask(row ui.Element, id string) {
+	if l.reveal == id {
+		row.ScrollIntoView()
+		l.reveal = ""
+	}
+}
+
 // taskRow is a task in a line: what was asked, its answer, and when. A click shows it whole.
-func taskRow(c *ui.Context, task *taskViewState, actions tasksActions) {
+func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
 	k := tok(t)
 	row := ghostBase(c.Key("row-"+task.ID)).Padding(px(t, 6), px(t, sp2)).Label(task.Title)
+	local.revealTask(row, task.ID)
 	row.Children(func() {
 		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 			if task.Tone != toneWait {

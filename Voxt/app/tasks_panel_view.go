@@ -195,7 +195,9 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			}
 		}
 	}
-	body := ui.Scroll(c.Key("panel-body")).Grow(1).Shrink(1).MinHeight(0).TrackScroll(&local.panelScroll)
+	// Keep the scroll thumb in the card inset, clear of Copy and Insert.
+	body := ui.Scroll(c.Key("panel-body")).Grow(1).Shrink(1).MinHeight(0).
+		Margin(0, -12, 0, 0).Padding(0, 12, 0, 0).TrackScroll(&local.panelScroll)
 	body.Children(func() {
 		content := ui.Column(c.Key("panel-content")).Gap(taskCardGap)
 		content.Children(func() {

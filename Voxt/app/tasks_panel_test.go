@@ -721,3 +721,41 @@ func TestTaskPanelCompactDraft(t *testing.T) {
 		t.Fatalf("review: send=%+v, %q", send, r.tt.Texts())
 	}
 }
+
+func TestTaskPanelRevealsDetails(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("review the report")
+	click(t, r.tt, r.view().Capsule.Text)
+	r.change(item, func(s *harness.Snapshot) {
+		s.Steps = []harness.Step{{Tool: "bash", Detail: "pwd"}, {Tool: "read", Detail: "report.txt"}}
+	})
+	answer(r.a, item, strings.Repeat("A paragraph of the report.\n", 28))
+	frames(r.tt)
+	r.tt.Scroll(150, 215, 0, 5000)
+	frames(r.tt)
+	before := r.a.tasksUI.panelScroll.Y
+	click(t, r.tt, r.view().Card.DetailsLine)
+	frames(r.tt)
+	step, ok := r.tt.Find("Reads report.txt")
+	editor, visible := r.tt.Find("Record")
+	if !ok || step.H <= 0 || !visible || step.Y+step.H > editor.Y || r.a.tasksUI.panelScroll.Y <= before {
+		t.Fatalf("expanded steps outside the conversation: step=%+v editor=%+v scroll=%v -> %v", step, editor, before, r.a.tasksUI.panelScroll.Y)
+	}
+	r.tt.Scroll(150, 215, 0, -5000)
+	frames(r.tt)
+	if r.a.tasksUI.panelScroll.Y != 0 {
+		t.Fatal("expanded details pulled the reader back down")
+	}
+}
+
+func TestTaskPanelOpensList(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("review the report")
+	answer(r.a, item, "Done.")
+	r.a.reopenTaskPanel()
+	r.a.panelOpenMain()
+	view := r.a.tasksPageModel(r.clock)
+	if len(view.Days) != 1 || len(view.Days[0].Tasks) != 1 || view.Days[0].Tasks[0].Open || r.a.tasksUI.reveal != item.id {
+		t.Fatal("Open in Voxt should locate the finished task in the list")
+	}
+}
