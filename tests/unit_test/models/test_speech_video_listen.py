@@ -336,7 +336,7 @@ class BatchRenderer(ListeningRenderer):
         self.proceed = threading.Event()
 
     def render_batch(self, chunks: list[ChunkInput]):
-        # Note (Junnan Li): The first chunk holds the render thread until the other Sessions' chunks are ready.
+        # note (XXXXRT666): The first chunk holds the render thread until the other Sessions' chunks are ready.
         if not self.first_started.is_set():
             self.first_started.set()
             assert self.proceed.wait(WAIT_S)

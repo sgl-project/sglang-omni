@@ -72,7 +72,7 @@ class AvtrFactoryArgs(FactoryArgs):
     "More prepared portraits by the name a Session picks one by; a Session that picks none shows avatar_dir."
     backgrounds: dict[str, str] | None = None
     "More backgrounds by the name a Session picks one by; a Session that picks none shows background."
-    # Note (Junnan Li): listen and the frame size set the port the deployment declares, so they hold their defaults here rather than in the stage's factory.
+    # note (XXXXRT666): listen and the frame size set the port the deployment declares, so they hold their defaults here rather than in the stage's factory.
     width: int = Field(default=FRAME_WIDTH, ge=16, le=FRAME_WIDTH)
     height: int = Field(default=FRAME_HEIGHT, ge=9, le=FRAME_HEIGHT)
     jpeg_quality: int | None = Field(default=None, ge=1, le=100)
