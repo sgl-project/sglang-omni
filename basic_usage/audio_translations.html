@@ -358,6 +358,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/index_translate.html">Index-Translate Omni and Index-Echo</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/sglive.html">SGLive: Voice Computer Use</a></li>
 </ul>
@@ -668,7 +669,7 @@
 <h1>Audio Translations<a class="headerlink" href="#audio-translations" title="Link to this heading">#</a></h1>
 <p>This guide uses <a class="reference internal" href="../cookbook/whisper_asr.html"><span class="std std-doc">Whisper ASR</span></a> as an example model
 with the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/audio/translations</span></code> endpoint, which
-translates source speech to English. The endpoint is served only by pipelines
+translates source speech to English with Whisper. The endpoint is served only by pipelines
 that declare audio-translation capability; other ASR models return an explicit
 HTTP 400 instead of silently transcribing.</p>
 <section id="prerequisites">
@@ -701,7 +702,7 @@ so serving those checkpoints returns transcriptions regardless of endpoint.</p>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">language</span></code> is an optional source-language hint and a SGLang-Omni extension;
 OpenAI’s official audio translations schema does not define it, and the
-translation target is English in both APIs.</p>
+Whisper translation target is English in both APIs.</p>
 </section>
 <section id="model-support">
 <h2>Model Support<a class="headerlink" href="#model-support" title="Link to this heading">#</a></h2>
@@ -717,6 +718,12 @@ translation target is English in both APIs.</p>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/hy_simulmt.html"><span class="std std-doc">Hy-SimulMT</span></a></p></td>
 <td><p>Chinese to English</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="../cookbook/index_translate.html"><span class="std std-doc">Index-Translate Omni</span></a></p></td>
+<td><p>Chinese to English and English to Chinese</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/index_translate.html#bilingual-subtitles"><span class="std std-ref">Index-Echo S2TT</span></a></p></td>
+<td><p>Bilingual subtitles, Chinese to English by default</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="../cookbook/qwen3_asr.html"><span class="std std-doc">Qwen3-ASR</span></a></p></td>
 <td><p>HTTP 400</p></td>
@@ -757,12 +764,12 @@ translation target is English in both APIs.</p>
 <td><p>Raw translated text with <code class="docutils literal notranslate"><span class="pre">text/plain</span></code> content type</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">srt</span></code>, <code class="docutils literal notranslate"><span class="pre">vtt</span></code></p></td>
-<td><p>Whisper subtitles with model-derived segment timestamps</p></td>
+<td><p>Whisper or Index-Echo S2TT subtitles with model-derived segment timestamps</p></td>
 </tr>
 </tbody>
 </table>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> returns a single segment spanning the audio duration, matching
+<p>For Whisper, <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> returns a single segment spanning the audio duration, matching
 <code class="docutils literal notranslate"><span class="pre">/v1/audio/transcriptions</span></code>. Subtitle formats require a model adapter with real
 segment timestamps; unsupported models return HTTP 400 before inference.</p>
 <p>Streaming is available with <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> for <code class="docutils literal notranslate"><span class="pre">json</span></code> and <code class="docutils literal notranslate"><span class="pre">text</span></code>, using the same

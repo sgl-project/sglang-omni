@@ -9,6 +9,7 @@ titlesonly: true
 ---
 
 ../ellsa2.md
+../index_translate.md
 ../miburi.md
 ../sglive.md
 ```
