@@ -156,7 +156,7 @@ class LiveActModel:
             state.update(
                 {
                     key: value.to(torch.bfloat16)
-                    for key, value in load_file(shard, device=str(device)).items()
+                    for key, value in load_file(shard).items()
                     if key in expected
                 }
             )
@@ -164,11 +164,13 @@ class LiveActModel:
         del state
         self.transformer.freqs = self.transformer.freqs.to(device)
         self.transformer.eval().requires_grad_(False)
+        # note (siju): The bf16 checkpoint is 38 GB, more than a 24 GB card holds, so the blocks reach the device one at a time and are quantized there.
         if fp8 and supports_fp8(device):
             for block in self.transformer.blocks:
-                quantize_linears(block)
+                quantize_linears(block.to(device))
         else:
             pass
+        self.transformer.to(device)
         self.forward = self.transformer
         self.vae = AutoencoderKLWan()
         self.vae.load_state_dict(

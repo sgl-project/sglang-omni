@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 import triton
 import triton.language as tl
 from torch.library import triton_op, wrap_triton
@@ -139,20 +140,29 @@ class FP8Linear(torch.nn.Module):
             "bias",
             None if linear.bias is None else linear.bias.detach().to(torch.bfloat16),
         )
+        # note (siju): The FP8 GEMM measured 23x slower than bf16 on an Arc Pro B60, so on XPU the weights stay FP8, which a 24 GB card needs, and multiply in bf16.
+        self.is_weight_only = linear.weight.device.type == "xpu"
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        rows = x.reshape(-1, self.in_features).contiguous()
-        q, scale = quantize_rows(rows)
-        out = scaled_gemm(q, self.weight, scale, self.weight_scale, self.bias)
-        return out.view(*x.shape[:-1], self.out_features)
+        if self.is_weight_only:
+            weight = self.weight.float() * self.weight_scale[:, None]
+            return F.linear(x, weight.to(torch.bfloat16), self.bias)
+        else:
+            rows = x.reshape(-1, self.in_features).contiguous()
+            q, scale = quantize_rows(rows)
+            out = scaled_gemm(q, self.weight, scale, self.weight_scale, self.bias)
+            return out.view(*x.shape[:-1], self.out_features)
 
 
 def supports_fp8(device: torch.device) -> bool:
-    return (
-        device.type == "cuda"
-        and torch.version.hip is None
-        and torch.cuda.get_device_capability(device) == FP8_CAPABILITY
-    )
+    if device.type == "xpu":
+        return True
+    else:
+        return (
+            device.type == "cuda"
+            and torch.version.hip is None
+            and torch.cuda.get_device_capability(device) == FP8_CAPABILITY
+        )
 
 
 def quantize_linears(module: torch.nn.Module) -> None:
