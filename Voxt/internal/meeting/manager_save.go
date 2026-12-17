@@ -42,8 +42,16 @@ func (m *Manager) fileLocked(ctx context.Context, mt store.Meeting, elapsed time
 	m.snap.Stage = StageTranscribing
 	m.snap.Progress = 0
 	mt.Status = store.MeetingFinishing
+	m.finalizing[mt.ID] = true
 	m.mu.Unlock()
 	if err := m.cfg.Store.UpdateMeeting(ctx, mt); err != nil {
+		m.mu.Lock()
+		delete(m.finalizing, mt.ID)
+		if m.id == mt.ID {
+			m.state, m.snap.State = StateInterrupted, StateInterrupted
+		}
+		m.mu.Unlock()
+		m.notify(m.Current())
 		return err
 	}
 	m.notify(m.Current())
@@ -71,8 +79,8 @@ func (m *Manager) Save(ctx context.Context, id string) error {
 	elapsed := m.snap.Elapsed // as it ended (Finish): not the time spent answering
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: m.cfg.Now(),
-		Status: store.MeetingDone, Mode: toStoreMode(m.mode),
-		DurationMS: elapsed.Milliseconds(), Audio: m.id,
+		Status: store.MeetingDone, Mode: StoreMode(m.mode),
+		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
 	if m.snap.Mistake && m.cfg.Privacy().KeepHistory {
 		// It asked only because little was heard: kept, it is filed as

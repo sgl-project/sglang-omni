@@ -115,6 +115,8 @@ Each verify step accepts 3.82 tokens on average, out of a possible 4, and 95.4% 
 
 On one H100 80 GB with 8 slots, on the first 50 SeedTTS English clips, MTP raised RTFx at concurrency 1 from 39.4 to 55.5 (1.41x). At 8 concurrent requests it reached 141.7 RTFx, while the server without a draft reached 247.1 at 64. On an H100, use the draft for latency at low load and leave it off for peak throughput.
 
+On Intel XPU the draft is opt-in and needs tensor parallelism: four Arc Pro B60 cards serve it at 16 slots, 1.29-1.40x the requests per second of the 64-slot server without a draft at 1 concurrent request and 1.16-1.20x at 64. The [XPU guide](../other_platforms/installation_xpu.md#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel) has the launch and the oneCCL version it needs. The draft verifies greedily there, so a request that samples more than one token returns HTTP 400.
+
 ## Compile the encoder
 
 Enable compilation and encoder CUDA graphs independently of decoder graphs:

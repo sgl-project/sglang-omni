@@ -8,7 +8,7 @@
 FROM intel/deep-learning-essentials:2026.1.3-devel-ubuntu24.04 AS base
 
 ARG SGLANG_XPU_REPO=https://github.com/sgl-project/sglang.git
-ARG SGLANG_XPU_BRANCH=v0.5.23
+ARG SGLANG_XPU_BRANCH=v1.0.0
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PIP_INDEX_URL=https://pypi.org/simple
@@ -85,7 +85,8 @@ RUN git clone --branch ${SGLANG_XPU_BRANCH} --single-branch ${SGLANG_XPU_REPO} s
     && cd sglang/python \
     && cp pyproject_xpu.toml pyproject.toml \
     && pip install --no-cache-dir 'setuptools>=77.0.0' setuptools-scm wheel \
-    && pip install --no-cache-dir . --no-build-isolation --extra-index-url ${TORCH_XPU_INDEX}
+    && pip install --no-cache-dir . --no-build-isolation --extra-index-url ${TORCH_XPU_INDEX} \
+        --extra-index-url https://docs.sglang.io/whl/xpu/
 
 # --no-deps avoids installing NVIDIA Triton over the XPU Triton stack.
 RUN pip install --no-cache-dir --no-deps xgrammar==0.1.33

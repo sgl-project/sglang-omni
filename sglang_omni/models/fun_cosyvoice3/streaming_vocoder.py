@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Literal, Mapping
 
 import torch
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 
 from sglang_omni.models.fun_cosyvoice3.packed_dit import PackedDiT
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State

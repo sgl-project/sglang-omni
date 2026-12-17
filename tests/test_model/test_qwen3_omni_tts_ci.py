@@ -334,7 +334,7 @@ class SpeedArtifacts:
 
     Speed-threshold assertions are deliberately NOT made here so that a
     speed miss does not cascade-skip the WER fixture chain. The speed
-    test asserts; the WER test reuses only ``output_dir``.
+    test asserts; the WER test reuses only output_dir.
     """
 
     output_dir: str

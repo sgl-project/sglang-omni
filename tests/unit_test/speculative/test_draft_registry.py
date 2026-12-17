@@ -157,11 +157,19 @@ def test_registry_pins_each_draft_and_turns_on_at_most_one_per_stage() -> None:
         if draft.is_default_on
     )
     assert all(count == 1 for count in default_on.values()), default_on
+    default_on_xpu = Counter(
+        (draft.model_path, draft.stage)
+        for draft in DRAFT_REGISTRY
+        if draft.is_default_on_xpu
+    )
+    assert all(count == 1 for count in default_on_xpu.values()), default_on_xpu
 
 
 def test_only_a_licensed_draft_is_on_by_default() -> None:
     for draft in DRAFT_REGISTRY:
-        assert draft.license is not None or not draft.is_default_on, draft
+        assert draft.license is not None or not (
+            draft.is_default_on or draft.is_default_on_xpu
+        ), draft
 
 
 def test_every_draft_flag_in_the_docs_names_one_stage_engine_key() -> None:
@@ -269,12 +277,13 @@ def test_every_draft_off_by_default_is_served_in_a_doc_or_example_config() -> No
     } <= served_drafts
 
 
-@pytest.mark.parametrize("is_cuda", [True, False])
-def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_cuda: bool
+@pytest.mark.parametrize("platform", ["cuda", "xpu", "cpu"])
+def test_each_model_launches_exactly_its_default_on_drafts_for_the_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
-    """Check CUDA draft defaults without fetching checkpoint metadata."""
-    monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
+    """Check CUDA and XPU draft defaults without fetching checkpoint metadata."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: platform == "xpu")
     monkeypatch.setattr(
         serve,
         "get_gpu_device_info",
@@ -328,7 +337,8 @@ def test_each_model_launches_exactly_its_default_on_drafts_and_only_on_cuda(
     assert default_drafts == {
         (draft.model_path, draft.stage, frozenset(registered_keys(draft).items()))
         for draft in DRAFT_REGISTRY
-        if draft.is_default_on and is_cuda
+        if (platform == "cuda" and draft.is_default_on)
+        or (platform == "xpu" and draft.is_default_on_xpu)
     }
 
 
@@ -422,6 +432,22 @@ def test_a_local_directory_named_like_the_repo_serves_without_the_default_draft(
         Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-0.6B")
     )
     assert engine_draft_keys(launched.stage_named("asr").engine) == {}
+
+
+@pytest.mark.parametrize("platform", ["cuda", "xpu"])
+@pytest.mark.parametrize("device", [None, "cpu", "CPU", " cpu "])
+def test_a_stage_placed_on_the_host_cpu_serves_without_the_default_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, device: str | None
+) -> None:
+    """The accelerator host's draft would reach a CPU worker, where SGLang refuses DFlash at startup."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: platform == "xpu")
+    monkeypatch.chdir(tmp_path)
+    pipeline_config = Qwen3ASRPipelineConfig(model_path="Qwen/Qwen3-ASR-1.7B")
+    pipeline_config.stage_named("asr").factory.device = device
+    launched = apply_default_draft_engine_overrides(pipeline_config)
+    draft_keys = engine_draft_keys(launched.stage_named("asr").engine)
+    assert (draft_keys == {}) is (device is not None)
 
 
 @pytest.mark.parametrize(
@@ -680,15 +706,24 @@ def test_serve_gives_the_default_draft_only_to_a_stage_under_its_algorithm(
 
 
 @pytest.mark.parametrize(
-    ("config_cls", "extra_args", "serves_draft"),
+    ("config_cls", "extra_args", "served_algorithm"),
     [
-        ("MiniCPMOSpeechPipelineConfig", [], True),
-        ("MiniCPMOPipelineConfig", [], True),
-        ("MiniCPMODuplexPipelineConfig", ["--enable-realtime"], False),
+        ("MiniCPMOSpeechPipelineConfig", [], "DSPARK"),
+        ("MiniCPMOPipelineConfig", [], "DSPARK"),
+        ("MiniCPMODuplexPipelineConfig", ["--enable-realtime"], None),
+        (
+            "MiniCPMODuplexPipelineConfig",
+            [
+                "--enable-realtime",
+                "--thinker.engine.disable_speculative_decoding",
+                "false",
+            ],
+            "SILENCE_HYPOTHESIS",
+        ),
         (
             "MiniCPMOPipelineConfig",
             ["--thinker.engine.enable_mixed_chunk", "true"],
-            False,
+            None,
         ),
     ],
 )
@@ -697,9 +732,9 @@ def test_serve_gives_minicpm_o_its_default_draft_except_on_the_duplex_thinker(
     tmp_path: Path,
     config_cls: str,
     extra_args: list[str],
-    serves_draft: bool,
+    served_algorithm: str | None,
 ) -> None:
-    """The duplex thinker's engine builder refuses a draft, and a draft refuses mixed-chunk prefill."""
+    """The duplex thinker serves only its own draft, even with speculative decoding on, and a draft refuses mixed-chunk prefill."""
     monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
     (draft,) = [
         draft
@@ -719,10 +754,12 @@ def test_serve_gives_minicpm_o_its_default_draft_except_on_the_duplex_thinker(
     assert result.exit_code == 0, result.output
     (launched,) = launch_server.call_args.args
     engine_keys = engine_draft_keys(launched.stage_named("thinker").engine)
-    if serves_draft:
+    if served_algorithm == draft.algorithm:
         assert engine_keys == registered_keys(draft)
-    else:
+    elif served_algorithm is None:
         assert engine_keys == {}
+    else:
+        assert engine_keys == {"speculative_algorithm": served_algorithm}
 
 
 @pytest.mark.parametrize(

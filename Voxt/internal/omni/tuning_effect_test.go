@@ -113,11 +113,11 @@ func TestPiecesForMeetings(t *testing.T) {
 	a := piecesASR(t, f)
 	spec := a.Spec().ASR
 	got, ok := a.Pieces(asr.PieceTuning{})
-	if want := (asr.Pieces{Min: spec.PieceMin, Max: spec.PieceMax, PauseMin: spec.PauseMin}); !ok || got != want {
+	if want := (asr.Pieces{Min: spec.PieceMin, Max: spec.PieceMax, PauseMin: spec.PauseMin, Window: spec.CutWindow}); !ok || got != want {
 		t.Fatalf("model's own: %+v %t, want %+v", got, ok, want)
 	}
 	got, _ = a.Pieces(asr.PieceTuning{Min: 1500 * time.Millisecond, Max: 2500 * time.Millisecond, PauseMin: 400 * time.Millisecond})
-	if want := (asr.Pieces{Min: 1500 * time.Millisecond, Max: 2500 * time.Millisecond, PauseMin: 400 * time.Millisecond}); got != want {
+	if want := (asr.Pieces{Min: 1500 * time.Millisecond, Max: 2500 * time.Millisecond, PauseMin: 400 * time.Millisecond, Window: spec.CutWindow}); got != want {
 		t.Errorf("tuned: %+v, want %+v", got, want)
 	}
 }

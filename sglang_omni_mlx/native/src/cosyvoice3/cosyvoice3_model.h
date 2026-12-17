@@ -21,7 +21,6 @@
 #include "common/text.h"
 #include "common/tokenizer.h"
 #include "cosyvoice3/cosyvoice3_audio.h"
-#include "cosyvoice3/cosyvoice3_speech_tokenizer.h"
 #include "cosyvoice3/cosyvoice3_vocoder.h"
 #include "mlx/mlx.h"
 
@@ -140,8 +139,10 @@ private:
   Flow flow_;
   Hift hift_;
   omni_common::CamPlusEncoder speaker_encoder_;
-  omni_common::Checkpoint speech_tokenizer_checkpoint_;
-  SpeechTokenizer speech_tokenizer_;
+  // Note (Minyi Tang): the speech tokenizer's 1 GB of weights are loaded for
+  // each EncodeReference and freed after it, so a server that clones no new
+  // voice does not hold them.
+  std::filesystem::path speech_tokenizer_directory_;
 };
 
 // The reference recording in WAV bytes at both encoders' rates; throws

@@ -19,23 +19,40 @@ from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_SPEECH_SETTINGS,
     MiniCPMODuplexPipelineConfig,
     MiniCPMODuplexSampling,
+    MiniCPMODuplexSpeech,
 )
 from sglang_omni.models.minicpm_o.native_stages import PerceptionHooks, SpeechHooks
-from sglang_omni.models.minicpm_o.session_adapters import build_realtime_deployment
+from sglang_omni.models.minicpm_o.session_adapters import (
+    DELEGATE_FUNCTION_NAME,
+    MAX_CALL_OUTPUT_CHARS,
+    build_realtime_deployment,
+)
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    OutputChunk,
+    SessionIdentity,
+    SessionLimits,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import CONTROL, INTERRUPT, SESSION_CONTROL, TRUNCATE
+from sglang_omni.proto.tools import ToolResponse, tool_response_chunk
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
     OutputEvent,
     ResponseFinished,
     ResponseStarted,
     TextFinished,
 )
 from sglang_omni.serve.realtime.schema import JsonObject, SessionConfiguration
-from sglang_omni.serve.realtime.types import InteractionAdapter, Unit
+from sglang_omni.serve.realtime.types import (
+    InteractionAdapter,
+    OutputBudgetError,
+    ProtocolError,
+    Unit,
+)
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 from tests.unit_test.serve.test_realtime_reference_audio import wav_reference
 
@@ -96,7 +113,9 @@ def truncate_of_turn_1(
     )
 
 
-def voice(pcm: bytes, *, end_of_turn: bool = False) -> dict[str, object]:
+def voice(
+    pcm: bytes, *, end_of_turn: bool = False, delegates: tuple[str, ...] = ()
+) -> dict[str, object]:
     return dict(
         text="",
         pcm=pcm,
@@ -104,6 +123,7 @@ def voice(pcm: bytes, *, end_of_turn: bool = False) -> dict[str, object]:
         is_listen=not pcm or end_of_turn,
         model_end_of_turn=end_of_turn,
         is_speech_cut=False,
+        delegates=list(delegates),
     )
 
 
@@ -214,15 +234,35 @@ class DelayedReplyCoordinator(TailCoordinator):
 
 async def open_adapter(
     coordinator: VoiceCoordinator,
+    *,
+    deliver_partial_audio: bool = False,
+    stream_decode_chunks: bool = False,
+    output_received: asyncio.Event | None = None,
+    limits: SessionLimits | None = None,
 ) -> tuple[InteractionAdapter, list[OutputEvent]]:
     deployment = build_realtime_deployment(
-        Client(coordinator), MiniCPMODuplexPipelineConfig(model_path="unused")
+        Client(coordinator),
+        MiniCPMODuplexPipelineConfig(
+            model_path="unused",
+            speech=MiniCPMODuplexSpeech(
+                stream_decode_chunks=stream_decode_chunks,
+                deliver_partial_audio=deliver_partial_audio,
+            ),
+        ),
     )
     adapter = deployment.adapter_factory()
+    if limits is not None:
+        adapter.limits = limits
+    else:
+        pass
     events: list[OutputEvent] = []
 
     async def record(event: OutputEvent, unit: Unit | None = None) -> None:
         events.append(event)
+        if output_received is not None and isinstance(event, AudioDelta):
+            output_received.set()
+        else:
+            pass
 
     await adapter.open("session", SESSION_CONFIG, record)
     return adapter, events
@@ -813,12 +853,78 @@ async def test_a_reply_without_a_turn_plays_when_nothing_was_cancelled() -> None
     ]
 
 
+CALL_ID = "session-call-0"
+TASK = "weather in Nanjing"
+
+
+def answer_of(call_id: str, output: str) -> tuple[TimedChunk, list[str], bool]:
+    """The control an answer to call_id sends: the output, to the thinker alone, in no turn, so no stop cancels it."""
+    return (
+        tool_response_chunk(
+            [ToolResponse(id=call_id, name="delegate", response=output)], None
+        ),
+        ["thinker"],
+        False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("call_id", "output", "param"),
+    [
+        ("session-call-1", "Sunny.", "item.call_id"),
+        (CALL_ID, " \n", "item.output"),
+        (CALL_ID, "x" * (MAX_CALL_OUTPUT_CHARS + 1), "item.output"),
+    ],
+    ids=["a_call_the_model_never_made", "a_blank_output", "an_output_past_the_bound"],
+)
+async def test_the_client_answers_a_call_once_with_an_output_the_model_can_take(
+    call_id: str, output: str, param: str
+) -> None:
+    """The session kept the call from the client, passed on an output the model cannot take or used up the call on it, or let the model read an answer twice."""
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator)
+    await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM, delegates=(TASK,)))
+
+    with pytest.raises(ProtocolError) as refusal:
+        await adapter.answer_call(call_id, output)
+    await adapter.answer_call(CALL_ID, "Sunny.")
+    with pytest.raises(ProtocolError) as repeat_refusal:
+        await adapter.answer_call(CALL_ID, "Sunny.")
+    await adapter.close()
+
+    assert [
+        event.call_id for event in events if isinstance(event, FunctionCallFinished)
+    ] == [CALL_ID]
+    assert (refusal.value.code, refusal.value.param) == ("invalid_request", param)
+    assert (repeat_refusal.value.code, repeat_refusal.value.param) == (
+        "invalid_request",
+        "item.call_id",
+    )
+    assert coordinator.controlled == [answer_of(CALL_ID, "Sunny.")]
+
+
 def test_the_deployment_grants_the_client_stop() -> None:
     """The adapter ends the reply on response.cancel and the model listens until the user speaks again, so a page may offer its stop button as a real stop."""
     deployment = build_realtime_deployment(
         Client(VoiceCoordinator()), MiniCPMODuplexPipelineConfig(model_path="unused")
     )
     assert deployment.capabilities.to_granted_capabilities()["supports_cancel"] is True
+
+
+def test_a_client_may_declare_the_function_the_session_calls() -> None:
+    """The session refused the delegate tool an OpenAI Realtime client declares, so such a client could not configure the session whose calls it answers."""
+    deployment = build_realtime_deployment(
+        Client(VoiceCoordinator()), MiniCPMODuplexPipelineConfig(model_path="unused")
+    )
+    negotiation = SessionNegotiation(
+        model="test", capabilities=deployment.capabilities, limits=deployment.limits
+    )
+    tool: JsonObject = {"type": "function", "name": DELEGATE_FUNCTION_NAME}
+
+    session, _ = negotiation.negotiate({}, "CREATED", {"tools": [tool]})
+
+    assert session["tools"] == [tool]
 
 
 async def open_session_params(
@@ -930,3 +1036,281 @@ def test_stage_reference_precedence_is_per_session(
     assert [
         call.kwargs["reference_audio"] for call in runtime.open_session.call_args_list
     ] == [b"output", b"input", b"default"]
+
+
+@pytest.mark.parametrize("stream_decode_chunks", [False, True])
+@pytest.mark.parametrize("deliver_partial_audio", [False, True])
+def test_partial_audio_switches_are_independent(
+    stream_decode_chunks: bool, deliver_partial_audio: bool
+) -> None:
+    config = MiniCPMODuplexPipelineConfig(
+        model_path="unused",
+        speech=MiniCPMODuplexSpeech(
+            stream_decode_chunks=stream_decode_chunks,
+            deliver_partial_audio=deliver_partial_audio,
+        ),
+    )
+    deployment = build_realtime_deployment(Client(VoiceCoordinator()), config)
+    assert config.stage_factory_kwargs("speech")["stream_decode_chunks"] is (
+        stream_decode_chunks
+    )
+    assert deployment.adapter_factory().deliver_partial_audio is deliver_partial_audio
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_before_final_audio", [True, False])
+async def test_partial_audio_cancel_and_truncate_use_complete_units(
+    cancel_before_final_audio: bool,
+) -> None:
+    coordinator = VoiceCoordinator()
+    audio_received = asyncio.Event()
+    adapter, events = await open_adapter(
+        coordinator, deliver_partial_audio=True, output_received=audio_received
+    )
+    try:
+        await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM))
+        audio_received.clear()
+        processing = asyncio.create_task(adapter.process(unit(1)))
+        await asyncio.sleep(0)
+        coordinator.voice(1, 1, {**voice(TAIL_PCM), "is_partial_unit": True})
+        await asyncio.wait_for(audio_received.wait(), timeout=5)
+        assert events[-1] == AudioDelta(FIRST_RESPONSE, FIRST_ITEM, TAIL_PCM)
+        assert not processing.done()
+
+        if cancel_before_final_audio:
+            await adapter.cancel()
+            await adapter.truncate(FIRST_ITEM, 15.0)
+            assert coordinator.controlled == [interrupt_of_turn_1(0)]
+            coordinator.voice(1, 1, voice(TAIL_PCM, end_of_turn=True))
+            coordinator.done(1)
+            await asyncio.wait_for(processing, timeout=5)
+            assert [event.pcm for event in events if isinstance(event, AudioDelta)] == [
+                HEARD_PCM,
+                TAIL_PCM,
+            ]
+            assert isinstance(events[-1], ResponseFinished)
+            assert events[-1].status == "cancelled"
+        else:
+            audio_received.clear()
+            coordinator.voice(1, 1, voice(TAIL_PCM))
+            await asyncio.wait_for(audio_received.wait(), timeout=5)
+            assert not processing.done()
+            coordinator.done(1)
+            await asyncio.wait_for(processing, timeout=5)
+            await adapter.cancel()
+            await adapter.truncate(FIRST_ITEM, 15.0)
+            assert coordinator.controlled == [
+                interrupt_of_turn_1(1),
+                truncate_of_turn_1(15.0, 0),
+            ]
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_before_cancel", [False, True])
+async def test_buffered_chunked_cancel_keeps_only_committed_units(
+    final_before_cancel: bool,
+) -> None:
+    """Buffered fragments and a final marker do not become delivered history before input_done."""
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator, stream_decode_chunks=True)
+    try:
+        await run_unit(adapter, coordinator, 0, 1, voice(HEARD_PCM))
+        await run_unit(adapter, coordinator, 1, 1, voice(RUNNING_UNIT_PCM))
+        coordinator.append_started.clear()
+        processing = asyncio.create_task(adapter.process(unit(2)))
+        await asyncio.wait_for(coordinator.append_started.wait(), timeout=5)
+        coordinator.voice(2, 1, {**voice(TAIL_PCM), "is_partial_unit": True})
+        if final_before_cancel:
+            coordinator.voice(2, 1, voice(TAIL_PCM, end_of_turn=True))
+        else:
+            pass
+        await asyncio.sleep(0)
+        assert [event.pcm for event in events if isinstance(event, AudioDelta)] == [
+            HEARD_PCM,
+            RUNNING_UNIT_PCM,
+        ]
+        await adapter.cancel()
+        await adapter.truncate(FIRST_ITEM, 10.0)
+        assert coordinator.controlled == [
+            interrupt_of_turn_1(1),
+            truncate_of_turn_1(10.0, 0),
+        ]
+        if not final_before_cancel:
+            coordinator.voice(2, 1, voice(TAIL_PCM, end_of_turn=True))
+        else:
+            pass
+        coordinator.done(2)
+        await asyncio.wait_for(processing, timeout=5)
+        assert [event.pcm for event in events if isinstance(event, AudioDelta)] == [
+            HEARD_PCM,
+            RUNNING_UNIT_PCM,
+        ]
+        assert isinstance(events[-1], ResponseFinished)
+        assert events[-1].status == "cancelled"
+        await run_unit(
+            adapter, coordinator, 3, 2, voice(NEXT_REPLY_PCM, end_of_turn=True)
+        )
+        assert events[-1].status == "completed"
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_buffered_chunked_audio_commits_at_input_done() -> None:
+    coordinator = VoiceCoordinator()
+    adapter, events = await open_adapter(coordinator, stream_decode_chunks=True)
+    try:
+        coordinator.append_started.clear()
+        processing = asyncio.create_task(adapter.process(unit(0)))
+        await asyncio.wait_for(coordinator.append_started.wait(), timeout=5)
+        coordinator.voice(0, 1, {**voice(HEARD_PCM), "is_partial_unit": True})
+        coordinator.voice(0, 1, {**voice(TAIL_PCM), "is_partial_unit": True})
+        coordinator.voice(0, 1, voice(b""))
+        await asyncio.sleep(0)
+        assert not processing.done()
+        assert events == []
+        coordinator.done(0)
+        await asyncio.wait_for(processing, timeout=5)
+        assert [event.pcm for event in events if isinstance(event, AudioDelta)] == [
+            HEARD_PCM,
+            TAIL_PCM,
+        ]
+        await adapter.cancel()
+        assert coordinator.controlled == [interrupt_of_turn_1(0)]
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "end",
+    ["failure", "raw_chunk_budget", "raw_byte_budget", "event_budget", "disconnect"],
+)
+async def test_buffered_chunked_failed_unit_does_not_release_audio(end: str) -> None:
+    coordinator = VoiceCoordinator()
+    limits = {
+        "raw_chunk_budget": SessionLimits(max_output_chunks=1),
+        "raw_byte_budget": SessionLimits(max_output_bytes=1),
+        "event_budget": SessionLimits(max_output_chunks=2),
+    }.get(end)
+    adapter, events = await open_adapter(
+        coordinator, stream_decode_chunks=True, limits=limits
+    )
+    try:
+        processing = asyncio.create_task(adapter.process(unit(0)))
+        await asyncio.wait_for(coordinator.append_started.wait(), timeout=5)
+        coordinator.voice(0, 1, {**voice(TAIL_PCM), "is_partial_unit": True})
+        await asyncio.sleep(0)
+        assert events == []
+        if end == "failure":
+            coordinator.fail(RuntimeError("speech failed"))
+            with pytest.raises(RuntimeError, match="speech failed"):
+                await asyncio.wait_for(processing, timeout=5)
+        elif end == "disconnect":
+            await adapter.close()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(processing, timeout=5)
+        else:
+            if end != "raw_byte_budget":
+                coordinator.voice(0, 1, voice(TAIL_PCM))
+                coordinator.done(0)
+            else:
+                pass
+            with pytest.raises(OutputBudgetError, match="output budget"):
+                await asyncio.wait_for(processing, timeout=5)
+        assert events == []
+    finally:
+        if not coordinator.closed.is_set():
+            await adapter.close()
+        else:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_partial_audio_preserves_final_delegate_call() -> None:
+    coordinator = VoiceCoordinator()
+    audio_received = asyncio.Event()
+    adapter, events = await open_adapter(
+        coordinator, deliver_partial_audio=True, output_received=audio_received
+    )
+    try:
+        processing = asyncio.create_task(adapter.process(unit(0)))
+        await asyncio.sleep(0)
+        coordinator.voice(0, 1, {**voice(HEARD_PCM), "is_partial_unit": True})
+        await asyncio.wait_for(audio_received.wait(), timeout=5)
+        assert events == [
+            ResponseStarted(FIRST_RESPONSE),
+            AudioDelta(FIRST_RESPONSE, FIRST_ITEM, HEARD_PCM),
+        ]
+        assert not processing.done()
+        coordinator.voice(0, 1, voice(b"", delegates=(TASK,)))
+        coordinator.done(0)
+        await asyncio.wait_for(processing, timeout=5)
+        assert [
+            event.call_id for event in events if isinstance(event, FunctionCallFinished)
+        ] == [CALL_ID]
+        await adapter.answer_call(CALL_ID, "Sunny.")
+        await adapter.cancel()
+        assert coordinator.controlled == [
+            answer_of(CALL_ID, "Sunny."),
+            interrupt_of_turn_1(0),
+        ]
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "end", ["failure", "event_budget", "byte_budget", "disconnect"]
+)
+async def test_partial_audio_does_not_complete_failed_or_closed_unit(end: str) -> None:
+    coordinator = VoiceCoordinator()
+    audio_received = asyncio.Event()
+    limits = {
+        "event_budget": SessionLimits(max_output_chunks=2),
+        "byte_budget": SessionLimits(
+            max_output_bytes=sum(
+                len(repr(event).encode())
+                for event in (
+                    ResponseStarted(FIRST_RESPONSE),
+                    AudioDelta(FIRST_RESPONSE, FIRST_ITEM, TAIL_PCM),
+                )
+            )
+        ),
+    }.get(end)
+    adapter, events = await open_adapter(
+        coordinator,
+        deliver_partial_audio=True,
+        output_received=audio_received,
+        limits=limits,
+    )
+    try:
+        processing = asyncio.create_task(adapter.process(unit(0)))
+        await asyncio.sleep(0)
+        coordinator.voice(0, 1, {**voice(TAIL_PCM), "is_partial_unit": True})
+        await asyncio.wait_for(audio_received.wait(), timeout=5)
+        assert not processing.done()
+        if end == "failure":
+            coordinator.fail(RuntimeError("speech failed"))
+            with pytest.raises(RuntimeError, match="speech failed"):
+                await asyncio.wait_for(processing, timeout=5)
+        elif end == "disconnect":
+            await adapter.close()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(processing, timeout=5)
+        else:
+            coordinator.voice(0, 1, voice(TAIL_PCM))
+            coordinator.done(0)
+            with pytest.raises(OutputBudgetError, match="output budget"):
+                await asyncio.wait_for(processing, timeout=5)
+        assert events == [
+            ResponseStarted(FIRST_RESPONSE),
+            AudioDelta(FIRST_RESPONSE, FIRST_ITEM, TAIL_PCM),
+        ]
+    finally:
+        if not coordinator.closed.is_set():
+            await adapter.close()
+        else:
+            pass

@@ -58,7 +58,7 @@ def test_fish_model_runner_vq_injection_and_code_collection_contracts() -> None:
     active = SchedulerRequest(
         request_id="active",
         data=SimpleNamespace(
-            req=FakeFishReq(inflight_middle_chunks=0),
+            req=FakeFishReq(),
             output_codes=[],
             previous_semantic_tokens=[],
             semantic_history_tokens=None,
@@ -67,7 +67,7 @@ def test_fish_model_runner_vq_injection_and_code_collection_contracts() -> None:
             latest_stream_code_chunk=None,
         ),
     )
-    runner.collect_step_outputs(SimpleNamespace(next_token_ids=None), [active])
+    runner.collect_step_outputs(SimpleNamespace(next_token_ids=None), [active], None)
     assert len(active.data.output_codes) == 1
     assert torch.equal(active.data.last_codebook_values, torch.tensor([1, 2]))
     assert torch.equal(
@@ -82,10 +82,8 @@ def test_fish_model_runner_vq_injection_and_code_collection_contracts() -> None:
     )
 
 
-def make_s2pro_request(
-    request_id: str, *, inflight_middle_chunks: int = 0
-) -> SchedulerRequest:
-    req = FakeFishReq(inflight_middle_chunks=inflight_middle_chunks)
+def make_s2pro_request(request_id: str) -> SchedulerRequest:
+    req = FakeFishReq()
     return SchedulerRequest(
         request_id=request_id,
         data=SimpleNamespace(
@@ -112,12 +110,14 @@ def collect_s2pro_step(
     code_rows: list[list[int]],
     *,
     rep_history_len: int | None = None,
+    chunked_request: FakeFishReq | None = None,
 ) -> SimpleNamespace:
     result = SimpleNamespace(next_token_ids=None)
     output_codes = torch.tensor(code_rows, dtype=torch.long)
     collect_s2pro_step_outputs(
         result,
         requests,
+        chunked_request=chunked_request,
         output_codes=output_codes,
         output_semantic_ids=output_codes[:, 0].clone(),
         im_end_token_id=IM_END_TOKEN_ID,
@@ -532,9 +532,11 @@ def test_fish_s2pro_mixed_batch_keeps_terminal_and_audio_state_separate() -> Non
 
 
 def test_fish_s2pro_chunked_step_does_not_mutate_decode_state() -> None:
-    request = make_s2pro_request("req-chunked", inflight_middle_chunks=1)
+    request = make_s2pro_request("req-chunked")
 
-    collect_s2pro_step([request], [[SEMANTIC_TOKEN_ID, 11, 22]])
+    collect_s2pro_step(
+        [request], [[SEMANTIC_TOKEN_ID, 11, 22]], chunked_request=request.data.req
+    )
 
     assert request.data.output_codes == []
     assert request.data.latest_stream_code_chunk is None
@@ -733,12 +735,11 @@ def test_fish_async_snapshots_survive_next_launch_and_skip_inactive_rows(
     monkeypatch: pytest.MonkeyPatch, device: str
 ) -> None:
     """The next launch must not overwrite an unresolved frame or append overruns."""
-    requests = [make_s2pro_request(str(index)) for index in range(5)]
+    requests = [make_s2pro_request(str(index)) for index in range(4)]
     for index, request in enumerate(requests):
-        request.data.req.finished = lambda index=index: index == 3
-        request.data.req.is_retracted = index == 4
-    requests[2].data.req.inflight_middle_chunks = 1
-    code_rows = torch.arange(55, device=device).reshape(5, 11)
+        request.data.req.finished = lambda index=index: index == 2
+        request.data.req.is_retracted = index == 3
+    code_rows = torch.arange(44, device=device).reshape(4, 11)
     code_rows[:, 0] = SEMANTIC_TOKEN_ID
     code_rows[1, 0] = IM_END_TOKEN_ID
     expected_codes = code_rows.cpu().clone()
@@ -917,7 +918,9 @@ def test_fish_async_device_state_matches_sync_after_history_wrap(
     for step in range(8):
         synchronous.sync_decode_state(requests)
         S2ProSGLangTextModel.decode_codebooks(synchronous.model, logits, hidden_states)
-        synchronous.collect_step_outputs(SimpleNamespace(next_token_ids=None), requests)
+        synchronous.collect_step_outputs(
+            SimpleNamespace(next_token_ids=None), requests, None
+        )
         if device == "cuda":
             graph.replay()
         else:

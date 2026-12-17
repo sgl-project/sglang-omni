@@ -8,13 +8,18 @@ import (
 	"unicode"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 )
 
 const (
-	// FollowUpWindowMax is the transcript context size for meeting follow-up (Voxt 1.x).
-	FollowUpWindowMax  = 6000
-	followUpMaxWindows = 3
+	// FollowUpWindowWords is the transcript context of a meeting follow-up,
+	// in words as compose counts them, where a Chinese character is a word:
+	// Voxt 1.x's 6000 characters of a Chinese meeting. The transcript is cut
+	// into windows of this size, as a summary's are (SummaryWindows), to
+	// pick the relevant ones.
+	FollowUpWindowWords = 6000
+	followUpMaxWindows  = 3
 )
 
 // DefaultFollowUpPrompt is the meeting follow-up system template (Voxt 1.x transcript-follow-up.txt).
@@ -68,10 +73,7 @@ func EncodeChatMessages(msgs []ChatMessage) (string, error) {
 
 func trimFollowUpContext(text string) string {
 	text = strings.TrimSpace(text)
-	if len([]rune(text)) <= FollowUpWindowMax {
-		return text
-	}
-	return string([]rune(text)[:FollowUpWindowMax])
+	return compose.Head(text, FollowUpWindowWords)
 }
 
 type followUpScoredWindow struct {
@@ -82,12 +84,12 @@ type followUpScoredWindow struct {
 
 // RelevantFollowUpContext picks transcript windows for a question (Voxt 1.x MeetingSummaryContextPlanning).
 func RelevantFollowUpContext(transcript, question string) string {
-	windows := SummaryWindows(transcript, FollowUpWindowMax)
+	windows := SummaryWindows(transcript, FollowUpWindowWords)
 	if len(windows) == 0 {
 		return ""
 	}
 	joined := strings.Join(windows, "\n\n")
-	if len(windows) <= followUpMaxWindows && len([]rune(joined)) <= FollowUpWindowMax {
+	if len(windows) <= followUpMaxWindows && compose.Words(joined) <= FollowUpWindowWords {
 		return joined
 	}
 	terms := followUpSearchTerms(question)
@@ -126,10 +128,10 @@ func RelevantFollowUpContext(transcript, question string) string {
 		limit = len(ranked)
 	}
 	selected := ranked[:limit]
-	return joinFollowUpSelectedWindows(selected, FollowUpWindowMax)
+	return joinFollowUpSelectedWindows(selected, FollowUpWindowWords)
 }
 
-// joinFollowUpSelectedWindows merges ranked windows under max runes, preferring high-score text when over budget.
+// joinFollowUpSelectedWindows merges ranked windows under max words, preferring high-score text when over budget.
 func joinFollowUpSelectedWindows(selected []followUpScoredWindow, max int) string {
 	if len(selected) == 0 {
 		return ""
@@ -153,22 +155,18 @@ func joinFollowUpSelectedWindows(selected []followUpScoredWindow, max int) strin
 	total := 0
 	for _, s := range order {
 		w := s.window
-		runes := []rune(w)
-		sep := 0
-		if len(parts) > 0 {
-			sep = 2
-		}
-		if total+sep+len(runes) <= max {
+		n := compose.Words(w)
+		if total+n <= max {
 			parts = append(parts, w)
-			total += sep + len(runes)
+			total += n
 			continue
 		}
-		remaining := max - total - sep
+		remaining := max - total
 		if remaining <= 0 {
 			break
 		}
 		if s.score > 0 || len(parts) == 0 {
-			parts = append(parts, string(runes[:remaining]))
+			parts = append(parts, compose.Head(w, remaining))
 		}
 		break
 	}

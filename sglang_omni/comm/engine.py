@@ -410,7 +410,7 @@ class CommEngine:
         transfer_id: str | None = None,
         lease: KVPageLease | None = None,
     ) -> DataRef:
-        """Transfer this rank's pages to the same rank of ``to_stage``."""
+        """Transfer this rank's pages to the same rank of to_stage."""
         from_stage = self.router.stage_name
         transfer_id = transfer_id or (
             f"{request_id}:kv_pages:{from_stage}:{to_stage}:{uuid4().hex}"

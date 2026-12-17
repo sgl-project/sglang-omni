@@ -14,7 +14,6 @@ from typing import Literal
 import torch
 import torch.nn.functional as F
 from sglang.kernels.ops.attention.flash_attention import flash_attn_varlen_func
-from sglang.kernels.ops.attention.flash_attention_v3 import _is_fa3_supported
 from sglang.kernels.ops.attention.flash_attention_v4 import (
     is_flash_attention_v4_available,
 )
@@ -26,6 +25,7 @@ from sglang_omni.models.moss_tts.vocoder_kernels import (
     commit_streaming_kv_,
     gather_streaming_kv,
 )
+from sglang_omni.platforms import current_platform
 
 # note (Zhang Yiyang): Bound SDPA fallback memory with query chunks.
 _SDPA_QUERY_CHUNK_SIZE = 512
@@ -85,7 +85,7 @@ def packed_flash_device_unavailable_reason(device: torch.device) -> str | None:
             return None
         else:
             return "SGLang packed FlashAttention (FA4) is unavailable"
-    elif not _is_fa3_supported():
+    elif not current_platform.supports_paged_fa3(device):
         return "SGLang packed FlashAttention (FA3) is unavailable"
     else:
         pass
@@ -373,7 +373,7 @@ class AttentionStreamingState(MossAudioTokenizerStreamingState):
     offset: torch.Tensor
 
     def reset_slots(self, state_slot_ids: torch.Tensor) -> None:
-        """Reset only the persistent rows addressed by ``state_slot_ids``."""
+        """Reset only the persistent rows addressed by state_slot_ids."""
         if state_slot_ids.numel() == 0:
             return
         else:
@@ -692,8 +692,8 @@ def apply_cached_streaming_rope(
     The regular codec implementation creates frequencies, phases, and two
     rotation graphs for every transformer layer and every decode step.  The
     packed cache already contains the exact FP32 table used by the reference
-    implementation, so flattening ``[B, H, T, D]`` into token-major rows lets
-    us reuse the one-kernel CUDA path.  ``offset`` remains a device tensor, which
+    implementation, so flattening [B, H, T, D] into token-major rows lets
+    us reuse the one-kernel CUDA path.  offset remains a device tensor, which
     keeps this helper capture-safe.
     """
     if q.shape != k.shape:

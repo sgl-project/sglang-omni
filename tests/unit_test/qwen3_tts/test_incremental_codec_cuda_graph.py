@@ -636,6 +636,8 @@ def test_incremental_codec_launch_uses_graph_state_and_waveform() -> None:
     )
     batch = IncrementalDecodeBatch(decoder=eager_decoder, arena=arena, slots=[0])
 
+    # note (0xtoward): Make followup_decode_stream wait on default-stream H2D copy of decoder_input before reading codes.
+    scheduler.followup_decode_stream.wait_stream(torch.cuda.current_stream(device))
     handle = scheduler.launch_decode_plans(
         [plan],
         stream=scheduler.followup_decode_stream,
@@ -701,6 +703,8 @@ def test_incremental_codec_launch_falls_back_to_eager_on_graph_miss() -> None:
     )
     batch = IncrementalDecodeBatch(decoder=eager_decoder, arena=arena, slots=[0])
 
+    # note (0xtoward): Make followup_decode_stream wait on default-stream H2D copy of decoder_input before reading codes.
+    scheduler.followup_decode_stream.wait_stream(torch.cuda.current_stream(device))
     handle = scheduler.launch_decode_plans(
         [plan],
         stream=scheduler.followup_decode_stream,

@@ -14,6 +14,7 @@
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "common/qwen3_decoder.h"
+#include "common/transcription.h"
 #include "mlx/mlx.h"
 
 namespace omni_common {
@@ -23,15 +24,18 @@ enum class DraftPolicy { kAdaptive, kFixed };
 DraftPolicy ParseDraftPolicy(const std::string &value);
 
 // A DFlash draft as every server and CLI that takes one reads it, from
-// --draft-model-path DIR and --draft-bits 4|6|8.
+// --draft-model-path DIR, --draft-bits 4|6|8 and --draft-policy
+// adaptive|fixed.
 struct DraftOptions {
   // Empty decodes without a draft.
   std::filesystem::path directory;
   // 0 keeps the weights as stored, otherwise the linear layers are quantized
   // on load.
   int quantization_bits = 0;
+  // Adaptive backs off to plain decoding while the draft is slower.
+  DraftPolicy policy = DraftPolicy::kFixed;
 
-  // Setters for the two flags, as ServedKind::flags takes them.
+  // Setters for the three flags, as ServedKind::flags takes them.
   std::map<std::string, std::function<void(const std::string &)>> Flags();
   // Throws std::invalid_argument for bits other than 4, 6 or 8, or for bits
   // without a draft.
@@ -39,14 +43,6 @@ struct DraftOptions {
 };
 
 struct LoadedDraft;
-
-// One draft decode's rounds of draft blocks, and the proposals the target
-// checked and accepted; the token the target adds each round is in neither.
-struct DraftStatistics {
-  int verify_round_count = 0;
-  int proposed_token_count = 0;
-  int accepted_token_count = 0;
-};
 
 class DFlashDraft {
 public:
@@ -59,14 +55,12 @@ public:
   // commits the accepted tokens plus one more. Tokens go to commit until it
   // reports the output complete. A positive prefill_step_tokens bounds prompt
   // chunks, leaving the last token for the first logits; zero prefills the
-  // prompt in one pass. Adaptive backoff is opt-in here so other targets retain
-  // their existing fixed-draft behavior.
+  // prompt in one pass.
   DraftStatistics Decode(const Qwen3Decoder &target,
                          const mlx::core::array &embeddings, int max_new_tokens,
                          int prefill_step_tokens,
                          const std::function<bool(int)> &commit,
-                         const std::atomic<bool> &cancel,
-                         DraftPolicy policy = DraftPolicy::kFixed) const;
+                         const std::atomic<bool> &cancel) const;
   // The same decode over caches the caller keeps: the target's keys and
   // values and the draft's context, over the same positions, which embeddings
   // and the committed tokens but the last extend. guessed_ids, tokens likely
@@ -82,7 +76,7 @@ public:
                          const std::vector<int> &guessed_ids,
                          int max_new_tokens, int prefill_step_tokens,
                          const std::function<bool(int)> &commit,
-                         const std::atomic<bool> &cancel, DraftPolicy policy,
+                         const std::atomic<bool> &cancel,
                          std::vector<omni_common::KVCache> &caches,
                          std::vector<omni_common::KVCache> &draft_caches,
                          int *accepted_guess_count = nullptr,
@@ -98,7 +92,7 @@ public:
   }
 
 private:
-  DFlashDraft(LoadedDraft draft, int quantization_bits);
+  DFlashDraft(LoadedDraft draft, int quantization_bits, DraftPolicy policy);
 
   // Appends the first token_count positions of the target hidden states
   // entering each aux layer, each [1, length, hidden], as context.
@@ -119,6 +113,7 @@ private:
   // Tokens per block: the anchor and block_size - 1 proposals.
   int block_size_;
   int mask_token_id_;
+  DraftPolicy policy_;
   // Note (XXXXRT666): the plain decoding speed the last probe measured, kept
   // for the next requests so that each does not pay for a probe of its own
   // (5 plain tokens, about 100 ms more on an M4 Air with the 1.7B); decodes

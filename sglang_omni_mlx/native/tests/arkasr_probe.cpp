@@ -155,8 +155,8 @@ int main(int argc, char **argv) {
         {{"checkpoint", checkpoint},
          {"budget", max_new_tokens.has_value() ? nlohmann::json(*max_new_tokens)
                                                : nlohmann::json()},
-         {"proposed", drafted.proposed_draft_token_count},
-         {"accepted", drafted.accepted_draft_token_count}});
+         {"proposed", drafted.draft_statistics.proposed_token_count},
+         {"accepted", drafted.draft_statistics.accepted_token_count}});
   };
   const arkasr::ArkTranscriber drafted_loop(argv[1], {argv[3]});
   // Budgets 1, 2, 8 and 9 end around the draft's 8-token block.

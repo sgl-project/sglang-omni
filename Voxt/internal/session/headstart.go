@@ -21,8 +21,9 @@ const (
 	// end often changes once more, and the answer to the text before it may
 	// be the Final's.
 	headKeep = 3
-	// headAsks is the most texts a recording is asked about before Stop.
-	headAsks = 20
+	// HeadAsks is the most texts a recording is asked about before Stop,
+	// and a meeting's summary per window before its end.
+	HeadAsks = 20
 )
 
 // headStart asks the language model to clean a dictation up before its
@@ -487,7 +488,7 @@ func (h *headStart) reuse(c *headCall, old []spokenWord, changes []headChange, a
 			return llm.Response{}, false
 		}
 		resp, ok := c.resp, false
-		if resp.Text, ok = putRight(resp.Text, old, changes); ok {
+		if resp.Text, ok = putRight(resp.Text, ask.text, old, changes); ok {
 			h.r.logf("debug", "the language model was asked about this part ahead of the final text, %d of its words put right", len(changes))
 		}
 		return resp, ok
@@ -561,7 +562,7 @@ func (r *run) partRequest(text string, p compose.Part, turns []llm.Message, thin
 	own := llmMessages(p.Output)
 	msgs := own
 	if len(turns) > 0 {
-		msgs = inConversation(own, p.Language, turns)
+		msgs = llm.InConversation(own, compose.TurnsNote(p.Language), turns)
 	}
 	req := llm.Request{Messages: msgs, Skill: llm.SkillTranscribeEnhance, Thinking: think, InputChars: utf8.RuneCountInString(text), OnDelta: onDelta}
 	return partAsk{req: r.m.cfg.llmDeadlines(req, utf8.RuneCountInString(p.Text), r.llmFloor(r.m.cfg.LLMTimeout)), own: own, text: p.Text}

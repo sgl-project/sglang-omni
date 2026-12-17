@@ -17,7 +17,6 @@
 
 namespace qwen3_asr {
 
-using omni_common::DraftPolicy;
 using omni_common::DraftStatistics;
 
 using omni_common::KVCache;
@@ -97,6 +96,16 @@ mx::array PromptMel(const std::vector<float> &samples, AudioLayout layout) {
                                  : omni_common::FinalStftFrame::kKept);
 }
 
+// Drops the positions after length from reuse's caches and the draft's.
+void TrimTo(RefreshReuse &reuse, int length) {
+  for (KVCache &cache : reuse.caches) {
+    cache.Trim(cache.offset() - length);
+  }
+  for (KVCache &cache : reuse.draft_caches) {
+    cache.Trim(cache.offset() - length);
+  }
+}
+
 } // namespace
 
 std::optional<std::string> NormalizeLanguage(const std::string &language) {
@@ -125,13 +134,12 @@ std::optional<std::string> NormalizeLanguage(const std::string &language) {
 
 Qwen3ASRTranscriber::Qwen3ASRTranscriber(
     const std::filesystem::path &model_directory,
-    const omni_common::DraftOptions &draft, DraftPolicy draft_policy)
+    const omni_common::DraftOptions &draft)
     : model_(model_directory), tokenizer_(model_directory),
       audio_pad_id_(tokenizer_.AddedTokenId(kAudioPad)),
       end_of_text_id_(tokenizer_.AddedTokenId("<|endoftext|>")),
       im_end_id_(tokenizer_.AddedTokenId("<|im_end|>")),
-      asr_text_ids_(tokenizer_.Encode(kAsrTextMarker)),
-      draft_policy_(draft_policy) {
+      asr_text_ids_(tokenizer_.Encode(kAsrTextMarker)) {
   if (!draft.directory.empty()) {
     draft_.emplace(draft, model_.decoder().config());
   } else {
@@ -284,12 +292,7 @@ Qwen3ASRTranscriber::RefreshPrompt Qwen3ASRTranscriber::BuildRefreshPrompt(
   int reused_length = 0;
   if (has_held_caches) {
     reused_length = std::min(held.caches[0].offset(), audio_start + held_rows);
-    for (KVCache &cache : held.caches) {
-      cache.Trim(cache.offset() - reused_length);
-    }
-    for (KVCache &cache : held.draft_caches) {
-      cache.Trim(cache.offset() - reused_length);
-    }
+    TrimTo(held, reused_length);
   } else {
     held.caches = model_.NewCaches();
     held.draft_caches =
@@ -386,18 +389,10 @@ bool Qwen3ASRTranscriber::ExtendFinalPrefill(
     }
   } else {
   }
-  const auto trim_to = [&](int length) {
-    for (KVCache &cache : final_reuse.caches) {
-      cache.Trim(cache.offset() - length);
-    }
-    for (KVCache &cache : final_reuse.draft_caches) {
-      cache.Trim(cache.offset() - length);
-    }
-  };
   if (final_reuse.recording_start_sample != recording_start_sample) {
     final_reuse.mel.reset();
     final_reuse.audio_rows.reset();
-    trim_to(std::min(head_length, final_reuse.caches[0].offset()));
+    TrimTo(final_reuse, std::min(head_length, final_reuse.caches[0].offset()));
     final_reuse.recording_start_sample = recording_start_sample;
   } else {
   }
@@ -447,7 +442,7 @@ bool Qwen3ASRTranscriber::ExtendFinalPrefill(
   if (held_frames > 0 && !matches_mel(final_reuse.mel)) {
     final_reuse.mel.reset();
     final_reuse.audio_rows.reset();
-    trim_to(std::min(head_length, final_reuse.caches[0].offset()));
+    TrimTo(final_reuse, std::min(head_length, final_reuse.caches[0].offset()));
   } else {
   }
   const int complete_frames = complete_frames_of(mel.shape(1));
@@ -531,9 +526,7 @@ TranscriptionResult Qwen3ASRTranscriber::Transcribe(
     } else {
     }
     merged.generated_token_count += chunk.generated_token_count;
-    merged.verify_round_count += chunk.verify_round_count;
-    merged.proposed_draft_token_count += chunk.proposed_draft_token_count;
-    merged.accepted_draft_token_count += chunk.accepted_draft_token_count;
+    merged.draft_statistics += chunk.draft_statistics;
     // One truncated chunk cuts the whole transcript short.
     if (chunk.finish_reason == FinishReason::kLength) {
       merged.finish_reason = FinishReason::kLength;
@@ -585,92 +578,80 @@ TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
   // decodes without the draft.
   const bool uses_draft =
       draft_.has_value() && options.repetition_penalty == 1.0f;
-  if (reuse == nullptr && uses_draft) {
-    std::vector<KVCache> caches = model_.NewCaches();
-    std::vector<KVCache> draft_caches = draft_->NewCaches();
-    draft_statistics = draft_->Decode(
-        model_.decoder(), BuildPrompt(samples, options).embeddings, guessed_ids,
-        max_new_tokens, 0, commit, cancel, draft_policy_, caches, draft_caches,
-        &accepted_guess_token_count, &verified_guess_token_count);
+  // A failed refresh leaves reuse empty, so the next one starts over.
+  RefreshReuse held;
+  std::optional<RefreshPrompt> refresh;
+  if (reuse != nullptr) {
+    held = std::exchange(*reuse, RefreshReuse());
+    refresh = BuildRefreshPrompt(samples, options, uses_draft, held);
+    reused_audio_token_count = refresh->reused_row_count;
+    reused_prompt_token_count = refresh->reused_token_count;
   } else {
-    // A failed refresh leaves reuse empty, so the next one starts over.
-    RefreshReuse held;
-    std::optional<RefreshPrompt> refresh;
-    if (reuse != nullptr) {
-      held = std::exchange(*reuse, RefreshReuse());
-      refresh = BuildRefreshPrompt(samples, options, uses_draft, held);
-      reused_audio_token_count = refresh->reused_row_count;
-      reused_prompt_token_count = refresh->reused_token_count;
+    held.caches = model_.NewCaches();
+    held.draft_caches =
+        uses_draft ? draft_->NewCaches() : std::vector<KVCache>();
+  }
+  std::vector<KVCache> &caches = held.caches;
+  const mx::array embeddings = refresh.has_value()
+                                   ? refresh->embeddings
+                                   : BuildPrompt(samples, options).embeddings;
+  if (uses_draft) {
+    draft_statistics = draft_->Decode(
+        model_.decoder(), embeddings, guessed_ids, max_new_tokens, 0, commit,
+        cancel, caches, held.draft_caches, &accepted_guess_token_count,
+        &verified_guess_token_count);
+  } else {
+    // A penalty would have to apply to the guesses' logits too.
+    const int guessed_count = options.repetition_penalty == 1.0f
+                                  ? static_cast<int>(guessed_ids.size())
+                                  : 0;
+    verified_guess_token_count = guessed_count;
+    std::optional<mx::array> next_token;
+    bool finished = false;
+    if (guessed_count == 0) {
+      next_token = mx::argmax(model_.Decode(embeddings, caches));
     } else {
-      held.caches = model_.NewCaches();
-    }
-    std::vector<KVCache> &caches = held.caches;
-    const mx::array embeddings = refresh.has_value()
-                                     ? refresh->embeddings
-                                     : BuildPrompt(samples, options).embeddings;
-    if (uses_draft) {
-      draft_statistics = draft_->Decode(
-          model_.decoder(), embeddings, guessed_ids, max_new_tokens, 0, commit,
-          cancel, draft_policy_, caches, held.draft_caches,
-          &accepted_guess_token_count, &verified_guess_token_count);
-    } else {
-      // A penalty would have to apply to the guesses' logits too.
-      const int guessed_count = options.repetition_penalty == 1.0f
-                                    ? static_cast<int>(guessed_ids.size())
-                                    : 0;
-      verified_guess_token_count = guessed_count;
-      std::optional<mx::array> next_token;
-      bool finished = false;
-      if (guessed_count == 0) {
-        next_token = mx::argmax(model_.Decode(embeddings, caches));
-      } else {
-        // Note (XXXXRT666): the guesses ride in the prompt's pass; the logits
-        // of the prompt's last position and of each guess check them.
-        const mx::array hidden_states = model_.decoder().Forward(
-            mx::concatenate({embeddings, model_.EmbedTokens(mx::array(
-                                             guessed_ids.data(),
-                                             {1, guessed_count}, mx::int32))},
-                            1),
-            caches);
-        const int length = hidden_states.shape(1);
-        const mx::array predicted =
-            mx::argmax(model_.decoder().Logits(mx::slice(
-                           hidden_states, {0, length - guessed_count - 1, 0},
-                           {1, length, hidden_states.shape(2)})),
-                       -1);
-        mx::eval(predicted);
-        const uint32_t *predicted_ids = predicted.data<uint32_t>();
-        int accepted_count = 0;
-        while (!finished && accepted_count < guessed_count &&
-               static_cast<int>(predicted_ids[accepted_count]) ==
-                   guessed_ids[accepted_count]) {
-          finished = commit(guessed_ids[accepted_count]);
-          ++accepted_count;
-        }
-        accepted_guess_token_count = accepted_count;
-        for (KVCache &cache : caches) {
-          cache.Trim(guessed_count - accepted_count);
-        }
-        next_token = mx::reshape(
-            mx::slice(predicted, {accepted_count}, {accepted_count + 1}), {});
+      // Note (XXXXRT666): the guesses ride in the prompt's pass; the logits
+      // of the prompt's last position and of each guess check them.
+      const mx::array hidden_states = model_.decoder().Forward(
+          mx::concatenate({embeddings, model_.EmbedTokens(mx::array(
+                                           guessed_ids.data(),
+                                           {1, guessed_count}, mx::int32))},
+                          1),
+          caches);
+      const int length = hidden_states.shape(1);
+      const mx::array predicted =
+          mx::argmax(model_.decoder().Logits(mx::slice(
+                         hidden_states, {0, length - guessed_count - 1, 0},
+                         {1, length, hidden_states.shape(2)})),
+                     -1);
+      mx::eval(predicted);
+      const uint32_t *predicted_ids = predicted.data<uint32_t>();
+      int accepted_count = 0;
+      while (!finished && accepted_count < guessed_count &&
+             static_cast<int>(predicted_ids[accepted_count]) ==
+                 guessed_ids[accepted_count]) {
+        finished = commit(guessed_ids[accepted_count]);
+        ++accepted_count;
       }
-      mx::async_eval({*next_token});
-      if (!finished) {
-        model_.decoder().DecodePlain(
-            *next_token, caches, options.repetition_penalty, commit, cancel);
-      } else {
-      }
-    }
-    if (refresh.has_value()) {
+      accepted_guess_token_count = accepted_count;
       for (KVCache &cache : caches) {
-        cache.Trim(cache.offset() - refresh->kept_length);
+        cache.Trim(guessed_count - accepted_count);
       }
-      for (KVCache &cache : held.draft_caches) {
-        cache.Trim(cache.offset() - refresh->kept_length);
-      }
-      *reuse = std::move(held);
+      next_token = mx::reshape(
+          mx::slice(predicted, {accepted_count}, {accepted_count + 1}), {});
+    }
+    mx::async_eval({*next_token});
+    if (!finished) {
+      model_.decoder().DecodePlain(*next_token, caches,
+                                   options.repetition_penalty, commit, cancel);
     } else {
     }
+  }
+  if (refresh.has_value()) {
+    TrimTo(held, refresh->kept_length);
+    *reuse = std::move(held);
+  } else {
   }
   TranscriptionResult result =
       FinishedResult(output_ids, options, finish_reason, stopped_on_token_loop,
@@ -704,9 +685,7 @@ TranscriptionResult Qwen3ASRTranscriber::FinishedResult(
           static_cast<int>(output_ids.size()) - (ended_on_stop ? 1 : 0),
           finish_reason,
           {},
-          draft_statistics.verify_round_count,
-          draft_statistics.proposed_token_count,
-          draft_statistics.accepted_token_count};
+          draft_statistics};
 }
 
 struct Qwen3ASRTranscriber::BatchRow {

@@ -174,6 +174,8 @@ DraftOptions::Flags() {
        [this](const std::string &value) {
          quantization_bits = std::stoi(value);
        }},
+      {"--draft-policy",
+       [this](const std::string &value) { policy = ParseDraftPolicy(value); }},
   };
 }
 
@@ -190,9 +192,10 @@ void DraftOptions::Check() const {
 DFlashDraft::DFlashDraft(const DraftOptions &options,
                          const Qwen3DecoderConfig &target)
     : DFlashDraft(CheckedDraft(options.directory, target),
-                  options.quantization_bits) {}
+                  options.quantization_bits, options.policy) {}
 
-DFlashDraft::DFlashDraft(LoadedDraft draft, int quantization_bits)
+DFlashDraft::DFlashDraft(LoadedDraft draft, int quantization_bits,
+                         DraftPolicy policy)
     : checkpoint_(omni_common::QuantizedCheckpoint(
           std::move(draft.weights), nlohmann::json::object(),
           kQuantizationGroupSize,
@@ -205,7 +208,8 @@ DFlashDraft::DFlashDraft(LoadedDraft draft, int quantization_bits)
       aux_layers_(draft.config.at("aux_hidden_state_layer_ids")
                       .get<std::vector<int>>()),
       block_size_(draft.config.at("block_size").get<int>()),
-      mask_token_id_(draft.config.at("mask_token_id").get<int>()) {}
+      mask_token_id_(draft.config.at("mask_token_id").get<int>()),
+      policy_(policy) {}
 
 // note (wilsonzheng0327): the draft's trained sliding window is not enforced:
 // on a 194 s recording a 1.7B draft trained with a 2,048 window accepts 3.8
@@ -264,12 +268,11 @@ DraftStatistics DFlashDraft::Decode(const Qwen3Decoder &target,
                                     const mx::array &embeddings,
                                     int max_new_tokens, int prefill_step_tokens,
                                     const std::function<bool(int)> &commit,
-                                    const std::atomic<bool> &cancel,
-                                    DraftPolicy policy) const {
+                                    const std::atomic<bool> &cancel) const {
   std::vector<KVCache> caches = target.NewCaches();
   std::vector<KVCache> draft_caches = decoder_.NewCaches();
   return Decode(target, embeddings, {}, max_new_tokens, prefill_step_tokens,
-                commit, cancel, policy, caches, draft_caches);
+                commit, cancel, caches, draft_caches);
 }
 
 void DFlashDraft::Prefill(const Qwen3Decoder &target,
@@ -292,12 +295,13 @@ DraftStatistics DFlashDraft::Decode(
     const Qwen3Decoder &target, const mx::array &embeddings,
     const std::vector<int> &guessed_ids, int max_new_tokens,
     int prefill_step_tokens, const std::function<bool(int)> &commit,
-    const std::atomic<bool> &cancel, DraftPolicy policy,
-    std::vector<KVCache> &caches, std::vector<KVCache> &draft_caches,
-    int *accepted_guess_count, int *verified_guess_count) const {
+    const std::atomic<bool> &cancel, std::vector<KVCache> &caches,
+    std::vector<KVCache> &draft_caches, int *accepted_guess_count,
+    int *verified_guess_count) const {
   if (accepted_guess_count != nullptr) {
     *accepted_guess_count = 0;
   }
+  const int entry_offset = caches[0].offset();
   std::vector<mx::array> aux_hidden_states;
   int processed = 0;
   while (prefill_step_tokens > 0 && embeddings.shape(1) - processed > 1) {
@@ -341,6 +345,21 @@ DraftStatistics DFlashDraft::Decode(
   int anchor_id;
   // The tokens committed so far, to realign the guesses on.
   std::vector<int> committed_ids;
+  // note (wilsonzheng0327): both caches hold the prompt and every committed
+  // token but the last; a miscounted trim need not show in the outputs.
+  const auto check_alignment = [&]() {
+    const int expected_offset =
+        entry_offset + embeddings.shape(1) + committed_token_count - 1;
+    if (caches[0].offset() != expected_offset ||
+        draft_caches[0].offset() != expected_offset) {
+      throw std::runtime_error("DFlash caches out of step: the target's at " +
+                               std::to_string(caches[0].offset()) +
+                               ", the draft's at " +
+                               std::to_string(draft_caches[0].offset()) +
+                               ", expected " + std::to_string(expected_offset));
+    } else {
+    }
+  };
   {
     mx::array prompt =
         mx::slice(embeddings, {0, processed, 0}, embeddings.shape());
@@ -393,6 +412,7 @@ DraftStatistics DFlashDraft::Decode(
     finished = commit(anchor_id);
     ++committed_token_count;
     committed_ids.push_back(anchor_id);
+    check_alignment();
   } else {
   }
   DraftBackoff backoff(plain_seconds_per_token_);
@@ -480,9 +500,10 @@ DraftStatistics DFlashDraft::Decode(
       cache.Trim(verify_count - 1 - accepted_count);
     }
     AppendContext(aux_hidden_states, accepted_count + 1, draft_caches);
+    check_alignment();
     // The backoff weighs the draft's rounds against plain decoding; a round
     // of guesses says nothing about the draft.
-    if (policy == DraftPolicy::kFixed || finished || from_guesses) {
+    if (policy_ == DraftPolicy::kFixed || finished || from_guesses) {
       continue;
     } else {
     }
@@ -568,6 +589,7 @@ DraftStatistics DFlashDraft::Decode(
       for (const auto &captured : probe_hidden_states) {
         AppendContext(captured, 1, draft_caches);
       }
+      check_alignment();
     }
   }
   return statistics;

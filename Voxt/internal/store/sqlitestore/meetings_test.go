@@ -153,6 +153,12 @@ func TestMeetingsUpdateSegmentTextsAtomic(t *testing.T) {
 	if segs[0].Text != "fixed one" || segs[1].Text != "fixed two" {
 		t.Fatalf("a good batch did not land: %+v", segs)
 	}
+	if err := m.UpdateSegmentTexts(ctx, mt.Seq, map[int]string{0: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if _, segs, _ = m.Meeting(ctx, "m-atomic"); len(segs) != 1 || segs[0].Text != "fixed two" {
+		t.Fatalf("an empty text did not remove its line: %+v", segs)
+	}
 }
 
 func TestMeetingsUnfinishedAndExpiredAudio(t *testing.T) {
