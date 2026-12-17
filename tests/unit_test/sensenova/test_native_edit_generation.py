@@ -372,6 +372,22 @@ def test_prefix_estimate_covers_allocated_caches(
     )
 
 
+def test_edit_prefix_estimate_ignores_offload_placeholders() -> None:
+    """Unloaded decoder layers still need their full KV caches during editing."""
+    model = tiny_sensenova_model(num_hidden_layers=3)
+    required_bytes = estimate_it2i_prefix_memory_bytes(
+        model, [64, 64], (2048, 2048), [(32, 32)]
+    )
+    for layer in model.language_model.model.layers[1:]:
+        for projection in (layer.self_attn.k_proj, layer.self_attn.v_proj):
+            projection.weight.data = projection.weight.new_empty(1)
+
+    assert (
+        estimate_it2i_prefix_memory_bytes(model, [64, 64], (2048, 2048), [(32, 32)])
+        == required_bytes
+    )
+
+
 def test_prefix_attention_is_budgeted_sequentially(
     edit_model_and_tokenizer: tuple[NEOChatModel, PreTrainedTokenizerFast],
 ) -> None:

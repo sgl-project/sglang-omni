@@ -311,8 +311,9 @@ class Qwen3MLP(nn.Module):
             packed = torch.cat(
                 [self.gate_proj.weight, self.up_proj.weight], dim=0
             ).contiguous()
-            self.gate_proj.weight.set_(packed[: self.intermediate_size])
-            self.up_proj.weight.set_(packed[self.intermediate_size :])
+            local_intermediate_size = self.gate_proj.weight.shape[0]
+            self.gate_proj.weight.set_(packed[:local_intermediate_size])
+            self.up_proj.weight.set_(packed[local_intermediate_size:])
         self._npu_gate_up_weight = packed
         return packed
 

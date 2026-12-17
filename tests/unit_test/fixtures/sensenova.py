@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -87,3 +88,16 @@ def mock_cpu_device_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(torch.cpu, "memory_reserved", lambda device: 0, raising=False)
     monkeypatch.setattr(torch.cpu, "memory_allocated", lambda device: 0, raising=False)
+
+
+def single_device_server_args() -> SimpleNamespace:
+    """Server arguments for a one-device launch that sets no option explicitly."""
+    return SimpleNamespace(
+        num_gpus=1,
+        tp_size=1,
+        dp_size=1,
+        sp_degree=1,
+        enable_torch_compile=False,
+        lora_path=None,
+        is_arg_explicitly_set=lambda option: False,
+    )

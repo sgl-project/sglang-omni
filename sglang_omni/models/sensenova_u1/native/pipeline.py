@@ -7,6 +7,7 @@ import os
 
 import torch
 from sglang.multimodal_gen import envs
+from sglang.multimodal_gen.runtime.distributed import get_tp_group
 from sglang.multimodal_gen.runtime.pipelines_core.composed_pipeline_base import (
     ComposedPipelineBase,
 )
@@ -66,6 +67,7 @@ class SenseNovaU1Pipeline(ComposedPipelineBase):
             SenseNovaU1GenerationStage(
                 model=self.get_module("model"),
                 tokenizer=self.get_module("tokenizer"),
+                tp_group=get_tp_group() if server_args.tp_size > 1 else None,
             ),
             "sensenova_u1_generation_stage",
         )
