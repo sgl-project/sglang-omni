@@ -30,7 +30,12 @@ from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
 )
 
 from sglang_omni.config.manager import ConfigManager, resolve_config_cls_for_model_path
-from sglang_omni.config.runtime import resolve_stage_factory_args
+from sglang_omni.config.runtime import (
+    merge_stage_factory_kwargs,
+    resolve_stage_factory_args,
+    resolve_stage_factory_kwargs,
+    resolve_stage_typed_kwargs,
+)
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.index_echo_s2st.config import IndexEchoS2STPipelineConfig
 from sglang_omni.models.index_echo_s2tt.config import IndexEchoS2TTPipelineConfig
@@ -224,7 +229,10 @@ def test_index_kv_pool_defaults_yield_to_engine_budget(
             {f"{name}.engine.{key}": value for key, value in settings.items()}
         )
         stage = config.stage_named(name)
-        return resolve_stage_factory_args(stage, config)["server_args_overrides"]
+        return merge_stage_factory_kwargs(
+            resolve_stage_factory_kwargs(stage, config),
+            resolve_stage_typed_kwargs(stage),
+        )["server_args_overrides"]
 
     assert overrides()["max_total_tokens"] == default
     assert overrides(max_total_tokens=8192)["max_total_tokens"] == 8192
