@@ -29,7 +29,6 @@ from sglang_omni.models.avtr.liveportrait import (
 from sglang_omni.models.avtr.modnet import Modnet
 from sglang_omni.models.avtr.motion import (
     AUDIO_DIM,
-    CHUNK_FRAMES,
     KEYPOINT_CONDITION_FEATURES,
     MOTION_FEATURES,
     PAST_FRAMES,
@@ -42,6 +41,7 @@ from sglang_omni.models.avtr.node import (
     AVATAR_FILE,
     AVTR_REPO,
     AVTR_REVISION,
+    CHUNK_FRAMES,
     CHUNK_MS,
     CONTEXT_SAMPLES,
     DITTO_REPO,

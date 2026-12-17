@@ -11,8 +11,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from sglang_omni.models.avtr.node import CHUNK_FRAMES
+
 MOTION_FEATURES = 42
-CHUNK_FRAMES = 5
 PAST_FRAMES = 75
 FUTURE_FRAMES = 5
 AUDIO_FRAMES = PAST_FRAMES + CHUNK_FRAMES + FUTURE_FRAMES
@@ -539,7 +540,6 @@ __all__ = [
     "AUDIO_DIM",
     "AUDIO_FRAMES",
     "AvtrMotionModel",
-    "CHUNK_FRAMES",
     "KEYPOINT_CONDITION_FEATURES",
     "MOTION_FEATURES",
     "PAST_FRAMES",
