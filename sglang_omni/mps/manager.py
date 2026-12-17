@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ownership-based lifecycle for one shared per-GPU CUDA MPS daemon.
 
-The manager has no lifecycle state of its own. A successful :meth:`acquire`
-returns the only cleanup authority, an :class:`MpsLease`; every later operation
+The manager has no lifecycle state of its own. A successful acquire
+returns the only cleanup authority, an MpsLease; every later operation
 requires that token. Existing state is joined only when the native daemon
 identity is provable and every published owner lease is held. Anything
 ambiguous is preserved for an operator instead of being repaired in place.
@@ -21,7 +21,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from sglang_omni.mps.state import MpsGpuPaths, state_root_lock, validate_control_socket
+from sglang_omni.mps.state import (
+    PRIVILEGED_SOCKET_NAME,
+    MpsGpuPaths,
+    state_root_lock,
+    validate_control_socket,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +72,7 @@ class MpsLease:
 
 
 class MpsControlClient(Protocol):
-    """Strict domain I/O used by :class:`MpsManager`."""
+    """Strict domain I/O used by MpsManager."""
 
     def start_daemon(self, pipe_dir: Path, log_dir: Path, gpu_uuid: str) -> None: ...
 
@@ -93,6 +98,18 @@ class ExistingState:
     owner_statuses: dict[int, str] = field(default_factory=dict)
     clients: set[MpsClientRef] | None = None
     errors: list[str] = field(default_factory=list)
+
+    @property
+    def joinable(self) -> bool:
+        """A daemon of proven identity that answers, with every published owner lease held and active."""
+        return (
+            not self.errors
+            and self.daemon_pid is not None
+            and self.clients is not None
+            and bool(self.owners)
+            and all(self.owners.values())
+            and set(self.owner_statuses.values()) == {_OWNER_ACTIVE}
+        )
 
 
 @dataclass
@@ -120,7 +137,7 @@ class MpsManager:
             )
         else:
             pass
-        validate_control_socket(self.paths.control_socket)
+        validate_control_socket(self.paths.pipe_dir / PRIVILEGED_SOCKET_NAME)
         try:
             with state_root_lock(self.paths.state_root, f".lock-{self.gpu_uuid}"):
                 if not self.paths.state_dir.exists():
@@ -204,14 +221,7 @@ class MpsManager:
 
     def join_locked(self, client_tokens: dict[str, str]) -> MpsLease:
         state = self.inspect_existing_state()
-        if (
-            not state.errors
-            and state.daemon_pid is not None
-            and state.clients is not None
-            and state.owners
-            and all(state.owners.values())
-            and set(state.owner_statuses.values()) == {_OWNER_ACTIVE}
-        ):
+        if state.joinable:
             owner_fd = self.publish_owner()
             logger.info(
                 "Joining shared MPS daemon pid %d on %s (owners: %s)",
@@ -501,7 +511,7 @@ class MpsManager:
         return targets
 
     def probe(self, lease: MpsLease) -> str | None:
-        """Return the first failed health proof, or ``None`` when healthy."""
+        """Return the first failed health proof, or None when healthy."""
 
         self.require_live_lease(lease)
         try:
@@ -528,7 +538,7 @@ class MpsManager:
     ) -> None:
         """Release one lease, quitting only as the last owner.
 
-        ``clients_could_have_attached`` may be false only for an acquisition
+        clients_could_have_attached may be false only for an acquisition
         rollback that finishes before any managed process can receive this
         manager's environment.
         """

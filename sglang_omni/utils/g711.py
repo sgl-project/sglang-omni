@@ -32,7 +32,7 @@ _ALAW_CONTENT_TYPES = frozenset({"audio/pcma"})
 _GENERIC_CONTENT_TYPES = frozenset({"", "application/octet-stream", "audio/*"})
 
 # Extensions for headerless G.711: .ul/.al are what ffmpeg and sox use
-# (`ffmpeg -h demuxer=mulaw`), .ulaw/.alaw are Asterisk's recording formats:
+# (ffmpeg -h demuxer=mulaw), .ulaw/.alaw are Asterisk's recording formats:
 # https://docs.asterisk.org/Getting-Started/Installing-Asterisk/Installing-Asterisk-From-Source/Exploring-Sound-Prompts/
 _MULAW_EXTENSIONS = frozenset({".ulaw", ".ul"})
 _ALAW_EXTENSIONS = frozenset({".alaw", ".al"})

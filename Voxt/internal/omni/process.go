@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -74,9 +73,11 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	}
 	args = append(args, spec.launchArgs(cacheLimit)...)
 	if draft != "" {
-		// 8-bit: the same transcripts as bf16 on the eval set, faster and smaller
-		// (#3874); the flag came with --draft-model-path (#3285).
-		args = append(args, "--draft-model-path", draft, "--draft-bits", "8")
+		args = append(args, "--draft-model-path", draft)
+		if spec.Kind == kindQwen3ASR {
+			// Qwen3-ASR's 8-bit drafts matched bf16 on the eval set (#3874).
+			args = append(args, "--draft-bits", "8")
+		}
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Env = append(serverEnv(os.Environ()), cfg.Env...)
@@ -195,7 +196,7 @@ func (p *process) stop() {
 	if p.wait(shutdownGrace) {
 		return
 	}
-	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	_ = p.cmd.Process.Signal(terminateSignal)
 	if p.wait(terminateGrace) {
 		return
 	}

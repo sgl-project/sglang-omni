@@ -2,13 +2,17 @@ package uitext
 
 import (
 	"errors"
+	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 func TestHotkeyText(t *testing.T) {
-	for keys, want := range map[string]string{
+	cases := map[string]string{
 		"Fn":                   "fn",
 		"Fn+Shift":             "fn ⇧",
 		"RightCommand":         "Right ⌘",
@@ -27,10 +31,34 @@ func TestHotkeyText(t *testing.T) {
 		"Mouse3":               "Middle mouse button",
 		"Option+Mouse4":        "⌥ Mouse button 4",
 		"bogus":                "bogus",
-	} {
+	}
+	if runtime.GOOS == "windows" {
+		for keys, want := range map[string]string{
+			"Fn+Shift": "fn Shift", "RightCommand": "Right Win", "RightOption": "Right Alt",
+			"Control+Command+V": "Ctrl Win V", "Control+Option+Space": "Ctrl Alt Space", "Option+Space": "Alt Space",
+			"Control+Delete": "Ctrl Delete", "Option+Tab": "Alt Tab", "Control+RightOption": "Ctrl Right Alt",
+			"Option+Shift": "Alt Shift", "Option+Mouse4": "Alt Mouse button 4",
+		} {
+			cases[keys] = want
+		}
+	}
+	for keys, want := range cases {
 		if got := HotkeyText(keys); got != want {
 			t.Errorf("HotkeyText(%q) = %q, want %q", keys, got, want)
 		}
+	}
+}
+
+func TestHotkeyTextExplicitLocale(t *testing.T) {
+	previous := i18n.Locale()
+	i18n.SetLocale("en")
+	t.Cleanup(func() { i18n.SetLocale(previous) })
+	want := "⌃删除"
+	if runtime.GOOS == "windows" {
+		want = "Ctrl 删除"
+	}
+	if got := HotkeyTextFor(i18n.NewTranslator("zh-Hans"), "Control+Delete"); got != want {
+		t.Fatalf("HotkeyTextFor = %q, want %q", got, want)
 	}
 }
 
@@ -43,22 +71,69 @@ func TestParseErrorText(t *testing.T) {
 		"Option+K": "",
 	} {
 		_, err := hotkey.Parse(keys)
-		if got := ParseErrorText(err); got != want {
+		if got := ParseErrorTextFor(i18n.CurrentTranslator(), err); got != want {
 			t.Errorf("%q: %q, want %q", keys, got, want)
 		}
 	}
-	if ParseErrorText(errors.New("x")) == "" {
+	if ParseErrorTextFor(i18n.CurrentTranslator(), errors.New("x")) == "" {
 		t.Error("unknown error has no text")
 	}
 }
 
 func TestHotkeyGlyphs(t *testing.T) {
-	for keys, want := range map[string]string{
+	cases := map[string]string{
 		"Fn": "fn", "Fn+Shift": "fn ⇧", "Fn+Control": "fn ⌃", "Control+Command+V": "⌃⌘V",
 		"RightCommand": "Right ⌘", "RightOption+Shift": "Right ⌥ ⇧", "Option+Space": "⌥Space", "": "—", "Command+Shift+k": "⇧⌘K",
-	} {
+	}
+	if runtime.GOOS == "windows" {
+		for keys, want := range map[string]string{
+			"Fn+Shift": "fn Shift", "Fn+Control": "fn Ctrl", "Control+Command+V": "Ctrl Win V",
+			"RightCommand": "Right Win", "RightOption+Shift": "Right Alt Shift", "Option+Space": "Alt Space", "Command+Shift+k": "Shift Win K",
+		} {
+			cases[keys] = want
+		}
+	}
+	for keys, want := range cases {
 		if got := HotkeyGlyphs(keys); got != want {
 			t.Errorf("%q → %q, want %q", keys, got, want)
 		}
+	}
+}
+
+func TestShortcutTextExplicitLocale(t *testing.T) {
+	previousLocale := i18n.Locale()
+	i18n.SetLocale("en")
+	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
+	translator := i18n.NewTranslator("zh-Hans")
+	want := "右 ⌥ 空格"
+	if runtime.GOOS == "windows" {
+		want = "右 Alt 空格"
+	}
+	if got := HotkeyTextFor(translator, "RightOption+Space"); got != want {
+		t.Errorf("HotkeyTextFor = %q, want %q", got, want)
+	}
+	if got := keyGlyphFor(translator, "Space"); got != "空格" {
+		t.Errorf("keyGlyphFor = %q", got)
+	}
+	if got := TriggerTextFor(translator, settings.TriggerDouble); got != "双击" {
+		t.Errorf("TriggerTextFor = %q", got)
+	}
+	if got := FeatureTitleFor(translator, hotkey.Translate); got != "翻译" {
+		t.Errorf("FeatureTitleFor = %q", got)
+	}
+	features := settings.Defaults().Features
+	features.Transcribe.Hotkeys = []settings.Hotkey{
+		{Keys: "RightOption", Trigger: settings.TriggerTap},
+		{Keys: "RightOption", Trigger: settings.TriggerTap},
+	}
+	if got := HotkeyProblemsFor(translator, features, hotkey.Transcribe)[1]; len(got) != 1 || got[0] != "和快捷键 1 的按键相同。" {
+		t.Errorf("HotkeyProblemsFor = %q", got)
+	}
+	features.SessionsOn = true
+	features.Sessions[0] = settings.Hotkey{Keys: "Control+Option+4", Trigger: settings.TriggerTap}
+	features.Sessions[1] = features.Sessions[0]
+	conflict := "切换到会话 2 用了相同的按键和触发方式，两者只有一个会生效。"
+	if got := HotkeyProblemsFor(translator, features, hotkey.Session1)[0]; !slices.Contains(got, conflict) {
+		t.Errorf("session conflict = %q, want %q", got, conflict)
 	}
 }

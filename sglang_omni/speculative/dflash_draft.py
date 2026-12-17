@@ -3,17 +3,18 @@
 
 SGLang's draft borrows the target head. A speculators checkpoint trains over a subset of
 the target vocabulary instead, so proposals go through its head and its token mapping.
+A speculators DFlash2 checkpoint keeps the full vocabulary and borrows the target head,
+so it loads as SGLang's own DFlash2 draft and runs under SGLang's worker.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from tempfile import TemporaryDirectory
 
 import torch
-from huggingface_hub import snapshot_download
 from sglang.srt.environ import envs
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.models.dflash import DFlashDraftModel
@@ -22,7 +23,13 @@ from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 from torch import nn
 from transformers import Qwen3Config
 
+from sglang_omni.speculative.draft_checkpoint import (
+    resolve_draft_directory,
+    write_draft_checkpoint,
+)
+
 DRAFT_ARCHITECTURE = "ReducedVocabularyDFlashDraftModel"
+SELECTOR_DRAFT_ARCHITECTURE = "DFlash2DraftModel"
 
 
 def materialize_draft_checkpoint(
@@ -31,21 +38,21 @@ def materialize_draft_checkpoint(
     *,
     allow_non_causal: bool = False,
 ) -> TemporaryDirectory[str]:
-    """Write a loadable copy of a speculators-format DFlash draft.
+    """Write a loadable copy of a speculators-format DFlash or DFlash2 draft.
 
-    The copy has a flat qwen3 config that names the reduced-vocabulary draft class and
+    The copy has a flat qwen3 config that names the draft class (the reduced-vocabulary
+    one, or SGLang's DFlash2 draft with its convolutions and candidate selector) and
     links the original weights. Non-causal windows require the caller's opt-in.
     The caller releases it once the engine has loaded.
     """
-    source_dir = (
-        draft_model_path
-        if os.path.isdir(draft_model_path)
-        else snapshot_download(draft_model_path, revision=revision)
-    )
+    source_dir = resolve_draft_directory(draft_model_path, revision)
     with open(os.path.join(source_dir, "config.json")) as config_file:
         source_config = json.load(config_file)
-    if source_config.get("speculators_model_type") != "dflash":
-        raise ValueError(f"{draft_model_path} is not a speculators DFlash checkpoint")
+    model_type = source_config.get("speculators_model_type")
+    if model_type not in ("dflash", "dflash2"):
+        raise ValueError(
+            f"{draft_model_path} is not a speculators DFlash or DFlash2 checkpoint"
+        )
     elif source_config.get("sample_from_anchor", False):
         raise ValueError(f"{draft_model_path} samples from the anchor token")
     elif source_config["sliding_window_non_causal"] and not allow_non_causal:
@@ -75,18 +82,88 @@ def materialize_draft_checkpoint(
         draft_config["is_causal"] = False
     else:
         pass
-    draft_checkpoint = TemporaryDirectory(prefix="dflash-draft-")
-    with open(os.path.join(draft_checkpoint.name, "config.json"), "w") as config_file:
-        json.dump(draft_config, config_file, indent=2)
-    for file_name in os.listdir(source_dir):
-        if ".safetensors" in file_name:
-            os.symlink(
-                os.path.realpath(os.path.join(source_dir, file_name)),
-                os.path.join(draft_checkpoint.name, file_name),
-            )
-        else:
-            pass
-    return draft_checkpoint
+    if model_type == "dflash2":
+        # The selector draft proposes through the target head over the full vocabulary.
+        draft_config["architectures"] = [SELECTOR_DRAFT_ARCHITECTURE]
+        draft_config.pop("draft_vocab_size")
+        for key in (
+            "conv_kernel_size",
+            "conv_group_size",
+            "selector_rank",
+            "selector_top_k",
+        ):
+            draft_config["dflash_config"][key] = source_config[key]
+    else:
+        pass
+    return write_draft_checkpoint(
+        source_dir,
+        draft_config,
+        [
+            file_name
+            for file_name in os.listdir(source_dir)
+            if ".safetensors" in file_name
+        ],
+        prefix="dflash-draft-",
+    )
+
+
+def draft_worker_class(draft_checkpoint_dir: str) -> type[DFlashWorkerV2]:
+    """SGLang's worker for a selector draft, else the reduced-vocabulary worker."""
+    with open(os.path.join(draft_checkpoint_dir, "config.json")) as config_file:
+        architectures = json.load(config_file)["architectures"]
+    if architectures == [SELECTOR_DRAFT_ARCHITECTURE]:
+        return DFlashWorkerV2
+    else:
+        return ReducedVocabularyDFlashWorker
+
+
+def prepare_dflash_draft(
+    overrides: dict[str, object], *, allow_non_causal: bool = False
+) -> tuple[TemporaryDirectory[str], type[DFlashWorkerV2]]:
+    """Point the engine at a loadable copy of its DFlash draft, and pick the worker that serves it.
+
+    The caller removes the copy once the engine has loaded.
+    """
+    draft_model_path = overrides.get("speculative_draft_model_path")
+    revision = overrides.get("speculative_draft_model_revision")
+    if not isinstance(draft_model_path, str) or not draft_model_path:
+        raise ValueError(
+            "speculative_algorithm=DFLASH needs speculative_draft_model_path"
+        )
+    elif revision is not None and not isinstance(revision, str):
+        raise ValueError("speculative_draft_model_revision must be a string")
+    else:
+        pass
+    # note (wilsonzheng0327): SGLang reads the draft config while resolving the server args, so the flat copy must exist before that.
+    draft_checkpoint = materialize_draft_checkpoint(
+        draft_model_path, revision, allow_non_causal=allow_non_causal
+    )
+    overrides["speculative_draft_model_path"] = draft_checkpoint.name
+    overrides["speculative_draft_model_revision"] = None
+    return draft_checkpoint, draft_worker_class(draft_checkpoint.name)
+
+
+def dflash_verify_width(
+    overrides: Mapping[str, object], draft_checkpoint_dir: str
+) -> int:
+    """Tokens SGLang verifies per DFlash step."""
+    dflash_block_size = overrides.get("speculative_dflash_block_size")
+    num_draft_tokens = overrides.get("speculative_num_draft_tokens")
+    # note (wilsonzheng0327): SGLang verifies speculative_dflash_block_size tokens per step, else speculative_num_draft_tokens, else the draft's block size.
+    if dflash_block_size is not None:
+        return int(dflash_block_size)
+    elif num_draft_tokens is not None:
+        return int(num_draft_tokens)
+    else:
+        with open(os.path.join(draft_checkpoint_dir, "config.json")) as config_file:
+            return int(json.load(config_file)["dflash_config"]["block_size"])
+
+
+def dflash_speculative_reserve_tokens(
+    overrides: Mapping[str, object], draft_checkpoint_dir: str
+) -> int:
+    """Token slots SGLang reserves past a draft request's committed tokens: two verify widths."""
+    return 2 * dflash_verify_width(overrides, draft_checkpoint_dir)
 
 
 class ReducedVocabularyDFlashDraftModel(DFlashDraftModel):

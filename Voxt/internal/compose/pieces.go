@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 )
 
 // Speech is cleaned up in pieces (docs/eval.md): where whole sentences
@@ -14,13 +16,46 @@ import (
 // piece's answer reaches the overlay sooner and, when it fails, only its
 // piece stays as recognised.
 const (
-	// LongChars: speech longer than this, in characters, is composed in
-	// pieces (as long as each other: 301 characters are two of about 150).
-	LongChars = 300
-	// PieceChars is a piece's most characters, unless one sentence is
+	// LongWords: speech longer than this, in words, is composed in
+	// pieces (as long as each other: 301 words are two of about 150).
+	LongWords = 300
+	// PieceWords is a piece's most words, unless one sentence is
 	// longer and has no clause or space to cut at.
+	PieceWords = 300
+	// PieceChars is the most characters of a block of the live clean-up
+	// (the session's livepolish.go): one piece by any count.
 	PieceChars = 300
 )
+
+// words is text's length as the pieces count it: each character of a
+// script written without spaces (Chinese, Japanese, Korean, Thai…) and
+// of full-width punctuation is a word, and so is a run of letters and
+// digits of any other script ("don't" is one).
+func words(text string) int {
+	n, inWord := 0, false
+	for _, r := range text {
+		switch {
+		case unspaced(r):
+			n, inWord = n+1, false
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r):
+			if !inWord {
+				n++
+			}
+			inWord = true
+		case inWord && (r == '\'' || r == '’'):
+		default:
+			inWord = false
+		}
+	}
+	return n
+}
+
+// unspaced reports a rune of a script written without spaces, or
+// full-width punctuation.
+func unspaced(r rune) bool {
+	return isCJK(r) || unicode.In(r, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar) ||
+		(r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF)
+}
 
 // Piece is a part of a long input: its text and what followed it in the
 // input ("", a space, a line or a paragraph break).
@@ -36,13 +71,15 @@ type Part struct {
 
 // BuildParts composes in as one request or, for Transcribe, one per
 // piece of the speech (LanguagePieces: where the language changes, and
-// over LongChars characters). Translate and Rewrite are one request: a
+// over LongWords words). Translate and Rewrite are one request: a
 // translation has one target language, and in pieces it was no better
 // and slower (docs/eval.md).
-// Every part has the whole input's system prompt and example turn, and
-// its piece as the user message (after the glossary picked from the whole
-// text, when it is there): the parts share their prefix, which the
-// model's prompt cache keeps.
+// Every part has the whole input's system prompt and its piece as the user
+// message (after the glossary picked from the whole text, when it is there):
+// the parts share their prefix, which the model's prompt cache keeps.
+//
+// note (luojiaxuan): with Input.Before, each part's user message opens with
+// the cleaned text before the input (before.go).
 func BuildParts(in Input) ([]Part, error) {
 	out, err := Build(in)
 	if err != nil {
@@ -51,11 +88,16 @@ func BuildParts(in Input) ([]Part, error) {
 	if in.Task != Transcribe {
 		return []Part{{Output: out, Piece: Piece{Text: in.Text}}}, nil
 	}
-	pieces := LanguagePieces(in.Text)
+	most := in.PieceWords
+	if most <= 0 {
+		most = PieceWords
+	}
+	pieces := LanguagePiecesOf(in.Text, most)
 	parts := make([]Part, len(pieces))
 	for i, p := range pieces {
-		o := out
-		o.User = out.withGlossary(UserMessage(p.Text))
+		o, piece := out, in
+		piece.Text = p.Text
+		o.User = out.withGlossary(userMessage(piece))
 		parts[i] = Part{Output: o, Piece: p}
 	}
 	return parts, nil
@@ -102,18 +144,56 @@ var boundaries = []*regexp.Regexp{
 	regexp.MustCompile(`\s+`),
 }
 
-// Pieces cuts text into pieces of at most PieceChars characters when it
-// is longer than LongChars (else one piece): at sentence ends, a piece
+// Pieces cuts text into pieces of at most PieceWords words when it
+// is longer than LongWords (else one piece): at sentence ends, a piece
 // ending at a paragraph once it is half as long as planned, a sentence
 // longer than a piece at its clauses, then its spaces, then anywhere.
 // The pieces are about as long as each other. Joined with their After,
 // they are text, trimmed.
-func Pieces(text string) []Piece {
+func Pieces(text string) []Piece { return PiecesOf(text, PieceWords) }
+
+// PiecesOf is Pieces with pieces of at most most words, cut when the text
+// is longer than one (settings.CleanTuning.PartWords; LongWords and
+// PieceWords are both 300).
+func PiecesOf(text string, most int) []Piece {
 	text = strings.TrimSpace(text)
-	if utf8.RuneCountInString(text) <= LongChars {
+	if words(text) <= most {
 		return []Piece{{Text: text}}
 	}
-	return pack(text, 0)
+	return pack(text, 0, most)
+}
+
+// Head is the start of text of at most most words, cut where Pieces cuts:
+// after the last sentence that fits, else inside the first sentence at a
+// clause, then a space, then anywhere.
+func Head(text string, most int) string {
+	text = strings.TrimSpace(text)
+	if words(text) <= most {
+		return text
+	}
+	return head(text, 0, most)
+}
+
+func head(text string, level, most int) string {
+	var b strings.Builder
+	n := 0
+	for _, u := range units(text, level) {
+		w := words(u.Text)
+		if n+w <= most {
+			b.WriteString(u.Text + u.After)
+			n += w
+			continue
+		}
+		if n == 0 { // the first unit alone is too long: cut it finer
+			if level+1 < len(boundaries) {
+				return head(u.Text, level+1, most)
+			}
+			r := []rune(u.Text)
+			return string(r[:min(most, len(r))])
+		}
+		break
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // LanguagePieces is Pieces, also cut wherever whole sentences change
@@ -121,7 +201,10 @@ func Pieces(text string) []Piece {
 // Chinese, Japanese or Korean apart from runs of other sentences (a
 // Chinese sentence with English words is Chinese; one without letters
 // goes with the run before it), each run cut as Pieces cuts it.
-func LanguagePieces(text string) []Piece {
+func LanguagePieces(text string) []Piece { return LanguagePiecesOf(text, PieceWords) }
+
+// LanguagePiecesOf is LanguagePieces with pieces of at most most words.
+func LanguagePiecesOf(text string, most int) []Piece {
 	text = strings.TrimSpace(text)
 	var runs []Piece
 	runCJK, runLetters := false, false
@@ -140,11 +223,11 @@ func LanguagePieces(text string) []Piece {
 		runCJK, runLetters = cjk, letters
 	}
 	if len(runs) <= 1 {
-		return Pieces(text)
+		return PiecesOf(text, most)
 	}
 	var out []Piece
 	for _, r := range runs {
-		ps := Pieces(r.Text)
+		ps := PiecesOf(r.Text, most)
 		ps[len(ps)-1].After = r.After
 		out = append(out, ps...)
 	}
@@ -163,50 +246,84 @@ func isCJK(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }
 
-// pack cuts text at the boundaries of level and below.
-func pack(text string, level int) []Piece {
-	total := utf8.RuneCountInString(text)
-	n := (total + PieceChars - 1) / PieceChars
-	target := total / n
-	var out []Piece
-	var cur strings.Builder
-	size, after := 0, ""
-	flush := func() {
-		if size > 0 {
-			out = append(out, Piece{Text: cur.String(), After: after})
-		}
-		cur.Reset()
-		size, after = 0, ""
+// Words is text's length in words as the pieces count it (see words).
+func Words(text string) int { return words(text) }
+
+// Batches groups units of these sizes, in order, the way a long text's
+// pieces are grouped: into about ceil(total/most) groups of about the same
+// size, none above most unless one unit alone is. It returns how many
+// units each group has. A meeting's correction groups its lines with it.
+func Batches(sizes []int, most int) []int { return batches(sizes, nil, most) }
+
+// batches is Batches; a unit marked in para ends a paragraph, where a
+// group may end once it is half as long as planned.
+func batches(sizes []int, para []bool, most int) []int {
+	total := 0
+	for _, s := range sizes {
+		total += s
 	}
-	for _, u := range units(text, level) {
-		un := utf8.RuneCountInString(u.Text)
-		if un > PieceChars {
+	most = max(most, 1)
+	target := total / max((total+most-1)/most, 1)
+	var out []int
+	count, size := 0, 0
+	flush := func() {
+		if count > 0 {
+			out = append(out, count)
+		}
+		count, size = 0, 0
+	}
+	for i, un := range sizes {
+		if un > most {
 			flush()
-			var sub []Piece
-			if level+1 < len(boundaries) {
-				sub = pack(u.Text, level+1)
-			} else {
-				sub = hardCut(u.Text)
-			}
-			sub[len(sub)-1].After = u.After
-			out = append(out, sub...)
+			out = append(out, 1)
 			continue
 		}
-		if size > 0 && size+utf8.RuneCountInString(after)+un > PieceChars {
+		if size+un > most {
 			flush()
 		}
-		if size > 0 {
-			cur.WriteString(after)
-			size += utf8.RuneCountInString(after)
-		}
-		cur.WriteString(u.Text)
+		count++
 		size += un
-		after = u.After
-		if size >= target || strings.Contains(after, "\n\n") && size >= target/2 {
+		if size >= target || para != nil && para[i] && size >= target/2 {
 			flush()
 		}
 	}
 	flush()
+	return out
+}
+
+// pack cuts text at the boundaries of level and below, grouping its units
+// with batches; a unit longer than most is cut at the next level.
+func pack(text string, level, most int) []Piece {
+	us := units(text, level)
+	sizes, para := make([]int, len(us)), make([]bool, len(us))
+	for i, u := range us {
+		sizes[i], para[i] = words(u.Text), strings.Contains(u.After, "\n\n")
+	}
+	var out []Piece
+	i := 0
+	for _, k := range batches(sizes, para, most) {
+		group := us[i : i+k]
+		i += k
+		if k == 1 && sizes[i-1] > most {
+			var sub []Piece
+			if level+1 < len(boundaries) {
+				sub = pack(group[0].Text, level+1, most)
+			} else {
+				sub = hardCut(group[0].Text, most)
+			}
+			sub[len(sub)-1].After = group[0].After
+			out = append(out, sub...)
+			continue
+		}
+		var b strings.Builder
+		for j, u := range group {
+			if j > 0 {
+				b.WriteString(group[j-1].After)
+			}
+			b.WriteString(u.Text)
+		}
+		out = append(out, Piece{Text: b.String(), After: group[k-1].After})
+	}
 	if len(out) > 0 {
 		out[len(out)-1].After = ""
 	}
@@ -219,6 +336,9 @@ func units(text string, level int) []Piece {
 	var out []Piece
 	start := 0
 	for _, m := range boundaries[level].FindAllStringIndex(text, -1) {
+		if inMark(text, m[0]) {
+			continue
+		}
 		end := m[1]
 		body := strings.TrimRight(text[start:end], " \t\r\n")
 		if body == "" {
@@ -236,14 +356,32 @@ func units(text string, level int) []Piece {
 	return out
 }
 
-// hardCut cuts text into pieces of equal length, the last resort.
-func hardCut(text string) []Piece {
-	rs := []rune(text)
-	n := (len(rs) + PieceChars - 1) / PieceChars
-	size := (len(rs) + n - 1) / n
+// hardCut cuts text into pieces of equal length, the last resort, never
+// inside a snippet's mark.
+func hardCut(text string, most int) []Piece {
+	var at []int // the byte each rune starts at, and the end
+	for i := range text {
+		at = append(at, i)
+	}
+	runes := len(at)
+	at = append(at, len(text))
+	n := (runes + most - 1) / most
+	size := (runes + n - 1) / n
 	var out []Piece
-	for i := 0; i < len(rs); i += size {
-		out = append(out, Piece{Text: string(rs[i:min(i+size, len(rs))])})
+	for i := 0; i < runes; {
+		j := min(i+size, runes)
+		for j < runes && inMark(text, at[j]) {
+			j++
+		}
+		out = append(out, Piece{Text: text[at[i]:at[j]]})
+		i = j
 	}
 	return out
+}
+
+// inMark says whether byte i of text is inside the mark around a
+// snippet's trigger (snippet.Mark), which a piece must not cut: the
+// model would lose the trigger.
+func inMark(text string, i int) bool {
+	return strings.LastIndex(text[:i], snippet.Open) > strings.LastIndex(text[:i], snippet.Close)
 }

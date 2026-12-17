@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Map an OpenAI /v1/audio/speech request onto a Zonos2State.
 
-Reuses the MOSS input/reference parsers so ``--ref-format references`` payloads
+Reuses the MOSS input/reference parsers so --ref-format references payloads
 work unchanged.
 """
 

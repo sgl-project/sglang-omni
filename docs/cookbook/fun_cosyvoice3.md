@@ -110,7 +110,60 @@ The native server differs from the CUDA server in that:
 
 Measured on an Apple M5 (24 GB, macOS 26.3.1), warm, over 8 utterances (76 s of audio): 0.2 s load, real-time factor 0.33, about 2.4 GB peak MLX memory (3.2 GB with a reference). With the same speech tokens, the legacy Python MLX implementation from [#1964](https://github.com/sgl-project/sglang-omni/pull/1964) takes RTF 0.36 on the same MLX build. Transcribed back with Qwen3-ASR-1.7B-8bit, 16 English corpus sentences give 0.62% WER and 16 Chinese ones 0.97% CER. Against the official ONNX front end, the native one gives identical reference speech tokens on 20 of 20 corpus clips (speaker embedding cosine 0.99999, prompt mel within 7e-4), and with the same seed identical cloned speech tokens; cloned output transcribes at 1.03% WER (English) and 5.83% CER (Chinese, mostly digits and Latin names), the same with either front end. Mac CI checks seven seeded requests' speech tokens (English, Chinese, Chinese with instructions, a `max_new_tokens` cap, the default length limit, an English clone and a cross-lingual clone) against `sglang_omni_mlx/native/ci/model_golden/fun-cosyvoice3-0.5b-2512.json`, and on every chip the mel of two of them vocoded from the recorded tokens, within a tolerance.
 
-For Intel GPUs, follow the [Fun-CosyVoice3 XPU recipe](../other_platforms/installation_xpu.md#fun-cosyvoice3-text-to-speech-single-xpu).
+For Intel GPUs, follow the [Fun-CosyVoice3 XPU recipe](../other_platforms/installation_xpu.md#fun-cosyvoice3-text-to-speech-single-xpu). On Intel XPU the stage also serves its DSpark draft by default; see [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts).
+
+## Intel CPU
+
+On Intel Xeon CPUs, install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md). The CPU requirements manifest has no `fun-cosyvoice3` extra and omits some core dependencies it imports, so install them directly, then install SoX and clone CosyVoice with its Matcha-TTS submodule as in [Prerequisites](#prerequisites):
+
+```bash
+uv pip install conformer==0.3.2 HyperPyYAML==1.2.3 pyworld==0.3.4 "setuptools<80" \
+  wetext==0.0.4 inflect==7.3.1 gdown==5.1.0 wget==3.2 lightning==2.6.5 matplotlib hydra-core x-transformers diffusers==0.37.0 openai-whisper==20250625
+```
+
+Serve with the CPU engine and the DiT eager:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --vocoder.factory.enable_dit_torch_compile false \
+  --port 8000
+```
+
+On CPU the `tts_engine` decodes without graphs or the DSpark draft, and the vocoder runs the padded DiT without Flow graphs or the prefix cache. The compiled DiT also serves correctly on CPU, but its warmup makes the server take about twice as long to start with no measured latency gain, so the command above turns it off. It has been validated on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0.
+
+## Ascend NPU
+
+On Ascend NPU, prepare the software stack and SGLang as described in the
+[Ascend NPU installation guide](../other_platforms/installation_npu.md), then
+install the Fun-CosyVoice3 extra with the repository installer:
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+bash scripts/npu/install_npu.sh --extras fun-cosyvoice3
+```
+
+Install SoX and clone CosyVoice with its Matcha-TTS submodule as in
+[Prerequisites](#prerequisites); the editable install there uses the CUDA
+requirements manifest on Linux, so use the installer above instead.
+
+Then serve with the NPU example configuration:
+
+```bash
+sgl-omni serve \
+  --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --config examples/configs/fun_cosyvoice3_0_5b_npu.yaml \
+  --port 8000
+```
+
+That example keeps the three stages colocated on one card with `attention_backend: ascend` and 16 concurrent requests. It has been validated on Ascend910_9362 with PyTorch 2.10.0, torch_npu 2.10.0.post6, and SGLang 0.5.23.
+
+Two paths differ from CUDA on this platform:
+
+- The DiT backbone stays eager. Inductor's value-range analysis fails while compiling its dynamic shapes, so the backbone cannot be `torch.compile`d here.
+- Decode graphs stay on. The pipeline exports `PER_STREAM_QUEUE=1` before the stage process starts; with a shared host task queue a graph replay can overlap the update that rebinds KV lengths, and a multi-row decode bucket stalls after its first step. Any other value brings that deadlock back, so an override must be paired with `disable_cuda_graph: true`, or with both `cuda_graph_max_bs: 1` and `max_running_requests: 1`. That single-row workaround only covers the queue setting; `TASK_QUEUE_ENABLE=2` or `ASCEND_LAUNCH_BLOCKING=1` still fails capture. Startup rejects NPU decode graphs above one row with any other queue setting instead of hanging after the first batch.
+
+HiFT's F0 branch also runs on the CPU, because Ascend has no float64 kernel; the rest of the vocoder stays on the device.
 
 ## Synthesizing Speech
 
@@ -351,7 +404,18 @@ This result is only demonstrative, since we have further optimization after the 
 
 ### Speculative Decoding
 
-SpeechSpec's DSpark draft [`yuekai/cosyvoice3_llm_dspark`](https://huggingface.co/yuekai/cosyvoice3_llm_dspark) proposes 7 speech tokens per step from three of the LLM's hidden layers, and the LLM verifies them in one forward pass.
+On one CUDA GPU or Intel XPU card, Fun-CosyVoice3 serves with its DSpark draft [`wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark) (Apache-2.0) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `FunAudioLLM/Fun-CosyVoice3-0.5B-2512`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it. Apple Silicon, Ascend NPUs and other platforms serve without the draft, and so does a copy outside the Hugging Face cache. To serve without the draft, add `--tts_engine.engine.disable_speculative_decoding true`:
+
+```bash
+sgl-omni serve \
+  --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --tts_engine.engine.disable_speculative_decoding true \
+  --port 8000
+```
+
+The draft proposes 7 speech tokens per step from three of the LLM's hidden layers, and the LLM verifies them in one forward pass. It has the shape of SpeechSpec's draft [`yuekai/cosyvoice3_llm_dspark`](https://huggingface.co/yuekai/cosyvoice3_llm_dspark), which states no license, and is trained on English and Chinese voice-cloning requests labelled by this server's own sampler.
+
+SpeechSpec's draft still serves by its path, which stays pinned to the revision it was measured on, `0b1b28dbb751bac3b74eea5dcc11e0570c91563b`:
 
 ```bash
 sgl-omni serve \
@@ -361,11 +425,32 @@ sgl-omni serve \
   --port 8000
 ```
 
+Gain over the same server without a draft, on one H200 with SGLang 0.5.23 and the default sampling, streamed, 400 SeedTTS utterances per language, two passes per load, A B B A on fresh servers. Each draft ran on its own GPU of one node against its own server without a draft, with [`examples/configs/fun_cosyvoice3_dspark.yaml`](../../examples/configs/fun_cosyvoice3_dspark.yaml) or the same file naming SpeechSpec's path, and `tts-seedtts-zh` for Chinese. The sweep runs on the one GPU in `CUDA_VISIBLE_DEVICES` and ends every process left on it after each leg, so pick a GPU nothing else uses:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.speculative_sweep \
+  --draft-config examples/configs/fun_cosyvoice3_dspark.yaml \
+  --workload tts-seedtts-en \
+  --output-dir results/fun_cosyvoice3_dspark_en \
+  --repeats 2 --max-samples 400 -- --stream
+```
+
+Each language and draft's `sweep.json` and `summary.md` are in [`evals/2026-11-16_h200`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark/tree/de7228f28739fd63086fbe461b7694cd0ec5be2a/evals/2026-11-16_h200) of the draft's repository:
+
+| Language | Draft | Concurrency 1 | 2 | 4 | 8 | 16 | Accepted per verify |
+|---|---|---:|---:|---:|---:|---:|---:|
+| English | This draft | 1.41x | 1.42x | 1.35x | 1.29x | 1.19x | 2.95 |
+| English | SpeechSpec | 1.15x | 1.14x | 1.13x | 1.11x | 1.08x | 2.21 |
+| Chinese | This draft | 1.54x | 1.51x | 1.43x | 1.36x | 1.22x | 3.10 |
+| Chinese | SpeechSpec | 1.47x | 1.44x | 1.39x | 1.31x | 1.21x | 2.98 |
+
+In its own throughput this draft is 10–25% faster than SpeechSpec's on English and 1–4% on Chinese. In this sweep, first audio p95 is within 5% of no draft from 1 to 16 requests with either draft; with this one it is at most 1.9% higher on English and 4.2% on Chinese. At 16 requests that margin is thin: an [earlier sweep](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark/tree/de7228f28739fd63086fbe461b7694cd0ec5be2a/evals/2026-11-14_h200) with the same command measured 6.0% higher on English with this draft and 5.4% on Chinese with SpeechSpec's, while from 1 to 8 requests neither sweep is more than 1.8% higher with either draft. English WER with this draft is 1.21–1.43% across loads, with one 1.92% pass at 2 requests, against 1.10–1.36% without a draft; Chinese CER is 0.18–0.29% against 0.20–0.27%.
+
 Send `return_spec_tokens_details: true` with a speech request to get its acceptance statistics. Buffered audio adds `X-SGLang-Omni-Spec-Accept-Length`, `X-SGLang-Omni-Spec-Accept-Rate`, `X-SGLang-Omni-Spec-Num-Correct-Drafts`, `X-SGLang-Omni-Spec-Num-Proposed-Drafts` and `X-SGLang-Omni-Spec-Verify-Ct` headers; the SSE `speech.audio.done` event and the raw PCM outcome from `GET /v1/audio/speech/{request_id}` carry `sglext.spec_tokens_details`, which also holds the per-verify histogram. `spec_accept_length` is speech tokens per verify, including the token sampled at prefill, so it can read higher than the scheduler log's `accept len`, which counts only verified tokens. `spec_accept_rate` and `spec_num_proposed_drafts`, and their headers, are left out when no drafts were proposed or the draft width is adaptive.
 
 Verification reproduces CosyVoice3's sampler exactly: temperature, top-k/top-p, the repetition penalty, the minimum-length stop mask and the repetition-aware redraw. The speech tokens therefore follow the same distribution as without the draft. A request's `seed` fixes every draft and verify draw, so a seeded request reproduces its speech tokens while the draft is on; they differ from the tokens the same seed gives without the draft, which samples differently.
 
-LLM speech-token throughput without the vocoder (Seed-TTS zh, 2,020 utterances, one H200 141GB with SGLang 0.5.22, target and draft on FA3, each batch run to completion), with the default sampling and about 3.0 tokens accepted per verify:
+With SpeechSpec's draft, LLM speech-token throughput without the vocoder (Seed-TTS zh, 2,020 utterances, one H200 141GB with SGLang 0.5.22, target and draft on FA3, each batch run to completion), with the default sampling and about 3.0 tokens accepted per verify:
 
 | Batch | Baseline | DSpark | Speedup |
 |---|---|---|---|
@@ -376,7 +461,7 @@ LLM speech-token throughput without the vocoder (Seed-TTS zh, 2,020 utterances, 
 
 With SpeechSpec's benchmark sampling (`temperature 0.8`, `top_p 0.95`, `top_k 15`, `repetition_penalty 1.1`), the speedups are 1.64x, 1.61x, 1.57x and 1.42x.
 
-End-to-end streaming on the same GPU (`benchmark_tts_seedtts --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
+End-to-end streaming on the same GPU (`python -m benchmarks run tts/seedtts-zh --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
 
 | Concurrency | Throughput | RTF mean | TTFC mean | WER (Qwen3-ASR) |
 |---|---|---|---|---|
@@ -534,14 +619,14 @@ Sampling is repetition-aware, as in upstream CosyVoice: a sampled speech token t
 Measure causal streaming with Seed-TTS-Eval against a running server:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
+python -m benchmarks run tts/seedtts-en \
   --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
-  --port 8000 --lang en --max-concurrency 16 \
-  --use-existing-server --generate-only --stream \
+  --concurrency 16 \
+  --stream \
   --output-dir results/fun_cosyvoice3_en
 ```
 
-Use `--lang zh --no-ref-text` for the Chinese cross-lingual split. See
+Use `tts/seedtts-zh --no-ref-text` for the Chinese cross-lingual split. See
 `benchmarks/README.md` for the full workflow.
 
 ## Model Architecture

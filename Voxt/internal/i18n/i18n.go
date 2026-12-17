@@ -8,8 +8,10 @@
 //
 // so wrapping a string never changes the English UI, and missing
 // translations fall back to English. Catalogs are JSON objects
-// {source: translation} embedded from locales/<tag>.json; en.json is empty
-// by design.
+// {source: translation} embedded from locales/<tag>.json, or from every
+// locales/<tag>/*.json merged when the locale is split by area (zh-Hans
+// is, to keep unrelated pull requests from conflicting on one file);
+// en.json is empty by design.
 //
 // TestKeyParity (parity_test.go) scans every non-test .go file for T/N/X
 // calls with literal messages, and fails
@@ -25,11 +27,13 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"runtime"
 	"strings"
 	"sync/atomic"
 )
 
-//go:embed locales/*.json
+//go:embed locales
 var localeFS embed.FS
 
 // catalog is one locale's messages.
@@ -66,21 +70,103 @@ func Locale() string { return current.Load().tag }
 // supported exactly) and returns the tag in use.
 func SetLocale(tag string) string {
 	tag = Match(tag)
-	c := &catalog{tag: tag, messages: map[string]string{}}
-	if data, err := localeFS.ReadFile("locales/" + tag + ".json"); err == nil {
-		if err := json.Unmarshal(data, &c.messages); err != nil {
-			panic("i18n: locales/" + tag + ".json: " + err.Error()) // caught by tests
-		}
-	}
-	c.sources = make(map[string]string, len(c.messages))
-	for k, v := range c.messages {
-		if _, msg, ok := strings.Cut(k, "\x04"); ok { // X's context goes
-			k = msg
-		}
-		c.sources[v] = k
-	}
-	current.Store(c)
+	current.Store(newCatalog(tag))
 	return tag
+}
+
+// Translator reads messages for one explicit locale without changing the
+// process-wide catalog used by views.
+type Translator struct {
+	catalog *catalog
+}
+
+func NewTranslator(tag string) *Translator {
+	return &Translator{catalog: newCatalog(Match(tag))}
+}
+
+func CurrentTranslator() *Translator {
+	return &Translator{catalog: current.Load()}
+}
+
+func (t *Translator) Locale() string {
+	return t.catalog.tag
+}
+
+func (t *Translator) T(msg string, args ...any) string {
+	if translated, ok := t.catalog.messages[msg]; ok && translated != "" {
+		msg = translated
+	}
+	return format(msg, args)
+}
+
+// X translates msg in a context using the translator's locale.
+func (t *Translator) X(context, msg string, args ...any) string {
+	if translated, ok := t.catalog.messages[context+"\x04"+msg]; ok {
+		return format(translated, args)
+	}
+	return format(msg, args)
+}
+
+func (t *Translator) N(n int, one, other string, args ...any) string {
+	msg := other
+	if n == 1 && t.Locale() == "en" {
+		msg = one
+	}
+	if translated, ok := t.catalog.messages[msg]; ok && translated != "" {
+		msg = translated
+	}
+	return format(msg, args)
+}
+
+func newCatalog(tag string) *catalog {
+	messages, err := readMessages(localeFS, tag)
+	if err != nil {
+		panic("i18n: " + err.Error())
+	}
+	c := &catalog{tag: tag, messages: messages}
+	c.sources = make(map[string]string, len(c.messages))
+	for key, translated := range c.messages {
+		if _, msg, ok := strings.Cut(key, "\x04"); ok {
+			key = msg
+		}
+		c.sources[translated] = key
+	}
+	return c
+}
+
+// readMessages merges a locale's catalog in fsys: locales/<tag>.json
+// when it exists, then every locales/<tag>/*.json in name order. A key
+// in two files is an error.
+func readMessages(fsys fs.FS, tag string) (map[string]string, error) {
+	var names []string
+	if _, err := fs.Stat(fsys, "locales/"+tag+".json"); err == nil {
+		names = append(names, "locales/"+tag+".json")
+	}
+	if entries, err := fs.ReadDir(fsys, "locales/"+tag); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+				names = append(names, "locales/"+tag+"/"+e.Name())
+			}
+		}
+	}
+	messages := map[string]string{}
+	for _, name := range names {
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return nil, err
+		}
+		m := map[string]string{}
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for key, translated := range m {
+			if _, dup := messages[key]; dup {
+				return nil, fmt.Errorf("%s: %q is in another catalog file too", name, key)
+			}
+			messages[key] = translated
+		}
+	}
+	return messages, nil
 }
 
 // Match maps a system or user locale ("zh-CN", "zh_Hans_CN", "en-GB") to
@@ -105,6 +191,15 @@ func T(msg string, args ...any) string {
 	return format(lookup(msg), args)
 }
 
+// Platform translates the Windows source on Windows and the macOS source
+// elsewhere. Both sources must be literals, so key parity checks both.
+func Platform(mac, windows string, args ...any) string {
+	if runtime.GOOS == "windows" {
+		return T(windows, args...)
+	}
+	return T(mac, args...)
+}
+
 // X translates msg in a context, for one English text that needs two
 // translations; the catalog key is "context\x04msg" (gettext's convention).
 func X(context, msg string, args ...any) string {
@@ -123,6 +218,31 @@ func N(n int, one, other string, args ...any) string {
 		msg = one
 	}
 	return format(lookup(msg), args)
+}
+
+// PlatformFor is Platform with an explicit translator (view-state
+// builders: no global locale reads).
+func PlatformFor(translator *Translator, mac, windows string, args ...any) string {
+	if runtime.GOOS == "windows" {
+		return translator.T(windows, args...)
+	}
+	return translator.T(mac, args...)
+}
+
+// PlatformNFor is PlatformN with an explicit translator.
+func PlatformNFor(translator *Translator, n int, macOne, macOther, windowsOne, windowsOther string, args ...any) string {
+	if runtime.GOOS == "windows" {
+		return translator.N(n, windowsOne, windowsOther, args...)
+	}
+	return translator.N(n, macOne, macOther, args...)
+}
+
+// PlatformN is N with platform-specific singular and plural sources.
+func PlatformN(n int, macOne, macOther, windowsOne, windowsOther string, args ...any) string {
+	if runtime.GOOS == "windows" {
+		return N(n, windowsOne, windowsOther, args...)
+	}
+	return N(n, macOne, macOther, args...)
 }
 
 // Source is the English source of s, a translation T or X returned in the

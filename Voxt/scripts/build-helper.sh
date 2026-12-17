@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
-# Builds voxtnew-helper (helper/, Swift, release, arm64) on a Mac and
-# stages it where mygo ships it: resources/darwin-arm64/helper/ becomes
+# Builds two binaries from helper/ (Swift, release, arm64) on a Mac:
+#   voxtnew-helper  capture, hotkeys, text in and out
+#   voxtnew-ane     meeting speech on the Neural Engine
+# Stages both where mygo ships them: resources/darwin-arm64/helper/ becomes
 # Voxt.app/Contents/Resources/helper/ (go tool mygo build, mygo dev).
 #
-#   scripts/build-helper.sh              # stage it for the app
-#   scripts/build-helper.sh --out DIR    # build it into DIR instead: a helper
+#   scripts/build-helper.sh              # stage both for the app
+#   scripts/build-helper.sh --out DIR    # build into DIR instead: a helper
 #                                        # outside the app, for VOXTNEW_HELPER
 #   scripts/mac.sh 'scripts/build-helper.sh && go tool mygo build'
 #
 # SWIFT_BUILD_JOBS limits swift build's jobs (scripts/mac-e2e.sh: 2).
+# VOXTNEW_SWIFT_DISABLE_SANDBOX=1 opts into SwiftPM's --disable-sandbox
+# when the calling agent already isolates the build.
 #
-# It is signed with helper/Support/helper.entitlements and the hardened
-# runtime, ad hoc unless VOXTNEW_SIGN_IDENTITY names an identity (see
-# "Signing during development" in docs/development.md: an ad hoc rebuild
-# of the app makes macOS forget its permissions). mygo build keeps a valid
-# signature.
+# Both are signed with the hardened runtime, ad hoc unless VOXTNEW_SIGN_IDENTITY
+# names an identity (see "Signing during development" in docs/development.md:
+# an ad hoc rebuild of the app makes macOS forget its permissions). Only
+# voxtnew-helper gets helper/Support/helper.entitlements. mygo build keeps a
+# valid signature.
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -28,6 +32,7 @@ if [[ "${1:-}" == "--out" ]]; then
   OUT="$(mkdir -p "$2" && cd "$2" && pwd)"
 fi
 IDENTITY="${VOXTNEW_SIGN_IDENTITY:--}"
+swift_sandbox_flag="$("$ROOT/scripts/swift-sandbox-flag.sh")"
 
 # The helper reports the app's version (helper.hello): keep them in step.
 # Read the plist with grep/sed, not PlistBuddy: the tests run on Linux too.
@@ -42,11 +47,12 @@ cd "$ROOT/helper"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 # Where the product goes depends on SwiftPM's build system: ask it.
-binary="$(swift build -c release --arch arm64 --show-bin-path)/voxtnew-helper"
-# Linked again each time: Support/Info.plist goes in at link time
-# (Package.swift), and swift build does not see it change.
-rm -f "$binary"
-if ! swift build -c release --arch arm64 ${SWIFT_BUILD_JOBS:+-j "$SWIFT_BUILD_JOBS"} >"$log" 2>&1; then
+binary="$(swift build -c release --arch arm64 ${swift_sandbox_flag} --show-bin-path)/voxtnew-helper"
+ane="$(dirname "$binary")/voxtnew-ane"
+# Linked again each time: Support/Info.plist and ane-Info.plist go in at
+# link time (Package.swift), and swift build does not see them change.
+rm -f "$binary" "$ane"
+if ! swift build -c release --arch arm64 ${swift_sandbox_flag} ${SWIFT_BUILD_JOBS:+-j "$SWIFT_BUILD_JOBS"} >"$log" 2>&1; then
   grep -E "error:" "$log" | sort -u | head -40 >&2 || cat "$log" >&2
   echo "swift build failed" >&2
   exit 1
@@ -61,3 +67,8 @@ mkdir -p "$OUT"
 cp -f "$binary" "$OUT/voxtnew-helper"
 codesign --force --sign "$IDENTITY" --entitlements Support/helper.entitlements --options runtime "$OUT/voxtnew-helper"
 echo "built $OUT/voxtnew-helper ($helper_version, signed ${IDENTITY/#-/ad hoc})"
+# voxtnew-ane needs no entitlement. macOS keeps its Neural Engine compilations
+# per signed binary: a new build compiles the models again on first use.
+cp -f "$ane" "$OUT/voxtnew-ane"
+codesign --force --sign "$IDENTITY" --options runtime "$OUT/voxtnew-ane"
+echo "built $OUT/voxtnew-ane (signed ${IDENTITY/#-/ad hoc})"

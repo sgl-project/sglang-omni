@@ -83,6 +83,30 @@ sgl-omni serve \
 
 This smoke command launches the default speech-capable Ming pipeline. Add `--text-only` if the smoke run should skip the talker.
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and prepare the [Ming checkpoint and tokenizer](#prerequisites). The Ascend 910 speech tests used the DB30 voice and the following settings.
+
+| Stage | Configuration |
+|---|---|
+| Thinker | Tensor parallelism across NPUs 0–3 (TP=4), with graph replay for decoding |
+| Image encoder | [Tensor parallelism](#vision-encoder-tensor-parallelism) across two NPUs (TP=2) |
+| Talker | Dedicated NPU 10, with graph replay for decoding |
+
+This example assigns NPUs 4 and 5 to the image encoder. Adjust the logical device IDs to match your host.
+
+```bash
+sgl-omni serve \
+  --model-path inclusionAI/Ming-flash-omni-2.0 \
+  --model-name ming-omni \
+  --thinker.tp_size 4 \
+  --thinker.gpu "[0, 1, 2, 3]" \
+  --image_encoder.tp_size 2 \
+  --image_encoder.gpu "[4, 5]" \
+  --talker.gpu 10 \
+  --port 8000
+```
+
 ### Vision Encoder Tensor Parallelism
 
 The Ming image (vision) encoder is sharded across GPUs with the same dotted spelling as the thinker: `--image_encoder.tp_size` and `--image_encoder.gpu`. `--image_encoder.gpu` takes one GPU id per TP rank as a JSON list (`"[4, 5]"`); the count must equal `--image_encoder.tp_size`. The encoder has 16 attention heads, so TP=2 and TP=4 both shard evenly. The selector above fills these in when you raise **Vision TP**. TP=1 (single GPU) is the default — sharding helps only when the vision encoder is a throughput bottleneck for image/video workloads.

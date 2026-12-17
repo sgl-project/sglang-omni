@@ -8,7 +8,6 @@ package sqlitestore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -35,10 +34,11 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	return st, nil
 }
 
-// CheckFile opens the database at path, runs SQLite's integrity check
-// and reports the schema version it has.
+// CheckFile opens the database at path, runs SQLite's integrity check,
+// makes sure it is a Voxt library (the first migration's tables) and
+// reports the schema version it has.
 func CheckFile(ctx context.Context, path string) (int, error) {
-	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
+	db, err := existingDB(ctx, path, false)
 	if err != nil {
 		return 0, err
 	}
@@ -54,7 +54,11 @@ func CheckFile(ctx context.Context, path string) (int, error) {
 		}
 		return 0, fmt.Errorf("sqlitestore: %s: integrity check: %s", path, strings.Join(msgs, "; "))
 	}
-	return userVersion(ctx, db)
+	v, err := userVersion(ctx, db)
+	if err != nil {
+		return 0, err
+	}
+	return v, validateLibrarySchema(ctx, db, v)
 }
 
 // RewritePaths replaces the folder oldDir by newDir at the start of the
@@ -63,7 +67,7 @@ func CheckFile(ctx context.Context, path string) (int, error) {
 // own files. Full-text indexes follow through their triggers. It
 // returns how many rows changed.
 func RewritePaths(ctx context.Context, path, oldDir, newDir string) (int64, error) {
-	oldDir, newDir = strings.TrimRight(oldDir, "/"), strings.TrimRight(newDir, "/")
+	oldDir, newDir = strings.TrimRight(oldDir, "/\\"), strings.TrimRight(newDir, "/\\")
 	if oldDir == "" || newDir == "" || oldDir == newDir {
 		return 0, errors.New("sqlitestore: RewritePaths needs two different folders")
 	}
@@ -77,16 +81,15 @@ func RewritePaths(ctx context.Context, path, oldDir, newDir string) (int64, erro
 	if err != nil {
 		return 0, err
 	}
-	// The forms a folder takes in the database: as it is, and escaped
-	// in JSON (Go escapes <, > and &; "/" stays as it is).
-	jsonForm := func(s string) string {
-		b, _ := json.Marshal(s)
-		return string(b[1 : len(b)-1])
+	// Escape each side independently. A backslash in the destination
+	// must never become an unescaped character in a JSON string.
+	sep := func(path string) string {
+		if strings.Contains(path, "\\") {
+			return "\\"
+		}
+		return "/"
 	}
-	pairs := [][2]string{{oldDir + "/", newDir + "/"}}
-	if j, k := jsonForm(oldDir), jsonForm(newDir); j != oldDir || k != newDir {
-		pairs = append(pairs, [2]string{j + "/", k + "/"})
-	}
+	oldSep, newSep := sep(oldDir), sep(newDir)
 	var stmts []sqlite.Statement
 	for _, t := range tables.Values {
 		table := asString(t[0])
@@ -99,17 +102,28 @@ func RewritePaths(ctx context.Context, path, oldDir, newDir string) (int64, erro
 			if typ != "TEXT" && typ != "" {
 				continue
 			}
-			for _, p := range pairs {
-				stmts = append(stmts, sqlite.Statement{
-					SQL:  fmt.Sprintf("UPDATE %q SET %q = replace(%q, ?, ?) WHERE instr(%q, ?) > 0", table, col, col, col),
-					Args: []any{p[0], p[1], p[0]},
-				})
-				// A column holding exactly the folder (no trailing slash).
-				stmts = append(stmts, sqlite.Statement{
-					SQL:  fmt.Sprintf("UPDATE %q SET %q = ? WHERE %q = ?", table, col, col),
-					Args: []any{strings.TrimSuffix(p[1], "/"), strings.TrimSuffix(p[0], "/")},
-				})
+			isDoc := table == "documents" && col == "doc"
+			if table == "documents" && !isDoc {
+				continue
 			}
+			from, to := oldDir+oldSep, newDir+newSep
+			if isDoc {
+				changes, err := rewriteJSONPaths(ctx, db, oldDir, newDir, oldSep, newSep)
+				if err != nil {
+					return 0, err
+				}
+				stmts = append(stmts, changes...)
+				continue
+			}
+			if oldSep == "\\" {
+				alt := oldDir + "/"
+				stmts = append(stmts, sqlite.Statement{SQL: fmt.Sprintf("UPDATE %q SET %q = replace(%q, ?, ?) WHERE instr(%q, ?) > 0", table, col, col, col), Args: []any{alt, to, alt}})
+			}
+			if oldSep != newSep {
+				stmts = append(stmts, sqlite.Statement{SQL: fmt.Sprintf("UPDATE %q SET %q = ? || replace(substr(%q, length(?) + 1), ?, ?) WHERE instr(%q, ?) = 1", table, col, col, col), Args: []any{to, from, oldSep, newSep, from}})
+			}
+			stmts = append(stmts, sqlite.Statement{SQL: fmt.Sprintf("UPDATE %q SET %q = replace(%q, ?, ?) WHERE instr(%q, ?) > 0", table, col, col, col), Args: []any{from, to, from}},
+				sqlite.Statement{SQL: fmt.Sprintf("UPDATE %q SET %q = ? WHERE %q = ?", table, col, col), Args: []any{newDir, oldDir}})
 		}
 	}
 	if len(stmts) == 0 {

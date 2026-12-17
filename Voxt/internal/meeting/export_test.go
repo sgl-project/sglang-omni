@@ -26,3 +26,16 @@ func TestExportTxtAndMarkdown(t *testing.T) {
 		t.Fatalf("md %q", md)
 	}
 }
+
+// TestSummaryMarkdown: the title as a heading, the body, and the to-dos as
+// a checklist; blank to-dos and an empty list leave no heading.
+func TestSummaryMarkdown(t *testing.T) {
+	got := meeting.SummaryMarkdown(meeting.Summary{Title: " Weekly sync ", Body: "We ship on Friday.", Todos: []string{"Send the notes", " ", "Book the room"}}, "To-dos")
+	want := "# Weekly sync\n\nWe ship on Friday.\n\n## To-dos\n\n- [ ] Send the notes\n- [ ] Book the room"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := meeting.SummaryMarkdown(meeting.Summary{Body: "No decisions.", Todos: []string{""}}, "To-dos"); got != "No decisions." {
+		t.Errorf("without to-dos: %q", got)
+	}
+}

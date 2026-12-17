@@ -1,0 +1,283 @@
+"""The foreground macOS display and its controls, behind DESKTOP=1."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from concurrent.futures import Future
+from dataclasses import dataclass
+
+import AppKit
+import ApplicationServices as AX
+import objc
+import Quartz as Q
+import ScreenCaptureKit as SC
+from gateway import accessibility as ax
+from gateway.macos_input import InputMonitor, click, keypress, scroll
+from playwright.async_api import Error as PlaywrightError
+
+APP_IDS = {
+    "textedit": "com.apple.TextEdit",
+    "finder": "com.apple.finder",
+    "calculator": "com.apple.calculator",
+    "safari": "com.apple.Safari",
+    "notes": "com.apple.Notes",
+    "preview": "com.apple.Preview",
+    "chrome": "com.google.Chrome",
+}
+IMAGE_WIDTH = 1280
+
+
+@dataclass(frozen=True)
+class Target:
+    pid: int
+    window: int
+    bounds: ax.Rectangle
+    display_id: int
+    display: ax.Rectangle
+    generation: int
+
+    @property
+    def size(self) -> tuple[float, float]:
+        left, top, right, bottom = self.display
+        return right - left, bottom - top
+
+    @property
+    def image_size(self) -> tuple[int, int]:
+        width, height = self.size
+        return IMAGE_WIDTH, round(IMAGE_WIDTH * height / width)
+
+    def point(self, x: int, y: int) -> tuple[float, float]:
+        if not (0 <= x <= 1000 and 0 <= y <= 1000):
+            raise PlaywrightError("Click outside the captured display")
+        left, top, right, bottom = self.display
+        width, height = self.size
+        return min(right - 1, left + x * width / 1000), min(
+            bottom - 1, top + y * height / 1000
+        )
+
+
+def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) -> int:
+    x1, y1, x2, y2 = window
+
+    def area(display_id: int) -> float:
+        left, top, right, bottom = displays[display_id]
+        return max(0, min(right, x2) - max(left, x1)) * max(
+            0, min(bottom, y2) - max(top, y1)
+        )
+
+    return max(displays, key=area)
+
+
+def screenshot(target: Target, quality: int) -> bytes:
+    with objc.autorelease_pool():
+        content_result = Future()
+        SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
+            True,
+            True,
+            lambda content, error: content_result.set_result((content, error)),
+        )
+        content, error = content_result.result(timeout=2)
+        if error:
+            raise PlaywrightError(str(error))
+        display = next(
+            (d for d in content.displays() if d.displayID() == target.display_id), None
+        )
+        if display is None:
+            raise PlaywrightError("Display disconnected during capture")
+        capture = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
+            display, []
+        )
+        config = SC.SCStreamConfiguration.new()
+        width, height = target.image_size
+        config.setWidth_(width)
+        config.setHeight_(height)
+        config.setShowsCursor_(False)
+        image_result = Future()
+        SC.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
+            capture,
+            config,
+            lambda image, error: image_result.set_result((image, error)),
+        )
+        image, error = image_result.result(timeout=2)
+        if error or image is None:
+            raise PlaywrightError(f"Screen capture failed: {error}")
+        output = AppKit.NSMutableData.data()
+        encoder = Q.CGImageDestinationCreateWithData(output, "public.jpeg", 1, None)
+        Q.CGImageDestinationAddImage(
+            encoder,
+            image,
+            {Q.kCGImageDestinationLossyCompressionQuality: quality / 100},
+        )
+        if not Q.CGImageDestinationFinalize(encoder):
+            raise PlaywrightError("JPEG encoding failed")
+        return bytes(output)
+
+
+def front_app() -> AppKit.NSRunningApplication:
+    # NSWorkspace caches the front app until the main CFRunLoop processes activation changes.
+    Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 0, False)
+    app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+    if app is None:
+        raise PlaywrightError("No foreground application")
+    return app
+
+
+async def open_app(name: str) -> None:
+    workspace = AppKit.NSWorkspace.sharedWorkspace()
+    bundle = APP_IDS.get(name.casefold())
+    url = workspace.URLForApplicationWithBundleIdentifier_(bundle) if bundle else None
+    if not url and name and "/" not in name:
+        path = workspace.fullPathForApplication_(name)
+        if path:
+            url = AppKit.NSURL.fileURLWithPath_(path)
+    if not url or url.pathExtension() != "app":
+        raise PlaywrightError(f"Application not found: {name!r}")
+    result = Future()
+    config = AppKit.NSWorkspaceOpenConfiguration.configuration()
+    config.setActivates_(True)
+    workspace.openApplicationAtURL_configuration_completionHandler_(
+        url, config, lambda app, error: result.set_result((app, error))
+    )
+    app, error = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(result)), 8)
+    if error:
+        raise PlaywrightError(str(error))
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        if front_app().processIdentifier() == app.processIdentifier():
+            return
+        await asyncio.sleep(0.05)
+    raise PlaywrightError(f"{name} did not become the foreground application")
+
+
+class DesktopPage:
+    url = "desktop://macos"
+
+    def __init__(self, monitor: InputMonitor) -> None:
+        self.monitor = monitor
+        if not AX.AXIsProcessTrusted():
+            raise RuntimeError("Allow Accessibility for the launching app and restart")
+        if not Q.CGPreflightScreenCaptureAccess():
+            raise RuntimeError(
+                "Allow Screen Recording for the launching app and restart"
+            )
+        if not hasattr(SC, "SCScreenshotManager"):
+            raise RuntimeError("Desktop capture requires macOS 14 or later")
+        AX.AXUIElementSetMessagingTimeout(AX.AXUIElementCreateSystemWide(), 0.15)
+
+    def foreground(self) -> Target:
+        generation = self.monitor.generation
+        app = front_app()
+        pid = app.processIdentifier()
+        window_id, bounds = 0, (0, 0, 0, 0)
+        for item in Q.CGWindowListCopyWindowInfo(
+            Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
+            Q.kCGNullWindowID,
+        ):
+            if item["kCGWindowOwnerPID"] == pid and item["kCGWindowLayer"] == 0:
+                window_id = item["kCGWindowNumber"]
+                rect = item["kCGWindowBounds"]
+                x, y = rect["X"], rect["Y"]
+                bounds = x, y, x + rect["Width"], y + rect["Height"]
+                break
+        error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
+        if error or not ids:
+            raise PlaywrightError("No active display")
+        displays = {}
+        for display_id in ids:
+            rect = Q.CGDisplayBounds(display_id)
+            x, y = rect.origin
+            displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
+        selected = display_for_window(bounds, displays)
+        return Target(pid, window_id, bounds, selected, displays[selected], generation)
+
+    async def title(self) -> str:
+        app = front_app()
+        window = ax.attribute(
+            AX.AXUIElementCreateApplication(app.processIdentifier()), "AXFocusedWindow"
+        )
+        title = ax.attribute(window, "AXTitle") if window else None
+        return f"{app.localizedName()} — {title}" if title else app.localizedName()
+
+    async def screenshot(
+        self,
+        type: str = "jpeg",
+        quality: int = 70,
+        timeout: float = 0,
+        *,
+        target: Target | None = None,
+    ) -> bytes:
+        return await asyncio.to_thread(screenshot, target or self.foreground(), quality)
+
+    async def elements(self, target: Target) -> list[ax.Control]:
+        return await asyncio.to_thread(ax.controls, target.pid, target.display)
+
+    def focus(self, target: Target) -> AX.AXUIElementRef | None:
+        return ax.focus(target.pid)
+
+    def hit(self, target: Target, action: dict) -> tuple[AX.AXUIElementRef, str] | None:
+        if action["action"] in ("click", "double_click"):
+            element = ax.hit(*target.point(action["x"], action["y"]))
+        elif action["action"] == "enter" or action.get("key", "").lower() in (
+            "enter",
+            "return",
+            "space",
+        ):
+            element = ax.focus(target.pid)
+        else:
+            return None
+        if element is None:
+            return None
+        return element, ax.label(element)
+
+    def check(self, target: Target) -> None:
+        if (
+            not Q.CGEventTapIsEnabled(self.monitor.tap)
+            or not AX.AXIsProcessTrusted()
+            or not Q.CGPreflightScreenCaptureAccess()
+        ):
+            raise PlaywrightError("Lost desktop control permission or input monitoring")
+        if self.foreground() != target:
+            raise PlaywrightError(
+                "Foreground window or display changed; action cancelled"
+            )
+
+    async def type_text(self, target: Target, text: str) -> None:
+        element = ax.focus(target.pid)
+        ax.check_input(element)
+        if element is None or not target.window:
+            raise PlaywrightError("No focused text target")
+        if ax.insert(element, text):
+            return
+        before = ax.selection(element)
+        with ax.Paste(text):
+            self.check(target)
+            ax.check_input(element)
+            if ax.focus(target.pid) != element:
+                raise PlaywrightError("Text focus changed before paste")
+            keypress("Command+v")
+            await ax.wait_for_paste(element, before)
+
+    async def act(
+        self, target: Target, action: dict, control: ax.Control | None = None
+    ) -> None:
+        self.check(target)
+        kind = action["action"]
+        if kind == "open_app":
+            await open_app(action["name"])
+        elif kind in ("type", "type_text"):
+            await self.type_text(target, action["text"])
+        elif kind in ("key", "press_key", "enter"):
+            ax.check_input(ax.focus(target.pid))
+            keypress("Enter" if kind == "enter" else action["key"])
+        elif kind in ("click", "double_click"):
+            x, y = target.point(action["x"], action["y"])
+            double = kind == "double_click"
+            if control is None or not ax.press_control(control, x, y, double):
+                if target.generation != self.monitor.generation:
+                    raise PlaywrightError("User took control before click")
+                click(x, y, double)
+        elif kind == "scroll":
+            scroll(action["dy"])
+        else:
+            raise PlaywrightError(f"Unsupported macOS action {kind!r}")

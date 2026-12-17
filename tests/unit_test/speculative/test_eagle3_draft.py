@@ -45,6 +45,11 @@ def test_target_prefill_hands_an_eagle_draft_the_composed_embeds(
                 next_token_ids=torch.tensor([7]),
             )
 
+        def post_speculative_target_forward(
+            self, result, forward_batch, schedule_batch, requests
+        ):
+            pass
+
     model_worker = SimpleNamespace(
         model_runner=None, model_config=None, device="cpu", random_seed=0
     )

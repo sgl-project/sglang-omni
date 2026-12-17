@@ -249,4 +249,11 @@ final class OutputMuteTests: XCTestCase {
         XCTAssertTrue(processRuns(getpid()))
         XCTAssertFalse(processRuns(99_999_999))
     }
+
+    func testOthersInCallNeedsAnotherProcessInputAndOutput() {
+        XCTAssertFalse(othersInCall([(pid: 42, runningInput: false, runningOutput: true)], ownPIDs: []))
+        XCTAssertTrue(othersInCall([(pid: 42, runningInput: true, runningOutput: true)], ownPIDs: []))
+        XCTAssertFalse(othersInCall([(pid: 42, runningInput: true, runningOutput: true)], ownPIDs: [42]))
+        XCTAssertFalse(othersInCall([], ownPIDs: []))
+    }
 }

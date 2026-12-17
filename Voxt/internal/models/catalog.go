@@ -32,11 +32,12 @@ const (
 	ASR Kind = "asr" // speech recognition
 	LLM Kind = "llm" // a language model
 	VAD Kind = "vad" // voice activity detection: a helper model, not chosen by the user
-	Aux Kind = "aux" // files another model loads beside its own (Whisper's tokenizer), never shown
+	Aux Kind = "aux" // files another model loads beside its own (Whisper's tokenizer, Nemotron 3 for the Neural Engine models), never shown
 	// A speech model's speculative draft (Model.Draft): a helper model
 	// the user adds from the speech model's card, never a speech model
 	// of its own.
-	Draft Kind = "draft"
+	Draft   Kind = "draft"
+	Speaker Kind = "speaker" // dedicated audio diarization, configured in Meetings
 )
 
 // Runtime is what runs a model.
@@ -46,13 +47,23 @@ const (
 	Omni Runtime = "omni" // sglang_omni_mlx/native's servers
 	MLX  Runtime = "mlx"  // the retired language models' (mlx-swift-lm, no longer in Voxt)
 	GGUF Runtime = "gguf" // the retired translation model's (llama.cpp, no longer in Voxt)
+	// CoreML: Core ML models, independent audio speaker identification
+	// (speaker.go) and voxtnew-ane on the Neural Engine (helper/Sources/VoxtNewANE).
+	CoreML Runtime = "coreml"
 )
+
+// NeuralEngine reports whether m is a speech model on the Neural Engine,
+// for power-saving meeting mode. These models are installed and removed in
+// Settings → Experimental and never appear in speech model lists or
+// feature menus; their aux (Nemotron 3) comes with them.
+func (m Model) NeuralEngine() bool { return m.Runtime == CoreML && m.Kind == ASR }
 
 // The catalogue's ids.
 const (
-	ASRAccurate = "asr.accurate"
-	ASRFast     = "asr.fast"
-	VADSilero   = "vad.silero"
+	ASRAccurate        = "asr.accurate"
+	SpeakerDiarization = "speaker.nemotron3"
+	ASRFast            = "asr.fast"
+	VADSilero          = "vad.silero"
 	// Voxt 1.x's other local speech models.
 	ASRQwen6bit     = "asr.qwen3-6bit"
 	ASRWhisperTurbo = "asr.whisper-turbo"
@@ -74,9 +85,18 @@ const (
 	// app installed them (Borrowed).
 	LLMQwen3  = "llm.qwen3"
 	LLMGemma4 = "llm.gemma4"
-	// The speech models' DFlash drafts (Draft), one each.
-	ASRAccurateDraft = "asr.accurate.draft"
-	ASRFastDraft     = "asr.fast.draft"
+	// The speech models' DFlash drafts (Draft), one per size: quants of a size share it.
+	ASRAccurateDraft     = "asr.accurate.draft"
+	ASRFastDraft         = "asr.fast.draft"
+	ASRMossDraft         = "asr.moss.draft"
+	ASRWhisperLargeDraft = "asr.whisper-large.draft"
+	// Cohere Transcribe 2 for the Neural Engine (ANE), compiled Core ML:
+	// Nano, and 2B, the default.
+	ANECohereNano = "ane.cohere-nano"
+	ANECohere2B   = "ane.cohere-2b"
+	// AuxNemotronDiar is Nemotron 3 Diarization's streaming step for the
+	// Neural Engine, which the two above need: speaker labels in a meeting.
+	AuxNemotronDiar = "aux.nemotron3-diar"
 )
 
 // File is one file of a model, at its path in the repo (and in the
@@ -130,6 +150,12 @@ type Model struct {
 	// speech model's card; the runtime passes it while it is installed.
 	// "" for none.
 	Draft string
+	// DraftOptIn: the draft came with another model's download (a shared
+	// draft), so a settings document that never saw this model's switch
+	// must not turn it on: Faster transcription waits for the user's own
+	// switch (settings.Models.Faster), as the download never said yes
+	// for this model.
+	DraftOptIn bool
 	// Alternatives are models that may stand in for it while it is not
 	// installed (the same kind, lighter or another app's), offered to the
 	// user, never chosen silently (family spec §7.2, §7.10.1).
@@ -181,7 +207,8 @@ func Lookup(id string) (Model, bool) {
 // The pins are the family pins table's where it has the repo
 // (TestFamilyPins); the omni models' are also sglang_omni_mlx/native/ci's
 // models.json or model_pins.json, the Whisper tokenizers that file's
-// (TestOmniPins). The speech models after the first two are Voxt 1.x's
+// (TestOmniPins). Qwen3-ASR 1.7B (8bit) is first, the recommended one;
+// MOSS-Transcribe-Diarize follows the two Qwen3-ASR ones, then Voxt 1.x's
 // other local models, with the files their native servers read.
 // The language models' files are those Voxt's loaders take (weights,
 // configs, tokenizer, chat template): Qwen3.5-4B-OptiQ without its
@@ -221,7 +248,21 @@ var catalog = []Model{
 		},
 	},
 	{
-		ID: ASRQwen6bit, Name: "Qwen3-ASR 1.7B (6bit)", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero},
+		ID: ASRMoss, Name: "MOSS-Transcribe-Diarize", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero},
+		Family: "moss-transcribe-diarize", Quant: "bf16", Draft: ASRMossDraft,
+		Repo: "OpenMOSS-Team/MOSS-Transcribe-Diarize", Revision: "704aa4a9c304e8520be88901e0d1960158ef5b15",
+		Files: []File{
+			{"config.json", 2335, "2b2b7a6e61334152bdd7ecf8a4da3073b4940a097e193d1d2b22093e77535234", false},
+			{"merges.txt", 1671853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5", false},
+			{"model-00000-of-00001.safetensors", 1817113576, "9a0ceb4ab7330357db3ff583dba8d83625d5b733b00e1d55d6970e11b07026c4", true},
+			{"processor_config.json", 292, "a978c2dd54a65b576c3dae4b654fe9bcbac1184c6db2df0afb2c90fcdc872ae7", false},
+			{"tokenizer.json", 11423222, "bcf03774334462d6e34b5005cb11120a62275f146ee2953e68731ecdbce84fbb", true},
+			{"tokenizer_config.json", 503, "61d04c96104177240688396655ae3f7cf38ce2ea036db867a1d2b6883e27c3d5", false},
+			{"vocab.json", 2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910", false},
+		},
+	},
+	{
+		ID: ASRQwen6bit, Name: "Qwen3-ASR 1.7B (6bit)", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero}, Draft: ASRAccurateDraft, DraftOptIn: true,
 		Family: "qwen3-asr", Quant: "6bit",
 		Repo: "mlx-community/Qwen3-ASR-1.7B-6bit", Revision: "edd077a475c4da058e25b6e6ec1199115ca1be2b",
 		Files: []File{
@@ -247,7 +288,7 @@ var catalog = []Model{
 	},
 	{
 		ID: ASRWhisperLarge, Name: "Whisper Large v3", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero, AuxWhisperLarge},
-		Family: "whisper", Quant: "fp16",
+		Family: "whisper", Quant: "fp16", Draft: ASRWhisperLargeDraft,
 		Repo: "mlx-community/whisper-large-v3-mlx", Revision: "49e6aa286ad60c14352c404340ded53710378a11",
 		Files: []File{
 			{"config.json", 269, "34982ce6ae286095000f82ae9583b3431639e8b092bf60c961f203745e6500e3", false},
@@ -304,20 +345,6 @@ var catalog = []Model{
 		},
 	},
 	{
-		ID: ASRMoss, Name: "MOSS-Transcribe-Diarize", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero},
-		Family: "moss-transcribe-diarize", Quant: "bf16",
-		Repo: "OpenMOSS-Team/MOSS-Transcribe-Diarize", Revision: "704aa4a9c304e8520be88901e0d1960158ef5b15",
-		Files: []File{
-			{"config.json", 2335, "2b2b7a6e61334152bdd7ecf8a4da3073b4940a097e193d1d2b22093e77535234", false},
-			{"merges.txt", 1671853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5", false},
-			{"model-00000-of-00001.safetensors", 1817113576, "9a0ceb4ab7330357db3ff583dba8d83625d5b733b00e1d55d6970e11b07026c4", true},
-			{"processor_config.json", 292, "a978c2dd54a65b576c3dae4b654fe9bcbac1184c6db2df0afb2c90fcdc872ae7", false},
-			{"tokenizer.json", 11423222, "bcf03774334462d6e34b5005cb11120a62275f146ee2953e68731ecdbce84fbb", true},
-			{"tokenizer_config.json", 503, "61d04c96104177240688396655ae3f7cf38ce2ea036db867a1d2b6883e27c3d5", false},
-			{"vocab.json", 2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910", false},
-		},
-	},
-	{
 		ID: AuxWhisperLarge, Name: "Whisper Large v3 tokenizer", Kind: Aux, Runtime: Omni, Family: "whisper",
 		Repo: "openai/whisper-large-v3", Revision: "06f233fe06e710322aca913c1bc4249a0d71fce1",
 		Files: []File{
@@ -359,6 +386,23 @@ var catalog = []Model{
 		Files: []File{
 			{"config.json", 1858, "de349d2f8494363a3a3641ca6554a3841e001f769de089974a5349c9580931da", false},
 			{"model.safetensors", 262451248, "bbfc427b9e57cb3663d23ab796d05ca82070bbdfe4c42dc9a5813430a0ace219", true},
+		},
+	},
+	{
+		ID: ASRMossDraft, Name: "MOSS-Transcribe-Diarize DFlash draft", Kind: Draft, Runtime: Omni, Family: "moss-transcribe-diarize-dflash", Quant: "bf16",
+		Repo: "wilsonzheng0327/MOSS-Transcribe-Diarize-dflash", Revision: "2e3f00b0932112e4f92a4ef67a4cd60ee855056c",
+		Files: []File{
+			{"config.json", 1888, "c240f41c98040d6eec7ca8f0f6bd548d3d9df302cbe10f5a91e2e833d1463250", false},
+			{"model.safetensors", 262451248, "b7ee3fde257d5f0c95a0f8805f62934e202e4d6b7d993f04dd53e4d512045a10", true},
+		},
+	},
+	{
+		ID: ASRWhisperLargeDraft, Name: "Whisper Large v3 Distil draft", Kind: Draft, Runtime: Omni, Family: "whisper-distil", Quant: "bf16",
+		Repo: "wilsonzheng0327/Whisper-large-v3-distil-draft", Revision: "257104348ea24677cf6338967592a9d6078b383b",
+		Files: []File{
+			{"config.json", 1225, "e771f2e9f9ebb1838830c00d3aa2ce7e240874ef0133fa5fab8cd189ca766cdb", false},
+			{"generation_config.json", 4242, "2d07fa6d3ad06295b03b3be822a20b817949c26fdcb45d73c6e73cd4cdbd91b1", false},
+			{"model.safetensors", 1512875008, "de43643bd06cb2139943899fe56ef43a21ed8623f3bf24e57d96592105c30bf3", true},
 		},
 	},
 	{
@@ -411,5 +455,90 @@ var catalog = []Model{
 		ID: LLMGemma4, Name: "Gemma 4 E4B (4bit)", Kind: LLM, Retired: true, Runtime: MLX, Borrowed: true,
 		Family: "gemma4", Quant: "4bit", Bytes: 5179239349,
 		Repo: "mlx-community/gemma-4-e4b-it-4bit", Revision: "475b9088d29754a3379866cf5aeb6b41acd313c2",
+	},
+	nemotron3Model,
+	{
+		ID: ANECohere2B, Name: "Cohere Transcribe 2 2B (int8)", Kind: ASR, Runtime: CoreML, Default: true, Needs: []string{VADSilero, AuxNemotronDiar},
+		Family: "cohere-transcribe-ane", Quant: "int8",
+		Repo: "ultragtx/cohere-transcribe-2.0-coreml-int8", Revision: "7a0c64c7e4b14e32b91438b3fe2bf0a9a223dce6",
+		Files: []File{
+			{"decoder_q16_c128_f150.mlmodelc/analytics/coremldata.bin", 243, "c2376fb95229d47e7ce1448c2c4527f2be9ba92816dccebd2196b9951180c447", true},
+			{"decoder_q16_c128_f150.mlmodelc/coremldata.bin", 1801, "a331e3003f7ea95b53292303417acbdaf8758ec99719b1a4d13e7eb84d236c13", true},
+			{"decoder_q16_c128_f150.mlmodelc/metadata.json", 18248, "1089df5fcc7326a421006d9861bec279c83f6c5725cff919aaf2f120a76c75a9", false},
+			{"decoder_q16_c128_f150.mlmodelc/model.mil", 331958, "91da216649620636217d00cf66e29d2c12781a99b3a282a350b30674a7ebe10d", false},
+			{"decoder_q16_c128_f150.mlmodelc/weights/weight.bin", 134846976, "b30df3f851a4a78400a23e480062e8860d642f01d835e1b64d36ffe6bd253f2e", true},
+			{"decoder_q1_c128_f150.mlmodelc/analytics/coremldata.bin", 243, "9ed11383b3add5563bef1cf5099c5053bf35a0a574ec403f123fee917483bccf", true},
+			{"decoder_q1_c128_f150.mlmodelc/coremldata.bin", 1801, "cb8e4abcb3fa13229d6d66f73dc5b9527dca619bdf6e6ae0fc77693b87b8601d", true},
+			{"decoder_q1_c128_f150.mlmodelc/metadata.json", 18207, "9a055c4075a0367f453ac630699b2d7f68f44b15b5823fa04833245d3ba4b4e8", false},
+			{"decoder_q1_c128_f150.mlmodelc/model.mil", 331202, "6f27cb3a69f9f06312b5b7cf37b86e8a48cba91db2e6d171f3b567deffe63286", false},
+			{"decoder_q1_c128_f150.mlmodelc/weights/weight.bin", 134846976, "b30df3f851a4a78400a23e480062e8860d642f01d835e1b64d36ffe6bd253f2e", true},
+			{"encoder_1200_p0of6.mlmodelc/analytics/coremldata.bin", 243, "7cdb58e9d02a8fc60260dcebe85618e20b881a17e447de6d3b5c2b30812f031a", true},
+			{"encoder_1200_p0of6.mlmodelc/coremldata.bin", 417, "ec4c42484bcbfb5a750a8a48c14889f650d6f47b7418006732806b451ccbfca6", true},
+			{"encoder_1200_p0of6.mlmodelc/metadata.json", 2694, "b90c4a14551293bc106f5ec6c5a3db9e2673f374a9d0a7020b0466ac1b5b22d3", false},
+			{"encoder_1200_p0of6.mlmodelc/model.mil", 418643, "38671d7c7af2834f2bb9b71899a93203d061df3b323c25b991bde8d8e276153e", false},
+			{"encoder_1200_p0of6.mlmodelc/weights/weight.bin", 334174016, "b995318faa7d8bfbdbb7a476a449de4669c55ac1768cbbe2f2bcf94e58e66488", true},
+			{"encoder_1200_p1of6.mlmodelc/analytics/coremldata.bin", 243, "57fe6d152bd3fbe8006f23553b4974f6928fa2ebf6feec4c080193da3d777ad7", true},
+			{"encoder_1200_p1of6.mlmodelc/coremldata.bin", 409, "bcd022ade09e848bd8ec1f89b2c56370c0556383369695ca3435c4f2b0aab11a", true},
+			{"encoder_1200_p1of6.mlmodelc/metadata.json", 2627, "d9f5b76380afb294de8c85782dec263ce035917abdd3a523c4a68bacfa4cd34f", false},
+			{"encoder_1200_p1of6.mlmodelc/model.mil", 386596, "4b15119a8cddd6080f86e1acd0cc36811567507e1516c405271b6e4019826bbe", false},
+			{"encoder_1200_p1of6.mlmodelc/weights/weight.bin", 328779072, "232458f49a3cbf10e210168d96371f1b21ac1cd2769318b0d3350d6dc1ddae34", true},
+			{"encoder_1200_p2of6.mlmodelc/analytics/coremldata.bin", 243, "779f53406020002572fb910539bed794f411cdb93a5266da99ca0f583e03169f", true},
+			{"encoder_1200_p2of6.mlmodelc/coremldata.bin", 409, "eb997dea7350a696d41d56c5364ca6657e6be4ef8fa9dff706bef0d9b30a31d2", true},
+			{"encoder_1200_p2of6.mlmodelc/metadata.json", 2627, "8ec03a13adfcb7bef7f414e072d75f275b19a64d03bafa3ac1a4f0674d2b41ac", false},
+			{"encoder_1200_p2of6.mlmodelc/model.mil", 386758, "ed9fe68b6cfbf19b860bb804a6997f1b1df8abe286ab8c4f44926d46df343525", false},
+			{"encoder_1200_p2of6.mlmodelc/weights/weight.bin", 328779072, "fed1de3a15504072dccfc1d8d64ceadd8768439294afecc5bedb210324466df4", true},
+			{"encoder_1200_p3of6.mlmodelc/analytics/coremldata.bin", 243, "30699c4ffb157b6a47a420b3113d7999924291c08735323b5245f6b2bae78a05", true},
+			{"encoder_1200_p3of6.mlmodelc/coremldata.bin", 409, "ef9f03400c46de6c22bd6fbef5800ef0e6545f526eaf65615f022265b270f64b", true},
+			{"encoder_1200_p3of6.mlmodelc/metadata.json", 2627, "2347ca39640447ce0df0172226b87c6d61be795d5403d1f1db1b923e9f88c228", false},
+			{"encoder_1200_p3of6.mlmodelc/model.mil", 386758, "a4183c4108868db632d104620e0f1e667a8348a7c9557ef0aa1a98eaa9d45ac7", false},
+			{"encoder_1200_p3of6.mlmodelc/weights/weight.bin", 328779072, "144231b147a0cade95ea433a678502ea900bd97a8562f34e7e80f96071613310", true},
+			{"encoder_1200_p4of6.mlmodelc/analytics/coremldata.bin", 243, "ad05978735e62203a59c3ba984a31b11f6821cd56100fdd810dffeb40c02117b", true},
+			{"encoder_1200_p4of6.mlmodelc/coremldata.bin", 409, "bf0c8fbc26fc02c0af66a099bb092454546a9a4cffed6b3b9ecfb94f25c656b1", true},
+			{"encoder_1200_p4of6.mlmodelc/metadata.json", 2627, "818cc5d881cf489cef09b12c4388c1b243e25e5120ada66224d54ccb7e64b6fe", false},
+			{"encoder_1200_p4of6.mlmodelc/model.mil", 386758, "05c5e40cafd74e450bc6879cbce2f006eed7c335820165f037aef725337f4d69", false},
+			{"encoder_1200_p4of6.mlmodelc/weights/weight.bin", 328779072, "8582143bff16abb5107156a443ea5e6c3b7190be14b13865e1408e693b650ba1", true},
+			{"encoder_1200_p5of6.mlmodelc/analytics/coremldata.bin", 243, "82af8df54f4a70cd823c12ccd6e531abd6307657fceca36b8a52d7686b198bf4", true},
+			{"encoder_1200_p5of6.mlmodelc/coremldata.bin", 844, "0586569ffca04be926dd1248b115c3b0ba6136c07e80f49f07450fb964d73e27", true},
+			{"encoder_1200_p5of6.mlmodelc/metadata.json", 7372, "b4b200cda98ca62d50972ee075e47cf70ece711785bb610ae604155d566246c8", false},
+			{"encoder_1200_p5of6.mlmodelc/model.mil", 440676, "cbddae3f0c51480de5c5abdb76e08bbbed845f245906b13858cef42af4b1b578", false},
+			{"encoder_1200_p5of6.mlmodelc/weights/weight.bin", 346912384, "109c08fce1576a4df084d2b8c2decb8593e432b56df42687e66dc76dbd3dc7eb", true},
+			{"vocab.json", 322131, "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076", false},
+		},
+	},
+	{
+		ID: ANECohereNano, Name: "Cohere Transcribe 2 Nano (int8)", Kind: ASR, Runtime: CoreML, Needs: []string{VADSilero, AuxNemotronDiar},
+		Family: "cohere-transcribe-ane", Quant: "int8",
+		Repo: "ultragtx/cohere-transcribe-2.0-nano-coreml-int8", Revision: "0e8dff733d3cc49af19def90b8f6b598192ad0d6",
+		Files: []File{
+			{"decoder_q16_c128_f150.mlmodelc/analytics/coremldata.bin", 243, "c890598d8588d3c8922c0444cd16e5ad2b216974696599addb7c0c9955f515a3", true},
+			{"decoder_q16_c128_f150.mlmodelc/coremldata.bin", 1129, "979075dd686911a2a5556476c93450a3f7751531ccb614ef85453251cc6f0ffb", true},
+			{"decoder_q16_c128_f150.mlmodelc/metadata.json", 10693, "3fefe2ae89f859c2475985ce88da5a426ae96a18f772b6f3453f6e5258d048b3", false},
+			{"decoder_q16_c128_f150.mlmodelc/model.mil", 171468, "b54e71b7d5aa5b1cb2669ea8583e5b3247e56159a2ccc3288c3936087ee0b7ce", false},
+			{"decoder_q16_c128_f150.mlmodelc/weights/weight.bin", 75994624, "13ed27a3184e7d68e1f2a4faa122dbb7692d163865a067f48cd6ac9ccd720cae", true},
+			{"decoder_q1_c128_f150.mlmodelc/analytics/coremldata.bin", 243, "5f0a9fbc3e59b0b9ac8348ae5c362eaaee26c7ed6d73a1ab586906a8c816169f", true},
+			{"decoder_q1_c128_f150.mlmodelc/coremldata.bin", 1129, "fc35aec42456317e2bc430cb0f5acb5b7b4fbf6b05b604889a11adb1da138fd1", true},
+			{"decoder_q1_c128_f150.mlmodelc/metadata.json", 10668, "ee2cb593c7cfde2654250f6fd1870be27b8c78954d3f7f76caff2f2fb0882b28", false},
+			{"decoder_q1_c128_f150.mlmodelc/model.mil", 171089, "82161ad077dcb65c4b3be33eddc14fba2a1b80afc89227aa652a8bc5fc94474f", false},
+			{"decoder_q1_c128_f150.mlmodelc/weights/weight.bin", 75994624, "13ed27a3184e7d68e1f2a4faa122dbb7692d163865a067f48cd6ac9ccd720cae", true},
+			{"encoder_1200.mlmodelc/analytics/coremldata.bin", 243, "ea79c36ed8061b39f78a1d33ecec015227ca9a8e145b35acf962e4d2d8e14180", true},
+			{"encoder_1200.mlmodelc/coremldata.bin", 620, "478c4dd0339c0896904d436bfc49e797ed049d4ac9724ea20d04053565ecca2e", true},
+			{"encoder_1200.mlmodelc/metadata.json", 4917, "513d08f1dbc830d61a7e39fb87c45cf3239ad2520e8d04bcec4adbb5fd8eba0f", false},
+			{"encoder_1200.mlmodelc/model.mil", 1202661, "b1864003ee720877c2099b7df0bc84c88c3bfa3446ba7c7069484c613507dba6", false},
+			{"encoder_1200.mlmodelc/weights/weight.bin", 368324736, "16599e66f3b5a57a86a0b19dbb22038f18f92cfe0bb314983990c82e9f2e9b87", true},
+			{"vocab.json", 322131, "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076", false},
+		},
+	},
+	{
+		ID: AuxNemotronDiar, Name: "Nemotron 3 Diarization (fp16)", Kind: Aux, Runtime: CoreML, Family: "nemotron3-diar", Quant: "fp16",
+		Repo: "ultragtx/nemotron-3-diarization-coreml", Revision: "80ca5e3a75cfba40589c1054b2af9756be232b09",
+		Files: []File{
+			{"diar_step_l541.mlmodelc/analytics/coremldata.bin", 243, "683bcde6cf91d81f5b9e27409f5c0ab5fb0c45c762adf501a7729cc4d2f9e00b", true},
+			{"diar_step_l541.mlmodelc/coremldata.bin", 396, "41584dd3737c8b22b794a75a92f10a608aa3e9eb80c25b4e9f91dbffaf6f5570", true},
+			{"diar_step_l541.mlmodelc/metadata.json", 2280, "a562b0b999a9e25169130bcbf752c3db7a51d3b2e05c90f16dd730798574a35a", false},
+			{"diar_step_l541.mlmodelc/model.mil", 546174, "528b628814617cf50bec0292514abb27e34cf394b262f48670fcd42b65ff4fad", false},
+			{"diar_step_l541.mlmodelc/weights/weight.bin", 197569664, "be7a4165cfd9e53a3e93f8e11e05845f4298e0ec9c75a6c4fdcdc0b60bf540b3", true},
+			{"embedder.f32", 2097152, "add02ccfa230d319e82b55a49e6e2b0ae3d01fb326621b10e04e5aa5dd03d651", true},
+			{"silence.f32", 2048, "d4417b3c0eabdf7c47032fac2b5b5a7ee83d819a6ddda8fd8eaf74e2b5cc4ac7", false},
+		},
 	},
 }

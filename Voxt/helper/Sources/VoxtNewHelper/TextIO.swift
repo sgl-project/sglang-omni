@@ -17,6 +17,7 @@ final class TextIO: @unchecked Sendable {
 
     /// The clipboard restores still to come: an exit does them first.
     let restores = PendingRestores()
+    @MainActor private(set) lazy var clipboard = PasteClipboard(.general)
 
     init(front: FrontApps) { self.front = front }
 
@@ -26,13 +27,21 @@ final class TextIO: @unchecked Sendable {
         guard AXIsProcessTrusted() else { throw RPCError.denied(PermissionName.accessibility, "VoxtNew may not use Accessibility") }
     }
 
-    private func focusedElement(pid: pid_t?) -> AXUIElement? {
+    /// skipOwn: when Voxt's own window has the keyboard focus while
+    /// another app is in front, read that app's focused element instead
+    /// (SelectionRead.readsFrontApp).
+    private func focusedElement(pid: pid_t?, skipOwn: Bool = false) -> AXUIElement? {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.25)
         var ref: CFTypeRef?
         if AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &ref) == .success, let ref,
            CFGetTypeID(ref) == AXUIElementGetTypeID() {
-            return (ref as! AXUIElement)
+            let e = ref as! AXUIElement
+            var owner: pid_t = 0
+            AXUIElementGetPid(e, &owner)
+            if !(skipOwn && SelectionRead.readsFrontApp(focusOwner: owner, front: pid ?? 0, own: [getpid(), getppid()])) {
+                return e
+            }
         }
         guard let pid, pid > 0 else { return nil }
         let app = AXUIElementCreateApplication(pid)
@@ -90,79 +99,183 @@ final class TextIO: @unchecked Sendable {
     }
 
     func selection(_ p: SelectionParams) async throws -> SelectionResult {
-        let t0 = monotonicMs()
         try requireTrust()
-        var steps: [String] = []
-        let pid = await front.current().pid
-        func done(_ text: String?, _ via: String) -> SelectionResult {
-            SelectionResult(text: text, via: via, ms: round1(monotonicMs() - t0), steps: steps)
-        }
-        if let e = focusedElement(pid: pid_t(pid)) {
-            let role = string(e, kAXRoleAttribute)
-            steps.append("focus=\(role ?? "?")")
-            if let s = string(e, kAXSelectedTextAttribute), !s.isEmpty {
-                return done(s, SelectionVia.ax)
-            }
-            let r = range(e)
-            steps.append("range=\(r.map { "\($0.location),\($0.length)" } ?? "nil")")
-            if let r, r.length > 0 {
-                var rr = r
-                var v: CFTypeRef?
-                if let axr = AXValueCreate(.cfRange, &rr),
-                   AXUIElementCopyParameterizedAttributeValue(e, kAXStringForRangeParameterizedAttribute as CFString, axr, &v) == .success,
-                   let s = v as? String, !s.isEmpty {
-                    return done(s, SelectionVia.axRange)
-                }
-            }
-            // WebKit's and Chromium's text markers.
-            var marker: CFTypeRef?
-            if AXUIElementCopyAttributeValue(e, "AXSelectedTextMarkerRange" as CFString, &marker) == .success, let marker {
-                var v: CFTypeRef?
-                if AXUIElementCopyParameterizedAttributeValue(e, "AXStringForTextMarkerRange" as CFString, marker, &v) == .success,
-                   let s = v as? String, !s.isEmpty {
-                    return done(s, SelectionVia.axMarker)
-                }
-                steps.append("marker=empty")
-            }
-            var settable = DarwinBoolean(false)
-            AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
-            if SelectionRead.endsAtCaret(range: r.map { TextRange(location: $0.location, length: $0.length) },
-                                         editable: settable.boolValue || inEditableRegion(e)) {
-                steps.append("caret-only")
-                return done(nil, SelectionVia.none)
-            }
-        } else {
-            steps.append("focus=nil")
-        }
-        guard p.allowCopy ?? false else { return done(nil, SelectionVia.none) }
-        let copied = await copySelection(timeoutMs: Double(p.copyTimeoutMs ?? 300))
-        steps.append(copied.note)
-        return done(copied.text, copied.text != nil ? SelectionVia.copy : SelectionVia.none)
+        let pid = SelectionRead.app(asked: p.pid, front: await front.current().pid)
+        let world = SelectionWorld(
+            read: { await self.readSelectionOnce(pid: pid) },
+            now: { monotonicMs() },
+            sleep: { ns in try? await Task.sleep(nanoseconds: ns) }
+        )
+        return try await Self.selection(p, world: world, copyWorld: .live { self.clipboard })
     }
 
+    /// One reading of the focused element for textio.selection: every
+    /// fact the loop's decisions use (readSelectionOnce on the live
+    /// element, a script in the tests).
+    static func selection(_ p: SelectionParams, world: SelectionWorld, copyWorld: CopyWorld? = nil) async throws -> SelectionResult {
+        let t0 = world.now()
+        var steps: [String] = []
+        func done(_ text: String?, _ via: String) -> SelectionResult {
+            SelectionResult(text: text, via: via, ms: round1(world.now() - t0), steps: steps)
+        }
+        // A web editor's block selection reads as one blank space from
+        // every AX attribute (Lark docs in Chrome): not text, but a sign
+        // that something is selected, so the read goes on to ⌘C.
+        var blankAX = false
+        var caretOnly = false
+        var emptyRead = false
+        var settling = false
+        while true {
+            if let r = await world.read() {
+                steps.append("focus=\(r.role ?? "?")")
+                if let s = r.selected, !s.isEmpty {
+                    if SelectionRead.hasText(s) { return done(s, SelectionVia.ax) }
+                    blankAX = true
+                }
+                steps.append("range=\(r.range.map { "\($0.location),\($0.length)" } ?? "nil")")
+                if let rr = r.range, rr.length > 0, let s = r.ranged, !s.isEmpty {
+                    if SelectionRead.hasText(s) { return done(s, SelectionVia.axRange) }
+                    blankAX = true
+                }
+                if let marker = r.marker {
+                    if !marker.isEmpty {
+                        if SelectionRead.hasText(marker) { return done(marker, SelectionVia.axMarker) }
+                        blankAX = true
+                    } else {
+                        steps.append("marker=empty")
+                    }
+                }
+                caretOnly = SelectionRead.endsAtCaret(range: r.range.map { TextRange(location: $0.location, length: $0.length) },
+                                                      editable: r.editable, blankSelection: blankAX)
+                // An empty reading on a non-editable element (a page's AX
+                // or a PDF view lags the ⌘A the same way, #3835) settles
+                // too — range empty or absent (fixture c23 reads an
+                // AXGroup's range as nil); after the settle it falls
+                // through to ⌘C, while a real editable caret stays
+                // caret-only.
+                emptyRead = !blankAX && !r.editable && (r.range?.length ?? 0) == 0
+            } else {
+                // focus=nil is a state (nothing is focused: the desktop),
+                // not a value that can lag the ⌘A, so it does not settle.
+                steps.append("focus=nil")
+                caretOnly = false
+                emptyRead = false
+            }
+            // A caret can be the reading from before the selection: ⌘A and
+            // the shortcut leave in one motion, and the accessibility
+            // reading lags the keys. Read again for a moment before
+            // concluding that nothing is selected (#4467).
+            let settleMs = Double(p.caretSettleMs ?? Int(SelectionRead.defaultCaretSettleMs))
+            guard caretOnly || emptyRead, SelectionRead.caretPending(elapsedMs: world.now() - t0, settleMs: settleMs) else { break }
+            if !settling { steps.append(caretOnly ? "caret-settle" : "empty-settle"); settling = true }
+            let pollMs = p.caretPollMs ?? Int(SelectionRead.defaultCaretPollMs)
+            await world.sleep(UInt64(pollMs) * 1_000_000)
+        }
+        if caretOnly {
+            steps.append("caret-only")
+            return done(nil, SelectionVia.none)
+        }
+        guard p.allowCopy == true, let copyWorld else { return done(nil, SelectionVia.none) }
+        let copied = await Self.copySelection(timeoutMs: Double(p.copyTimeoutMs ?? 300),
+                                              modifierWaitMs: Double(p.modifierWaitMs ?? Int(SelectionRead.defaultModifierWaitMs)),
+                                              world: copyWorld)
+        steps.append(copied.note)
+        return SelectionResult(text: copied.text, image: copied.image, via: copied.text != nil ? SelectionVia.copy : SelectionVia.none,
+                               ms: round1(world.now() - t0), steps: steps)
+    }
+
+    /// The focused element's facts for one selection reading; nil when
+    /// nothing is focused.
+    private func readSelectionOnce(pid: Int) async -> SelectionReading? {
+        guard let e = focusedElement(pid: pid_t(pid), skipOwn: true) else { return nil }
+        var r = SelectionReading(role: string(e, kAXRoleAttribute), selected: string(e, kAXSelectedTextAttribute),
+                                 range: range(e), ranged: nil, marker: nil, editable: false)
+        if let cr = r.range, cr.length > 0 {
+            var rr = cr
+            var v: CFTypeRef?
+            if let axr = AXValueCreate(.cfRange, &rr),
+               AXUIElementCopyParameterizedAttributeValue(e, kAXStringForRangeParameterizedAttribute as CFString, axr, &v) == .success,
+               let s = v as? String, !s.isEmpty {
+                r.ranged = s
+            }
+        }
+        // WebKit's and Chromium's text markers: "" when reading the range
+        // failed or it is empty ("marker=empty" in the steps).
+        var marker: CFTypeRef?
+        if AXUIElementCopyAttributeValue(e, "AXSelectedTextMarkerRange" as CFString, &marker) == .success, let marker {
+            var v: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(e, "AXStringForTextMarkerRange" as CFString, marker, &v) == .success,
+               let s = v as? String, !s.isEmpty {
+                r.marker = s
+            } else {
+                r.marker = ""
+            }
+        }
+        var settable = DarwinBoolean(false)
+        AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
+        r.editable = settable.boolValue || inEditableRegion(e)
+        return r
+    }
+
+    /// How long the clipboard stays still before the ⌘C's result is read.
+    static let copySettleMs = 50.0
+
     /// ⌘C, wait for the clipboard to change, read it, put the old one back.
-    private func copySelection(timeoutMs: Double) async -> (text: String?, note: String) {
-        let (snap, c0) = await onMain { (Clipboard.snapshot(NSPasteboard.general), NSPasteboard.general.changeCount) }
-        // Keys the user still holds (Control of a Control+C shortcut), for the log: the app may see them with ⌘C.
-        let held = flags(CGEventSource.flagsState(.hidSystemState))
-        postKey(UInt16(kVK_ANSI_C), flags: .maskCommand)
-        let deadline = monotonicMs() + timeoutMs
+    static func copySelection(timeoutMs: Double, modifierWaitMs: Double, world: CopyWorld) async -> (text: String?, image: Data?, note: String) {
+        // Keys the user still holds (Control of a Control+C shortcut) turn
+        // the helper's ⌘C into another key in the app: wait for them to lift.
+        var f = world.heldFlags()
+        if SelectionRead.blocksCopy(f) {
+            let deadline = world.now() + modifierWaitMs
+            repeat {
+                await world.sleep(25_000_000)
+                f = world.heldFlags()
+            } while SelectionRead.blocksCopy(f) && world.now() < deadline
+            // Still held (a hold-to-record shortcut keeps its key down
+            // through the dictation): a posted ⌘C would reach the app as
+            // a chord that copies nothing (Chrome reads Control+⌘C as no
+            // copy, #3835). Skip the copy; no contaminated key is posted.
+            guard !SelectionRead.blocksCopy(f) else { return (nil, nil, "copy: skipped" + flags(f)) }
+        }
+        let held = flags(f)
+        // The snapshot comes after the wait: a clipboard change during it
+        // is someone's newer clipboard, not the ⌘C's result, and it is
+        // what the restore puts back.
+        let (snap, c0) = await world.snapshot()
+        // A modifier may have gone down while the earlier paste finished.
+        f = world.heldFlags()
+        guard !SelectionRead.blocksCopy(f) else { return (nil, nil, "copy: skipped" + flags(f)) }
+        world.postCopy()
+        let deadline = world.now() + timeoutMs
         var changed = false
-        while monotonicMs() < deadline {
-            if await onMain({ NSPasteboard.general.changeCount }) != c0 {
+        while world.now() < deadline {
+            if await world.changeCount() != c0 {
                 changed = true
                 break
             }
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            await world.sleep(10_000_000)
         }
-        guard changed else { return (nil, "copy: clipboard unchanged" + held) }
-        let text = await onMain { () -> String? in
-            let pb = NSPasteboard.general
-            let s = pb.string(forType: .string)
-            Clipboard.restore(pb, snap)
-            return s
+        guard changed else { return (nil, nil, "copy: clipboard unchanged" + held) }
+        // Some editors write a copied selection in more than one step (the
+        // text, then more types a moment later): read once the clipboard
+        // has been still for copySettleMs, so the restore comes after the
+        // last write and the user's clipboard ends as it was (VX-141).
+        let polls = Int(copySettleMs / 10)
+        var last = await world.changeCount(), still = 0
+        for _ in 0..<Int((timeoutMs + copySettleMs) / 10) where still < polls {
+            await world.sleep(10_000_000)
+            let c = await world.changeCount()
+            if c == last { still += 1 } else { last = c; still = 0 }
         }
-        return (text?.isEmpty == false ? text : nil, "copy: changed" + held)
+        let (text, types, data, file) = await world.readAndRestore(snap)
+        // A write that still lands just after the restore is the app's
+        // copy, not the user's: put the user's clipboard back once more.
+        let ours = await world.changeCount()
+        await world.sleep(UInt64(copySettleMs) * 1_000_000)
+        if await world.changeCount() != ours { await world.restore(snap) }
+        let selected = ClipboardPicture.imageForCopiedSelection(types: types, data: data, file: file, maxSide: screenMaxSide, text: text)
+        let image = selected.flatMap { ScreenWindow.jpeg($0) }
+        return (text?.isEmpty == false ? text : nil, image, "copy: changed" + held)
     }
 
     func paste(_ p: PasteParams) async throws -> PasteResult {
@@ -192,18 +305,7 @@ final class TextIO: @unchecked Sendable {
             }
         }
         let restore = !(p.keepClipboard ?? false)
-        let (snap, ours) = await onMain { () -> ([[NSPasteboard.PasteboardType: Data]], Int) in
-            let pb = NSPasteboard.general
-            let snap = restore ? Clipboard.snapshot(pb) : []
-            pb.clearContents()
-            let item = NSPasteboardItem()
-            item.setString(p.text, forType: .string)
-            // Clipboard managers skip these (nspasteboard.org).
-            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
-            pb.writeObjects([item])
-            return (snap, pb.changeCount)
-        }
+        let (board, ours) = await onMain { (self.clipboard, self.clipboard.write(p.text, restore: restore)) }
         let secure = secureInputOwner()
         postKey(UInt16(kVK_ANSI_V), flags: .maskCommand)
         let posted = monotonicMs()
@@ -212,8 +314,8 @@ final class TextIO: @unchecked Sendable {
         var check: String?
         var checkMs: Double?
         var field: PasteField?
+        var last: FieldReading?
         if verifyMs > 0 {
-            var last: FieldReading?
             var saw = false
             var moved = false
             if let e = watched, before.readable {
@@ -254,32 +356,51 @@ final class TextIO: @unchecked Sendable {
             }
         }
 
-        // The old clipboard back: soon once the text showed (the app read
-        // the clipboard), after restoreDelayMs when nobody can tell, never
-        // when the text did not show (the user can paste it).
-        var restored = false
-        var taken = false
-        var kept = false
+        // Leave an unchanged field's result on the clipboard for a manual paste.
+        var result = PasteResult(posted: true, restored: false, clipboardTaken: false, ms: 0,
+                                 check: check, checkMs: checkMs, field: field, secureInput: secure,
+                                 pressSkipped: pressSkipped ? true : nil)
         if restore && unchanged {
-            kept = await onMain { NSPasteboard.general.changeCount == ours }
+            if await board.keep(ours) { result.kept = true }
         } else if restore {
-            let delay = check == PasteCheck.inserted ? 150 : Double(max(0, p.restoreDelayMs ?? 500))
-            let wait = check == PasteCheck.inserted ? delay - (monotonicMs() - posted) : delay
-            let putBack = { @MainActor () -> (Bool, Bool) in
-                let pb = NSPasteboard.general
-                guard pb.changeCount == ours else { return (false, true) }
-                Clipboard.restore(pb, snap)
-                return (true, false)
+            let elapsed = monotonicMs() - posted
+            let wait = PasteChecker.restoreWaitMs(before: before, after: last, elapsedMs: elapsed,
+                                                  verifyMs: verifyMs, restoreDelayMs: Double(max(0, p.restoreDelayMs ?? 500)))
+            if verifyMs > 0 && wait > 0 {
+                // A marker-only web editor cannot tell us more. A native field may publish its value one poll later.
+                let follow = check == PasteCheck.inserted && before.length != nil &&
+                    PasteChecker.compare(before, last, includeCaret: false) != .changed
+                let element = follow ? watched : nil
+                let initial = before
+                board.schedule(ours, in: restores) { [self] in
+                    await waitForRestore(until: posted + elapsed + wait, posted: posted, before: initial, element: element)
+                }
+                result.restorePending = true
+            } else {
+                let pending = restores.add { onMainSync { _ = board.restore(ours) } }
+                if wait > 0 { try? await Task.sleep(for: .milliseconds(wait)) }
+                result.restored = await board.restore(ours)
+                result.clipboardTaken = !result.restored
+                restores.done(pending)
             }
-            // An exit meanwhile (restores.finish) does it now.
-            let pending = restores.add { onMainSync { _ = putBack() } }
-            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000)) }
-            (restored, taken) = await onMain { putBack() }
-            restores.done(pending)
         }
-        return PasteResult(posted: true, restored: restored, clipboardTaken: taken, ms: round1(monotonicMs() - t0),
-                           check: check, checkMs: checkMs, field: field, secureInput: secure,
-                           pressSkipped: pressSkipped ? true : nil, kept: kept ? true : nil)
+        result.ms = round1(monotonicMs() - t0)
+        return result
+    }
+
+    private func waitForRestore(until deadline: Double, posted: Double, before: FieldReading, element: AXUIElement?) async {
+        var remaining = deadline - monotonicMs()
+        while let element, remaining > 25 {
+            try? await Task.sleep(for: .milliseconds(25))
+            let change = PasteChecker.compare(before, reading(element), includeCaret: false)
+            if change == .changed {
+                remaining = posted + PasteChecker.minimumRestoreMs - monotonicMs()
+                break
+            }
+            remaining = deadline - monotonicMs()
+            if change == .unreadable { break }
+        }
+        if remaining > 0 { try? await Task.sleep(for: .milliseconds(remaining)) }
     }
 
     /// What a paste's check reads of e: the value's length and digest
@@ -374,7 +495,7 @@ final class TextIO: @unchecked Sendable {
     }
 
     /// The modifiers in f besides ⌘, as " held=control+shift"; "" for none.
-    private func flags(_ f: CGEventFlags) -> String {
+    private static func flags(_ f: CGEventFlags) -> String {
         let names = [(CGEventFlags.maskControl, "control"), (.maskAlternate, "option"), (.maskShift, "shift"), (.maskSecondaryFn, "fn")]
             .filter { f.contains($0.0) }.map(\.1)
         return names.isEmpty ? "" : " held=" + names.joined(separator: "+")
@@ -407,27 +528,63 @@ func postKey(_ key: UInt16, flags: CGEventFlags) {
     }
 }
 
-/// Every item of the clipboard with every type's data, to put it back.
-/// Promised data (file promises) cannot be kept.
-enum Clipboard {
-    @MainActor static func snapshot(_ pb: NSPasteboard) -> [[NSPasteboard.PasteboardType: Data]] {
-        (pb.pasteboardItems ?? []).map { item in
-            var d: [NSPasteboard.PasteboardType: Data] = [:]
-            for t in item.types {
-                if let data = item.data(forType: t) { d[t] = data }
-            }
-            return d
-        }
-    }
+/// One reading of the focused element for textio.selection: every fact
+/// the loop's decisions use. marker is nil when the element has no text
+/// marker range, "" when reading it failed or it is empty.
+struct SelectionReading: Sendable {
+    var role: String?
+    var selected: String?
+    var range: CFRange?
+    var ranged: String?
+    var marker: String?
+    var editable: Bool
+}
 
-    @MainActor static func restore(_ pb: NSPasteboard, _ snap: [[NSPasteboard.PasteboardType: Data]]) {
-        pb.clearContents()
-        guard !snap.isEmpty else { return }
-        let items = snap.map { types -> NSPasteboardItem in
-            let item = NSPasteboardItem()
-            for (t, data) in types { item.setData(data, forType: t) }
-            return item
-        }
-        pb.writeObjects(items)
+/// What TextIO.selection runs against: one reading of the focused
+/// element per poll, the clock and the sleep. The tests script the
+/// readings; the helper runs the live one.
+struct SelectionWorld: Sendable {
+    var read: @Sendable () async -> SelectionReading?
+    var now: @Sendable () -> Double
+    var sleep: @Sendable (UInt64) async -> Void
+}
+
+/// What TextIO.copySelection runs against: the clipboard, the keys
+/// still held, the posted ⌘C, the clock and the sleeps. The tests drive
+/// a fake one; the helper runs the live one.
+struct CopyWorld: Sendable {
+    var snapshot: @Sendable () async -> ([[NSPasteboard.PasteboardType: Data]], Int)
+    var changeCount: @Sendable () async -> Int
+    var heldFlags: @Sendable () -> CGEventFlags
+    var postCopy: @Sendable () -> Void
+    var readAndRestore: @Sendable ([[NSPasteboard.PasteboardType: Data]]) async -> (String?, [String], [String: Data], URL?)
+    /// Puts the snapshot back again (a late write by the app).
+    var restore: @Sendable ([[NSPasteboard.PasteboardType: Data]]) async -> Void = { _ in }
+    var now: @Sendable () -> Double
+    var sleep: @Sendable (UInt64) async -> Void
+
+    static func live(_ clipboard: @escaping @MainActor @Sendable () -> PasteClipboard) -> CopyWorld {
+        CopyWorld(
+            snapshot: { await clipboard().snapshotForSelection() },
+            changeCount: { await onMain { clipboard().board.changeCount } },
+            heldFlags: { CGEventSource.flagsState(.hidSystemState) },
+            postCopy: { postKey(UInt16(kVK_ANSI_C), flags: .maskCommand) },
+            readAndRestore: { snap in
+                await onMain { () -> (String?, [String], [String: Data], URL?) in
+                    let pb = clipboard().board
+                    let text = pb.string(forType: .string)
+                    let types = (pb.types ?? []).map(\.rawValue)
+                    let data = ClipboardPicture.copiedSelectionImageData(types: types, text: text) {
+                        pb.data(forType: NSPasteboard.PasteboardType($0))
+                    }
+                    let file = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
+                    Clipboard.restore(pb, snap)
+                    return (text, types, data, file)
+                }
+            },
+            restore: { snap in await onMain { Clipboard.restore(clipboard().board, snap) } },
+            now: { monotonicMs() },
+            sleep: { ns in try? await Task.sleep(nanoseconds: ns) }
+        )
     }
 }

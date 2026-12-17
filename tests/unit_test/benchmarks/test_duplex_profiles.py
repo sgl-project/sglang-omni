@@ -164,6 +164,43 @@ def test_minicpmo_accepts_natural_turns_and_variable_audio() -> None:
 
 
 @pytest.mark.parametrize(
+    ("finish_mode", "status", "terminal_time_s", "violation"),
+    [
+        ("input_end", "incomplete", 4.20, None),
+        ("input_end", "completed", 4.20, "contradicts reason"),
+        ("input_end", "incomplete", 4.17, "without its client command"),
+        ("input_end", "incomplete", 4.215, "after the drain receipt"),
+        ("natural", "incomplete", 4.20, "unsupported response terminal reason"),
+        (None, "incomplete", 4.20, "unsupported response terminal reason"),
+    ],
+)
+def test_minicpmo_reply_cut_at_input_end(
+    finish_mode: str | None, status: str, terminal_time_s: float, violation: str | None
+) -> None:
+    trace = minicpmo_trace()
+    for record in trace:
+        event = record["event"]
+        if event["type"] == "session.updated" and finish_mode is not None:
+            event["session"]["sglang"]["finish_mode"] = finish_mode
+        elif (
+            event["type"] == "response.done" and event["response"]["id"] == "response1"
+        ):
+            event["response"].update(
+                status=status, status_details={"reason": "input_end"}
+            )
+            record["time_s"] = terminal_time_s
+        else:
+            pass
+    trace.sort(key=lambda record: record["time_s"])
+    result = evaluate_trace(trace, profile=MINICPMO)
+    if violation is None:
+        assert result["status"] == "pass", result["violations"]
+    else:
+        assert result["status"] == "fail"
+        assert any(violation in item for item in result["violations"])
+
+
+@pytest.mark.parametrize(
     "kind",
     [
         "sglang.input_audio.accepted",

@@ -1,22 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Unit tests for ``sgl-omni config resolve`` and ``sgl-omni config explain``.
+"""Unit tests for sgl-omni config resolve and sgl-omni config explain.
 
 These commands exist to answer two questions a launch cannot: *what
 configuration would this launch actually use*, and *which source set this
 value*. Both answers are only worth printing if they match what the server
 would compute, so the tests check the printed result against
-``ConfigManager`` -- the same entry point ``sgl-omni serve`` calls -- rather
+ConfigManager -- the same entry point sgl-omni serve calls -- rather
 than against the command's own internals.
 
-The fixtures drive the commands through ``--config`` rather than
-``--model-path``: resolving a model path reads the model's own config from
+The fixtures drive the commands through --config rather than
+--model-path: resolving a model path reads the model's own config from
 disk, which these tests have no weights for.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 from unittest import mock
 
 import pytest
@@ -119,7 +119,7 @@ def output_of(result) -> str:
     """Everything the command wrote, whichever click version is installed.
 
     click 8.2 separates stderr from stdout; older versions fold it in and
-    raise on ``result.stderr``.
+    raise on result.stderr.
     """
     text = result.stdout
     try:
@@ -131,13 +131,13 @@ def output_of(result) -> str:
 
 @pytest.fixture
 def runner() -> CliRunner:
-    """A runner whose ``result.stdout`` is stdout alone, colors off.
+    """A runner whose result.stdout is stdout alone, colors off.
 
     click < 8.2 folds stderr into stdout unless asked not to, which would let
     a stderr notice land in the middle of a document meant for redirection.
     click >= 8.2 always separates the two and dropped the argument. NO_COLOR
     keeps rich from wrapping flag names in escape codes on color-forcing
-    terminals (CI), where the codes land inside ``--flag`` and break substring
+    terminals (CI), where the codes land inside --flag and break substring
     assertions on error text.
     """
     env = {"NO_COLOR": "1", "TERM": "dumb"}
@@ -171,7 +171,7 @@ def fraction(stage) -> str:
 
 @pytest.fixture
 def config_file(tmp_path, base_config, stage):
-    """A config file whose ``stages:`` mapping sets one engine field."""
+    """A config file whose stages: mapping sets one engine field."""
     data = {
         "config_cls": base_config.config_cls,
         "model_path": "dummy",
@@ -193,7 +193,7 @@ def plain_config_file(tmp_path, base_config):
 
 class TestResolve:
     def test_prints_the_config_a_launch_would_use(self, runner, config_file):
-        """The whole point: this is what `serve` with these arguments builds."""
+        """The whole point: this is what serve with these arguments builds."""
         result = runner.invoke(config_app, ["resolve", "--config", str(config_file)])
 
         assert result.exit_code == 0, output_of(result)
@@ -216,8 +216,8 @@ class TestResolve:
         assert printed["stages"][stage]["engine"]["mem_fraction_static"] == 0.35
 
     def test_stdout_is_a_usable_config_file(self, runner, config_file, stage):
-        """`config resolve > pipeline.yaml` must produce a loadable document
-        in the same shape the input was written in: a ``stages:`` mapping."""
+        """config resolve > pipeline.yaml must produce a loadable document
+        in the same shape the input was written in: a stages: mapping."""
         result = runner.invoke(config_app, ["resolve", "--config", str(config_file)])
 
         assert result.exit_code == 0, output_of(result)
@@ -341,7 +341,7 @@ class TestExplain:
         self, runner, config_file, stage, fraction
     ):
         """The question can be asked the way the flag is written: stage name
-        first, ``stages.`` implied."""
+        first, stages. implied."""
         result = runner.invoke(
             config_app,
             [
@@ -458,9 +458,15 @@ class TestTensorParallelDerivation:
 
 
 class TestModelPathWithConfig:
-    """``--config`` plus ``--model-path``: the flag wins, as it does in serve."""
+    """--config plus --model-path: the flag wins, as it does in serve."""
 
-    def test_resolve_prefers_the_flag_over_the_file(self, runner, plain_config_file):
+    @pytest.mark.parametrize("show", ["config", "diff"])
+    def test_resolve_prefers_the_flag_over_the_file(
+        self,
+        runner: CliRunner,
+        plain_config_file: Path,
+        show: Literal["config", "diff"],
+    ) -> None:
         result = runner.invoke(
             config_app,
             [
@@ -469,11 +475,17 @@ class TestModelPathWithConfig:
                 str(plain_config_file),
                 "--model-path",
                 "local/checkout",
+                "--show",
+                show,
             ],
         )
 
         assert result.exit_code == 0, output_of(result)
-        assert yaml.safe_load(result.stdout)["model_path"] == "local/checkout"
+        if show == "config":
+            assert yaml.safe_load(result.stdout)["model_path"] == "local/checkout"
+        else:
+            assert "model_path: 'dummy' -> 'local/checkout'" in result.stdout
+            assert "name: 'dummy' -> 'local/checkout'" in result.stdout
 
     def test_explain_names_the_flag_as_the_winner(self, runner, plain_config_file):
         result = runner.invoke(
@@ -490,7 +502,11 @@ class TestModelPathWithConfig:
 
         assert result.exit_code == 0, output_of(result)
         assert "model_path = 'local/checkout'" in result.stdout
+        assert (
+            "'dummy'  <- yaml file" in result.stdout and "[superseded]" in result.stdout
+        )
         assert "cli flag (--model-path)  [winner]" in result.stdout
+        assert "model default" not in result.stdout
 
 
 class TestBroadcastFlagOnConfigCommands:
@@ -558,10 +574,10 @@ class TestBroadcastFlags:
 
 
 class TestServeErrors:
-    """`sgl-omni serve` fails the same way the config commands do: readably.
+    """sgl-omni serve fails the same way the config commands do: readably.
 
     Every case here stops in the config-merging prologue, long before
-    ``launch_server`` is reached, so no server is started.
+    launch_server is reached, so no server is started.
     """
 
     @pytest.fixture

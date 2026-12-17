@@ -29,7 +29,12 @@ import soundfile as sf
 import torch
 from tqdm import tqdm
 
-from benchmarks.benchmarker.data import RequestResult, finish_reason_from_server
+from benchmarks.benchmarker.data import (
+    MixtureWindow,
+    RequestClass,
+    RequestResult,
+    finish_reason_from_server,
+)
 from benchmarks.benchmarker.runner import AfterSendFn, SendFn
 from benchmarks.benchmarker.utils import (
     WAV_HEADER_SIZE,
@@ -151,10 +156,10 @@ def save_wer_results(
 class SeedttsSimilarityConfig(Protocol):
     """Subset of config fields the shared speaker-similarity pipeline reads.
 
-    Both :class:`OmniSeedttsBenchmarkConfig` and
-    :class:`TtsSeedttsBenchmarkConfig` satisfy this protocol via their
-    dataclass fields; entry-point parsers default ``similarity_checkpoint``
-    to ``None`` when the user does not pass ``--similarity-checkpoint``.
+    Both OmniSeedttsBenchmarkConfig and
+    TtsSeedttsBenchmarkConfig satisfy this protocol via their
+    dataclass fields; entry-point parsers default similarity_checkpoint
+    to None when the user does not pass --similarity-checkpoint.
     """
 
     model: str
@@ -175,15 +180,30 @@ def run_seedtts_similarity(
     generated_path = os.path.join(output_dir, "generated.json")
     with open(generated_path) as f:
         generated: list[dict] = json.load(f)
-    if config.max_samples is not None:
-        generated = generated[: config.max_samples]
-    logger.info(f"Loaded {len(generated)} entries from {generated_path}")
 
     split = config.lang
     ref_audio_by_id = {
         sample.sample_id: sample.ref_audio
         for sample in load_seedtts_samples(config.meta, config.max_samples, split=split)
     }
+    if config.max_samples is not None:
+        # note (db-ol): select by row, since a mixture run lists the repeats of a row in completion order.
+        generated = [
+            entry
+            for entry in generated
+            if (entry.get("sample_id") or "").rsplit("#", 1)[0] in ref_audio_by_id
+        ]
+    else:
+        pass
+    logger.info(f"Loaded {len(generated)} entries from {generated_path}")
+    # note (db-ol): mixture and overshoot runs send a row again under its id plus a suffix after "#", so each repeat takes the reference audio of its row.
+    for entry in generated:
+        sample_id = entry.get("sample_id") or ""
+        dataset_id = sample_id.rsplit("#", 1)[0]
+        if sample_id not in ref_audio_by_id and dataset_id in ref_audio_by_id:
+            ref_audio_by_id[sample_id] = ref_audio_by_id[dataset_id]
+        else:
+            pass
     device = config.device
     if "cuda" in device:
         torch.cuda.set_device(device)
@@ -458,7 +478,7 @@ def run_seedtts_utmos(
 
 
 class ServerEndpointConfig(Protocol):
-    """Subset used by :func:`build_base_url` to resolve a server endpoint."""
+    """Subset used by build_base_url to resolve a server endpoint."""
 
     base_url: str | None
     host: str
@@ -468,8 +488,8 @@ class ServerEndpointConfig(Protocol):
 class SeedttsTranscribeConfig(Protocol):
     """Subset of config fields the shared transcribe pipeline reads.
 
-    Kept narrow on purpose: ``run_seedtts_transcribe`` does not touch any
-    server fields, so callers whose configs lack ``host``/``port`` can still
+    Kept narrow on purpose: run_seedtts_transcribe does not touch any
+    server fields, so callers whose configs lack host/port can still
     satisfy this Protocol.
     """
 
@@ -584,13 +604,13 @@ def run_seedtts_transcribe(
     """Transcribe saved audio, compute WER + ASR-speed metrics, and persist them.
 
     Shared pipeline used by both Qwen3-Omni and S2-Pro seed-tts-eval benchmarks.
-    The caller-specific ``wer_config`` dict is embedded in ``wer_results.json``
+    The caller-specific wer_config dict is embedded in wer_results.json
     to preserve backward-compatible fields.
 
     Returns a dict with keys:
-        - ``wer_summary``: corpus-level WER metrics (see :func:`calculate_wer_metrics`)
-        - ``asr_speed``:   ASR transcription latency/throughput metrics
-        - ``per_sample``:  list[SampleOutput] with per-sample details
+        - wer_summary: corpus-level WER metrics (see calculate_wer_metrics)
+        - asr_speed:   ASR transcription latency/throughput metrics
+        - per_sample:  list[SampleOutput] with per-sample details
     """
     generated_path = os.path.join(config.output_dir, "generated.json")
     with open(generated_path) as f:
@@ -1491,8 +1511,13 @@ def save_speed_results(
     metrics: dict,
     config: dict,
     output_dir: str,
+    *,
+    summary_by_class: dict[RequestClass, dict[str, float | int | None]] | None = None,
+    mixture: MixtureWindow | None = None,
 ) -> None:
-    json_results = build_speed_results(outputs, metrics, config)
+    json_results = build_speed_results(
+        outputs, metrics, config, summary_by_class=summary_by_class, mixture=mixture
+    )
     save_json_results(json_results, output_dir, "speed_results.json")
 
     csv_path = os.path.join(output_dir, "results.csv")

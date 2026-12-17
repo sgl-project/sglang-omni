@@ -12,7 +12,7 @@ around the backbone forward:
     (prefill_forward_fn)
 
 Each takes the runner so it can reach model buffers + per-request stream state;
-``Zonos2ModelRunner`` delegates its hooks here. Behavior is byte-identical to the
+Zonos2ModelRunner delegates its hooks here. Behavior is byte-identical to the
 pre-refactor inline runner hooks (pure structural extraction).
 """
 
@@ -124,7 +124,7 @@ def extract_zonos2_output(runner, result, scheduler_output, outputs) -> None:
         # always flush the remainder on finish so the OLA decoder receives every
         # row (on_stream_done's eos_frame cap trims the tail to the aligned
         # length). Adaptive: the FIRST chunk uses a smaller threshold so the
-        # first audio is produced sooner (lower TTFC); steady chunks use `chunk`.
+        # first audio is produced sooner (lower TTFC); steady chunks use chunk.
         first = runner.stream_emit_first_chunk_frames
         if start == 0 and INITIAL_CODEC_CHUNK_FRAMES_PARAM in stream_metadata:
             threshold = zonos2_producer_first_flush_rows(

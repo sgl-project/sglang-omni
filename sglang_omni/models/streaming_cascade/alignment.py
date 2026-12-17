@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The alignment kind: where in the reply text the reply audio is, as `reply.progress` controls."""
+"""The alignment kind: where in the reply text the reply audio is, as reply.progress controls."""
 
 import asyncio
 import base64
@@ -25,6 +25,7 @@ from sglang_omni.models.streaming_cascade.base import (
     SPEECH_SAMPLE_RATE_HZ,
     ComponentConfig,
     StreamComponent,
+    blank_screen_blocks,
     control_chunk,
     iterate,
     probe_models,
@@ -82,7 +83,7 @@ def spoken_units(text: str, language: str) -> list[NormalizedUnit]:
 
 
 class AlignmentBoundary(BaseModel):
-    """The first `text_end_chars` characters of the request text end `audio_end_samples` into its audio."""
+    """The first text_end_chars characters of the request text end audio_end_samples into its audio."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     text_end_chars: int = Field(gt=0)
@@ -97,15 +98,16 @@ class AlignmentResult(BaseModel):
 class AlignmentConfig(ComponentConfig):
     """Reply progress for truncating an interrupted reply.
 
-    `sentence` passes the synthesizer's sentence ends through; `forced` also
-    asks the worker at `alignment_url` for the word ends of each sentence
-    once its audio is complete; `asr` passes the sentence ends through and,
+    sentence passes the synthesizer's sentence ends through; forced also
+    asks the worker at alignment_url for the word ends of each sentence
+    once its audio is complete; asr passes the sentence ends through and,
     on a cut, has the OpenAI-compatible transcription service at
-    `heard_asr_url` recognize the audio of the sentence at the cut, so the
-    part of its text the transcript says counts as heard. `forced` with
-    `heard_asr_url` does the same for a sentence that has no word end at or
+    heard_asr_url recognize the audio of the sentence at the cut, so the
+    part of its text the transcript says counts as heard. forced with
+    heard_asr_url does the same for a sentence that has no word end at or
     after the cut, such as one an interruption cut off before its audio was
-    complete.
+    complete. skip_screen_blocks aligns and recognizes each sentence
+    without its screen blocks, for a synthesizer that never speaks them.
     """
 
     kind: Literal["alignment"] = "alignment"
@@ -114,6 +116,7 @@ class AlignmentConfig(ComponentConfig):
     heard_asr_url: str = Field(default="", pattern=r"^(https?://[^/]+.*)?$")
     heard_asr_model: str = ""
     timeout_s: float = Field(default=2, gt=0)
+    skip_screen_blocks: bool = False
 
     @model_validator(mode="after")
     def check_worker(self) -> "AlignmentConfig":
@@ -168,7 +171,7 @@ async def probe_alignment_worker(config: AlignmentConfig) -> None:
 
 @dataclass(frozen=True)
 class SentenceAudio:
-    """A spoken sentence of `turn` for the forced aligner: `text` begins at character `start` of the reply and its audio at `start_ms`; `language` is the synthesizer's tag for it, or the reply's when it sent none, None while unknown."""
+    """A spoken sentence of turn for the forced aligner: text begins at character start of the reply and its audio at start_ms; language is the synthesizer's tag for it, or the reply's when it sent none, None while unknown."""
 
     turn: int
     text: str
@@ -180,7 +183,7 @@ class SentenceAudio:
 
 @dataclass(frozen=True)
 class HeardAudio:
-    """The audio of one sentence of `turn` from its start to the cut at `audio_ms`, for the transcription service; `text` is the sentence's text from character `start` of the reply on."""
+    """The audio of one sentence of turn from its start to the cut at audio_ms, for the transcription service; text is the sentence's text from character start of the reply on."""
 
     turn: int
     text: str
@@ -192,7 +195,7 @@ class HeardAudio:
 
 @dataclass
 class SpokenReply:
-    """One reply's text, language and audio; `start` and `start_ms` open the sentence being spoken, and `sentence_language` is the synthesizer's tag for it.
+    """One reply's text, language and audio; start and start_ms open the sentence being spoken, and sentence_language is the synthesizer's tag for it.
 
     With a transcription service the reply also keeps its ended sentences,
     the word ends the forced aligner found, the cut positions the client's
@@ -214,13 +217,13 @@ class SpokenReply:
 
 
 class Alignment(StreamComponent):
-    """Turns the reply text, the reply audio and the synthesizer's sentence ends into `reply.progress` controls.
+    """Turns the reply text, the reply audio and the synthesizer's sentence ends into reply.progress controls.
 
-    The synthesizer's `reply.progress` ends a sentence. A sentence cut off by
+    The synthesizer's reply.progress ends a sentence. A sentence cut off by
     an interruption never ends, so it reports nothing and counts as unheard,
     unless a transcription service hears it: the cut is the client's
-    `truncate` position, never past the audio the graph delivered
-    (`reply.delivered`), as in the dialog; the audio of the sentence at the
+    truncate position, never past the audio the graph delivered
+    (reply.delivered), as in the dialog; the audio of the sentence at the
     cut, from its start to the cut, is recognized when no word end at or
     after the cut covers it, and the strict prefix of the sentence's text
     the transcript says ends at the cut.
@@ -333,7 +336,10 @@ class Alignment(StreamComponent):
         emit: ChunkEmitter,
         sentences: asyncio.Queue[SentenceAudio | HeardAudio | None],
     ) -> None:
-        span = reply.text[reply.start : text_end]
+        if self.config.skip_screen_blocks:
+            span = blank_screen_blocks(reply.text)[reply.start : text_end]
+        else:
+            span = reply.text[reply.start : text_end]
         text = span.strip()
         progress(emit, reply.turn, text_end, audio_ms)
         if self.keeps_audio() and text and reply.samples:
@@ -374,7 +380,7 @@ class Alignment(StreamComponent):
             pass
         else:
             reply.heard_ms = cut_ms
-            heard = heard_audio(reply, cut_ms)
+            heard = heard_audio(reply, cut_ms, self.config.skip_screen_blocks)
             if heard is None:
                 pass
             else:
@@ -542,8 +548,10 @@ def alignment_request(
     )
 
 
-def heard_audio(reply: SpokenReply, cut_ms: float) -> HeardAudio | None:
-    """The audio of the reply's sentence at `cut_ms` from the sentence's start to the cut; None when the cut falls on a sentence end or outside the reply's audio."""
+def heard_audio(
+    reply: SpokenReply, cut_ms: float, skip_screen_blocks: bool
+) -> HeardAudio | None:
+    """The audio of the reply's sentence at cut_ms from the sentence's start to the cut, with its text without screen blocks when skip_screen_blocks; None when the cut falls on a sentence end or outside the reply's audio."""
     ended = [
         sentence
         for sentence in reply.sentences
@@ -561,7 +569,10 @@ def heard_audio(reply: SpokenReply, cut_ms: float) -> HeardAudio | None:
             sentence.language,
         )
     elif reply.samples and cut_ms > reply.start_ms:
-        span = reply.text[reply.start :]
+        if skip_screen_blocks:
+            span = blank_screen_blocks(reply.text)[reply.start :]
+        else:
+            span = reply.text[reply.start :]
         text = span.strip()
         start = reply.start + len(span) - len(span.lstrip())
         start_ms, samples = reply.start_ms, np.concatenate(reply.samples)

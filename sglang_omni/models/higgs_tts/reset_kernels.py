@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover - depends on runtime image
 
 if triton is not None:
 
-    # note (Dayuxiaoshui): ``row`` changes with every request. Left to Triton's
+    # note (Dayuxiaoshui): row changes with every request. Left to Triton's
     # default specialization (row == 1, row % 16 == 0) it would JIT three
     # variants at unpredictable points during serving, each a 40-450 ms stall.
     # Excluding every integer argument leaves one binary per pool.
@@ -59,10 +59,10 @@ def reset_sampler_row(
     row: int,
     no_seed: int,
 ) -> bool:
-    """Reset one CUDA state row in one launch, or return ``False``.
+    """Reset one CUDA state row in one launch, or return False.
 
-    ``False`` means the caller must take its generic path: no Triton, a
-    non-CUDA pool, or a ``last_codes`` layout whose codebooks are not
+    False means the caller must take its generic path: no Triton, a
+    non-CUDA pool, or a last_codes layout whose codebooks are not
     contiguous, which the kernel does not address.
     """
     if (
@@ -91,8 +91,8 @@ def reset_sampler_row(
         step_count,
         row,
         no_seed,
-        # Row stride rather than ``num_codebooks``: a row-sliced view of
-        # ``last_codes`` is reset in place instead of past its own row.
+        # Row stride rather than num_codebooks: a row-sliced view of
+        # last_codes is reset in place instead of past its own row.
         last_codes.stride(0),
         num_codebooks,
         block_size,

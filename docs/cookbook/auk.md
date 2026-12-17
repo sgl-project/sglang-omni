@@ -53,9 +53,8 @@ BF16 is the default matrix precision; `--dtype float32` selects FP32. Text resid
 For a local Torch MPS comparison, use the ordinary Omni server with each stage's `max_batch_size` set to 1 and DiT CUDA graphs, compilation, and fused Q/K normalization disabled. Run the two servers separately and send both the same Seed-TTS requests with the shared benchmark:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --model tencent/AuK-Flash --meta zhaochenyang20/seed-tts-eval-arrow \
-  --base-url http://127.0.0.1:8000 --use-existing-server --generate-only \
+python -m benchmarks run tts/seedtts-en \
+  --model tencent/AuK-Flash \
   --inline-ref-audio --server-pid "$SERVER_PID" \
   --output-dir results/native-flash
 ```
@@ -125,7 +124,7 @@ Base AuK uses Euler integration with factory defaults `nfe=32`, `cfg_strength=2.
 
 The DiT stores its weights in BF16 and runs without autocast by default (`--auk_engine.factory.weight_dtype bfloat16`), which removes the per-step FP32-to-BF16 weight casts. Set `--auk_engine.factory.weight_dtype float32` to keep FP32 weights with BF16 autocast instead; that is the upstream-exact recipe the parity test compares against, at roughly 1.3x the sampling time. The ODE state is integrated in FP32 in both modes.
 
-Two further sampling-speed options are on by default. `--auk_engine.factory.enable_dit_torch_compile` compiles each transformer block once for all blocks of its kind, folding the modulation, gating, and normalization chain into the matmul stream. `--auk_engine.factory.enable_dit_cuda_graph` captures one whole Euler step as a CUDA graph and replays it for every NFE step: only the noised latent and the timestep change between steps, so one capture serves a whole trajectory, and every later request whose shape it covers. Set either to `false` to fall back. The graph removes op-issue time and nothing else, so what it is worth depends on whether issuing a step costs more than running it; benchmark it on your own card before assuming it does.
+Two further sampling-speed options are on by default. `--auk_engine.factory.enable_dit_torch_compile` compiles each transformer block once for all blocks of its kind, folding the modulation, gating, and normalization chain into the matmul stream. `--auk_engine.factory.enable_dit_cuda_graph` captures one whole Euler step as a CUDA graph and replays it for every NFE step: only the noised latent and the timestep change between steps, so one capture serves a whole trajectory, and every later request whose shape it covers. Set either to `false` to fall back. The graph removes op-issue time and nothing else, so what it is worth depends on whether issuing a step costs more than running it; benchmark it on your own card before assuming it does. On Intel XPU the graph defaults to `false`, since replaying a padded step there measures slower than compiled eager.
 
 Graph capture requires padding, so a batch pads up to a declared capture shape -- a `(batch, frames, reference frames, text tokens)` tuple -- and only to one that covers it on every axis. The default list is the cross product of five frame rungs (192 to 768 frames, roughly 4s to 15s of audio), two conditioning profiles (an instruction alone, and a cloned voice carrying its reference's own tokens), and batch sizes 1 and 2; set your own with `--auk_engine.factory.dit_cuda_graph_capture_shapes`. A batch no declared shape covers -- a long reference, a wide batch -- runs the step eagerly and unpadded, since padding only pays for itself when it buys a replay.
 
@@ -134,6 +133,19 @@ Padded rows are computed and discarded, not blended in: the attention bias sends
 `seed` initializes separate request-local generators for target noise and reference VAE posterior sampling, without changing the process RNG. Sampling is reproducible for fixed inputs; different batch shapes or compute backends can still produce numerical differences. Multiple structured references are rejected.
 
 Conditioning and DiT sampling use dynamic batching, with default maximum batch sizes of 8 and 16. VAE decoding groups equal-length latents (up to 4 requests) to preserve boundary behavior. The stages can overlap on separate CUDA streams and share VAE weights within the same process/device. Conditioning loads the Qwen encoder, the VAE and the two hidden-state fusion parameters; only the sampling stage loads the DiT. Set `--conditioning.factory.max_batch_size`, `--auk_engine.factory.max_batch_size`, or `--decode.factory.max_batch_size` to tune them. Audio is returned after decoding completes; incremental audio streaming is not implemented.
+
+## Stage Offload
+
+AuK and AuK-Flash support serial weight offload on one CUDA GPU in a single process:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 sgl-omni serve --model-path tencent/AuK \
+  --stage-offload-components conditioning,dit,vae
+```
+
+Requests run one at a time with batch size 1, one process replica and `tp_size=1`. Compilation and CUDA Graph settings are retained; custom capture shapes must use batch size 1. The VAE stays resident after decoding.
+
+Weights use `mmap` by default. Set `--conditioning.factory.serial_offload_cache_dir` to a writable, non-tmpfs directory, or use `--conditioning.factory.serial_offload_source ram` to keep weights in host memory.
 
 ## DiT Q/K fusion
 
@@ -153,16 +165,20 @@ weights under BF16 autocast and with native BF16 weights.
 
 ## SeedTTS Evaluation
 
-The standard benchmark detects `tencent/AuK` and `tencent/AuK-Flash` and starts the server from `--model-path`. It defaults to the full English dataset, concurrency 1, one warmup, and seed 1234. It estimates duration from the reference audio and transcript, then automatically starts and stops the TTS and ASR servers:
+The standard benchmark detects `tencent/AuK` and `tencent/AuK-Flash`. It defaults to the full English dataset, concurrency 1, one warmup, and seed 1234. It estimates duration from the reference audio and transcript. Start the TTS server, generate against it, stop it, then score; `score` starts and stops its own ASR server:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m benchmarks.eval.benchmark_tts_seedtts \
+CUDA_VISIBLE_DEVICES=0 sgl-omni serve --model-path tencent/AuK --port 8000
+
+# In another terminal, once the server is ready:
+python -m benchmarks run tts/seedtts-en \
   --model tencent/AuK --output-dir results/auk_en
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks score results/auk_en --metrics wer
 ```
 
-Add `--concurrency 16` to evaluate with 16 in-flight requests. Use `--max-samples` and `--sample-offset` for a subset. `--generate-only` and `--transcribe-only` run individual phases; add `--use-existing-server` to either mode to use a running server. Explicit CLI options override the AuK defaults.
+Add `--concurrency 16` to evaluate with 16 in-flight requests. Use `--max-samples` and `--sample-offset` for a subset. `run` only generates and `score` only rates the saved audio; add `--asr-base-url http://127.0.0.1:<port>` to `score` to use a running ASR server. Explicit CLI options override the AuK defaults.
 
-`wer_results.json` includes full sample mean WER, `wer_below_50_per_sample_mean` (excluding samples strictly above 50%), and `n_above_50_pct_wer`. Corpus WER is reported separately and is word-weighted.
+`results/auk_en/c1/wer_results.json` includes full sample mean WER, `wer_below_50_per_sample_mean` (excluding samples strictly above 50%), and `n_above_50_pct_wer`. Corpus WER is reported separately and is word-weighted.
 
 ## Upstream Parity
 

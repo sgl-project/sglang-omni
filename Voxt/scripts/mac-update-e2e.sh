@@ -91,7 +91,7 @@ cp helper/Support/Info.plist "$WORK/orig/helper/Support/"
 step "Go modules and the tools (before SSL_CERT_FILE, which trusts the test certificate only)"
 nice -n 10 go mod download
 nice -n 10 go build -o "$WORK/update-server" ./scripts/update-server
-nice -n 10 go build -tags updatecheck -o /dev/null .
+nice -n 10 go build -tags updatecheck -o /dev/null ./app
 
 step "a test key and the feed"
 go tool mygo keygen -o "$WORK/keys" >/dev/null
@@ -199,7 +199,9 @@ verify() {
   check "the helper's signature verifies" codesign --verify --strict "$app/Contents/Resources/helper/voxtnew-helper"
   check "the old app sees the update" test "$(jq -r '"\(.diskVersion) \(.stale)"' "$r")" = "$V1 true"
   check "its supervisor starts no helper (updated)" test "$(jq -r '"\(.helperState) \(.helperReason) \(.helperPID)"' "$r")" = "failed updated 0"
-  check "nothing left next to the app" test -z "$(find "$WORK/inst" -maxdepth 1 -name '.Voxt.app.*' -print)"
+  # The old app's bundle stays until its next launch (MyGo patch 0024).
+  check "the old app's $V0 bundle kept next to it" bash -c "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '$WORK/inst/'.Voxt.app.old-*/Contents/Info.plist | grep -qx '$V0'"
+  check "nothing else left next to the app" test -z "$(find "$WORK/inst" -maxdepth 1 -name '.Voxt.app.*' ! -name '.Voxt.app.old-*' -print)"
 }
 
 step "A: the delta"

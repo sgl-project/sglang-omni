@@ -19,6 +19,8 @@ from sglang_omni.utils.gpu_memory import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULTED_JIT_CACHE_DIR: str | None = None
+
 _FLASHINFER_USE_CUDA_NORM = "FLASHINFER_USE_CUDA_NORM"
 _FLASHINFER_CUDA_ARCH_LIST = "FLASHINFER_CUDA_ARCH_LIST"
 
@@ -40,10 +42,26 @@ def gpu_architecture_for_sm(sm_version: int | None) -> str:
     return _GPU_ARCHITECTURES.get(sm_version, f"sm{sm_version}")
 
 
+def is_hip_torch_build() -> bool:
+    """Return whether the imported PyTorch runtime targets ROCm HIP."""
+    try:
+        torch = importlib.import_module("torch")
+    except ModuleNotFoundError as exc:
+        if exc.name == "torch":
+            return False
+        else:
+            raise
+    return torch.version.hip is not None
+
+
 def get_compute_capability(
     logical_gpu_id: int,
     env: Mapping[str, str] | None = None,
 ) -> tuple[int, int] | None:
+    if is_hip_torch_build():
+        return None
+    else:
+        pass
     source_env = os.environ if env is None else env
     visible_devices = parse_cuda_visible_devices(
         source_env.get("CUDA_VISIBLE_DEVICES") or ""
@@ -96,6 +114,10 @@ def get_compute_capability(
 
 
 def get_cuda_device_count() -> int | None:
+    if is_hip_torch_build():
+        return None
+    else:
+        pass
     pynvml = try_import_pynvml()
     if pynvml is not None:
         try:
@@ -193,18 +215,35 @@ def get_gpu_compat_env_defaults(
     return defaults
 
 
+def apply_sglang_jit_cache_env(
+    env: MutableMapping[str, str] | None = None,
+) -> None:
+    # note (0xtoward): SGLang 1.0 redirects third-party caches but its native JIT ignores SGLANG_CACHE_DIR.
+    global DEFAULTED_JIT_CACHE_DIR
+    target_env = os.environ if env is None else env
+    cache_root = target_env.get("SGLANG_CACHE_DIR")
+    if not cache_root or target_env.get("SGLANG_JIT_CACHE_DIR"):
+        return
+    else:
+        target_env["SGLANG_JIT_CACHE_DIR"] = str(Path(cache_root).expanduser() / "jit")
+    if target_env is os.environ:
+        DEFAULTED_JIT_CACHE_DIR = target_env["SGLANG_JIT_CACHE_DIR"]
+    else:
+        pass
+
+
 def apply_torch_compile_cache_env(
     env: MutableMapping[str, str] | None = None,
-) -> str:
-    """Pin TORCHINDUCTOR_CACHE_DIR so the first compile is reused on later starts."""
+) -> str | None:
+    """Keep the Omni fallback when SGLang has no configured cache root."""
     target_env = os.environ if env is None else env
-    if "TORCHINDUCTOR_CACHE_DIR" not in target_env:
+    if target_env.get("SGLANG_CACHE_DIR") or "TORCHINDUCTOR_CACHE_DIR" in target_env:
+        return target_env.get("TORCHINDUCTOR_CACHE_DIR")
+    else:
         cache_directory = str(Path.home() / ".cache" / "sglang-omni" / "torchinductor")
         target_env["TORCHINDUCTOR_CACHE_DIR"] = cache_directory
         logger.info(f"Torch compile cache directory: {cache_directory}")
-    else:
-        pass
-    return target_env["TORCHINDUCTOR_CACHE_DIR"]
+        return cache_directory
 
 
 def apply_gpu_compat_env_defaults(
@@ -216,6 +255,7 @@ def apply_gpu_compat_env_defaults(
     for key, value in overrides.items():
         target_env[key] = value
         logger.info(f"Applied GPU compatibility env override: {key}={value}")
+    apply_sglang_jit_cache_env(target_env)
     apply_torch_compile_cache_env(target_env)
     return overrides
 
@@ -229,10 +269,10 @@ def gpu_ids_support_p2p_mesh(
     Custom (P2P/NVLink) all-reduce only works when every tensor-parallel rank can
     directly access every other rank's memory. This queries NVML's pairwise P2P
     status (so it does not create a CUDA context in the caller) for all ordered
-    pairs of the given logical GPU ids (resolved through ``CUDA_VISIBLE_DEVICES``).
+    pairs of the given logical GPU ids (resolved through CUDA_VISIBLE_DEVICES).
 
-    Returns ``True`` only when every pair reports P2P-capable, ``False`` when any
-    pair is not, and ``None`` when the topology cannot be determined (pynvml
+    Returns True only when every pair reports P2P-capable, False when any
+    pair is not, and None when the topology cannot be determined (pynvml
     missing, NVML query error, or fewer than two distinct GPUs).
     """
     ids = list(dict.fromkeys(int(g) for g in logical_gpu_ids))
@@ -255,7 +295,7 @@ def gpu_ids_support_p2p_mesh(
     status_ok = getattr(pynvml, "NVML_P2P_STATUS_OK", 0)
     read_index = getattr(pynvml, "NVML_P2P_CAPS_INDEX_READ", 0)
     # note (luojiaxuan): nvidia-ml-py 13.595.45 ships a stray trailing comma
-    # (`= 0,`), making this constant a 1-tuple;
+    # (= 0,), making this constant a 1-tuple;
     # nvmlDeviceGetP2PStatus needs a plain int.
     if isinstance(read_index, tuple):
         read_index = read_index[0]
@@ -301,7 +341,7 @@ def should_disable_custom_all_reduce_for_gpus(
 
     Custom all-reduce requires a direct P2P mesh between the tensor-parallel GPUs;
     on topologies without it (or that can't be confirmed) it must fall back to
-    NCCL. This returns ``True`` (disable) unless NVML confirms a full P2P mesh,
+    NCCL. This returns True (disable) unless NVML confirms a full P2P mesh,
     so the safe default is preserved and custom all-reduce is only enabled on
     capable topologies (e.g. NVLink).
     """

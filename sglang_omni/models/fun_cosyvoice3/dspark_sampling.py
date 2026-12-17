@@ -12,48 +12,16 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import torch
-from sglang.kernels.ops.sampling.murmur_hash import murmur_hash32
 
 from sglang_omni.models.fun_cosyvoice3.model_runner import COSYVOICE3_RAS_WINDOW_SIZE
 from sglang_omni.models.fun_cosyvoice3.sglang_model import TOTAL_VOCAB_SIZE, VOCAB_SIZE
+from sglang_omni.speculative.dspark_sampling import verify_draft_block
 
 # Pads a request's repetition window before it has that many output tokens.
 EMPTY_HISTORY_TOKEN = -1
 # note (YifanLi3): covers the stage default top_k of 20 and the SpeechSpec 15; a batch
 # with a larger top_k or a seed sorts the whole vocabulary.
 TOP_K_BOUND = 64
-# note (YifanLi3): a seeded step keys every draw by the committed length, which grows
-# each step, so no draw is reused; the salts keep the three draws of a step apart.
-DRAFT_NOISE_SEED_SALT = 0x68E31DA4
-ACCEPTANCE_NOISE_SEED_SALT = 0x1D8E4E27
-RESIDUAL_NOISE_SEED_SALT = 0x7A4C2D61
-HASH_VALUE_COUNT = 2**32
-# note (YifanLi3): the top hash buckets round to 1.0 in float32, and an acceptance
-# uniform of 1.0 rejects a draft whose target and draft probabilities are equal.
-LARGEST_FLOAT32_BELOW_ONE = 1.0 - 2**-24
-
-
-def seeded_uniform_noise(
-    seeds: torch.Tensor, output_lengths: torch.Tensor, *, salt: int, column_count: int
-) -> torch.Tensor:
-    """Float64 Uniform(0, 1) draws fixed by each row's seed and output length."""
-    hashes = murmur_hash32(
-        seeds ^ salt,
-        output_lengths,
-        torch.arange(column_count, device=seeds.device),
-    )
-    return (hashes.double() + 0.5) / HASH_VALUE_COUNT
-
-
-def seeded_exponential_noise(
-    seeds: torch.Tensor, output_lengths: torch.Tensor, *, salt: int, column_count: int
-) -> torch.Tensor:
-    """Float32 Exp(1) draws fixed by each row's seed and output length."""
-    return (
-        -seeded_uniform_noise(
-            seeds, output_lengths, salt=salt, column_count=column_count
-        ).log()
-    ).float()
 
 
 @dataclass(kw_only=True)
@@ -264,50 +232,6 @@ def target_probabilities(
     return torch.where(greedy.unsqueeze(1), greedy_probabilities, redrawn)
 
 
-def rejection_sample(
-    *,
-    target: torch.Tensor,
-    draft_logits: torch.Tensor,
-    draft_tokens: torch.Tensor,
-    temperatures: torch.Tensor,
-    greedy: torch.Tensor,
-    uniform_noise: torch.Tensor,
-    exponential_noise: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Accept a prefix of the drafts and sample the token that follows it.
-
-    target is [batch, drafts + 1, vocab]; the drafts were drawn from draft_logits at the
-    same temperatures. uniform_noise and exponential_noise are the Uniform and Exp(1) draws.
-    """
-    draft_count = draft_tokens.shape[1]
-    draft_probabilities = torch.softmax(
-        draft_logits.float() / temperatures.view(-1, 1, 1), dim=-1
-    )
-    draft_probabilities = torch.where(
-        greedy.view(-1, 1, 1),
-        torch.zeros_like(draft_probabilities).scatter(
-            2, draft_tokens.unsqueeze(2), 1.0
-        ),
-        draft_probabilities,
-    )
-    token_index = draft_tokens.long().unsqueeze(2)
-    target_at_draft = target[:, :draft_count].gather(2, token_index).squeeze(2)
-    draft_at_draft = draft_probabilities.gather(2, token_index).squeeze(2)
-    accepted = uniform_noise * draft_at_draft < target_at_draft
-    accepted_count = accepted.long().cumprod(dim=1).sum(dim=1)
-    row_index = accepted_count.view(-1, 1, 1).expand(-1, 1, target.shape[2])
-    target_row = target.gather(1, row_index).squeeze(1)
-    # The row after the last draft has no proposal, so its residual is the target.
-    padded_draft = torch.cat(
-        [draft_probabilities, torch.zeros_like(draft_probabilities[:, :1])], dim=1
-    )
-    residual = (target_row - padded_draft.gather(1, row_index).squeeze(1)).clamp_min(0)
-    residual = torch.where(residual.sum(dim=-1, keepdim=True) > 0, residual, target_row)
-    # An exponential race picks a token with probability proportional to its weight.
-    next_tokens = torch.argmax(residual / exponential_noise, dim=1)
-    return accepted_count, next_tokens
-
-
 def exact_accept(
     target_logits: torch.Tensor,
     shaped_draft_logits: torch.Tensor,
@@ -365,14 +289,14 @@ def exact_accept(
         recent_tokens=row_recent.reshape(-1, COSYVOICE3_RAS_WINDOW_SIZE),
         is_top_k_bounded=is_top_k_bounded,
     ).view(batch_size, rows_per_request, TOTAL_VOCAB_SIZE)
-    return rejection_sample(
-        target=target,
-        draft_logits=shaped_draft_logits,
-        draft_tokens=draft_tokens,
-        temperatures=temperatures,
-        greedy=greedy,
-        uniform_noise=uniform_noise,
-        exponential_noise=exponential_noise,
+    # A greedy row's target is one-hot, so verifying it at temperature 0 keeps its tokens.
+    return verify_draft_block(
+        target,
+        shaped_draft_logits,
+        draft_tokens,
+        torch.where(greedy, 0.0, temperatures),
+        uniform_noise,
+        exponential_noise,
     )
 
 

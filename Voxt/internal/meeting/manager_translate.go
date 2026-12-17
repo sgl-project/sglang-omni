@@ -14,10 +14,10 @@ func (m *Manager) initTranslator() {
 	if m.cfg.LLM == nil {
 		return
 	}
-	m.translator = &LiveTranslator{
-		OnDone: m.applyTranslation,
-	}
-	m.translator.Reset()
+	tr := &LiveTranslator{}
+	tr.OnDone = func(gen uint64, segIdx int, text string) { m.applyTranslation(tr, gen, segIdx, text) }
+	m.translator = tr
+	tr.Reset()
 }
 
 func (m *Manager) refreshTranslatorTarget() {
@@ -29,18 +29,34 @@ func (m *Manager) refreshTranslatorTarget() {
 		m.translator.Reset()
 		return
 	}
-	m.translator.Target = target
+	var chat TranslationChat
 	if m.cfg.LLM != nil {
-		chat, err := m.cfg.LLM(context.Background(), m.cfg.Settings().LLM)
-		if err == nil {
-			m.translator.Chat = chat
+		if c, err := m.cfg.LLM(context.Background(), m.cfg.Settings().LLM); err == nil {
+			chat = c
 		}
 	}
+	m.translator.SetTarget(target, m.translateMain, chat)
+	// The lines already shown are translated too: turned on late, or after
+	// captions (12-16), the card read half its lines untranslated.
+	var shown []Segment
+	for _, s := range m.snap.Segments {
+		if s.Translation == "" && strings.TrimSpace(s.Text) != "" {
+			shown = append(shown, s)
+		}
+	}
+	m.translator.Backfill(shown)
 }
 
-func (m *Manager) applyTranslation(segIdx int, text string) {
+// applyTranslation shows and stores text unless tr was replaced or reset
+// since it asked (gen): a discarded meeting's reply, or one for an earlier
+// target, never lands on the line that now has that index.
+func (m *Manager) applyTranslation(tr *LiveTranslator, gen uint64, segIdx int, text string) {
 	ctx := context.Background()
 	m.mu.Lock()
+	if m.translator != tr || tr.Gen() != gen {
+		m.mu.Unlock()
+		return
+	}
 	seq := m.seq
 	segs := slices.Clone(m.snap.Segments) // snapshots handed out keep theirs
 	for i := range segs {

@@ -16,6 +16,7 @@ pip install -r requirements.txt
 Edit the Markdown (or RST) under `docs/`.
 
 - Run `pre-commit run --all-files` before opening a PR. Re-run once if the first pass auto-fixes files.
+- If the pull request changes `docs/` or claims a performance difference, paste the checklist from [CONTRIBUTING.md](../CONTRIBUTING.md). The fields are self-reported. Missing evidence is a follow-up, not an automatic rejection.
 - Preview locally:
 
 ```bash
@@ -24,6 +25,8 @@ bash serve.sh
 # custom port
 PORT=8080 make serve
 ```
+
+- Preview on GitHub: the Docs Preview workflow deploys each Docs Check build of a qualifying PR to `https://sgl-project.github.io/sglang-omni/pr-preview/pr-<number>/` and posts a comment on the PR with the link and, for every page whose rendered text changed, a side-by-side diff against the base under `_diff/`. A PR qualifies when it carries `documentation` (the labeler adds it to docs-only PRs) and its author is a repository owner, member or collaborator, when it carries an authorized `approved-to-run-ci` label, or when a maintainer runs `/preview-docs`. A PR that leaves `docs/` unchanged builds no preview. The preview is refreshed on every push and removed when the PR closes or stops qualifying.
 
 ## Style
 

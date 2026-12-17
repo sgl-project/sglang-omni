@@ -1,6 +1,6 @@
 default_stages: [pre-commit, pre-push, manual]
 
-exclude: \.(txt|ulaw)$
+exclude: \.(txt|ulaw|patch)$
 
 repos:
   - repo: https://github.com/PyCQA/autoflake
@@ -92,6 +92,15 @@ repos:
         language: system
         types: [python]
         files: ^sglang_omni/
+        exclude: ^sglang_omni/vendor/
+      # Check only. Backticks are Markdown/reST syntax and are not allowed in
+      # Python comments or docstrings; see AGENTS.md.
+      - id: no-backticks-in-comments
+        name: no backticks in Python comments or docstrings
+        entry: python3 scripts/check_comment_backticks.py
+        language: system
+        types: [python]
+        files: ^(sglang_omni|tests|benchmarks|examples|scripts|playground)/
         exclude: ^sglang_omni/vendor/
       # Check only. Each doc must have exactly one H1 and may not go deeper
       # than H3 (#### is rejected). Headings inside fenced code blocks are

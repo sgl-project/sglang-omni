@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
@@ -24,7 +25,6 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.models.whisper import WhisperEncoder
-from sglang.srt.utils import add_prefix
 
 from sglang_omni.models.moss_transcribe_diarize.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
@@ -170,7 +170,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
         """torch.compile the Whisper encoder, warming one specialization per
         chunk-count bucket.
 
-        Mutually exclusive with ``init_encoder_graphs``. ``dynamic=False``
+        Mutually exclusive with init_encoder_graphs. dynamic=False
         matches shape exactly, so an off-bucket chunk count or frame length --
         or a bucket whose warmup fails -- falls back to eager. Default mode
         only: reduce-overhead's cudagraph trees corrupt memory alongside the
