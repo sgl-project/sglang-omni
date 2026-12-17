@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -18,18 +19,24 @@ SPEECH_SAMPLES = np.array([0, 16384, -16384], dtype="<i2")
 CHAT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 
 
+class TentativeTtsEvents(NamedTuple):
+    first_started: threading.Event
+    first_release: threading.Event
+    second_started: threading.Event
+
+
 @pytest.fixture
 def backend_requests():
     return []
 
 
 @pytest.fixture
-def tentative_tts_gate():
-    return threading.Event(), threading.Event()
+def tentative_tts_events():
+    return TentativeTtsEvents(*(threading.Event() for _ in range(3)))
 
 
 @pytest.fixture(params=["streaming"])
-def backends(request, backend_requests, tentative_tts_gate):
+def backends(request, backend_requests, tentative_tts_events):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
@@ -79,14 +86,20 @@ def backends(request, backend_requests, tentative_tts_gate):
                 assert request["references"] == [reference]
                 received_words.append(request["input"])
                 if scenario.startswith("tentative") and len(received_words) == 1:
-                    started, released = tentative_tts_gate
-                    started.set()
-                    if not released.wait(10):
+                    tentative_tts_events.first_started.set()
+                    if not tentative_tts_events.first_release.wait(60):
                         self.send_response(503)
                         self.end_headers()
                         return
                     else:
                         pass
+                elif (
+                    scenario in ("tentative_backlog", "tentative_confirmed")
+                    and request["input"] == "Second."
+                ):
+                    tentative_tts_events.second_started.set()
+                else:
+                    pass
                 if scenario == "speech_tool_failed_speech" and len(received_words) == 1:
                     self.send_response(500)
                     self.end_headers()
@@ -111,6 +124,7 @@ def backends(request, backend_requests, tentative_tts_gate):
                     pass
                 self.send("audio/pcm", pcm[:3], **rate)
                 self.wfile.write(pcm[3:])
+                self.wfile.flush()
                 audio_sent.set()
             elif self.path == "/align" and scenario == "failed_align":
                 self.send_response(500)
@@ -150,7 +164,11 @@ def backends(request, backend_requests, tentative_tts_gate):
                 return
             else:
                 pass
-            deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
+            if scenario.startswith("tentative"):
+                response = "First. Second. " if len(received_messages) == 1 else "Next."
+                deltas = [{"content": response}]
+            else:
+                deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
             finish_reason = {"failed_chat": "abort", "length_chat": "length"}.get(
                 scenario, "stop"
             )
@@ -207,7 +225,7 @@ def backends(request, backend_requests, tentative_tts_gate):
     try:
         yield settings, received_audio, received_words, received_messages
     finally:
-        tentative_tts_gate[1].set()
+        tentative_tts_events.first_release.set()
         server.shutdown()
         server.server_close()
         thread.join(5)
