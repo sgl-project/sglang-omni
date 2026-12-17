@@ -617,6 +617,13 @@ def test_checked_in_cases_are_pinned_adjudicated_and_split() -> None:
     assert {case.split for case in cases} == {"calibration", "held_out"}
     assert sum(1 for case in cases if case.split == "held_out") >= 10
     assert sum(1 for case in cases if case.sample_id.endswith("-clean")) >= 20
+    # Pull requests the reviewer was debugged on must not leak into held-out.
+    debugged = {4381, 4938, 5081}
+    for case in cases:
+        if case.pull_request_number in debugged:
+            assert case.split == "calibration", case.sample_id
+        else:
+            pass
     assert sum(len(case.defects) for case in cases) >= 20
     for case in cases:
         assert case.source.startswith("https://github.com/sgl-project/sglang-omni/")

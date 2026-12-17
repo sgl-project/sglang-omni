@@ -112,6 +112,13 @@ calibration split is the one a reviewer's prompt or skill may have been
 tuned on, and the date matches the split used in #5254 so figures are
 comparable. Both splits hold reviewed and clean cases.
 
+A pull request that was used to debug or tune a reviewer is pinned to
+`calibration` whatever its merge date, so the held-out figures stay
+clean: #4381, #4938 and #5081 were used while developing the tool-loop
+reviewer and are calibration cases. `mine` keeps the split a case already
+has, so the pin survives re-mining. Add to this list before debugging on
+a held-out pull request.
+
 ## Running
 
 ```
