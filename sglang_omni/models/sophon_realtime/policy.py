@@ -20,11 +20,11 @@ import numpy as np
 
 from sglang_omni.models.sophon_realtime.history import (
     CutReply,
-    Exchange,
+    History,
     OpenReply,
     ReplyKind,
     conversation,
-    heard,
+    resumes,
 )
 from sglang_omni.models.sophon_realtime.policy_config import (
     DEFAULT_LANGUAGE,
@@ -35,13 +35,13 @@ from sglang_omni.models.sophon_realtime.policy_config import (
 from sglang_omni.models.sophon_realtime.session_audio import (
     FRAME_MS,
     FRAME_SAMPLES,
-    INPUT_SAMPLE_RATE_HZ,
     EnergyVad,
     Utterance,
 )
 from sglang_omni.models.sophon_realtime.speaker import RELEASE, REPLY_LINKS, ReplyLink
 from sglang_omni.models.sophon_realtime.turn_question import BACKCHANNEL, FINISHED
 from sglang_omni.models.streaming_cascade.base import (
+    ComponentConfig,
     StreamComponent,
     bearer_headers,
     control_chunk,
@@ -90,7 +90,7 @@ class SophonPolicy(StreamComponent):
         )
         self.vad = EnergyVad(min_statistics=config.vad_min_statistics)
         self.utterance = Utterance()
-        self.history: list[Exchange] = []
+        self.history = History()
         self.reply: OpenReply | None = None
         # Interrupted, waiting for reply.delivered
         self.cut_reply: OpenReply | None = None
@@ -100,12 +100,9 @@ class SophonPolicy(StreamComponent):
         self.cut: CutReply | None = None
         # The latest answer, merged away if the user resumes right after it
         self.merge_from: OpenReply | None = None
-        # The latest reply in the history, for a client truncate
-        self.last_reply: OpenReply | None = None
         self.turns = 0
         self.input_ms = 0.0
         self.rest = np.zeros(0, np.float32)
-        self.last_said = ""
         self.checks: set[asyncio.Task[None]] = set()
         self.link_id = uuid.uuid4().hex
         self.link: ReplyLink | None = None
@@ -124,31 +121,37 @@ class SophonPolicy(StreamComponent):
                 "draft",
                 "cut",
                 "merge_from",
-                "last_reply",
                 "turns",
                 "input_ms",
                 "rest",
-                "last_said",
                 "checks",
                 "link_id",
                 "link",
             ):
                 setattr(self, name, getattr(previous, name))
+            # The link now belongs to this instance: closing the previous one leaves it registered.
+            previous.link = None
             self.vad.min_statistics = self.config.vad_min_statistics
         else:
             pass
 
+    def reconfigure(self, config: ComponentConfig) -> bool:
+        """Take a session's new options in place: every option a session may set is read when it is used, so the call goes on, mid-utterance included."""
+        assert isinstance(config, SophonPolicyConfig)
+        if (config.base_url, config.api_key_env, config.timeout_s) != (
+            self.config.base_url,
+            self.config.api_key_env,
+            self.config.timeout_s,
+        ):
+            return False
+        else:
+            self.config = config
+            self.vad.min_statistics = config.vad_min_statistics
+            return True
+
     def state_bytes(self) -> int:
-        samples = sum(
-            exchange.user.size for exchange in self.history if exchange.user is not None
-        )
-        samples += sum(
-            exchange.audio.size
-            for exchange in self.history
-            if exchange.audio is not None
-        )
-        samples += sum(frame.size for frame in self.utterance.frames)
-        return 4 * samples
+        frames = sum(frame.size for frame in self.utterance.frames)
+        return self.history.size_bytes() + 4 * frames
 
     @property
     def system_prompt(self) -> str:
@@ -165,9 +168,10 @@ class SophonPolicy(StreamComponent):
         self.emit = emit
         if self.link is None:
             self.link = ReplyLink()
-            REPLY_LINKS[self.link_id] = self.link
         else:
             pass
+        # A replacement registers the link it adopted again, so the speaker keeps finding it.
+        REPLY_LINKS[self.link_id] = self.link
         try:
             async for chunk in inputs:
                 self.handle(chunk)
@@ -191,7 +195,10 @@ class SophonPolicy(StreamComponent):
             pass
 
     async def close(self) -> None:
-        REPLY_LINKS.pop(self.link_id, None)
+        if self.link is not None and REPLY_LINKS.get(self.link_id) is self.link:
+            REPLY_LINKS.pop(self.link_id)
+        else:
+            pass
         await self.client.aclose()
 
     def handle(self, chunk: TimedChunk) -> None:
@@ -210,7 +217,7 @@ class SophonPolicy(StreamComponent):
         elif control_type(chunk) == REPLY_DELIVERED:
             self.cut_interrupted(chunk.turn, float(chunk.payload["audio_ms"]))
         elif control_type(chunk) == TRUNCATE:
-            self.truncate_last(float(chunk.payload["t_ms"]))
+            self.truncate(chunk.turn, float(chunk.payload["t_ms"]))
         elif control_type(chunk) == SPEECH_STARTED and self.config.barge_in == "vad":
             # Only a VAD node sends speech boundaries to the policy; the client hears of speech from it.
             assert self.emit is not None
@@ -315,18 +322,15 @@ class SophonPolicy(StreamComponent):
     def take_merge(self, t_ms: float) -> np.ndarray | None:
         """The previous utterance, when the user went on talking right after its reply was asked for."""
         candidate, self.merge_from = self.merge_from, None
-        if (
-            candidate is None
-            or t_ms - candidate.started_ms >= self.config.merge_window_s * 1000
-        ):
+        if not resumes(candidate, t_ms, self.config.merge_window_s * 1000):
             return None
         elif candidate is self.reply:
             candidate.is_voided = True
-        elif self.history and self.history[-1].user is candidate.user:
-            self.history.pop()
-            self.last_said = self.history[-1].text if self.history else ""
-        else:
+        elif not self.history.forget(candidate):
             return None
+        else:
+            pass
+        assert candidate is not None
         gap_seconds = (t_ms - candidate.started_ms) / 1000
         logger.info(
             f"user resumed {gap_seconds:.2f} s after the reply of turn {candidate.turn} -> merge"
@@ -475,7 +479,7 @@ class SophonPolicy(StreamComponent):
         response = await self.client.post(
             f"{self.config.base_url}/chat/completions",
             json=turn_question_body(
-                self.config.model, samples, self.language, self.last_said
+                self.config.model, samples, self.language, self.history.last_said
             ),
         )
         response.raise_for_status()
@@ -542,8 +546,8 @@ class SophonPolicy(StreamComponent):
         if (
             utterance.wants_resume
             and self.cut is not None
-            and self.history
-            and self.history[-1] is self.cut.exchange
+            and self.history.exchanges
+            and self.history.exchanges[-1] is self.cut.exchange
         ):
             self.drop_draft()
             cut, self.cut = self.cut, None
@@ -621,7 +625,7 @@ class SophonPolicy(StreamComponent):
             messages = conversation(
                 self.system_prompt,
                 self.config.history,
-                self.history[:-1],
+                self.history.exchanges[:-1],
                 reply.user,
                 self.config.assistant_audio,
             )
@@ -630,7 +634,7 @@ class SophonPolicy(StreamComponent):
             messages = conversation(
                 self.system_prompt,
                 self.config.history,
-                self.history,
+                self.history.exchanges,
                 reply.user,
                 self.config.assistant_audio,
             )
@@ -681,12 +685,12 @@ class SophonPolicy(StreamComponent):
         else:
             reply.heard_ms = min(reply.heard_ms, delivered_ms)
         said = self.remember(reply)
-        if reply.kind in ("answer", "resume") and self.history:
+        if reply.kind in ("answer", "resume") and self.history.exchanges:
             self.cut = CutReply(
                 t_ms=self.input_ms,
                 # remember() already moved the cut to a word boundary and put a resume's prefix first.
                 said=said,
-                exchange=self.history[-1],
+                exchange=self.history.exchanges[-1],
             )
         else:
             pass
@@ -704,61 +708,38 @@ class SophonPolicy(StreamComponent):
         else:
             pass
 
-    def truncate_last(self, heard_ms: float) -> None:
-        """The client heard only heard_ms of the latest reply: the history keeps that much of it."""
-        if self.cut_reply is not None:
-            # Applied once reply.delivered bounds it.
-            self.cut_reply.heard_ms = heard_ms
-            return
-        else:
-            pass
-        reply = self.last_reply
-        if (
-            reply is None
-            or reply.kind != "answer"
-            or not self.history
-            or self.history[-1].user is not reply.user
+    def truncate(self, turn: int | None, heard_ms: float) -> None:
+        """The client heard only heard_ms of the reply of turn, the latest one without a turn: the history keeps that much of it. A truncate for a reply that is no longer the latest changes nothing."""
+        for reply in (self.cut_reply, self.reply):
+            if reply is not None and turn in (None, reply.turn):
+                # Applied when the reply ends, bounded by what the graph delivered.
+                reply.heard_ms = (
+                    heard_ms
+                    if reply.heard_ms is None
+                    else min(reply.heard_ms, heard_ms)
+                )
+                return
+            else:
+                pass
+        if not self.history.truncate(
+            turn, heard_ms, assistant_audio=self.config.assistant_audio
         ):
-            return
+            logger.info(f"truncate of turn {turn} at {heard_ms:.0f} ms ignored")
         else:
             pass
-        if reply.heard_ms is None:
-            reply.heard_ms = heard_ms
-        else:
-            reply.heard_ms = min(reply.heard_ms, heard_ms)
-        kept, said, audio = heard(reply, self.link, self.config.assistant_audio)
-        self.history[-1].text, self.history[-1].audio = kept, audio
-        self.last_said = said
 
     def remember(self, reply: OpenReply) -> str:
         """Write an ended reply into the history; returns the words the listener heard."""
-        kept, said, audio = heard(reply, self.link, self.config.assistant_audio)
-        if reply.kind == "resume" and reply.exchange is not None:
-            reply.exchange.text = reply.prefix + kept
-            reply.exchange.audio = None
-            said = reply.prefix + said
-        else:
-            self.history.append(Exchange(user=reply.user, text=kept, audio=audio))
-        self.last_said = said
-        self.last_reply = reply
-        if self.link is not None:
-            self.link.forget(reply.turn)
-        else:
-            pass
-        while len(self.history) > self.config.history_turns or (
-            len(self.history) > 1
-            and self.history_user_seconds() > self.config.history_seconds
-        ):
-            self.history.pop(0)
+        said = self.history.remember(
+            reply,
+            self.link,
+            assistant_audio=self.config.assistant_audio,
+            max_turns=self.config.history_turns,
+            max_seconds=self.config.history_seconds,
+        )
         state = "cut" if reply.is_interrupted else "done"
         logger.info(
             f"reply text of turn {reply.turn} ({reply.kind}, {state}): "
-            + kept[:200].replace("\n", " ")
+            + said[:200].replace("\n", " ")
         )
         return said
-
-    def history_user_seconds(self) -> float:
-        samples = sum(
-            exchange.user.size for exchange in self.history if exchange.user is not None
-        )
-        return samples / INPUT_SAMPLE_RATE_HZ

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
@@ -107,6 +107,15 @@ def conversation(
     return messages
 
 
+def resumes(reply: OpenReply | None, t_ms: float, window_ms: float) -> bool:
+    """Whether speech at t_ms goes on with the utterance the reply answers: the user talked again within window_ms of asking for it, so the reply is dropped and the next one hears both."""
+    return (
+        reply is not None
+        and reply.user is not None
+        and t_ms - reply.started_ms < window_ms
+    )
+
+
 def heard(
     reply: OpenReply, link: ReplyLink | None, assistant_audio: bool
 ) -> tuple[str, str, np.ndarray | None]:
@@ -133,3 +142,93 @@ def heard(
     else:
         kept_audio = None
     return said + CUT_MARK, said, kept_audio
+
+
+@dataclass(kw_only=True)
+class History:
+    """The exchanges a Session keeps, the words the listener heard last and the latest ended reply, which a client truncate may still shorten; shared by the cascade policy and the native full-duplex session."""
+
+    exchanges: list[Exchange] = field(default_factory=list)
+    last_reply: OpenReply | None = None
+    last_said: str = ""
+
+    def remember(
+        self,
+        reply: OpenReply,
+        link: ReplyLink | None,
+        *,
+        assistant_audio: bool,
+        max_turns: int,
+        max_seconds: float,
+    ) -> str:
+        """Write an ended reply into the history and keep it within max_turns and max_seconds of audio; returns the words the listener heard."""
+        kept, said, audio = heard(reply, link, assistant_audio)
+        if reply.kind == "resume" and reply.exchange is not None:
+            reply.exchange.text = reply.prefix + kept
+            reply.exchange.audio = None
+            said = reply.prefix + said
+        else:
+            self.exchanges.append(Exchange(user=reply.user, text=kept, audio=audio))
+        self.last_said = said
+        self.last_reply = reply
+        if link is not None:
+            link.forget(reply.turn)
+        else:
+            pass
+        while len(self.exchanges) > max_turns or (
+            len(self.exchanges) > 1
+            and self.audio_samples() > max_seconds * INPUT_SAMPLE_RATE_HZ
+        ):
+            self.exchanges.pop(0)
+        return said
+
+    def forget(self, reply: OpenReply) -> bool:
+        """Drop the exchange of the latest reply, merged into the next utterance; False when it is no longer the latest."""
+        if not self.exchanges or self.exchanges[-1].user is not reply.user:
+            return False
+        else:
+            self.exchanges.pop()
+            self.last_reply = None
+            self.last_said = self.exchanges[-1].text if self.exchanges else ""
+            return True
+
+    def truncate(
+        self, turn: int | None, heard_ms: float, *, assistant_audio: bool
+    ) -> bool:
+        """The client heard heard_ms of the latest ended answer: its exchange keeps that much. A truncate for another turn, or one past the reply's audio, changes nothing."""
+        reply = self.last_reply
+        if (
+            reply is None
+            or (turn is not None and turn != reply.turn)
+            or reply.kind != "answer"
+            or not self.exchanges
+            or self.exchanges[-1].user is not reply.user
+        ):
+            return False
+        elif heard_ms >= reply.progress[1] and not reply.is_interrupted:
+            # Heard whole: the exchange already keeps all of it.
+            return False
+        else:
+            pass
+        reply.heard_ms = (
+            heard_ms if reply.heard_ms is None else min(reply.heard_ms, heard_ms)
+        )
+        reply.is_interrupted = True
+        kept, said, audio = heard(reply, None, assistant_audio)
+        self.exchanges[-1].text, self.exchanges[-1].audio = kept, audio
+        self.last_said = said
+        return True
+
+    def audio_samples(self) -> int:
+        """The history's audio, the user's and the replies' kept as audio, at 16 kHz."""
+        return sum(
+            sum(
+                part.size
+                for part in (exchange.user, exchange.audio)
+                if part is not None
+            )
+            for exchange in self.exchanges
+        )
+
+    def size_bytes(self) -> int:
+        return 4 * self.audio_samples()
