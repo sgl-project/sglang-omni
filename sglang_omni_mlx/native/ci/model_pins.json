@@ -386,5 +386,12 @@
       "config.json": "1d125d951ab155aa4f77a3f1dc51bd977e204c441a4690d1f62f0ccdc7ba5de3",
       "model.safetensors": "04b229401134939080c3371ee0441ddf051d447344ad0549392d47ed20ba34b6"
     }
+  },
+  "wilsonzheng0327/Fun-ASR-Nano-dflash": {
+    "revision": "b3cb091f554c88274378d549d7e7d3c5a13052e6",
+    "files": {
+      "config.json": "a6b9f54c2b94f189ef751d79166775fec356d44b2ea224fcd76774b1c0fb78bc",
+      "model.safetensors": "536aeb19f14222901767fe6d42d5779774fcbb61c282511b5f50e4415a0e10a1"
+    }
   }
 }

@@ -10,7 +10,8 @@ import (
 
 type settingsStorageLocalUI struct {
 	transferPassword string
-	resetAsk         string // "settings" | "everything" | "import": the confirmation shown
+	resetAsk         string // the confirmation shown
+	libraryKeys      bool
 	resetText        string // typed confirmation
 }
 
@@ -71,15 +72,15 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 
 	sectionTitle(c, i18n.T("Full library backup and restore"))
 	settingRowNoteTip(c, "st-export", i18n.T("Export library"),
-		i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Recordings, models and API keys stay on this Mac."),
+		i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Recordings and models stay on this Mac."),
 		i18n.T("This file contains unencrypted history and meetings. Keep it private."), func() {
 			if ui.Button(c.Key("st-export"), i18n.T("Export…")).Clicked() {
-				actions.exportLibrary()
+				local.resetAsk, local.libraryKeys = "export", false
 			}
 		})
 	settingRow(c, "st-import", i18n.T("Import library"), i18n.T("Replaces the current library and restarts Voxt."), func() {
 		if ui.Button(c.Key("st-import"), i18n.T("Import…")).Clicked() {
-			local.resetAsk = "import"
+			local.resetAsk, local.libraryKeys = "import", false
 		}
 	})
 
@@ -141,22 +142,47 @@ func storageDialogs(c *ui.Context, state settingsStorageViewState, actions setti
 	if !open && local.resetAsk == "settings" {
 		local.resetAsk = ""
 	}
+	exportOpen := local.resetAsk == "export"
+	ui.Modal(c.Key("st-ask-export"), &exportOpen, func() {
+		ui.Text(c, i18n.T("Export library")).Bold()
+		ui.Text(c, i18n.T("The file includes your history and meetings. It is not encrypted.")).Width(px(t, 380))
+		ui.Checkbox(c.Key("st-export-keys"), &local.libraryKeys, i18n.T("Include API keys"))
+		if local.libraryKeys {
+			ui.Text(c, i18n.T("Anyone with this file can read and use your API keys at your expense. Send it only to your own devices and delete it after import.")).Width(px(t, 380)).TextColor(t.Danger)
+		}
+		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
+			if ui.Button(c.Key("st-export-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
+				exportOpen = false
+			}
+			if ui.Button(c.Key("st-export-ok"), i18n.T("Choose location…")).Clicked() {
+				exportOpen = false
+				actions.exportLibrary(local.libraryKeys)
+			}
+		})
+	})
+	if !exportOpen && local.resetAsk == "export" {
+		local.resetAsk, local.libraryKeys = "", false
+	}
 	importOpen := local.resetAsk == "import"
 	ui.Modal(c.Key("st-ask-import"), &importOpen, func() {
 		ui.Text(c, i18n.T("Import a library?")).Bold()
 		ui.Text(c, i18n.T("Voxt will restart and replace your history, meetings, dictionary, snippets and shared settings. Your current library will stay in the data folder as %s.", state.ImportKeptName)).Width(px(t, 380))
+		ui.Checkbox(c.Key("st-import-keys"), &local.libraryKeys, i18n.T("Add missing API keys to this Mac’s Keychain"))
+		if local.libraryKeys {
+			ui.Text(c, i18n.T("Only services set up on this device with the same address can receive keys.")).Width(px(t, 380))
+		}
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("st-import-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
-				local.resetAsk = ""
+				importOpen = false
 			}
 			if ui.Button(c.Key("st-import-ok"), i18n.T("Choose file…")).Clicked() {
-				local.resetAsk = ""
-				actions.importLibrary()
+				importOpen = false
+				actions.importLibrary(local.libraryKeys)
 			}
 		})
 	})
 	if !importOpen && local.resetAsk == "import" {
-		local.resetAsk = ""
+		local.resetAsk, local.libraryKeys = "", false
 	}
 	eraseDialog(c, state, actions, local)
 	modelMoveDialog(c, state, actions)

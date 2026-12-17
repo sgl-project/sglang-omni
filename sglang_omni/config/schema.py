@@ -675,6 +675,7 @@ class ResolvedAudioChunking:
     max_concurrent_long_audio_requests: int = DEFAULT_MAX_CONCURRENT_LONG_AUDIO_REQUESTS
     condition_on_previous_text: bool = False
     probe_wav_flac_duration_on_event_loop: bool = False
+    split_search_window_s: float = 2.0
 
     @classmethod
     def disabled(cls) -> "ResolvedAudioChunking":
@@ -796,6 +797,7 @@ class PipelineConfig(BaseModel):
     allow_audio_chunking: ClassVar[bool] = False
     max_native_clip_s: ClassVar[float | None] = None
     min_tail_s: ClassVar[float] = 0.5
+    split_search_window_s: ClassVar[float] = ResolvedAudioChunking.split_search_window_s
     condition_on_previous_text: ClassVar[bool] = False
     probe_wav_flac_duration_on_event_loop: ClassVar[bool] = False
     max_speech_input_chars: ClassVar[int | None] = MAX_SPEECH_INPUT_CHARS
@@ -942,6 +944,7 @@ class PipelineConfig(BaseModel):
             max_native_clip_s=cls.max_native_clip_s,
             max_total_audio_s=policy.max_total_audio_s,
             min_tail_s=cls.min_tail_s,
+            split_search_window_s=cls.split_search_window_s,
             max_concurrent_chunks=policy.max_concurrent_chunks,
             max_concurrent_long_audio_requests=long_audio_requests,
             condition_on_previous_text=cls.condition_on_previous_text,

@@ -18,6 +18,7 @@ from transformers.utils.hub import cached_file
 from sglang_omni.utils.json import JsonValue
 
 _CONFIG_MODEL_TYPE_TO_ARCH = {
+    "index_echo_s2tt": "IndexEchoS2TT",
     "fish_qwen3_omni": "FishQwen3OmniForCausalLM",
     "moss_tts_delay": "MossTTSDelayModel",
     "moss_tts_delay_with_codec": "MossTTSDelayWithCodec",
@@ -211,6 +212,26 @@ def try_resolve_ming3_dense_tts(
     return _MING3_DENSE_TTS_ARCHITECTURE
 
 
+def is_index_translate_omni(model_path: str, revision: str | None) -> bool:
+    """The root config names the audio tower or the decoder, so check the release manifests."""
+    for filename, field, prefix in (
+        ("release.json", "schema", "INDEX_TRANSLATE_OMNI_"),
+        ("package-manifest.json", "name", "Index-Translate-omni-"),
+    ):
+        manifest = cached_file(
+            model_path,
+            filename,
+            revision=revision,
+            _raise_exceptions_for_missing_entries=False,
+        )
+        if manifest is None:
+            continue
+        else:
+            with open(manifest) as stream:
+                return str(json.load(stream).get(field)).startswith(prefix)
+    return False
+
+
 def try_resolve_arch_from_raw_config(
     model_path: str, revision: str | None = None
 ) -> str | None:
@@ -243,7 +264,14 @@ def try_resolve_arch_from_raw_config(
         pass
 
     mt = raw.get("model_type")
-    if mt and mt in _CONFIG_MODEL_TYPE_TO_ARCH:
+    components = raw.get("components")
+    if (
+        mt == "dubbing_bridge"
+        and isinstance(components, dict)
+        and {"stlm_llm", "stlm_ckpt", "cosyvoice3", "mapper"} <= components.keys()
+    ):
+        return "IndexEchoS2ST"
+    elif mt and mt in _CONFIG_MODEL_TYPE_TO_ARCH:
         return _CONFIG_MODEL_TYPE_TO_ARCH[mt]
     else:
         pass
