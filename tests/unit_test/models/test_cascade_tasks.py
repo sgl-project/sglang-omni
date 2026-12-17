@@ -445,6 +445,23 @@ def test_new_request_survives_a_late_readback_cut(cut):
     assert packet["prior_chat"][0]["text"] == "甲表"
 
 
+@pytest.mark.parametrize("state", ["stopped", "failed", "waiting"])
+def test_an_unheard_outcome_cannot_join_two_requests(state: str) -> None:
+    talk = Talk(classify_task_replies=True).take(
+        news({"type": "review_mode", "enabled": True})
+    )
+    talk.user("整理甲表").model(START)
+    talk.take(control_chunk(SPEECH_STARTED))
+    talk.take(news({**DONE, "state": state}))
+    talk.take(control_chunk(SPEECH_STOPPED))
+    talk.user("给乙表加标题").take(control_chunk(SPEECH_STARTED))
+    talk.take(control_chunk(SPEECH_STOPPED)).user("不要改原件")
+    talk.model(START.model_copy(update={"id": "t2"}))
+    (packet,) = talk.sent
+    assert [line["text"] for line in packet["chat"]] == ["给乙表加标题", "不要改原件"]
+    assert [line["text"] for line in packet["prior_chat"]] == ["整理甲表"]
+
+
 def test_silent_answer_stays_background_after_natural_completion():
     talk = working(classify_task_replies=True)
     talk.take(news({"type": "ask", "id": "t1", "text": "City?"})).model(say("City?"))
@@ -676,8 +693,10 @@ def test_a_new_reviewed_file_request_can_delegate_the_question():
     assert not talk.sent
     talk.model(START.model_copy(update={"id": "new"}))
     assert len(talk.sent) == 1
-    chat = talk.sent[0]["chat"]
-    assert chat[-1]["text"] == words and chat[-2]["role"] == "assistant"
+    packet = talk.sent[0]
+    assert [line["text"] for line in packet["chat"]] == [words]
+    last = packet["prior_chat"][-1]
+    assert last["role"] == "assistant" and last["text"] == DONE["text"]
 
 
 @pytest.mark.parametrize(

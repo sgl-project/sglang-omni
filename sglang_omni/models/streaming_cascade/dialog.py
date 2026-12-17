@@ -1735,6 +1735,8 @@ class Dialog(StreamComponent):
             self.call_task(
                 "start", talk.running.id, task=talk.running.text, chat=chat, **fields
             )
+            # A cancelled start may have no audible reply to separate it from the next request.
+            self.mark_task_boundary()
             if talk.review_mode:
                 talk.running.awaiting_start = True
                 return {"status": "waiting for on-screen confirmation"}
