@@ -17,6 +17,8 @@ pip install -e ".[gpt-sovits,gpt-sovits-convert]"
 python -m nltk.downloader averaged_perceptron_tagger_eng
 ```
 
+For Intel GPUs, follow the [GPT-SoVITS XPU recipe](../other_platforms/installation_xpu.md#gpt-sovits-voice-cloning-tts-single-xpu).
+
 ## Convert a release
 
 Serving reads one directory of safetensors and JSON. Convert the original release once:

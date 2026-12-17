@@ -187,18 +187,26 @@ def test_scheduler_context_must_fit_the_position_table(
 
 
 @pytest.mark.parametrize(
+    "platform,capacity_gib,max_prefill_tokens",
+    [("cuda", 16, 40_960), ("xpu", 24, 16_384)],
+)
+@pytest.mark.parametrize(
     "requested_fraction,expected_fraction", [(None, 0.60), (0.75, 0.75)]
 )
-def test_cuda_static_memory_budget_on_16_gib_cards(
+def test_static_memory_budget_on_16_gib_cuda_and_24_gib_xpu_cards(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    capacity_gib: int,
+    max_prefill_tokens: int,
     requested_fraction: float | None,
     expected_fraction: float,
 ) -> None:
-    """Full prefill left a negative KV budget on 16 GiB GPUs at startup."""
-    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    """Full prefill left a negative KV budget on 16 GiB CUDA and 24 GiB XPU cards at startup."""
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: platform == "cuda")
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: platform == "xpu")
     monkeypatch.setattr(
-        memory_hook, "get_device_memory_capacity", lambda device: 16 * 1024
+        memory_hook, "get_device_memory_capacity", lambda device: capacity_gib * 1024
     )
     GPTSoVITSConfig(architectures=[ARCHITECTURE]).save_pretrained(tmp_path)
     builder = engine_builder(GPTSoVITSEngineFactoryArgs())
@@ -209,11 +217,14 @@ def test_cuda_static_memory_budget_on_16_gib_cards(
         server_args_overrides=engine.overrides(),
     )
     server = build_sglang_server_args(
-        str(tmp_path), context_length=builder.context_length, device="cuda", **overrides
+        str(tmp_path),
+        context_length=builder.context_length,
+        device=platform,
+        **overrides,
     )
     builder.validate_before_infrastructure(server)
     assert resolution_result(server, "mem_fraction_static") == expected_fraction
-    assert resolution_result(server, "max_prefill_tokens") == 40_960
+    assert resolution_result(server, "max_prefill_tokens") == max_prefill_tokens
     assert resolution_result(server, "max_total_tokens") == 49_184
 
 

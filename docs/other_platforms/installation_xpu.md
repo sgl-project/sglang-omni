@@ -1189,6 +1189,46 @@ Unlike the CUDA path, a fixed `seed` is not bit-exact on XPU. The fp32 GEMMs who
 
 **Expected result:** Play `out.wav` to hear the input text in the reference voice.
 
+### GPT-SoVITS (voice-cloning TTS, single XPU)
+
+GPT-SoVITS needs the `[gpt-sovits]` extra. Install it through the helper above, not with
+`pip install -e ".[gpt-sovits]"`, which would resolve the CUDA project file. Every
+[published entry](../cookbook/gpt_sovits.md#serve) runs its three stages on one card. On XPU the
+engine pins `mem_fraction_static` to 0.60, because SGLang's automatic fraction reserves
+activations for the whole unchunked prefill budget and resolves negative on a 24 GB card.
+
+```bash
+scripts/xpu/install_xpu.sh --extras gpt-sovits
+```
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path XXXXRT/GPT-SoVITS-v2ProPlus --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -fS -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"input":"今天天气很好, we are going to the park.",
+       "ref_audio":"/path/to/reference.wav","ref_text":"这是参考音频的文字内容。"}' \
+  -o out.wav
+```
+
+The CUDA-only fast paths stay off: the frontend, prefill, sampler and waveform graphs, the
+channels-last generator with its 16-frame buckets, first-sentence streaming, cross-request
+vocoder batching and the startup warmup request. SGLang still captures the AR decode graphs.
+Without the frame buckets, every output length the SoVITS generator has not seen yet builds new
+oneDNN convolution primitives, about 4 s on Arc Pro B60 against about 50 ms for a repeated
+length. The engine serves in float16 or bfloat16, but `--tts_engine.factory.dtype float32`
+fails at startup because the XPU `store_cache` kernel accepts only float16, bfloat16 and
+uint8 KV. A float32 vocoder works.
+
+**Expected result:** Play `out.wav` to hear the input in the reference voice, at 32 kHz for
+v2Pro and v2ProPlus and 48 kHz for v5dev and v5turbo.
+
 ### Qwen3-Omni (30B-A3B MoE, multi-XPU tensor parallel)
 
 The 30B MoE does not fit one 24 GB card; shard the thinker across GPUs with tensor parallelism.
@@ -1479,8 +1519,8 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
 > Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
-> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;
