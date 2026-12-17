@@ -106,8 +106,10 @@ REPLY_DELIVERED = "reply.delivered"
 REPLY_HEARD = "reply.heard"
 # {"language"?: str}; the synthesizer starts the audio of the reply's next sentence, spoken in language when it tags one
 REPLY_SENTENCE = "reply.sentence"
+# the synthesizer sends no more audio for the turn; a graph that paces that audio holds the turn.done after it until the audio's time has passed
+REPLY_SYNTHESIZED = "reply.synthesized"
 # Controls between nodes; a graph delivers them to readers and control edges, never to the client.
-NODE_CONTROLS = frozenset({REPLY_DELIVERED, REPLY_SENTENCE})
+NODE_CONTROLS = frozenset({REPLY_DELIVERED, REPLY_SENTENCE, REPLY_SYNTHESIZED})
 # Reports a node makes on its own output; the client hears a report only from a node whose output no node reads as data, the end of the route that builds it.
 REPORT_CONTROLS = frozenset({REPLY_PROGRESS})
 

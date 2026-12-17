@@ -7,7 +7,6 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
-#include <list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +16,7 @@
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
+#include "common/reference_cache.h"
 #include "common/tokenizer.h"
 #include "fish_dac/fish_dac.h"
 #include "fishaudio_drama3/fishaudio_drama3_experts.h"
@@ -29,6 +29,8 @@ namespace fishaudio_drama3 {
 inline constexpr int kDefaultMaxFrames = 1024;
 inline constexpr float kDefaultTemperature = 1.0f;
 inline constexpr float kDefaultTopP = 0.9f;
+// Voices kept encoded, with the caches of their system blocks.
+inline constexpr size_t kVoiceCacheSize = 4;
 
 struct Sampling {
   float temperature = kDefaultTemperature;
@@ -101,6 +103,9 @@ public:
              const std::function<void(std::vector<float>)> &on_audio);
 
 private:
+  // GetVoice's work for a voice not cached.
+  std::shared_ptr<Voice>
+  EncodeVoice(const std::vector<ReferenceInput> &references) const;
   // x in float32, RMS-normed by the float32 gain at prefix, back in x's dtype.
   mlx::core::array Fp32Norm(const mlx::core::array &x,
                             const std::string &prefix, float eps) const;
@@ -164,6 +169,7 @@ private:
       int max_frames, const std::atomic<bool> &cancel,
       const std::function<void(const mlx::core::array &)> &on_frame) const;
 
+  std::filesystem::path model_directory_;
   nlohmann::json config_;
   std::unique_ptr<ExpertCache> expert_cache_;
   omni_common::Checkpoint checkpoint_;
@@ -198,8 +204,7 @@ private:
   float tower_norm_eps_;
   // Ids a step may emit: the semantic band, then the end of speech.
   mlx::core::array candidate_ids_;
-  // Most recently used first, by the SHA-256 of the references.
-  std::list<std::pair<std::string, std::shared_ptr<Voice>>> voices_;
+  omni_common::ReferenceCache<std::shared_ptr<Voice>> voices_{kVoiceCacheSize};
 };
 
 // x sliced to [begin, end) along its last axis, or along axis.
