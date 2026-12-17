@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 AUDIO_LIMIT_SECONDS = 300
-ASR_WINDOW_SECONDS = 60
+DENSE_OMNI_SCALES = ("2B", "9B")
 
 
 class IndexRequestError(ValueError):

@@ -3,9 +3,9 @@
 
 import re
 
-TIMESTAMP = re.compile(
-    r"^\s*\[(\d+):(\d+(?:\.\d+)?)-(\d+):(\d+(?:\.\d+)?)\]\s*", re.MULTILINE
-)
+CUE_TIME = r"(?:\d{4}-\d{2}-\d{2} )?(\d+):(\d+(?:\.\d+)?)"
+TIMESTAMP = re.compile(rf"^\s*\[{CUE_TIME}-{CUE_TIME}\]\s*", re.MULTILINE)
+INCOMPLETE_TIMESTAMP = re.compile(r"^\s*\[[\d:. -]*\Z", re.MULTILINE)
 
 
 def parse_cues(text: str) -> list[tuple[float, float, str]]:

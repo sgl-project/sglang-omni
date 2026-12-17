@@ -3,8 +3,8 @@
 
 from functools import cache
 
+import silero_vad
 import torch
-from silero_vad import get_speech_timestamps, load_silero_vad
 from torch import nn
 
 SAMPLE_RATE = 16000
@@ -14,19 +14,6 @@ CONTEXT_SAMPLES = 64
 WINDOWS_PER_BATCH = 4096
 
 
-class WindowProbabilities:
-    """Answer the window-by-window calls of get_speech_timestamps from computed probabilities."""
-
-    def __init__(self, probabilities: torch.Tensor) -> None:
-        self.remaining = iter(probabilities)
-
-    def reset_states(self) -> None:
-        return None
-
-    def __call__(self, window: torch.Tensor, sampling_rate: int) -> torch.Tensor:
-        return next(self.remaining)
-
-
 class SpeechDetector:
     """Only Silero's LSTM depends on earlier windows, so the layers before and after it take all windows as a batch.
 
@@ -34,7 +21,7 @@ class SpeechDetector:
     """
 
     def __init__(self) -> None:
-        network = load_silero_vad()._model  # noqa: leading-underscore
+        network = silero_vad.load_silero_vad()._model  # noqa: leading-underscore
         self.spectrogram = network.stft
         self.encoder = network.encoder
         self.classifier = network.decoder.decoder
@@ -67,9 +54,9 @@ class SpeechDetector:
         if not samples.numel():
             return []
         else:
-            intervals = get_speech_timestamps(
-                samples,
-                WindowProbabilities(self.probabilities(samples)),
+            intervals = silero_vad.get_speech_timestamps_from_probs(
+                self.probabilities(samples).tolist(),
+                audio_length_samples=samples.numel(),
                 sampling_rate=SAMPLE_RATE,
                 min_silence_duration_ms=min_silence_duration_ms,
                 return_seconds=True,

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Index-Echo speech translation, Hidden2CV projection and CosyVoice3 synthesis."""
 
-from pathlib import Path
 from typing import ClassVar
 
 from sglang_omni.config.schema import (
@@ -12,7 +11,7 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
-from sglang_omni.utils.checkpoint import resolve_checkpoint
+from sglang_omni.models.index_translate.config import echo_checkpoint
 
 DUBBING = "sglang_omni.models.index_translate.dubbing"
 VOICE = "sglang_omni.models.fun_cosyvoice3.stages"
@@ -73,7 +72,11 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
                 enable_flow_prefix_cuda_graph=True,
                 enable_flow_whole_history_cuda_graph=True,
                 enable_hift_cuda_graph=False,
-                flow_prefix_cache_gb=12,
+                # note (Codex): Each speaker prompt and its continuation need two rows for classifier-free guidance.
+                flow_prefix_cache_gb=20,
+                # note (Codex): A first hop also solves the prompt frames for each speaker.
+                flow_prefix_extra_frames=(2000, 2400, 3200, 4000),
+                prioritize_ready_continuations=True,
             ),
             gpu=0,
             terminal=True,
@@ -82,12 +85,10 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
     ]
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, str]:
-        if stage_name in ("tts_engine", "vocoder"):
-            return {
-                "model_path": str(
-                    Path(resolve_checkpoint(self.model_path)) / "cosyvoice3"
-                )
-            }
+        if stage_name == "translate":
+            return {"model_path": str(echo_checkpoint(self))}
+        elif stage_name in ("tts_engine", "vocoder"):
+            return {"model_path": str(echo_checkpoint(self) / "cosyvoice3")}
         else:
             return {}
 

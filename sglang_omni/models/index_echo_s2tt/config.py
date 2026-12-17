@@ -10,6 +10,8 @@ from sglang_omni.config.schema import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.models.index_translate.config import echo_checkpoint
+from sglang_omni.platforms import current_platform
 
 PACKAGE = "sglang_omni.models.index_translate"
 
@@ -54,6 +56,20 @@ class IndexEchoS2TTPipelineConfig(PipelineConfig):
             can_accept_stream_before_payload=True,
         ),
     ]
+
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, str]:
+        if stage_name in ("windows", "translate"):
+            return {"model_path": str(echo_checkpoint(self))}
+        else:
+            return {}
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        defaults = super().resolved_stage_env_defaults(stage_name)
+        if stage_name == "translate" and current_platform.is_cuda():
+            defaults.setdefault("SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND", "1")
+        else:
+            pass
+        return defaults
 
     def supports_audio_translation(self) -> bool:
         return True

@@ -14,8 +14,7 @@ import torch
 from numpy.typing import NDArray
 from scipy.io import wavfile
 
-from sglang_omni.models.index_translate import ASR_WINDOW_SECONDS, IndexRequestError
-from sglang_omni.models.index_translate.config import IndexTranslatePipelineConfig
+from sglang_omni.models.index_translate import IndexRequestError
 from sglang_omni.models.index_translate.speech_detection import (
     SAMPLE_RATE,
     speech_detector,
@@ -26,8 +25,11 @@ from sglang_omni.preprocessing.resource_connector import get_global_resource_con
 from sglang_omni.preprocessing.text import split_content_parts
 from sglang_omni.preprocessing.transcription import resolve_audio_source
 from sglang_omni.proto.request import StagePayload
-from sglang_omni.serve.transcription_chunking import RMSSplitter
-from sglang_omni.utils.audio import AudioDecodeError, audio_request_timeout
+from sglang_omni.utils.audio import (
+    AudioDecodeError,
+    audio_request_timeout,
+    decode_audio_data_uri,
+)
 
 ASR_SILENCE_PEAK = 4 / 32768  # Four PCM16 levels, about -78 dBFS.
 
@@ -69,7 +71,9 @@ def audio_source(payload: StagePayload, *, allow_video: bool = False) -> bytes:
         ):
             raise IndexRequestError("Index-Echo requires exactly one speech recording")
         else:
-            return read_clip(clips[0])
+            clip = clips[0]
+            inline = decode_audio_data_uri(clip) if isinstance(clip, str) else None
+            return inline if inline is not None else read_clip(clip)
     else:
         uploaded = resolve_audio_source(payload)
         if not isinstance(uploaded, (bytes, str)):
@@ -111,28 +115,6 @@ def resample_clip(samples: NDArray[np.float32], rate: int) -> NDArray[np.float32
 
 def decode_clip(data: bytes, max_seconds: int | None = None) -> NDArray[np.float32]:
     return resample_clip(*decode_samples(data, max_seconds))
-
-
-def recognition_windows(waveform: NDArray[np.float32]) -> list[NDArray[np.float32]]:
-    """Use the transcription endpoint's quiet cuts for long, unsegmented inputs."""
-    limit = ASR_WINDOW_SECONDS * SAMPLE_RATE
-    if len(waveform) <= limit:
-        return [waveform]
-    else:
-        splitter = RMSSplitter(
-            search_window_s=IndexTranslatePipelineConfig.split_search_window_s
-        )
-        spans = splitter.split(
-            waveform,
-            SAMPLE_RATE,
-            limit,
-            min_tail_s=IndexTranslatePipelineConfig.min_tail_s,
-        )
-        return [
-            waveform[start:end]
-            for start, end in spans
-            if np.max(np.abs(waveform[start:end])) > ASR_SILENCE_PEAK
-        ] or [waveform]
 
 
 def speech_bounds(samples: NDArray[np.float32], rate: int) -> tuple[int, int]:
@@ -197,7 +179,8 @@ def prepare_asr_audio(waveform: NDArray[np.float32], scale: str) -> NDArray[np.f
 def subtitle_clip(data: bytes) -> NDArray[np.float32]:
     """Echo runs VAD and transcription on the same mono FFmpeg PCM16 signal."""
     try:
-        with av.open(io.BytesIO(data)) as container:
+        # note (Codex): Larger WAV packets reduce Python calls while keeping FFmpeg's PCM conversion.
+        with av.open(io.BytesIO(data), options={"max_size": "1048576"}) as container:
             if not container.streams.audio:
                 raise ValueError("No audio track in Index-Echo input")
             else:
@@ -219,38 +202,39 @@ def subtitle_clip(data: bytes) -> NDArray[np.float32]:
 
 
 def dubbing_clip(
-    data: bytes, max_seconds: int, *, tail_seconds: float
+    data: bytes, max_seconds: int, *, scale: str
 ) -> tuple[bytes, NDArray[np.float32]]:
     samples, rate = decode_samples(data, max_seconds)
     peak = float(np.max(np.abs(samples), initial=0))
     if not np.isfinite(peak) or peak == 0:
         raise IndexRequestError("Dubbing needs a non-silent speech recording")
     else:
-        start, end = speech_bounds(samples, rate)
+        start, speech_end = speech_bounds(samples, rate)
+        # note (Codex): The smaller model can drop an opening clause with long margins.
+        tail_seconds = 0.25 if scale == "2B" else 0.5
         # A long lead-in can make the speech decoder continue the noise.
         start = start - rate // 4 if start >= rate else 0
-        end = (
-            end + int(rate * tail_seconds)
-            if len(samples) - end >= rate
-            else len(samples)
-        )
-    if (start or end < len(samples)) and margin_contains_speech(
-        samples, rate, start, end
+        if len(samples) - speech_end >= rate:
+            end = speech_end + int(rate * tail_seconds)
+            reference_end = end
+        else:
+            # note (Codex): The speech decoder can continue even a short quiet tail for several seconds.
+            end = len(samples)
+            reference_end = min(end, speech_end + rate // 4)
+    if (start or reference_end < len(samples)) and margin_contains_speech(
+        samples, rate, start, reference_end
     ):
-        start, end = 0, len(samples)
+        start, end, reference_end = 0, len(samples), len(samples)
     else:
         pass
-    if peak < 0.01:
-        samples = samples * (0.05 / peak)
-    else:
-        pass
-    if peak < 0.01 or start > 0 or end < len(samples):
-        # Use the same utterance for the transcript and speaker reference.
-        samples = samples[start:end]
+    speech = samples[start:end]
+    # note (Codex): Amplifying quiet speech can make 9B transcribe the same sentence twice.
+    amplified = speech * (0.05 / peak) if peak < 0.01 else speech
+    if peak < 0.01 or start > 0 or reference_end < len(samples):
         buffer = io.BytesIO()
         # Reference caching uses the WAV bytes, so the header must not contain a timestamp.
-        wavfile.write(buffer, rate, samples)
+        wavfile.write(buffer, rate, amplified[: reference_end - start])
         data = buffer.getvalue()
     else:
         pass
-    return data, resample_clip(samples, rate)
+    return data, resample_clip(amplified if scale == "2B" else speech, rate)

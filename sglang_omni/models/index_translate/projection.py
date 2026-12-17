@@ -164,7 +164,8 @@ class SpeechProjection:
                 if sounds:
                     sounds[-1] += pronunciation
                     spans[-1] = (spans[-1][0], max(spans[-1][1], stop))
-                    readings[-1] = (readings[-1][0], readings[-1][1] + 1)
+                    cursor += len(pronunciation)
+                    readings[-1] = (readings[-1][0], cursor - 1)
                 else:
                     pass
             else:

@@ -13,6 +13,11 @@ AUDIO_FILES = {
 }
 
 
+def echo_scale(language_dir: Path) -> Literal["2B", "9B"]:
+    config = json.loads((language_dir / "config.json").read_text())
+    return "9B" if config.get("text_config", config)["hidden_size"] == 4096 else "2B"
+
+
 @dataclass(kw_only=True)
 class OmniPackage:
     """The BF16 release keeps one directory per part. The FP8 release is a flat Qwen3.5 checkpoint with an audio directory."""

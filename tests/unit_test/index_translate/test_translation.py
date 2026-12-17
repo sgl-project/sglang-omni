@@ -15,8 +15,12 @@ import pytest
 import soundfile as sf
 import torch
 from safetensors.torch import save_file
+from sglang.srt.arg_groups.cuda_graph_hook import parse_cuda_graph_config
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.server_args import ServerArgs
 from silero_vad import get_speech_timestamps, load_silero_vad
 from tokenizers.pre_tokenizers import ByteLevel
 from transformers import Qwen2Tokenizer
@@ -26,9 +30,14 @@ from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
 )
 
 from sglang_omni.config.manager import resolve_config_cls_for_model_path
+from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.models.index_echo_s2tt.config import IndexEchoS2TTPipelineConfig
 from sglang_omni.models.index_translate import IndexRequestError
-from sglang_omni.models.index_translate.config import IndexTranslatePipelineConfig
+from sglang_omni.models.index_translate.config import (
+    IndexTranslatePipelineConfig,
+    TranslationOptions,
+)
 from sglang_omni.models.index_translate.frontend import (
     IndexFrontend,
     load_dubbing_audio,
@@ -42,13 +51,10 @@ from sglang_omni.models.index_translate.media import (
     decode_clip,
     dubbing_clip,
     prepare_asr_audio,
-    recognition_windows,
     subtitle_clip,
 )
 from sglang_omni.models.index_translate.package import OmniPackage
 from sglang_omni.models.index_translate.requests import (
-    SpeechTranscript,
-    TranslationOptions,
     TranslationProcessor,
     TranslationRequest,
 )
@@ -62,21 +68,25 @@ from sglang_omni.models.index_translate.stages import (
     TranslationEngine,
     TranslationResult,
     create_executor,
-    next_stage,
-)
-from sglang_omni.models.index_translate.stages import (
-    stream_done_targets as translation_stream_done,
 )
 from sglang_omni.models.index_translate.subtitles import (
     SubtitleWindows,
     create_subtitles,
+    create_windows,
     speech_windows,
     stream_done_targets,
     subtitle_prompt,
 )
 from sglang_omni.models.qwen3_asr.audio_lengths import qwen3_asr_num_audio_tokens
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.generation_batch_policy import (
+    build_generation_batch_overrides,
+)
+from sglang_omni.scheduling.sglang_backend.server_args_builder import (
+    normalize_decode_cuda_graph_overrides,
+)
 from sglang_omni.scheduling.types import RequestOutput, SchedulerRequest
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.transcription_adapters.base import resolve_adapter
@@ -188,7 +198,24 @@ def test_echo_config_without_hf_architectures(
         assert pipeline.stage_named("subtitles").can_accept_stream_before_payload
         assert pipeline.stage_named("subtitles").terminal
     else:
-        pass
+        vocoder = pipeline.stage_named("vocoder").factory
+        assert vocoder.flow_prefix_cache_gb == 20
+        assert vocoder.flow_prefix_extra_frames == (2000, 2400, 3200, 4000)
+        assert vocoder.prioritize_ready_continuations
+
+
+def test_echo_gdn_capture_only_applies_to_cuda_translation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flag = "SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND"
+    pipeline = IndexEchoS2TTPipelineConfig(model_path="echo")
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: False)
+    assert flag not in pipeline.resolved_stage_env_defaults("translate")
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    assert flag not in pipeline.resolved_stage_env_defaults("windows")
+    assert pipeline.resolved_stage_env_defaults("translate")[flag] == "1"
+    pipeline.stage_named("translate").env[flag] = "0"
+    assert pipeline.resolved_stage_env_defaults("translate")[flag] == "0"
 
 
 def test_conditional_weights_keep_the_language_head_only() -> None:
@@ -325,8 +352,10 @@ def test_engine_revision_selects_the_snapshot(
     """The bundled MTP recipe pins the target, so the stage must load that revision."""
     resolved: list[str] = []
     monkeypatch.setattr(
-        "sglang_omni.models.index_translate.stages.resolve_model_path",
-        lambda repo, revision: Path(f"/cache/{repo}/{revision}"),
+        "sglang_omni.models.index_translate.config.resolve_model_path",
+        lambda repo, revision, local_files_only: Path(
+            f"/cache/{repo}/{revision or 'main'}"
+        ),
     )
     monkeypatch.setattr(
         TranslationEngine, "build", lambda self, path, **kwargs: resolved.append(path)
@@ -346,10 +375,17 @@ def test_whole_recording_vad_matches_the_streaming_model() -> None:
     speech = torch.from_numpy(samples)
     detector, streaming = SpeechDetector(), load_silero_vad()
     for clip in (speech, speech[:700], torch.cat([speech, torch.zeros(48000), speech])):
-        expected = get_speech_timestamps(
-            clip, streaming, sampling_rate=16000, return_seconds=True
-        )
-        assert detector.spans(clip) == [(s["start"], s["end"]) for s in expected]
+        for silence_ms in (100, 300):
+            expected = get_speech_timestamps(
+                clip,
+                streaming,
+                sampling_rate=16000,
+                min_silence_duration_ms=silence_ms,
+                return_seconds=True,
+            )
+            assert detector.spans(clip, min_silence_duration_ms=silence_ms) == [
+                (s["start"], s["end"]) for s in expected
+            ]
         streaming.reset_states()
         padded = torch.nn.functional.pad(clip, (0, -len(clip) % 512))
         torch.testing.assert_close(
@@ -364,9 +400,9 @@ def test_whole_recording_vad_matches_the_streaming_model() -> None:
 def test_echo_windows_and_global_offsets() -> None:
     spans = speech_windows([(0.2, 4.0), (9.0, 59.0), (65.3, 72.0)], 73.0)
     assert spans == [(0.0, 59.5), (65.0, 72.5)]
-    windows = SubtitleWindows(torch.empty(0), spans)
+    windows = SubtitleWindows(torch.empty(0), spans, glossary=["原文 → Source"])
     windows.append("[00:00.20-00:03.40]\n原文\nSource")
-    prompt = subtitle_prompt("en", [], ["原文 → Source"], windows, False)
+    prompt = subtitle_prompt(windows)
     windows.append("[00:00.10-00:08.00]\n下一句\nNext")
     assert prompt.startswith(
         "<audio>\n[Context]\n原文\nSource\n\n[Glossary]\n原文 → Source\n\n"
@@ -389,6 +425,70 @@ def test_single_speech_span_is_cut_before_model_limit() -> None:
     ]
 
 
+def test_silent_subtitles_still_validate_the_target(tmp_path: Path) -> None:
+    """A request for an unsupported subtitle language succeeded on silence."""
+    directory = tmp_path / "llm"
+    directory.mkdir()
+    (directory / "config.json").write_text(
+        json.dumps({"model_type": "qwen3_5_text", "hidden_size": 2048})
+    )
+    pipeline = IndexEchoS2TTPipelineConfig(model_path=str(tmp_path))
+    stage = pipeline.stage_named("windows")
+    windows = create_windows(**resolve_stage_factory_args(stage, pipeline))
+    audio = io.BytesIO()
+    sf.write(audio, np.zeros(16000), 16000, format="WAV")
+    payload = StagePayload(
+        "quiet", OmniRequest(inputs={"audio_bytes": audio.getvalue()}), {}
+    )
+    assert windows.fn(payload).data.spans == []
+    payload.request.params["stage_params"] = {"translate": {"target_language": "ko"}}
+    with pytest.raises(IndexRequestError, match="target language"):
+        windows.fn(payload)
+    payload.request.params["stage_params"] = {"translate": {"target_language": "pt"}}
+    with pytest.raises(IndexRequestError, match="target language"):
+        windows.fn(payload)
+    (directory / "config.json").write_text(json.dumps({"hidden_size": 4096}))
+    windows = create_windows(**resolve_stage_factory_args(stage, pipeline))
+    assert "Portuguese translation" in subtitle_prompt(windows.fn(payload).data)
+    payload.request.params["language"] = "en"
+    with pytest.raises(IndexRequestError, match="English speech to Chinese"):
+        windows.fn(payload)
+    payload.request.params["stage_params"] = {"translate": {"target_language": "zh"}}
+    assert windows.fn(payload).data.source_language == "en"
+    payload.request.params["stage_params"] = {"translate": {"target_languag": "zh"}}
+    with pytest.raises(IndexRequestError, match="target_languag"):
+        windows.fn(payload)
+
+
+def test_subtitle_statistics_span_all_windows(processor: TranslationProcessor) -> None:
+    """Subtitle requests lost the counters from each verification batch."""
+    windows = SubtitleWindows(torch.empty(0), [(0.0, 2.0), (2.0, 4.0)])
+    payload = StagePayload("clip", OmniRequest(inputs={}), windows)
+    for index, count in enumerate((1, 3)):
+        request = TranslationRequest(stage_payload=payload, input_ids=torch.tensor([1]))
+        request.output_ids = [1] * (count + index)
+        request.weight_version = "v1"
+        request.spec_tokens_details = {
+            "spec_verify_ct": count,
+            "spec_accept_length": len(request.output_ids) / count,
+            "spec_num_correct_drafts": index,
+            "spec_num_proposed_drafts": 2 * count,
+            "spec_accept_rate": index / (2 * count),
+            "spec_correct_drafts_histogram": [2, 1] if index else [1],
+        }
+        TranslationResult(processor).complete(request)
+    result = create_subtitles().compute_fn(payload).data
+    assert result["spec_tokens_details"] == {
+        "spec_verify_ct": 4,
+        "spec_accept_length": 1.25,
+        "spec_num_correct_drafts": 1,
+        "spec_num_proposed_drafts": 8,
+        "spec_accept_rate": 0.125,
+        "spec_correct_drafts_histogram": [3, 1],
+    }
+    assert result["weight_version"] == "v1"
+
+
 @pytest.fixture
 def processor(tmp_path: Path) -> TranslationProcessor:
     tokenizer = Qwen2Tokenizer(
@@ -404,96 +504,323 @@ def processor(tmp_path: Path) -> TranslationProcessor:
     return TranslationProcessor(directory, 4096, None)
 
 
-def test_only_omni_coalesces_returning_prefills_during_decode(
-    tmp_path: Path, processor: TranslationProcessor
+@pytest.mark.parametrize(
+    ("model", "settings", "expected"),
+    [
+        ("2B", {}, 2048),
+        ("9B", {"cuda_graph_bs_prefill": [1, 128, 1024]}, 1024),
+        ("35BA3BOMNI", {}, 8192),
+        ("2B", {"disable_cuda_graph": True}, 8192),
+        ("2B", {"max_prefill_tokens": 4096}, 4096),
+    ],
+)
+def test_omni_batches_fit_prefill_graphs_without_chunking(
+    tmp_path: Path, model: str, settings: dict[str, object], expected: int
+) -> None:
+    (tmp_path / "package-manifest.json").write_text(
+        json.dumps({"model": model, "format": "FP8"})
+    )
+    engine = TranslationEngine()
+    engine.resolve_checkpoint(str(tmp_path))
+    engine.context_length = 8192
+    engine.server_args_overrides = {"max_running_requests": 16, **settings}
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=engine.server_args_overrides,
+        **engine.generation_defaults(dtype="bfloat16"),
+    )
+    engine.adjust_overrides(overrides)
+    assert overrides["max_prefill_tokens"] == expected
+    assert overrides["chunked_prefill_size"] == -1
+    assert not engine.use_2b_decode_defaults
+    assert engine.decode_coalesce_ms == 0.0
+
+
+@pytest.mark.parametrize(
+    ("scale", "settings", "exact", "coalesce", "wait_ms"),
+    [
+        ("2B", {}, True, True, 32.0),
+        ("2B", {"cuda_graph_bs": [1, 8, 16]}, False, False, 8.0),
+        ("2B", {"cuda_graph_bs_decode": [1, 8, 16]}, False, False, 8.0),
+        ("2B", {"cuda_graph_bs_decode": "[1,8,16]"}, False, False, 8.0),
+        (
+            "2B",
+            {"cuda_graph_config": {"decode": {"bs": [1, 8, 16]}}},
+            False,
+            False,
+            8.0,
+        ),
+        (
+            "2B",
+            {"cuda_graph_config": {"decode": {"backend": "disabled"}}},
+            False,
+            False,
+            8.0,
+        ),
+        ("2B", {"disable_decode_cuda_graph": True}, False, False, 8.0),
+        ("2B", {"cuda_graph_backend_decode": "disabled"}, False, False, 8.0),
+        ("2B", {"max_running_requests": 4}, True, True, 32.0),
+        ("2B", {"max_running_requests": 1}, True, True, 32.0),
+        ("2B", {"cuda_graph_bs": list(range(1, 17))}, True, True, 32.0),
+        ("2B", {"cuda_graph_max_bs_decode": 32}, False, False, 8.0),
+        ("2B", {"disable_cuda_graph": True}, False, False, 8.0),
+        ("2B", {"max_running_requests": 32}, False, False, 8.0),
+        ("9B", {}, False, True, 16.0),
+        ("35B", {}, False, False, 8.0),
+    ],
+)
+def test_dense_omni_decode_graphs_and_admission(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scale: str,
+    processor: TranslationProcessor,
+    settings: dict[str, object],
+    exact: bool,
+    coalesce: bool,
+    wait_ms: float,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    (tmp_path / "release.json").write_text(json.dumps({"scale": scale}))
+    assets = tmp_path / "assets" / scale
+    assets.mkdir(parents=True)
+    (assets / "runtime-config.json").write_text(json.dumps({"visual_file": "vision"}))
+    engine = TranslationEngine()
+    engine.resolve_checkpoint(str(tmp_path))
+    engine.context_length = 8192
+    engine.server_args_overrides = {"max_running_requests": 16, **settings}
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=engine.server_args_overrides,
+        **engine.generation_defaults(dtype="bfloat16"),
+    )
+    original = overrides["cuda_graph_bs"]
+    engine.adjust_overrides(overrides)
+    normalize_decode_cuda_graph_overrides(overrides)
+    limit = overrides["max_running_requests"]
+    server = ServerArgs(model_path=str(tmp_path), device="cuda", **overrides)
+    parse_cuda_graph_config(server)
+    engine.validate_before_infrastructure(server)
+    decode = resolved_view(server).cuda_graph_config.decode
+    if exact:
+        assert decode.bs == list(range(1, limit + 1))
+    elif decode.backend != "disabled":
+        expected = (
+            [1, 8, 16]
+            if "cuda_graph_bs_decode" in settings or "cuda_graph_config" in settings
+            else original
+        )
+        assert decode.bs == expected
+    else:
+        pass
+    engine.result = TranslationResult(processor)
+    scheduler = engine.extra_scheduler_kwargs()
+    assert scheduler["prefill_coalesce_requests"] == min(16, limit)
+    monkeypatch.setattr(
+        current_platform, "get_device", lambda index: torch.device("cpu")
+    )
+    engine.frontend = SimpleNamespace()
+    worker = SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=None))
+    assert engine.make_model_runner(worker, None).blocking_completion == exact
+    assert scheduler["prefill_coalesce_after_builds_during_decode"] == coalesce
+    assert scheduler["prefill_coalesce_wait_ms"] == wait_ms
+
+
+def test_conflicting_explicit_decode_buckets_are_not_overwritten() -> None:
+    """Only a generated default can yield to the operator's decode buckets."""
+    engine = TranslationEngine()
+    engine.context_length = 8192
+    engine.server_args_overrides = {
+        "max_running_requests": 16,
+        "cuda_graph_bs": [1, 8, 16],
+        "cuda_graph_bs_decode": [1, 4, 16],
+    }
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=engine.server_args_overrides,
+        **engine.generation_defaults(dtype="bfloat16"),
+    )
+    engine.adjust_overrides(overrides)
+    with pytest.raises(ValueError, match="Conflicting cuda_graph_bs"):
+        normalize_decode_cuda_graph_overrides(overrides)
+
+
+@pytest.mark.parametrize(
+    ("cuda", "directory", "quantized", "exact"),
+    [
+        (True, "llm", False, True),
+        (True, "stlm_llm", False, False),
+        (True, "llm", True, False),
+        (False, "llm", False, False),
+    ],
+)
+def test_subtitle_decode_replay_preserves_admission(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cuda: bool,
+    directory: str,
+    quantized: bool,
+    exact: bool,
+    processor: TranslationProcessor,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: cuda)
+    checkpoint = tmp_path / directory
+    checkpoint.mkdir(exist_ok=True)
+    (checkpoint / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_5",
+                "text_config": {"hidden_size": 2048},
+                "quantization_config": {"quant_method": "fp8"} if quantized else None,
+            }
+        )
+    )
+    engine = TranslationEngine()
+    engine.root = tmp_path
+    engine.pre_infra_setup(str(checkpoint))
+    engine.context_length = 8192
+    engine.server_args_overrides = {"max_running_requests": 16}
+    overrides = build_generation_batch_overrides(
+        server_args_overrides=engine.server_args_overrides,
+        **engine.generation_defaults(dtype="bfloat16"),
+    )
+    original = overrides["cuda_graph_bs"]
+    engine.adjust_overrides(overrides)
+    normalize_decode_cuda_graph_overrides(overrides)
+    server = ServerArgs(model_path=str(checkpoint), device="cuda", **overrides)
+    parse_cuda_graph_config(server)
+    engine.validate_before_infrastructure(server)
+    engine.result = TranslationResult(processor)
+    scheduler = engine.extra_scheduler_kwargs()
+    assert resolved_view(server).cuda_graph_config.decode.bs == (
+        list(range(1, 17)) if exact else original
+    )
+    monkeypatch.setattr(
+        current_platform, "get_device", lambda index: torch.device("cpu")
+    )
+    engine.frontend = SimpleNamespace()
+    worker = SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=None))
+    assert engine.make_model_runner(worker, None).blocking_completion == exact
+    assert scheduler["early_request_builds"] == exact
+    assert scheduler["wake_on_admission_ready"] == exact
+    assert scheduler["request_build_max_pending"] == (16 if exact else None)
+    assert not scheduler["prefill_coalesce_after_builds_during_decode"]
+    assert scheduler["prefill_coalesce_wait_ms"] == 8.0
+
+
+@pytest.mark.parametrize(
+    ("backend", "configured", "view", "expected", "skip"),
+    [
+        ("fa3", "", "", True, True),
+        ("fa3", "", "0", True, False),
+        ("fa3", "0", "", False, False),
+        ("flashinfer", "", "", False, False),
+    ],
+)
+def test_decode_metadata_replay_needs_fa3_and_respects_opt_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    configured: str,
+    view: str,
+    expected: bool,
+    skip: bool,
+) -> None:
+    monkeypatch.setenv("SGLANG_ENABLE_METADATA_GLUE_GRAPH", configured)
+    monkeypatch.setenv("SGLANG_OPT_SKIP_GLUED_REPLAY_VIEW", view)
+    engine = TranslationEngine()
+    engine.root = tmp_path
+    engine.use_2b_decode_defaults = True
+    settings = SimpleNamespace(
+        attention_backend="fa3",
+        prefill_attention_backend=None,
+        decode_attention_backend=backend,
+    )
+    with patch("sglang_omni.models.index_translate.stages.IndexFrontend"):
+        engine.before_memory_pool(
+            model_worker=None,
+            checkpoint_dir=str(tmp_path),
+            device="cuda:0",
+            gpu_id=0,
+            server_args=settings,
+        )
+    assert envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.get() == expected
+    assert envs.SGLANG_OPT_SKIP_GLUED_REPLAY_VIEW.get() == skip
+
+
+@pytest.mark.parametrize("scale", ["2B", "9B", "35B"])
+def test_omni_and_subtitle_input_preparation(
+    tmp_path: Path, processor: TranslationProcessor, scale: str
 ) -> None:
     engine = TranslationEngine()
     engine.result = TranslationResult(processor)
     assert engine.resolve_checkpoint(str(tmp_path)) == str(tmp_path / "llm")
     subtitles = engine.extra_scheduler_kwargs()
-    assert not subtitles["prefill_coalesce_after_builds_during_decode"]
-
-    (tmp_path / "release.json").write_text(json.dumps({"scale": "2B"}))
-    (tmp_path / "assets/2B").mkdir(parents=True)
-    (tmp_path / "assets/2B/runtime-config.json").write_text(
+    (tmp_path / "release.json").write_text(json.dumps({"scale": scale}))
+    assets = tmp_path / "assets" / scale
+    assets.mkdir(parents=True)
+    (assets / "runtime-config.json").write_text(
         json.dumps({"visual_file": "visual297.safetensors"})
     )
     assert engine.resolve_checkpoint(str(tmp_path)) == str(tmp_path / "language")
     omni = engine.extra_scheduler_kwargs()
-    assert omni["prefill_coalesce_after_builds_during_decode"]
-    assert omni["prefill_coalesce_wait_ms"] > subtitles["prefill_coalesce_wait_ms"]
-
-
-@pytest.mark.parametrize("limit", [12, 1024])
-def test_speech_translation_reuses_engine_without_streaming_the_transcript(
-    processor: TranslationProcessor,
-    limit: int,
-) -> None:
-    wav = io.BytesIO()
-    sf.write(wav, np.ones(16000), 16000, format="WAV")
-    payload = StagePayload(
-        "speech",
-        OmniRequest(
-            inputs={"audio_bytes": wav.getvalue()},
-            params={
-                "language": "zh",
-                "task": "translate",
-                "stream": True,
-                "max_new_tokens": limit,
-                "repetition_penalty": 1.15,
-            },
-        ),
-        {},
+    assert omni["early_request_builds"] == (scale != "35B")
+    assert omni["wake_on_admission_ready"] == (
+        scale != "35B" and current_platform.is_cuda()
     )
-    result = TranslationResult(processor)
-    speech = processor(payload)
-    assert speech.is_default_asr and speech.only_translation
-    assert speech.max_new_tokens == max(256, limit)
-    assert speech.req.sampling_params.repetition_penalty == 1.0
-    speech.output_ids = processor.tokenizer.encode("原文")
-    assert not result(
-        "speech", speech, RequestOutput(request_id="speech", data=speech.output_ids[0])
-    )
-    assert not result.flush("speech", speech)
-    intermediate = result.complete(speech)
-    assert isinstance(intermediate.data, SpeechTranscript)
-    assert intermediate.data.text == "原文"
-    assert intermediate.data.instruction().endswith(intermediate.data.text)
-    assert next_stage("speech", intermediate) == "translate"
-    assert not translation_stream_done("speech", intermediate)
-
-    text = processor(intermediate)
-    assert text.language == "en" and not text.is_default_asr
-    assert text.duration_s == 1.0 and text.max_new_tokens == limit
-    assert text.req.sampling_params.repetition_penalty == 1.15
-    assert text.audio_features == []
-    text.output_ids = processor.tokenizer.encode("Source text")
-    final = result.complete(text)
-    assert next_stage("speech", final) == "text"
-    assert translation_stream_done("speech", final) == ["text"]
-    assert final.data["text"] == "Source text"
-    assert final.data["usage"]["prompt_tokens"] == len(speech.input_ids) + len(
-        text.input_ids
-    )
-    assert final.data["usage"]["completion_tokens"] == len(speech.output_ids) + len(
-        text.output_ids
-    )
+    assert not subtitles["wake_on_admission_ready"]
+    assert omni["request_build_max_pending"] == (None if scale == "35B" else 16)
+    assert omni["prefill_coalesce_requests"] == 16
+    assert omni["request_build_max_workers"] == 4
+    assert not subtitles["early_request_builds"]
+    assert subtitles["request_build_max_pending"] is None
+    assert omni["prefill_coalesce_requires_pending_builds"]
+    assert not subtitles["prefill_coalesce_after_builds_during_decode"]
+    assert subtitles["prefill_coalesce_wait_ms"] == 8.0
 
 
 @pytest.mark.parametrize(
-    ("language", "parts", "joined"),
+    ("task", "source", "raw", "visible"),
     [
-        ("en", ("First.", "Second."), "First. Second."),
-        ("zh", ("首句。", "次句。"), "首句。次句。"),
+        ("translate", "zh", "原文\nSource text\n\n次句\nNext", "Source text\nNext"),
+        (
+            "translate",
+            "zh",
+            "[00:00.00-00:02.00]\n原文甲\n[00:02.00-00:04.00]\n原文乙\nEnglish B",
+            "English B",
+        ),
+        (
+            "translate",
+            "en",
+            "[00:00.00-00:01.00] A\n甲\n[00:01.00-00:02.00] B\n"
+            "[00:02.00-00:03.00] C\n丙",
+            "甲\n丙",
+        ),
+        (
+            "translate",
+            "en",
+            "[00:00.00-00:01.00]\nHello\n你好\n[00:01.00-00:02.00]\nBye\n再见",
+            "你好\n再见",
+        ),
+        (
+            "translate",
+            "zh",
+            "[2011-03-14 14:00.00-14:02.00]\n原文\nSource\n"
+            "[2011-03-14 14:02.00-14:03.44] 次句\nNext",
+            "Source\nNext",
+        ),
+        (
+            "translate",
+            "zh",
+            "[2011-03-14 19:00.00-2011-03-14 19:03.80]\n原文\nTranslation",
+            "Translation",
+        ),
+        ("transcribe", "zh", "原文。次句。", "原文。次句。"),
+        ("transcribe", "en", "First. Second.", "First. Second."),
     ],
 )
-@pytest.mark.parametrize("task", ["translate", "transcribe"])
-def test_long_speech_preserves_duration_usage_and_stream_boundaries(
+def test_whole_recording_uses_one_generation(
     processor: TranslationProcessor,
-    language: str,
-    parts: tuple[str, str],
-    joined: str,
     task: str,
+    source: str,
+    raw: str,
+    visible: str,
 ) -> None:
     audio = io.BytesIO()
     sf.write(audio, np.full(70 * 16000, 0.1), 16000, format="WAV")
@@ -502,81 +829,166 @@ def test_long_speech_preserves_duration_usage_and_stream_boundaries(
         OmniRequest(
             inputs={"audio_bytes": audio.getvalue()},
             params={
-                "language": language,
+                "language": source,
                 "task": task,
                 "stream": True,
-                "max_new_tokens": 32,
+                "max_new_tokens": 1024,
+                "repetition_penalty": 1.15,
             },
         ),
         {},
     )
     result = TranslationResult(processor)
-    prompts = completions = 0
+    request = processor(payload)
+    assert [x.shape[-1] for x in request.audio_features] == [7000]
+    assert request.max_new_tokens == 1024
+    assert request.req.sampling_params.repetition_penalty == 1.15
+    assert request.is_default_asr == (task == "transcribe")
+    assert request.only_translation == (task == "translate")
+    request.output_ids = processor.tokenizer.encode(raw)
     received = []
-    for i, words in enumerate(parts):
-        entry = processor(payload)
-        assert entry.is_default_asr
-        assert 0 < entry.audio_features[0].shape[-1] <= 6000
-        assert entry.max_new_tokens == (
-            256 if task == "translate" else 32 - completions
-        )
-        entry.output_ids = processor.tokenizer.encode(words)
-        for token in entry.output_ids:
-            emitted = result(
-                "clip", entry, RequestOutput(request_id="clip", data=token)
-            )
-            received.extend(part.data["text"] for part in emitted)
-        received.extend(part.data["text"] for part in result.flush("clip", entry))
-        prompts += len(entry.input_ids)
-        completions += len(entry.output_ids)
-        payload = result.complete(entry)
-        if i == 0:
-            assert not translation_stream_done("clip", payload)
-            assert next_stage("clip", payload) == "translate"
-            payload.request.inputs = {"audio_bytes": b"already decoded"}
-        else:
-            pass
-
-    if task == "translate":
-        assert not received
-        assert payload.data.text == joined
-        target = processor(payload)
-        assert not target.audio_features
-        assert target.max_new_tokens == 32
-        target.output_ids = processor.tokenizer.encode("Result")
-        prompts += len(target.input_ids)
-        completions += len(target.output_ids)
-        payload = result.complete(target)
-        assert payload.data["text"] == "Result"
-    else:
-        assert "".join(received) == payload.data["text"] == joined
-    assert next_stage("clip", payload) == "text"
-    assert translation_stream_done("clip", payload) == ["text"]
-    assert payload.data["duration_s"] == 70.0
-    assert payload.data["usage"]["prompt_tokens"] == prompts
-    assert payload.data["usage"]["completion_tokens"] == completions
+    for token in request.output_ids:
+        emitted = result("clip", request, RequestOutput(request_id="clip", data=token))
+        received.extend(part.data["text"] for part in emitted)
+    assert received
+    received.extend(part.data["text"] for part in result.flush("clip", request))
+    final = result.complete(request).data
+    assert "".join(received) == final["text"] == visible
+    assert processor.tokenizer.decode(final["token_ids"]) == visible
+    assert final["duration_s"] == 70.0
+    assert final["usage"]["prompt_tokens"] == len(request.input_ids)
+    assert final["usage"]["completion_tokens"] == len(request.output_ids)
 
 
-def test_short_recognition_budget_ends_a_long_stream(
+@pytest.mark.parametrize(
+    ("tail", "expected", "flush"),
+    [
+        ("[00:03.00-00:06.00]\nTranslated", "Translated", ""),
+        ("[2026-01-01 00:03.00-00:06.00] Target", "Target", ""),
+        ("[2026]", "[2026]", ""),
+        ("[00:03", "", "[00:03"),
+    ],
+)
+def test_stream_does_not_emit_a_partial_timestamp(
+    processor: TranslationProcessor, tail: str, expected: str, flush: str
+) -> None:
+    result = TranslationResult(processor)
+    request = TranslationRequest(
+        stage_payload=StagePayload(
+            "clip", OmniRequest(inputs={}, params={"stream": True}), {}
+        ),
+        only_translation=True,
+    )
+    received = ""
+    for token in processor.tokenizer.encode("Source\n" + tail):
+        output = RequestOutput(request_id="clip", data=token)
+        for message in result("clip", request, output):
+            received += message.data["text"]
+            assert expected.startswith(received)
+    assert received == expected
+    assert "".join(m.data["text"] for m in result.flush("clip", request)) == flush
+
+
+def test_translation_keeps_generation_metadata(processor: TranslationProcessor) -> None:
+    """A completed translation used to drop the scheduler's verify statistics."""
+    request = TranslationRequest(
+        stage_payload=StagePayload("translate", OmniRequest(inputs={}), {}),
+        input_ids=torch.tensor([1]),
+    )
+    request.output_ids = processor.tokenizer.encode("Hi")
+    request.weight_version = "v1"
+    request.spec_tokens_details = {
+        "spec_accept_length": 2.0,
+        "spec_verify_ct": 1,
+        "spec_num_correct_drafts": 1,
+        "spec_num_proposed_drafts": 2,
+        "spec_accept_rate": 0.5,
+        "spec_correct_drafts_histogram": [0, 1],
+    }
+    output = TranslationResult(processor).complete(request).data
+    assert output["spec_tokens_details"] == request.spec_tokens_details
+    assert output["weight_version"] == "v1"
+
+
+def test_translation_coalesces_only_after_first_text_and_flushes(
     processor: TranslationProcessor,
 ) -> None:
+    result = TranslationResult(processor)
+    result.translation_interval = 0.008
+    request = TranslationRequest(
+        stage_payload=StagePayload(
+            "clip", OmniRequest(inputs={}, params={"stream": True}), {}
+        ),
+        only_translation=True,
+    )
+    messages = []
+    with patch(
+        "sglang_omni.models.index_translate.stages.time.perf_counter", return_value=1.0
+    ):
+        for token in processor.tokenizer.encode("Source\nabc你好"):
+            part = RequestOutput(request_id="clip", data=token)
+            messages.extend(result("clip", request, part))
+        assert [m.data["text"] for m in messages] == ["a"]
+        assert [m.data["text"] for m in result.flush("clip", request)] == ["bc你好"]
+
+
+def test_translation_stream_keeps_partial_characters_per_request(
+    processor: TranslationProcessor,
+) -> None:
+    result = TranslationResult(processor)
+    requests = [
+        TranslationRequest(
+            stage_payload=StagePayload(
+                str(index), OmniRequest(inputs={}, params={"stream": True}), {}
+            ),
+            only_translation=True,
+        )
+        for index in range(2)
+    ]
+    sequences = [
+        processor.tokenizer.encode("Source\n" + word, add_special_tokens=False)
+        for word in ("你好", "天气")
+    ]
+    received = ["", ""]
+    for i, token_ids in enumerate(zip(*sequences, strict=True)):
+        for j, token in enumerate(token_ids):
+            output = RequestOutput(request_id=str(j), data=token)
+            chunks = result(str(j), requests[j], output)
+            received[j] += "".join(chunk.data["text"] for chunk in chunks)
+            prefix = processor.tokenizer.decode(sequences[j][: i + 1])
+            assert received[j] == prefix.partition("\n")[2].rstrip("\ufffd")
+    assert received == ["你好", "天气"]
+    for j, request in enumerate(requests):
+        assert result.flush(str(j), request) == []
+
+
+@pytest.mark.parametrize("prompt", ["", "Return the original and the translation."])
+def test_translation_with_short_budget_does_not_retry(
+    processor: TranslationProcessor, prompt: str
+) -> None:
     audio = io.BytesIO()
-    sf.write(audio, np.full(65 * 16000, 0.1), 16000, format="WAV")
+    sf.write(audio, np.zeros(16000), 16000, format="WAV")
     payload = StagePayload(
         "clip",
         OmniRequest(
             inputs={"audio_bytes": audio.getvalue()},
-            params={"language": "en", "stream": True, "max_new_tokens": 3},
+            params={
+                "language": "en",
+                "task": "translate",
+                "prompt": prompt,
+                "max_new_tokens": 3,
+            },
         ),
         {},
     )
-    entry = processor(payload)
-    entry.output_ids = processor.tokenizer.encode("One")
-    entry.finish_reason = "length"
-    final = TranslationResult(processor).complete(entry)
-    assert next_stage("clip", final) == "text"
+    request = processor(payload)
+    assert request.max_new_tokens == 3
+    request.output_ids = processor.tokenizer.encode("One")
+    request.finish_reason = "length"
+    final = TranslationResult(processor).complete(request)
     assert final.data["finish_reason"] == "length"
-    assert final.data["text"] == "One"
+    assert final.data["text"] == ("One" if prompt else "")
+    assert final.data["usage"]["completion_tokens"] == 3
 
 
 def test_window_stream_uses_final_token_ids_and_global_times(
@@ -634,13 +1046,22 @@ def test_echo_subtitles_decode_to_mono_pcm16(rate: int) -> None:
         pass
 
 
+def test_subtitle_wav_preserves_samples_across_large_packet_boundary() -> None:
+    samples = np.arange(2**19 + 37, dtype=np.int16)
+    stream = io.BytesIO()
+    sf.write(stream, samples, 16000, format="WAV", subtype="PCM_16")
+    np.testing.assert_array_equal(subtitle_clip(stream.getvalue()) * 32768, samples)
+
+
 def test_invalid_subtitle_audio_is_a_client_error() -> None:
     with pytest.raises(ValueError) as caught:
         subtitle_clip(b"invalid media")
     assert generation_error_status_code(RuntimeError(str(caught.value))) == 400
 
 
-def test_audio_decode_matches_native_resampled_length() -> None:
+def test_audio_decode_matches_native_resampled_length(
+    processor: TranslationProcessor,
+) -> None:
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as output:
         output.setparams((1, 2, 24000, 0, "NONE", ""))
@@ -651,7 +1072,18 @@ def test_audio_decode_matches_native_resampled_length() -> None:
     request = OmniRequest(inputs=[{"role": "user", "content": [part]}])
     clip = audio_source(StagePayload("audio", request, {}))
     assert clip == raw
+    with patch("sglang_omni.models.index_translate.media.read_clip") as read:
+        assert audio_source(StagePayload("echo", request, {}), allow_video=True) == raw
+        read.assert_not_called()
     assert len(decode_clip(clip)) == 16002
+    uri = f"data:audio/wav;base64,{encoded}"
+    inline = TranslationRequest()
+    upload = TranslationRequest()
+    processor.encode_audio(inline, "<audio>", [uri])
+    processor.encode_audio(upload, "<audio>", [raw])
+    torch.testing.assert_close(inline.audio_features[0], upload.audio_features[0])
+    with pytest.raises(ValueError, match="Invalid base64 audio data URI"):
+        processor.encode_audio(TranslationRequest(), "<audio>", [uri + "!"])
     with pytest.raises(ValueError, match="up to 1 seconds"):
         decode_clip(clip, max_seconds=1)
 
@@ -662,7 +1094,7 @@ def test_dubbing_conditions_only_quiet_inputs_and_preserves_rate(level: float) -
     samples = level * np.sin(2 * np.pi * np.arange(24000) / 24)
     sf.write(stream, samples, 24000, format="WAV", subtype="FLOAT")
     raw = stream.getvalue()
-    reference, speech = dubbing_clip(raw, 30, tail_seconds=0.25)
+    reference, speech = dubbing_clip(raw, 30, scale="2B")
     restored, rate = sf.read(io.BytesIO(reference))
     assert rate == 24000 and len(speech) == 16000
     assert np.abs(restored).max() == pytest.approx(0.05 if level < 0.01 else level)
@@ -671,9 +1103,9 @@ def test_dubbing_conditions_only_quiet_inputs_and_preserves_rate(level: float) -
 
 
 @pytest.mark.parametrize("level", [0.005, 0.25])
-@pytest.mark.parametrize("tail_seconds", [0.25, 0.5])
-def test_dubbing_keeps_the_same_speech_for_both_stages(
-    level: float, tail_seconds: float
+@pytest.mark.parametrize(("scale", "tail_seconds"), [("2B", 0.25), ("9B", 0.5)])
+def test_dubbing_keeps_the_same_time_span_for_both_stages(
+    level: float, scale: str, tail_seconds: float
 ) -> None:
     stream = io.BytesIO()
     # A quiet room can have a persistent noise floor around 28 dB below speech.
@@ -681,13 +1113,14 @@ def test_dubbing_keeps_the_same_speech_for_both_stages(
     speech_block = np.full(24000, level)
     samples = np.concatenate([quiet, speech_block, quiet, speech_block, quiet])
     sf.write(stream, samples, 24000, format="WAV", subtype="FLOAT")
-    reference, speech = dubbing_clip(stream.getvalue(), 30, tail_seconds=tail_seconds)
+    reference, speech = dubbing_clip(stream.getvalue(), 30, scale=scale)
     restored, rate = sf.read(io.BytesIO(reference))
     assert rate == 24000
     active = np.flatnonzero(restored > 0.5 * np.max(restored))
     assert active[0] / rate == pytest.approx(0.25, abs=0.05)
     assert (len(restored) - active[-1]) / rate == pytest.approx(tail_seconds, abs=0.05)
-    np.testing.assert_allclose(speech, decode_clip(reference), atol=1e-6)
+    gain = 0.05 / level if scale == "9B" and level < 0.01 else 1.0
+    np.testing.assert_allclose(speech * gain, decode_clip(reference), atol=1e-6)
     assert np.max(restored[rate * 2 : rate * 3]) == pytest.approx(
         0.04 * np.max(restored)
     )
@@ -695,11 +1128,32 @@ def test_dubbing_keeps_the_same_speech_for_both_stages(
     assert np.max(restored) == pytest.approx(0.05 if level < 0.01 else level)
 
 
+@pytest.mark.parametrize("scale", ["2B", "9B"])
+def test_short_quiet_tail_only_shortens_the_speaker_reference(scale: str) -> None:
+    samples = np.concatenate([np.full(16000, 0.2), np.zeros(9600)]).astype(np.float32)
+    stream = io.BytesIO()
+    sf.write(stream, samples, 16000, format="WAV", subtype="FLOAT")
+    reference, speech = dubbing_clip(stream.getvalue(), 30, scale=scale)
+    np.testing.assert_array_equal(speech, samples)
+    prompt = decode_clip(reference)
+    assert len(prompt) / 16000 == pytest.approx(1.25, abs=0.05)
+    np.testing.assert_array_equal(prompt, samples[: len(prompt)])
+
+
+def test_quiet_9b_translation_keeps_the_original_level() -> None:
+    stream = io.BytesIO()
+    samples = 0.005 * np.sin(2 * np.pi * np.arange(16000) / 24)
+    sf.write(stream, samples, 16000, format="WAV", subtype="FLOAT")
+    reference, speech = dubbing_clip(stream.getvalue(), 30, scale="9B")
+    np.testing.assert_array_equal(speech, samples.astype(np.float32))
+    assert np.abs(decode_clip(reference)).max() == pytest.approx(0.05)
+
+
 def test_silence_cannot_condition_dubbing() -> None:
     stream = io.BytesIO()
     sf.write(stream, np.zeros(16000), 16000, format="WAV")
     with pytest.raises(IndexRequestError, match="non-silent"):
-        dubbing_clip(stream.getvalue(), 30, tail_seconds=0.25)
+        dubbing_clip(stream.getvalue(), 30, scale="2B")
 
 
 def test_pending_decode_cannot_skip_a_speech_loop(
@@ -828,7 +1282,10 @@ def test_asr_timestamps_only_blocked_at_the_start(
         rows.append(SchedulerRequest(payload.request_id, data=request))
     scores = torch.zeros((3, len(processor.tokenizer)))
     expected = scores.clone()
-    expected[0, processor.tokenizer.encode("[")[0]] = -torch.inf
+    if task == "transcribe":
+        expected[0, processor.tokenizer.encode("[")[0]] = -torch.inf
+    else:
+        pass
     runner = object.__new__(TranslationRunner)
     runner.process_sampling_logits(
         LogitsProcessorOutput(next_token_logits=scores), rows
@@ -847,9 +1304,13 @@ def test_asr_guard_is_task_local(processor: TranslationProcessor) -> None:
         request = TranslationRequest(stage_payload=payload)
         options = TranslationOptions(language=language, task=task)
         prompt = processor.omni_audio_prompt(request, options, [])
-        assert request.is_default_asr
+        assert request.is_default_asr == (task == "transcribe")
         assert request.only_translation == (task == "translate")
         assert prompt.count("<audio>") == 1
+        if task == "translate":
+            assert "the transcript, then the translation" in prompt
+        else:
+            pass
     custom = TranslationRequest(stage_payload=payload)
     processor.omni_audio_prompt(
         custom, TranslationOptions(), [{"role": "user", "content": "<audio> Custom"}]
@@ -931,21 +1392,43 @@ def test_asr_penalty_follows_the_request_before_host_commit(factor: float) -> No
     )
 
 
-def test_long_transcriptions_use_the_shared_chunk_planner() -> None:
+@pytest.mark.parametrize("scale", ["2B", "9B", "35B"])
+def test_omni_gdn_capture_respects_release_and_operator_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scale: str
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    flag = "SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND"
+    fp8 = IndexTranslatePipelineConfig(model_path=str(tmp_path))
+    (tmp_path / "package-manifest.json").write_text(
+        json.dumps({"model": scale, "format": "FP8"})
+    )
+    assert flag not in fp8.resolved_stage_env_defaults("translate")
+    directory = tmp_path / scale
+    directory.mkdir()
+    (directory / "release.json").write_text(json.dumps({"scale": scale}))
+    local = IndexTranslatePipelineConfig(model_path=str(directory))
+    assert local.resolved_stage_env_defaults("translate")[flag] == "1"
+    hub = IndexTranslatePipelineConfig(
+        model_path=f"IndexTeam/Index-Translate-omni-{scale}"
+    )
+    assert hub.resolved_stage_env_defaults("translate")[flag] == "1"
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: False)
+    assert flag not in hub.resolved_stage_env_defaults("translate")
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    hub.stage_named("translate").env[flag] = "0"
+    assert hub.resolved_stage_env_defaults("translate")[flag] == "0"
+
+
+def test_omni_uses_one_stage_and_the_full_clip_by_default() -> None:
     pipeline = IndexTranslatePipelineConfig(model_path="index-translate")
+    assert len(pipeline.stages) == 1
+    assert pipeline.stage_named("translate").terminal
     policy = pipeline.resolved_audio_chunking
-    assert policy.allow_audio_chunking
     assert policy.max_native_clip_s == policy.max_total_audio_s == 300
-    assert policy.max_audio_clip_s == 60
-    assert policy.max_concurrent_chunks == 2
-    waveform = np.full(70 * 16000, 0.1, dtype=np.float32)
-    waveform[52 * 16000 : 53 * 16000] = 0
+    assert policy.max_audio_clip_s == 300
     buffer = io.BytesIO()
-    sf.write(buffer, waveform, 16000, format="WAV")
-    plan = plan_audio_chunks(buffer.getvalue(), policy)
-    assert plan is not None
-    assert 52 < plan.spans[0].end_s < 53
-    assert plan.spans[0].end_sample == len(recognition_windows(waveform)[0])
+    sf.write(buffer, np.full(70 * 16000, 0.1), 16000, format="WAV")
+    assert plan_audio_chunks(buffer.getvalue(), policy) is None
 
 
 @pytest.mark.parametrize(
@@ -953,7 +1436,7 @@ def test_long_transcriptions_use_the_shared_chunk_planner() -> None:
     [
         ("transcribe", "", "zh", "2B", True),
         ("transcribe", "", "zh", "9B", True),
-        ("translate", "", "zh", "9B", True),
+        ("translate", "", "zh", "9B", False),
         ("transcribe", "Transcribe verbatim.", "zh", "9B", False),
         ("transcribe", "", "en", "2B", True),
         ("transcribe", "", "en", "9B", True),
@@ -962,7 +1445,7 @@ def test_long_transcriptions_use_the_shared_chunk_planner() -> None:
         ("transcribe", "Please include timestamps.", "zh", "35B", False),
         ("transcribe", "", "en", "35B", False),
         ("transcribe", "Please use multiple lines.", "zh", "2B", False),
-        ("translate", "", "zh", "2B", True),
+        ("translate", "", "zh", "2B", False),
         ("translate", "Translate directly.", "zh", "2B", False),
     ],
 )
@@ -984,7 +1467,10 @@ def test_only_default_asr_restricts_line_breaks(
     translation = processor(StagePayload("sample", req, {}))
     bias = translation.req.sampling_params.logit_bias
     assert (translation.asr_penalty is not None) == (
-        scale in ("9B", "35B") and language == "zh" and not prompt
+        task == "transcribe"
+        and scale in ("9B", "35B")
+        and language == "zh"
+        and not prompt
     )
     if constrained:
         assert list(bias) == [str(processor.newline_id)]
@@ -993,14 +1479,85 @@ def test_only_default_asr_restricts_line_breaks(
         assert bias is None
 
 
+def test_translation_honors_callers_sampling(processor: TranslationProcessor) -> None:
+    """Sampling controls and custom stop tokens were dropped at request construction."""
+    payload = StagePayload(
+        "text",
+        OmniRequest(
+            inputs=[{"role": "user", "content": "Translate this."}],
+            params={
+                "temperature": 0.7,
+                "seed": 42,
+                "min_p": 0.12,
+                "presence_penalty": 0.5,
+                "stop": ["STOP"],
+                "stop_token_ids": [123],
+            },
+        ),
+        {},
+    )
+    sampling = processor(payload).req.sampling_params
+    assert sampling.sampling_seed == 42
+    assert sampling.min_p == 0.12
+    assert sampling.presence_penalty == 0.5
+    assert sampling.stop_token_ids == {*processor.stop_ids, 123}
+    assert sampling.stop_strs == ["STOP"]
+    payload.request.params["stage_sampling"] = {
+        "translate": {"max_new_tokens": 3, "seed": 0, "stop": [], "stop_token_ids": []}
+    }
+    sampling = processor(payload).req.sampling_params
+    assert sampling.max_new_tokens == 3 and sampling.sampling_seed == 0
+    assert sampling.stop_strs == ["STOP"]
+    assert 123 in sampling.stop_token_ids
+
+    payload.request.params["stage_sampling"]["translate"]["repetition_penalty"] = 1.1
+    audio = io.BytesIO()
+    sf.write(audio, np.zeros(16000), 16000, format="WAV")
+    payload.request.inputs = {"audio_bytes": audio.getvalue()}
+    processor.scale = "9B"
+    built = processor(payload)
+    assert built.asr_penalty is None
+    assert built.req.sampling_params.repetition_penalty == 1.1
+
+
+def test_translation_reports_source_language(processor: TranslationProcessor) -> None:
+    """The server reported the target as the language of the recorded speech."""
+    request = TranslationRequest(
+        stage_payload=StagePayload(
+            "clip", OmniRequest(inputs={}, params={"task": "translate"}), {}
+        ),
+        input_ids=torch.tensor([1]),
+    )
+    processor.omni_audio_prompt(request, TranslationOptions(language="zh"), [])
+    request.output_ids = processor.tokenizer.encode("原文\nSource")
+    result = TranslationResult(processor).complete(request).data
+    assert result["language"] == "zh"
+    assert result["text"] == "Source"
+
+
 def test_audio_translation_target_is_unambiguous(
     processor: TranslationProcessor,
 ) -> None:
     payload = StagePayload("utterance", OmniRequest(inputs={}), {})
     request = TranslationRequest(stage_payload=payload)
     options = TranslationOptions(target_language="zh")
-    processor.omni_audio_prompt(request, options, [])
-    assert request.language == "zh" and request.only_translation
+    instruction = processor.omni_audio_prompt(request, options, [])
+    assert "English recording into Chinese" in instruction
+    assert request.language == "en" and request.only_translation
+    processor.scale = "2B"
+    english = TranslationRequest(stage_payload=payload)
+    prompt = processor.omni_audio_prompt(english, options, [])
+    assert "English recording into Chinese" in prompt
+    assert "the transcript, then the translation" in prompt
+    assert english.only_translation and not english.is_default_asr
+    custom = TranslationRequest(stage_payload=payload)
+    assert (
+        processor.omni_audio_prompt(
+            custom, options, [{"role": "user", "content": "<audio> Custom"}]
+        )
+        == "<audio> Custom"
+    )
+    assert not custom.only_translation
     with pytest.raises(ValueError, match="opposite"):
         processor.omni_audio_prompt(
             request, TranslationOptions(language="en", target_language="en"), []
@@ -1127,7 +1684,7 @@ def test_loud_peak_does_not_discard_quieter_words(side: str) -> None:
     np.testing.assert_array_equal(prepare_asr_audio(samples, "2B"), samples)
     stream = io.BytesIO()
     sf.write(stream, samples, 16000, format="WAV", subtype="FLOAT")
-    reference, speech = dubbing_clip(stream.getvalue(), 30, tail_seconds=0.25)
+    reference, speech = dubbing_clip(stream.getvalue(), 30, scale="2B")
     np.testing.assert_array_equal(speech, samples)
     np.testing.assert_array_equal(decode_clip(reference), samples)
 
@@ -1177,15 +1734,43 @@ def test_window_stops_at_the_first_impossible_cue(
     assert windows.render(before + f"\n[{outside}-01:01.00]") == windows.render(before)
 
 
-def test_subtitle_prompt_uses_recent_history_and_correct_target_set() -> None:
-    windows = SubtitleWindows(
-        torch.empty(0), [], history=["two", "three", "four", "five", "six"]
+@pytest.mark.parametrize(
+    ("stop", "suffix", "accepted"),
+    [(None, "]", 1), (None, "]x", 2), ("STOP", "STOP", 1)],
+)
+def test_subtitle_stop_keeps_custom_strings_and_multi_token_matches(
+    processor: TranslationProcessor, stop: str | None, suffix: str, accepted: int
+) -> None:
+    processor.scale = "2B"
+    windows = SubtitleWindows(torch.empty(0), [(0.0, 3.0)])
+    data = TranslationRequest(
+        stage_payload=StagePayload("clip", OmniRequest(inputs={}, params={}), windows)
     )
-    prompt = subtitle_prompt("pt", ["one"], [], windows, True)
+    sampling = SamplingParams(
+        max_new_tokens=128, stop=stop, stop_regex=windows.stop_regex()
+    )
+    req = processor.finish(data, [1], sampling).req
+    prefix = processor.tokenizer.encode("[00:01.00-00:02.00]\nTest\n[00:03.00-00:04.00")
+    req.output_ids = prefix
+    req.update_finish_state()
+    assert not req.finished()
+    req.output_ids.extend(processor.tokenizer.encode(suffix))
+    req.update_finish_state(new_accepted_len=accepted)
+    assert req.finished()
+    assert req.finished_len == len(req.output_ids) - (accepted - 1)
+
+
+def test_subtitle_prompt_uses_recent_history() -> None:
+    windows = SubtitleWindows(
+        torch.empty(0),
+        [],
+        target_language="pt",
+        context=["one"],
+        history=["two", "three", "four", "five", "six"],
+    )
+    prompt = subtitle_prompt(windows)
     assert prompt.startswith("<audio>\n[Context]\ntwo\nthree\nfour\nfive\nsix\n\n")
     assert "Portuguese translation" in prompt
-    with pytest.raises(ValueError, match="target language"):
-        subtitle_prompt("pt", [], [], windows, False)
 
 
 def test_unknown_dubbing_layout_is_not_an_echo_package(tmp_path: Path) -> None:
@@ -1201,7 +1786,10 @@ def test_unrecognized_dcp_metadata_is_not_loaded(tmp_path: Path) -> None:
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-def test_packed_encoder_keeps_full_clip_boundaries(tmp_path: Path) -> None:
+@pytest.mark.parametrize("keep_padding", [False, True])
+def test_packed_encoder_keeps_full_clip_boundaries(
+    tmp_path: Path, keep_padding: bool
+) -> None:
     torch.manual_seed(2026)
     config = Qwen3OmniMoeAudioEncoderConfig(
         d_model=256,
@@ -1215,11 +1803,26 @@ def test_packed_encoder_keeps_full_clip_boundaries(tmp_path: Path) -> None:
     reference = Qwen3OmniMoeAudioEncoder(config).eval()
     save_file(reference.state_dict(), tmp_path / "audio_tower.safetensors")
     save_file({"proj.weight": torch.eye(64)}, tmp_path / "connector.safetensors")
-    model = IndexFrontend(tmp_path, "cuda:0")
+    with patch(
+        "sglang_omni.models.index_translate.frontend.is_bf16_omni_on_cuda",
+        return_value=keep_padding,
+    ):
+        model = IndexFrontend(tmp_path, "cuda:0")
     reference.to("cuda:0", torch.bfloat16)
     with torch.inference_mode():
-        clips = [torch.randn(128, frames) for frames in (843, 20, 214)]
+        clips = [torch.randn(128, frames) for frames in (864, 20, 1746)]
+        encoded = model.encoder(
+            input_features=clips[0],
+            audio_feature_lengths=torch.tensor([clips[0].shape[1]]),
+        )
+        assert model.pack_full_clips == current_platform.is_cuda()
+        packed = model.encode_clips(clips)
+        model.pack_full_clips = False
         result = model.encode_clips(clips)
+        model.pack_full_clips = current_platform.is_cuda()
+        for actual, original in zip(packed, result, strict=True):
+            torch.testing.assert_close(actual, original, rtol=0, atol=0)
+        assert (len(encoded["audio_embeds"]) > len(result[0])) == keep_padding
         for feature, output in zip(clips, result, strict=True):
             frames = feature.shape[1]
             count = qwen3_asr_num_audio_tokens(frames)

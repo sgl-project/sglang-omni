@@ -2493,6 +2493,8 @@ def create_vocoder_executor(
     max_batch_size: int | None = None,
     max_batch_wait_ms: int = 30,
     flow_batch_admission_frames: int = DEFAULT_FLOW_BATCH_ADMISSION_FRAMES,
+    flow_prefix_extra_frames: tuple[int, ...] = (),
+    prioritize_ready_continuations: bool = False,
     flow_merge_max_gap_frames: int = 384,
     flow_merge_pad_budget_percent: float = 25.0,
     enable_dit_torch_compile: bool = True,
@@ -2671,6 +2673,8 @@ def create_vocoder_executor(
         token_hop_len=token_hop_len,
         token_max_hop_len=token_max_hop_len,
         disable_hop_growth=disable_hop_growth,
+        prioritize_ready_continuations=prioritize_ready_continuations
+        and current_platform.is_cuda(),
     )
     packed_estimator = vocoder.flow.packed_estimator
     if packed_estimator is not None:
@@ -2795,6 +2799,9 @@ def create_vocoder_executor(
             hop_frames=longest_hop_tokens * token_mel_ratio,
             min_hop_frames=token_hop_len * token_mel_ratio,
             max_frames=flow.decoder.rand_noise.shape[2],
+            extra_tier_frames=(
+                flow_prefix_extra_frames if current_platform.is_cuda() else ()
+            ),
         )
 
     if has_prefix_pool:

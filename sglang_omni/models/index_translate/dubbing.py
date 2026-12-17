@@ -8,29 +8,34 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
+from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.index_translate import IndexRequestError
+from sglang_omni.models.index_translate.config import (
+    TranslationOptions,
+    resolve_index_package,
+)
 from sglang_omni.models.index_translate.media import audio_source, dubbing_clip
 from sglang_omni.models.index_translate.projection import Span, SpeechProjection
 from sglang_omni.models.index_translate.requests import (
-    TranslationOptions,
     TranslationProcessor,
     TranslationRequest,
 )
 from sglang_omni.models.index_translate.runner import TranslationRunner
 from sglang_omni.models.index_translate.stages import ResultBuilder, TranslationEngine
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.engine_factory import SchedulerExtras
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerRequest
-from sglang_omni.utils.checkpoint import resolve_checkpoint
 
 
 @dataclass(kw_only=True)
@@ -165,7 +170,7 @@ class DubbingProcessor(TranslationProcessor):
             budget = 0
         else:
             parameters = payload.request.params
-            options = TranslationOptions.from_payload(payload)
+            options = TranslationOptions.from_params(parameters)
             language = options.target_language or "en"
             if language not in self.projection.mapper.languages:
                 raise IndexRequestError(
@@ -178,12 +183,8 @@ class DubbingProcessor(TranslationProcessor):
             else:
                 pass
             instruction = "<audio>\n" + self.instructions[language]
-            # The 2B translator can drop an opening clause with long margins.
-            # The 9B model tolerates more context for soft final syllables.
             payload.data, waveform = dubbing_clip(
-                audio_source(payload),
-                self.audio_limit_seconds,
-                tail_seconds=0.25 if self.scale == "2B" else 0.5,
+                audio_source(payload), self.audio_limit_seconds, scale=self.scale
             )
             input_ids = self.encode_audio(
                 request, instruction, [torch.from_numpy(waveform)]
@@ -294,13 +295,58 @@ class DubbingProcessor(TranslationProcessor):
 
 class DubbingEngine(TranslationEngine):
     def resolve_checkpoint(self, model_path: str) -> str:
-        self.root = Path(resolve_checkpoint(model_path))
+        self.root = resolve_index_package(model_path)
         return str(self.root / "stlm_llm")
+
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        super().adjust_overrides(overrides)
+        config = json.loads((Path(self.checkpoint_dir) / "config.json").read_text())
+        bf16 = (
+            not config.get("quantization_config")
+            and overrides.get("quantization") is None
+            and overrides["dtype"] == "bfloat16"
+        )
+        # note (Codex): Changes in the alignment states can change speech codes even for identical translations and seeds.
+        if (
+            bf16
+            and current_platform.is_cuda()
+            and not self.uses_cpu()
+            and not self.uses_draft
+            and all(
+                overrides.get(key) in (None, "fa3")
+                for key in (
+                    "attention_backend",
+                    "prefill_attention_backend",
+                    "decode_attention_backend",
+                )
+            )
+        ):
+            overrides.setdefault("enable_deterministic_inference", True)
+        else:
+            pass
+        # note (Codex): Limit coalescing to the BF16 9B. Larger batches caused mixed-script translations on 2B.
+        if (
+            bf16
+            and config.get("text_config", config)["hidden_size"] == 4096
+            and overrides["cuda_graph_backend_prefill"] == CudaGraphBackend.BREAKABLE
+            and overrides.get("enable_return_hidden_states", True) is True
+            and overrides.get("return_hidden_states_mode") in (None, "full")
+        ):
+            # note (Codex): The alignment pass needs every target token's hidden state for graph replay.
+            overrides["enable_return_hidden_states"] = True
+            limit = overrides["max_running_requests"]
+            assert isinstance(limit, int)
+            self.alignment_batch_size = limit
+        else:
+            self.alignment_batch_size = 0
 
     def make_model_runner(
         self, model_worker: ModelWorker, output_proc: SGLangOutputProcessor
     ) -> DubbingRunner:
         runner = DubbingRunner(model_worker, output_proc)
+        self.frontend.encode_separately = resolved_view(
+            model_worker.server_args
+        ).enable_deterministic_inference
         runner.frontend = self.frontend
         return runner
 
@@ -311,7 +357,23 @@ class DubbingEngine(TranslationEngine):
         return processor, processor.result
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[TranslationRequest]:
-        return {"enable_async_decode": True, "request_build_max_workers": 4}
+        options: SchedulerExtras[TranslationRequest] = {
+            "enable_async_decode": True,
+            "request_build_max_workers": 4,
+        }
+        if self.alignment_batch_size:
+            options.update(
+                async_prefill=True,
+                request_build_max_pending=self.alignment_batch_size,
+                prefill_coalesce_requests=self.alignment_batch_size,
+                prefill_coalesce_wait_ms=20.0,
+                prefill_coalesce_when_idle=True,
+                prefill_coalesce_requires_pending_builds=True,
+                prefill_coalesce_after_builds_during_decode=True,
+            )
+        else:
+            pass
+        return options
 
 
 def create_executor(
@@ -323,7 +385,11 @@ def create_executor(
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[TranslationRequest]:
     return DubbingEngine().build(
-        model_path,
+        (
+            str(resolve_index_package(model_path, server_args_overrides))
+            if server_args_overrides and server_args_overrides.get("revision")
+            else model_path
+        ),
         device=device,
         gpu_id=gpu_id,
         dtype=dtype,

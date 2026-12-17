@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+from itertools import accumulate
 from pathlib import Path
 
 import torch
@@ -21,9 +22,11 @@ from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
 from transformers.vision_utils import get_vision_cu_seqlens
 
 from sglang_omni.models.index_translate import AUDIO_LIMIT_SECONDS
+from sglang_omni.models.index_translate.config import is_bf16_omni_on_cuda
 from sglang_omni.models.index_translate.package import OmniPackage
 from sglang_omni.models.qwen3_asr.audio_lengths import qwen3_asr_num_audio_tokens
 from sglang_omni.models.qwen3_omni.components.audio_encoder import PackedAudioEncoder
+from sglang_omni.platforms import current_platform
 
 ECHO_2B_METADATA_SHA256 = (
     "7b701734cae2b7e0d340af9366fc710bfd59c7a283f9a562cf99399f9d3a3550"
@@ -79,12 +82,16 @@ class AudioConnector(nn.Module):
 
 
 class IndexFrontend(nn.Module):
+    encode_separately = False
+
     def __init__(self, root: Path, device: str) -> None:
         super().__init__()
         self.visual: Qwen3_5VisionModel | Qwen3_5MoeVisionModel | None = None
         self.audio_rows: torch.Tensor | None = None
         package = OmniPackage.read(root)
+        keep_padding = is_bf16_omni_on_cuda(root)
         if package is not None:
+            self.pack_full_clips = keep_padding and package.scale == "2B"
             vision_config = AutoConfig.from_pretrained(
                 package.image_processor
             ).vision_config
@@ -104,9 +111,11 @@ class IndexFrontend(nn.Module):
             else:
                 pass
         elif (root / "stlm_llm").is_dir():
+            self.pack_full_clips = False
             config_path = root / "stlm_omni/config.json"
             weights = load_dubbing_audio(root / "stlm_ckpt")
         else:
+            self.pack_full_clips = current_platform.is_cuda()
             config_path = root / "audio_config.json"
             weights = None
         audio_config = json.loads(config_path.read_text())
@@ -143,6 +152,7 @@ class IndexFrontend(nn.Module):
             device=device,
             torch_dtype=torch.bfloat16,
             enable_layer_cuda_graph=True,
+            keep_output_padding=keep_padding,
         )
         if "proj.weight" in connector:
             output_size, input_size = connector["proj.weight"].shape
@@ -157,6 +167,11 @@ class IndexFrontend(nn.Module):
         self.to(device).eval().requires_grad_(False)
 
     def encode_clips(self, features: list[torch.Tensor]) -> list[torch.Tensor]:
+        # note (Codex): Echo's speech projection is sensitive to convolution and attention batch shapes.
+        if self.encode_separately:
+            return [self.encode_batch([clip])[0] for clip in features]
+        else:
+            pass
         # A subsecond clip has no full CNN chunk. Padding it to another clip's
         # width changes the right edge after the second strided convolution.
         width = self.encoder.audio_tower.n_window * 2
@@ -169,12 +184,28 @@ class IndexFrontend(nn.Module):
 
     def encode_batch(self, features: list[torch.Tensor]) -> list[torch.Tensor]:
         lengths = [clip.shape[1] for clip in features]
-        encoded = self.encoder(
-            input_features=torch.cat(features, dim=1),
-            audio_feature_lengths=torch.tensor(lengths),
-        )
-        frames = self.connector(encoded["audio_embeds"])
-        clips = frames.split([qwen3_asr_num_audio_tokens(length) for length in lengths])
+        sizes = [qwen3_asr_num_audio_tokens(length) for length in lengths]
+        tower = self.encoder.audio_tower
+        if (
+            self.pack_full_clips
+            and min(lengths) >= 2 * tower.n_window
+            and max(lengths) <= tower.n_window_infer
+        ):
+            embeddings = self.encode_full_clips(features, sizes)
+        else:
+            encoded = self.encoder(
+                input_features=torch.cat(features, dim=1),
+                audio_feature_lengths=torch.tensor(lengths),
+            )
+            embeddings = encoded["audio_embeds"]
+        # Keep the graph bucket through the row-wise projections. Only the
+        # real frames enter the language model.
+        frames = self.connector(embeddings)
+        if self.encoder.keep_output_padding:
+            frames = frames[: sum(sizes)]
+        else:
+            pass
+        clips = frames.split(sizes)
         if self.audio_rows is None:
             return list(clips)
         else:
@@ -183,6 +214,35 @@ class IndexFrontend(nn.Module):
                 torch.cat([self.audio_rows[:1], clip, self.audio_rows[1:2]])
                 for clip in clips
             ]
+
+    def encode_full_clips(
+        self, features: list[torch.Tensor], sizes: list[int]
+    ) -> torch.Tensor:
+        """Pack CNN chunks on the host, with one attention segment per recording."""
+        tower = self.encoder.audio_tower
+        width = 2 * tower.n_window
+        stride = qwen3_asr_num_audio_tokens(width)
+        chunks = []
+        lengths = []
+        valid = []
+        for clip, size in zip(features, sizes, strict=True):
+            padding = -clip.shape[1] % width
+            padded = nn.functional.pad(clip, (0, padding))
+            blocks = padded.unfold(1, width, width).transpose(0, 1)
+            chunks.append(blocks)
+            # note (Codex): Only the last chunk of each clip can have padded tokens.
+            offset = len(lengths) * stride
+            valid.extend(range(offset, offset + size))
+            lengths.extend([width] * len(blocks))
+            lengths[-1] -= padding
+        return self.encoder.encode_chunks(
+            padded_feature=torch.cat(chunks).to(
+                device=self.encoder.device, dtype=tower.dtype, non_blocking=True
+            ),
+            chunk_lengths=torch.tensor(lengths),
+            valid_indices=torch.tensor(valid, dtype=torch.long),
+            cu_seqlens=torch.tensor([0, *accumulate(sizes)], dtype=torch.int32),
+        )
 
     def image(self, pixels: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
         assert self.visual is not None
