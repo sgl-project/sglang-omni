@@ -225,14 +225,13 @@ FlowModel::StepModulations FlowModel::ComputeModulations(int flow_steps) const {
   return modulations;
 }
 
-const FlowModel::StepModulations &FlowModel::Modulations(int flow_steps) const {
+FlowModel::StepModulations FlowModel::Modulations(int flow_steps) const {
   if (default_modulations_.blocks.shape(0) == flow_steps) {
     return default_modulations_;
-  } else if (other_modulations_.has_value() &&
-             other_modulations_->blocks.shape(0) == flow_steps) {
-    return *other_modulations_;
   } else {
-    return other_modulations_.emplace(ComputeModulations(flow_steps));
+    return other_modulations_.Get(std::to_string(flow_steps), [&]() {
+      return ComputeModulations(flow_steps);
+    });
   }
 }
 
@@ -467,7 +466,7 @@ mx::array FlowModel::Sample(const mx::array &conditioning,
   const int prompt_frames = prompt_mel.shape(1);
   const int total_frames = prompt_frames + frames;
   const bool is_guided = guidance_rate > kMinGuidanceRate;
-  const StepModulations &modulations = Modulations(flow_steps);
+  const StepModulations modulations = Modulations(flow_steps);
 
   std::vector<int> total_lengths = lengths;
   for (int &length : total_lengths) {

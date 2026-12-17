@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "common/layers.h"
+#include "common/reference_cache.h"
 #include "mlx/mlx.h"
 
 namespace gpt_sovits {
@@ -81,9 +82,8 @@ private:
   };
 
   StepModulations ComputeModulations(int flow_steps) const;
-  // The kept table of flow_steps; computes one in other_modulations_ when
-  // neither kept table has that many steps.
-  const StepModulations &Modulations(int flow_steps) const;
+  // The table of flow_steps, computed when no kept table has that many steps.
+  StepModulations Modulations(int flow_steps) const;
   mlx::core::array
   EmbedText(const mlx::core::array &conditioning,
             const std::optional<mlx::core::array> &frame_mask) const;
@@ -118,9 +118,11 @@ private:
   // fast::rope takes each pair's period, the reciprocal of its frequency.
   mlx::core::array rotary_periods_;
   StepModulations default_modulations_;
-  // The table of the most recent other step count.
+  // Tables of the latest other step counts, 35 MB at 128 float16 steps.
   // Note (XXXXRT666): requests run one at a time, so it needs no lock.
-  mutable std::optional<StepModulations> other_modulations_;
+  static constexpr size_t kKeptStepCounts = 4;
+  mutable omni_common::ReferenceCache<StepModulations> other_modulations_{
+      kKeptStepCounts};
 };
 
 } // namespace gpt_sovits
