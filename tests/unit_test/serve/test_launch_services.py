@@ -16,6 +16,7 @@ import pytest
 from sglang_omni.config.schema import ServiceConfig
 from sglang_omni.serve import services as services_module
 from sglang_omni.serve.services import ServiceProcesses, is_serving
+from sglang_omni.utils import gpu_compat
 
 FAKE_SERVICE = """
 import http.server, sys, time
@@ -710,3 +711,33 @@ async def test_service_processes_summary_preserves_declaration_order_under_gpu_a
         f"services startup summary (policy=gpu_aware, total={manager.startup_elapsed_seconds:.2f} s): "
         "first=2.00 s, second=1.00 s"
     ) in caplog.messages
+
+
+@pytest.mark.parametrize(
+    ("parent_jit_directory", "service_overrides", "expected_jit_directory"),
+    [
+        ("parent/jit", {}, "parent/jit"),
+        ("", {}, "child/jit"),
+        ("parent/jit", {"SGLANG_JIT_CACHE_DIR": "custom"}, "custom"),
+    ],
+)
+def test_service_root_change_replaces_only_the_omni_jit_default(
+    monkeypatch: pytest.MonkeyPatch,
+    parent_jit_directory: str,
+    service_overrides: dict[str, str],
+    expected_jit_directory: str,
+) -> None:
+    monkeypatch.setattr(gpu_compat, "DEFAULTED_JIT_CACHE_DIR", None)
+    monkeypatch.setenv("SGLANG_CACHE_DIR", "parent")
+    monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", parent_jit_directory)
+    monkeypatch.setenv("FLASHINFER_WORKSPACE_BASE", "parent")
+    gpu_compat.apply_sglang_jit_cache_env(os.environ)
+    service = fake_service(
+        "child", 9600, env={"SGLANG_CACHE_DIR": "child", **service_overrides}
+    )
+
+    environment = ServiceProcesses([service]).service_environment(service)
+
+    assert os.environ["SGLANG_JIT_CACHE_DIR"] == "parent/jit"
+    assert environment["SGLANG_JIT_CACHE_DIR"] == expected_jit_directory
+    assert environment["FLASHINFER_WORKSPACE_BASE"] == "parent"
