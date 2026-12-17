@@ -142,8 +142,13 @@ func (a *app) panelFold() {
 		return
 	}
 	p := &a.panel
-	if p.fromList && a.win != nil {
-		a.win.Invalidate()
+	if p.fromList {
+		if p.draft && a.tasks.to != "" {
+			a.collapseTaskDraft()
+		}
+		if a.win != nil {
+			a.win.Invalidate()
+		}
 	}
 	p.fromList = false
 	p.selected, p.open, p.keyed = false, false, false
@@ -284,7 +289,7 @@ func (a *app) panelOpenMain() {
 	a.panel.open, a.panel.draft, a.panel.keyed = false, false, false
 	if id := a.panel.current; id != "" {
 		a.tasksUI.query = ""
-		a.tasksUI.opened = nil
+		a.tasksUI.sent = nil
 		a.tasksUI.shown = len(a.tasks.items)
 		a.tasksUI.reveal = id
 	}

@@ -228,8 +228,11 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				a.draftSent(draft)
 			}
 			item.private = item.private || private || !a.prefs.Privacy.KeepHistory
-			if a.shownPath() == tasksPath && !a.panel.overList() {
-				a.openTaskRow(item.id, true)
+			if a.shownPath() == tasksPath && a.tasksUI.query != "" {
+				if a.tasksUI.sent == nil {
+					a.tasksUI.sent = map[string]bool{}
+				}
+				a.tasksUI.sent[item.id] = true
 			}
 			a.panelSaid(item)
 			snapshot := item.run.Snapshot()

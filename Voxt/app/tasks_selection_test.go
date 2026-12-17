@@ -24,6 +24,8 @@ func TestTasksTakeTheSelectionAlongAndPutTheAnswerBack(t *testing.T) {
 		t.Errorf("sent %+v", got)
 	}
 	answer(a, item, "Sorted in Python:\n```python\nops[op](a, b)\n```\nIt runs.")
+	list := tt
+	tt = openListedTask(t, a, list, item)
 	if !hasExact(tt, "Insert") || !hasExact(tt, "ops[op](a, b)") || !hasExact(tt, "Sorted in Python:") || !hasExact(tt, "It runs.") {
 		t.Errorf("the answer: %q", tt.Texts())
 	}
@@ -34,6 +36,8 @@ func TestTasksTakeTheSelectionAlongAndPutTheAnswerBack(t *testing.T) {
 		t.Errorf("copied %q", copied)
 	}
 
+	a.panelFold()
+	tt = list
 	a.taskSpoken("what is this", "secret", notes, "test-field", "")
 	frames(tt)
 	if err := tt.ClickControl("Take it out"); err != nil {

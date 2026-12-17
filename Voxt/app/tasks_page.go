@@ -33,7 +33,7 @@ type tasksActions interface {
 	insertTaskAnswer(id string)
 	copyTaskAnswer(id string)
 	removeTask(id string)
-	openTaskRow(id string, open bool)
+	collapseTaskDraft()
 	panelShowTask(id string)
 	showTaskFolder(id string)
 	showTaskFile(id, path string)
@@ -56,7 +56,7 @@ type tasksLocalUI struct {
 	query string
 	shown int
 	// Tasks started here stay visible until the next search or visit.
-	opened map[string]bool
+	sent map[string]bool
 	// typed are the answers typed to a request's questions, by
 	// "task/request/question", and choices the options chosen, by
 	// "task/request" and question, until they are sent.
@@ -117,7 +117,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 			if state.Total > 0 {
 				ui.Row(c.Key("tasks-search-row")).Children(func() {
 					if searchField(c, "tasks-search", &local.query, i18n.T("Search tasks"), px(t, 260)).Changed() {
-						local.opened = nil
+						local.sent = nil
 						local.shown = 0
 					}
 				})
@@ -133,11 +133,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 				ui.Column(c.Key("day-" + day.Title)).Gap(px(t, sp2)).Children(func() {
 					caption(c, day.Title).FontWeight(600)
 					for i := range day.Tasks {
-						if task := &day.Tasks[i]; task.Open {
-							taskCard(c, state, task, actions, local)
-						} else {
-							taskRow(c, task, actions, local)
-						}
+						taskRow(c, &day.Tasks[i], actions, local)
 					}
 				})
 			}
@@ -162,14 +158,8 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 			if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {
 				actions.showTaskFolder(task.ID)
 			}
-			if task.Running {
-				return
-			}
-			if iconButton(c.Key("remove"), icons.TrashBinMinimalistic, i18n.T("Delete the task (its files stay)")).Clicked() {
-				actions.removeTask(task.ID)
-			}
-			if iconButton(c.Key("fold"), icons.AltArrowUp, i18n.T("Show less")).Clicked() {
-				actions.openTaskRow(task.ID, false)
+			if len(task.Asks) == 0 && !state.Sending && iconButton(c.Key("fold"), icons.AltArrowUp, i18n.T("Show less")).Clicked() {
+				actions.collapseTaskDraft()
 			}
 		})
 		taskTurns(c, task)
@@ -200,8 +190,15 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 				if task.Tone != toneWait {
 					statusDot(c, toneColor(k, task.Tone))
 				}
+				if task.HasDraft {
+					caption(c, i18n.T("Draft")).TextColor(k.Accent).Shrink(0)
+				}
 				ui.Text(c, task.Title).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-				ui.Text(c, task.Line).TextColor(k.Text2).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
+				line := task.Line
+				if task.Running {
+					line = task.Status + " · " + task.Time
+				}
+				ui.Text(c, line).TextColor(k.Text2).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
 				caption(c, task.Clock).SingleLine().Shrink(0)
 			})
 		})
@@ -211,6 +208,13 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 		if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {
 			actions.showTaskFolder(task.ID)
 		}
+		if fix := task.Problem; fix != nil && fix.Action != "" && fix.Button != "" && !task.HasDraft {
+			if ui.Button(c.Key("fix"), fix.Button).Clicked() {
+				actions.fixTask(task.ID, fix.Action)
+			}
+		} else if task.CanContinue && !task.HasDraft && ui.Button(c.Key("continue"), i18n.T("Resume task")).Clicked() {
+			actions.continueTask(task.ID)
+		}
 		if task.Running {
 			if task.Tone != toneStop && ui.Button(c.Key("stop"), i18n.T("Stop")).Clicked() {
 				actions.stopTask(task.ID)
@@ -219,6 +223,7 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 			actions.removeTask(task.ID)
 		}
 	})
+	taskServicesBlock(c.Key("services-"+task.ID), task, actions)
 }
 
 // tasksSettingsLine says the settings under the draft: the shortcut, the

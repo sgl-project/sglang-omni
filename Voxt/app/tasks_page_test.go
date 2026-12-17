@@ -193,13 +193,12 @@ func TestTasksPageSendsWhatTheUserChecked(t *testing.T) {
 	}
 }
 
-// TestTasksPageIsOneConversation: what is said while a task works goes to
-// it word for word; when its turn is over it waits for the user, and the
-// next words go to the same session, with the earlier turn still shown.
+// The row opens the same conversation for live and later follow-ups.
 func TestTasksPageIsOneConversation(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	item := send(t, a, tt, "write a poem")
-	click(t, tt, "Follow up")
+	tt = openListedTask(t, a, tt, item)
+	a.talkToTask(item.id)
 	a.tasks.selection.Text = "the selected words"
 	send(t, a, tt, "about the sea")
 	run := (*runs)[0]
@@ -213,7 +212,7 @@ func TestTasksPageIsOneConversation(t *testing.T) {
 	if !has(tt, "Result ready") || !hasExact(tt, "Waves come and go.") {
 		t.Fatalf("the turn is over: %q", tt.Texts())
 	}
-	click(t, tt, "Follow up")
+	a.talkToTask(item.id)
 	send(t, a, tt, "shorter")
 	if len(*runs) != 1 || run.said[2] != (fakeWords{"shorter", ""}) {
 		t.Fatalf("%d conversations, said %+v", len(*runs), run.said)
@@ -225,7 +224,7 @@ func TestTasksPageIsOneConversation(t *testing.T) {
 		}
 	}
 	// The same draft can be made a task of its own.
-	click(t, tt, "Follow up")
+	a.talkToTask(item.id)
 	a.tasksUI.draft = "something else"
 	frames(tt)
 	click(t, tt, "Make it a new task")
@@ -235,8 +234,7 @@ func TestTasksPageIsOneConversation(t *testing.T) {
 	}
 }
 
-// TestTasksPageStops: Stop stops at once, the card says in a sentence
-// where it got to, and Continue goes on in the same session.
+// Stopping from the list and resuming keep the same session.
 func TestTasksPageStops(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	item := send(t, a, tt, "number the files")
@@ -254,18 +252,19 @@ func TestTasksPageStops(t *testing.T) {
 		s.State, s.Ended, s.StoppedProcesses = harness.Stopped, time.Now(), true
 		s.Todos = []harness.Todo{{Text: "Read files", Status: "completed"}, {Text: "Number files", Status: "in_progress"}}
 	})
-	if !has(tt, "Stopped") || !hasExact(tt, "Background processes started this turn also stopped.") || hasExact(tt, "Copy") {
-		t.Errorf("stopped: %q", tt.Texts())
+	panel := openListedTask(t, a, tt, item)
+	if !has(panel, "Stopped") || !hasExact(panel, "Background processes started this turn also stopped.") ||
+		hasExact(panel, "Copy") || !has(panel, "Send") {
+		t.Errorf("stopped: %q", panel.Texts())
 	}
-	if !hasExact(tt, "Add instructions") {
-		t.Fatal("expected a separate action to add instructions")
-	}
+	a.panelFold()
 	click(t, tt, "Resume task")
 	if len(*runs) != 1 || run.said[1] != (fakeWords{"Go on from where you stopped.", ""}) {
 		t.Errorf("went on with %+v", run.said)
 	}
 	frames(tt)
-	if has(tt, run.said[1].words) || has(tt, "Plan progress") {
+	panel = openListedTask(t, a, tt, item)
+	if has(panel, run.said[1].words) || has(panel, "Plan progress") {
 		t.Fatal("generated instructions were shown as conversation")
 	}
 }
@@ -421,6 +420,7 @@ func TestTasksReportOfFilesIsNotInserted(t *testing.T) {
 	dir := folderOf(t, a, nil)
 	a.taskSpoken("make todo.txt", "", proto.App{Name: "Notes", PID: 7}, "test-field", "")
 	item := send(t, a, tt, a.tasksUI.draft)
+	tt = openListedTask(t, a, tt, item)
 	for _, c := range []struct {
 		name, result string
 		steps        []harness.Step
@@ -436,7 +436,7 @@ func TestTasksReportOfFilesIsNotInserted(t *testing.T) {
 		{"code alone", "Here:\n```\nls\n```", nil, "", true},
 	} {
 		if item.snap.State == harness.Waiting {
-			click(t, tt, "Follow up")
+			a.talkToTask(item.id)
 			send(t, a, tt, c.name)
 		}
 		if c.file != "" {
@@ -447,9 +447,8 @@ func TestTasksReportOfFilesIsNotInserted(t *testing.T) {
 		change(a, item, func(s *harness.Snapshot) { s.Steps = c.steps })
 		answer(a, item, c.result)
 		frames(tt)
-		texts := tt.Texts()
-		if hasExact(tt, "Insert") != c.insert || !hasExact(tt, "Copy") || (slices.Index(texts, "Follow up") < slices.Index(texts, "Copy")) == c.insert {
-			t.Errorf("%s: %q", c.name, texts)
+		if hasExact(tt, "Insert") != c.insert || !hasExact(tt, "Copy") || !hasExact(tt, "Send") {
+			t.Errorf("%s: %q", c.name, tt.Texts())
 		}
 	}
 }
@@ -671,7 +670,7 @@ func TestTasksDisclosures(t *testing.T) {
 	change(a, item, func(s *harness.Snapshot) {
 		s.Steps = []harness.Step{{ID: "1", Tool: "read", Detail: "a.md", Done: true}}
 	})
-	frames(tt)
+	tt = openListedTask(t, a, tt, item)
 	click(t, tt, flatTasks(a.tasksPageModel(time.Now()))[0].DetailsLine)
 	if !has(tt, "a.md") {
 		t.Errorf("the details: %q", tt.Texts())

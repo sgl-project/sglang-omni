@@ -84,10 +84,10 @@ type tasksViewStateInput struct {
 	NewDraft  bool
 	Selection taskSelection
 	// Query is the search, Limit how many tasks of Days show (0:
-	// tasksBatch). Opened tracks tasks sent on this visit.
+	// tasksBatch). Sent tracks tasks sent on this visit.
 	Query   string
 	Limit   int
-	Opened  map[string]bool
+	Sent    map[string]bool
 	InPanel bool
 	Now     time.Time
 	Items   []taskStateInput
@@ -131,15 +131,16 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 		}
 		matches := query == "" || taskMatches(item, query)
 		matched = matched || matches
-		if s.State.Busy() || item.ID == in.To || item.HasDraft { // whole, at the top, whatever is searched
+		if s.State.Busy() || item.ID == in.To || item.HasDraft { // Pin pending work and drafts under any filter.
 			task := buildTaskViewState(translator, item)
-			task.Open = !in.InPanel && (query == "" || item.ID == in.To || item.HasDraft || len(s.Asks) > 0)
+			task.Open = !in.InPanel && (item.ID == in.To || len(s.Asks) > 0)
+			task.HasDraft = item.HasDraft || item.ID == in.To && in.Draft != ""
 			task.Line = taskRowLine(task)
 			state.Tasks, state.Ticking = append(state.Tasks, task), state.Ticking || task.Running
 			continue
 		}
 		switch { // only the tasks that show are built: of 300 kept, 20 at first
-		case !matches && !in.Opened[item.ID]:
+		case !matches && !in.Sent[item.ID]:
 			continue
 		case shown == state.Shown:
 			older++
@@ -147,7 +148,6 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 		}
 		shown++
 		task := buildTaskViewState(translator, item)
-		task.Open = !in.InPanel && in.Opened[item.ID] && query == ""
 		task.Line, task.Clock = taskRowLine(task), taskClock(translator, s.Ended, in.Now)
 		title := meetingGroup(translator, s.Ended, in.Now) // meetings_view_state.go: the same days
 		if n := len(state.Days); n == 0 || state.Days[n-1].Title != title {

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 func TestTaskSearchKeepsMatches(t *testing.T) {
@@ -70,7 +71,7 @@ func TestTaskSearchOpensPanel(t *testing.T) {
 		t.Fatal("two editors for the same conversation")
 	}
 	a.panelFold()
-	if a.tasks.to != item.id || a.tasksUI.draft != "not yet sent" {
+	if item.waitingDraft == nil || item.waitingDraft.text != "not yet sent" || a.tasksUI.draft != "" {
 		t.Fatal("return lost the pending draft")
 	}
 	if a.panelVisible() || a.tasksUI.query != "unique" {
@@ -170,4 +171,102 @@ func TestTaskApprovalSeparateFromSend(t *testing.T) {
 	if !found || allow.X+allow.W >= send.X || !r.has("~/Documents") {
 		t.Fatalf("approval: send=%+v allow=%+v %q", send, allow, r.tt.Texts())
 	}
+}
+
+func TestTaskListDraft(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	a.front = proto.App{PID: os.Getpid()}
+	item := send(t, a, tt, "draft owner")
+	answer(a, item, "done")
+	a.tasksUI.query = "owner"
+	panel := openListedTask(t, a, tt, item)
+	mic, ok := panel.Find("Record")
+	if !ok {
+		t.Fatal("missing task editor")
+	}
+	panel.ClickAt(mic.X+10, mic.Y-25)
+	frames(panel)
+	panel.Type("unsent")
+	frames(panel)
+	a.tasks.selection.Text = "context"
+	click(t, panel, "Close")
+	for range 2 {
+		if !has(tt, "Draft") || hasExact(tt, "Copy") || hasExact(tt, "unsent") {
+			t.Fatalf("draft did not collapse to a marked row: %q", tt.Texts())
+		}
+		click(t, tt, "draft owner")
+		if !a.panel.overList() || !a.panel.draft || a.tasks.to != item.id || a.tasksUI.draft != "unsent" || a.tasks.selection.Text != "context" || len((*runs)[0].said) != 1 {
+			t.Fatal("reopening a draft lost its owner or sent the words")
+		}
+		a.panelFold()
+	}
+	a.talkToTask(item.id)
+	click(t, tt, "Show less")
+	if !hasExact(tt, "Draft") || a.tasks.to != "" || item.waitingDraft == nil || item.waitingDraft.text != "unsent" {
+		t.Fatal("Show less lost the draft or failed to collapse it")
+	}
+}
+
+func TestTaskListPanelResult(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	a.front = proto.App{PID: os.Getpid()}
+	old := send(t, a, tt, "QA-C")
+	answer(a, old, "old result")
+	a.tasksUI.query = "QA-C"
+	answer(a, send(t, a, tt, "RT-17"), "page result")
+	panel := openListedTask(t, a, tt, old)
+	click(t, panel, "New task")
+	panel.Type("RT-19")
+	frames(panel)
+	click(t, panel, "Send")
+	item := a.tasks.items[0]
+	if item.title() != "RT-19" || !has(tt, "RT-19") {
+		t.Fatal("missing task while working")
+	}
+	answer(a, item, "panel result")
+	if !has(tt, "panel result") || !has(tt, "page result") || !has(tt, "old result") || a.tasksUI.query != "QA-C" {
+		t.Fatal("panel result disappeared under an active filter")
+	}
+	a.panelFold()
+	if !has(tt, "panel result") {
+		t.Fatal("closing the panel removed the new result")
+	}
+	click(t, tt, "Search tasks")
+	tt.Type("x")
+	frames(tt)
+	if a.tasksUI.query == "QA-C" || has(tt, "panel result") || has(tt, "page result") {
+		t.Fatal("results outlived the search")
+	}
+}
+
+func TestTaskListDirectSend(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	item := send(t, a, tt, "direct send")
+	if !hasExact(tt, "Stop") || hasExact(tt, "Follow up") {
+		t.Error("running task needs a compact row with Stop")
+	}
+	answer(a, item, "short preview\nsecond line")
+	if !has(tt, "short preview") || has(tt, "second line") || hasExact(tt, "Copy") || hasExact(tt, "Follow up") {
+		t.Fatalf("page repeated the conversation: %q", tt.Texts())
+	}
+	click(t, tt, "direct send")
+	if !a.panel.overList() || a.panel.current != item.id || !a.panelVisible() {
+		t.Fatal("row did not open its panel")
+	}
+}
+
+// Follow the same row into the floating conversation as a user would.
+func openListedTask(t *testing.T, a *app, list *ui.Tester, item *taskItem) *ui.Tester {
+	t.Helper()
+	click(t, list, item.title())
+	if !a.panelVisible() || !a.panel.overList() || a.panel.current != item.id {
+		t.Fatal("task row did not open the requested conversation")
+	}
+	panel := ui.NewTester(func(c *ui.Context) {
+		state := a.taskPanelModel(time.Now())
+		taskPanelView(c, &state, a, &a.tasksUI, taskPanelLook{Radius: 16, Alpha: 0.92})
+	}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
+	panel.SetFocused(true)
+	frames(panel)
+	return panel
 }

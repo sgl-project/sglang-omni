@@ -156,16 +156,17 @@ func taskSendProblem(dir, own, home string) *taskFixViewState {
 
 // Tasks sent on the page stay visible for this visit, even under a filter.
 func (a *app) tasksLeft() {
-	a.tasksUI.opened = nil
+	a.tasksUI.sent = nil
 	a.panel.fromList = false
 }
 
-// openTaskRow shows an ended task whole, or as its row again.
-func (a *app) openTaskRow(id string, open bool) {
-	if a.tasksUI.opened == nil {
-		a.tasksUI.opened = map[string]bool{}
+// Keep the draft with its task and free the page's new-task editor.
+func (a *app) collapseTaskDraft() {
+	if a.tasks.to == "" || a.tasks.sending || !a.parkTaskDraft() {
+		return
 	}
-	a.tasksUI.opened[id] = open
+	a.showTaskDraft(waitingTaskDraft{})
+	a.tasks.to, a.tasks.problem, a.tasksUI.focusDraft = "", nil, false
 }
 
 // chooseTaskExample puts an example in the draft, to send or change: the

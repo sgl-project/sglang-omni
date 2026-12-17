@@ -122,3 +122,6 @@ report	fix	symptom	level	check
 #5289	#5289	An earlier follow-up moves to the reply side after resume	L	TestTaskPanelPreviousUserMessage
 #5289	#5289	Approval overlaps Send and shows an unresolved parent folder	L	TestTaskApprovalSeparateFromSend
 #5289	#5289	Sending a new draft reopened from the capsule hides Stop	L	TestNewDraftReopenedByCapsule
+#5289	#5289	Closing a panel or choosing Show less leaves a follow-up expanded	L	TestTaskListDraft
+#5289	#5289	A filtered list loses results started from the panel	L	TestTaskListPanelResult
+#5289	#5289	Direct sends duplicate the conversation on the Tasks page	L	TestTaskListDirectSend

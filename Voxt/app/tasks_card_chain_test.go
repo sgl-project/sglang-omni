@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
@@ -55,13 +56,10 @@ func TestCardChain(t *testing.T) {
 		if len(item.undo.files) != 1 {
 			t.Fatal("missing undo")
 		}
-		a.openTaskRow(item.id, false)
-		frames(tt)
 		return item
 	}
-	confirm := func(item *taskItem) {
-		a.openTaskRow(item.id, true)
-		frames(tt)
+	confirm := func(item *taskItem) *ui.Tester {
+		tt := openListedTask(t, a, tt, item)
 		before := read(file)
 		click(t, tt, "Undo file changes…")
 		click(t, tt, "Changed · \"a.txt\"")
@@ -73,6 +71,7 @@ func TestCardChain(t *testing.T) {
 		if has(tt, "Undo file changes…") {
 			t.Fatal("spent operation is still available")
 		}
+		return tt
 	}
 	for i := 1; i <= 3; i++ {
 		cards = append(cards, makeCard(i))
@@ -88,12 +87,12 @@ func TestCardChain(t *testing.T) {
 		if read(file) != values[i-1] || displaced != values[i] {
 			t.Fatal("wrong bytes")
 		}
-		a.openTaskRow(item.id, false)
+		a.panelFold()
 		frames(tt)
 	}
 	item := makeCard(4)
 	folderOf(t, a, map[string]string{"a.txt": "mine"})
-	confirm(item)
+	tt = confirm(item)
 	trash, err := filepath.Glob(filepath.Join(dir, ".trash", "undo-*", "a.txt"))
 	must(err)
 	refusal := hasExact(tt, "The file or backup changed. Voxt could not undo this change.")

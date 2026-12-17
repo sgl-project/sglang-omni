@@ -92,12 +92,12 @@ func TestTaskReviewLateDraft(t *testing.T) {
 	a.talkToTask(first.id)
 	a.taskSpoken("typed A", "context A", panelNotes, "field-A", first.id)
 	frames(tt)
-	click(t, tt, "Follow up")
+	a.talkToTask(other.id)
 	if a.tasks.to != other.id || a.tasksUI.draft != "" || a.tasks.selection.Text != "" || a.tasks.field != "" {
 		t.Fatal("switching to an empty draft carried A's words or selection to B")
 	}
 	frames(tt)
-	click(t, tt, "Review draft")
+	a.talkToTask(first.id)
 	if a.tasks.to != first.id || a.tasksUI.draft != "typed A" || a.tasks.selection.Text != "context A" || a.tasks.field != "field-A" {
 		t.Fatal("lost A's draft or insertion target")
 	}
@@ -107,7 +107,7 @@ func TestTaskReviewLateDraft(t *testing.T) {
 	}
 	a.sess = session.Snapshot{ID: "late-A", Task: true, State: session.Recognizing}
 	frames(tt)
-	click(t, tt, "Follow up")
+	a.talkToTask(other.id)
 	if a.tasks.to != other.id || a.tasksUI.draft != "" {
 		t.Fatal("words from A followed the switch to B")
 	}
@@ -120,12 +120,12 @@ func TestTaskReviewLateDraft(t *testing.T) {
 	a.sessionEnded(a.sess)
 	frames(tt)
 	for range 2 {
-		click(t, tt, "Review draft")
+		click(t, tt, "task A")
 		if a.tasks.to != first.id || a.tasksUI.draft != "typed A\nwords A" || a.tasks.selection.Text != "context A" || a.tasks.field != "field-A" {
 			t.Fatal("could not recover A's own words and context")
 		}
 		frames(tt)
-		click(t, tt, "Review draft")
+		click(t, tt, "task B")
 		if a.tasks.to != other.id || a.tasksUI.draft != "typed B" || a.tasks.selection.Text != "context B" || a.tasks.field != "field-B" || a.tasks.target.PID != 78 {
 			t.Fatal("could not recover B's own words and context")
 		}
@@ -134,9 +134,10 @@ func TestTaskReviewLateDraft(t *testing.T) {
 	if len(*runs) != 2 || len((*runs)[0].said) != 1 || len((*runs)[1].said) != 1 {
 		t.Fatal("switch sent a draft")
 	}
-	click(t, tt, "Send")
+	panel := openListedTask(t, a, tt, other)
+	click(t, panel, "Send")
 	frames(tt)
-	click(t, tt, "Review draft")
+	tt = openListedTask(t, a, tt, first)
 	frames(tt)
 	click(t, tt, "Send")
 	frames(tt)

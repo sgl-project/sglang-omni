@@ -67,7 +67,7 @@ func TestTasksFiles(t *testing.T) {
 	versions := saveTestVersion(t, a, item)
 	change(a, item, func(s *harness.Snapshot) { s.HasVersions = true })
 	answer(a, item, "Tidied.")
-	frames(tt)
+	tt = openListedTask(t, a, tt, item)
 	if got := filesOf(item); got != "changed edit.txt, moved old-name.txt" || !has(tt, "2 files changed") {
 		t.Errorf("the files: %s; %q", got, tt.Texts())
 	}

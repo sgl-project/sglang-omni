@@ -133,6 +133,7 @@
   "%d tasks · %d need you": "%d 个任务 · %d 个等你",
   "+%d": "+%d",
   "Don't answer": "不回答",
+  "Draft": "草稿",
   "Draft kept in Tasks": "草稿留在任务页",
   "Open in Voxt": "在 Voxt 中打开",
   "Or type your own": "或者自己写",
