@@ -586,12 +586,3 @@ target_link_libraries(arkasr_probe PRIVATE arkasr)
 target_compile_options(arkasr_probe PRIVATE -Wall -Wextra)
 set_target_properties(arkasr_probe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
-
-# Compares Fun-ASR-Nano's DFlash decoding with plain decoding on small
-# checkpoints (tests/test_funasr_dflash.py); built only on request and never
-# installed.
-add_executable(funasr_dflash_probe EXCLUDE_FROM_ALL tests/funasr_dflash_probe.cpp)
-target_link_libraries(funasr_dflash_probe PRIVATE funasr_asr)
-target_compile_options(funasr_dflash_probe PRIVATE -Wall -Wextra)
-set_target_properties(funasr_dflash_probe PROPERTIES
-  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")

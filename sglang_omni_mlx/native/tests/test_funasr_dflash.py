@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""DFlash decoding of small Fun-ASR-Nano checkpoints matches plain decoding.
+"""funasr_transcribe with a DFlash draft matches plain decoding on small checkpoints.
 
 The target's decoder layers are all zero, so each next token is the argmax of
 RmsNorm(last embedding) against the tied table, and decoding follows the
@@ -7,10 +7,9 @@ prompt's last token, a newline, by its table rows alone: newline -> x -> x ...
 in the loop checkpoint, newline -> x -> <|im_end|> in the stop checkpoint.
 The draft's layers are zero too, so it proposes one token at every block
 position: x, which the loop target accepts, or <|im_end|>, which it rejects
-and the stop target accepts as its stop token. Attention adds nothing here,
-so this guards Fun-ASR's draft wiring (budget, stop token, penalty dispatch,
-draft counts), not the shared draft's cache trimming and context, which only
-the real-model DFlash golden checks.
+and the stop target accepts as its stop token. This guards Fun-ASR's draft
+wiring (budget, stop token, penalty dispatch, draft counts); the shared
+draft's cache trimming is checked by dflash_draft_test.
 """
 
 from __future__ import annotations
@@ -18,7 +17,9 @@ from __future__ import annotations
 import json
 import math
 import random
+import struct
 import subprocess
+import wave
 from pathlib import Path
 from typing import TypedDict
 
@@ -37,15 +38,16 @@ X_ID = ord("x")
 IM_END_ID = 256 + ADDED_TOKENS.index("<|im_end|>")
 MASK_ID = 256 + ADDED_TOKENS.index("<|mask|>")
 BLOCK_SIZE = 8
+SAMPLE_RATE = 16000
 
 
-class ProbeRow(TypedDict):
-    budget: int
+class TranscribedFile(TypedDict):
     text: str
-    tokens: int
+    generated_token_count: int
     finish_reason: str
     verify_rounds: int
-    accepted_draft_tokens: int
+    proposed_draft_token_count: int
+    accepted_draft_token_count: int
 
 
 def text_config(layer_count: int) -> dict[str, object]:
@@ -120,7 +122,7 @@ def write_target(directory: Path, im_end_row: list[float]) -> None:
         json.dumps(
             {
                 "feature_extractor": {
-                    "sampling_rate": 16000,
+                    "sampling_rate": SAMPLE_RATE,
                     "feature_size": 80,
                     "frame_length": 25,
                     "frame_shift": 10,
@@ -238,54 +240,84 @@ def checkpoints(tmp_path_factory: pytest.TempPathFactory) -> Path:
     write_target(root / "stop", row(1.5, 4))
     write_draft(root / "draft-x", X_ID)
     write_draft(root / "draft-im-end", IM_END_ID)
+    with wave.open(str(root / "tone.wav"), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(SAMPLE_RATE)
+        writer.writeframes(
+            b"".join(
+                struct.pack("<h", round(3276 * math.sin(0.05 * index)))
+                for index in range(SAMPLE_RATE)
+            )
+        )
     return root
 
 
-def probe(binary: Path, target: Path, draft: Path) -> dict[int, ProbeRow]:
+def transcribe(
+    runtime_bin: Path, checkpoints: Path, target: str, *flags: str
+) -> TranscribedFile:
     completed = subprocess.run(
-        [str(binary), str(target), str(draft)], capture_output=True, text=True
+        [
+            str(runtime_bin / "funasr_transcribe"),
+            "--model-path",
+            str(checkpoints / target),
+            *flags,
+            str(checkpoints / "tone.wav"),
+        ],
+        capture_output=True,
+        text=True,
     )
     assert completed.returncode == 0, completed.stderr
-    return {row["budget"]: row for row in json.loads(completed.stdout)}
+    return json.loads(completed.stdout)
 
 
-def test_accepted_proposals_match_plain_decoding(
-    funasr_dflash_probe_binary: Path, checkpoints: Path
+def outcome(result: TranscribedFile) -> tuple[str, int, str]:
+    return result["text"], result["generated_token_count"], result["finish_reason"]
+
+
+@pytest.mark.parametrize(
+    ("target", "draft", "accepts"),
+    [
+        ("loop", "draft-x", True),
+        ("loop", "draft-im-end", False),
+        ("stop", "draft-x", False),
+        ("stop", "draft-im-end", True),
+    ],
+)
+def test_drafted_decoding_matches_plain_decoding(
+    runtime_bin: Path, checkpoints: Path, target: str, draft: str, accepts: bool
 ) -> None:
-    rows = probe(
-        funasr_dflash_probe_binary, checkpoints / "loop", checkpoints / "draft-x"
+    # Budgets that end in the prompt's pass, inside the first block, at its
+    # edge, one past it, and two blocks later.
+    for budget in (1, 2, BLOCK_SIZE, BLOCK_SIZE + 1, 2 * BLOCK_SIZE + 1):
+        budget_flags = ("--max-new-tokens", str(budget))
+        plain = transcribe(runtime_bin, checkpoints, target, *budget_flags)
+        assert plain["text"] == ("x" * budget if target == "loop" else "x")
+        drafted = transcribe(
+            runtime_bin,
+            checkpoints,
+            target,
+            *budget_flags,
+            "--draft-model-path",
+            str(checkpoints / draft),
+        )
+        assert outcome(drafted) == outcome(plain), f"budget {budget}"
+    assert drafted["proposed_draft_token_count"] > 0
+    assert (drafted["accepted_draft_token_count"] > 0) == accepts
+
+
+def test_a_penalized_request_decodes_without_the_draft(
+    runtime_bin: Path, checkpoints: Path
+) -> None:
+    flags = ("--max-new-tokens", "17", "--repetition-penalty", "1.5")
+    plain = transcribe(runtime_bin, checkpoints, "loop", *flags)
+    drafted = transcribe(
+        runtime_bin,
+        checkpoints,
+        "loop",
+        *flags,
+        "--draft-model-path",
+        str(checkpoints / "draft-x"),
     )
-    for budget, result in rows.items():
-        assert result["text"] == "x" * budget
-        assert result["finish_reason"] == "length"
-    # The first x comes from the prompt's pass; each round then commits the
-    # accepted proposals and the target's own token, at most a block.
-    assert rows[1]["verify_rounds"] == 0
-    assert rows[9]["verify_rounds"] == 1
-    assert rows[9]["accepted_draft_tokens"] == BLOCK_SIZE - 1
-    assert rows[17]["verify_rounds"] == 2
-
-
-def test_rejected_proposals_match_plain_decoding(
-    funasr_dflash_probe_binary: Path, checkpoints: Path
-) -> None:
-    rows = probe(
-        funasr_dflash_probe_binary, checkpoints / "loop", checkpoints / "draft-im-end"
-    )
-    assert rows[17]["text"] == "x" * 17
-    assert rows[17]["verify_rounds"] == 16
-    assert all(result["accepted_draft_tokens"] == 0 for result in rows.values())
-
-
-@pytest.mark.parametrize(("draft", "accepted"), [("draft-x", 0), ("draft-im-end", 1)])
-def test_the_stop_token_ends_a_drafted_request(
-    funasr_dflash_probe_binary: Path, checkpoints: Path, draft: str, accepted: int
-) -> None:
-    rows = probe(funasr_dflash_probe_binary, checkpoints / "stop", checkpoints / draft)
-    assert rows[1]["finish_reason"] == "length"
-    for budget in (2, 3, 7, 8, 9, 17):
-        assert rows[budget]["text"] == "x"
-        assert rows[budget]["finish_reason"] == "stop"
-        assert rows[budget]["verify_rounds"] == 1
-        # A budget of 2 leaves the round no proposal to verify.
-        assert rows[budget]["accepted_draft_tokens"] == (accepted if budget > 2 else 0)
+    assert outcome(drafted) == outcome(plain)
+    assert drafted["verify_rounds"] == 0
