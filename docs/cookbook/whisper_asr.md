@@ -106,11 +106,12 @@ stages:
 
 ## Dense Prefill CUDA Graph
 
-When the prefill CUDA Graph above is on, Whisper on CUDA also captures its whole decoder prefill as one CUDA Graph per
-batch size, so disabling the prefill graph disables this one too. A prefill batch replays it when every request has the
-default four-token prompt, no cached prefix and full encoder states, which is the shape of ordinary transcription and
-translation. Any other batch, for example one for srt or vtt timestamps, a longer prompt or logprobs, uses the
-breakable graph above. To turn off only the dense graph:
+When the pre-LM encoder and the prefill CUDA Graph above are on, as they are by default, Whisper on CUDA also captures
+its whole decoder prefill as one CUDA Graph per batch size, so disabling the prefill graph disables this one too. A
+prefill batch replays it when every request has the default four-token prompt, no cached prefix and full encoder
+states, which is the shape of ordinary transcription and translation once the language is known. Any other batch, for
+example the language detection prefill that a request without a language sends first, one for srt or vtt timestamps,
+a longer prompt or logprobs, uses the breakable graph above. To turn off only the dense graph:
 
 ```yaml
 stages:
