@@ -285,31 +285,39 @@ class XpuDeviceGraphBackend:
 
 @contextmanager
 def freeze_gc_for_capture() -> Iterator[None]:
-    """Freeze long-lived Python objects during a graph capture batch.
+    """Reuse SGLang's GC freeze across one or more graph capture batches.
 
-    Leaves an already-frozen heap intact so nested batches or post-startup lazy
-    captures do not unfreeze the serving process heap.
+    Imports SGLang's freeze_gc lazily so platform module import stays light.
+    Leaves an already-frozen heap intact so one outer GC scope can cover
+    multiple capture batches or coexist with post-startup GC freeze.
     """
     if gc.get_freeze_count() > 0:
         yield
     else:
-        gc.collect()
-        gc.freeze()
         try:
-            yield
-        finally:
-            gc.unfreeze()
+            from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
+                freeze_gc as sglang_freeze_gc,
+            )
+        except ImportError:
             gc.collect()
+            gc.freeze()
+            try:
+                yield
+            finally:
+                gc.unfreeze()
+                gc.collect()
+        else:
+            with sglang_freeze_gc(enable_cudagraph_gc=False):
+                yield
 
 
 class DeviceGraphBatchCapture:
-    """Shared state for capturing a family of graphs on one accelerator stream.
+    """Shared stream, graph pool, and allocator handle for multi-graph capture.
 
-    Batch capture eliminates repeated per-graph GC collections and cache flushes
-    when the backend honours reclaim_memory=False. Before the first capture of
-    each warmup group opens its private graph pool, the capture stream is
-    synchronized and the device allocator cache is flushed once so eager warmup
-    blocks do not inflate peak reserved memory.
+    Centralizes accelerator stream lifecycle, shared pool allocation, explicit
+    allocator flushing, and backend capture delegation. Warmup scheduling,
+    flush frequency, memory headroom checks, and rollback policy belong to the
+    calling model runner.
     """
 
     def __init__(
@@ -320,39 +328,21 @@ class DeviceGraphBatchCapture:
         pool: DeviceGraphPool,
         stream: torch.Stream | None,
         thread_local_errors: bool = False,
-        first_warmup_iters: int = 3,
-        subsequent_warmup_iters: int = 1,
+        reclaim_memory: bool | None = None,
     ) -> None:
-        if first_warmup_iters < 0 or subsequent_warmup_iters < 0:
-            raise ValueError("Warmup iteration counts must be non-negative")
-        else:
-            pass
         self.backend = backend
         self.device = device
         self.pool = pool
         self.stream = stream
         self.thread_local_errors = thread_local_errors
-        self.first_warmup_iters = first_warmup_iters
-        self.subsequent_warmup_iters = subsequent_warmup_iters
-        self.reclaim_memory = not backend.supports_non_reclaiming_capture()
-        self.warmed_groups: set[str] = set()
-        self.flushed_groups: set[str] = set()
+        if reclaim_memory is None:
+            self.reclaim_memory = not backend.supports_non_reclaiming_capture()
+        else:
+            self.reclaim_memory = reclaim_memory
         self.captured_count: int = 0
 
-    def warmup_iters(self, group: str = "default") -> int:
-        """Return warmup passes needed before capturing the next graph in group."""
-        if group in self.warmed_groups:
-            return self.subsequent_warmup_iters
-        else:
-            return self.first_warmup_iters
-
-    def prepare_capture(self, group: str = "default") -> None:
-        """Flush eager warmup blocks once per group before opening a graph pool."""
-        self.warmed_groups.add(group)
-        if self.reclaim_memory or group in self.flushed_groups:
-            return
-        else:
-            pass
+    def flush_allocator(self) -> None:
+        """Synchronize the capture stream and release cached allocator blocks."""
         if self.stream is not None:
             self.stream.synchronize()
         else:
@@ -366,12 +356,10 @@ class DeviceGraphBatchCapture:
                 pass
         else:
             pass
-        self.flushed_groups.add(group)
 
     @contextmanager
-    def capture(self, group: str = "default") -> Iterator[ReplayableGraph]:
+    def capture(self) -> Iterator[ReplayableGraph]:
         """Record one graph into the shared pool on the batch capture stream."""
-        self.prepare_capture(group=group)
         with self.backend.capture(
             pool=self.pool,
             stream=self.stream,
@@ -390,11 +378,10 @@ def batch_capture(
     pool: DeviceGraphPool | None = None,
     stream: torch.Stream | None = None,
     thread_local_errors: bool = False,
-    first_warmup_iters: int = 3,
-    subsequent_warmup_iters: int = 1,
+    reclaim_memory: bool | None = None,
     freeze_gc: bool = True,
 ) -> Iterator[DeviceGraphBatchCapture]:
-    """Open a shared stream, graph pool, and GC freeze for multi-shape capture."""
+    """Open a shared stream, graph pool, and optional GC scope for capture."""
     if device.type == "cpu":
         device_context: AbstractContextManager[object] = nullcontext()
         stream_context: AbstractContextManager[object] = nullcontext()
@@ -423,8 +410,7 @@ def batch_capture(
                 pool=resolved_pool,
                 stream=capture_stream,
                 thread_local_errors=thread_local_errors,
-                first_warmup_iters=first_warmup_iters,
-                subsequent_warmup_iters=subsequent_warmup_iters,
+                reclaim_memory=reclaim_memory,
             )
     finally:
         if caller_stream is not None:

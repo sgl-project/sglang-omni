@@ -153,6 +153,10 @@ class FlowCudaGraphRunner:
             backend, device=self.device, thread_local_errors=True
         ) as capture_batch:
             self.pool = capture_batch.pool
+            warmed_packed = False
+            warmed_dense = False
+            flushed_packed = False
+            flushed_dense = False
             for batch_size, frames in sorted(
                 shapes, key=lambda value: value[0] * value[1], reverse=True
             ):
@@ -242,17 +246,21 @@ class FlowCudaGraphRunner:
                             )
                             x.copy_(x + dt * velocity)
 
-                        for _ in range(capture_batch.warmup_iters("packed")):
+                        warmup_passes = 1 if warmed_packed else 3
+                        for _ in range(warmup_passes):
                             run_pre()
                             run_post()
+                        warmed_packed = True
                     else:
                         with torch.autocast(
                             self.device.type,
                             dtype=self.dtype,
                             enabled=self.dtype != torch.float32,
                         ):
-                            for _ in range(capture_batch.warmup_iters("dense")):
+                            warmup_passes = 1 if warmed_dense else 3
+                            for _ in range(warmup_passes):
                                 self.euler_step(*inputs)
+                        warmed_dense = True
                 except torch.cuda.OutOfMemoryError as exc:
                     logger.warning(
                         f"MiniCPM-o Flow graph preparation failed for "
@@ -262,9 +270,14 @@ class FlowCudaGraphRunner:
 
                 try:
                     if is_packed:
-                        with capture_batch.capture("packed") as pre_graph:
+                        if not flushed_packed and not capture_batch.reclaim_memory:
+                            capture_batch.flush_allocator()
+                            flushed_packed = True
+                        else:
+                            pass
+                        with capture_batch.capture() as pre_graph:
                             run_pre()
-                        with capture_batch.capture("packed") as post_graph:
+                        with capture_batch.capture() as post_graph:
                             run_post()
                         graphs[shape] = CapturedPackedFlowGraph(
                             pre_graph=pre_graph,
@@ -275,12 +288,17 @@ class FlowCudaGraphRunner:
                             padding_mask=padding_mask,
                         )
                     else:
+                        if not flushed_dense and not capture_batch.reclaim_memory:
+                            capture_batch.flush_allocator()
+                            flushed_dense = True
+                        else:
+                            pass
                         with torch.autocast(
                             self.device.type,
                             dtype=self.dtype,
                             enabled=self.dtype != torch.float32,
                         ):
-                            with capture_batch.capture("dense") as graph:
+                            with capture_batch.capture() as graph:
                                 x.copy_(self.euler_step(*inputs))
                         graphs[shape] = CapturedFlowGraph(
                             graph=graph, inputs=inputs, output=x

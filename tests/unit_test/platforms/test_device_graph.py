@@ -424,10 +424,28 @@ def test_a_non_reclaiming_capture_replays_and_leaves_later_captures_working() ->
     assert float(streamless) == pytest.approx(float(eager), abs=1e-4)
 
 
-def test_freeze_gc_for_capture_freezes_and_preserves_outer_freeze() -> None:
-    initial_frozen = gc.get_freeze_count() > 0
-    if initial_frozen:
+def test_freeze_gc_for_capture_reuses_sglang_and_preserves_outer_freeze(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if gc.get_freeze_count() > 0:
         pytest.skip("Test requires an unfrozen Python GC heap")
+
+    sglang_calls: list[bool] = []
+
+    @contextmanager
+    def fake_sglang_freeze_gc(*, enable_cudagraph_gc: bool):
+        sglang_calls.append(enable_cudagraph_gc)
+        gc.collect()
+        gc.freeze()
+        try:
+            yield
+        finally:
+            gc.unfreeze()
+            gc.collect()
+
+    import sglang.srt.model_executor.runner.base_cuda_graph_runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "freeze_gc", fake_sglang_freeze_gc)
 
     with freeze_gc_for_capture():
         frozen_inside_outer = gc.get_freeze_count()
@@ -438,9 +456,10 @@ def test_freeze_gc_for_capture_freezes_and_preserves_outer_freeze() -> None:
         assert gc.get_freeze_count() == frozen_inside_outer
 
     assert gc.get_freeze_count() == 0
+    assert sglang_calls == [False]
 
 
-def test_batch_capture_flushes_once_per_group_and_reduces_subsequent_warmups(
+def test_batch_capture_centralizes_stream_pool_and_explicit_flush(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events: list[tuple[object, ...]] = []
@@ -498,17 +517,12 @@ def test_batch_capture_flushes_once_per_group_and_reduces_subsequent_warmups(
     ) as batch:
         assert batch.pool == pool_handle
         assert batch.reclaim_memory is False
-        assert batch.warmup_iters("packed") == 3
-        with batch.capture("packed"):
+        batch.flush_allocator()
+        with batch.capture():
             pass
-        assert batch.warmup_iters("packed") == 1
-        with batch.capture("packed"):
+        with batch.capture():
             pass
-        assert batch.warmup_iters("dense") == 3
-        with batch.capture("dense"):
-            pass
-        assert batch.warmup_iters("dense") == 1
-        assert batch.captured_count == 3
+        assert batch.captured_count == 2
 
     assert events == [
         ("wait_stream", "capture", "caller"),
@@ -517,17 +531,13 @@ def test_batch_capture_flushes_once_per_group_and_reduces_subsequent_warmups(
         ("empty_cache",),
         ("capture", pool_handle, "capture", True, False),
         ("capture", pool_handle, "capture", True, False),
-        ("sync", "capture"),
-        ("empty_cache",),
-        ("capture", pool_handle, "capture", True, False),
         ("wait_stream", "caller", "capture"),
     ]
 
 
-def test_batch_capture_skips_manual_flush_on_reclaiming_backend(
+def test_batch_capture_defaults_to_reclaiming_on_reclaiming_backend_and_allows_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    empty_cache_calls: list[int] = []
     capture_reclaim_flags: list[bool] = []
 
     class FakeStream:
@@ -535,23 +545,26 @@ def test_batch_capture_skips_manual_flush_on_reclaiming_backend(
             return None
 
         def synchronize(self) -> None:
-            raise AssertionError("Reclaiming backend should not run manual sync")
+            return None
 
     fake_cuda = SimpleNamespace(
         current_stream=lambda device: FakeStream(),
         Stream=lambda device: FakeStream(),
         device=lambda device: nullcontext(),
         stream=lambda stream: nullcontext(),
-        empty_cache=lambda: empty_cache_calls.append(1),
+        empty_cache=lambda: None,
     )
     monkeypatch.setattr(torch, "get_device_module", lambda device: fake_cuda)
 
     class ReclaimingBackend:
+        def __init__(self, non_reclaiming: bool) -> None:
+            self.non_reclaiming = non_reclaiming
+
         def graph_pool_handle(self) -> tuple[int, int]:
             return (1, 1)
 
         def supports_non_reclaiming_capture(self) -> bool:
-            return False
+            return self.non_reclaiming
 
         @contextmanager
         def capture(
@@ -566,41 +579,25 @@ def test_batch_capture_skips_manual_flush_on_reclaiming_backend(
             yield SimpleNamespace(replay=lambda: None, reset=lambda: None)
 
     with batch_capture(
-        ReclaimingBackend(),
+        ReclaimingBackend(non_reclaiming=False),
         device=torch.device("cuda", 0),
         freeze_gc=False,
     ) as batch:
         assert batch.reclaim_memory is True
         with batch.capture():
             pass
+
+    with batch_capture(
+        ReclaimingBackend(non_reclaiming=True),
+        device=torch.device("cuda", 0),
+        reclaim_memory=True,
+        freeze_gc=False,
+    ) as batch:
+        assert batch.reclaim_memory is True
         with batch.capture():
             pass
 
-    assert empty_cache_calls == []
     assert capture_reclaim_flags == [True, True]
-
-
-def test_batch_capture_rejects_negative_warmup_counts() -> None:
-    class DummyBackend:
-        def graph_pool_handle(self) -> tuple[int, int]:
-            return (0, 0)
-
-        def supports_non_reclaiming_capture(self) -> bool:
-            return True
-
-        @contextmanager
-        def capture(self, **kwargs):
-            yield SimpleNamespace(replay=lambda: None, reset=lambda: None)
-
-    with pytest.raises(ValueError, match="non-negative"):
-        with batch_capture(
-            DummyBackend(),
-            device=torch.device("cpu"),
-            stream=SimpleNamespace(synchronize=lambda: None),
-            first_warmup_iters=-1,
-            freeze_gc=False,
-        ):
-            pass
 
 
 @pytest.mark.accelerator
@@ -611,14 +608,18 @@ def test_batch_capture_replays_multiple_shapes_on_device() -> None:
     device_module = torch.get_device_module(device)
     captured_entries: list[tuple[torch.Tensor, object, torch.Tensor]] = []
 
-    with torch.inference_mode():
+    with torch.inference_mode(), freeze_gc_for_capture():
         with batch_capture(
             backend, device=device, thread_local_errors=True
         ) as capture_batch:
-            for size in (16, 8, 4):
+            flushed = False
+            for index, size in enumerate((16, 8, 4)):
                 static_input = torch.zeros(size, device=device)
-                for _ in range(capture_batch.warmup_iters()):
+                for _ in range(3 if index == 0 else 1):
                     static_input.sin().sum()
+                if not flushed and not capture_batch.reclaim_memory:
+                    capture_batch.flush_allocator()
+                    flushed = True
                 with capture_batch.capture() as graph:
                     output = static_input.cos().sum()
                 captured_entries.append((static_input, graph, output))

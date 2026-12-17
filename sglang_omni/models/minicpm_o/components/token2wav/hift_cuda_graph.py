@@ -63,6 +63,8 @@ class HiftBodyCudaGraphRunner:
         self.spectrum_frames_per_mel_frame = samples_per_frame // hop_samples
         graphs: dict[tuple[int, int], CapturedHiftBody] = {}
         with batch_capture(backend, device=device) as capture_batch:
+            warmed_up = False
+            flushed_allocator = False
             for batch_size, mel_frames in sorted(
                 shapes, key=lambda shape: shape[0] * shape[1], reverse=True
             ):
@@ -79,8 +81,15 @@ class HiftBodyCudaGraphRunner:
                     frame_lengths = torch.full(
                         (batch_size,), mel_frames, device=device, dtype=torch.int64
                     )
-                    for _ in range(capture_batch.warmup_iters()):
+                    warmup_passes = 1 if warmed_up else 3
+                    for _ in range(warmup_passes):
                         self.decode_body(mel, source_spectrum, frame_lengths)
+                    warmed_up = True
+                    if not flushed_allocator and not capture_batch.reclaim_memory:
+                        capture_batch.flush_allocator()
+                        flushed_allocator = True
+                    else:
+                        pass
                     with capture_batch.capture() as graph:
                         magnitude, phase = self.decode_body(
                             mel, source_spectrum, frame_lengths
