@@ -26,6 +26,7 @@ from sglang_omni.models.haru.config import (
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import OutputChunk, SessionLimits
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
+from sglang_omni.serve.realtime.constants import CLOSE_REASON_SESSION_IDLE_TIMEOUT
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     runtime_limits_for_pipeline,
@@ -311,7 +312,12 @@ class HaruWarmSessionPool:
         self.reference = self.read_reference(pipeline_config.warm_session_reference_wav)
         self.refill_task: asyncio.Task[None] | None = None
         self.refilling = False
+        self.background_tasks: set[asyncio.Task[None]] = set()
         self.stopping = False
+
+    def track_background_task(self, task: asyncio.Task[None]) -> None:
+        self.background_tasks.add(task)
+        task.add_done_callback(self.background_tasks.discard)
 
     def new_adapter(self) -> HaruRealtimeAdapter:
         return HaruRealtimeAdapter(self.client, self.pipeline_config)
@@ -357,7 +363,9 @@ class HaruWarmSessionPool:
             pass
         return {**config, "sglang": {**extension, "reference_audio": self.reference}}
 
-    async def prepare(self, limits: RuntimeLimits) -> None:
+    async def open_prepared(
+        self, limits: RuntimeLimits
+    ) -> tuple[HaruRealtimeAdapter, dict[str, object]]:
         assert self.reference is not None
         config: SessionConfiguration = {
             "audio": {
@@ -370,7 +378,19 @@ class HaruWarmSessionPool:
 
         async def record_failure(event: OutputEvent, unit: Unit | None = None) -> None:
             if isinstance(event, TurnFailure):
-                logger.warning("Prepared Haru session failed: %s", event.message)
+                expired = event.code == CLOSE_REASON_SESSION_IDLE_TIMEOUT
+                if expired:
+                    logger.info(
+                        "Prepared Haru session expired (%s); invalidating warm slot",
+                        event.message,
+                    )
+                else:
+                    logger.warning(
+                        "Prepared Haru session failed (%s): %s",
+                        event.code,
+                        event.message,
+                    )
+                self.schedule_invalidation(adapter, limits, expired=expired)
             else:
                 pass
 
@@ -381,22 +401,91 @@ class HaruWarmSessionPool:
         except BaseException:
             await adapter.close()
             raise
-        self.params = session_params(self.pipeline_config, config)
-        self.prepared = adapter
-        logger.info("Prepared Haru warm session")
+        return adapter, session_params(self.pipeline_config, config)
+
+    async def prepare(self, limits: RuntimeLimits) -> None:
+        adapter, params = await self.open_prepared(limits)
+        stored = False
+        try:
+            async with self.lock:
+                if not self.stopping and self.active == 0 and self.prepared is None:
+                    self.params = params
+                    self.prepared = adapter
+                    stored = True
+                    logger.info("Prepared Haru warm session")
+                else:
+                    pass
+        finally:
+            if not stored:
+                await adapter.close()
+            else:
+                pass
+
+    def schedule_invalidation(
+        self, adapter: HaruRealtimeAdapter, limits: RuntimeLimits, *, expired: bool
+    ) -> None:
+        if self.stopping:
+            return
+        else:
+            pass
+        task = asyncio.create_task(
+            self.invalidate_prepared(adapter, limits, expired=expired)
+        )
+        self.track_background_task(task)
+
+    async def invalidate_prepared(
+        self, adapter: HaruRealtimeAdapter, limits: RuntimeLimits, *, expired: bool
+    ) -> None:
+        async with self.lock:
+            if self.prepared is not adapter:
+                return
+            else:
+                pass
+            self.prepared = None
+        try:
+            await adapter.close()
+        except Exception:
+            logger.warning(
+                "Failed to close invalidated Haru warm session", exc_info=True
+            )
+        async with self.lock:
+            delay = self.pipeline_config.warm_session_refill_idle_s
+            should_replenish = expired or delay is not None
+            if (
+                should_replenish
+                and not self.stopping
+                and self.active == 0
+                and self.prepared is None
+                and self.refill_task is None
+            ):
+                self.refill_task = asyncio.create_task(
+                    self.refill_when_idle(delay or 0.0, limits)
+                )
+            else:
+                pass
 
     async def acquire(
         self, config: SessionConfiguration, fallback: HaruRealtimeAdapter
     ) -> HaruRealtimeAdapter:
         params = session_params(self.pipeline_config, config)
+        cancelled_refill: asyncio.Task[None] | None = None
+        wait_for_refill_cleanup = False
+        evicted: HaruRealtimeAdapter | None = None
         async with self.lock:
             if self.active >= self.pipeline_config.max_sessions:
                 raise SessionCapacityExhaustedError("Haru has no free session slots")
             else:
                 pass
-            if self.refill_task is not None and not self.refilling:
-                self.refill_task.cancel()
+            if self.refill_task is not None:
+                cancelled_refill = self.refill_task
+                wait_for_refill_cleanup = (
+                    self.refilling
+                    and self.active + 1 >= self.pipeline_config.max_sessions
+                )
                 self.refill_task = None
+                self.refilling = False
+                self.track_background_task(cancelled_refill)
+                cancelled_refill.cancel()
             else:
                 pass
             prepared = self.prepared
@@ -414,14 +503,27 @@ class HaruWarmSessionPool:
                 else:
                     pass
                 if not usable or self.active >= self.pipeline_config.max_sessions - 1:
-                    await prepared.close()
+                    evicted = prepared
                     self.prepared = None
                 else:
                     pass
             else:
                 pass
             self.active += 1
-            return fallback
+
+        try:
+            if evicted is not None:
+                await evicted.close()
+            else:
+                pass
+            if cancelled_refill is not None and wait_for_refill_cleanup:
+                await asyncio.gather(cancelled_refill, return_exceptions=True)
+            else:
+                pass
+        except BaseException:
+            self.release(fallback.limits)
+            raise
+        return fallback
 
     def release(self, limits: RuntimeLimits) -> None:
         self.active -= 1
@@ -438,20 +540,31 @@ class HaruWarmSessionPool:
             pass
 
     async def refill_when_idle(self, delay: float, limits: RuntimeLimits) -> None:
+        current_task = asyncio.current_task()
         try:
-            await asyncio.sleep(delay)
+            if delay > 0:
+                await asyncio.sleep(delay)
+            else:
+                pass
             async with self.lock:
-                if self.active != 0 or self.prepared is not None or self.stopping:
+                if (
+                    self.stopping
+                    or self.active != 0
+                    or self.prepared is not None
+                    or self.refill_task is not current_task
+                ):
                     return
                 else:
                     pass
                 self.refilling = True
-                async with asyncio.timeout(limits.session_update_timeout_s):
-                    await self.prepare(limits)
+            async with asyncio.timeout(limits.session_update_timeout_s):
+                await self.prepare(limits)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             logger.warning("Haru warm-session refill failed", exc_info=True)
         finally:
-            if self.refill_task is asyncio.current_task():
+            if self.refill_task is current_task:
                 self.refilling = False
                 self.refill_task = None
             else:
@@ -461,9 +574,16 @@ class HaruWarmSessionPool:
         self.stopping = True
         refill_task = self.refill_task
         self.refill_task = None
+        self.refilling = False
+        tasks = list(self.background_tasks)
         if refill_task is not None:
-            refill_task.cancel()
-            await asyncio.gather(refill_task, return_exceptions=True)
+            tasks.append(refill_task)
+        else:
+            pass
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         else:
             pass
         prepared = self.prepared
