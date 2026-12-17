@@ -1103,6 +1103,7 @@ def test_two_given_configs_are_served_as_they_are(
     with (
         patch.object(speculative_sweep, "run_leg", side_effect=served_leg) as run_leg,
         patch.object(speculative_sweep, "write_side_configs") as derive,
+        patch.object(speculative_sweep.ConfigManager, "from_file"),
     ):
         speculative_sweep.main(
             [
@@ -1161,6 +1162,42 @@ def test_a_given_pair_must_serve_one_model(
         speculative_sweep.main(
             [*arguments[:4], str(tmp_path / "missing.yaml"), *arguments[5:]]
         )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_given_pair_is_loaded_before_any_leg(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stage typo in B fails before the output directory exists, not after A's legs ran."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    config_a = tmp_path / "a.yaml"
+    config_b = tmp_path / "b.yaml"
+    for given, stage in ((config_a, "asr"), (config_b, "asrr")):
+        given.write_text(
+            yaml.safe_dump(
+                {
+                    "config_cls": "Qwen3ASRPipelineConfig",
+                    "model_path": "Qwen/Qwen3-ASR-1.7B",
+                    "stages": {stage: {"engine": {"mem_fraction_static": 0.7}}},
+                }
+            )
+        )
+    with (
+        patch.object(speculative_sweep, "run_leg") as run_leg,
+        pytest.raises(ValueError, match="no stage named 'asrr'"),
+    ):
+        speculative_sweep.main(
+            [
+                "asr/seedtts-en",
+                "--config-a",
+                str(config_a),
+                "--config-b",
+                str(config_b),
+                "--output-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+    run_leg.assert_not_called()
     assert not (tmp_path / "out").exists()
 
 

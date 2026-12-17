@@ -513,7 +513,7 @@ def render(
         "",
         "Logged generation throughput by requests running in one batch: the median of the server's gen throughput lines, a window rate that includes prefill and idle time between log lines.",
         "",
-        f"| Running | Lines, {a} | Lines, {b} | Logged tokens/s, {a} | Logged tokens/s, {b} | Logged gain | Accept len | CUDA graph, {a} | CUDA graph, {b} |",
+        f"| Running | Lines, {a} | Lines, {b} | Logged tokens/s, {a} | Logged tokens/s, {b} | Logged gain | Accept len, {b} | CUDA graph, {a} | CUDA graph, {b} |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for decode_row in comparison.decode_rows:

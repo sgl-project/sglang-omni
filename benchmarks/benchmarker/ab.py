@@ -17,7 +17,7 @@ Usage:
         --draft-config examples/configs/qwen3_asr_1_7b_dflash.yaml \\
         --output-dir results/ab/qwen3_asr_seedtts_en
 
-    CUDA_VISIBLE_DEVICES=0 python -m benchmarks ab asr/seedtts-zh \\
+    CUDA_VISIBLE_DEVICES=0 python -m benchmarks ab asr/seedtts-zh --inputs unique \\
         --config-a sync.yaml --config-b overlap.yaml --order ABBA \\
         --output-dir results/ab/overlap
 """
@@ -454,6 +454,12 @@ def main(argv: list[str]) -> None:
     )
     if model_path is None:
         raise ValueError(f"{named_config} names no model_path; pass --model-path")
+    else:
+        pass
+    if args.draft_config is None:
+        # note (wilsonzheng0327): a pair is served as given, so the loader checks it here; a typo in B would otherwise fail after A's legs.
+        for given in (args.config_a, args.config_b):
+            ConfigManager.from_file(str(given))
     else:
         pass
     args.output_dir.mkdir(parents=True)

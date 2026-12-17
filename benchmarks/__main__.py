@@ -8,8 +8,8 @@ Usage:
     python -m benchmarks run asr/seedtts-en --base-url http://127.0.0.1:8000 \\
         --concurrency 1,2,4,8,16,32,64 --repeats 3
     python -m benchmarks score results/tts/seedtts-en/20261201-1200 --metrics wer
-    python -m benchmarks ab asr/seedtts-en --draft-config examples/configs/qwen3_asr_1_7b_dflash.yaml \\
-        --output-dir results/ab/qwen3_asr
+    CUDA_VISIBLE_DEVICES=0 python -m benchmarks ab asr/seedtts-en --inputs unique \\
+        --draft-config examples/configs/qwen3_asr_1_7b_dflash.yaml --output-dir results/ab/qwen3_asr
 
 run measures a running server, or with --serve-config one it starts itself, and writes results.json and requests.jsonl to --output-dir. It exits 1 when a measured request failed or was rejected at capacity. Results are saved as each repeat finishes: a run stopped with Ctrl-C keeps them, marked partial, and exits 130.
 
