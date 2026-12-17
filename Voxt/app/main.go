@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -52,6 +53,10 @@ func main() {
 	// app merges the terms it sends.
 	if len(os.Args) > 1 && os.Args[1] == "dictionary" {
 		os.Exit(runDictionaryCLI(os.Args[2:]))
+	}
+	// Settings commands use an explicit library. Confirmed edits take the app lock.
+	if len(os.Args) > 1 && os.Args[1] == "settings" {
+		os.Exit(settingsCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	// The languages VoxtNew is written in, of which MyGo shows one
 	// (showLanguage, settings_locale.go).
@@ -128,7 +133,7 @@ func main() {
 	// (updates_github.go); a development build has no updater: no Check
 	// for Updates…, and About says so.
 	v := mygo.App.Version()
-	switch updates.BuildBackend(mygo.Updater.HasFeed(), checksReleases(mygo.IsDev(), v)) {
+	switch updates.BuildBackend(mygo.Updater.HasFeed(), checksReleases(runtime.GOOS, mygo.IsDev(), v)) {
 	case updates.FeedUpdates:
 		a.upd = pluginUpdates{}
 	case updates.GitHubUpdates:
@@ -146,10 +151,11 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		a.openWindow() // shell.go
-		if len(libraryKeys) != 0 {
+		if libraryKeys != nil && len(libraryKeys.Values) > 0 {
 			a.importLibraryKeys(libraryKeys)
 			libraryKeys = nil
 		}
+		a.probeOmniRuntime()     // models_omni.go: the models page warns without one
 		a.systemThemeChanged()   // settings_overlay_controller.go: overlays that follow the system
 		a.applyBeta()            // updates.go: betas or not, before the first check
 		a.loadUpdates()          // updates.go: restore persisted update state for sidebar and tray
@@ -167,6 +173,10 @@ func main() {
 		a.openDictionarySocket() // dictionary_socket.go: `Voxt dictionary import`
 		a.announceURL = announce.URL
 		a.checkAnnouncements() // announcements.go
+		// Resume a saved sync only in builds where the user can stop it.
+		if _, ok := any(&a.settingsStorageLocalUI).(interface{ clearTransferPassword() }); ok {
+			a.loadTransferPreferences()
+		}
 		mygo.App.OnSecondInstance(func([]string, string) { a.post(a.showMainWindow) })
 	})
 	mygo.App.OnQuit(func() {

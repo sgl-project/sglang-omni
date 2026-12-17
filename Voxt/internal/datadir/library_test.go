@@ -3,12 +3,13 @@ package datadir
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
@@ -49,7 +50,11 @@ func TestLibraryExportImport(t *testing.T) {
 	}
 	defer st.Close()
 	putDoc(t, st, "settings:app", `{"from":"A"}`)
-	putDoc(t, st, "test:path", `{"audio":"`+macA+`/audio/a.wav"}`)
+	pathDoc, err := json.Marshal(map[string]string{"audio": macA + "/audio/a.wav"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putDoc(t, st, "test:path", string(pathDoc))
 	file := filepath.Join(t.TempDir(), "voxt.voxtlibrary")
 	if err := ExportLibrary(ctx, macA, file, nil); err != nil {
 		t.Fatal(err)
@@ -62,7 +67,7 @@ func TestLibraryExportImport(t *testing.T) {
 	}
 	putDoc(t, other, "settings:app", `{"from":"B"}`)
 	other.Close()
-	if err := StageImport(ctx, macB, file, ImportOptions{}); err != nil {
+	if err := StageImport(ctx, macB, file, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := docs(t, macB, "settings:app")[0]; got != `{"from":"B"}` {
@@ -72,7 +77,11 @@ func TestLibraryExportImport(t *testing.T) {
 		t.Fatalf("Resolve = %q, %v", got, err)
 	}
 	got := docs(t, macB, "settings:app", "test:path")
-	if got[0] != `{"from":"A"}` || got[1] != `{"audio":"`+macB+`/audio/a.wav"}` {
+	wantPath, err := json.Marshal(map[string]string{"audio": filepath.Join(macB, "audio", "a.wav")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0] != `{"from":"A"}` || got[1] != string(wantPath) {
 		t.Errorf("imported %q", got)
 	}
 	for _, name := range []string{ImportFile, importedDB} {
@@ -94,7 +103,7 @@ func TestStageImportRefusesOtherFiles(t *testing.T) {
 	openDB(t, dir)
 	notes := filepath.Join(t.TempDir(), "notes.voxtlibrary")
 	write(t, filepath.Dir(notes), map[string]string{"notes.voxtlibrary": "not a database"})
-	if err := StageImport(context.Background(), dir, notes, ImportOptions{}); err == nil {
+	if err := StageImport(context.Background(), dir, notes, false); err == nil {
 		t.Fatal("StageImport accepted a text file")
 	}
 	for _, name := range []string{ImportFile, importedDB} {
@@ -116,11 +125,20 @@ func TestStageImportRefusesForeignSQLite(t *testing.T) {
 	putDoc(t, st, "settings:app", `{"from":"mine"}`)
 	st.Close()
 	foreign := filepath.Join(t.TempDir(), "other.voxtlibrary")
-	out, err := exec.Command(sqlite3, foreign, fmt.Sprintf("CREATE TABLE notes (x); PRAGMA user_version = %d;", sqlitestore.Version())).CombinedOutput()
+	db, err := sqlite.Open(ctx, foreign, sqlite.OpenOptions{})
 	if err != nil {
-		t.Fatalf("%v: %s", err, out)
+		t.Fatal(err)
 	}
-	if err := StageImport(ctx, dir, foreign, ImportOptions{}); err == nil {
+	if _, err := db.Execute(ctx, "CREATE TABLE notes (x)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Execute(ctx, fmt.Sprintf("PRAGMA user_version = %d", sqlitestore.Version())); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageImport(ctx, dir, foreign, false); err == nil {
 		t.Fatal("StageImport accepted another app's SQLite file")
 	}
 	if _, err := Resolve(dir); err != nil {
@@ -153,16 +171,21 @@ func TestLibraryKeysStayOutOfOrdinaryCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := t.TempDir()
-	openDB(t, other)
 	source := filepath.Join(dir, sqlitestore.FileName)
-	if err := StageImport(ctx, other, source, ImportOptions{}); err != nil {
+	if _, err := copyVerified(source, filepath.Join(other, sqlitestore.FileName)); err != nil {
 		t.Fatal(err)
 	}
+	if err := StageImport(ctx, other, source, false); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(other, importedDB)); err != nil || bytes.Contains(raw, []byte("stale-key-for-test")) {
+		t.Fatal("staged keys without consent")
+	}
 	_, keys, err := ResolveWithLibraryKeys(other)
-	if err != nil || len(keys) > 0 {
+	if err != nil || keys != nil {
 		t.Fatalf("import without consent: %v", err)
 	}
-	for _, path := range []string{plain, filepath.Join(other, sqlitestore.FileName)} {
+	for _, path := range []string{plain, filepath.Join(other, sqlitestore.FileName), filepath.Join(other, BeforeImport)} {
 		data, err := os.ReadFile(path)
 		if err != nil || bytes.Contains(data, []byte("stale-key-for-test")) {
 			t.Fatalf("transfer data left in %s: %v", path, err)
@@ -184,12 +207,12 @@ func TestFailedLibrarySwapDoesNotReturnKeys(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageImport(ctx, dir, filepath.Join(source, sqlitestore.FileName), ImportOptions{ImportKeys: true}); err != nil {
+	if err := StageImport(ctx, dir, filepath.Join(source, sqlitestore.FileName), true); err != nil {
 		t.Fatal(err)
 	}
 	// No current database to move aside, so installation must fail.
 	_, keys, err := ResolveWithLibraryKeys(dir)
-	if err != nil || len(keys) > 0 {
+	if err != nil || keys != nil {
 		t.Fatalf("failed swap returned keys: %v", err)
 	}
 }

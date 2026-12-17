@@ -381,9 +381,9 @@ func (host *meetingDemoHost) meetingSetModeID(id string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetModeID %s", id)
 }
-func (host *meetingDemoHost) toggleMeetingTranslation(id string) {
+func (host *meetingDemoHost) meetingSetTargetID(code string) {
 	host.overlayUI.menu = meetingMenuNone
-	host.record("toggleMeetingTranslation %s", id)
+	host.record("meetingSetTargetID %s", code)
 }
 func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
@@ -396,6 +396,7 @@ func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
 func (host *meetingDemoHost) endMeetingCardResize() {
 	host.record("endMeetingCardResize")
 }
+func (host *meetingDemoHost) hoverMeetingCaptions() {}
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {
 		menu = meetingMenuNone

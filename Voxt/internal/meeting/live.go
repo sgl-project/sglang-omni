@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -28,6 +29,14 @@ type Live struct {
 	// the audio it covers, then the rest when the stream ends. A stream
 	// that ends without its rest (it looped) leaves a gap.
 	OnPiece func(Segment)
+	// LangNow, when set, is the meeting's spoken language now: a change
+	// mid-meeting reopens the stream with it at the next commit point.
+	LangNow func() string
+	// langChanged: LangNow changed; the next stream opens without the
+	// language the last one heard.
+	langChanged bool
+	// OnOpen gets the language hint of each stream opened ("" detects).
+	OnOpen func(lang string)
 	// PieceCommits: captions commit at stream pieces, not at pauses
 	// (TrackASR.SentencePieces). Partials re-recognise the whole open
 	// sentence and may reword it, so committing at pauses could repeat text.
@@ -36,6 +45,12 @@ type Live struct {
 	// merged stream, which voxtnew-ane cuts into sentences itself), only
 	// once it ended by itself (voxtnew-ane exited).
 	KeepStream bool
+	// ReopenEnded: a stream that ended by itself is opened again, after a
+	// growing wait when it ended right after it opened (captions only).
+	ReopenEnded bool
+	// LimitNow, when set, is the caption phrase limit now (0: no captions),
+	// read at each chunk: captions turn on and off mid-meeting.
+	LimitNow func() time.Duration
 
 	committer   Committer
 	stream      asr.Stream
@@ -98,6 +113,9 @@ func (l *Live) Open(ctx context.Context) error {
 // Final heard.
 func (l *Live) open(ctx context.Context) error {
 	req := l.Req
+	if l.langChanged { // the user's new choice, not what the old stream heard
+		l.lang, l.langChanged = "", false
+	}
 	if req.Lang == "" {
 		req.Lang = l.lang
 	}
@@ -107,6 +125,9 @@ func (l *Live) open(ctx context.Context) error {
 		return err
 	}
 	l.stream, l.streamOpen = st, l.Clock()
+	if l.OnOpen != nil {
+		l.OnOpen(req.Lang)
+	}
 	l.streamAt, l.pieceText, l.pieceEnd = l.timeline, "", l.timeline
 	l.gotPartial, l.lastPartial, l.rotateDue = false, time.Time{}, false
 	l.tellChannels()
@@ -123,11 +144,24 @@ func (l *Live) PushStereo(ctx context.Context, stereo, mono []byte) error {
 }
 
 func (l *Live) push(ctx context.Context, send, pcm []byte) error {
+	if l.LimitNow != nil {
+		l.committer.captionLimit = l.LimitNow()
+		l.ReopenEnded = l.committer.captionLimit > 0
+	}
+	// Before any reopen below: a stream down when the language changed
+	// reopens in the new one.
+	if l.LangNow != nil {
+		if lang := l.LangNow(); lang != l.Req.Lang {
+			l.Req.Lang = lang
+			l.rotateDue, l.langChanged = true, true
+		}
+	}
 	if l.stream == nil {
 		if !l.reopen {
 			return nil
 		}
-		if l.KeepStream {
+		// Captions wait between failed reopens too, and the audio's time passes.
+		if l.KeepStream || l.ReopenEnded || l.Clock().Before(l.reopenAt) {
 			if !l.reopenKept(ctx, pcm) { // live_keep.go
 				return nil
 			}
@@ -140,6 +174,21 @@ func (l *Live) push(ctx context.Context, send, pcm []byte) error {
 			l.lose()
 			l.pass(pcm)
 			return nil
+		}
+		// An ended stream refuses every later Send; without a new one the
+		// track hears nothing for the rest of the meeting. A Send that only
+		// failed this time keeps its stream. One that ended right after it
+		// opened (a service that accepts, then closes) is reopened after a
+		// growing wait, not at the next chunk.
+		if l.ReopenEnded && l.drainEvents() {
+			if l.Clock().Sub(l.streamOpen) < reopenFirst {
+				l.lose()
+				l.pass(pcm)
+				return err
+			}
+			rerr := l.rotate(ctx, true, true)
+			l.pass(pcm) // no stream heard this chunk; its time passes
+			return errors.Join(err, rerr)
 		}
 		return err
 	}
@@ -301,7 +350,7 @@ const silenceWordsMax = 12
 // energy-only fallback, longer text stays so a missed quiet speaker is not
 // dropped.
 func (l *Live) unsaid(seg Segment) bool {
-	return l.Speech != nil && !l.Speech.SpokeSince(seg.Start) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax)
+	return l.Speech != nil && !l.Speech.SpokeSince(seg.Start-seg.heardEarlier) && (l.Speech.HasModel() || len([]rune(strings.TrimSpace(seg.Text))) <= silenceWordsMax)
 }
 
 func (l *Live) emit(seg Segment) {
@@ -348,7 +397,7 @@ func (l *Live) piece(text string, end time.Duration, speakers []asr.SpeakerSegme
 }
 
 func (l *Live) LiveText() string {
-	if l.Speech != nil && !l.Speech.SpokeSince(l.committer.phraseStart) {
+	if l.Speech != nil && !l.Speech.SpokeSince(l.committer.start()) {
 		return ""
 	}
 	return l.committer.Live()

@@ -100,7 +100,7 @@ func Resolve(def string) (string, error) {
 }
 
 // ResolveWithLibraryKeys returns the requested keys only after a successful swap.
-func ResolveWithLibraryKeys(def string) (string, map[string]string, error) {
+func ResolveWithLibraryKeys(def string) (string, *LibraryKeys, error) {
 	var rs PendingReset
 	if readJSON(filepath.Join(def, ResetFile), &rs) {
 		eraseEverything(def, rs)

@@ -1,6 +1,6 @@
 package main
 
-// Settings → Storage → Another Mac: one file with the settings, history,
+// Settings → Storage → Full library backup and restore: one file with the settings, history,
 // meetings, dictionary and snippets (internal/datadir/library.go).
 
 import (
@@ -55,19 +55,24 @@ func (a *app) exportLibrary(withKeys bool) {
 
 func (a *app) importLibrary(withKeys bool) {
 	chooseLibraryFile(a, func(src string) {
-		dir, ring, current := a.dataDir(), a.keys, a.prefs.Providers
+		if !a.canChangeLibrary("") {
+			return
+		}
+		x := &a.transferUI
+		x.busy = true
+		dir := a.dataDir()
 		a.async(func() {
-			err := datadir.StageImport(context.Background(), dir, src, datadir.ImportOptions{
-				ImportKeys: withKeys,
-				CheckProviders: func(incoming settings.Providers) error {
-					return checkLibraryEndpoints(ring, current, incoming)
-				},
-			})
+			err := datadir.StageImport(context.Background(), dir, src, withKeys)
 			a.post(func() {
 				if err != nil {
+					x.busy = false
 					a.toast(i18n.T("Could not import: %v", err))
+					if x.queued {
+						a.transferTick()
+					}
 					return
 				}
+				a.stopTransferWatch()
 				appRelaunch() // the start swaps the library in (datadir.Resolve)
 			})
 		})
@@ -115,29 +120,19 @@ func readLibraryAPIKeys(ring keyring, p settings.Providers) (map[string]string, 
 	return keys, nil
 }
 
-// A full restore must not redirect a key already on this Mac.
-func checkLibraryEndpoints(ring keyring, current, incoming settings.Providers) error {
-	existing := libraryAccounts(current)
-	for account, service := range libraryAccounts(incoming) {
-		if existing[account].endpoint == service.endpoint {
-			continue
-		}
-		if value, err := ring.Get(account); err != nil || value != "" {
-			return errors.New(i18n.T("The file changes the address for %s. Check this Mac's API key and service address before importing.", service.name))
-		}
-	}
-	return nil
-}
-
-func (a *app) importLibraryKeys(keys map[string]string) {
+func (a *app) importLibraryKeys(keys *datadir.LibraryKeys) {
 	ring, configured := a.keys, a.prefs.Providers
 	a.async(func() {
-		added, failed := restoreLibraryKeys(ring, configured, keys)
-		clear(keys)
+		added, failed, skipped := restoreLibraryKeys(ring, configured, keys)
+		clear(keys.Values)
 		a.post(func() {
 			a.loadKeyMasks(added)
 			if failed {
 				a.toast(i18n.T("Library imported. Some API keys could not be saved to the Keychain."))
+				return
+			}
+			if skipped {
+				a.toast(i18n.T("Library imported. Some API keys were skipped because the service or address did not match."))
 				return
 			}
 			a.toast(i18n.T("Library imported. Delete the file because it contains API keys in plain text."))
@@ -146,9 +141,16 @@ func (a *app) importLibraryKeys(keys map[string]string) {
 }
 
 // A Keychain error never means the account is empty.
-func restoreLibraryKeys(ring keyring, p settings.Providers, keys map[string]string) (added []string, failed bool) {
-	for account, service := range libraryAccounts(p) {
-		value := strings.TrimSpace(keys[account])
+func restoreLibraryKeys(ring keyring, p settings.Providers, keys *datadir.LibraryKeys) (added []string, failed, skipped bool) {
+	local, source := libraryAccounts(p), libraryAccounts(keys.Providers)
+	for account, raw := range keys.Values {
+		service, configured := local[account]
+		origin, known := source[account]
+		if !configured || !known || service.endpoint != origin.endpoint {
+			skipped = true
+			continue
+		}
+		value := strings.TrimSpace(raw)
 		if value == "" {
 			continue
 		}
@@ -166,5 +168,5 @@ func restoreLibraryKeys(ring keyring, p settings.Providers, keys map[string]stri
 		}
 		added = append(added, account)
 	}
-	return added, failed
+	return added, failed, skipped
 }

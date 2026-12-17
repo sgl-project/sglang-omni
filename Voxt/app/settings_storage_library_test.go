@@ -81,12 +81,8 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	b, _, tt := newTestApp(t)
 	b.updateSettings(func(s *settings.Settings) {
 		s.Providers.LLM = []settings.Provider{{ID: "openai", Endpoint: "https://example.org/v1"}}
+		s.Providers.ASR = []settings.Provider{{ID: "openai"}}
 	})
-	b.importLibrary(false)
-	if relaunched || !strings.Contains(strings.Join(b.toasts, " "), "changes the address") {
-		t.Fatal("import redirected a saved key")
-	}
-	b.updateSettings(func(s *settings.Settings) { s.Providers.LLM = nil })
 	b.navigate("/settings/storage")
 	frames(tt)
 	click(t, tt, "Import…")
@@ -99,14 +95,14 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	if !relaunched {
 		t.Fatalf("did not restart to import; toasts %q", b.toasts)
 	}
-	if _, err := os.Stat(filepath.Join(b.dataDir(), datadir.ImportFile)); err != nil {
-		t.Errorf("no import staged: %v", err)
+	if intent, err := os.ReadFile(filepath.Join(b.dataDir(), datadir.ImportFile)); err != nil || bytes.Contains(intent, []byte("example-")) {
+		t.Fatalf("missing import confirmation or plaintext keys in marker: %v", err)
 	}
 
 	dir := b.dataDir()
 	b.lib.close()
 	_, keys, err := datadir.ResolveWithLibraryKeys(dir)
-	if err != nil || !maps.Equal(keys, map[string]string{"llm.openai": "example-model-secret", "asr.openai": "example-speech-secret"}) {
+	if err != nil || keys == nil || !maps.Equal(keys.Values, map[string]string{"llm.openai": "example-model-secret", "asr.openai": "example-speech-secret"}) {
 		t.Fatalf("wrong keys after restart: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, sqlitestore.FileName))
@@ -117,9 +113,15 @@ func TestStorageLibraryExportImport(t *testing.T) {
 	useKeys(t, target)
 	restored, _, _ := newTestAppIn(t, dir)
 	restored.keyMasks["llm.custom"] = "unrelated"
-	keys["llm.codex"], keys["llm.deepseek"] = "not-a-key", "unconfigured"
+	keys.Values["llm.codex"], keys.Values["llm.deepseek"] = "not-a-key", "unconfigured"
 	restored.importLibraryKeys(keys)
-	if len(keys) != 0 || restored.keyMasks["asr.openai"] != maskKey("example-speech-secret") || restored.keyMasks["llm.custom"] != "unrelated" {
+	if !strings.Contains(strings.Join(restored.toasts, " "), "skipped") {
+		t.Fatal("no notice for unmatched services")
+	}
+	if got := restored.prefs.Providers.LLM; len(got) != 1 || got[0].Endpoint != "https://example.org/v1" {
+		t.Fatal("import redirected a local service")
+	}
+	if len(keys.Values) != 0 || restored.keyMasks["asr.openai"] != maskKey("example-speech-secret") || restored.keyMasks["llm.custom"] != "unrelated" {
 		t.Fatal("restart did not consume the transfer and refresh just the added key")
 	}
 	if !maps.Equal(target.m, map[string]string{"llm.openai": "keep-local", "asr.openai": "example-speech-secret"}) {
@@ -157,18 +159,26 @@ func TestLibraryKeychainFailure(t *testing.T) {
 	if raw, err := os.ReadFile(file); err != nil || !bytes.HasPrefix(raw, []byte("SQLite format")) {
 		t.Fatal("default export required a working keychain")
 	}
-	a.importLibraryKeys(map[string]string{"llm.openai": "new"})
+	a.importLibraryKeys(&datadir.LibraryKeys{Providers: a.prefs.Providers, Values: map[string]string{"llm.openai": "new"}})
 	if !strings.Contains(strings.Join(a.toasts, " "), "could not be saved") || ring.m["llm.openai"] != "original" {
 		t.Fatal("unreadable key was treated as missing")
 	}
 }
 
 func TestLibraryChecksTheActiveProviderAddress(t *testing.T) {
-	ring := &memKeys{m: map[string]string{"llm.openai": "keep-local", "asr.openai": "keep-local"}}
+	local := settings.Providers{LLM: []settings.Provider{{ID: "openai"}}, ASR: []settings.Provider{{ID: "openai"}}}
 	duplicates := []settings.Provider{{ID: "openai", Endpoint: "https://example.org/v1"}, {ID: "openai"}}
-	for _, incoming := range []settings.Providers{{LLM: duplicates}, {ASR: duplicates}} {
-		if err := checkLibraryEndpoints(ring, settings.Providers{}, incoming); err == nil {
+	other := settings.Providers{LLM: duplicates, ASR: duplicates}
+	for _, pair := range [][2]settings.Providers{{local, other}, {other, local}} {
+		ring := &memKeys{m: map[string]string{}}
+		_, failed, skipped := restoreLibraryKeys(ring, pair[0], &datadir.LibraryKeys{Providers: pair[1], Values: map[string]string{"llm.openai": "example-key", "asr.openai": "example-speech-key"}})
+		if failed || !skipped || len(ring.m) != 0 {
 			t.Fatal("a duplicate setup hid the active service address")
 		}
+	}
+	ring := &memKeys{m: map[string]string{"llm.openai": "keep-local"}}
+	_, failed, skipped := restoreLibraryKeys(ring, local, &datadir.LibraryKeys{Providers: local, Values: map[string]string{"llm.openai": "example-key"}})
+	if failed || skipped || ring.m["llm.openai"] != "keep-local" {
+		t.Fatal("replaced an existing key")
 	}
 }
