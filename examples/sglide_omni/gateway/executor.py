@@ -19,6 +19,13 @@ from typing import Awaitable, Callable
 
 import anthropic
 import httpx
+from gateway.tool_calls import (
+    ToolCall,
+    ToolCallDelta,
+    ToolDefinition,
+    tool_action,
+    tool_parameters,
+)
 from PIL import Image, ImageChops, ImageStat
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
@@ -138,7 +145,9 @@ XY = {
 }
 
 
-def tool(name: str, description: str, properties: dict) -> dict:
+def tool(
+    name: str, description: str, properties: dict[str, dict[str, str]]
+) -> ToolDefinition:
     return {
         "type": "function",
         "function": {
@@ -214,6 +223,7 @@ if DESKTOP:
     TOOLS_PROMPT = DESKTOP_PROMPT
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
+EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
 
 
 def parse_tool_call(content: str) -> dict:
@@ -226,12 +236,7 @@ def parse_tool_call(content: str) -> dict:
     for key in ("x", "y", "dy", "index"):
         if key in arguments:
             arguments[key] = int(float(arguments[key]))
-    if name == "answer":
-        return {"action": "done", "answer": arguments.get("content", "")}
-    elif name == "key" and arguments["key"] == "Enter":
-        return {"action": "enter"}
-    else:
-        return {"action": name, **arguments}
+    return tool_action(name, arguments)
 
 
 LINE_COMMANDS = (
@@ -402,7 +407,7 @@ class Executor:
     async def ask_tools_model(
         self, client: httpx.AsyncClient, task: str, outcome: str, image: str
     ):
-        """Yields (action, raw call) for each tool call as soon as the model has finished writing it."""
+        """Stream Qwen XML calls or assemble interleaved Chat Completions calls by index."""
         if not self.messages:
             self.messages = [
                 {"role": "system", "content": TOOLS_PROMPT},
@@ -427,7 +432,12 @@ class Executor:
         # Note (Jiaxin Deng): image requests get no partial prefix-cache hit on this model, so every step prefills the whole
         # prompt; capping the history keeps the step time flat (it grew from 0.6 s to 0.8 s over 40 steps).
         while sum(isinstance(m["content"], list) for m in self.messages) > KEPT_TURNS:
-            del self.messages[2:5]
+            next_turn = next(
+                i
+                for i, message in enumerate(self.messages)
+                if i > 2 and message["role"] == "user"
+            )
+            del self.messages[2:next_turn]
         seen = 0
         for message in reversed(self.messages):
             for chunk in (
@@ -449,15 +459,35 @@ class Executor:
             "stream": True,
         }
         content, yielded = "", 0
+        pending: dict[int, ToolCall] = {}
         async with client.stream(
             "POST", f"{self.base_url}/chat/completions", json=body
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
-                if not raw.startswith("data: {"):
+                if not raw.startswith("data:") or not raw[5:].strip():
                     continue
-                for choice in json.loads(raw[6:]).get("choices", []):
-                    content += choice["delta"].get("content") or ""
+                elif raw[5:].strip() == "[DONE]":
+                    break
+                else:
+                    choices = json.loads(raw[5:]).get("choices", [])
+                if not choices or choices[0].get("index", 0) != 0:
+                    continue
+                else:
+                    choice = choices[0]
+                    delta = choice.get("delta") or {}
+                if not yielded and (pending or delta.get("tool_calls")):
+                    for fragment in delta.get("tool_calls") or []:
+                        part = ToolCallDelta.model_validate(fragment)
+                        part.merge_into(pending)
+                    if choice.get("finish_reason") in ("stop", "tool_calls"):
+                        break
+                    elif choice.get("finish_reason"):
+                        raise ValueError("Incomplete tool call stream")
+                    else:
+                        continue
+                else:
+                    content += delta.get("content") or ""
                 calls = TOOL_CALL.findall(content.split("</think>")[-1])
                 while yielded < min(len(calls), CALLS_PER_STEP):
                     call = "<function={}>{}</function>".format(*calls[yielded])
@@ -465,7 +495,22 @@ class Executor:
                     yield parse_tool_call(call), call
                 if yielded == CALLS_PER_STEP:
                     break
-        if not yielded:
+            else:
+                if pending:
+                    raise ValueError("Tool call stream ended without a finish marker")
+        if pending:
+            indices = sorted(pending)[:CALLS_PER_STEP]
+            batch = [pending[i] for i in indices]
+            identifiers = {call.id for call in batch}
+            if indices != list(range(len(indices))):
+                raise ValueError("Missing tool call index")
+            elif "" in identifiers or len(identifiers) != len(batch):
+                raise ValueError("Missing or duplicate tool call ID")
+            else:
+                actions = [call.action(EXECUTOR_PARAMETERS) for call in batch]
+            for action, call in zip(actions, batch):
+                yield action, call.model_dump()
+        elif not yielded:
             raise ValueError(f"no tool call in the reply: {content[:200]!r}")
 
     async def ask_model(
@@ -754,7 +799,10 @@ class Executor:
                         else "NO EFFECT: the screen did not change"
                     )
                     history[-1] += "   " + note
-                    outcome += "\n" + note
+                    if self.messages and self.messages[-1]["role"] == "tool":
+                        self.messages[-1]["content"] += "\n" + note
+                    else:
+                        outcome += "\n" + note
                 previous_shot = shot
                 if (
                     len(history) >= 3
@@ -881,7 +929,16 @@ class Executor:
                         }
                     )
                     return None
-                if STYLE == "tools":
+                if isinstance(calls[0], dict):
+                    executed = calls[: len(results)]
+                    self.messages.append(
+                        {"role": "assistant", "content": None, "tool_calls": executed}
+                    )
+                    self.messages.extend(
+                        {"role": "tool", "tool_call_id": call["id"], "content": result}
+                        for call, result in zip(executed, results)
+                    )
+                elif STYLE == "tools":
                     self.messages.append(
                         {
                             "role": "assistant",
