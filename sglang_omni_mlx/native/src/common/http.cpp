@@ -21,9 +21,11 @@ namespace {
 constexpr size_t kMaxUnreadBytesPerCheck = 64 * 1024;
 
 // Note (Felix Jing): civetweb's mg_read never answers Expect: 100-continue.
+// Note (XXXXRT666): an HTTP/1.0 client cannot read a 100 response.
 void SendContinueIfExpected(mg_connection *connection) {
   const char *expect = mg_get_header(connection, "Expect");
-  if (expect != nullptr && mg_strcasecmp(expect, "100-continue") == 0) {
+  if (expect != nullptr && mg_strcasecmp(expect, "100-continue") == 0 &&
+      std::strcmp(mg_get_request_info(connection)->http_version, "1.0") != 0) {
     mg_printf(connection, "HTTP/1.1 100 Continue\r\n\r\n");
   } else {
   }
