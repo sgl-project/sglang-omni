@@ -774,20 +774,21 @@ def test_speech_talker_graph_fill_fast_path_default_is_cuda_only(
         "per_stream",
         "blocking",
         "raises",
+        "max_graph_streams",
     ),
     [
-        (False, "npu", "float32", 5, "2", "1", "0", False),
-        (True, "npu", "float32", 5, "1", "1", "0", False),
-        (True, "npu", "float32", 5, None, "1", "0", False),
-        (True, "npu", "float32", 5, "2", "1", "0", True),
-        (True, "npu", "float32", 5, "0", "1", "0", True),
-        (True, "npu", "float32", 5, "1", "0", "0", True),
-        (True, "npu", "float32", 5, "1", None, "0", True),
-        (True, "npu", "float32", 5, "1", "1", "1", True),
-        (True, "npu", "float16", 5, "1", "1", "0", True),
-        (True, "npu", "float32", 3, "1", "1", "0", False),
-        (True, "npu", "float32", 6, "1", "1", "0", False),
-        (True, "cpu", "float32", 5, "1", "1", "0", True),
+        (False, "npu", "float32", 5, "2", "1", "0", False, 4),
+        (True, "npu", "float32", 5, "1", "1", "0", False, 4),
+        (True, "npu", "float32", 5, None, "1", "0", False, None),
+        (True, "npu", "float32", 5, "2", "1", "0", True, None),
+        (True, "npu", "float32", 5, "0", "1", "0", True, None),
+        (True, "npu", "float32", 5, "1", "0", "0", True, None),
+        (True, "npu", "float32", 5, "1", None, "0", True, None),
+        (True, "npu", "float32", 5, "1", "1", "1", True, None),
+        (True, "npu", "float16", 5, "1", "1", "0", True, None),
+        (True, "npu", "float32", 3, "1", "1", "0", False, None),
+        (True, "npu", "float32", 6, "1", "1", "0", False, None),
+        (True, "cpu", "float32", 5, "1", "1", "0", True, None),
     ],
 )
 def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
@@ -799,6 +800,7 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
     per_stream: str | None,
     blocking: str,
     raises: bool,
+    max_graph_streams: int | None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     stub_stage_models: None,
@@ -823,6 +825,11 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
     reference_path = tmp_path / "reference.wav"
     reference_path.write_bytes(b"reference")
     manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
+    graph_stream_args = (
+        ["--speech.chunk_npu_graph_max_streams", str(max_graph_streams)]
+        if max_graph_streams is not None
+        else []
+    )
     config = manager.merge_config(
         manager.parse_extra_args(
             [
@@ -832,6 +839,7 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
                 dtype,
                 "--speech.n_timesteps",
                 str(steps),
+                *graph_stream_args,
             ]
         )
     )
@@ -849,8 +857,10 @@ def test_npu_speech_graph_is_opt_in_and_validates_before_loading(
         )
         native_stages.MiniCPMOCode2Wav.assert_called_once()
         assert native_stages.MiniCPMOCode2Wav.call_args.kwargs["n_timesteps"] == steps
+        expected_graph_streams = 1 if max_graph_streams is None else max_graph_streams
         native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
-            b"reference", chunk_graph_max_streams=1 if enabled else 0
+            b"reference",
+            chunk_graph_max_streams=expected_graph_streams if enabled else 0,
         )
         assert npu_config.allow_internal_format is not enabled
 
@@ -890,57 +900,12 @@ def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting
     assert overrides.get("speculative_algorithm") == served_algorithm
 
 
-@pytest.mark.parametrize("width", [0, 5])
-def test_npu_chunk_graph_width_rejects_unsupported_limits(width: int) -> None:
+@pytest.mark.parametrize("max_graph_streams", [0, 5])
+def test_npu_chunk_graph_width_rejects_unsupported_limits(
+    max_graph_streams: int,
+) -> None:
     with pytest.raises(ValidationError, match="chunk_npu_graph_max_streams"):
         MiniCPMODuplexPipelineConfig(
-            model_path="unused", speech={"chunk_npu_graph_max_streams": width}
+            model_path="unused",
+            speech={"chunk_npu_graph_max_streams": max_graph_streams},
         )
-
-
-@pytest.mark.parametrize(
-    ("enabled", "width", "expected_width"),
-    [(True, 2, 2), (True, 3, 3), (True, 4, 4), (False, 4, 0)],
-)
-def test_npu_chunk_graph_width_reaches_speech(
-    enabled: bool,
-    width: int,
-    expected_width: int,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    stub_stage_models: None,
-) -> None:
-    monkeypatch.setenv("TASK_QUEUE_ENABLE", "1")
-    monkeypatch.setenv("PER_STREAM_QUEUE", "1")
-    monkeypatch.setenv("ASCEND_LAUNCH_BLOCKING", "0")
-    monkeypatch.setattr(
-        native_stages, "resolve_concrete_device", lambda *_: Mock(type="npu")
-    )
-    monkeypatch.setattr(
-        native_stages.torch,
-        "npu",
-        SimpleNamespace(config=SimpleNamespace()),
-        raising=False,
-    )
-    reference = tmp_path / "voice.wav"
-    reference.write_bytes(b"reference")
-    native_stages.MiniCPMOCode2Wav.return_value.default_prompt_wav = str(reference)
-    manager = ConfigManager(MiniCPMODuplexPipelineConfig(model_path="unused"))
-    config = manager.merge_config(
-        manager.parse_extra_args(
-            [
-                "--max_sessions",
-                "4",
-                "--speech.enable_chunk_npu_graph",
-                str(enabled).lower(),
-                "--speech.chunk_npu_graph_max_streams",
-                str(width),
-            ]
-        )
-    )
-    native_stages.create_speech_scheduler(
-        config.model_path, **config.stage_factory_kwargs("speech")
-    )
-    native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
-        b"reference", chunk_graph_max_streams=expected_width
-    )

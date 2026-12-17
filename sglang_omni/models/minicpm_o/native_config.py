@@ -224,12 +224,9 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                 kwargs["enable_fused_qkv"] = self.speech.enable_fused_qkv
                 kwargs["enable_chunk_cuda_graph"] = self.speech.enable_chunk_cuda_graph
                 kwargs["enable_chunk_npu_graph"] = self.speech.enable_chunk_npu_graph
-                if self.speech.enable_chunk_npu_graph:
-                    kwargs["chunk_npu_graph_max_streams"] = (
-                        self.speech.chunk_npu_graph_max_streams
-                    )
-                else:
-                    pass
+                kwargs["chunk_npu_graph_max_streams"] = (
+                    self.speech.chunk_npu_graph_max_streams
+                )
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
                 kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
             else:
