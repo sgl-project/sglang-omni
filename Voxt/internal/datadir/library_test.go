@@ -76,7 +76,11 @@ func TestLibraryExportImport(t *testing.T) {
 		t.Fatalf("Resolve = %q, %v", got, err)
 	}
 	got := docs(t, macB, "settings:app", "test:path")
-	if got[0] != `{"from":"A"}` || got[1] != `{"audio":"`+macB+`/audio/a.wav"}` {
+	wantPath, err := json.Marshal(map[string]string{"audio": filepath.Join(macB, "audio", "a.wav")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0] != `{"from":"A"}` || got[1] != string(wantPath) {
 		t.Errorf("imported %q", got)
 	}
 	for _, name := range []string{ImportFile, importedDB} {
