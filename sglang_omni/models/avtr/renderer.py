@@ -721,18 +721,16 @@ def create_scheduler(
     noise_truncation: float = 1.2,
     timed_speech_format: str | None = None,
 ) -> SessionScheduler:
-    window_samples = (
-        CONTEXT_SAMPLES
-        + CHUNK_FRAMES * SESSION_INPUT_SAMPLE_RATE_HZ // FPS
-        + LOOKAHEAD_SAMPLES
-    )
     geometry = ChunkGeometry(
         fps=FPS,
         chunk_frames=CHUNK_FRAMES,
         context_samples=CONTEXT_SAMPLES,
         lookahead_samples=LOOKAHEAD_SAMPLES,
+    )
+    geometry = replace(
+        geometry,
         # Note (Junnan Li): the user's audio is heard a whole window and the render lead late, as none of it after that has arrived when the chunk starts to render.
-        listen_samples=window_samples if listen else 0,
+        listen_samples=geometry.window_samples if listen else 0,
     )
     torch_device = resolve_concrete_device(device, gpu_id)
     model = AvtrModel(torch_device)
