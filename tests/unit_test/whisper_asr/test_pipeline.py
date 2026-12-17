@@ -299,9 +299,11 @@ def test_whisper_dense_prefill_defaults_on_for_cuda_only(
     else:
         pass
     args = resolve_stage_factory_args(config.stage_named("asr"), config)
-    factory_default = inspect.signature(
-        whisper_asr_stages.create_sglang_whisper_asr_executor
-    ).parameters["enable_dense_prefill_cuda_graph"].default
+    factory_default = (
+        inspect.signature(whisper_asr_stages.create_sglang_whisper_asr_executor)
+        .parameters["enable_dense_prefill_cuda_graph"]
+        .default
+    )
     assert args.get("enable_dense_prefill_cuda_graph", factory_default) is expected
 
 
