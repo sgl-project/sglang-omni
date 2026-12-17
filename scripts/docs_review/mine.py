@@ -67,6 +67,26 @@ query($search: String!, $after: String) {
   }
 }
 """
+CLEAN_DISCOVERY_QUERY = """
+query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 50, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        number
+        author { login }
+        files(first: 100) { nodes { path } }
+        reviewThreads(first: 100) {
+          nodes {
+            path
+            comments(first: 1) { nodes { author { login } } }
+          }
+        }
+      }
+    }
+  }
+}
+"""
 EDITS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -581,6 +601,59 @@ def discover_pull_requests(
                     break
                 else:
                     pass
+        info = page.get("pageInfo", {})
+        if not info.get("hasNextPage"):
+            break
+        else:
+            after = str(info.get("endCursor"))
+    return sorted(set(numbers))
+
+
+def discover_clean_pull_requests(
+    client: GitHubClient, repo: str, merged_since: datetime
+) -> list[int]:
+    """Pull requests merged since the date that changed documentation and
+    drew no documentation review comment from anyone but the author."""
+    search = f"repo:{repo} is:pr is:merged merged:>={merged_since.date().isoformat()}"
+    numbers: list[int] = []
+    after: str | None = None
+    while True:
+        data = client.graphql(CLEAN_DISCOVERY_QUERY, {"search": search, "after": after})
+        page = data.get("search")
+        if not isinstance(page, dict):
+            break
+        else:
+            pass
+        for pull in page.get("nodes", []):
+            if not isinstance(pull, dict) or "number" not in pull:
+                continue
+            else:
+                pass
+            files = [
+                str(f.get("path") or "") for f in pull.get("files", {}).get("nodes", [])
+            ]
+            if not any(is_documentation(path) for path in files):
+                continue
+            else:
+                pass
+            author, _ = login_of(pull.get("author"))
+            reviewed = False
+            for thread in pull.get("reviewThreads", {}).get("nodes", []):
+                if not is_documentation(str(thread.get("path") or "")):
+                    continue
+                else:
+                    pass
+                comments = thread.get("comments", {}).get("nodes", [])
+                login, _ = login_of(comments[0].get("author") if comments else None)
+                if login and login != author and not is_bot(login):
+                    reviewed = True
+                    break
+                else:
+                    pass
+            if not reviewed:
+                numbers.append(int(pull["number"]))
+            else:
+                pass
         info = page.get("pageInfo", {})
         if not info.get("hasNextPage"):
             break

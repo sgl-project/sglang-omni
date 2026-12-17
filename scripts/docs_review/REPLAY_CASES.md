@@ -96,13 +96,71 @@ Every finding on it is a false positive, so these cases measure the false
 positive rate on ordinary pull requests. `mine --clean --pull-request N`
 adds one; the 24 checked in are the clean pull requests of the #5254 set.
 
+## AI-assisted labeling
+
+New comments do not need to be labeled from scratch:
+
+```
+python -m scripts.review_docs draft-labels --cases scripts/docs_review/replay_cases \
+  --repository . --model-file model.json --output labels.json
+```
+
+writes one row per `unadjudicated` comment with the evidence a labeler
+needs: the comment, the documentation lines it anchors to at the reviewed
+commit, the diff the reviewer saw, and the change the author made to that
+file afterwards, which usually shows what the comment was about. With a
+model file, each row also carries a proposed `kind`, `rule_id` and `note`
+under the criteria above. A person sets `decision` on each row to
+`accept` (take the proposal), or to `defect`, `nit` or `skip` with their
+own `rule_id` and `note`, and then
+
+```
+python -m scripts.review_docs apply-labels --cases scripts/docs_review/replay_cases \
+  --worksheet labels.json
+```
+
+writes the decisions into the case files. Rows left blank stay
+unadjudicated. Without a model file the rows carry the evidence only.
+
 ## Unmatched findings
 
-A finding that matches no label is a false positive by default. When a
-run's extra findings are read and some turn out to be real defects no
-reviewer had commented on, add each as a `defect` to its case with the
-run's `replay.md` as its `source`, so the next run counts it as a true
-positive instead. This is how the dataset grows from reviewer output.
+A finding that matches no label is a false positive by default, but a
+reviewer can be right where no human commented. After a run,
+
+```
+python -m scripts.review_docs findings --cases scripts/docs_review/replay_cases \
+  --run replay-out --output findings.json
+```
+
+writes every finding that no label covers, with its quote, claim and
+evidence, and the judge's verdict when the run had one. A person sets
+`decision` to `defect` (a real defect: it joins the case as a labeled
+defect and counts as caught from then on), `nit` (counts neither way) or
+`reject` (recorded as a `skip`, so the same finding is a known false
+positive and is not asked again), and then
+
+```
+python -m scripts.review_docs apply-findings --cases scripts/docs_review/replay_cases \
+  --worksheet findings.json --source <run link or replay.md path>
+```
+
+adds the labels and reports how often the judge agreed with the person.
+Findings added this way have ids starting with `f`; mined comments start
+with `c`.
+
+## Judge
+
+`replay --judge-model-file judge.json` asks a judge model about every
+unmatched finding: is it the same defect as a labeled one (it then
+counts as caught, which handles a finding on other lines or under another
+rule), a real defect nobody labeled (it is held for human review and
+counts neither way), or not a defect (it stays a false positive)?
+`replay.md` and `evaluation.json` then carry judged figures next to the
+strict ones. The strict figures stay the reference: the judge only moves
+findings that the deterministic file, line and rule match could not
+place, and its verdicts go to the `findings` worksheet for a person to
+confirm. Calibrate a judge on 15 to 20 human decisions before relying on
+its figures; `apply-findings` prints the agreement after every review.
 
 ## Splits
 
@@ -116,8 +174,17 @@ A pull request that was used to debug or tune a reviewer is pinned to
 `calibration` whatever its merge date, so the held-out figures stay
 clean: #4381, #4938 and #5081 were used while developing the tool-loop
 reviewer and are calibration cases. `mine` keeps the split a case already
-has, so the pin survives re-mining. Add to this list before debugging on
-a held-out pull request.
+has, so the pin survives re-mining. Move a pull request before debugging
+on it:
+
+```
+python -m scripts.review_docs split --cases scripts/docs_review/replay_cases \
+  --calibration 4381 4938 5081
+```
+
+The calibration split doubles as the development set for regression
+runs; a list of pull requests already used in experiments goes to it
+with the same command, and the held-out split stays untouched by tuning.
 
 ## Running
 

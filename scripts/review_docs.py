@@ -25,6 +25,17 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from scripts.docs_review.adjudicate import (
+    FindingRow,
+    Judgement,
+    LabelRow,
+    apply_findings,
+    apply_labels,
+    draft_labels,
+    export_findings,
+    read_rows,
+    write_rows,
+)
 from scripts.docs_review.audit import CONTRIBUTOR_CHECKLIST
 from scripts.docs_review.evaluate import (
     EvaluationSample,
@@ -34,10 +45,12 @@ from scripts.docs_review.evaluate import (
 from scripts.docs_review.mine import (
     GhClient,
     clean_case,
+    discover_clean_pull_requests,
     discover_pull_requests,
     draft_cases,
     fetch_record,
     merge_cases,
+    pull_request_head,
     write_cases,
 )
 from scripts.docs_review.models import (
@@ -49,6 +62,7 @@ from scripts.docs_review.models import (
 from scripts.docs_review.replay import compare_runs, load_cases, load_run, run_replay
 from scripts.docs_review.reporting import render_markdown
 from scripts.docs_review.review import SystemClock, run_review
+from scripts.docs_review.transport import HttpChatSender
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -78,6 +92,48 @@ def run_command(argv: list[str] | None) -> int:
     add_replay_arguments(replay_parser)
     mine_parser = subcommands.add_parser("mine")
     add_mine_arguments(mine_parser)
+    split_parser = subcommands.add_parser("split")
+    split_parser.add_argument("--cases", required=True, type=Path)
+    split_parser.add_argument(
+        "--calibration",
+        nargs="*",
+        type=int,
+        default=[],
+        help="Pull requests whose cases go to the calibration (dev) split.",
+    )
+    split_parser.add_argument(
+        "--held-out",
+        nargs="*",
+        type=int,
+        default=[],
+        help="Pull requests whose cases go to the held-out split.",
+    )
+    labels_parser = subcommands.add_parser("draft-labels")
+    labels_parser.add_argument("--cases", required=True, type=Path)
+    labels_parser.add_argument("--repository", required=True, type=Path)
+    labels_parser.add_argument("--remote", default="origin")
+    labels_parser.add_argument(
+        "--model-file", type=Path, help="Propose labels with this model."
+    )
+    labels_parser.add_argument("--output", required=True, type=Path)
+    apply_labels_parser = subcommands.add_parser("apply-labels")
+    apply_labels_parser.add_argument("--cases", required=True, type=Path)
+    apply_labels_parser.add_argument("--worksheet", required=True, type=Path)
+    findings_parser = subcommands.add_parser("findings")
+    findings_parser.add_argument("--cases", required=True, type=Path)
+    findings_parser.add_argument(
+        "--run", required=True, type=Path, help="Output directory of a replay run."
+    )
+    findings_parser.add_argument("--output", required=True, type=Path)
+    apply_findings_parser = subcommands.add_parser("apply-findings")
+    apply_findings_parser.add_argument("--cases", required=True, type=Path)
+    apply_findings_parser.add_argument("--worksheet", required=True, type=Path)
+    apply_findings_parser.add_argument(
+        "--source",
+        required=True,
+        help="Where the findings came from, for the labels' source field "
+        "(a run link or replay.md path).",
+    )
     compare_parser = subcommands.add_parser("compare")
     compare_parser.add_argument(
         "--run",
@@ -96,6 +152,16 @@ def run_command(argv: list[str] | None) -> int:
         return run_mine_command(parsed)
     elif parsed.command == "compare":
         return run_compare_command(parsed)
+    elif parsed.command == "split":
+        return run_split_command(parsed)
+    elif parsed.command == "draft-labels":
+        return run_draft_labels_command(parsed)
+    elif parsed.command == "apply-labels":
+        return run_apply_labels_command(parsed)
+    elif parsed.command == "findings":
+        return run_findings_command(parsed)
+    elif parsed.command == "apply-findings":
+        return run_apply_findings_command(parsed)
     else:
         return run_evaluate_command(parsed)
 
@@ -126,6 +192,12 @@ def add_replay_arguments(replay_parser: argparse.ArgumentParser) -> None:
     )
     replay_parser.add_argument("--budget-file", type=Path)
     replay_parser.add_argument("--model-file", type=Path)
+    replay_parser.add_argument(
+        "--judge-model-file",
+        type=Path,
+        help="Judge each unmatched finding with this model and report judged "
+        "figures next to the strict ones.",
+    )
     replay_parser.add_argument("--ledger", required=True, type=Path)
     replay_parser.add_argument("--output-directory", required=True, type=Path)
     replay_parser.add_argument("--precision-minimum", required=True, type=float)
@@ -193,6 +265,12 @@ def add_mine_arguments(mine_parser: argparse.ArgumentParser) -> None:
         "whose documentation drew review comments.",
     )
     mine_parser.add_argument(
+        "--discover-clean-merged-since",
+        default="",
+        help="Also add, as clean cases, every pull request merged since this date "
+        "that changed documentation and drew no documentation review comment.",
+    )
+    mine_parser.add_argument(
         "--clean",
         action="store_true",
         help="For a named pull request without documentation review comments, "
@@ -227,9 +305,20 @@ def run_mine_command(parsed: argparse.Namespace) -> int:
         numbers.extend(discover_pull_requests(client, parsed.repo, since))
     else:
         pass
-    numbers = sorted(set(numbers))
+    clean_numbers: list[int] = []
+    if parsed.discover_clean_merged_since:
+        since = datetime.fromisoformat(parsed.discover_clean_merged_since).replace(
+            tzinfo=timezone.utc
+        )
+        clean_numbers = discover_clean_pull_requests(client, parsed.repo, since)
+    else:
+        pass
+    numbers = sorted(set(numbers) | set(clean_numbers))
     if not numbers:
-        raise ValueError("name a --pull-request or ask to --discover-merged-since")
+        raise ValueError(
+            "name a --pull-request or ask to --discover-merged-since or "
+            "--discover-clean-merged-since"
+        )
     else:
         pass
     split_date = datetime.fromisoformat(parsed.split_date.replace("Z", "+00:00"))
@@ -243,7 +332,7 @@ def run_mine_command(parsed: argparse.Namespace) -> int:
     for number in numbers:
         record = fetch_record(client, parsed.repo, number)
         warn = lambda message: print(message, file=sys.stderr)  # noqa: E731
-        if parsed.clean and not record.review_comments:
+        if (parsed.clean or number in clean_numbers) and not record.review_comments:
             clean = clean_case(
                 record, parsed.repository, parsed.remote, split_date, ignored, warn
             )
@@ -294,8 +383,109 @@ def run_replay_command(parsed: argparse.Namespace) -> int:
         reviewer=None,
         clock=SystemClock(),
         remote=parsed.remote,
+        judge=judge_model(parsed.judge_model_file),
     )
     print(parsed.output_directory / "replay.md")
+    return 0
+
+
+def judge_model(path: Path | None) -> HttpChatSender | None:
+    settings = read_model(path)
+    return HttpChatSender(settings) if settings is not None else None
+
+
+def run_split_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases, allow_unadjudicated=True)
+    both = set(parsed.calibration) & set(parsed.held_out)
+    if both:
+        raise ValueError(f"in both splits: {sorted(both)}")
+    else:
+        pass
+    moved = 0
+    for case in cases:
+        if (
+            case.pull_request_number in parsed.calibration
+            and case.split != "calibration"
+        ):
+            case.split = "calibration"
+            moved += 1
+        elif case.pull_request_number in parsed.held_out and case.split != "held_out":
+            case.split = "held_out"
+            moved += 1
+        else:
+            pass
+    write_cases(parsed.cases, cases)
+    counts = {
+        split: sum(1 for case in cases if case.split == split)
+        for split in ("calibration", "held_out")
+    }
+    print(f"{moved} cases moved; {counts}")
+    return 0
+
+
+def run_draft_labels_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases, allow_unadjudicated=True)
+    pending = {case.pull_request_number for case in cases if case.unadjudicated}
+    final_heads = {
+        number: pull_request_head(parsed.repository, parsed.remote, number)
+        for number in sorted(pending)
+    }
+    rows = draft_labels(
+        cases, parsed.repository, final_heads, judge_model(parsed.model_file)
+    )
+    write_rows(parsed.output, rows)
+    print(f"{len(rows)} comments to label written to {parsed.output}")
+    return 0
+
+
+def run_apply_labels_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases, allow_unadjudicated=True)
+    rows = read_rows(parsed.worksheet, LabelRow)
+    applied = apply_labels(cases, [row for row in rows if isinstance(row, LabelRow)])
+    write_cases(parsed.cases, cases)
+    pending = sum(len(case.unadjudicated) for case in cases)
+    print(f"{applied} labels applied; {pending} comments still unadjudicated")
+    return 0
+
+
+def run_findings_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    judgements = read_judgements(parsed.run)
+    rows = export_findings(parsed.run, cases, judgements)
+    write_rows(parsed.output, rows)
+    print(f"{len(rows)} unmatched findings written to {parsed.output}")
+    return 0
+
+
+def read_judgements(run_directory: Path) -> dict[str, dict[str, Judgement]]:
+    raw: object = json.loads((run_directory / "cases.json").read_text(encoding="utf-8"))
+    judgements: dict[str, dict[str, Judgement]] = {}
+    if isinstance(raw, list):
+        for entry in raw:
+            if isinstance(entry, dict) and isinstance(entry.get("judgements"), dict):
+                judgements[str(entry["sample_id"])] = {
+                    str(key): Judgement.model_validate(value)
+                    for key, value in entry["judgements"].items()
+                }
+            else:
+                pass
+    else:
+        pass
+    return judgements
+
+
+def run_apply_findings_command(parsed: argparse.Namespace) -> int:
+    cases = load_cases(parsed.cases)
+    rows = read_rows(parsed.worksheet, FindingRow)
+    calibration = apply_findings(
+        cases, [row for row in rows if isinstance(row, FindingRow)], parsed.source
+    )
+    write_cases(parsed.cases, cases)
+    print(calibration.summary())
+    for sample_id, finding_id, verdict, decision in calibration.disagreements:
+        print(
+            f"  judge said {verdict}, person decided {decision}: {sample_id} {finding_id}"
+        )
     return 0
 
 

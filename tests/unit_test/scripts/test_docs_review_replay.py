@@ -12,12 +12,22 @@ from pathlib import Path
 
 import pytest
 
+from scripts.docs_review.adjudicate import (
+    LabelRow,
+    apply_findings,
+    apply_labels,
+    draft_labels,
+    export_findings,
+    read_rows,
+    write_rows,
+)
 from scripts.docs_review.audit import CONTRIBUTOR_CHECKLIST
 from scripts.docs_review.evaluate import EvaluationThresholds
 from scripts.docs_review.mine import (
     PullRequestRecord,
     ReviewComment,
     clean_case,
+    discover_clean_pull_requests,
     discover_pull_requests,
     draft_cases,
     fetch_record,
@@ -1192,3 +1202,251 @@ def test_a_comment_path_is_resolved_to_its_name_at_the_reviewed_commit(
     assert path_at(repo, head, None, "docs/cookbook/renamed.md") == (
         "docs/cookbook/renamed.md"
     )
+
+
+class ScriptedModel:
+    """Answers one text per prompt, in order; records what it was asked."""
+
+    def __init__(self, answers: list[str]) -> None:
+        self.answers = answers
+        self.prompts: list[str] = []
+
+    def send(self, messages, tools, forced_tool_name):  # type: ignore[no-untyped-def]
+        self.prompts.append(messages[-1].content)
+        answer = self.answers[len(self.prompts) - 1]
+
+        class Turn:
+            content = answer
+
+        return Turn()
+
+
+def test_label_drafts_carry_the_evidence_and_a_proposal(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    base, head = guide_repository(repo)
+    (repo / GUIDE).write_text(
+        GUIDE_TEXT.replace(
+            "examples/configs/guide.yaml", "examples/configs/fixed.yaml"
+        ),
+        encoding="utf-8",
+    )
+    final = commit_all(repo, "fix the config path")
+    pending = ReplayDefect(
+        defect_id="c1",
+        file_path=GUIDE,
+        line_start=5,
+        line_end=7,
+        kind="unadjudicated",
+        note="reviewer: this yaml is not in the wheel",
+        source="https://github.com/o/r/pull/7#discussion_r1",
+    )
+    case = make_case(base, head, defects=[pending])
+    model = ScriptedModel(
+        [
+            '{"kind": "defect", "rule_id": "COOKBOOK_RECIPE", "note": "The wheel lacks guide.yaml."}'
+        ]
+    )
+
+    rows = draft_labels([case], repo, {7: final}, model)
+
+    (row,) = rows
+    assert row.defect_id == "c1"
+    assert "6: sgl-omni serve --config examples/configs/guide.yaml" in row.evidence
+    assert "+sgl-omni serve --config examples/configs/guide.yaml" in row.evidence
+    assert "-sgl-omni serve --config examples/configs/guide.yaml" in row.evidence
+    assert "+sgl-omni serve --config examples/configs/fixed.yaml" in row.evidence
+    assert row.proposal.kind == "defect"
+    assert row.proposal.rule_id == "COOKBOOK_RECIPE"
+    assert "Labeling criteria" not in model.prompts[0]
+    assert "this yaml is not in the wheel" in model.prompts[0]
+
+    row.decision = "accept"
+    applied = apply_labels([case], rows)
+
+    assert applied == 1
+    (labeled,) = case.labeled_defects
+    assert labeled.kind == "defect"
+    assert labeled.rule_id == "COOKBOOK_RECIPE"
+    assert labeled.note == "The wheel lacks guide.yaml."
+    assert case.unadjudicated == []
+
+
+def test_a_bad_proposal_falls_back_to_unadjudicated_and_labels_are_checked(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    base, head = guide_repository(repo)
+    pending = ReplayDefect(
+        defect_id="c1", file_path=GUIDE, line_start=5, line_end=7, kind="unadjudicated"
+    )
+    case = make_case(base, head, defects=[pending])
+
+    rows = draft_labels([case], repo, {}, ScriptedModel(["not json at all"]))
+    assert rows[0].proposal.kind == "unadjudicated"
+    rows[0].decision = "accept"
+    with pytest.raises(ValueError, match="nothing proposed"):
+        apply_labels([case], rows)
+    rows[0].decision = "defect"
+    with pytest.raises(ValueError, match="needs a rule_id"):
+        apply_labels([case], rows)
+    rows[0].rule_id = "DOCS_MATCH_CODE"
+    rows[0].note = "Flag missing."
+    assert apply_labels([case], rows) == 1
+    assert case.defects[0].rule_id == "DOCS_MATCH_CODE"
+    worksheet = tmp_path / "labels.json"
+    write_rows(worksheet, rows)
+    assert [r.defect_id for r in read_rows(worksheet, LabelRow)] == ["c1"]
+
+
+def test_unmatched_findings_are_exported_decided_and_added_as_labels(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    hit = make_finding(DOCS_MATCH_CODE, 5, 7, "sgl-omni serve")
+    port = make_finding(DOCS_MATCH_CODE, 9, 9, "port 8000")
+    title = make_finding(CLAIMS_HAVE_EVIDENCE, 1, 1, "# Guide cookbook")
+    reviewer = ScriptedReviewer([findings_json(hit, port, title)])
+    case = make_case(base, head)
+    output, run = replay(tmp_path, [case], reviewer)
+
+    rows = export_findings(output, [case])
+
+    assert [(r.line_start, r.rule_id) for r in rows] == [
+        (9, DOCS_MATCH_CODE),
+        (1, CLAIMS_HAVE_EVIDENCE),
+    ]
+    assert rows[0].judge_verdict is None
+    rows[0].decision = "defect"
+    rows[0].note = "The server listens on 8080, not 8000."
+    rows[1].decision = "reject"
+
+    calibration = apply_findings([case], rows, "replay-out/replay.md")
+
+    assert calibration.decided == 2
+    assert calibration.judged == 0
+    kinds = {
+        d.defect_id: (d.kind, d.rule_id, d.line_start) for d in case.labeled_defects
+    }
+    assert kinds["wheel-lacks-yaml"] == ("defect", COOKBOOK_RECIPE, 3)
+    assert kinds[f"f{rows[0].finding_id}"] == ("defect", DOCS_MATCH_CODE, 9)
+    assert kinds[f"f{rows[1].finding_id}"] == ("skip", None, 1)
+    assert all(
+        d.source == "replay-out/replay.md"
+        for d in case.labeled_defects
+        if d.defect_id.startswith("f")
+    )
+    # Exporting again finds nothing new: every finding is now covered.
+    assert export_findings(output, [case]) == []
+    # The next replay counts the confirmed finding as caught and the
+    # rejected one as a known false positive, not as a new question.
+
+
+def test_the_judge_moves_findings_between_caught_held_and_false_positive(
+    tmp_path: Path,
+) -> None:
+    base, head = guide_repository(tmp_path / "repo")
+    # The reviewer reports the labeled defect under another rule on other
+    # lines, a real problem nobody labeled, and a wrong claim.
+    other_lines = make_finding(CLAIMS_HAVE_EVIDENCE, 9, 9, "port 8000")
+    real = make_finding(DOCS_MATCH_CODE, 1, 1, "# Guide cookbook")
+    wrong = make_finding(COOKBOOK_RECIPE, 9, 9, "port 8000")
+    reviewer = ScriptedReviewer([findings_json(other_lines, real, wrong)])
+    judge = ScriptedModel(
+        [
+            '{"verdict": "same_defect", "defect_id": "wheel-lacks-yaml", "reason": "same yaml problem"}',
+            '{"verdict": "real_defect", "defect_id": null, "reason": "title names the wrong model"}',
+            '{"verdict": "not_a_defect", "defect_id": null, "reason": "the port is right"}',
+        ]
+    )
+    case = make_case(base, head)
+    output = tmp_path / "out"
+
+    run = run_replay(
+        [case],
+        repository=tmp_path / "repo",
+        ledger_path=tmp_path / "ledger.sqlite",
+        output_directory=output,
+        thresholds=EvaluationThresholds(precision_minimum=0.5, recall_minimum=0.5),
+        model_settings=None,
+        budget=sample_budget(),
+        reviewer=reviewer,
+        clock=FixedClock(),
+        judge=judge,
+    )
+
+    (result,) = run.results
+    assert result.missed == ["wheel-lacks-yaml"]
+    assert run.evaluation.recall == 0.0
+    assert run.evaluation.false_positive_count == 3
+    assert run.judged_evaluation is not None
+    assert run.judged_evaluation.recall == 1.0
+    assert run.judged_evaluation.false_positive_count == 1
+    assert "Labeled defects:\n- wheel-lacks-yaml" in judge.prompts[0]
+    summary = (output / "replay.md").read_text(encoding="utf-8")
+    assert "## Figures with the judge" in summary
+    assert "1 findings the judge called real unlabeled defects are held" in summary
+    evaluation = json.loads((output / "evaluation.json").read_text(encoding="utf-8"))
+    assert evaluation["judged"]["total"]["true_positive_count"] == 1
+    cases_json = json.loads((output / "cases.json").read_text(encoding="utf-8"))
+    assert len(cases_json[0]["judgements"]) == 3
+
+    rows = export_findings(output, [case], {result.case.sample_id: result.judgements})
+    verdicts = {r.rule_id: r.judge_verdict for r in rows}
+    assert verdicts == {
+        CLAIMS_HAVE_EVIDENCE: "same_defect",
+        DOCS_MATCH_CODE: "real_defect",
+        COOKBOOK_RECIPE: "not_a_defect",
+    }
+    for row in rows:
+        row.decision = {
+            CLAIMS_HAVE_EVIDENCE: "",
+            DOCS_MATCH_CODE: "defect",
+            COOKBOOK_RECIPE: "defect",
+        }[row.rule_id]
+    calibration = apply_findings([case], rows, "run")
+    assert calibration.decided == 2
+    assert calibration.judged == 2
+    assert calibration.agreed == 1
+    assert [d[2:] for d in calibration.disagreements] == [("not_a_defect", "defect")]
+
+
+def test_clean_discovery_keeps_documentation_pull_requests_nobody_reviewed() -> None:
+    record = pull_record("a" * 40, "b" * 40)
+    record["discovery"]["nodes"] = [
+        {
+            "number": 7,
+            "author": {"login": "writer"},
+            "files": {"nodes": [{"path": GUIDE}]},
+            "reviewThreads": {
+                "nodes": [
+                    {
+                        "path": GUIDE,
+                        "comments": {"nodes": [{"author": {"login": "reviewer"}}]},
+                    }
+                ]
+            },
+        },
+        {
+            "number": 8,
+            "author": {"login": "writer"},
+            "files": {"nodes": [{"path": GUIDE}]},
+            "reviewThreads": {
+                "nodes": [
+                    {
+                        "path": GUIDE,
+                        "comments": {"nodes": [{"author": {"login": "writer"}}]},
+                    }
+                ]
+            },
+        },
+        {
+            "number": 9,
+            "author": {"login": "writer"},
+            "files": {"nodes": [{"path": "scripts/x.py"}]},
+            "reviewThreads": {"nodes": []},
+        },
+    ]
+    github = FakeGitHub(record)
+
+    since = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    assert discover_clean_pull_requests(github, "o/r", since) == [8]
