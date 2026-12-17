@@ -279,3 +279,40 @@ Voice rehearsal (`tests/voice_seq.py`, Windows TTS voice through the real VAD, Q
 Not verified: a physical key stop inside the game (injected keys are filtered out by design; note that Esc also opens
 the game menu), a live microphone in the room, and the new click timing on Notepad and 2048 (they use keys and the
 fast route, so it should not matter).
+
+## Session memory replay (2026-12-17)
+
+`python -m bench.memory_replay` replays seeded synthetic sessions through the plain log tail and through the session memory (`gateway/memory.py`) at the same size limit, and builds the context before every request as the executor gets it. The log tail is the raw lines the gateway kept before, the newest that fit. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
+
+200 sessions of 60 requests:
+
+| Context | Retention, all | 1-5 back | 6-20 back | 21+ back | Characters, mean | p95 | max | Build, p50 | Record, mean |
+|---|---|---|---|---|---|---|---|---|---|
+| Log tail, 2000 characters | 18.2% | 92.7% | 8.1% | 0.0% | 1860 | 1998 | 2000 | 3.5 us | 0.2 us |
+| Session memory, 2000 characters (default) | 86.5% | 100.0% | 100.0% | 69.3% | 1709 | 1997 | 2000 | 15 us | 26 us |
+| Log tail, 4000 characters | 35.2% | 100.0% | 47.9% | 0.0% | 3536 | 3998 | 4000 | 6.6 us | 0.2 us |
+| Session memory, 4000 characters | 100.0% | 100.0% | 100.0% | 100.0% | 2673 | 3967 | 4000 | 18 us | 21 us |
+
+100 sessions of 200 requests, where both limits are reached: the log tail keeps 5.5% of the instructions at 2000 characters and 11.2% at 4000. The session memory keeps 33.6% at 2000 characters (all of the last 20 requests, 18.0% of older ones) and 69.7% at 4000 (all of the last 20, 62.5% of older ones), and the context never exceeds its limit.
+
+A finished request whose outcome has been given up keeps a `you: done` line, so that it does not read as a request nobody answered. The marks take room: a first version that left only the instruction line kept 96.8% at 2000 characters in the 60-request sessions, against 86.5% now.
+
+Build is one call that renders the context; record is the cost added to every logged event, which is where older events are folded and the size limit is applied. Times are CPython 3.12 on one core of a Threadripper PRO 7955WX that was busy with other jobs.
+
+With real models (same day): Qwen3.8-27B-FP8 as router and executor on SGLang 1.0.0 (`--mem-fraction-static 0.70`, one running request, a KV pool of 20,498 tokens) next to Qwen3-ASR-1.7B on one RTX A6000 that another job was also using. Browser mode, typed requests, a fresh gateway for every session. The model server was not restarted between sessions.
+
+`python tests/memory_run.py ws://127.0.0.1:8900/ws` plays 11 requests on three tabs. The first gives a name and an email address for the signup form, the form is reloaded, and the last asks to type "the email address I gave for the signup form" into the mail page, 34 session lines later. With the log tail the executor gave up on the last request in 3 of 3 sessions and typed nothing. With the session memory it typed the right address in 3 of 3 sessions when the router and the executor both read the memory, and in 3 of 3 again with the change as it is now, where only the executor reads it. The ten requests before it ended the same way in all nine sessions. The session context stayed small in this session (591 characters at the median, 820 at the 90th percentile). The first six sessions were interleaved between two gateways from the same commit with and without the session memory, and took 68 to 79 s with the log tail and 73 to 78 s with the session memory, which did two more actions.
+
+Cost of a larger context in a model call, measured on the routing call while it still read the whole memory: 12 of the synthetic 60-request sessions per row, each context passed once to `gateway.router.route_request`, the two contexts of a session called back to back in alternating order.
+
+| Size limit | Log tail: characters | prompt tokens | route, median | Session memory: characters | prompt tokens | route, median | Memory against tail in a pair, median |
+|---|---|---|---|---|---|---|---|
+| 4000 | 601 | 1238 | 1.11 s | 3874 | 2623 | 3.18 s | 2.4x |
+| 4000, repeated | 601 | 1238 | 1.26 s | 3874 | 2623 | 3.14 s | 2.3x |
+| 2000 | 601 | 1238 | 1.05 s | 1980 | 1921 | 1.66 s | 1.7x |
+
+The server took only the 896 tokens of the system prompt and the tool list from its prefix cache in every one of these calls, also in a separate check where a context had only grown at its end, so on this server the time of the call follows the prompt size. Single calls ranged from 0.83 to 2.00 s with the log tail and from 2.06 to 4.75 s at 4000 characters: the card was shared, and the times came in two groups about a factor of two apart. All 72 calls were routed to the screen executor.
+
+Every request waits for the routing call, so the router now reads only the newest events, which is what the 16-line log tail gave it: its prompt is the same as before this change. The executor reads the whole memory, and its default limit is 2000 characters and not 4000 for the same reason.
+
+Not verified: the time of an executor step with a context at the size limit (the table is the routing call); a server with more memory or several GPUs, where a prefix cache that holds the session part would change the cost; the tools executor style; spoken input and desktop mode; and a real-model session long enough to reach the size limit.
