@@ -192,10 +192,11 @@ class Gateway:
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         started = time.perf_counter()
-        if reason != "superseded":
-            if self.pending and self.pending is not asyncio.current_task():
-                self.pending.cancel()
-            self.pending = None
+        if reason == "superseded":
+            pending = None
+        else:
+            pending, self.pending = self.pending, None
+            self.utterance_final = None
             self.speech.clear()
             self.preroll.clear()
             self.silence_s = 0.0
@@ -203,20 +204,24 @@ class Gateway:
             self.executor.stopped.set()
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
-        if (
-            self.task
-            and not self.task.done()
-            and self.task is not asyncio.current_task()
-        ):
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+        active = self.task
+        self.task = self.task_text = None
+        self.last_action_t = None
+        # A spoken stop is itself the pending request.
+        interrupted = [
+            task
+            for task in (pending, active)
+            if task and not task.done() and task is not asyncio.current_task()
+        ]
+        for task in interrupted:
+            task.cancel()
+        await asyncio.gather(*interrupted, return_exceptions=True)
+        if active in interrupted:
             self.record(
                 "interrupt_to_stop_ms",
                 (time.perf_counter() - (since or started)) * 1000,
             )
             self.log.append(f"  (interrupted: {reason})")
-        self.task = self.task_text = None
-        self.last_action_t = None
         if self.dictating and reason != "superseded":
             self.dictating = False
             await self.broadcast({"type": "dictation", "on": False})
@@ -328,6 +333,9 @@ class Gateway:
                 await self.tabs.describe(),
                 VOCABULARY,
             )
+            # A late reply after cancellation must not wait for a discarded utterance.
+            if self.pending is not asyncio.current_task():
+                return
             route_ms = (time.perf_counter() - started) * 1000
             self.record("route_ms", route_ms)
             # Nothing takes effect on a partial utterance: the user may still be talking.
@@ -447,18 +455,20 @@ class Gateway:
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
         if rms >= VAD_RMS:
-            if not self.speech:
+            starting = not self.speech
+            if starting:
                 self.hold()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 self.speech = list(self.preroll)
-                await self.broadcast({"type": "speech_started"})
             elif self.pending:
                 # The user kept talking: what was computed from the partial utterance is discarded.
                 self.pending.cancel()
                 self.pending = None
             self.speech.append(pcm)
             self.silence_s = 0.0
+            if starting:
+                await self.broadcast({"type": "speech_started"})
         elif not self.speech:
             self.preroll.append(pcm)
         else:
@@ -594,7 +604,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         loop = asyncio.get_running_loop()
 
         def on_input(is_escape: bool) -> None:
-            # Esc always stops; any other key or click of the user's own takes the desktop back from a running task.
+            # Esc always stops. Physical input also interrupts buffered speech, pending input and dictation.
             if (
                 is_escape
                 or gateway.pending
