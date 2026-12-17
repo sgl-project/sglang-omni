@@ -359,6 +359,7 @@
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/other.html">Other</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/ellsa2.html">ELLSA 2</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/miburi.html">MIBURI</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/sglive.html">SGLive: Voice Computer Use</a></li>
 </ul>
 </details></li>
 </ul>
@@ -654,6 +655,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stageconfig-reference"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipelineconfig-reference"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-fusion">Stage Fusion</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#deployment-level-cache-environment">Deployment-Level Cache Environment</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-values-reach-a-factory">How Values Reach a Factory</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -1175,6 +1177,23 @@ At runtime prep, each fused group adds a process-colocation constraint, and
 ordinary Stage routing can then use process-local dispatch for eligible hops.
 A group must be adjacent, linear, non-TP, and fit on at most one GPU.</p>
 </section>
+<section id="deployment-level-cache-environment">
+<h3>Deployment-Level Cache Environment<a class="headerlink" href="#deployment-level-cache-environment" title="Link to this heading">#</a></h3>
+<p>Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> in the launching process environment is an opt-in,
+deployment-level cache configuration. When <code class="docutils literal notranslate"><span class="pre">sgl-omni</span></code> starts with
+<code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> set and <code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR</span></code> unset or empty,
+<code class="docutils literal notranslate"><span class="pre">sglang_omni.cli</span></code> populates <code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR=&lt;SGLANG_CACHE_DIR&gt;/jit</span></code> in
+<code class="docutils literal notranslate"><span class="pre">os.environ</span></code> before CLI submodule and <code class="docutils literal notranslate"><span class="pre">sglang</span></code> imports. Because stage-level
+YAML <code class="docutils literal notranslate"><span class="pre">env_defaults</span></code> and <code class="docutils literal notranslate"><span class="pre">stages[].env</span></code> only fill keys absent from <code class="docutils literal notranslate"><span class="pre">os.environ</span></code>,
+that deployment-level <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> and its derived <code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR</span></code>
+take precedence over stage-level YAML cache settings. External
+<code class="docutils literal notranslate"><span class="pre">services[].env</span></code> entries in <code class="docutils literal notranslate"><span class="pre">launch.yaml</span></code> still override <code class="docutils literal notranslate"><span class="pre">os.environ</span></code>; when a
+service sets a different <code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code>, <code class="docutils literal notranslate"><span class="pre">ServiceProcesses</span></code> recomputes
+<code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR</span></code> only if the parent value was Omni’s derived default,
+preserving explicit parent <code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR</span></code> overrides. When
+<code class="docutils literal notranslate"><span class="pre">SGLANG_CACHE_DIR</span></code> is unset at launch, <code class="docutils literal notranslate"><span class="pre">sglang_omni.cli</span></code> does not set
+<code class="docutils literal notranslate"><span class="pre">SGLANG_JIT_CACHE_DIR</span></code>, and stage-level YAML cache settings apply normally.</p>
+</section>
 </section>
 <section id="how-values-reach-a-factory">
 <h2>How Values Reach a Factory<a class="headerlink" href="#how-values-reach-a-factory" title="Link to this heading">#</a></h2>
@@ -1334,6 +1353,7 @@ inside one pipeline.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stageconfig-reference"><code class="docutils literal notranslate"><span class="pre">StageConfig</span></code> Reference</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipelineconfig-reference"><code class="docutils literal notranslate"><span class="pre">PipelineConfig</span></code> Reference</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-fusion">Stage Fusion</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#deployment-level-cache-environment">Deployment-Level Cache Environment</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-values-reach-a-factory">How Values Reach a Factory</a><ul class="pst-show_toc_level nav section-nav flex-column">
