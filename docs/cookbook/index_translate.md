@@ -24,7 +24,9 @@ For Echo packages, use `--model-path IndexTeam/Index-Echo-S2ST-2B@<revision>` or
 
 The default configuration uses one GPU and keeps the weights in the format of the package. Each multimodal prompt runs in a single prefill. The same audio placeholder IDs can correspond to different recordings, so the translation engine disables prefix caching.
 
-For the Omni and subtitle packages, the default KV pool holds a full 8192-token context for each of 16 running requests. The dubbing translator and speech engine each default to 16384 tokens. To change a stage's capacity, set either `--translate.engine.max_total_tokens` or `--translate.engine.kv_cache_bytes` (for example, `2GiB`). Use the `--tts_engine.engine` prefix for the speech engine. A byte budget replaces the default token cap.
+For Omni and subtitles, the default KV pool holds a full 8192-token context for each of 16 running requests. The dubbing translator and speech engine each default to 16384 tokens. Admission reserves space for a request's full output limit.
+
+Use `--translate.engine.max_total_tokens` to resize the translation pool. All three pipelines use a hybrid Qwen3.5 decoder, which cannot size its recurrent state from `kv_cache_bytes`. For the separate CosyVoice3 speech engine, set either `--tts_engine.engine.max_total_tokens` or `--tts_engine.engine.kv_cache_bytes 512MiB`. A byte budget replaces that engine's default token cap.
 
 On startup the translation engine captures CUDA graphs for prefills of up to 2048 tokens. By default, Omni 2B and 9B start preparing inputs on arrival and group requests up to the largest captured prefill size. A longer prompt still runs as one prefill without a graph. Add `--translate.engine.cuda_graph_backend_prefill disabled` to start faster and save up to about 1 GB of GPU memory.
 
