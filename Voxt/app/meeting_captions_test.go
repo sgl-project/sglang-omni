@@ -190,6 +190,14 @@ func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
 	if row == nil || row.ModeCode != string(store.MeetingModeMeeting) || row.Snippet != "Microphone and system audio" {
 		t.Fatalf("list row: %+v", row)
 	}
+	// 12-16 on the real app: started as System audio only, switched to
+	// Meeting, the row still said System audio only.
+	input.List[0].Mode, input.Live.Mode, input.Live.Presenting = store.MeetingModeSubtitles, meeting.ModeMeeting, false
+	for _, item := range buildMeetingsViewState(i18n.NewTranslator("en"), input).Items {
+		if item.Meeting != nil && item.Meeting.Snippet != "Microphone and system audio" {
+			t.Fatalf("after switching to Meeting the row reads %q", item.Meeting.Snippet)
+		}
+	}
 }
 
 // Start meeting is as before captions, whatever the caption length: no
