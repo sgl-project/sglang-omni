@@ -469,5 +469,7 @@
   "The previous Voxt is on this PC": "这台电脑上有旧版 Voxt",
   "Windows": "Windows",
   "Windows asks for the microphone the first time you record.": "Windows 会在你第一次录音时询问麦克风权限。",
-  "Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.": "没有辅助功能权限时，只能用 %s 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。"
+  "Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.": "没有辅助功能权限时，只能用 %s 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
+  "System audio only": "仅系统音频",
+  "Speech context": "识别上下文"
 }

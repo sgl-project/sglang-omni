@@ -22,7 +22,7 @@
     "starting": false,
     "status_text": "Meeting in progress",
     "elapsed_text": "1:05:02",
-    "mode_title": "Subtitles",
+    "mode_title": "System audio only",
     "mode_hint": "System audio only",
     "finishing_text": "Finishing the meeting…",
     "problem_key": "meeting.track.degraded.mic",
@@ -89,10 +89,16 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "translate",
+        "title": "Live translation",
+        "hint": "Each line with its translation",
+        "selected": false
+      },
+      {
+        "id": "captions",
         "title": "Subtitles",
-        "hint": "System audio only",
-        "selected": true
+        "hint": "Captions with their translation, as on a screen",
+        "selected": false
       },
       {
         "id": "recording",
@@ -102,12 +108,6 @@
       }
     ],
     "more_items": [
-      {
-        "id": "translate",
-        "label": "Live translation",
-        "selected": false,
-        "danger": false
-      },
       {
         "id": "cancel",
         "label": "Cancel meeting",
