@@ -100,6 +100,7 @@ class TentativeBargeInContext(TypedDict):
 
     reply_owner: str
     transcript_source: str
+    check_primary_speaker: NotRequired[bool]
 
 
 class TentativeBargeInSourcesResolver(Protocol):

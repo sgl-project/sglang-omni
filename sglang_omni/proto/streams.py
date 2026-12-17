@@ -22,6 +22,8 @@ AUDIO_FORMATS = frozenset({PCM16, PCM_F32, PCM16_STEREO})
 IMAGE_FRAME = "image_frame"  # bytes, one JPEG or PNG camera frame at its unit's time
 PCM16_BYTES_PER_SAMPLE = 2
 SESSION_INPUT_SAMPLE_RATE_HZ = 16000
+MIN_SPEAKER_REFERENCE_BYTES = SESSION_INPUT_SAMPLE_RATE_HZ * PCM16_BYTES_PER_SAMPLE
+MAX_SPEAKER_CLIP_BYTES = 10 * MIN_SPEAKER_REFERENCE_BYTES
 SESSION_UNIT_MS = 200
 MAX_HISTORY_CHARS = 64 * 1024
 # {"text": str, "language"?: str}, one increment of a reply
@@ -57,6 +59,7 @@ SPEECH_STARTED = "speech.started"  # {"t_ms": float}
 SPEECH_STOPPED = "speech.stopped"  # {"t_ms": float}
 SPEECH_ID = "speech_id"
 TENTATIVE_BARGE_IN_SPEECH_IDS = "_omni_tentative_barge_in_speech_ids"
+CHECK_PRIMARY_SPEAKER = "_omni_check_primary_speaker"
 TENTATIVE_BARGE_IN_GROUP_ID = "_omni_tentative_barge_in_group_id"
 TENTATIVE_BARGE_IN_GROUP_COMPLETE = "_omni_tentative_barge_in_group_complete"
 TENTATIVE_BARGE_IN_REPLY_TURN = "_omni_tentative_barge_in_reply_turn"
@@ -65,6 +68,7 @@ TENTATIVE_BARGE_IN_INTERNAL_FIELDS = frozenset(
     {
         SPEECH_ID,
         TENTATIVE_BARGE_IN_SPEECH_IDS,
+        CHECK_PRIMARY_SPEAKER,
         TENTATIVE_BARGE_IN_GROUP_ID,
         TENTATIVE_BARGE_IN_GROUP_COMPLETE,
         TENTATIVE_BARGE_IN_REPLY_TURN,
