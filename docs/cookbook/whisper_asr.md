@@ -90,8 +90,8 @@ The table lists only Whisper-specific behavior. For the shared fields `file`, `m
 | `beam_search_diversity_mode` | string | `parent` | Use `parent` for the parent beam index or `rank` for the candidate rank within its parent. See [Beam Search](#beam-search). |
 | `beam_search_length_penalty` | float | `1.0` | Beam search length penalty, from -10 to 10; `0` ranks hypotheses by their raw log-probability |
 | `beam_search_early_stopping` | string | `false` | When beam search stops: `false`, `true` or `never` |
-| `return_no_speech_prob` | bool | `false` | Return `sglext.no_speech_prob` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
-| `return_language_probability` | bool | `false` | Request `sglext.language_probability` and `sglext.language` (see [No-Speech and Language Probabilities](#no-speech-and-language-probabilities)) |
+| `return_no_speech_prob` | bool | `false` | Request the no-speech probability. See [No-Speech and Language Probabilities](#no-speech-and-language-probabilities) for response fields |
+| `return_language_probability` | bool | `false` | Request the source-language probability and language name. See [No-Speech and Language Probabilities](#no-speech-and-language-probabilities) for response fields |
 
 The serving route selects the internal `task` from the endpoint (`transcribe`
 or `translate`); it is not a public form field. The route uses the ASR stage
@@ -178,7 +178,9 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 
 Whisper reads both probabilities from the raw decoder logits at `<|startoftranscript|>` during prefill. `no_speech_prob` uses the full vocabulary. `language_probability` scores the specified or detected source language over the language tokens. All hypotheses in `sglext.n_best` share these values. A `prompt` precedes `<|startoftranscript|>` and changes both.
 
-`json` and `verbose_json` carry these fields on both endpoints when the model reports them. Either flag returns HTTP 400 with `stream=true`. On transcription, both flags also return HTTP 400 when the upload is split into chunks.
+For a single clip, both endpoints return available fields in `sglext` in buffered `json` and `verbose_json`. With `stream=true`, the terminal `transcript.text.done` event carries `sglext` for both `json` and `text` streams. Buffered `text`, `srt`, and `vtt` carry plain text.
+
+When `/v1/audio/transcriptions` splits a long upload, `json` and `verbose_json` return the requested probabilities in `sglext.chunk_probabilities`. Each entry gives `start` and `end` in seconds from the start of the upload and the requested fields reported for that chunk. The server omits chunks skipped by RMS silence detection and includes scored chunks with empty text. If the server retries a chunk, the entry uses the retained decode. With `return_language_probability=true`, top-level `sglext.language` names the source language for the whole upload when known.
 
 ## Ascend NPU
 

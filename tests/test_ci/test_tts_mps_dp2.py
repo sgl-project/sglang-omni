@@ -20,7 +20,7 @@ Three claims have to hold together, and each has its own oracle here:
   UTMOS and audio-integrity assertions unchanged rather than restating them.
 
 Performance references are separate from those assertions and are calibrated
-worst-of-five, see `tests/test_ci/tts_mps_ci_config.py`.
+worst-of-five, see tests/test_ci/tts_mps_ci_config.py.
 
 Teardown is part of the contract. A dirty process, port, state directory, or
 leftover GPU client fails the test, because the next CI stage on the same

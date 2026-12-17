@@ -11396,7 +11396,7 @@ def test_qwen3_tts_config_loads_frontend_only_outside_engine_process(
 def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
     monkeypatch: pytest.MonkeyPatch, model_type: str
 ) -> None:
-    """The split recipe's `load_frontend=True` path is the only caller of the
+    """The split recipe's load_frontend=True path is the only caller of the
     standalone frontend loader; the default topology never reaches it."""
     import transformers
 

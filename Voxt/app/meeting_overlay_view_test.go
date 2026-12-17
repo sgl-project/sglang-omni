@@ -80,7 +80,7 @@ func TestMeetingProblemMessageKeys(t *testing.T) {
 		{meeting.ProblemKeyHelperOld, "Recording system audio needs a newer Voxt helper. Update Voxt, or record the microphone only."},
 		{"meeting.track.degraded.system", "One audio track stopped. Voxt switched to a simpler capture mode."},
 	} {
-		if got := meetingOverlayProblemText(tc.key); got != tc.want {
+		if got := meetingOverlayProblemText(tc.key); got != platformText(tc.want) {
 			t.Errorf("key %q: got %q want %q", tc.key, got, tc.want)
 		}
 	}
@@ -143,6 +143,24 @@ func TestMeetingOverlayRows(t *testing.T) {
 	want := []string{"Others: Sounds good. I will test it.", "Then ship.", "You: 好的我来跟进。", "还有"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("rows %q\nwant %q", got, want)
+	}
+}
+
+// TestMeetingOverlayLiveSpeaker: in a merged stream, the live line shows
+// under its speaker label, like committed lines, not under "Others".
+func TestMeetingOverlayLiveSpeaker(t *testing.T) {
+	s := meeting.Snapshot{
+		Segments:     []meeting.Segment{{ID: "a", Source: meeting.SourceSystem, Speaker: "s2", End: time.Second, Text: "Sounds good."}},
+		Live:         map[meeting.Source]string{meeting.SourceSystem: "and then"},
+		LiveSpeakers: map[meeting.Source]string{meeting.SourceSystem: "s2"},
+	}
+	if rows := meetingOverlayRows(s); rows[1].Who == rows[0].Who {
+		t.Fatalf("rows %+v: the classifier's label shows without its timing", rows)
+	}
+	s.StreamSpeakers = true // a merged stream's label comes with its text
+	rows := meetingOverlayRows(s)
+	if len(rows) != 2 || rows[1].Who != rows[0].Who || rows[1].First {
+		t.Fatalf("rows %+v, want the live line under the same speaker", rows)
 	}
 }
 

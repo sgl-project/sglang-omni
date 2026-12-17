@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<title>SGLive</title>
+<style>
+  body { margin: 0; font: 14px system-ui; background: #111; color: #eee; display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
+  #main { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 8px; }
+  #stage { position: relative; align-self: center; width: min(100%, 1280px); aspect-ratio: 1280 / 800; }
+  #screen, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #side { padding: 12px; overflow: auto; border-left: 1px solid #333; display: flex; flex-direction: column; gap: 10px; }
+  #stop { background: #c62828; color: #fff; font-size: 22px; padding: 14px; border: 0; border-radius: 8px; cursor: pointer; }
+  button { font: inherit; padding: 8px 12px; }
+  input { font: inherit; padding: 8px; width: 100%; box-sizing: border-box; }
+  .box { background: #1c1c1c; border-radius: 6px; padding: 8px; }
+  #log { flex: 1; overflow: auto; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+  #confirm { display: none; background: #5d4037; padding: 12px; border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; } td { padding: 2px 6px; border-bottom: 1px solid #333; }
+  .you { color: #81d4fa; } .front { color: #a5d6a7; } .err { color: #ef9a9a; }
+#tabs { display: flex; gap: 4px; margin-bottom: 4px; }
+.tab { padding: 3px 10px; border-radius: 6px 6px 0 0; background: #2a2a2a; color: #999; font-size: 12px; }
+.tab.active { background: #444; color: #fff; }
+</style>
+<div id="main"><div id="tabs"></div>
+<div id="stage"><img id="screen" alt=""><canvas id="overlay" width="1280" height="800"></canvas></div></div>
+<div id="side">
+  <button id="stop">■ 急停 STOP (Esc)</button>
+  <div><button id="mic">🎤 开始对话</button> <span id="status">未连接</span></div>
+  <form id="textform"><input id="text" placeholder="或者输入文字指令后回车"></form>
+  <div id="confirm"><div id="confirmText"></div><button id="yes">确认</button> <button id="no">取消</button></div>
+  <div class="box"><b>任务</b> <span id="task">—</span></div>
+  <div class="box"><b>字幕</b><div id="captions"></div></div>
+  <div class="box"><b>延迟</b><table id="metrics"></table></div>
+  <div id="log" class="box"></div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const ws = new WebSocket(`ws://${location.host}/ws`);
+ws.binaryType = "arraybuffer";
+const overlay = $("overlay").getContext("2d");
+let marks = [], playCtx = null, playAt = 0, confirmationId;
+$("screen").onload = () => {
+  const { naturalWidth: width, naturalHeight: height } = $("screen");
+  if (overlay.canvas.width !== width || overlay.canvas.height !== height) {
+    overlay.canvas.width = width;
+    overlay.canvas.height = height;
+    $("stage").style.aspectRatio = width + " / " + height;
+    marks = [];
+  }
+};
+
+function log(text, cls) { const d = document.createElement("div"); d.className = cls || ""; d.textContent = text; $("log").prepend(d); }
+function caption(text, cls) { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("captions").prepend(d); while ($("captions").children.length > 12) $("captions").lastChild.remove(); }
+function stopAll() { ws.send(JSON.stringify({ type: "stop" })); if (playCtx) { playCtx.close(); playCtx = null; } }
+
+function draw() {
+  overlay.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
+  const now = performance.now();
+  marks = marks.filter((m) => now - m.t < 2500);
+  for (const m of marks) {
+    const age = (now - m.t) / 2500;
+    overlay.strokeStyle = `rgba(255,64,64,${1 - age})`; overlay.lineWidth = 4;
+    overlay.beginPath(); overlay.arc(m.x, m.y, 14 + age * 30, 0, 7); overlay.stroke();
+    overlay.fillStyle = `rgba(255,235,59,${1 - age})`; overlay.font = "16px system-ui"; overlay.fillText(m.label, m.x + 18, m.y - 14);
+  }
+  requestAnimationFrame(draw);
+}
+draw();
+
+function playPcm(b64) {
+  playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
+  const buffer = playCtx.createBuffer(1, pcm.length, 24000);
+  buffer.getChannelData(0).set(Float32Array.from(pcm, (v) => v / 32768));
+  const source = playCtx.createBufferSource(); source.buffer = buffer; source.connect(playCtx.destination);
+  playAt = Math.max(playAt, playCtx.currentTime); source.start(playAt); playAt += buffer.duration;
+}
+
+function showMetrics(summary) {
+  $("metrics").innerHTML = Object.entries(summary).filter(([, v]) => v).map(([k, v]) => `<tr><td>${k}</td><td>n=${v.n}</td><td>p50 ${v.p50}</td><td>p90 ${v.p90}</td></tr>`).join("");
+}
+
+ws.onclose = () => { $("status").textContent = "连接已关闭"; };
+ws.onopen = () => { $("status").textContent = "已连接"; };
+ws.onmessage = (message) => {
+  const e = JSON.parse(message.data);
+  if (e.type === "frame") {
+    $("screen").src = "data:image/jpeg;base64," + e.jpeg;
+    $("tabs").innerHTML = "";
+    (e.tabs || []).forEach((title, i) => { const t = document.createElement("span"); t.className = "tab" + (i === e.active ? " active" : ""); t.textContent = title; $("tabs").appendChild(t); });
+    return;
+  }
+  if (e.type === "front_audio") { playPcm(e.pcm); return; }
+  if (e.type === "front_text") { caption(e.text, "front"); return; }
+  if (e.type === "user_text" && !e.partial) caption("你: " + e.text, "you");
+  if (e.type === "task") $("task").textContent = e.text;
+  if (e.type === "dictation") $("task").textContent = e.on ? "听写模式：每句话直接打出（说“结束听写”退出）" : "—";
+  if (e.type === "action") {
+    if (e.px) marks.push({ x: e.px[0], y: e.px[1], t: performance.now(), label: e.action.target || e.action.action });
+    log(`#${e.step} ${JSON.stringify(e.action)}  model ${e.model_ms.toFixed(0)}ms exec ${e.exec_ms.toFixed(0)}ms tokens ${e.prompt_tokens}`);
+    showMetrics(e.summary);
+  }
+  if (e.type === "confirm_request") {
+    confirmationId = e.id;
+    $("confirm").style.display = "block";
+    $("yes").hidden = e.desktop;
+    $("confirmText").textContent = (e.desktop ? "保持目标窗口在前台，说「确认」或「取消」 " : "需要确认 ") + JSON.stringify(e.action);
+  }
+  if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
+  if (e.type === "stopped") { $("task").textContent = "— (已停止: " + e.reason + ")"; showMetrics(e.summary); log(`stopped (${e.reason}) gateway ${e.gateway_ms}ms`); }
+  if (e.type === "done") { $("task").textContent = "— (完成)"; log("done: " + e.answer); if (e.answer) caption(e.answer, "front"); }
+  if (e.type === "error") log(e.message, "err");
+  if (e.type === "front_ready") $("status").textContent = "前台模型就绪";
+};
+
+$("stop").onclick = stopAll;
+addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
+$("yes").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: true })); $("confirm").style.display = "none"; };
+$("no").onclick = () => { ws.send(JSON.stringify({ type: "confirm", id: confirmationId, ok: false })); $("confirm").style.display = "none"; };
+$("textform").onsubmit = (e) => { e.preventDefault(); ws.send(JSON.stringify({ type: "text", text: $("text").value })); $("text").value = ""; };
+
+$("mic").onclick = async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  const node = ctx.createScriptProcessor(2048, 1, 1);
+  node.onaudioprocess = (e) => {
+    const f = e.inputBuffer.getChannelData(0), pcm = new Int16Array(f.length);
+    for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
+    if (ws.readyState === 1) ws.send(pcm.buffer);
+  };
+  ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);
+  $("mic").disabled = true; $("mic").textContent = "🎤 正在听";
+};
+</script>
+</html>

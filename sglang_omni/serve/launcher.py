@@ -149,7 +149,7 @@ class PipelineUvicornServer(uvicorn.Server):
     """Keep Uvicorn's graceful handling without re-raising process signals.
 
     Uvicorn re-raises a captured SIGTERM after HTTP shutdown. That terminates
-    the interpreter before ``_run_server`` can stop spawned pipeline workers.
+    the interpreter before _run_server can stop spawned pipeline workers.
     The pipeline launcher owns child-process cleanup, so it restores the
     original handlers but deliberately consumes the already-handled signal.
 
@@ -718,7 +718,7 @@ async def run_server(
 ) -> None:
     """Start the pipeline and run the OpenAI server.
 
-    This is the async entry point.  For a blocking call use :func:`launch_server`.
+    This is the async entry point.  For a blocking call use launch_server.
     """
     export_media_policy(allowed_local_media_path, allowed_media_domains)
     deployment_factory = type(pipeline_config).realtime_deployment_factory
@@ -774,7 +774,7 @@ async def run_server(
         pipeline_elapsed_seconds = http_setup_start_seconds - pipeline_start_seconds
         coordinator = mp_runner.coordinator
 
-        # Plans are resolved once inside ``mp_runner.start()`` (which applies
+        # Plans are resolved once inside mp_runner.start() (which applies
         # stage fusion); read them back from the runner for logging rather than
         # recomputing on the un-fused config.
         placement_plan = mp_runner.prep.placement_plan
@@ -1063,18 +1063,18 @@ def launch_server(
             Defaults to the pipeline name.
         log_level: Uvicorn log level.
         client_kwargs: Extra keyword arguments forwarded to
-            :class:`~sglang_omni.client.Client`.
-        enable_realtime: If True, mount the WebSocket ``/v1/realtime``
+            sglang_omni.client.Client.
+        enable_realtime: If True, mount the WebSocket /v1/realtime
             endpoint (OpenAI Realtime API).
         realtime_session_update_timeout_s: Set the timeout for the first session.update, in seconds. To keep the pipeline configuration, use None.
         realtime_idle_timeout_s: Set the idle timeout for shared sessions, in seconds. To keep the pipeline configuration, use None.
         allowed_local_media_path: Directory that local media references in TTS
-            requests must resolve inside. ``file://`` references are disabled
+            requests must resolve inside. file:// references are disabled
             when omitted; bare local paths remain allowed by default but are
             also restricted to this directory once it is configured.
         allowed_media_domains: Domains allowed for remote TTS reference audio.
         tts_batch_max_items: Maximum items accepted by
-            ``/v1/audio/speech/batch``.
+            /v1/audio/speech/batch.
         enable_speech_sse_named_events: Add event names to speech SSE frames.
         skip_server_warmup: Report ready without running the pipeline's
             warmup requests or its realtime deployment's warmup first.

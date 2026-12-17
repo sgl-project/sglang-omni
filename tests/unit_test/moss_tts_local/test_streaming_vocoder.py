@@ -43,7 +43,7 @@ SAMPLE_RATE = 48000
 
 class FakeQuantizer:
     """Batched-path quantizer: [N, B, T] codes -> [B, 1, T] hidden values
-    ``sum(codes[:, b, t]) + 1000 * t`` (the other half of ``reference_waveform``)."""
+    sum(codes[:, b, t]) + 1000 * t (the other half of reference_waveform)."""
 
     def __init__(self) -> None:
         self.calls = 0

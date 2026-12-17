@@ -919,7 +919,7 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
 
-        # Note (wenyao): the client reads ``from_stage`` off the completion.
+        # Note (wenyao): the client reads from_stage off the completion.
         # Observability emits above keep the instance name.
         from_stage = self.replica_topology.logical_name(msg.from_stage)
         if from_stage != msg.from_stage:
@@ -1074,7 +1074,7 @@ class Coordinator(SessionGraphRunner):
             },
         )
         # Note (wenyao): normalize both fields -- the client falls back to
-        # ``stage_name or from_stage``. Observability emits above keep the
+        # stage_name or from_stage. Observability emits above keep the
         # instance name.
         logical = self.replica_topology.logical_name(msg.from_stage)
         stage_name = (

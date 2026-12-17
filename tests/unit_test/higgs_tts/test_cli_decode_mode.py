@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Async decode is plain per-stage scheduler configuration.
 
-The dedicated ``--decode-mode`` flag is gone: the knobs live in the stage's
-``scheduler`` group like every other executor setting, so they are set with
-the same dotted spelling (``--tts_engine.factory.enable_async_decode``)
-or under the stage's ``stages:`` entry in YAML, and reach the factory only
+The dedicated --decode-mode flag is gone: the knobs live in the stage's
+scheduler group like every other executor setting, so they are set with
+the same dotted spelling (--tts_engine.factory.enable_async_decode)
+or under the stage's stages: entry in YAML, and reach the factory only
 if its signature accepts them. Higgs TTS defaults to async decode for
 throughput; these tests pin the values the schema refuses for the knobs.
 """
