@@ -340,49 +340,18 @@ mx::array Qwen3Decoder::BatchLayer(const mx::array &x, int layer,
                                    const mx::array &offsets,
                                    const mx::array &mask) const {
   const std::string prefix = Name("layers." + std::to_string(layer));
-  const float eps = config_.rms_norm_eps;
-  const int batch = x.shape(0);
-  const int head_count = config_.num_attention_heads;
-  const int kv_head_count = config_.num_key_value_heads;
-  const int head_dim = config_.head_dim;
   const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
-  mx::array queries =
-      mx::reshape(checkpoint_.Linear(normed, prefix + ".self_attn.q_proj"),
-                  {batch, 1, head_count, head_dim});
-  mx::array keys =
-      mx::reshape(checkpoint_.Linear(normed, prefix + ".self_attn.k_proj"),
-                  {batch, 1, kv_head_count, head_dim});
-  if (config_.has_query_key_norm) {
-    queries = checkpoint_.RmsNorm(queries, prefix + ".self_attn.q_norm", eps);
-    keys = checkpoint_.RmsNorm(keys, prefix + ".self_attn.k_norm", eps);
-  } else {
-  }
-  const mx::array values =
-      mx::reshape(checkpoint_.Linear(normed, prefix + ".self_attn.v_proj"),
-                  {batch, 1, kv_head_count, head_dim});
-  queries = mx::fast::rope(mx::transpose(queries, {0, 2, 1, 3}), head_dim,
-                           config_.traditional_rope, config_.rope_theta, 1.0f,
-                           offsets);
-  keys = mx::fast::rope(mx::transpose(keys, {0, 2, 1, 3}), head_dim,
-                        config_.traditional_rope, config_.rope_theta, 1.0f,
-                        offsets);
-  auto [cached_keys, cached_values] =
-      cache.Append(keys, mx::transpose(values, {0, 2, 1, 3}));
+  // Each row rotates at its own position.
+  const auto rotated = [&](const mx::array &heads) {
+    return mx::fast::rope(heads, config_.head_dim, config_.traditional_rope,
+                          config_.rope_theta, 1.0f, offsets);
+  };
+  const auto [keys, values] = UnrotatedKeysValues(normed, prefix);
+  auto [cached_keys, cached_values] = cache.Append(rotated(keys), values);
   const mx::array attended = mx::fast::scaled_dot_product_attention(
-      queries, cached_keys, cached_values, AttentionScale(),
-      /*window_size=*/-1, "array", mask);
-  const mx::array hidden = mx::add(
-      x, checkpoint_.Linear(
-             mx::reshape(mx::transpose(attended, {0, 2, 1, 3}), {batch, 1, -1}),
-             prefix + ".self_attn.o_proj"));
-  const mx::array mlp_input =
-      ProjectionInput(hidden, prefix + ".post_attention_layernorm");
-  return mx::add(
-      hidden, checkpoint_.Linear(
-                  omni_common::Swiglu(
-                      checkpoint_.Linear(mlp_input, prefix + ".mlp.gate_proj"),
-                      checkpoint_.Linear(mlp_input, prefix + ".mlp.up_proj")),
-                  prefix + ".mlp.down_proj"));
+      rotated(Queries(normed, prefix)), cached_keys, cached_values,
+      AttentionScale(), /*window_size=*/-1, "array", mask);
+  return AttentionOutputAndMlp(x, attended, prefix);
 }
 
 void Qwen3Decoder::DecodeGreedyBatch(
