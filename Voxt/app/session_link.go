@@ -86,9 +86,10 @@ type sessionState struct {
 	// restores the chosen one's (session_slots.go, #4005). slotSeq is the
 	// last id given. emptyCard: the current session has no card and
 	// shows the empty one, until it is closed.
-	slot, slotSeq int
-	slots         []parkedSlot
-	emptyCard     bool
+	slot, slotSeq    int
+	clearingSessions bool
+	slots            []parkedSlot
+	emptyCard        bool
 	// slotPin: where a switch found the card window, kept for the next one.
 	slotPin *mygo.Rectangle
 	// renaming: session renameID's title is being typed on the session
@@ -135,6 +136,9 @@ type sessionState struct {
 
 // answerCard is the answer card's state (overlay_card.go draws it).
 type answerCard struct {
+	// A fallback result shown instead of pasting stays outside the session,
+	// even if the user changes the card preference while it is open.
+	temporary  bool
 	open       bool
 	id         string // the session whose result it shows
 	conv       string // the first session of its conversation (store.Entry.Conversation)

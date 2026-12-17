@@ -60,11 +60,23 @@ func TestCardlessTranslateCardStaysOutOfTheSession(t *testing.T) {
 func TestCardlessTranslateCardShowsNoSessionRow(t *testing.T) {
 	a := &app{slots: []parkedSlot{{id: 0, title: "earlier"}, {id: 1, title: "now"}}, slot: 1}
 	a.prefs.Features.SessionsOn = true
-	a.answer = answerCard{open: true, id: "tr", conv: "tr", kind: store.KindTranslate, text: "早上好"}
+	a.openAnswer(session.Snapshot{ID: "tr", Kind: store.KindTranslate, Result: "早上好", State: session.Done, Card: true})
+	a.prefs.Features.Translate.ShowCard = true
 	if got := a.sessionCardProjectionInput().Sessions; len(got) != 0 {
 		t.Errorf("the Translate card shows the session row %+v", got)
 	}
-	a.answer.kind = store.KindRewrite
+	a.closeAnswer()
+	if a.slots[1].conv != "" {
+		t.Fatal("closing a temporary translation made it restorable in the session")
+	}
+	a.prefs.Features.Translate.ShowCard = false
+	a.emptyCard = true
+	a.sess = session.Snapshot{Kind: store.KindTranslate, State: session.Done}
+	if got := a.sessionCardProjectionInput().Sessions; len(got) != 2 {
+		t.Errorf("empty session inherited the temporary card's hidden row: %+v", got)
+	}
+	a.emptyCard = false
+	a.openAnswer(session.Snapshot{ID: "rw", Kind: store.KindRewrite, State: session.Done, Card: true})
 	if got := a.sessionCardProjectionInput().Sessions; len(got) != 2 {
 		t.Errorf("the Rewrite card shows %d sessions, want 2", len(got))
 	}

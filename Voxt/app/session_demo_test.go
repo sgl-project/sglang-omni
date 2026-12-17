@@ -114,8 +114,8 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 				t.Fatal("close did not hide the local card")
 			}
 		}},
-		{name: "session row", fixture: "en/card-short", setup: sessionDemoRow, methods: []string{"switchSession", "newSession", "deleteSession"},
-			steps: steps("Session 2", "New session", "Delete session 1"), want: []string{"switchSession 7", "newSession", "deleteSession 3"}},
+		{name: "session row", fixture: "en/card-short", setup: sessionDemoRow, methods: []string{"switchSession", "newSession", "deleteSession", "askClearSessions"},
+			steps: steps("Session 2", "New session", "Delete session 1", "Clear all sessions…"), want: []string{"switchSession 7", "newSession", "deleteSession 3", "askClearSessions"}},
 		{name: "only session", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
 			host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Current: true}}
 		}, methods: []string{"deleteSession"}, steps: steps("Delete session 1"), want: []string{"deleteSession 3"}}, // the only session closes too
@@ -128,6 +128,9 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			// The current session came into view, which put the first out of it.
 			frames(tester)
+			if clear, ok := tester.Find("Clear all sessions…"); !ok || clear.W == 0 {
+				t.Fatal("the clear button scrolled out of reach")
+			}
 			now, ok := tester.Find("20 New session")
 			first, _ := tester.Find("1 First")
 			if !ok || now.W == 0 || first.W != 0 {

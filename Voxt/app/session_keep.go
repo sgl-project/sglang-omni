@@ -56,7 +56,7 @@ func (a *app) keepSessions() {
 			answer, under := p.answer, p.under
 			if p.id == a.slot && (a.answer.open || !answer.open) {
 				answer, under = a.answer, a.under
-				if answer.open && !a.inSession(answer.kind) {
+				if answer.open && answer.temporary {
 					answer, under = under, answerCard{} // a card outside the sessions: the one under it is the session's
 				}
 			}
@@ -187,9 +187,8 @@ func (a *app) showSession(id int) {
 	a.overlaySync()
 }
 
-// endSessions is Clear history's part here: the other sessions' cards
-// are history too, so only the current session stays, untitled, with
-// the card on screen as before.
+// endSessions keeps only the current slot, untitled. Clear history leaves
+// its card on screen. Clear all sessions starts with a fresh slot.
 func (a *app) endSessions() {
 	if a.bgID != "" && a.bgSlot != a.slot && a.mgr != nil {
 		a.mgr.Cancel(a.bgID)

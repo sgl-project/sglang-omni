@@ -24,7 +24,8 @@ import (
 // why it failed), what it worked on, a Rewrite conversation's turns.
 func (a *app) openAnswer(s session.Snapshot) {
 	card := answerCard{
-		open: true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target,
+		temporary: !a.inSession(s.Kind),
+		open:      true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target,
 		highlights: s.Highlights, input: session.TextInput{Raw: s.Raw, Selection: s.Selection, Typed: s.Typed}, lang: s.TargetLanguage, llmID: s.LLM.ID,
 		why: uitext.WhyInCard(s.Delivery, s.Selection != "", s.Target.Name), attach: s.ImageHint,
 	}
@@ -263,7 +264,7 @@ func (a *app) closeAnswer() {
 	if a.cardSessionLive() || a.writingAnswer() || a.bgVisible() && a.bgSess.State.Live() {
 		a.cancelCardSession()
 	}
-	if i := a.slotIndex(a.slot); i >= 0 && a.answer.conv != "" {
+	if i := a.slotIndex(a.slot); i >= 0 && !a.answer.temporary && a.answer.conv != "" {
 		a.slots[i].conv = a.answer.conv
 	}
 	target := a.answer.target.PID

@@ -104,7 +104,7 @@ func TestSessionsSurviveRestart(t *testing.T) {
 		t.Fatalf("restored: current %d, %+v", a.slot, a.slots)
 	}
 	labels, items := menuLabels(a)
-	if got := strings.Join(labels, " | "); got != "Sessions | 1 Docs status* | 2 My haiku | New session | Rename session" {
+	if got := strings.Join(labels, " | "); got != "Sessions | 1 Docs status* | 2 My haiku | New session | Rename session | Clear all sessions…" {
 		t.Fatalf("menu: %q", got)
 	}
 	// The current session's card waits in it until it is asked for.
@@ -169,7 +169,7 @@ func TestCardlessTranslateCardIsNotKept(t *testing.T) {
 	a := twoSessions(t, t.TempDir())
 	own := a.answer
 	a.under = own
-	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	a.openAnswer(session.Snapshot{ID: "tr-1", Kind: store.KindTranslate, Result: "早上好", State: session.Done, Card: true})
 	a.keepSessions()
 	a.pump("the session's own card on disk", func() bool {
 		doc := savedDoc(t, a)
@@ -187,7 +187,7 @@ func TestCardlessTranslateCardDoesNotPark(t *testing.T) {
 	a := twoSessions(t, t.TempDir())
 	own := a.answer
 	a.under = own
-	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	a.openAnswer(session.Snapshot{ID: "tr-1", Kind: store.KindTranslate, Result: "早上好", State: session.Done, Card: true})
 	a.switchSession(1)
 	a.switchSession(0)
 	if !a.answer.open || a.answer.conv != own.conv || a.under.open {
@@ -340,7 +340,7 @@ func TestDeletedEntryUntitlesSession(t *testing.T) {
 		t.Fatal("the card on screen closed")
 	}
 	labels, _ := menuLabels(a)
-	if got := strings.Join(labels, " | "); got != "Sessions | 1 New session* | 2 My haiku | New session | Rename session" {
+	if got := strings.Join(labels, " | "); got != "Sessions | 1 New session* | 2 My haiku | New session | Rename session | Clear all sessions…" {
 		t.Fatalf("menu: %q", got)
 	}
 }

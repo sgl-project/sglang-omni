@@ -104,7 +104,7 @@ func (a *app) switchSlot(id int) {
 	}
 	if a.answer.open || !from.answer.open {
 		from.answer, from.under, from.followUp = a.answer, a.under, a.followUp
-		if from.answer.open && !a.inSession(from.answer.kind) {
+		if from.answer.open && from.answer.temporary {
 			from.answer, from.under = a.under, answerCard{} // a card outside the sessions stays behind: the one under it is the session's
 		}
 	}
@@ -292,9 +292,13 @@ func (a *app) sessionsMenu(act func(func()) func(*mygo.MenuItem, *mygo.Window)) 
 		label := strconv.Itoa(i+1) + " " + cmpOr(cmpOr(p.name, p.title), i18n.T("New session"))
 		items = append(items, &mygo.MenuItem{Label: label, Type: mygo.MenuItemCheckbox, Checked: id == a.slot, Click: act(func() { a.showSession(id) })})
 	}
-	return append(items,
+	items = append(items,
 		&mygo.MenuItem{Label: i18n.T("New session"), Click: act(a.newSession)},
 		&mygo.MenuItem{Label: i18n.T("Rename session"), Click: act(a.renameCurrentSession)})
+	if len(a.slots) > 1 {
+		items = append(items, &mygo.MenuItem{Label: i18n.T("Clear all sessions…"), Click: act(a.askClearSessions)})
+	}
+	return items
 }
 
 // sessionTitleMax is how many characters of a title the current

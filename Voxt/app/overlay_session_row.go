@@ -58,6 +58,9 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 			})
 		})
 		ui.Box(context).Height(1).Margin(sessionChipH/2, 0, 0, 0).Grow(1).MinWidth(0).Background(ovCardRule(context))
+		if len(chips) > 1 && sessionChipButton(context.Key("ov-sessions-clear"), i18n.T("Clear all sessions…"), icons.TrashBinMinimalistic) {
+			actions.askClearSessions()
+		}
 	})
 	return true
 }

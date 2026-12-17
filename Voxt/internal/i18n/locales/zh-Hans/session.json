@@ -1,5 +1,7 @@
 {
   "%d tokens": "%d 个 token",
+  "Clear all %d sessions?": "清空全部 %d 个会话？",
+  "Clear all sessions": "清空所有会话",
   "Copy (C)": "复制（C）",
   "Could not save the note, so the card shows it.": "笔记没能保存，内容显示在答案卡片里。",
   "Follow up by voice (%s). Text you select first goes with it.": "语音追问（%s）。先选中的文字会一起加进对话。",
@@ -30,5 +32,7 @@
   "Thinking: %s": "思考：%s",
   "Transcription": "转录结果",
   "Translate into %s": "翻译成%s",
+  "Unsent drafts will be lost. Saved history will be kept.": "未发送的草稿将丢失。已保存的历史记录会保留。",
+  "Wait for the current task to finish before clearing sessions.": "请等当前任务完成后再清空会话。",
   "Your ChatGPT plan has no usage left, so the recognised text was saved to Notes.": "ChatGPT 套餐的额度用完了，已把识别原文存到笔记。"
 }
