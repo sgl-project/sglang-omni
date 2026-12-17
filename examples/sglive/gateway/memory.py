@@ -1,11 +1,11 @@
-"""Bounded session memory: what the router and the executor are told about the session so far."""
+"""Bounded session memory: what the executor is told about the session so far, and the newest of it for the router."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
 
-# Events leave the recent window this many at a time, so the lines before it change once per batch, not on every event.
+# Note (Yanchuan Tang): events leave the recent window in batches so that the folded lines change once per batch and a server that caches the prompt prefix can reuse it in between.
 FOLD_EVENTS = 8
 FOLDED_TEXT_CHARACTERS = 200
 
@@ -45,12 +45,13 @@ class FoldedRequest:
         if self.kind is EventKind.DICTATION:
             return []
         elif self.interruption is not None and self.actions:
-            # The marker outlives a dropped outcome: without it an abandoned request would read as a live one.
+            # Note (Yanchuan Tang): the marker is never given up, because without it an abandoned request would read as a live one.
             return [f"  (interrupted: {self.interruption} after {actions})"]
         elif self.interruption is not None:
             return [EventKind.INTERRUPTION.value.format(self.interruption)]
-        elif not self.is_outcome_kept:
-            return []
+        elif self.result is not None and not self.is_outcome_kept:
+            # Note (Yanchuan Tang): with no line under it a finished request would read as one nobody answered.
+            return ["  you: done"]
         elif self.result is not None and self.actions:
             return [f"  you: {actions}, done {self.result}"]
         elif self.result is not None:
@@ -75,8 +76,6 @@ class SessionMemory:
             raise ValueError(
                 f"recent_events and budget_characters must be positive, got {recent_events} and {budget_characters}"
             )
-        else:
-            pass
         self.recent_events = recent_events
         self.budget_characters = budget_characters
         self.folded: list[FoldedRequest] = []
@@ -86,16 +85,12 @@ class SessionMemory:
     def record(self, kind: EventKind, text: str) -> None:
         if kind in (EventKind.INSTRUCTION, EventKind.DICTATION):
             self.request_number += 1
-        else:
-            pass
         self.events.append(
             Event(kind=kind, text=text, request_number=self.request_number)
         )
         if len(self.events) > self.recent_events + FOLD_EVENTS:
             while len(self.events) > self.recent_events:
                 self.fold(self.events.pop(0))
-        else:
-            pass
         while len("\n".join(self.lines())) > self.budget_characters:
             self.shrink()
 
@@ -107,7 +102,11 @@ class SessionMemory:
         dictated = [
             request for request in self.folded if request.kind is EventKind.DICTATION
         ]
-        with_outcome = [request for request in self.folded if request.outcome()]
+        detailed = [
+            request
+            for request in self.folded
+            if request.result is not None and request.is_outcome_kept
+        ]
         earlier = [
             request
             for request in self.folded
@@ -117,14 +116,14 @@ class SessionMemory:
             self.folded.remove(abandoned[0])
         elif dictated:
             self.folded.remove(dictated[0])
-        elif with_outcome:
-            with_outcome[0].is_outcome_kept = False
+        elif detailed:
+            detailed[0].is_outcome_kept = False
         elif len(self.events) > self.recent_events:
             self.fold(self.events.pop(0))
         elif earlier:
             self.folded.remove(earlier[0])
         elif self.events:
-            # Only the request in progress is left: its instruction outlives its own oldest action lines.
+            # Note (Yanchuan Tang): only the request in progress is left, and its instruction matters more than its own oldest action lines.
             self.fold(self.events.pop(0))
         else:
             self.folded.pop()
@@ -151,7 +150,7 @@ class SessionMemory:
             or newest.request_number != event.request_number
             or newest.kind is EventKind.DICTATION
         ):
-            # The typed text of a dictation repeats the dictation, and an event whose request is gone has nothing to join.
+            # Note (Yanchuan Tang): the typed text of a dictation repeats the dictation, and an event whose request was given up has nothing to join.
             pass
         elif event.kind is EventKind.ACTION:
             newest.actions += 1
@@ -168,4 +167,11 @@ class SessionMemory:
     def lines(self) -> list[str]:
         return [line for request in self.folded for line in request.lines()] + [
             event.kind.value.format(event.text) for event in self.events
+        ]
+
+    def recent_lines(self) -> list[str]:
+        """The newest events alone, for the routing call: every request waits for it, and its time follows the prompt size."""
+        return [
+            event.kind.value.format(event.text)
+            for event in self.events[-self.recent_events :]
         ]

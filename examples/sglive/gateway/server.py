@@ -342,7 +342,7 @@ class Gateway:
                 EXECUTOR_URL,
                 EXECUTOR_MODEL,
                 text,
-                self.session_lines(),
+                self.memory.recent_lines(),
                 await self.tabs.describe(),
                 VOCABULARY,
             )
@@ -748,3 +748,6 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.memory.reset()
             await gateway.close_front()
             gateway.desktop_connected = False
+        elif not gateway.clients:
+            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
+            gateway.memory.reset()

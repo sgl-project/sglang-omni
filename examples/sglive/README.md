@@ -45,7 +45,7 @@ Environment:
 * Set `DESKTOP=1` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
 * `ASR_BASE_URL`, `ASR_MODEL`, `FRONT_WS` (off by default), `START_URL`, `VOCABULARY` (names the recognizer tends to
   mangle), `HEADED=1` to watch the browser window, `DUMP_DIR` to keep screenshots and the action log.
-* `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events the router and the executor read word for word, and the size limit of the whole session context. A larger limit keeps more of a long session and makes every routing call slower; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
+* `MEMORY_RECENT_EVENTS` (16) and `MEMORY_BUDGET_CHARACTERS` (2000): how many of the newest session events are kept word for word, which is all the router reads, and the size limit of the whole session context that the executor reads. A larger limit keeps more of a long session in view and makes the executor's prompt longer; see the session memory section of [docs/RESULTS.md](docs/RESULTS.md).
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server).
@@ -84,7 +84,7 @@ To run checks without model services, install `pytest` and run `python -m pytest
   request included, and continues from the current screen.
 * **Executor** (`gateway/executor.py`): screenshot → a few action lines per call, each run as soon as it is complete.
   Card games with number keys get a whole turn per call.
-* **Session memory** (`gateway/memory.py`): what the router and the executor are told about the session so far. The newest events stay word for word. An older request folds to its instruction and one line for its outcome, and consecutive dictation folds to one line. Over the size limit the memory gives up interrupted requests first, then dictation, then outcomes, and the oldest instructions last. No model is called for this.
+* **Session memory** (`gateway/memory.py`): what was said and done in the session so far. The newest events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction and one line for its outcome, and consecutive dictation folds to one line. Over the size limit the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
 * **Emergency stop**: the STOP button, Esc, a physical key or click on the desktop, or saying "停" / "等等" / "stop".
 * **Confirmation** pauses actions recognized as send, submit, delete or pay. The browser mode also accepts a button click.
 * **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `DESKTOP=1`

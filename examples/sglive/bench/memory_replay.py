@@ -1,6 +1,6 @@
-"""Replays synthetic sessions through the plain 16-line log tail and the session memory and compares what each keeps.
+"""Replays synthetic sessions through the plain log tail, at 16 lines and at the size of the session memory, and through the session memory, and compares what each keeps.
 
-A session is a seeded stream of the events the gateway logs: screen tasks of 1 to 20 actions that finish or are interrupted, single key presses, and dictation runs. Before every request the context is built as the router would get it. No model is called. Usage: python -m bench.memory_replay [SESSIONS] [REQUESTS_PER_SESSION]
+A session is a seeded stream of the events the gateway logs: screen tasks of 1 to 20 actions that finish or are interrupted, single key presses, and dictation runs. Before every request the context is built as the executor would get it. No model is called. Usage: python -m bench.memory_replay [SESSIONS] [REQUESTS_PER_SESSION]
 """
 
 import random
@@ -32,6 +32,25 @@ class PlainTail:
 
     def lines(self) -> list[str]:
         return self.log[-TAIL_LINES:]
+
+
+class ClippedTail(PlainTail):
+    """The same raw lines at the size of the session memory: as many of the newest as fit in a character limit."""
+
+    def __init__(self, *, budget_characters: int) -> None:
+        super().__init__()
+        self.budget_characters = budget_characters
+
+    def lines(self) -> list[str]:
+        kept: list[str] = []
+        size = -1
+        for line in reversed(self.log):
+            size += len(line) + 1
+            if size > self.budget_characters:
+                break
+            else:
+                kept.append(line)
+        return kept[::-1]
 
 
 @dataclass
@@ -136,16 +155,21 @@ def report(name: str, tally: Tally) -> str:
 
 def main(sessions: str = "200", requests: str = "60") -> None:
     strategies: list[tuple[str, PlainTail | SessionMemory]] = [
-        ("plain tail, 16 lines", PlainTail()),
-        (
-            "session memory, 4000 chars",
-            SessionMemory(recent_events=TAIL_LINES, budget_characters=4000),
-        ),
-        (
-            "session memory, 2000 chars",
-            SessionMemory(recent_events=TAIL_LINES, budget_characters=2000),
-        ),
+        ("plain tail, 16 lines", PlainTail())
     ]
+    for budget_characters in (2000, 4000):
+        strategies += [
+            (
+                f"plain tail, {budget_characters} chars",
+                ClippedTail(budget_characters=budget_characters),
+            ),
+            (
+                f"session memory, {budget_characters} chars",
+                SessionMemory(
+                    recent_events=TAIL_LINES, budget_characters=budget_characters
+                ),
+            ),
+        ]
     print(
         f"{sessions} sessions x {requests} requests. Retention: share of earlier uninterrupted instructions still in "
         "the context, overall and by how many requests back (1-5, 6-20, 21+). Size in characters. Times in microseconds."

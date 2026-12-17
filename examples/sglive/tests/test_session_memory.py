@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from bench.memory_replay import ClippedTail
 from gateway import server
 from gateway.executor import Executor, Tabs
 from gateway.memory import FOLD_EVENTS, EventKind, SessionMemory
@@ -73,8 +74,11 @@ def test_recent_events_read_exactly_as_the_plain_log_did(seed: int) -> None:
     """The newest 16 events keep the wording the router prompt was written against, at every length of history."""
     history = random_history(seed, requests=12)
     for length in range(len(history) + 1):
-        lines = replay(history[:length], budget_characters=100_000).lines()
+        memory = replay(history[:length], budget_characters=100_000)
+        lines = memory.lines()
         expected_tail = raw_lines(history[:length])[-16:]
+        # The router reads exactly what the 16-line log tail gave it.
+        assert memory.recent_lines() == expected_tail
         if length <= 16:
             assert lines == expected_tail
         else:
@@ -242,6 +246,31 @@ def test_a_tighter_budget_drops_stale_and_minor_history_before_instructions() ->
     assert len(survivors) == len(markers) + 1
 
 
+def test_a_finished_request_still_reads_as_done_after_its_outcome_is_dropped() -> None:
+    """A bare instruction line would read as a request nobody answered, so the size limit takes the detail and leaves a mark."""
+    history: History = [
+        (EventKind.INSTRUCTION, "sort the list by price"),
+        (EventKind.ACTION, "click 1 1 Sort"),
+        (EventKind.RESULT, "the list is sorted"),
+        (EventKind.INSTRUCTION, "what is on the page"),
+        (EventKind.INSTRUCTION, "newest request"),
+        *[(EventKind.ACTION, f"click {step} 0 Field") for step in range(40)],
+    ]
+    memory = replay(history, budget_characters=100_000)
+    assert memory.lines()[:3] == [
+        'User: "sort the list by price"',
+        "  you: 1 action, done the list is sorted",
+        'User: "what is on the page"',
+    ]
+    memory.budget_characters = len("\n".join(memory.lines()))
+    memory.record(EventKind.ACTION, "click 40 0 Field")
+    assert memory.lines()[:3] == [
+        'User: "sort the list by price"',
+        "  you: done",
+        'User: "what is on the page"',
+    ]
+
+
 def test_typed_text_of_a_dropped_dictation_is_not_counted_for_the_request_before_it() -> (
     None
 ):
@@ -291,10 +320,50 @@ def test_a_budget_that_can_hold_nothing_is_rejected() -> None:
         SessionMemory(recent_events=16, budget_characters=0)
 
 
-def test_router_and_executor_are_given_the_session_memory(
+def test_the_clipped_tail_baseline_is_the_newest_raw_lines_that_fit() -> None:
+    """The replay compares the session memory with the plain log at the same size, so the baseline must fill that size and not pass it."""
+    history = random_history(0, requests=6)
+    baseline = ClippedTail(budget_characters=200)
+    for kind, text in history:
+        baseline.record(kind, text)
+    lines = baseline.lines()
+    everything = raw_lines(history)
+    assert lines == everything[-len(lines) :]
+    one_more_line = everything[-len(lines) - 1 :]
+    assert len("\n".join(lines)) <= 200 < len("\n".join(one_more_line))
+
+
+def test_the_memory_is_cleared_when_the_last_client_disconnects(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A request older than the recent events reaches both model calls of the next request."""
+    """The browser session outlives its clients: what one visitor said must not reach the prompts of the next."""
+    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(server, "FRONT_WS", "")
+
+    async def run() -> tuple[list[str], list[str]]:
+        gateway = Gateway()
+        monkeypatch.setattr(server, "gateway", gateway)
+        gateway.memory.record(EventKind.INSTRUCTION, "my email is ada@example.com")
+        staying, leaving, last = AsyncMock(), AsyncMock(), AsyncMock()
+        leaving.receive.side_effect = [{"type": "websocket.disconnect"}]
+        last.receive.side_effect = [{"type": "websocket.disconnect"}]
+        gateway.clients.add(staying)
+        await server.client_socket(leaving)
+        while_one_remains = gateway.memory.lines()
+        gateway.clients.discard(staying)
+        await server.client_socket(last)
+        await gateway.http.aclose()
+        return while_one_remains, gateway.memory.lines()
+
+    while_one_remains, after_the_last = asyncio.run(run())
+    assert while_one_remains == ['User: "my email is ada@example.com"']
+    assert after_the_last == []
+
+
+def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A request older than the recent events reaches the executor; the routing call, which every request waits for, stays as small as before."""
     route = AsyncMock(return_value={"action": "look"})
     execute = AsyncMock(return_value=None)
     monkeypatch.setattr(server, "route_request", route)
@@ -314,7 +383,12 @@ def test_router_and_executor_are_given_the_session_memory(
 
     gateway = asyncio.run(run())
     earlier_request = 'User: "my email is ada@example.com"'
-    assert earlier_request in route.await_args.args[4]
-    assert earlier_request in execute.await_args.args[0]
+    assert route.await_args.args[4] == [
+        f"  you: click {step} 0 Field" for step in range(14, 30)
+    ]
+    session_context = execute.await_args.args[0].split("Session so far:\n")[1]
+    assert session_context.startswith(earlier_request)
     assert gateway.memory.lines()[-1] == 'User: "fill the signup form"'
-    assert len(gateway.samples["context_characters"]) == 2
+    assert gateway.samples["context_characters"] == [
+        len("\n".join(gateway.memory.lines()[:-1]))
+    ]
