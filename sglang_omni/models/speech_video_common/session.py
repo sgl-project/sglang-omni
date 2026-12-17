@@ -178,10 +178,11 @@ class SessionSettings:
 
 @dataclass(frozen=True, kw_only=True)
 class ChunkInput:
-    """What one chunk renders from; listen is None for a renderer whose geometry does not listen."""
+    """What one chunk renders from."""
 
     state: RendererState
     speech: np.ndarray
+    # note (ratish): The listen_samples of the user's audio that end a render lead before the chunk, or the chunk's own window of it beside a full-duplex model; None for a renderer whose geometry does not listen.
     listen: np.ndarray | None
 
 
