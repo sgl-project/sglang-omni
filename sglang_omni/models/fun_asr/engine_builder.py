@@ -162,8 +162,9 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             # SGLang picks its fused kernels by its own platform, which SGLANG_OMNI_PLATFORM_SPEC does not change.
             raise ValueError(
                 f"{self.model_name} requires both SGLang-Omni and SGLang to select CPU. "
-                "Set SGLANG_USE_CPU_ENGINE=1 before launching, and unset "
-                "SGLANG_OMNI_PLATFORM_SPEC if it selects a non-CPU platform."
+                "Set SGLANG_USE_CPU_ENGINE=1 before launching, unset SGLANG_PLATFORM "
+                "and SGLANG_OMNI_PLATFORM_SPEC if they select a non-CPU platform, and "
+                "set SGLANG_PLUGINS to exclude any non-CPU platform plugin."
             )
         elif self.uses_cpu():
             page_size = overrides.get("page_size")
