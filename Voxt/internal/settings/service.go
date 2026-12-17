@@ -182,6 +182,7 @@ func normalize(s Settings) Settings {
 		}
 	}
 	ap.Scale = best
+	ap.Font = NormalizeFont(ap.Font)
 	if !slices.Contains(OpeningLengths, ap.OpeningMillis) {
 		ap.OpeningMillis = DefaultOpeningMillis
 	}

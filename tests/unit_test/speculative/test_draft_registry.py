@@ -706,15 +706,24 @@ def test_serve_gives_the_default_draft_only_to_a_stage_under_its_algorithm(
 
 
 @pytest.mark.parametrize(
-    ("config_cls", "extra_args", "serves_draft"),
+    ("config_cls", "extra_args", "served_algorithm"),
     [
-        ("MiniCPMOSpeechPipelineConfig", [], True),
-        ("MiniCPMOPipelineConfig", [], True),
-        ("MiniCPMODuplexPipelineConfig", ["--enable-realtime"], False),
+        ("MiniCPMOSpeechPipelineConfig", [], "DSPARK"),
+        ("MiniCPMOPipelineConfig", [], "DSPARK"),
+        ("MiniCPMODuplexPipelineConfig", ["--enable-realtime"], None),
+        (
+            "MiniCPMODuplexPipelineConfig",
+            [
+                "--enable-realtime",
+                "--thinker.engine.disable_speculative_decoding",
+                "false",
+            ],
+            "SILENCE_HYPOTHESIS",
+        ),
         (
             "MiniCPMOPipelineConfig",
             ["--thinker.engine.enable_mixed_chunk", "true"],
-            False,
+            None,
         ),
     ],
 )
@@ -723,9 +732,9 @@ def test_serve_gives_minicpm_o_its_default_draft_except_on_the_duplex_thinker(
     tmp_path: Path,
     config_cls: str,
     extra_args: list[str],
-    serves_draft: bool,
+    served_algorithm: str | None,
 ) -> None:
-    """The duplex thinker's engine builder refuses a draft, and a draft refuses mixed-chunk prefill."""
+    """The duplex thinker serves only its own draft, even with speculative decoding on, and a draft refuses mixed-chunk prefill."""
     monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
     (draft,) = [
         draft
@@ -745,10 +754,12 @@ def test_serve_gives_minicpm_o_its_default_draft_except_on_the_duplex_thinker(
     assert result.exit_code == 0, result.output
     (launched,) = launch_server.call_args.args
     engine_keys = engine_draft_keys(launched.stage_named("thinker").engine)
-    if serves_draft:
+    if served_algorithm == draft.algorithm:
         assert engine_keys == registered_keys(draft)
-    else:
+    elif served_algorithm is None:
         assert engine_keys == {}
+    else:
+        assert engine_keys == {"speculative_algorithm": served_algorithm}
 
 
 @pytest.mark.parametrize(

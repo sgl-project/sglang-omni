@@ -42,7 +42,7 @@ def stage_gpu_set(
 ) -> set[int]:
     """Return GPUs declared for a stage at the configuration boundary.
 
-    ``replica_devices`` overrides stage placement, including every replica.
+    replica_devices overrides stage placement, including every replica.
     """
     process = processes.get(stage_process_name(stage))
     if process is not None:
@@ -359,10 +359,10 @@ class MingOmniSpeechPipelineConfig(MingOmniBasePipelineConfig):
 class MingOmniStreamingSpeechPipelineConfig(MingOmniBasePipelineConfig):
     """8-stage streaming-TTS speech pipeline.
 
-    Adds a ``segmenter`` stage between ``thinker`` and ``talker_stream``
+    Adds a segmenter stage between thinker and talker_stream
     that converts incremental thinker text deltas into speakable segments.
-    The thinker fans out final payloads to ``decode`` and ``segmenter``,
-    and streams per-token deltas to ``segmenter`` via stream_to. The
+    The thinker fans out final payloads to decode and segmenter,
+    and streams per-token deltas to segmenter via stream_to. The
     streaming talker emits audio chunks to the coordinator (terminal).
     """
 

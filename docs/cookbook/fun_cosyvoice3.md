@@ -108,9 +108,31 @@ The native server differs from the CUDA server in that:
 - Started with `--model-name`, it returns 404 for any other `model`; without that flag, `model` is ignored, as on CUDA.
 - Errors are `{"detail": "..."}`. Requests run one at a time and `--max-queued-requests` (default 2) more wait; the rest get 503. A request not finished `--request-timeout-s` (default 600) seconds after it arrives is cancelled with 504, or its stream ends early, and so is one whose client disconnects. A request body over 32 MiB returns 413.
 
+The speech tokenizer's 968 MB of weights are loaded only to encode a reference that is not among the last 16 encoded, and freed after it, so a server that clones no new voice does not hold them. On an Apple M5 Max (128 GB, macOS 27.2, MLX 0.32.5), this lowers the server's idle footprint from 2.33 GB to 1.36 GB and its peak over a mixed sequence of eight requests from 2.90 GB to 2.50 GB, with identical output. A new reference adds about 30 ms to the first audio (about 70 ms when the tokenizer's file is no longer in the page cache), and a repeated one saves about 25 ms. On an Apple M4 MacBook Air (32 GB), a new reference adds about 40 ms, or 0.3 s when the file is no longer in the page cache, and a repeated one saves about 50 ms.
+
 Measured on an Apple M5 (24 GB, macOS 26.3.1), warm, over 8 utterances (76 s of audio): 0.2 s load, real-time factor 0.33, about 2.4 GB peak MLX memory (3.2 GB with a reference). With the same speech tokens, the legacy Python MLX implementation from [#1964](https://github.com/sgl-project/sglang-omni/pull/1964) takes RTF 0.36 on the same MLX build. Transcribed back with Qwen3-ASR-1.7B-8bit, 16 English corpus sentences give 0.62% WER and 16 Chinese ones 0.97% CER. Against the official ONNX front end, the native one gives identical reference speech tokens on 20 of 20 corpus clips (speaker embedding cosine 0.99999, prompt mel within 7e-4), and with the same seed identical cloned speech tokens; cloned output transcribes at 1.03% WER (English) and 5.83% CER (Chinese, mostly digits and Latin names), the same with either front end. Mac CI checks seven seeded requests' speech tokens (English, Chinese, Chinese with instructions, a `max_new_tokens` cap, the default length limit, an English clone and a cross-lingual clone) against `sglang_omni_mlx/native/ci/model_golden/fun-cosyvoice3-0.5b-2512.json`, and on every chip the mel of two of them vocoded from the recorded tokens, within a tolerance.
 
 For Intel GPUs, follow the [Fun-CosyVoice3 XPU recipe](../other_platforms/installation_xpu.md#fun-cosyvoice3-text-to-speech-single-xpu). On Intel XPU the stage also serves its DSpark draft by default; see [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts).
+
+## Intel CPU
+
+On Intel Xeon CPUs, install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md). The CPU requirements manifest has no `fun-cosyvoice3` extra and omits some core dependencies it imports, so install them directly, then install SoX and clone CosyVoice with its Matcha-TTS submodule as in [Prerequisites](#prerequisites):
+
+```bash
+uv pip install conformer==0.3.2 HyperPyYAML==1.2.3 pyworld==0.3.4 "setuptools<80" \
+  wetext==0.0.4 inflect==7.3.1 gdown==5.1.0 wget==3.2 lightning==2.6.5 matplotlib hydra-core x-transformers diffusers==0.37.0 openai-whisper==20250625
+```
+
+Serve with the CPU engine and the DiT eager:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --vocoder.factory.enable_dit_torch_compile false \
+  --port 8000
+```
+
+On CPU the `tts_engine` decodes without graphs or the DSpark draft, and the vocoder runs the padded DiT without Flow graphs or the prefix cache. The compiled DiT also serves correctly on CPU, but its warmup makes the server take about twice as long to start with no measured latency gain, so the command above turns it off. It has been validated on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0.
 
 ## Ascend NPU
 
@@ -441,7 +463,7 @@ With SpeechSpec's draft, LLM speech-token throughput without the vocoder (Seed-T
 
 With SpeechSpec's benchmark sampling (`temperature 0.8`, `top_p 0.95`, `top_k 15`, `repetition_penalty 1.1`), the speedups are 1.64x, 1.61x, 1.57x and 1.42x.
 
-End-to-end streaming on the same GPU (`benchmark_tts_seedtts --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
+End-to-end streaming on the same GPU (`python -m benchmarks run tts/seedtts-zh --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
 
 | Concurrency | Throughput | RTF mean | TTFC mean | WER (Qwen3-ASR) |
 |---|---|---|---|---|
@@ -599,14 +621,14 @@ Sampling is repetition-aware, as in upstream CosyVoice: a sampled speech token t
 Measure causal streaming with Seed-TTS-Eval against a running server:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
+python -m benchmarks run tts/seedtts-en \
   --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
-  --port 8000 --lang en --max-concurrency 16 \
-  --use-existing-server --generate-only --stream \
+  --concurrency 16 \
+  --stream \
   --output-dir results/fun_cosyvoice3_en
 ```
 
-Use `--lang zh --no-ref-text` for the Chinese cross-lingual split. See
+Use `tts/seedtts-zh --no-ref-text` for the Chinese cross-lingual split. See
 `benchmarks/README.md` for the full workflow.
 
 ## Model Architecture

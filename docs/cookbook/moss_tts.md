@@ -268,23 +268,23 @@ Limitations:
 ## Benchmarking
 
 MOSS-TTS clones from each prompt (`--ref-format references`) and estimates a per-sample duration
-with `--token-count auto`. Run at `--max-concurrency 8`; higher concurrency regresses WER.
+with `--token-count auto`. Run at `--concurrency 8`; higher concurrency regresses WER.
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
-  --model OpenMOSS-Team/MOSS-TTS-v1.5 --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+  --model OpenMOSS-Team/MOSS-TTS-v1.5 \
   --ref-format references --token-count auto \
-  --output-dir results/moss_tts_en --lang en --max-concurrency 8
+  --output-dir results/moss_tts_en --concurrency 8
+python -m benchmarks score results/moss_tts_en --metrics wer
 ```
 
-Use `--lang zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
+Use `tts/seedtts-zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
 
 ## Benchmark Results
 
 Seed-TTS-Eval full set (EN = 1088, ZH = 2020) on 1× H200, concurrency 8, `--token-count auto`.
 WER is scored with HF Whisper-large-v3 (EN) / FunASR paraformer-zh (ZH). These are the reference
-numbers tabulated in `benchmarks/eval/benchmark_tts_seedtts.py` (source: PR #609) — reproducible
+numbers from PR #609 — reproducible
 references, not CI thresholds.
 
 | Lang | WER (corpus) | WER (excl. >50%) | Latency mean / p95 (s) | RTF mean | Throughput (qps) |
@@ -303,7 +303,7 @@ Ascend measurements and validation conditions are recorded in [PR #2278](https:/
 - **NPU throughput.** The earlier throughput regression remains tracked in [#3296](https://github.com/sgl-project/sglang-omni/issues/3296).
 - **Voice cloning depends on the reference.** Omit the reference for non-cloned speech; provide
   the transcript (`text` / `ref_text`) for the best speaker similarity when cloning.
-- **Concurrency vs. WER.** Quality is best around `--max-concurrency 8`; higher concurrency
+- **Concurrency vs. WER.** Quality is best around `--concurrency 8`; higher concurrency
   regresses WER.
 - **Rare runaway generation.** A small fraction of utterances can loop and generate up to
   `max_new_tokens`; setting a `token_count` (or lowering `max_new_tokens`) bounds the output.

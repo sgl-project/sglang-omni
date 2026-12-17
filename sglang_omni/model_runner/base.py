@@ -142,16 +142,16 @@ class PendingStep:
     """One decode step launched on the GPU but not yet consumed on the host.
 
     Async-decode (one-step lookahead) bookkeeping: a launched step has its
-    forward + on-GPU sample + collect enqueued and ``event`` recorded right
-    after, so ``event.query()`` true means the launched step's GPU work is
-    published. ``launch_buf`` is whatever ``post_decode_launch`` returns for
+    forward + on-GPU sample + collect enqueued and event recorded right
+    after, so event.query() true means the launched step's GPU work is
+    published. launch_buf is whatever post_decode_launch returns for
     resolve to consume: a device-side correctness snapshot of the published ids
     (MOSS-TTS-Local, no host copy), or a pinned host staging buffer an async host
     copy filled (Higgs); only the latter provides host-D2H overlap.
-    ``execute_resolve`` later waits on ``event`` and reads ``launch_buf``.
+    execute_resolve later waits on event and reads launch_buf.
 
-    Invariant: at most one ``_PendingStep`` is live at a time (see
-    ``ModelRunner._pending``). When the launch uses host staging it is pinned
+    Invariant: at most one _PendingStep is live at a time (see
+    ModelRunner._pending). When the launch uses host staging it is pinned
     and ping-ponged between two buffers so resolve(N) reads one while
     launch(N+1) writes the other (design.md section 1.4).
     """
@@ -218,7 +218,7 @@ class ModelRunner(Generic[RequestDataInput]):
         self.model = tp_worker.model_runner.model
         self.execution_bridge: SGLangExecutionBridge | None = None
 
-        # Async decode (one-step lookahead). Inert unless ``_async_enabled`` is set.
+        # Async decode (one-step lookahead). Inert unless _async_enabled is set.
         self.async_enabled: bool = False
         self.staging_slot: int = 0
         self.host_staging_buffers: list[torch.Tensor] = []
@@ -291,7 +291,7 @@ class ModelRunner(Generic[RequestDataInput]):
     ) -> torch.Tensor:
         """Return one of two pinned host buffers, alternating slot each call.
 
-        ``realloc_on_grow`` reallocates (and resets the slot) when the request
+        realloc_on_grow reallocates (and resets the slot) when the request
         outgrows the buffer or changes dtype; otherwise the pair is allocated
         once on first use with the given fixed shape.
         """
@@ -429,10 +429,10 @@ class ModelRunner(Generic[RequestDataInput]):
     def next_host_staging(
         self, shape: tuple[int, ...] | torch.Size, dtype: torch.dtype
     ) -> torch.Tensor:
-        """Return a pinned host staging buffer covering ``shape``/``dtype``,
+        """Return a pinned host staging buffer covering shape/dtype,
         ping-ponging between two buffers on each call. Runners that stage the
         collect to host use this: Higgs passes its fixed CG staging shape, the
-        base plain-LM launch passes the step's ``(batch_size,)`` ids shape.
+        base plain-LM launch passes the step's (batch_size,) ids shape.
         Device-snapshot runners (MOSS-TTS-Local) never do.
 
         Two buffers are required: resolve(N) reads one on the host while
@@ -457,8 +457,8 @@ class ModelRunner(Generic[RequestDataInput]):
 
         Used when async decode is disabled. Behavior is byte-identical to the
         pre-async implementation: it is a pure extraction over the same shared
-        sub-steps (``_build_forward_batch`` / ``_prepare_and_forward`` /
-        ``_finalize``) that ``execute_launch`` + ``execute_resolve`` also use,
+        sub-steps (_build_forward_batch / _prepare_and_forward /
+        _finalize) that execute_launch + execute_resolve also use,
         in the same order. Async decode splits this at the post-decode boundary.
         """
         schedule_batch = scheduler_output.batch_data
@@ -521,17 +521,17 @@ class ModelRunner(Generic[RequestDataInput]):
 
     def execute_launch(self, scheduler_output: SchedulerOutput) -> "PendingStep | None":
         """Enqueue a decode or supported whole-prompt prefill step, call
-        ``post_decode_launch`` to publish a model-specific resolve payload
+        post_decode_launch to publish a model-specific resolve payload
         (returned as launch_buf), and record a device event right after
-        publication. Does NOT wait on the GPU. ``launch_buf``
+        publication. Does NOT wait on the GPU. launch_buf
         is a device-side correctness snapshot (MOSS-TTS-Local) or pinned host
         staging (Higgs); only the latter overlaps a host copy with the next
-        forward, and ``event.query()`` proves the launched step's GPU work is
+        forward, and event.query() proves the launched step's GPU work is
         done, not that any host overlap happened.
 
-        Returns the ``_PendingStep`` handle (or None if there was no batch).
-        The CALLER owns the handle and passes it to ``execute_resolve`` later.
-        Ownership lives with the caller (not on ``self``) because launch-first
+        Returns the _PendingStep handle (or None if there was no batch).
+        The CALLER owns the handle and passes it to execute_resolve later.
+        Ownership lives with the caller (not on self) because launch-first
         scheduling has two steps momentarily in flight: the just-launched step
         N and the not-yet-resolved step N-1.
         """
@@ -598,11 +598,11 @@ class ModelRunner(Generic[RequestDataInput]):
         self, pending: "PendingStep | None"
     ) -> ModelRunnerOutput | None:
         """Consume a launched decode step: wait on its event (non-blocking
-        ``query()``, else ``synchronize()``), read its ``launch_buf`` (a device
+        query(), else synchronize()), read its launch_buf (a device
         snapshot or pinned host staging) and run the per-request collect loop
-        (``post_decode_resolve``), then
-        finalize sampling/output. Returns that step's ``ModelRunnerOutput``,
-        or None if ``pending`` is None (first iteration / after a drain).
+        (post_decode_resolve), then
+        finalize sampling/output. Returns that step's ModelRunnerOutput,
+        or None if pending is None (first iteration / after a drain).
         """
         if pending is None:
             return None
@@ -639,7 +639,7 @@ class ModelRunner(Generic[RequestDataInput]):
         self, scheduler_output: SchedulerOutput
     ) -> tuple[ForwardBatch | None, ScheduleBatch, bool] | None:
         """Build the ForwardBatch + capture-hidden mode. Returns
-        ``(forward_batch, schedule_batch, is_prefill)``, or
+        (forward_batch, schedule_batch, is_prefill), or
         None when there is no batch to run."""
         from sglang.srt.model_executor.forward_batch_info import (
             CaptureHiddenMode,
@@ -693,7 +693,7 @@ class ModelRunner(Generic[RequestDataInput]):
         is_lookahead: bool = False,
     ) -> GenerationBatchResult:
         """Prepare hook → standard forward (if not custom) → sample-before-post
-        block. Returns ``batch_result``."""
+        block. Returns batch_result."""
         try:
             if is_prefill:
                 self.retained_prefill_input_embeds = None
@@ -1039,13 +1039,13 @@ class ModelRunner(Generic[RequestDataInput]):
         return None
 
     def finalize_skip_rids(self, scheduler_output: SchedulerOutput) -> set[str]:
-        """Request ids whose ``generation_steps`` must NOT advance this step.
+        """Request ids whose generation_steps must NOT advance this step.
 
         Default empty. A model overrides this when a batch contains rows that
         are sampled but must not count as a generated step — e.g. non-final
         chunked-prefill rows, whose spurious step would shift the final chunk's
-        sampling position off the no-chunk path. Unioned into ``skip_rids``
-        inside ``_finalize`` so it covers the sync, async-resolve, and
+        sampling position off the no-chunk path. Unioned into skip_rids
+        inside _finalize so it covers the sync, async-resolve, and
         prefill-only paths alike. Additive and behaviour-neutral for any model
         that does not override it.
         """
@@ -1054,7 +1054,7 @@ class ModelRunner(Generic[RequestDataInput]):
     def on_generation_step_advanced(
         self, sched_req: SchedulerRequest, generation_steps: int
     ) -> None:
-        """Hook after ``generation_steps`` is committed on request data."""
+        """Hook after generation_steps is committed on request data."""
         return None
 
     def on_generation_steps_advanced(
@@ -1062,7 +1062,7 @@ class ModelRunner(Generic[RequestDataInput]):
         advanced_steps: list[tuple[SchedulerRequest, int]],
         forward_batch: ForwardBatch | None,
     ) -> None:
-        """Batch hook after ``generation_steps`` are committed on request data."""
+        """Batch hook after generation_steps are committed on request data."""
         del forward_batch
         for sched_req, generation_steps in advanced_steps:
             self.on_generation_step_advanced(sched_req, generation_steps)
@@ -1269,9 +1269,9 @@ class ModelRunner(Generic[RequestDataInput]):
         """Whether this batch may use one-step async-decode lookahead.
 
         The default launch samples one step before resolve appends the previous
-        token to ``req.output_ids`` / the sglang penalizer state, so any sampling
+        token to req.output_ids / the sglang penalizer state, so any sampling
         term scored by output history (repetition / frequency / presence penalty,
-        ``min_new_tokens``, custom logit processors) would read a one-token-stale
+        min_new_tokens, custom logit processors) would read a one-token-stale
         view and diverge from sync — gate those batches to sync. Over-gating only
         costs throughput, under-gating is a silent divergence. Runners override
         for other fallbacks.
@@ -1306,7 +1306,7 @@ class ModelRunner(Generic[RequestDataInput]):
     def on_request_finished(self, request_id: str, req_data: RequestDataInput) -> None:
         """Drain per-request state on any non-abort finish.
 
-        Called from ``OmniScheduler.stream_output`` before the terminal payload
+        Called from OmniScheduler.stream_output before the terminal payload
         is enqueued on the same outbox, so runners that buffer stream chunks
         across decode steps can flush them ahead of stream completion.
         """
@@ -1317,14 +1317,14 @@ class ModelRunner(Generic[RequestDataInput]):
         forward_batch: ForwardBatch | None,
         requests: list[SchedulerRequest],
     ) -> DecodeLaunchBuffer:
-        """Async-decode GPU half of ``post_decode``: sample now, publish
-        ``result.next_token_ids``, and return the resolve payload (``launch_buf``);
+        """Async-decode GPU half of post_decode: sample now, publish
+        result.next_token_ids, and return the resolve payload (launch_buf);
         the caller records a device event right after.
 
-        Default (plain-LM): sample via ``_sample_next_token_ids`` and snapshot the
+        Default (plain-LM): sample via _sample_next_token_ids and snapshot the
         ids into a pinned ping-pong host buffer (required — the sampler output can
         alias step-reused buffers the next launch overwrites). Codec runners whose
-        collect is more than next_token_ids override this with ``post_decode_resolve``.
+        collect is more than next_token_ids override this with post_decode_resolve.
         """
         if not requests:
             return None
@@ -1350,9 +1350,9 @@ class ModelRunner(Generic[RequestDataInput]):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
-        """Async-decode host half of ``post_decode``: read ``launch_buf`` and set
-        ``result.next_token_ids``. Default (plain-LM): point it at the pinned host
-        snapshot — the caller already waited on the launch event, so ``_finalize``
+        """Async-decode host half of post_decode: read launch_buf and set
+        result.next_token_ids. Default (plain-LM): point it at the pinned host
+        snapshot — the caller already waited on the launch event, so _finalize
         reads it without a GPU sync.
         """
         del forward_batch, schedule_batch
@@ -1491,12 +1491,12 @@ class ModelRunner(Generic[RequestDataInput]):
     def install_sampling_seeds(
         self, forward_batch: ForwardBatch, requests: list[SchedulerRequest]
     ) -> None:
-        """Install per-row ``seed``s onto ``sampling_info`` so SGLang routes to
-        ``multinomial_with_seed``. No-op when no request set a seed, or when a
+        """Install per-row seeds onto sampling_info so SGLang routes to
+        multinomial_with_seed. No-op when no request set a seed, or when a
         subclass already installed its own.
 
         Runs once per decode step. User-provided seeds are resolved once and
-        cached back onto ``sampling_params.sampling_seed``. In a mixed
+        cached back onto sampling_params.sampling_seed. In a mixed
         seeded/unseeded batch the SGLang sampler is batch-wide, so unseeded rows
         receive a request-id-derived fallback seed instead of a rank-local random
         seed; this keeps TP ranks in sync without mutating the public request seed.

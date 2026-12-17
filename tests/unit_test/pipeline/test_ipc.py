@@ -6,6 +6,7 @@ import asyncio
 import gc
 import signal
 import threading
+import time
 import weakref
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
@@ -413,6 +414,7 @@ async def test_mp_runner_stop_cleans_runtime_dir(
             session_route=None,
             session_graph=None,
             max_output_lead_ms=None,
+            tentative_barge_in_sources_resolver=None,
         ) -> None:
             del (
                 abort_endpoint,
@@ -425,6 +427,7 @@ async def test_mp_runner_stop_cleans_runtime_dir(
                 session_route,
                 session_graph,
                 max_output_lead_ms,
+                tentative_barge_in_sources_resolver,
             )
             self.max_total_backlog_bytes = max_total_backlog_bytes
             self.control_plane = SimpleNamespace(
@@ -509,6 +512,8 @@ async def run_launcher_with_fake_runner(
     host: str = "0.0.0.0",
     created_runners: list[object] | None = None,
     runner_stop_error: Exception | None = None,
+    runner_start_mock: AsyncMock | None = None,
+    skip_server_warmup: bool = False,
 ) -> tuple[object, FastAPI, SimpleNamespace]:
     app = FastAPI()
     profiler_calls = SimpleNamespace(starts=[], stops=[])
@@ -549,6 +554,10 @@ async def run_launcher_with_fake_runner(
 
         async def start(self, timeout: float) -> None:
             del timeout
+            if runner_start_mock is not None:
+                await runner_start_mock()
+            else:
+                pass
             self.started = True
 
         async def stop(self) -> None:
@@ -583,8 +592,12 @@ async def run_launcher_with_fake_runner(
     monkeypatch.setattr(launcher, "create_app", fake_create_app)
     if serve_mock is not None:
         monkeypatch.setattr(launcher.uvicorn.Server, "serve", serve_mock)
+    else:
+        pass
 
-    await launcher.run_server(config, host=host, port=8000)
+    await launcher.run_server(
+        config, host=host, port=8000, skip_server_warmup=skip_server_warmup
+    )
     assert runner_ref is not None
     return runner_ref, app, profiler_calls
 
@@ -629,6 +642,33 @@ async def test_launcher_passes_moss_tts_speech_input_limit(
     )
 
     assert app.state.create_app_kwargs["max_speech_input_chars"] is None
+
+
+@pytest.mark.parametrize(
+    ("update", "deflate"), [({}, False), ({"ws_per_message_deflate": True}, True)]
+)
+@pytest.mark.asyncio
+async def test_launcher_passes_ws_per_message_deflate_to_uvicorn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    update: dict[str, bool],
+    deflate: bool,
+) -> None:
+    uvicorn_kwargs = []
+    uvicorn_config = launcher.uvicorn.Config
+
+    def record_config(*args, **kwargs) -> uvicorn.Config:
+        uvicorn_kwargs.append(kwargs)
+        return uvicorn_config(*args, **kwargs)
+
+    monkeypatch.setattr(launcher.uvicorn, "Config", record_config)
+    await run_launcher_with_fake_runner(
+        config=make_config(tmp_path).model_copy(update=update),
+        serve_mock=AsyncMock(return_value=None),
+        monkeypatch=monkeypatch,
+    )
+
+    assert [kwargs["ws_per_message_deflate"] for kwargs in uvicorn_kwargs] == [deflate]
 
 
 def route_warmup_to(
@@ -937,7 +977,17 @@ async def test_launcher_sends_one_warmup_request_per_replica_of_the_most_replica
         requests: list[ChatCompletionRequest],
         timeout_s: float,
         realtime_warmup: Callable[[float], Awaitable[None]] | None,
+        on_server_ready: launcher.ServerReadyCallback | None = None,
     ) -> Coroutine[None, None, None]:
+        del (
+            server,
+            app,
+            coordinator,
+            base_url,
+            timeout_s,
+            realtime_warmup,
+            on_server_ready,
+        )
         warmup_requests.append(requests)
         return asyncio.sleep(0)
 
@@ -980,7 +1030,17 @@ async def test_launcher_warms_up_through_the_bind_host_or_loopback_for_a_wildcar
         requests: list[ChatCompletionRequest],
         timeout_s: float,
         realtime_warmup: Callable[[float], Awaitable[None]] | None,
+        on_server_ready: launcher.ServerReadyCallback | None = None,
     ) -> Coroutine[None, None, None]:
+        del (
+            server,
+            app,
+            coordinator,
+            requests,
+            timeout_s,
+            realtime_warmup,
+            on_server_ready,
+        )
         warmup_base_urls.append(base_url)
         return asyncio.sleep(0)
 
@@ -1654,3 +1714,99 @@ def test_launcher_cleans_up_before_passing_on_sigterm(
         assert "RuntimeError: stop failed" in error_text
     else:
         pass
+
+
+@pytest.mark.parametrize("skip_warmup", [True, False])
+@pytest.mark.asyncio
+async def test_launcher_logs_pipeline_and_server_ready_phase_timings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    skip_warmup: bool,
+) -> None:
+    config = make_config(tmp_path)
+    posted: list[ChatCompletionRequest] = []
+    current_seconds = [100.0]
+    freeze_finished = asyncio.Event()
+    ready_statuses_at_freeze: list[ServerStatus] = []
+
+    def fake_monotonic() -> float:
+        return current_seconds[0]
+
+    async def timed_service_start(
+        services: launcher.ServiceProcesses,
+    ) -> launcher.ServiceProcesses:
+        current_seconds[0] += 12.0
+        return services
+
+    def timed_runner_start() -> None:
+        current_seconds[0] += 5.0
+
+    async def fake_serve(server: uvicorn.Server, sockets=None) -> None:
+        current_seconds[0] += 1.25
+        server.started = True
+        await freeze_finished.wait()
+
+    def timed_warmup_respond(request: httpx.Request) -> httpx.Response:
+        posted.append(ChatCompletionRequest.model_validate_json(request.content))
+        current_seconds[0] += 3.5
+        return httpx.Response(200)
+
+    async def timed_freeze_serving_gc(
+        server: launcher.PipelineUvicornServer, coordinator: StubCoordinator
+    ) -> None:
+        ready_statuses_at_freeze.append(server.config.app.state.server_status)
+        assert any(
+            "Server ready for " in record.getMessage() for record in caplog.records
+        ), "Server ready log must happen at ServerStatus.UP before freeze_serving_gc"
+        current_seconds[0] += 4.0
+        freeze_finished.set()
+
+    monkeypatch.setattr(
+        PipelineConfig,
+        "server_warmup_request_factory",
+        f"{__name__}.build_test_warmup_request",
+    )
+    route_warmup_to(monkeypatch, httpx.MockTransport(timed_warmup_respond))
+    monkeypatch.setattr(
+        launcher,
+        "time",
+        SimpleNamespace(
+            monotonic=fake_monotonic,
+            perf_counter=fake_monotonic,
+            strftime=time.strftime,
+        ),
+    )
+    monkeypatch.setattr(launcher.ServiceProcesses, "__aenter__", timed_service_start)
+    monkeypatch.setattr(launcher, "freeze_serving_gc", timed_freeze_serving_gc)
+    monkeypatch.setattr(launcher.uvicorn.Server, "_serve", fake_serve)
+    caplog.set_level("INFO", logger=launcher.__name__)
+
+    async with asyncio.timeout(5):
+        await run_launcher_with_fake_runner(
+            config=config,
+            serve_mock=None,
+            monkeypatch=monkeypatch,
+            host="127.0.0.1",
+            runner_start_mock=AsyncMock(side_effect=timed_runner_start),
+            skip_server_warmup=skip_warmup,
+        )
+
+    messages = caplog.messages
+    assert f"Pipeline {config.name!r} started (0 GPU(s)) in 5.00 s" in messages
+    assert ready_statuses_at_freeze == [ServerStatus.UP]
+    if skip_warmup:
+        assert not posted
+        expected_http_setup_and_warmup = 1.25
+    else:
+        assert len(posted) == 1
+        assert "and GC freeze completed in" in caplog.text
+        assert "the server is ready" not in caplog.text
+        expected_http_setup_and_warmup = 4.75
+    expected_total = 17.0 + expected_http_setup_and_warmup
+    expected_ready = (
+        f"Server ready for {config.name!r} in {expected_total:.2f} s "
+        f"(services=12.00 s, pipeline=5.00 s, "
+        f"http_setup_and_warmup={expected_http_setup_and_warmup:.2f} s)"
+    )
+    assert expected_ready in messages

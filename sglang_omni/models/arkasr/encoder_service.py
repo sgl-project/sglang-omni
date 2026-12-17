@@ -1,30 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
 """Precompute and cache complete LM-ready ARK-ASR audio embeddings.
 
-A-PR2. Today ``ArkasrForConditionalGeneration.get_audio_feature`` runs inside
+A-PR2. Today ArkasrForConditionalGeneration.get_audio_feature runs inside
 multimodal embedding construction on the LM forward path, so every admission
 stalls the running decode batch for the whole audio-encoder forward on the
 scheduler thread and the default stream. This service mirrors the shared
 pre-LM encoder pattern (Qwen3-ASR / Fun-ASR): complete audio-encoder execution
 happens at request-build time on a dedicated worker thread and device stream, and
-the request is admitted with ``MultimodalDataItem.precomputed_embeddings``
+the request is admitted with MultimodalDataItem.precomputed_embeddings
 already attached.
 
 Batching composes with A-PR4 (#1411) rather than duplicating it. This service
-decides *how many queued requests are handed to one* ``get_audio_feature``
-call (``max_batch_size``, drained from the request-build queue);
-``get_audio_feature`` then pads-and-masks that group and splits it into
-sequential microbatches of ``encoder_max_batch_size`` to bound activation
+decides *how many queued requests are handed to one* get_audio_feature
+call (max_batch_size, drained from the request-build queue);
+get_audio_feature then pads-and-masks that group and splits it into
+sequential microbatches of encoder_max_batch_size to bound activation
 memory. Both default to 8, so one drained group is exactly one encoder
-microbatch. Raising ``max_batch_size`` above ``encoder_max_batch_size`` is
+microbatch. Raising max_batch_size above encoder_max_batch_size is
 what turns the group into several bounded forwards; it does not widen any
 single forward.
 
-The ``pre_lm_max_batch_size`` / ``pre_lm_max_batch_wait_ms`` knob names follow
+The pre_lm_max_batch_size / pre_lm_max_batch_wait_ms knob names follow
 Fun-ASR and Qwen3-ASR. Note the difference from those models: Fun-ASR's
 pad+mask encoder has no internal bound, so there its one knob sets the actual
 encoder width, whereas for ARK it only sets how many requests reach the call.
-(MOSS-TD spells its drain size ``encoder_max_batch_size``; that name is
+(MOSS-TD spells its drain size encoder_max_batch_size; that name is
 already ARK's model-internal bound, so it is deliberately not reused here.)
 """
 
@@ -350,9 +350,9 @@ class ArkasrPreLMEncoderService(
         return self.track_submission(completion)
 
     def encode_item(self, item: MultimodalDataItem) -> None:
-        """Block until ``item.precomputed_embeddings`` holds the LM embedding.
+        """Block until item.precomputed_embeddings holds the LM embedding.
 
-        On success ``item.feature`` is cleared to release the CPU mel tensor.
+        On success item.feature is cleared to release the CPU mel tensor.
         Raises on encode failure; the request must not be admitted without the
         complete embedding.
         """

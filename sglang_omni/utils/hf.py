@@ -46,6 +46,8 @@ _MING3_DENSE_TTS_ARCHITECTURE = "Ming3DenseTTSForConditionalGeneration"
 _MING_OMNI_TTS_ARCHITECTURE = "BailingMMNativeForConditionalGeneration"
 ZONOS3_ARCHITECTURE = "Zonos3ForCausalLM"
 ZONOS3_LAYOUT_MARKER = "lm/zonos3_mini/params.json"
+MAGENTA_RT3_ARCHITECTURE = "MagentaRT3"
+MAGENTA_RT3_LAYOUT_MARKER = "resources/musiccoca/spm.model"
 
 
 def architecture_from_hf_config(hf_config: PretrainedConfig) -> str | None:
@@ -97,9 +99,9 @@ def use_text_rope(config: PretrainedConfig) -> None:
 def load_mistral_params_json(
     model_path: str, revision: str | None = None
 ) -> dict | None:
-    """Load Mistral-format ``params.json`` from a local dir or Hugging Face hub id.
-    Official Voxtral TTS checkpoints ship without ``config.json``; architecture is
-    only indicated by ``model_type`` inside ``params.json`` (see Hub repo files).
+    """Load Mistral-format params.json from a local dir or Hugging Face hub id.
+    Official Voxtral TTS checkpoints ship without config.json; architecture is
+    only indicated by model_type inside params.json (see Hub repo files).
     """
     params_path = os.path.join(model_path, "params.json")
     if os.path.isfile(params_path):
@@ -135,7 +137,7 @@ def try_resolve_arch_from_mistral_config(
 
 
 def load_raw_config(model_path: str, revision: str | None = None) -> dict | None:
-    """Read ``config.json`` as plain JSON, from a local dir or a Hub repo id."""
+    """Read config.json as plain JSON, from a local dir or a Hub repo id."""
     local_config = os.path.join(model_path, "config.json")
     if os.path.isfile(local_config):
         with open(local_config) as f:
@@ -162,7 +164,7 @@ def try_resolve_arch_from_nemo_config(
     """Resolve architecture from a NeMo training config (local or Hub).
 
     Some checkpoints ship the config they were trained with rather than an HF
-    one, so there is no ``architectures`` or ``model_type`` to read. A duplex
+    one, so there is no architectures or model_type to read. A duplex
     speech-to-speech model is recognisable all the same: its config carries
     both a speech-understanding and a speech-generation section.
     """
@@ -212,12 +214,12 @@ def try_resolve_ming3_dense_tts(
 def try_resolve_arch_from_raw_config(
     model_path: str, revision: str | None = None
 ) -> str | None:
-    """Resolve architecture by reading raw ``config.json`` as plain JSON.
+    """Resolve architecture by reading raw config.json as plain JSON.
 
-    This is useful when ``AutoConfig.from_pretrained`` fails (e.g. because the
-    model requires ``trust_remote_code=True`` and the custom Python config
+    This is useful when AutoConfig.from_pretrained fails (e.g. because the
+    model requires trust_remote_code=True and the custom Python config
     module is unavailable).  We parse the JSON directly to extract
-    ``architectures`` or map ``model_type``.
+    architectures or map model_type.
     """
     raw = load_raw_config(model_path, revision)
     if raw is None:
@@ -340,6 +342,25 @@ def try_resolve_arch_from_miburi_layout(
     except (OSError, ValueError):
         return None
     return _MIBURI_ARCHITECTURE
+
+
+def try_resolve_arch_from_magenta_rt3_layout(
+    model_path: str, revision: str | None = None
+) -> str | None:
+    """Resolve Magenta RealTime 3 from its released layout; it carries no config.json."""
+    if os.path.isfile(os.path.join(model_path, MAGENTA_RT3_LAYOUT_MARKER)):
+        return MAGENTA_RT3_ARCHITECTURE
+    elif os.path.isdir(model_path):
+        return None
+    else:
+        pass
+    try:
+        hf_hub_download(
+            repo_id=model_path, filename=MAGENTA_RT3_LAYOUT_MARKER, revision=revision
+        )
+    except (OSError, ValueError):
+        return None
+    return MAGENTA_RT3_ARCHITECTURE
 
 
 def auk_architecture_from_config(path: str) -> str | None:

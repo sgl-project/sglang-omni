@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """SGLang text-only thinker wrapper for Qwen3-Omni.
 
-The upstream SGLang Qwen3-Omni class builds ``thinker.audio_tower`` and
-``thinker.visual`` inside the thinker process. Our pipeline already owns those
+The upstream SGLang Qwen3-Omni class builds thinker.audio_tower and
+thinker.visual inside the thinker process. Our pipeline already owns those
 encoders as standalone stages and injects their embeddings before thinker
 prefill, so this wrapper keeps only the text model and LM head.
 """
@@ -139,7 +139,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                 prefix=add_prefix("lm_head", prefix),
             )
         self.logits_processor = LogitsProcessor(self.config)
-        self.fused_rope_gate = install_thinker_fused_rope(self.model)
+        install_thinker_fused_rope(self.model)
         # note (ratish): a quantized MoE can share one activation scale across rows,
         # so a padded row's experts could change the live rows' rounding.
         self.decode_live_rows: DecodeLiveRows | None = None
@@ -259,10 +259,6 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
         del get_embedding, omni_prefill_rids
         if forward_batch.mrope_positions is not None:
             positions = forward_batch.mrope_positions
-        else:
-            pass
-        if self.fused_rope_gate is not None:
-            self.fused_rope_gate.evaluate(positions, forward_batch)
         else:
             pass
         # note (ratish): padded decode-graph rows write KV slot 0, which the allocator

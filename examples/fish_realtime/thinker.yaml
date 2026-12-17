@@ -1,0 +1,15 @@
+config_cls: FishThinkerPipelineConfig
+model_path: checkpoints/realtime1-mini-thinker
+stages:
+  thinker:
+    factory:
+      enable_thinking: false
+      atd_path: checkpoints/realtime1-mini-atd
+    engine:
+      mem_fraction_static: 0.94
+      context_length: 8192
+      max_total_tokens: 8192
+      max_running_requests: 1
+      max_mamba_cache_size: 4
+      disable_radix_cache: true
+      cuda_graph_max_bs_decode: 1

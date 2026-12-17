@@ -81,6 +81,7 @@ type Appearance struct {
 	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
 	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
 	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
+	Font               string  `json:"font,omitempty"`     // "" (default) | "serif" | "mono"
 	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
 	// Opening plays Voxt's mark at each start of the app (on by default),
 	// in OpeningMillis: one of OpeningLengths.

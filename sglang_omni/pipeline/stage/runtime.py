@@ -72,12 +72,20 @@ from sglang_omni.proto import (
 from sglang_omni.proto.messages import StreamChunkBatchMessage
 from sglang_omni.proto.request import RoutedPayloads
 from sglang_omni.proto.session import SessionOperation, find_session_operation
+from sglang_omni.proto.streams import (
+    CONTROL,
+    INTERRUPT,
+    RESUME_OUTPUT,
+    SESSION_CONTROL,
+    YIELD_OUTPUT,
+)
 from sglang_omni.relay.base import Relay
 from sglang_omni.scheduling.message import (
     IncomingMessage,
     OutgoingMessage,
     ResultOwningScheduler,
     StageScheduler,
+    StreamSentCallback,
 )
 from sglang_omni.serve.stage_routes import StageHttpServer, StageRoutesError
 from sglang_omni.utils.process import name_native_thread
@@ -144,13 +152,13 @@ class Stage:
     All stage compute is dispatched through the scheduler inbox/outbox
     contract, independent of scheduler implementation.
 
-    Note on ``role``: ``role="single"`` means this stage owns its own ZMQ
+    Note on role: role="single" means this stage owns its own ZMQ
     control plane and relay reader (i.e. it is NOT a TP follower). It does
     **not** imply this stage has its OS process to itself — since the
-    declarative topology PR, multiple ``role="single"`` stages can share
+    declarative topology PR, multiple role="single" stages can share
     one OS process (and one asyncio event loop). When they do, they share
-    a failure domain: see ``_run_process`` in ``stage_workers.py``.
-    ``role="leader"`` / ``role="follower"`` continue to denote TP rank 0
+    a failure domain: see _run_process in stage_workers.py.
+    role="leader" / role="follower" continue to denote TP rank 0
     vs rank > 0 within a multi-rank TP stage; TP stages must own their OS
     process exclusively.
     """
@@ -345,7 +353,7 @@ class Stage:
                 name_native_thread()
                 try:
                     try:
-                        # Active-stage binding so ``emit(stage=None)`` from
+                        # Active-stage binding so emit(stage=None) from
                         # scheduler-thread descendants resolves to this stage.
                         _set_active_stage(self.name)
                         if self.gpu_id is not None and not self.allow_child_processes:
@@ -1321,6 +1329,43 @@ class Stage:
         else:
             pass
         session_operation = find_session_operation(payload.request.metadata)
+        if (
+            session_operation is not None
+            and session_operation.operation == "reply_admission"
+        ):
+            event = session_operation.chunk
+            if (
+                event is None
+                or event.modality != CONTROL
+                or event.format != SESSION_CONTROL
+                or event.turn is None
+                or not isinstance(event.payload, dict)
+                or event.payload.get("type")
+                not in (YIELD_OUTPUT, RESUME_OUTPUT, INTERRUPT)
+                or session_operation.should_preempt
+                or session_operation.preempted_request_ids
+                or session_operation.stages != (self.name,)
+            ):
+                await self.send_failure(
+                    request_id, "invalid reply admission session operation"
+                )
+            else:
+                try:
+                    handler = getattr(self.scheduler, "apply_reply_admission", None)
+                    if handler is None:
+                        raise RuntimeError("stage has no reply admission handler")
+                    else:
+                        await handler(session_operation.session_identity, event)
+                except Exception as error:
+                    await self.send_failure(request_id, str(error))
+                    return
+                else:
+                    pass
+                payload.data = {"applied": True}
+                await self.route_result(request_id, payload)
+            return
+        else:
+            pass
         if session_operation is not None:
             # Note (Junnan Li): A preempted append dies here as the control arrives: its result here and anything it sends here later are dropped.
             for preempted_request_id in session_operation.preempted_request_ids:
@@ -1621,6 +1666,7 @@ class Stage:
                                     out.request_id,
                                     out.data,
                                     out.metadata,
+                                    on_sent=out.on_sent,
                                 )
                         elif out.type == "error":
                             await self.send_failure(out.request_id, str(out.data))
@@ -1844,7 +1890,7 @@ class Stage:
     ) -> None:
         """Route a completed result to next stage(s) or complete at coordinator.
 
-        ``on_submitted`` reports transport acceptance to a result owning
+        on_submitted reports transport acceptance to a result owning
         scheduler, which route_owned_result supplies.
         """
         if on_submitted is None and self.result_owner is not None:
@@ -2577,6 +2623,7 @@ class Stage:
         request_id: str,
         data: object,
         metadata: dict[str, object] | None = None,
+        on_sent: StreamSentCallback | None = None,
     ) -> None:
         """Forward a terminal stage's stream chunk to the Coordinator."""
         if not self.is_terminal:
@@ -2636,6 +2683,10 @@ class Stage:
             },
         )
         await self.control_plane.send_stream(msg)
+        if on_sent is not None:
+            on_sent()
+        else:
+            pass
 
     async def send_failure(self, request_id: str, error: str) -> None:
         self.record_aborted_request_id(request_id)

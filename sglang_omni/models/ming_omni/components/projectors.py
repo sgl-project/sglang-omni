@@ -65,7 +65,7 @@ class VisionProjector(nn.Module):
     def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> set[str]:
         """Load weights with prefix normalization.
 
-        Checkpoint keys like ``0.weight`` get prepended with ``proj.``
+        Checkpoint keys like 0.weight get prepended with proj.
         to match the internal Sequential structure.
         """
         params_dict = dict(self.named_parameters())

@@ -1,6 +1,6 @@
 # Soul AI Lab
 
-The SoulX-FlashHead talking-head model from Soul AI Lab.
+The SoulX-FlashHead and SoulX-LiveAct talking-head models from Soul AI Lab.
 
 ```{toctree}
 ---
@@ -9,4 +9,5 @@ titlesonly: true
 ---
 
 ../flashhead.md
+../liveact.md
 ```

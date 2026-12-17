@@ -156,10 +156,10 @@ def save_wer_results(
 class SeedttsSimilarityConfig(Protocol):
     """Subset of config fields the shared speaker-similarity pipeline reads.
 
-    Both :class:`OmniSeedttsBenchmarkConfig` and
-    :class:`TtsSeedttsBenchmarkConfig` satisfy this protocol via their
-    dataclass fields; entry-point parsers default ``similarity_checkpoint``
-    to ``None`` when the user does not pass ``--similarity-checkpoint``.
+    Both OmniSeedttsBenchmarkConfig and
+    TtsSeedttsBenchmarkConfig satisfy this protocol via their
+    dataclass fields; entry-point parsers default similarity_checkpoint
+    to None when the user does not pass --similarity-checkpoint.
     """
 
     model: str
@@ -478,7 +478,7 @@ def run_seedtts_utmos(
 
 
 class ServerEndpointConfig(Protocol):
-    """Subset used by :func:`build_base_url` to resolve a server endpoint."""
+    """Subset used by build_base_url to resolve a server endpoint."""
 
     base_url: str | None
     host: str
@@ -488,8 +488,8 @@ class ServerEndpointConfig(Protocol):
 class SeedttsTranscribeConfig(Protocol):
     """Subset of config fields the shared transcribe pipeline reads.
 
-    Kept narrow on purpose: ``run_seedtts_transcribe`` does not touch any
-    server fields, so callers whose configs lack ``host``/``port`` can still
+    Kept narrow on purpose: run_seedtts_transcribe does not touch any
+    server fields, so callers whose configs lack host/port can still
     satisfy this Protocol.
     """
 
@@ -604,13 +604,13 @@ def run_seedtts_transcribe(
     """Transcribe saved audio, compute WER + ASR-speed metrics, and persist them.
 
     Shared pipeline used by both Qwen3-Omni and S2-Pro seed-tts-eval benchmarks.
-    The caller-specific ``wer_config`` dict is embedded in ``wer_results.json``
+    The caller-specific wer_config dict is embedded in wer_results.json
     to preserve backward-compatible fields.
 
     Returns a dict with keys:
-        - ``wer_summary``: corpus-level WER metrics (see :func:`calculate_wer_metrics`)
-        - ``asr_speed``:   ASR transcription latency/throughput metrics
-        - ``per_sample``:  list[SampleOutput] with per-sample details
+        - wer_summary: corpus-level WER metrics (see calculate_wer_metrics)
+        - asr_speed:   ASR transcription latency/throughput metrics
+        - per_sample:  list[SampleOutput] with per-sample details
     """
     generated_path = os.path.join(config.output_dir, "generated.json")
     with open(generated_path) as f:

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+import { CameraControl } from "./camera.js";
 import { DuplexSession, registerPluginRenderer } from "./session.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
@@ -33,7 +34,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
       addEventListener() {},
       createElement: () => ({}),
       getElementById: (id) => {
-        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; }, replaceChildren() {} });
+        if (!elements.has(id)) elements.set(id, { dataset: {}, attributes: {}, listeners: {}, addEventListener(name, listener) { this.listeners[name] = listener; }, setAttribute(name, value) { this.attributes[name] = value; }, toggleAttribute(name, force) { if (force) this.attributes[name] = ""; else delete this.attributes[name]; }, replaceChildren() {} });
         return elements.get(id);
       },
     },
@@ -44,6 +45,7 @@ function createApp({ actualSampleRate, loadModule = async () => {}, sessionOptio
     setInterval() {},
     requestAnimationFrame() {},
     Camera: class { stop() {} },
+    CameraControl,
     Orb: class {},
     Settings: class {
       async init() {}
@@ -297,6 +299,36 @@ test("a turn-based reply plays untrimmed at 1.0x and its unplayed tail is droppe
   assert.ok(statuses.length > 0 && statuses.every((status) => status.rate === 1 && status.droppedMs === 0));
 });
 
+test("speech still queued when a native reply ends on a pause plays on in the next reply", async () => {
+  const speechSample = 0x2020 / 32768;
+  for (const reason of ["pause", "stop"]) {
+    const app = createApp();
+    await app.connect();
+    const socket = app.sockets[0];
+    socket.open();
+    grant(socket, 400);
+    await app.settled();
+    const node = app.nodes[0];
+    node.render(240);
+    // note (Haoling Pu): Haru ends a reply after 2 s of quiet output, so 0.3 s of speech is still queued at the rollover when playback is 2.3 s behind, under the catch-up skip.
+    socket.receive({ type: "response.created", response: { id: "spoken" } });
+    socket.receive({ type: "response.output_audio.delta", response_id: "spoken", delta: Buffer.alloc(14400, 32).toString("base64") });
+    socket.receive({ type: "response.output_audio.delta", response_id: "spoken", delta: Buffer.alloc(96000).toString("base64") });
+    socket.receive({ type: "response.done", response: { id: "spoken", status: "completed", status_details: { reason } } });
+    socket.receive({ type: "response.created", response: { id: "next" } });
+    await app.settled();
+    const speechPlayed = node.render(24000).filter((sample) => sample > speechSample / 2).length;
+    const droppedMs = app.session.trace.findLast((row) => row.event.type === "playback.status").event.droppedMs;
+    if (reason === "pause") {
+      assert.ok(speechPlayed > 6000, `${speechPlayed} samples of speech played`);
+      assert.equal(droppedMs, 0);
+    } else {
+      assert.equal(speechPlayed, 0);
+      assert.ok(droppedMs > 1500);
+    }
+  }
+});
+
 test("audio waits for a replacement node to be configured and old node status is ignored", async () => {
   const moduleReady = Promise.withResolvers();
   const moduleLoading = Promise.withResolvers();
@@ -360,6 +392,15 @@ test("a grant finishing during reconnect cannot configure or start the next sess
   const node = app.nodes.at(-1);
   assert.equal(node.context.sampleRate, 24000);
   assert.equal(node.messages.find((message) => message.type === "config").nativeUnitSamples, 24000);
+});
+
+test("the mute button shows the slashed microphone only while muted", () => {
+  const app = createApp();
+  const micIcons = () => [...app.run('["micOn", "micOff"].map((id) => "hidden" in ui[id].attributes)')];
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [true, false]);
+  app.run("ui.muteBtn.listeners.click()");
+  assert.deepEqual(micIcons(), [false, true]);
 });
 
 test("the first session.update carries what the settings panel chose, turn detection included", async () => {
