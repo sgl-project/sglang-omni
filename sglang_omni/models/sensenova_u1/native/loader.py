@@ -233,14 +233,14 @@ class ColumnParallelProjection(ColumnParallelLinear):
             self.output_size if self.gather_output else self.output_size_per_partition
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        output, _ = super().forward(x)
+    def forward(self, input_: torch.Tensor) -> torch.Tensor:
+        output, _ = super().forward(input_)
         return output
 
 
 class RowParallelProjection(RowParallelLinear):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        output, _ = super().forward(x)
+    def forward(self, input_: torch.Tensor) -> torch.Tensor:
+        output, _ = super().forward(input_)
         return output
 
 
