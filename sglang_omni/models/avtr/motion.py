@@ -25,7 +25,6 @@ AUDIO_DIM = 1024
 KEYPOINT_CONDITION_FEATURES = 3 + 63 + 63
 # Note (Junnan Li): the last five frames of the motion history are attended apart from the seventy before them.
 PAST_CONTEXT_FRAMES = PAST_FRAMES - CHUNK_FRAMES
-FINAL_GROUP_SIZES = (36, 109, 219, 148)
 ROUTES = 4
 
 

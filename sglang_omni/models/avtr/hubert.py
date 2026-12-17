@@ -12,7 +12,6 @@ from transformers import HubertConfig, HubertModel
 
 HIDDEN_SIZE = 1024
 NUM_HEADS = 16
-HEAD_DIM = HIDDEN_SIZE // NUM_HEADS
 ONNX_PREFIX = "hubert."
 POSITION_CONV_BIAS = "hubert.encoder.pos_conv_embed.conv.bias"
 

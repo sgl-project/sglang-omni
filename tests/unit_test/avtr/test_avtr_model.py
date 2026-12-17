@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from sglang_omni.models.avtr.motion import (
-    FINAL_GROUP_SIZES,
     LATENT_DIM,
     MOTION_FEATURES,
     ROUTES,
@@ -19,6 +18,8 @@ from sglang_omni.models.avtr.motion import (
     truncated_normal,
 )
 from sglang_omni.models.avtr.node import CHUNK_FRAMES
+
+FINAL_GROUP_SIZES = (36, 109, 219, 148)
 
 
 def randomized(module: torch.nn.Module, seed: int) -> torch.nn.Module:
