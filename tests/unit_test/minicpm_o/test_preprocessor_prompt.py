@@ -241,6 +241,29 @@ def test_chat_media_placeholders_lead_the_user_text(
     )
 
 
+def test_media_only_chat_renders_a_user_turn(
+    media_preprocessor: MiniCPMOPreprocessor,
+) -> None:
+    """An image and audio without messages used to reach the template as an empty chat."""
+    payload = StagePayload(
+        request_id="media-only",
+        request=OmniRequest(
+            inputs={
+                "messages": [],
+                "images": [Image.new("RGB", (2, 2))],
+                "audios": ["question.wav"],
+            }
+        ),
+        data=None,
+    )
+
+    result = asyncio.run(media_preprocessor(payload))
+
+    assert result.data["prompt"]["prompt_text"].startswith(
+        f"<|im_start|>user\n{IMAGE_PLACEHOLDER}\n{AUDIO_PLACEHOLDER}\n<|im_end|>\n"
+    )
+
+
 class SpeechTokenizer:
     """Chat template, prompt ids and speech ids of a tiny MiniCPM-o vocabulary."""
 

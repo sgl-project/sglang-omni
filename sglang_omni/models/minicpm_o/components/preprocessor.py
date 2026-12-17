@@ -226,6 +226,14 @@ class MiniCPMOPreprocessor:
                 raw_videos = [raw_videos]
             else:
                 pass
+            if (
+                isinstance(messages, list)
+                and not messages
+                and (raw_images or raw_audios or raw_videos)
+            ):
+                messages = [{"role": "user", "content": ""}]
+            else:
+                pass
             use_audio_in_video = bool(inputs.get("use_audio_in_video", False))
             video_options = VideoProcessingOptions.model_validate(inputs)
         else:
