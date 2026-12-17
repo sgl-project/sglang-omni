@@ -18,6 +18,7 @@ from pydantic import Field
 from sglang_omni.models.sophon_realtime.session_audio import (
     SPEECH_SAMPLE_RATE_HZ,
     speech_to_input_rate,
+    trim_lead,
 )
 from sglang_omni.models.sophon_realtime.spoken_text import speakable_text
 from sglang_omni.models.streaming_cascade.base import (
@@ -35,6 +36,8 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     MESSAGES,
     REPLY_PROGRESS,
+    SPEECH_ERROR,
+    SPOKEN_TEXT_END,
     TURN_DONE,
     control_type,
 )
@@ -45,8 +48,6 @@ logger = logging.getLogger(__name__)
 # Policy to speaker: speak the held draft of this turn
 RELEASE = "sophon.release"
 DEFAULT_MAX_TOKENS = 120
-SILENT_SAMPLE_LEVEL = 1e-3
-LEAD_MARGIN_SECONDS = 0.02
 
 
 @dataclass(kw_only=True)
@@ -69,6 +70,66 @@ class ReplyLink:
 
 # The policy and the speaker of a Session run in the cascade process and find their link by id.
 REPLY_LINKS: dict[str, ReplyLink] = {}
+
+
+class SpeechServerError(RuntimeError):
+    """The speech server reported an error inside its stream."""
+
+
+@dataclass(kw_only=True)
+class StreamedReply:
+    """One reply as it streams: the text a listener may see and the audio to play, the talker's leading silence dropped; the link gets what a history keeps. The cascade speaker and the native full-duplex session both stream through it."""
+
+    turn: int
+    link: ReplyLink | None
+    lead_trim_samples: int
+    raw_text: str = ""
+    shown: str = ""
+    audio_ms: float = 0.0
+    trimmed_samples: int = 0
+    is_started: bool = False
+
+    def add_text(self, text: str) -> str:
+        """The shown text that this raw text adds, or nothing."""
+        self.raw_text += text
+        if self.link is not None:
+            self.link.raw_text[self.turn] = self.raw_text
+        else:
+            pass
+        visible = speakable_text(self.raw_text, final=False)
+        if len(visible) > len(self.shown):
+            added, self.shown = visible[len(self.shown) :], visible
+            return added
+        else:
+            return ""
+
+    def add_audio(self, samples: np.ndarray) -> np.ndarray:
+        """The 24 kHz audio to play from these samples, none while the leading silence is dropped."""
+        if not self.is_started:
+            samples, self.trimmed_samples = trim_lead(
+                samples, self.trimmed_samples, self.lead_trim_samples
+            )
+            self.is_started = samples.size > 0
+        else:
+            pass
+        if samples.size == 0:
+            return samples
+        else:
+            pass
+        if self.link is not None:
+            self.link.audio.setdefault(self.turn, []).append(
+                speech_to_input_rate(samples)
+            )
+        else:
+            pass
+        self.audio_ms += samples.size * 1000 / SPEECH_SAMPLE_RATE_HZ
+        return samples
+
+    def end(self) -> None:
+        if self.link is not None:
+            self.link.generated.add(self.turn)
+        else:
+            pass
 
 
 class SophonReplyConfig(ComponentConfig):
@@ -145,8 +206,8 @@ class SophonReply(Replier):
         turn = chunk.turn
         assert turn is not None
         request = chunk.payload
-        link = REPLY_LINKS.get(str(request.get("link") or ""))
         language = request.get("language")
+        assert language is None or isinstance(language, str)
         body = {
             "model": self.config.model,
             "messages": request["messages"],
@@ -162,112 +223,100 @@ class SophonReply(Replier):
                 },
             },
         }
+        reply = StreamedReply(
+            turn=turn,
+            link=REPLY_LINKS.get(str(request.get("link") or "")),
+            lead_trim_samples=int(self.config.lead_trim_s * SPEECH_SAMPLE_RATE_HZ),
+        )
         start_seconds = time.perf_counter()
-        raw_text = ""
-        shown_characters = 0
-        audio_ms = 0.0
-        trimmed_samples = 0
-        is_started = False
+        error: Exception | None = None
         try:
-            async with self.client.stream(
-                "POST", f"{self.config.base_url}/chat/completions", json=body
-            ) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:") or line.strip() == "data: [DONE]":
+            await self.stream(body, reply, emit, language, start_seconds)
+        except (httpx.HTTPError, SpeechServerError, ValueError) as failure:
+            # Like the cascade's speech synthesizer: a failed reply ends its turn and the Session goes on.
+            logger.error(f"speech of turn {turn} failed: {failure!r}")
+            error = failure
+        finally:
+            reply.end()
+        progress = control_chunk(
+            REPLY_PROGRESS,
+            turn=turn,
+            text_end=len(reply.shown),
+            audio_ms=reply.audio_ms,
+        )
+        emit(progress)
+        if error is None:
+            emit(control_chunk(TURN_DONE, turn=turn))
+        else:
+            emit(
+                control_chunk(
+                    TURN_DONE,
+                    turn=turn,
+                    **{SPEECH_ERROR: repr(error), SPOKEN_TEXT_END: len(reply.shown)},
+                )
+            )
+        elapsed_ms = (time.perf_counter() - start_seconds) * 1000
+        logger.info(
+            f"reply of turn {turn} generated: {reply.audio_ms / 1000:.1f} s of audio, "
+            f"{len(reply.shown)} characters, {elapsed_ms:.0f} ms"
+        )
+
+    async def stream(
+        self,
+        body: dict[str, object],
+        reply: StreamedReply,
+        emit: ChunkEmitter,
+        language: str | None,
+        start_seconds: float,
+    ) -> None:
+        """Stream one reply from the speech server; an error status or an error event raises."""
+        async with self.client.stream(
+            "POST", f"{self.config.base_url}/chat/completions", json=body
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.startswith("data:") or line.strip() == "data: [DONE]":
+                    continue
+                else:
+                    pass
+                event = json.loads(line[5:])
+                if event.get("error") is not None:
+                    raise SpeechServerError(str(event["error"]))
+                else:
+                    pass
+                for choice in event.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    if delta.get("content"):
+                        shown = reply.add_text(delta["content"])
+                        if shown:
+                            emit(text_chunk(shown, reply.turn, language))
+                        else:
+                            pass
+                    else:
+                        pass
+                    data = (delta.get("audio") or {}).get("data")
+                    if not data:
                         continue
                     else:
                         pass
-                    for choice in json.loads(line[5:]).get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        if delta.get("content"):
-                            raw_text += delta["content"]
-                            visible = speakable_text(raw_text, final=False)
-                            if len(visible) > shown_characters:
-                                emit(
-                                    text_chunk(
-                                        visible[shown_characters:], turn, language
-                                    )
-                                )
-                                shown_characters = len(visible)
-                            else:
-                                pass
-                            if link is not None:
-                                link.raw_text[turn] = raw_text
-                            else:
-                                pass
-                        else:
-                            pass
-                        data = (delta.get("audio") or {}).get("data")
-                        if not data:
-                            continue
-                        else:
-                            pass
-                        pcm = np.frombuffer(base64.b64decode(data), dtype="<i2")
-                        samples = pcm.astype(np.float32) / 32768.0
-                        if not is_started:
-                            samples, trimmed_samples = self.trim_lead(
-                                samples, trimmed_samples
-                            )
-                            is_started = samples.size > 0
-                            if is_started:
-                                elapsed_ms = (
-                                    time.perf_counter() - start_seconds
-                                ) * 1000
-                                logger.info(
-                                    f"first audio of turn {turn} {elapsed_ms:.0f} ms after the request"
-                                )
-                            else:
-                                continue
-                        else:
-                            pass
-                        emit(audio_chunk(samples, SPEECH_SAMPLE_RATE_HZ, turn))
-                        if link is not None:
-                            link.audio.setdefault(turn, []).append(
-                                speech_to_input_rate(samples)
-                            )
-                        else:
-                            pass
-                        audio_ms += samples.size * 1000 / SPEECH_SAMPLE_RATE_HZ
-                        emit(
-                            control_chunk(
-                                REPLY_PROGRESS,
-                                turn=turn,
-                                text_end=shown_characters,
-                                audio_ms=audio_ms,
-                            )
+                    pcm = np.frombuffer(base64.b64decode(data), dtype="<i2")
+                    was_started = reply.is_started
+                    samples = reply.add_audio(pcm.astype(np.float32) / 32768.0)
+                    if samples.size == 0:
+                        continue
+                    elif not was_started:
+                        elapsed_ms = (time.perf_counter() - start_seconds) * 1000
+                        logger.info(
+                            f"first audio of turn {reply.turn} {elapsed_ms:.0f} ms after the request"
                         )
-        finally:
-            if link is not None:
-                link.generated.add(turn)
-            else:
-                pass
-        emit(
-            control_chunk(
-                REPLY_PROGRESS, turn=turn, text_end=shown_characters, audio_ms=audio_ms
-            )
-        )
-        emit(control_chunk(TURN_DONE, turn=turn))
-        elapsed_ms = (time.perf_counter() - start_seconds) * 1000
-        logger.info(
-            f"reply of turn {turn} generated: {audio_ms / 1000:.1f} s of audio, "
-            f"{shown_characters} characters, {elapsed_ms:.0f} ms"
-        )
-
-    def trim_lead(
-        self, samples: np.ndarray, trimmed_samples: int
-    ) -> tuple[np.ndarray, int]:
-        """Drop the talker's leading silence, up to lead_trim_s in all."""
-        limit_samples = int(self.config.lead_trim_s * SPEECH_SAMPLE_RATE_HZ)
-        voiced = np.flatnonzero(np.abs(samples) > SILENT_SAMPLE_LEVEL)
-        if voiced.size == 0 and trimmed_samples + samples.size <= limit_samples:
-            return samples[:0], trimmed_samples + samples.size
-        elif voiced.size == 0:
-            return samples, trimmed_samples
-        else:
-            margin = int(LEAD_MARGIN_SECONDS * SPEECH_SAMPLE_RATE_HZ)
-            drop = min(
-                max(0, int(voiced[0]) - margin),
-                max(0, limit_samples - trimmed_samples),
-            )
-            return samples[drop:], trimmed_samples + drop
+                    else:
+                        pass
+                    emit(audio_chunk(samples, SPEECH_SAMPLE_RATE_HZ, reply.turn))
+                    emit(
+                        control_chunk(
+                            REPLY_PROGRESS,
+                            turn=reply.turn,
+                            text_end=len(reply.shown),
+                            audio_ms=reply.audio_ms,
+                        )
+                    )

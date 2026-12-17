@@ -164,7 +164,16 @@ class ComponentSession:
             )
         else:
             pass
-        if current != updated and self.is_speaking:
+        if (
+            current != updated
+            and self.pending_settings is None
+            and current.kind == updated.kind
+            and self.component.reconfigure(updated)
+        ):
+            # note (BKtensor): a component that takes the options in place keeps its work, so the update also lands while the user speaks.
+            self.component.place(settings, self.name)
+            self.settings = settings
+        elif current != updated and self.is_speaking:
             raise ValueError(
                 f"cannot replace {self.name!r} while speech is in progress"
             )

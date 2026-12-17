@@ -28,14 +28,17 @@ from sglang_omni.models.sophon_realtime.speaker import (
 )
 from sglang_omni.models.streaming_cascade.base import control_chunk, text_chunk
 from sglang_omni.models.streaming_cascade.config import StreamingCascadePipelineConfig
+from sglang_omni.models.streaming_cascade.session import ComponentSession
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
     AUDIO,
+    CONFIGURE,
     INTERRUPT,
     MESSAGES,
     PCM16,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    SPEECH_ERROR,
     TEXT,
     TRUNCATE,
     TURN_DONE,
@@ -194,7 +197,7 @@ def test_barge_in_keeps_what_was_heard() -> None:
         policy = session.policy
         assert turn in session.controls(INTERRUPT)
         assert policy.reply is None and policy.cut_reply is None
-        kept = policy.history[-1]
+        kept = policy.history.exchanges[-1]
         assert kept.text == "Hello there, how" + CUT_MARK
         assert kept.audio is not None
         assert kept.audio.size == INPUT_SAMPLE_RATE_HZ
@@ -226,7 +229,10 @@ def test_backchannel_after_a_cut_resumes_the_reply() -> None:
         )
         assert session.policy.cut is not None
         assert session.policy.cut.said == "Hello there, how are you"
-        assert session.policy.history[-1].text == "Hello there, how are you" + CUT_MARK
+        assert (
+            session.policy.history.exchanges[-1].text
+            == "Hello there, how are you" + CUT_MARK
+        )
 
     asyncio.run(scenario())
 
@@ -239,7 +245,7 @@ def test_speech_right_after_a_reply_merges_both_utterances() -> None:
         await session.feed(0.5, voiced=True)
         assert session.controls(TURN_INTERRUPTED) == [turn]
         assert session.policy.cut_reply is None
-        assert session.policy.history == []
+        assert session.policy.history.exchanges == []
         await session.feed(0.3, voiced=False)
         merged = session.policy.reply
         assert merged is not None and merged.turn != turn
@@ -254,12 +260,12 @@ def test_client_truncate_shortens_the_last_reply() -> None:
         turn = await session.answered_turn()
         await session.speak_reply(turn)
         session.policy.handle(control_chunk(TURN_DONE, turn=turn))
-        whole = session.policy.history[-1]
+        whole = session.policy.history.exchanges[-1]
         assert whole.text == REPLY_TEXT and whole.audio is not None
         session.policy.handle(control_chunk(TRUNCATE, t_ms=REPLY_AUDIO_MS / 4))
         assert whole.text == "Hello" + CUT_MARK
         assert whole.audio is None
-        assert session.policy.last_said == "Hello"
+        assert session.policy.history.last_said == "Hello"
 
     asyncio.run(scenario())
 
@@ -362,3 +368,135 @@ def test_a_session_sets_only_the_tuning_options_of_the_sophon_nodes() -> None:
     ]:
         with pytest.raises(ValueError, match="a session cannot set"):
             settings.apply_session({"nodes": {node: options}})
+
+
+def profile_settings():
+    profile = yaml.safe_load(PROFILE.read_text())
+    return StreamingCascadePipelineConfig(
+        model_path="m",
+        session_nodes=profile["session_nodes"],
+        session_publish=profile["session_publish"],
+    ).component_graph()
+
+
+def test_a_session_update_reaches_the_policy_while_the_user_speaks() -> None:
+    """The policy reads the user's audio, so the user is always speaking to it; an update of its options lands in place instead of failing the session."""
+
+    async def scenario() -> None:
+        session = ComponentSession("policy", profile_settings())
+        out: list[TimedChunk] = []
+        session.emit = out.append
+        session.start()
+        policy = session.component
+        assert isinstance(policy, SophonPolicy)
+        pcm = (np.full(1600, 0.2) * 32767).astype("<i2").tobytes()
+        try:
+            await session.append(TimedChunk(AUDIO, 0, 100, 0, pcm, format=PCM16))
+            assert session.is_speaking
+            await session.configure(
+                control_chunk(
+                    CONFIGURE,
+                    instructions="Be brief.",
+                    nodes={"policy": {"fallback_s": 1.5}},
+                )
+            )
+            assert session.component is policy
+            assert (policy.config.system_prompt, policy.config.fallback_s) == (
+                "Be brief.",
+                1.5,
+            )
+            assert policy.input_ms > 0
+            assert REPLY_LINKS[policy.link_id] is policy.link
+        finally:
+            await session.close()
+        assert policy.link_id not in REPLY_LINKS
+
+    asyncio.run(scenario())
+
+
+def test_a_replaced_policy_keeps_the_speaker_link() -> None:
+    async def scenario() -> None:
+        config = SophonPolicyConfig(base_url=BASE_URL)
+        previous = SophonPolicy(config)
+        previous.link = ReplyLink()
+        REPLY_LINKS[previous.link_id] = previous.link
+        replacement = SophonPolicy(config.model_copy(update={"fallback_s": 1.5}))
+        replacement.adopt(previous)
+        await previous.close()
+        try:
+            assert REPLY_LINKS[replacement.link_id] is replacement.link
+        finally:
+            await replacement.close()
+        assert replacement.link_id not in REPLY_LINKS
+
+    asyncio.run(scenario())
+
+
+def test_a_truncate_for_an_earlier_reply_leaves_the_latest_whole() -> None:
+    async def scenario() -> None:
+        session = Session([FINISHED_ANSWER, FINISHED_ANSWER])
+        first = await session.answered_turn()
+        await session.speak_reply(first)
+        session.policy.handle(control_chunk(TURN_DONE, turn=first))
+        # Past the merge window: the next utterance is a turn of its own.
+        await session.feed(3.0, voiced=False)
+        second = await session.answered_turn()
+        # Late for the first reply while the second plays: the first is shortened.
+        session.policy.handle(
+            control_chunk(TRUNCATE, t_ms=REPLY_AUDIO_MS / 4, turn=first)
+        )
+        assert session.policy.history.exchanges[-1].text == "Hello" + CUT_MARK
+        await session.speak_reply(second)
+        session.policy.handle(control_chunk(TURN_DONE, turn=second))
+        # Late for the first reply again, after the second ended: nothing changes.
+        session.policy.handle(
+            control_chunk(TRUNCATE, t_ms=REPLY_AUDIO_MS / 8, turn=first)
+        )
+        assert session.policy.history.exchanges[-1].text == REPLY_TEXT
+        assert session.policy.history.exchanges[-2].text == "Hello" + CUT_MARK
+
+    asyncio.run(scenario())
+
+
+def speaker_with(respond) -> SophonReply:
+    speaker = SophonReply(SophonReplyConfig(base_url=BASE_URL))
+    speaker.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    return speaker
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(503, content=b"busy"),
+        httpx.Response(
+            200,
+            content=b'data: {"error": {"message": "talker failed"}}\n\n',
+            headers={"content-type": "text/event-stream"},
+        ),
+    ],
+    ids=["status", "error-event"],
+)
+def test_a_failed_speech_request_ends_the_turn_with_speech_error(
+    response: httpx.Response,
+) -> None:
+    async def scenario() -> None:
+        speaker = speaker_with(lambda request: response)
+        out: list[TimedChunk] = []
+        request = TimedChunk(
+            TEXT,
+            0,
+            0,
+            0,
+            {"messages": [{"role": "user", "content": "hi"}], "language": "en"},
+            format=MESSAGES,
+            turn=1,
+        )
+        try:
+            await speaker.speak(request, out.append)
+        finally:
+            await speaker.close()
+        done = out[-1]
+        assert control_type(done) == TURN_DONE and done.turn == 1
+        assert done.payload.get(SPEECH_ERROR)
+
+    asyncio.run(scenario())
