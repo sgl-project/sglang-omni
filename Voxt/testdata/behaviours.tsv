@@ -147,6 +147,7 @@ In-app update	M	scripts/mac-update-e2e.sh	none
 First use: opening, setup guide, import from 1.x	L	TestOnboardingDemoActionControls	none
 First use: opening, setup guide, import from 1.x	L	TestOnboardingWalk	none
 First use: opening, setup guide, import from 1.x	L	TestLegacyImportAsksForOptionalKey	none
+Library exports include API keys only by request and imports preserve existing keys	L	TestStorageLibraryExportImport	none
 Opening at each start of the app	L	TestOpeningPlaysAtEachStart	A real quit and relaunch of Voxt.app is checked by hand only
 Opening at each start of the app	L	TestOpeningOff	none
 Opening at each start of the app	L	TestOpeningLength	none
