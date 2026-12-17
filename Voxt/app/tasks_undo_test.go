@@ -17,6 +17,7 @@ func TestTasksUndoConfirmation(t *testing.T) {
 	a, tt := r.a, r.tt
 	dir := folderOf(t, a, map[string]string{"a.txt": "old"})
 	item := r.begin("edit a.txt")
+	click(t, r.tt, r.view().Capsule.Text)
 	path := filepath.Join(t.TempDir(), "turn.zip")
 	f, err := os.Create(path)
 	if err != nil {

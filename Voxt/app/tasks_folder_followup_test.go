@@ -111,6 +111,7 @@ func TestTaskPanelFolderAfterDirectorySwitch(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskDir = longDir })
 	old := folderOf(t, a, map[string]string{"a.txt": "V2"})
 	item := r.begin("Read a.txt")
+	click(t, r.tt, r.view().Capsule.Text)
 	answer(a, item, "V2")
 	frames(r.tt)
 	if r.has("Task folder:") {

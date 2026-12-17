@@ -1,9 +1,8 @@
 package main
 
 // The task panel: a task from its first word without the main window. A
-// task shortcut opens the editor for recording and review. The selected
-// task stays visible after Send. A folded panel shows a capsule with
-// progress; questions can reopen it.
+// task shortcut opens the editor for recording and review. After Send a
+// capsule shows progress. Questions can reopen the card.
 //
 // Keyboard focus:
 //  1. The draft and a card the user clicked take the keyboard.
@@ -70,14 +69,16 @@ func (p *taskPanel) include(id string) {
 	}
 }
 
-// panelSaid replaces the submitted draft.
+// Fold only after a successful send. Reopening the card has no timer.
 func (a *app) panelSaid(item *taskItem) {
 	p := &a.panel
 	p.include(item.id)
 	// A second utterance can arrive while the first send is pending.
-	keepDraft := p.draft && strings.TrimSpace(a.tasksUI.draft) != ""
+	keepDraft := p.draft && (strings.TrimSpace(a.tasksUI.draft) != "" || a.taskVoiceOnCard())
 	if !keepDraft && (p.draft || p.current == item.id) {
-		p.draft, p.current, p.open, p.keyed = false, item.id, true, false
+		p.draft, p.current = false, item.id
+		a.panelFold()
+		return
 	}
 	a.syncTaskPanel()
 }

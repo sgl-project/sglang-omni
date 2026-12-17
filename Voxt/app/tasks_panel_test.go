@@ -217,9 +217,8 @@ func TestTaskFolder(t *testing.T) {
 	}
 }
 
-// TestTaskPanelSendsAndFolds: Enter turns the draft into the task's card
-// in place, started at the shortcut's press, and gives the keyboard back;
-// only an explicit fold or reopen changes its shape.
+// A send returns the keyboard and folds the draft. A click reopens it
+// until the user folds it or submits another request.
 func TestTaskPanelSendsAndFolds(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
@@ -234,13 +233,17 @@ func TestTaskPanelSendsAndFolds(t *testing.T) {
 		t.Fatalf("sent %+v", *r.runs)
 	}
 	item := a.tasks.items[0]
-	if view := r.view(); a.panel.keyed || !view.Open || view.Card == nil || view.Card.ID != item.id || view.Capsule.Text != "Working · 0:00" {
+	if view := r.view(); a.panel.keyed || view.Open || view.Card == nil || view.Card.ID != item.id || view.Capsule.Text != "tidy the notes · 0:00" {
 		t.Fatalf("after Send: panel %+v, capsule %+v", a.panel, view.Capsule)
 	}
 	r.change(item, func(s *harness.Snapshot) {
 		s.Todos = []harness.Todo{{Text: "Read the notes", Status: "completed"}, {Text: "Rewrite them", Status: "in_progress"}, {Text: "Check", Status: "pending"}}
 		s.Steps = []harness.Step{{ID: "1", Tool: "read", Detail: "a.md", Done: true}}
 	})
+	if view := r.view(); view.Open || !strings.HasPrefix(view.Capsule.Text, "Rewrite them 2/3 · ") || view.Capsule.Fraction != float32(1)/3 {
+		t.Fatalf("folded progress: %+v", view.Capsule)
+	}
+	click(t, r.tt, r.view().Capsule.Text)
 	r.wait(time.Minute)
 	if !a.panel.open {
 		t.Error("work folded without a user action")
@@ -248,7 +251,7 @@ func TestTaskPanelSendsAndFolds(t *testing.T) {
 	a.panelFold()
 	a.panelHovered(true)
 	r.wait(time.Minute)
-	if a.panel.open || !strings.HasPrefix(r.view().Capsule.Text, "Step 2 of 3") {
+	if a.panel.open || !strings.HasPrefix(r.view().Capsule.Text, "Rewrite them 2/3") {
 		t.Fatal("hover opened the capsule or the capsule lost progress")
 	}
 	click(t, r.tt, r.view().Capsule.Text)
@@ -378,9 +381,14 @@ func TestTaskPanelAnswer(t *testing.T) {
 	answer(a, item, "The first batch ships on 12 December.")
 	frames(r.tt)
 	view := r.view()
-	if !view.Open || a.panel.keyed || !view.Card.CanInsert || view.Capsule.Text != "Result ready · Insert" || view.Capsule.Hint != "r" || !r.has("The first batch ships on 12 December.") {
+	if view.Open || a.panel.keyed || !view.Card.CanInsert || view.Capsule.Text != "Result ready" || view.Capsule.Hint != "" {
 		t.Fatalf("the answer: %+v, %q", view, r.tt.Texts())
 	}
+	click(t, r.tt, view.Capsule.Text)
+	if !r.has("The first batch ships on 12 December.") {
+		t.Fatal("missing answer after reopening")
+	}
+	a.panelFocused(false)
 	r.wait(time.Minute)
 	r.tt.Move(layout.Pad+120, layout.Pad+60) // and on the card it opened to
 	frames(r.tt)
@@ -410,6 +418,7 @@ func TestTaskPanelInlineFollowUp(t *testing.T) {
 	r := newPanelRig(t)
 	item := r.begin("find the date")
 	answer(r.a, item, "12 December.")
+	click(t, r.tt, r.view().Capsule.Text)
 	frames(r.tt)
 	text, found := r.tt.Find("12 December.")
 	button, ok := r.tt.Find("Copy")
@@ -557,6 +566,7 @@ func TestTaskPanelLeftRunning(t *testing.T) {
 	r := newPanelRig(t)
 	r.tt.SetSize(panelCardW+2*layout.Pad, panelCardH+200)
 	item := r.begin("serve the page")
+	click(t, r.tt, r.view().Capsule.Text)
 	(*r.runs)[0].services = []harness.Service{{Name: "node", PID: 4101}, {Name: "python", PID: 4102}}
 	r.change(item, func(s *harness.Snapshot) {
 		s.State, s.Result, s.Ended = harness.Waiting, strings.Repeat("A long answer. ", 200), time.Now()
@@ -577,6 +587,7 @@ func TestTaskPanelShowsTheLastTurn(t *testing.T) {
 	r := newPanelRig(t)
 	r.tt.SetSize(panelCardW+2*layout.Pad, panelCardH+200)
 	item := r.begin("plan the trip")
+	click(t, r.tt, r.view().Capsule.Text)
 	for i := range 6 {
 		r.change(item, func(s *harness.Snapshot) {
 			s.State, s.Result, s.Ended = harness.Waiting, strings.Repeat("A long answer. ", 20)+itoa(i), time.Now()
@@ -669,6 +680,7 @@ func TestTaskPanelStillPointerAfterResize(t *testing.T) {
 func TestTaskPanelScroll(t *testing.T) {
 	r := newPanelRig(t)
 	item := r.begin("long answer")
+	click(t, r.tt, r.view().Capsule.Text)
 	frame := r.a.panelFrame()
 	answer(r.a, item, strings.Repeat("A line in the answer.\n", 120))
 	frames(r.tt)
@@ -697,7 +709,7 @@ func TestTaskPanelCompactDraft(t *testing.T) {
 		frames(r.tt)
 		end, ok := r.tt.Find("Stop recording")
 		cancel, found := r.tt.Find("Cancel")
-		if !ok || !found || cancel.X+cancel.W > end.X || end.X+end.W > float32(width+layout.Pad) || end.Y+end.H > float32(v.Height+layout.Pad) {
+		if !ok || !found || end.X+end.W > cancel.X || cancel.X+cancel.W > float32(width+layout.Pad) || end.Y+end.H > float32(v.Height+layout.Pad) {
 			t.Fatalf("recording controls at %d: cancel=%+v stop=%+v", width, cancel, end)
 		}
 	}

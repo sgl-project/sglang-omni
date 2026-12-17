@@ -263,7 +263,9 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		if key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Cmd {
 			return false
 		}
-		if ready {
+		if draft.ReturnFinishes && key.Mods == 0 {
+			actions.taskMicrophone()
+		} else if ready {
 			actions.sendTask()
 		}
 		return true
@@ -320,6 +322,17 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 		if draft.Recognizing {
 			cardNote(c, i18n.T("Transcribing…"))
 		} else if voice.Recording {
+			label := i18n.T("Stop recording")
+			tip := label
+			if draft.ReturnFinishes {
+				tip += " ↵"
+			}
+			stop := ui.ButtonBase(c.Key("stop-recording")).Size(layout.CardBtn, layout.CardBtn).Center().Shrink(0).Label(label).Tooltip(tip)
+			if stop.Children(func() {
+				ui.Icon(c, icons.Stop.Bold).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(c.Theme().Accent)
+			}).Clicked() {
+				actions.taskMicrophone()
+			}
 			if draft.Elapsed != "" {
 				statusDot(c, c.Theme().Accent)
 				ui.Text(c, draft.Elapsed).FontSize(13).FontFeatures("tnum").TextColor(c.Theme().Accent).Shrink(0)
@@ -332,9 +345,6 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 			ui.Spacer(c)
 			if linkButton(c.Key("cancel-voice"), i18n.T("Cancel")).Clicked() {
 				actions.cancelSession()
-			}
-			if voice.Recording && cardPrimary(c.Key("stop-recording"), i18n.T("Stop recording"), "", true) {
-				actions.taskMicrophone()
 			}
 			return
 		}

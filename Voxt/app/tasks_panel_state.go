@@ -101,18 +101,23 @@ func sumCapsule(translator *i18n.Translator, in taskPanelInput) taskPanelCapsule
 		capsule.Text = translator.T("%d tasks · %d failed", n, same)
 	case first.Running:
 		capsule.Fraction = first.Fraction
-		if first.StepOf != "" && first.Tone == toneWork {
-			capsule.Text = first.StepOf
-		}
 		if n > 1 {
 			capsule.Text = translator.T("%d tasks", n)
 			capsule.Fraction = 0
+		} else if first.Tone == toneWork {
+			// Leave room for the count and time even with a long action.
+			switch {
+			case first.planIndex > 0:
+				capsule.Text = cutTitle(oneLine(first.Now), 21) + " " + itoa(first.planIndex) + "/" + itoa(len(first.Todos))
+			case first.Step != "":
+				capsule.Text = cutTitle(oneLine(first.Step), 24)
+			case first.Title != "":
+				capsule.Text = cutTitle(oneLine(plainText(first.Title)), 24)
+			}
 		}
 		capsule.Text += " · " + first.Time
 	case n > 1:
 		capsule.Text = translator.T("%d tasks", n)
-	case first.CanInsert:
-		capsule.Text, capsule.Hint = translator.T("Result ready · Insert"), "r"
 	}
 	return capsule
 }
@@ -135,6 +140,7 @@ func (a *app) taskPanelModel(now time.Time) taskPanelViewState {
 		voice.CanSpeak = !a.sess.State.Live() && !in.Draft.Sending
 		voice.SpeakKeys = in.Shortcut
 		in.Draft.Voice = &voice
+		in.Draft.ReturnFinishes = voice.Recording && a.returnFinishes()
 		in.Draft.Recognizing = live && !voice.Recording
 		in.Draft.Ready = in.Draft.Ready && !live
 		if live && !a.prefs.Overlay.HideLiveText {

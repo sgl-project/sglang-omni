@@ -58,7 +58,7 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 			shortcutRow(c, row, actions, state.AccessibilityInstalled, keysWidth)
 		}
 	})
-	settingRow(c, "sc-return", i18n.T("Return finishes a recording"), i18n.T("While Transcribe, Translate or Rewrite records, Return stops recording, and the key goes nowhere else. Off: Return reaches the app as usual."), func() {
+	settingRow(c, "sc-return", i18n.T("Return finishes a recording"), i18n.T("Press Return to stop recording in Transcribe, Translate, Rewrite or Tasks. The key goes nowhere else. Off: Return reaches the app as usual."), func() {
 		if ui.Switch(c.Key("sc-return-switch"), &local.returnFinishes).Label(i18n.T("Return finishes a recording")).Changed() {
 			actions.setReturnFinishes(local.returnFinishes)
 		}

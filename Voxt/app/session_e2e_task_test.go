@@ -32,7 +32,10 @@ func TestSessionTask(t *testing.T) {
 		t.Fatal("the first task must record in its editor without taking the source app's keyboard")
 	}
 	a.speak()
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {
+		t.Fatal("Return not bound during task recording")
+	}
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
 	if end := a.sess; end.State != session.Done || !end.Task || end.Inserted || end.Card {
 		t.Fatalf("end %+v", end)
@@ -62,17 +65,16 @@ func TestSessionTask(t *testing.T) {
 	if item := a.tasks.items[0]; a.panel.draft || a.panel.keyed || a.panel.current != item.id {
 		t.Errorf("after Send: panel %+v", a.panel)
 	}
-	// Its turn is over while the user is in that app: the panel opens with
-	// the answer, and its Insert puts what it gives into the app the task
-	// was spoken in.
+	// A result stays folded until the user reopens it to insert.
 	task.mu.Lock()
 	task.snap.State, task.snap.Result = harness.Waiting, "Here it is:\n```\nops[op](a, b)\n```"
 	task.mu.Unlock()
 	task.changes <- struct{}{}
 	a.pump("the answer", func() bool { return a.tasks.items[0].snap.State == harness.Waiting })
-	if a.notice != nil || !a.panel.open || a.panel.current != a.tasks.items[0].id {
+	if a.notice != nil || a.panel.open || a.panel.current != a.tasks.items[0].id {
 		t.Errorf("the end: notice %+v, panel %+v", a.notice, a.panel)
 	}
+	a.reopenTaskPanel()
 	a.insertTaskAnswer(a.tasks.items[0].id)
 	a.pump("the paste", func() bool { return len(a.pasted()) > 0 })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "ops[op](a, b)" || p[0].TargetPID != target.PID || p[0].TaskField != "test-field" {
@@ -134,6 +136,7 @@ func TestTaskCardVoice(t *testing.T) {
 			t.Fatalf("lost the task card in %s (%+v): %v, %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow(), a.pillModeNow(ovHidden))
 		}
 	}
+	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
 	click(t, tt, "Record")
 	a.pump("one-click recording", func() bool { return a.sess.State == session.Recording })
 	checkCard()
@@ -159,8 +162,6 @@ func TestTaskCardVoice(t *testing.T) {
 	if _, ok := tt.Find("Input level"); !ok {
 		t.Fatal("missing waveform")
 	}
-	tt.Key(0, ui.KeyEnter)
-	frames(tt)
 	if err := tt.ClickControl("Stop recording"); err != nil {
 		t.Fatal(err)
 	}
@@ -173,9 +174,11 @@ func TestTaskCardVoice(t *testing.T) {
 	if a.tasks.to != item.id || a.tasksUI.draft != "first line\nMore detail." || a.tasks.selection.Text != "" || len((*runs)[0].said) != 1 || a.tasks.sending {
 		t.Fatalf("draft %q on %q, selection %q, sent %d", a.tasksUI.draft, a.tasks.to, a.tasks.selection.Text, len((*runs)[0].said))
 	}
-	click(t, tt, "Send")
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
 	a.pump("follow-up", func() bool { return !a.tasks.sending })
-	if len(*runs) != 1 || len((*runs)[0].said) != 2 || item.target != panelNotes || item.field != "original" {
+	if a.panel.open || len(*runs) != 1 || len((*runs)[0].said) != 2 || item.target != panelNotes || item.field != "original" {
 		t.Fatal("wrong conversation or insertion target")
 	}
 }

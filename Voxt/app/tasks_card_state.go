@@ -42,12 +42,13 @@ type taskViewState struct {
 	// of its plan done, Now the item of the plan it is on, Step its last
 	// step in words with that step's own StepTime, and Progress what it
 	// said last.
-	StepOf   string  `json:"step_of"`
-	Fraction float32 `json:"fraction"`
-	Now      string  `json:"now"`
-	Step     string  `json:"step"`
-	StepTime string  `json:"step_time"`
-	Progress string  `json:"progress"`
+	planIndex int     // One-based, zero when the task has no current plan item.
+	StepOf    string  `json:"step_of"`
+	Fraction  float32 `json:"fraction"`
+	Now       string  `json:"now"`
+	Step      string  `json:"step"`
+	StepTime  string  `json:"step_time"`
+	Progress  string  `json:"progress"`
 	// Details are its plan and every step, under DetailsLine.
 	Todos       []harness.Todo     `json:"todos"`
 	Details     []string           `json:"details"`
@@ -219,7 +220,8 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	}
 	if task.Running && current >= 0 {
 		task.Fraction = float32(s.CompletedTodos()) / float32(len(s.Todos))
-		task.StepOf = translator.T("Step %d of %d", current+1, len(s.Todos))
+		task.planIndex = current + 1
+		task.StepOf = translator.T("Step %d of %d", task.planIndex, len(s.Todos))
 		task.Now = task.Todos[current].Text
 	}
 	if n := len(s.Steps); n > 0 && task.Running {
