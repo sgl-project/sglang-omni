@@ -14,14 +14,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
-const (
-	// tasksBatch is how many tasks of earlier days show at first, and how
-	// many more each time the user asks: the kept ones are hundreds.
-	tasksBatch = 20
-	// tasksOpenNew is how many tasks whose turn was over while the user
-	// was away show whole by themselves.
-	tasksOpenNew = 3
-)
+// tasksBatch is the number of history rows per page.
+const tasksBatch = 20
 
 type tasksViewState struct {
 	taskDraftViewState
@@ -41,6 +35,7 @@ type tasksViewState struct {
 	Ticking bool               `json:"ticking"`
 	// Total is how many tasks there are, Shown how many of Days may show,
 	// More the offer of older ones, and NoMatch what an empty search says.
+	InPanel bool   `json:"-"`
 	Total   int    `json:"total"`
 	Shown   int    `json:"shown"`
 	More    string `json:"more"`
@@ -89,21 +84,19 @@ type tasksViewStateInput struct {
 	NewDraft  bool
 	Selection taskSelection
 	// Query is the search, Limit how many tasks of Days show (0:
-	// tasksBatch). Opened are the tasks the user opened or closed; one
-	// whose turn was over after Seen (when the user last left the page) is
-	// open by itself, the newest few.
-	Query  string
-	Limit  int
-	Opened map[string]bool
-	Seen   time.Time
-	Now    time.Time
-	Items  []taskStateInput
+	// tasksBatch). Opened tracks tasks sent on this visit.
+	Query   string
+	Limit   int
+	Opened  map[string]bool
+	InPanel bool
+	Now     time.Time
+	Items   []taskStateInput
 }
 
 func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) tasksViewState {
 	state := tasksViewState{
 		taskDraftViewState: buildTaskDraft(translator, in),
-		KeyProblems:        in.Problems, NoKeys: in.Keys == "",
+		InPanel:            in.InPanel, KeyProblems: in.Problems, NoKeys: in.Keys == "",
 		Ticking: in.Setup.busy || in.Setup.err == errSetupDisk, Total: len(in.Items), Shown: max(in.Limit, tasksBatch),
 	}
 	speak := translator.T("No shortcut")
@@ -126,7 +119,8 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 			state.Examples = append(state.Examples, example.Text)
 		}
 	}
-	query, shown, older, fresh := strings.TrimSpace(in.Query), 0, 0, 0
+	query, shown, older := strings.TrimSpace(in.Query), 0, 0
+	matched := false
 	for _, item := range in.Items {
 		s := item.Snapshot
 		if item.ID == in.To && in.To != "" {
@@ -135,14 +129,17 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 				state.Ready = false
 			}
 		}
+		matches := query == "" || taskMatches(item, query)
+		matched = matched || matches
 		if s.State.Busy() || item.ID == in.To || item.HasDraft { // whole, at the top, whatever is searched
 			task := buildTaskViewState(translator, item)
-			task.Open = true
+			task.Open = !in.InPanel && (query == "" || item.ID == in.To || item.HasDraft || len(s.Asks) > 0)
+			task.Line = taskRowLine(task)
 			state.Tasks, state.Ticking = append(state.Tasks, task), state.Ticking || task.Running
 			continue
 		}
 		switch { // only the tasks that show are built: of 300 kept, 20 at first
-		case query != "" && !taskMatches(item, query):
+		case !matches && !in.Opened[item.ID]:
 			continue
 		case shown == state.Shown:
 			older++
@@ -150,12 +147,7 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 		}
 		shown++
 		task := buildTaskViewState(translator, item)
-		open, chosen := in.Opened[item.ID]
-		if !chosen && s.Ended.After(in.Seen) && fresh < tasksOpenNew {
-			fresh++
-			open = true
-		}
-		task.Open = open || !chosen && query != ""
+		task.Open = !in.InPanel && in.Opened[item.ID] && query == ""
 		task.Line, task.Clock = taskRowLine(task), taskClock(translator, s.Ended, in.Now)
 		title := meetingGroup(translator, s.Ended, in.Now) // meetings_view_state.go: the same days
 		if n := len(state.Days); n == 0 || state.Days[n-1].Title != title {
@@ -167,7 +159,7 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 	if older > 0 {
 		state.More = translator.N(older, "Show %d older task", "Show %d older tasks", older)
 	}
-	if query != "" && shown == 0 {
+	if query != "" && !matched && shown == 0 {
 		state.NoMatch = translator.T("Nothing found for “%s”.", noteExcerpt(query))
 	}
 	return state

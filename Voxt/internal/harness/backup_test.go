@@ -78,8 +78,12 @@ func stopQueuedDecision(t *testing.T, allow bool) {
 	s.do(func() { <-gate })
 	first := s.Allow(ask, allow)
 	second := s.Allow(ask, true)
+	pending := s.Snapshot()
 	s.Stop()
 	close(gate)
+	if pending.State != Working || len(pending.Steps) != 1 || pending.Steps[0].Denied == allow || pending.Steps[0].Done {
+		t.Fatalf("decision before SDK reply: %+v", pending)
+	}
 	if first != nil || second != ErrNoAsk {
 		t.Fatalf("two clicks: %v, %v", first, second)
 	}

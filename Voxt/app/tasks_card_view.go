@@ -146,8 +146,8 @@ func taskAnswerBlock(c *ui.Context, answer *taskAnswerViewState, color ui.Color,
 func taskEarlier(c *ui.Context, turn *taskTurnViewState) {
 	k := tok(c.Theme())
 	ui.Column(c).Gap(6).Opacity(0.75).Children(func() {
-		if turn.Said != "" {
-			ui.Text(c, turn.Said).FontWeight(600).Selectable()
+		for _, said := range turn.Words {
+			panelRequest(c, said, k)
 		}
 		if turn.Note != "" {
 			ui.Text(c, turn.Note).FontSize(12.5).TextColor(k.Text2).Selectable()
@@ -400,14 +400,14 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
 	ui.Row(c.Key("buttons-" + ask.ID)).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Spacer(c)
-		deny := ui.Button(c.Key("deny"), "").Label(i18n.T("Don't allow"))
-		deny.Children(func() { keyedLabel(c, i18n.T("Don't allow"), "Esc", keys) })
 		strong := primaryButton
 		if ask.Warning != "" {
 			strong = recordButton // with no limits: the colour of what cannot be undone
 		}
 		allow := strong(c.Key("allow"), "").Label(i18n.T("Allow once")).Disabled(ask.Checking)
 		allow.Children(func() { keyedLabel(c, i18n.T("Allow once"), "⌘⏎", keys) })
+		deny := ui.Button(c.Key("deny"), "").Label(i18n.T("Don't allow"))
+		deny.Children(func() { keyedLabel(c, i18n.T("Don't allow"), "Esc", keys) })
 		switch {
 		case deny.Clicked() || keys && c.Shortcut(0, ui.KeyEscape):
 			actions.replyTask(task, ask.ID, false)

@@ -150,6 +150,7 @@ type Step struct {
 	Input   string // all of its arguments, as JSON
 	Done    bool
 	Failed  bool
+	Denied  bool `json:",omitempty"` // the user refused this call, even before its result arrives
 	Started time.Time
 }
 

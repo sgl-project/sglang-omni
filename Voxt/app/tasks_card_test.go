@@ -138,6 +138,35 @@ func TestTaskProgress(t *testing.T) {
 	}
 }
 
+func TestTaskDeniedWrite(t *testing.T) {
+	step := harness.Step{ID: "a", Tool: "write", Detail: "../notes.txt", Input: `{"file_path":"../notes.txt"}`, Denied: true, Started: time.Now()}
+	s := harness.Snapshot{State: harness.Working, Steps: []harness.Step{step},
+		Todos: []harness.Todo{{Text: "Write notes", Status: "in_progress"}}, Said: []harness.Said{{Text: "Writing now"}}}
+	v := cardOf(s)
+	if !v.Running || v.Status != "Denied · file not written" || v.StepOf+v.Step+v.StepTime+v.Now+v.Progress != "" {
+		t.Fatalf("before the tool result: %+v", v)
+	}
+	step.Done, step.Failed = true, true
+	s.Steps = []harness.Step{step, step}
+	if v = cardOf(s); !slices.Equal(v.Details, []string{"Denied: ../notes.txt"}) || v.DetailsLine != "Details · 1 step" {
+		t.Fatalf("repeated event: %q, %q", v.DetailsLine, v.Details)
+	}
+	step.ID, step.Denied = "b", false
+	s.Steps = append(s.Steps, step)
+	if v = cardOf(s); v.Step != "Retry 1 · Could not write ../notes.txt" {
+		t.Fatalf("failed retry: %q", v.Step)
+	}
+	s.State = harness.Waiting
+	item := (&taskItem{snap: s}).saved(time.Now()).item()
+	if got := cardOf(item.snap); !slices.Equal(got.Details, v.Details) || len(got.Details) != 2 || item.snap.Steps[0].Input != "" {
+		t.Fatalf("restored details: %q", got.Details)
+	}
+	s.Steps = append(s.Steps, harness.Step{ID: "a", Tool: "write", Detail: "other.txt", Done: true})
+	if got := cardOf(s); len(got.Details) != 3 || got.Details[2] != "Writes other.txt" {
+		t.Fatalf("unrelated call: %q", got.Details)
+	}
+}
+
 func TestTaskStepText(t *testing.T) {
 	for _, tt := range []struct{ tool, detail, want string }{
 		{"bash", "ls -la", "Runs ls -la"},

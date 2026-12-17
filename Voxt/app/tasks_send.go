@@ -228,6 +228,9 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				a.draftSent(draft)
 			}
 			item.private = item.private || private || !a.prefs.Privacy.KeepHistory
+			if a.shownPath() == tasksPath && !a.panel.overList() {
+				a.openTaskRow(item.id, true)
+			}
 			a.panelSaid(item)
 			snapshot := item.run.Snapshot()
 			if draft == "" && (item.snap.State == taskInterrupted || taskBegan(item.snap)) {

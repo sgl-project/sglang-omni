@@ -136,7 +136,7 @@ func (item *taskItem) reports() bool {
 	wrote := slices.ContainsFunc(item.snap.Steps, func(s harness.Step) bool {
 		switch s.Tool {
 		case "write", "edit", "apply_patch":
-			return !s.Failed
+			return !s.Failed && !s.Denied
 		case "read", "read_image", "glob", "grep":
 			return false
 		}
@@ -173,7 +173,7 @@ func (a *app) showTaskVersions(id string) {
 func undoTargets(dir, resolved string, steps []harness.Step, files []foldersnap.Undo) []foldersnap.Undo {
 	paths := make(map[string]bool)
 	for _, step := range steps {
-		if !step.Done || step.Failed {
+		if !step.Done || step.Failed || step.Denied {
 			continue
 		}
 		switch step.Tool {

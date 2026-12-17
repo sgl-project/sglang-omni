@@ -97,9 +97,13 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	view.Where = translator.T("It needs to change something outside the task folder.")
 	if args.FilePath != "" && file {
 		// The file by its name in the title, its folder in the line under it.
-		folder := filepath.Dir(args.FilePath)
+		path := args.FilePath
+		if !filepath.IsAbs(path) && in.Dir != "" {
+			path = filepath.Join(in.Dir, path)
+		}
+		folder := filepath.Dir(path)
 		view.Sentence = plainText(taskAskWords(translator, harness.Step{Tool: step.Tool, Detail: filepath.Base(args.FilePath)}, "", ""))
-		view.Where = translator.T("Outside the task folder: %s", homeShort(folder, in.Home))
+		view.Where = translator.T("Outside the task folder: %s", plainText(homeShort(folder, in.Home)))
 		if folder == in.Home {
 			view.Where = translator.T("Outside the task folder, in your home folder") // "~" alone says nothing to most
 		}

@@ -178,7 +178,10 @@ func TestTaskCardVoice(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	frames(tt)
 	a.pump("follow-up", func() bool { return !a.tasks.sending })
-	if a.panel.open || len(*runs) != 1 || len((*runs)[0].said) != 2 || item.target != panelNotes || item.field != "original" {
+	if !a.panel.open || a.panel.current != item.id || !a.panelVisible() {
+		t.Fatal("manual voice follow-up lost its card")
+	}
+	if len(*runs) != 1 || len((*runs)[0].said) != 2 || item.target != panelNotes || item.field != "original" {
 		t.Fatal("wrong conversation or insertion target")
 	}
 }

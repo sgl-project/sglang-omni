@@ -34,6 +34,7 @@ type tasksActions interface {
 	copyTaskAnswer(id string)
 	removeTask(id string)
 	openTaskRow(id string, open bool)
+	panelShowTask(id string)
 	showTaskFolder(id string)
 	showTaskFile(id, path string)
 	showTaskVersions(id string)
@@ -54,9 +55,7 @@ type tasksLocalUI struct {
 	// first batch).
 	query string
 	shown int
-	// seen is when the user last left the page; opened are the tasks they
-	// opened whole (true) or closed to a row (false) since.
-	seen   time.Time
+	// Tasks started here stay visible until the next search or visit.
 	opened map[string]bool
 	// typed are the answers typed to a request's questions, by
 	// "task/request/question", and choices the options chosen, by
@@ -96,10 +95,10 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 	ui.Scroll(c.Key("tasks-scroll")).Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(t, sp4)).Children(func() {
 			ui.Column(c.Key("tasks-top")).Gap(px(t, sp2)).Children(func() {
-				if state.NewDraft && linkButton(c.Key("review-new"), i18n.T("Review new task")).Disabled(state.Sending).Clicked() {
+				if !state.InPanel && state.NewDraft && linkButton(c.Key("review-new"), i18n.T("Review new task")).Disabled(state.Sending).Clicked() {
 					actions.reviewNewTask()
 				}
-				if state.To == "" { // else it is in that task's card
+				if !state.InPanel && state.To == "" { // else it is in that task's card
 					card(c.Key("task-composer")).Children(func() {
 						taskDraftField(c, &state.taskDraftViewState, i18n.T("What should it do?"), actions, local, func() {
 							if state.NoKeys {
@@ -117,11 +116,18 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 			tasksExamples(c, state, actions)
 			if state.Total > 0 {
 				ui.Row(c.Key("tasks-search-row")).Children(func() {
-					searchField(c, "tasks-search", &local.query, i18n.T("Search tasks"), px(t, 260))
+					if searchField(c, "tasks-search", &local.query, i18n.T("Search tasks"), px(t, 260)).Changed() {
+						local.opened = nil
+						local.shown = 0
+					}
 				})
 			}
 			for i := range state.Tasks {
-				taskCard(c, state, &state.Tasks[i], actions, local)
+				if task := &state.Tasks[i]; task.Open {
+					taskCard(c, state, task, actions, local)
+				} else {
+					taskRow(c, task, actions, local)
+				}
 			}
 			for _, day := range state.Days {
 				ui.Column(c.Key("day-" + day.Title)).Gap(px(t, sp2)).Children(func() {
@@ -168,7 +174,7 @@ func taskCard(c *ui.Context, state *tasksViewState, task *taskViewState, actions
 		})
 		taskTurns(c, task)
 		for _, said := range task.Words {
-			ui.Text(c, said).FontWeight(600).Selectable()
+			panelRequest(c, said, tok(t))
 		}
 		taskCardBody(c, task, actions, local, false, 0, nil)
 		taskCardFoot(c, task, &state.taskDraftViewState, actions, local, false)
@@ -182,25 +188,37 @@ func (l *tasksLocalUI) revealTask(row ui.Element, id string) {
 	}
 }
 
-// taskRow is a task in a line: what was asked, its answer, and when. A click shows it whole.
+// A row opens the conversation in the floating panel.
 func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
 	k := tok(t)
-	row := ghostBase(c.Key("row-"+task.ID)).Padding(px(t, 6), px(t, sp2)).Label(task.Title)
-	local.revealTask(row, task.ID)
-	row.Children(func() {
-		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-			if task.Tone != toneWait {
-				statusDot(c, toneColor(k, task.Tone))
-			}
-			ui.Text(c, task.Title).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-			ui.Text(c, task.Line).TextColor(k.Text2).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
-			caption(c, task.Clock).SingleLine().Shrink(0)
+	ui.Row(c.Key("entry-" + task.ID)).AlignItems(ui.Center).Gap(4).Children(func() {
+		row := ghostBase(c.Key("row-"+task.ID)).Padding(px(t, 6), px(t, sp2)).Label(task.Title).Grow(1).MinWidth(0)
+		local.revealTask(row, task.ID)
+		row.Children(func() {
+			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+				if task.Tone != toneWait {
+					statusDot(c, toneColor(k, task.Tone))
+				}
+				ui.Text(c, task.Title).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+				ui.Text(c, task.Line).TextColor(k.Text2).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
+				caption(c, task.Clock).SingleLine().Shrink(0)
+			})
 		})
+		if row.Clicked() {
+			actions.panelShowTask(task.ID)
+		}
+		if iconButton(c.Key("folder"), icons.FolderOpen, i18n.T("Show the folder in Finder")).Clicked() {
+			actions.showTaskFolder(task.ID)
+		}
+		if task.Running {
+			if task.Tone != toneStop && ui.Button(c.Key("stop"), i18n.T("Stop")).Clicked() {
+				actions.stopTask(task.ID)
+			}
+		} else if !task.HasDraft && iconButton(c.Key("remove"), icons.TrashBinMinimalistic, i18n.T("Delete the task (its files stay)")).Clicked() {
+			actions.removeTask(task.ID)
+		}
 	})
-	if row.Clicked() {
-		actions.openTaskRow(task.ID, true)
-	}
 }
 
 // tasksSettingsLine says the settings under the draft: the shortcut, the

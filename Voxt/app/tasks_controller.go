@@ -372,10 +372,9 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 	a.sleepTasks()
 }
 
-// tasksWatched reports whether the user looks at the Tasks page, which
-// shows every step itself.
+// Only one window owns the draft, even when a task opens above the list.
 func (a *app) tasksWatched() bool {
-	return isSelf(a.front) && a.shownPath() == tasksPath && !a.settingsOpen
+	return isSelf(a.front) && a.shownPath() == tasksPath && !a.settingsOpen && !a.panel.overList()
 }
 
 func (a *app) stopTask(id string) {
@@ -546,7 +545,7 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	translator := i18n.CurrentTranslator()
 	f := a.prefs.Features
 	input := tasksViewStateInput{
-		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Opened: a.tasksUI.opened, Seen: a.tasksUI.seen,
+		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Opened: a.tasksUI.opened, InPanel: a.panel.overList(),
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem,
 		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],

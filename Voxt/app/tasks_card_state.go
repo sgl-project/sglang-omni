@@ -86,8 +86,8 @@ type taskServiceViewState struct {
 
 // taskTurnViewState is an earlier turn: what the user said and the answer.
 type taskTurnViewState struct {
-	Said string `json:"said"`
-	Note string `json:"note,omitempty"`
+	Words []string `json:"words"`
+	Note  string   `json:"note,omitempty"`
 	taskAnswerViewState
 }
 
@@ -120,11 +120,11 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		if i == 0 && len(turn.Words) > 0 {
 			turn.Words = turn.Words[1:] // the title says them
 		}
-		view := taskTurnViewState{Said: strings.Join(turn.Words, "\n"), taskAnswerViewState: taskAnswer(turn.Result)}
+		view := taskTurnViewState{Words: turn.Words, taskAnswerViewState: taskAnswer(turn.Result)}
 		if turn.NoDiff {
 			view.Note = translator.T("No changes detected in the task folder")
 		}
-		if view != (taskTurnViewState{}) {
+		if len(view.Words) > 0 || view.Note != "" || view.taskAnswerViewState != (taskAnswerViewState{}) {
 			task.Turns = append(task.Turns, view)
 		}
 	}
@@ -251,7 +251,25 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	if s.Background > 0 {
 		task.Progress = translator.N(s.Background, "%d command still runs.", "%d commands still run.", s.Background)
 	}
+	var previous harness.Step
+	retry := 0
 	for _, step := range s.Steps {
+		file := step.Tool == "write" || step.Tool == "edit"
+		if file && (previous.Failed || previous.Denied) && previous.Tool == step.Tool &&
+			previous.Detail == step.Detail && previous.Input == step.Input && previous.ID != "" && step.ID != "" {
+			if step.ID == previous.ID && (step.Failed || step.Denied) {
+				// A repeated failure for one call is not another attempt.
+				if previous.Denied || !step.Denied {
+					continue
+				}
+				task.Details = task.Details[:len(task.Details)-1]
+			} else if step.ID != previous.ID {
+				retry++
+			}
+		} else {
+			retry = 0
+		}
+		previous = step
 		var text string
 		if step.Tool == "bash" {
 			if d := oneLine(stepArgs(step).Description); d != "" {
@@ -262,16 +280,36 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 		} else {
 			text = taskStepText(translator, step, in.Dir, in.Home)
 		}
-		if step.Failed {
+		if step.Denied {
+			if file {
+				text = homeShort(step.Detail, in.Home)
+			}
+			text = translator.T("Denied: %s", text)
+		} else if file && step.Failed {
+			text = translator.T("Could not write %s", homeShort(step.Detail, in.Home))
+		} else if step.Failed {
 			text = translator.T("Step failed: %s", text)
 		}
+		if retry > 0 {
+			text = translator.T("Retry %d · %s", retry, text)
+		}
 		task.Details = append(task.Details, plainText(text))
+	}
+	if s.State == harness.Working && previous.Denied {
+		task.Status = translator.T("Denied")
+		if previous.Tool == "write" || previous.Tool == "edit" {
+			task.Status = translator.T("Denied · file not written")
+		}
+		task.StepOf, task.Now, task.Step, task.StepTime, task.Progress = "", "", "", "", ""
+		task.planIndex, task.Fraction = 0, 0
+	} else if s.State == harness.Working && (previous.Tool == "write" || previous.Tool == "edit") && (previous.Failed || retry > 0) {
+		task.Step = task.Details[len(task.Details)-1]
 	}
 	if len(task.Details) == 0 && len(task.Todos) == 0 {
 		return
 	}
 	parts := []string{translator.T("Details")}
-	if n := len(s.Steps); n > 0 {
+	if n := len(task.Details); n > 0 {
 		parts = append(parts, translator.N(n, "%d step", "%d steps", n))
 	}
 	if len(s.Steps) > 0 && !task.Running {

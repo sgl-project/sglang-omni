@@ -217,8 +217,7 @@ func TestTaskFolder(t *testing.T) {
 	}
 }
 
-// A send returns the keyboard and folds the draft. A click reopens it
-// until the user folds it or submits another request.
+// An unselected draft folds after Send. A click reopens it until dismissed.
 func TestTaskPanelSendsAndFolds(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
@@ -447,7 +446,7 @@ func TestTaskPanelInlineFollowUp(t *testing.T) {
 		t.Fatal("typing did not start a follow-up on this card")
 	}
 	r.key(0, ui.KeyEnter)
-	if len(*r.runs) != 1 || len((*r.runs)[0].said) != 2 {
+	if !r.a.panel.open || len(*r.runs) != 1 || len((*r.runs)[0].said) != 2 {
 		t.Fatal("follow-up was sent to a different task")
 	}
 }

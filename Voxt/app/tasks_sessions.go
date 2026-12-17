@@ -77,6 +77,7 @@ func (a *app) switchTaskSession(id string) {
 
 func (a *app) panelShowTask(id string) {
 	p := &a.panel
+	fromList := id != "" && a.shownPath() == tasksPath
 	if !a.prefs.Features.TasksOn || a.sess.State.Live() || a.answer.inserting || a.renaming {
 		return
 	}
@@ -84,7 +85,7 @@ func (a *app) panelShowTask(id string) {
 		if !p.draft || a.tasks.to != "" {
 			return
 		}
-	} else if !slices.Contains(p.ids, id) || a.task(id) == nil {
+	} else if a.task(id) == nil || !fromList && !slices.Contains(p.ids, id) || fromList && a.tasks.sending {
 		return
 	}
 	if !a.tasks.sending && !a.switchTaskDraft(id) {
@@ -99,6 +100,10 @@ func (a *app) panelShowTask(id string) {
 		if draft {
 			a.tasks.to = id
 		}
+	}
+	if fromList {
+		p.include(id)
+		p.fromList = true
 	}
 	p.selected, p.open, p.keyed = true, true, true
 	p.current, p.draft, p.question = id, draft, 0

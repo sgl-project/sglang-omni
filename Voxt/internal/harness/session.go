@@ -178,6 +178,12 @@ func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error
 	if _, permit := result.(permission); permit != (a.Questions == nil) {
 		return ErrNoAsk
 	}
+	if result == allowed(false) {
+		// Match the actual pending call. Helpers can reuse a call ID.
+		if j := slices.Index(s.snap.Steps, a.Step); j >= 0 {
+			s.snap.Steps[j].Denied = true
+		}
+	}
 	s.dropLocked(i)
 	s.doLocked(func() {
 		if choice, permissionAsk := result.(permission); permissionAsk && s.cfg.Approve {

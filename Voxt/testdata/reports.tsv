@@ -106,6 +106,7 @@ report	fix	symptom	level	check
 #5289	#5289	A long answer cannot be scrolled within the task card	L	TestTaskPanelScroll
 #5289	#5289	An answer hides the follow-up editor or leaves Copy detached from the reply	L	TestTaskPanelInlineFollowUp
 #5289	#5289	Details shows raw commands or opens with no steps	L	TestTaskProgress
+#5289	#5289	A denied write still looks active and repeated failures look like separate writes	L	TestTaskDeniedWrite
 #5289	#5289	Stop and resume add generated instructions to the conversation	L	TestTasksPageStops
 #5289	#5289	After the default folder changes, a follow-up hides the folder the task still uses	L	TestTaskPanelFolderAfterDirectorySwitch
 #5289	#5289	Recording a new task leaves an oversized gap between the session row and Send	L	TestTaskPanelCompactDraft
@@ -114,3 +115,9 @@ report	fix	symptom	level	check
 #5363	#5363	Consecutive temporary translations displace the original session card when switching away and returning	L	TestCardlessTranslateCardDoesNotPark
 #5289	#5289	Expanding Details below a long reply leaves the steps out of sight	L	TestTaskPanelRevealsDetails
 #5289	#5289	Open in Voxt repeats a finished conversation instead of locating its row	L	TestTaskPanelOpensList
+#5289	#5289	Search reports no match for the pinned follow-up	L	TestTaskSearchKeepsMatches
+#5289	#5289	An active search hides a newly completed task	L	TestTaskResultDuringSearch
+#5289	#5289	Searching expands a second copy of the task conversation	L	TestTaskSearchOpensPanel
+#5289	#5289	Sending from an open task card hides Stop	L	TestTaskPanelManualSend
+#5289	#5289	An earlier follow-up moves to the reply side after resume	L	TestTaskPanelPreviousUserMessage
+#5289	#5289	Approval overlaps Send and shows an unresolved parent folder	L	TestTaskApprovalSeparateFromSend

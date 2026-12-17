@@ -707,13 +707,10 @@ func TestAnswerToTaskNeedsHarness(t *testing.T) {
 	}
 }
 
-// TestTasksPageDays: the tasks at work are on top and whole; the others
-// are rows by day with their answer, opened by a click; a search finds
-// what was said and answered, in earlier turns too.
+// Tasks at work stay on top. Rows open in the panel. Search includes earlier turns.
 func TestTasksPageDays(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	now := time.Now()
-	a.tasksUI.seen = now.Add(time.Minute)
 	for i := range tasksBatch + 5 {
 		item := &taskItem{id: "t" + itoa(i), snap: harness.Snapshot{Words: []string{"old task " + itoa(i)}, State: harness.Waiting, Started: now, Ended: now, Result: "answer " + itoa(i)}}
 		if i == 22 {
@@ -732,9 +729,10 @@ func TestTasksPageDays(t *testing.T) {
 	}
 	frames(tt)
 	click(t, tt, "old task 0")
-	if !a.tasksPageModel(now).Days[0].Tasks[0].Open {
+	if !a.panel.open || a.panel.current != "t0" || a.tasksPageModel(now).Days[0].Tasks[0].Open {
 		t.Error("a click does not open the row")
 	}
+	a.panelFold()
 	for query, want := range map[string][]string{
 		"NOTES": {"tidy the notes"}, "photos": {"tidy the notes"}, "report is": {"tidy the notes"},
 		"old task 2": {"old task 2", "old task 20", "old task 21", "tidy the notes", "old task 23", "old task 24"}, "zebra": nil,

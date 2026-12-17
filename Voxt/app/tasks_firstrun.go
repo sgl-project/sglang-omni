@@ -154,10 +154,10 @@ func taskSendProblem(dir, own, home string) *taskFixViewState {
 	return nil
 }
 
-// tasksLeft records that the user left the Tasks page: the tasks that
-// end from now on show whole when they come back.
+// Tasks sent on the page stay visible for this visit, even under a filter.
 func (a *app) tasksLeft() {
-	a.tasksUI.seen, a.tasksUI.opened = a.now(), nil
+	a.tasksUI.opened = nil
+	a.panel.fromList = false
 }
 
 // openTaskRow shows an ended task whole, or as its row again.

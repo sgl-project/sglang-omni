@@ -23,7 +23,6 @@ type taskPanelActions interface {
 	newPanelTask()
 	reopenTaskPanel()
 	panelOpenMain()
-	panelShowTask(id string)
 	panelHovered(on bool)
 	measureTaskCapsule(w, h float32)
 	resizeTaskCard(edges uint8, dx, dy float32)

@@ -1,8 +1,9 @@
 package main
 
 // The task panel: a task from its first word without the main window. A
-// task shortcut opens the editor for recording and review. After Send a
-// capsule shows progress. Questions can reopen the card.
+// task shortcut opens the editor for recording and review. A selected
+// card stays open after Send.
+// A capsule shows progress when folded. Questions can reopen the card.
 //
 // Keyboard focus:
 //  1. The draft and a card the user clicked take the keyboard.
@@ -10,11 +11,11 @@ package main
 //     not: the user types on in their app, and no key of theirs answers.
 //  3. The shortcut stays with the visible task. Its first press on a
 //     pending request focuses the controls without answering it.
-//  4. Done with a card (words sent, a request answered, an answer
+//  4. Done with a card (folded, a request answered, an answer
 //     inserted), the panel gives the keyboard back to the app in front.
 //
-// The panel shows nothing while the Tasks page is in front (it shows the
-// same), while the user records outside the task card and
+// The Tasks page hides the panel unless a row opened it. It also hides
+// while the user records outside the task card and
 // while an answer card or the Rewrite card is open.
 
 import (
@@ -34,6 +35,7 @@ const panelRemind = 2 * time.Minute
 
 // taskPanel is the panel's state.
 type taskPanel struct {
+	fromList bool   // The user opened a conversation from the Tasks page.
 	selected bool   // The user chose a task over the normal conversation.
 	open     bool   // a card; else the capsule
 	draft    bool   // the card has the draft, for tasksModel.to
@@ -47,6 +49,10 @@ type taskPanel struct {
 	question   int             // the question the number keys answer
 	micSession string          // A click in the card keeps the original insertion target.
 	win        taskPanelWindow
+}
+
+func (p *taskPanel) overList() bool {
+	return p.fromList && p.selected && p.open
 }
 
 // panelTasks are the panel's tasks that are still there, the oldest first.
@@ -69,7 +75,7 @@ func (p *taskPanel) include(id string) {
 	}
 }
 
-// Fold only after a successful send. Reopening the card has no timer.
+// Keep a selected card open so Stop stays within reach.
 func (a *app) panelSaid(item *taskItem) {
 	p := &a.panel
 	p.include(item.id)
@@ -77,6 +83,10 @@ func (a *app) panelSaid(item *taskItem) {
 	keepDraft := p.draft && (strings.TrimSpace(a.tasksUI.draft) != "" || a.taskVoiceOnCard())
 	if !keepDraft && (p.draft || p.current == item.id) {
 		p.draft, p.current = false, item.id
+		if p.open && p.selected {
+			a.syncTaskPanel()
+			return
+		}
 		a.panelFold()
 		return
 	}
@@ -88,6 +98,7 @@ func (a *app) panelDrop(id string) {
 	p := &a.panel
 	p.ids = slices.DeleteFunc(p.ids, func(other string) bool { return other == id })
 	if p.current == id {
+		p.fromList = false
 		p.current, p.open, p.selected, p.draft = "", false, false, false
 		a.panelOpenNext()
 		a.overlaySync()
@@ -131,6 +142,10 @@ func (a *app) panelFold() {
 		return
 	}
 	p := &a.panel
+	if p.fromList && a.win != nil {
+		a.win.Invalidate()
+	}
+	p.fromList = false
 	p.selected, p.open, p.keyed = false, false, false
 	if p.draft {
 		p.draft = false
@@ -170,6 +185,7 @@ func (a *app) newPanelTask() {
 		a.showTaskDraft(waitingTaskDraft{})
 		a.tasks.to, a.tasks.problem = "", nil
 	}
+	a.panel.selected = true
 	a.panelDraft()
 }
 
@@ -189,7 +205,7 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
 			p.opened[key] = true
 			if !p.draft && a.tasksUI.draft == "" && (!p.open || p.current == item.id) {
-				p.current, p.open, p.question = item.id, true, 0
+				p.current, p.open, p.question, p.keyed = item.id, true, 0, false
 			}
 			ask := snap.Asks[0].ID
 			a.later(panelRemind, func() { a.panelRemind(item, ask) })
@@ -263,13 +279,12 @@ func (a *app) panelOpenMain() {
 	if a.taskVoiceOnCard() {
 		return
 	}
-	a.panel.selected = false
+	a.panel.fromList, a.panel.selected = false, false
 	a.panel.open, a.panel.draft, a.panel.keyed = false, false, false
 	if id := a.panel.current; id != "" {
 		a.tasksUI.query = ""
-		a.tasksUI.seen = a.now()
+		a.tasksUI.opened = nil
 		a.tasksUI.shown = len(a.tasks.items)
-		a.openTaskRow(id, false)
 		a.tasksUI.reveal = id
 	}
 	a.showMainWindow()
