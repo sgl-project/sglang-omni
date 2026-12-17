@@ -335,19 +335,24 @@ Do not export queue level 2 globally. To compare against level 1, change only `-
 
 ### MiniCPM-o full-duplex CPU affinity
 
-If the server can run on several NUMA nodes, test whether keeping the four stage workers on one node reduces latency. Inspect the launching shell's CPU list and the host topology inside the serving container.
+If the server can run on several NUMA nodes, test whether keeping the four stage workers on one node reduces latency. Inspect the launching shell's CPU list and the host topology inside the serving container. Find the selected NPU's `Bus-Id` in `npu-smi info` and replace the example PCI address below with that value.
 
 ```bash
 taskset -pc $$
 lscpu -e=CPU,CORE,SOCKET,NODE
+npu-smi info
+NPU_PCI_BUS_ID=0000:89:00.0
+cat "/sys/bus/pci/devices/${NPU_PCI_BUS_ID,,}/numa_node"
+cat "/sys/bus/pci/devices/${NPU_PCI_BUS_ID,,}/local_cpulist"
 ```
 
-Choose CPU IDs from the shell's allowed list on a single node. Pick one hardware thread per physical core (one row per socket and core pair). Set `SERVER_CPUS` to that list. For example, `SERVER_CPUS=88-150:2` selected every second CPU from 88 through 150 on one Ascend 910 host with a 32-CPU quota. CPU numbering and quotas vary. If the NPU's PCI device reports `numa_node` as `-1`, the nearest node is unknown. Compare candidate nodes on your host.
+Choose CPU IDs from the shell's allowed list on a single node. If the device reports a node, start with allowed CPUs on that node that also appear in `local_cpulist`. With `numa_node` set to `-1`, compare candidate nodes on your host. Pick one hardware thread per physical core (one row per socket and core pair) and set `SERVER_CPUS` to that list. For example, `SERVER_CPUS=88-150:2` selected every second CPU from 88 through 150 on one Ascend 910 host with a 32-CPU quota. CPU numbering and quotas vary.
 
-Apply `taskset` to the server at launch. This example uses [Speech Flow graph replay](../cookbook/minicpm_o.md#ascend-npu) and disables the sliding window for a short benchmark.
+Apply `taskset` to the server at launch. Keep `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and `OPENBLAS_NUM_THREADS` identical in both runs. With `OMP_NUM_THREADS` unset, a smaller CPU mask can also reduce the number of OpenMP threads assigned by the worker's fallback plan. This example sets all three values to 1 as in the reference run, uses [Speech Flow graph replay](../cookbook/minicpm_o.md#ascend-npu) and disables the sliding window for a short benchmark.
 
 ```bash
 env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   taskset -c "${SERVER_CPUS:?Select CPUs from the allowed list}" \
   python -m sglang_omni.cli serve --model-path openbmb/MiniCPM-o-4_5 \
     --variant session --enable-realtime --max_sessions 4 --port 8000 \
@@ -359,7 +364,7 @@ env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
     --speech.env.ASCEND_LAUNCH_BLOCKING 0
 ```
 
-Workers inherit the CPU list. This leaves memory placement to the OS and reserves no cores. For each worker PID in the `StageGroup` startup logs, run `taskset -apc PID` to check the affinity of all its threads.
+Workers inherit the CPU list. This leaves memory placement to the OS and reserves no cores. Check that each worker's `OMP_NUM_THREADS` matches across both runs in the `Worker spawn environment` logs. For each worker PID in the `StageGroup` startup logs, run `taskset -apc PID` to check the affinity of all its threads.
 
 Run the same [serving sweep](../developer_reference/full_duplex_guide.md#serving-metrics) from a separate shell with `--concurrency 1,4`. Compare fresh starts with and without the `taskset` line, keeping all other settings fixed. Check first audio and unit lag alongside deadline misses, playback underruns and single-session latency. To restore inherited affinity, remove the `taskset` line and restart.
 
