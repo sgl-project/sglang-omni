@@ -39,6 +39,12 @@ DONE_EVENT = (
     b'data: {"type":"transcript.text.done","text":"actual transcript",'
     b'"generation_metadata":{"generated_token_count":2,"language":"en","finish_reason":"stop"}}\n\n'
 )
+DRAFT_DONE_EVENT = (
+    b'data: {"type":"transcript.text.done","text":"actual transcript",'
+    b'"generation_metadata":{"generated_token_count":40,"language":"en",'
+    b'"finish_reason":"stop","verify_round_count":9,'
+    b'"proposed_draft_token_count":63,"accepted_draft_token_count":35}}\n\n'
+)
 STUB_KIND_FLAGS = ("--", "--model-kind", "stub_asr")
 
 
@@ -369,11 +375,13 @@ input()
     "reply",
     [
         b":\n\n" + DONE_EVENT,
+        DRAFT_DONE_EVENT,
         b'data: {"type":"error","error":"failed"}\n\n',
         b":\n\n",
     ],
 )
 def test_http_requires_a_successful_final_event(reply: bytes) -> None:
+    """Only a final event returns a transcript; one with draft statistics raised TypeError."""
     submitted = []
 
     class Handler(BaseHTTPRequestHandler):
