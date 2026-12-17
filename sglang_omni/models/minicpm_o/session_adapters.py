@@ -292,11 +292,6 @@ class ThinkerAdapter(ARSessionAdapter):
             if self.window.sliding_window_mode == "context":
                 del state.unit_spoken_token_ids[len(state.unit_starts) - 1 :]
                 state.unit_spoken_token_ids.append([])
-                state.reply_units = [
-                    unit
-                    for unit in state.reply_units
-                    if unit.kept_token_count < kept_token_count
-                ]
             else:
                 pass
         else:

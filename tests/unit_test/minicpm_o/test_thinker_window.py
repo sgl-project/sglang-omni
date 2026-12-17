@@ -10,7 +10,6 @@ from unittest.mock import Mock
 import pytest
 import torch
 from pydantic import ValidationError
-from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
 from sglang.srt.managers.schedule_batch import ReqKvInfo, ScheduleBatch
 from sglang.srt.mem_cache.allocator import (
@@ -63,6 +62,21 @@ HEAD_DIM = 128
 ROPE_THETA = 1_000_000.0
 
 
+def make_rotary_embedding() -> SimpleNamespace:
+    # note (0xtoward): SGLang's RotaryEmbedding imports a vLLM kernel when no GPU is visible, so the tests build its cos_sin_cache rows.
+    angles = torch.outer(
+        torch.arange(8192, dtype=torch.float32),
+        1.0
+        / ROPE_THETA ** (torch.arange(0, HEAD_DIM, 2, dtype=torch.float32) / HEAD_DIM),
+    )
+    return SimpleNamespace(
+        head_size=HEAD_DIM,
+        rotary_dim=HEAD_DIM,
+        is_neox_style=True,
+        cos_sin_cache=torch.cat((angles.cos(), angles.sin()), dim=-1),
+    )
+
+
 def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     tokenizer = Mock(unk_token_id=0, bad_token_ids=[], all_special_ids=[61])
     tokenizer.encode.return_value = [55, 56, 57, 58]
@@ -70,23 +84,12 @@ def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
     tokenizer.convert_tokens_to_ids.side_effect = dict(
         zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
     ).get
-    # note (0xtoward): SGLang's RotaryEmbedding imports a vLLM kernel when no GPU is visible, so the tests build its cos_sin_cache rows.
-    angles = torch.outer(
-        torch.arange(8192, dtype=torch.float32),
-        1.0
-        / ROPE_THETA ** (torch.arange(0, HEAD_DIM, 2, dtype=torch.float32) / HEAD_DIM),
-    )
     adapter = ThinkerAdapter(
         tokenizer,
         64,
         random_seed=0,
         window=window,
-        rotary_embedding=SimpleNamespace(
-            head_size=HEAD_DIM,
-            rotary_dim=HEAD_DIM,
-            is_neox_style=True,
-            cos_sin_cache=torch.cat((angles.cos(), angles.sin()), dim=-1),
-        ),
+        rotary_embedding=make_rotary_embedding(),
         is_draft_enabled=True,
     )
     adapter.states[IDENTITY] = MiniCPMOThinkerSessionState(
@@ -160,6 +163,20 @@ class ContextSession:
         self.bridge.create_session_request(payload, data)
         data.req.refresh_fill_ids()
         return data
+
+    def control(self, control: str, keep_through_unit: int) -> None:
+        self.adapter.control(
+            IDENTITY,
+            TimedChunk(
+                CONTROL,
+                0,
+                0,
+                0,
+                {"type": control, "keep_through_unit": keep_through_unit, "t_ms": 0.0},
+                format=SESSION_CONTROL,
+                turn=0,
+            ),
+        )
 
     def finish(self, data: DuplexUnitRequestData, speech: list[int]) -> None:
         special = self.adapter.special
@@ -271,18 +288,7 @@ def test_context_keeps_only_the_heard_part_of_a_reply(control: str) -> None:
     session.state.is_turn_ended = False
     session.finish(session.append(1), [31])
     session.finish(session.append(2), [32, session.adapter.special.turn_eos])
-    session.adapter.control(
-        IDENTITY,
-        TimedChunk(
-            CONTROL,
-            0,
-            0,
-            0,
-            {"type": control, "keep_through_unit": 0, "t_ms": 0.0},
-            format=SESSION_CONTROL,
-            turn=0,
-        ),
-    )
+    session.control(control, 0)
     for index in range(3, 8):
         data = session.append(index)
         assert (
@@ -299,6 +305,40 @@ def test_context_keeps_only_the_heard_part_of_a_reply(control: str) -> None:
         session.adapter.special.audio_end,
         46,
     ]
+
+
+def test_earlier_truncate_replays_all_inputs_but_keeps_only_heard_speech() -> None:
+    basic = ContextSession(MiniCPMODuplexWindow(sliding_window_mode="basic"))
+    context = ContextSession(
+        MiniCPMODuplexWindow(sliding_window_mode="context", context_max_units=5)
+    )
+    for session in (basic, context):
+        session.finish(session.append(0), [30])
+        session.state.is_turn_ended = False
+        session.finish(session.append(1), [31])
+        session.finish(session.append(2), [32])
+        session.control(INTERRUPT, 2)
+        session.finish(session.append(3), [])
+        session.control(TRUNCATE, 1)
+        session.finish(session.append(4), [])
+    assert context.state.unit_spoken_token_ids == [[30], [31], [], [], []]
+
+    for session in (basic, context):
+        session.control(TRUNCATE, 0)
+        data = session.append(5)
+        assert [
+            span.input_embeds[0, 0].item() for span in data.session_embedding_spans
+        ] == [0, 0, 1, 2, 3, 4, 5]
+        session.finish(data, [])
+    assert context.state.unit_spoken_token_ids == [[30], [], [], [], [], []]
+
+    for index in range(6, 9):
+        data = context.append(index)
+        context.finish(data, [])
+        assert context.state.previous_content_ids == [30]
+    assert [
+        span.input_embeds[0, 0].item() for span in data.session_embedding_spans
+    ] == [0, 3, 4, 5, 6, 7, 8]
 
 
 def test_context_dropping_listens_keeps_the_empty_previous_and_skips_prefill() -> None:
@@ -552,8 +592,7 @@ def test_context_splices_the_session_row(
         )
     )
     session.adapter.previous_marker_ids = [55] * (6 - distance)
-    rotary = RotaryEmbedding(HEAD_DIM, HEAD_DIM, 8192, ROPE_THETA, True, torch.float32)
-    session.adapter.rotary_embedding = rotary
+    rotary = make_rotary_embedding()
     scheduler = session.scheduler
     rows = scheduler.tree_cache
     rows.page_size = page_size
@@ -585,7 +624,11 @@ def test_context_splices_the_session_row(
 
     def keys_at(positions: torch.Tensor) -> torch.Tensor:
         keys = torch.full((len(positions), 2, HEAD_DIM), 0.015625)
-        return rotary.forward_native(positions, keys, keys)[1]
+        cosine, sine = rotary.cos_sin_cache[positions, None, :].chunk(2, dim=-1)
+        first, second = keys.chunk(2, dim=-1)
+        return torch.cat(
+            (first * cosine - second * sine, second * cosine + first * sine), dim=-1
+        )
 
     def write_kv(tokens: list[int], positions: torch.Tensor) -> None:
         slots = row[positions].long()
