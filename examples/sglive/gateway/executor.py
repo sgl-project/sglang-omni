@@ -145,6 +145,12 @@ XY = {
 }
 
 
+def executor_headers() -> dict[str, str]:
+    """Attach credentials per request because the router also uses its client for ASR."""
+    key = os.environ.get("EXECUTOR_API_KEY", "").strip()
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 def tool(
     name: str, description: str, properties: dict[str, dict[str, str]]
 ) -> ToolDefinition:
@@ -461,7 +467,10 @@ class Executor:
         content, yielded = "", 0
         pending: dict[int, ToolCall] = {}
         async with client.stream(
-            "POST", f"{self.base_url}/chat/completions", json=body
+            "POST",
+            f"{self.base_url}/chat/completions",
+            json=body,
+            headers=executor_headers(),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():
@@ -618,7 +627,10 @@ class Executor:
             "stream": True,
         }
         async with client.stream(
-            "POST", f"{self.base_url}/chat/completions", json=body
+            "POST",
+            f"{self.base_url}/chat/completions",
+            json=body,
+            headers=executor_headers(),
         ) as reply:
             reply.raise_for_status()
             async for raw in reply.aiter_lines():

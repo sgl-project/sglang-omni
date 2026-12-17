@@ -5,7 +5,15 @@ from __future__ import annotations
 import re
 
 import httpx
-from gateway.executor import COMPUTER, DESKTOP, MACOS, SHORTCUTS, parse_tool_call, tool
+from gateway.executor import (
+    COMPUTER,
+    DESKTOP,
+    MACOS,
+    SHORTCUTS,
+    executor_headers,
+    parse_tool_call,
+    tool,
+)
 from gateway.tool_calls import ToolCall, tool_parameters
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
@@ -178,11 +186,10 @@ async def route_request(
             },
         ],
     }
-    reply = (
-        (await http.post(f"{base_url}/chat/completions", json=body))
-        .raise_for_status()
-        .json()
+    response = await http.post(
+        f"{base_url}/chat/completions", json=body, headers=executor_headers()
     )
+    reply = response.raise_for_status().json()
     choice = reply["choices"][0]
     if choice.get("finish_reason") == "length":
         return {"action": "look"}

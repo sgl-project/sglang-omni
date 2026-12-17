@@ -1,11 +1,12 @@
 """Exercise Chat Completions routing and streamed actions without a model server."""
 
 import json
+import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from gateway import executor
+from gateway import executor, server
 from gateway.executor import Executor, Tabs
 from gateway.router import route_request
 from pydantic import JsonValue
@@ -45,6 +46,52 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             return await route_request(
                 client, "https://example.org/v1", "test", "帮我写，Hello", [], "", ""
             )
+
+    async def test_chat_credentials_stay_on_chat_requests(self) -> None:
+        """The router shares its HTTP client with ASR. Only the chat requests use the executor key."""
+        function = {"name": "ignore", "arguments": "{}"}
+        call = {"id": "a", "type": "function", "function": function}
+        message = {"content": None, "tool_calls": [call]}
+        headers = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            headers.append(request.headers.get("authorization"))
+            if request.url.path.endswith("/audio/transcriptions"):
+                return httpx.Response(200, json={"text": "hello"})
+            body = json.loads(request.content)
+            if not body.get("stream"):
+                return httpx.Response(200, json={"choices": [{"message": message}]})
+            if "tools" in body:
+                delta = {"tool_calls": [{"index": 0, **call}]}
+                return httpx.Response(200, text=event(delta, "tool_calls"))
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with (
+                patch.dict(os.environ, EXECUTOR_API_KEY="test-token"),
+                patch.object(server.gateway, "http", client),
+            ):
+                route = await route_request(
+                    client, agent.base_url, agent.model, "Thanks", [], "", ""
+                )
+                self.assertEqual(route, {"action": "ignore"})
+                await server.gateway.transcribe(b"\0\0")
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+                _ = [
+                    item
+                    async for item in agent.ask_tools_model(client, "test", "", "image")
+                ]
+            with patch.dict(os.environ, EXECUTOR_API_KEY=""):
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+        bearer = "Bearer test-token"
+        self.assertEqual(headers, [bearer, None, bearer, bearer, None])
 
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
