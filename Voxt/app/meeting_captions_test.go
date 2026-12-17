@@ -201,8 +201,8 @@ func TestMeetingsListShowsTheModeRecordingNow(t *testing.T) {
 }
 
 // Start meeting is as before captions, whatever the caption length: no
-// captions, its language kept when Settings changes midway, and the list
-// row keeps the mode it started in.
+// captions, and its language kept when Settings changes midway. (The list
+// row follows the live mode: TestMeetingsListShowsTheModeRecordingNow.)
 func TestStartMeetingIsUnchangedByCaptions(t *testing.T) {
 	const raw = "um welcome everyone"
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
@@ -218,14 +218,6 @@ func TestStartMeetingIsUnchangedByCaptions(t *testing.T) {
 	s.setMeetingLanguage("zh")
 	if got := s.meetMgr.SpokenLang("en"); got != "en" {
 		t.Fatalf("the meeting under way took the new language %q", got)
-	}
-	stored := store.Meeting{ID: s.meetSnap.ID, Status: store.MeetingRecording, Mode: store.MeetingModeRecording}
-	live := s.meetSnap
-	live.Mode = meeting.ModeCaptions
-	for _, item := range buildMeetingsViewState(i18n.NewTranslator("en"), meetingsViewStateInput{List: []store.Meeting{stored}, Live: live}).Items {
-		if item.Meeting != nil && item.Meeting.ModeCode != string(store.MeetingModeRecording) {
-			t.Fatalf("the list row changed mode to %s", item.Meeting.ModeCode)
-		}
 	}
 	s.meetingFinish()
 	s.pump("the meeting to end", func() bool { return !s.meetSnap.State.Active() || s.meetSnap.State == meeting.StateAsking })
