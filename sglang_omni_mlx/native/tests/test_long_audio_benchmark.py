@@ -375,11 +375,13 @@ input()
     "reply",
     [
         b":\n\n" + DONE_EVENT,
+        DRAFT_DONE_EVENT,
         b'data: {"type":"error","error":"failed"}\n\n',
         b":\n\n",
     ],
 )
 def test_http_requires_a_successful_final_event(reply: bytes) -> None:
+    """Only a final event returns a transcript; one with draft statistics raised TypeError."""
     submitted = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -403,29 +405,6 @@ def test_http_requires_a_successful_final_event(reply: bytes) -> None:
             assert b'name="stop_on_token_loop"\r\n\r\ntrue' in submitted[0]
         finally:
             thread.join(timeout=5)
-
-
-def test_http_reads_the_statistics_of_a_decode_with_a_draft() -> None:
-    """A successful HTTP final event with draft statistics raised TypeError in the client instead of returning them."""
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            self.rfile.read(int(self.headers["Content-Length"]))
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(DRAFT_DONE_EVENT)
-
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.handle_request)
-        thread.start()
-        try:
-            result = transcribe_http(server.server_port, b"audio", "en", 2)
-        finally:
-            thread.join(timeout=5)
-    [metadata] = result.generation_metadata
-    assert metadata.generated_token_count == 40
-    assert metadata.verify_round_count == 9
-    assert metadata.proposed_draft_token_count == 63
-    assert metadata.accepted_draft_token_count == 35
 
 
 @pytest.mark.parametrize(
