@@ -198,7 +198,11 @@ def stub_stage_models(monkeypatch: pytest.MonkeyPatch) -> None:
         native_stages,
         "PerceptionHooks",
         Mock(
-            return_value=Mock(spec=native_stages.PerceptionHooks, gather_window_ms=0.0)
+            return_value=Mock(
+                spec=native_stages.PerceptionHooks,
+                gather_window_ms=0.0,
+                gather_gap_ms=0.0,
+            )
         ),
     )
     monkeypatch.setattr(
@@ -673,19 +677,44 @@ def test_duplex_speech_decodes_five_flow_steps_by_default(
 
 
 @pytest.mark.parametrize(
-    ("flags", "batch_size", "gather_window_seconds", "captures_chunk_graphs"),
+    (
+        "flags",
+        "batch_size",
+        "gather_window_seconds",
+        "gather_gap_seconds",
+        "exits_on_gap",
+        "captures_chunk_graphs",
+    ),
     [
-        ([], 2, 0.0225, True),
-        (["--batch_sessions", "false"], 1, 0.0, True),
-        (["--speech.gather_window_ms", "0"], 2, 0.0, True),
-        (["--speech.enable_chunk_cuda_graph", "false"], 2, 0.0225, False),
+        ([], 2, 0.0225, 0.0, False, True),
+        (["--batch_sessions", "false"], 1, 0.0, 0.0, False, True),
+        (["--speech.gather_window_ms", "0"], 2, 0.0, 0.0, False, True),
+        (["--speech.enable_chunk_cuda_graph", "false"], 2, 0.0225, 0.0, False, False),
+        (["--speech.gather_gap_ms", "5"], 2, 0.0225, 0.005, True, True),
+        (
+            ["--speech.gather_gap_ms", "22.5"],
+            2,
+            0.0225,
+            0.0225,
+            False,
+            True,
+        ),
     ],
-    ids=["defaults", "no-session-batches", "no-gather-window", "eager-flow-chunks"],
+    ids=[
+        "defaults",
+        "no-session-batches",
+        "no-gather-window",
+        "eager-flow-chunks",
+        "a-gap-acts-at-the-default-two-sessions",
+        "a-gap-at-the-window-cannot-act",
+    ],
 )
 def test_each_duplex_session_optimization_turns_off_alone(
     flags: list[str],
     batch_size: int,
     gather_window_seconds: float,
+    gather_gap_seconds: float,
+    exits_on_gap: bool,
     captures_chunk_graphs: bool,
     tmp_path: Path,
     stub_stage_models: None,
@@ -718,6 +747,10 @@ def test_each_duplex_session_optimization_turns_off_alone(
         assert scheduler.max_concurrency == 1
     assert perception.gather_window_seconds == 0
     assert speech.gather_window_seconds == pytest.approx(gather_window_seconds)
+    assert perception.gather_gap_seconds == 0
+    assert speech.gather_gap_seconds == pytest.approx(gather_gap_seconds)
+    assert speech.can_exit_on_arrival_gap is exits_on_gap
+    assert perception.can_exit_on_arrival_gap is False
     native_stages.MiniCPMOVocoderRuntime.return_value.warm_up.assert_called_once_with(
         b"reference",
         chunk_graph_max_streams=CHUNK_GRAPH_MAX_STREAMS if captures_chunk_graphs else 0,

@@ -139,6 +139,8 @@ class MiniCPMODuplexSpeech(BaseModel):
     # note (Junnan Li): Units that wait for another session's unit wait at most half the forward that unit would otherwise run alone.
     gather_window_ms: float = Field(default=FORWARD_FLOOR_MS / 2, ge=0)
     "How long an idle speech stage waits for other sessions' units to decode them together; 0 decodes what is ready."
+    gather_gap_ms: float = Field(default=0.0, ge=0)
+    "How much longer the speech stage waits after the last session joined units worth decoding together; 0 waits out the whole gather window, and a value at or above it does the same."
     stream_decode_chunks: bool = False
     """Deliver playable PCM before the final decode round of a speech unit."""
     deliver_partial_audio: bool = False
@@ -223,6 +225,7 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                 kwargs["enable_chunk_cuda_graph"] = self.speech.enable_chunk_cuda_graph
                 kwargs["enable_chunk_npu_graph"] = self.speech.enable_chunk_npu_graph
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
+                kwargs["gather_gap_ms"] = self.speech.gather_gap_ms
                 kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
             else:
                 pass

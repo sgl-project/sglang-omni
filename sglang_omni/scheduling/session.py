@@ -146,9 +146,12 @@ class BatchedSessionHooks(SessionHooks):
 
     gather_window_ms is how long an idle stage waits for more appends when
     fewer sessions are ready than open; 0 runs with what is ready.
+    gather_gap_ms ends that wait early once no further session has joined
+    the appends worth batching for that long; 0 keeps the whole window.
     """
 
     gather_window_ms: float = 0.0
+    gather_gap_ms: float = 0.0
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
         """Run one unit for each of several distinct sessions, in order."""
@@ -253,17 +256,20 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
             max_batch_size = max_open_sessions
             max_concurrency = 1
             gather_window_seconds = session_hooks.gather_window_ms / 1000
+            gather_gap_seconds = session_hooks.gather_gap_ms / 1000
         elif isinstance(session_hooks, BatchedSessionHooks):
             # note (luojiaxuan): Batched hooks implement only append_batch, and their state assumes one call at a time.
             batch_compute_fn = self.compute_batch
             max_batch_size = 1
             max_concurrency = 1
             gather_window_seconds = 0.0
+            gather_gap_seconds = 0.0
         else:
             batch_compute_fn = None
             max_batch_size = 1
             # note (Junnan Li): Each call runs one operation, so there is nothing to gather.
             gather_window_seconds = 0.0
+            gather_gap_seconds = 0.0
         super().__init__(
             self.compute,
             batch_compute_fn=batch_compute_fn,
@@ -274,6 +280,8 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
         )
         self.inbox = SessionInbox(self.register_operation)
         self.gather_window_seconds = gather_window_seconds
+        self.gather_gap_seconds = gather_gap_seconds
+        self.can_exit_on_arrival_gap = 0 < gather_gap_seconds < gather_window_seconds
         # note (Junnan Li): Operations that arrived while the previous call ran are batched as they are; only a call that starts from an idle stage waits.
         self.is_backlogged = False
         self.batch_gathers_peers = True
@@ -448,20 +456,36 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
 
         The wait ends at the window, once the batch holds an append of every
         open session, or when an operation other than an append is in the
-        batch. Messages keep their inbox order, so the cursor contract above
-        is untouched.
+        batch. Under a configured gather gap it also ends once no further
+        session has joined the appends worth batching for that gap. Messages
+        keep their inbox order, so the cursor contract above is untouched.
         """
         batch = super().collect_batch(first_msg)
-        self.batch_gathers_peers = self.gather_window_seconds == 0 or any(
-            self.gathers_peers(message) for message in batch
-        )
+        if self.can_exit_on_arrival_gap:
+            # note (Zheyuan Lin): The window only needs to know that some message gathers, but the gap needs the distinct sessions, so only this path gives up the short circuit.
+            gathering_sessions = {
+                session_identity
+                for session_identity in (
+                    self.gathering_session_identity(message) for message in batch
+                )
+                if session_identity is not None
+            }
+            self.batch_gathers_peers = bool(gathering_sessions)
+        else:
+            gathering_sessions = set()
+            self.batch_gathers_peers = self.gather_window_seconds == 0 or any(
+                self.gathers_peers(message) for message in batch
+            )
         if self.gather_window_seconds == 0 or self.is_backlogged:
             return batch
         elif not self.batch_gathers_peers:
             return batch
         else:
             pass
-        deadline = time.monotonic() + self.gather_window_seconds
+        gather_start_seconds = time.monotonic()
+        deadline = gather_start_seconds + self.gather_window_seconds
+        # note (Zheyuan Lin): Messages already ready carry no arrival time of their own, so the gap runs from the window's start rather than from before it.
+        last_gathering_arrival_seconds = gather_start_seconds
         while len(batch) < self.max_batch_size:
             with self.session_table_lock:
                 arrivals = [
@@ -480,7 +504,14 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 break
             else:
                 pass
-            remaining = deadline - time.monotonic()
+            if self.can_exit_on_arrival_gap and gathering_sessions:
+                wait_until_seconds = min(
+                    deadline,
+                    last_gathering_arrival_seconds + self.gather_gap_seconds,
+                )
+            else:
+                wait_until_seconds = deadline
+            remaining = wait_until_seconds - time.monotonic()
             if remaining <= 0:
                 break
             else:
@@ -491,24 +522,44 @@ class SessionScheduler(SimpleScheduler[StagePayload, StagePayload]):
                 break
             if message.type == "new_request":
                 batch.append(message)
+                # note (Zheyuan Lin): gathering_session_identity takes the session table lock, so it cannot run inside the block that reads the open sessions.
+                if self.can_exit_on_arrival_gap:
+                    session_identity = self.gathering_session_identity(message)
+                    if (
+                        session_identity is not None
+                        and session_identity not in gathering_sessions
+                    ):
+                        gathering_sessions.add(session_identity)
+                        last_gathering_arrival_seconds = time.monotonic()
+                    else:
+                        pass
+                else:
+                    pass
             else:
                 self.pending_messages.append(message)
         return batch
 
     def gathers_peers(self, message: IncomingMessage) -> bool:
         """Whether holding the batch for more appends can batch this message's work."""
+        return self.gathering_session_identity(message) is not None
+
+    def gathering_session_identity(
+        self, message: IncomingMessage
+    ) -> SessionIdentity | None:
+        """The session of an append whose work more appends can batch, else None."""
         with self.session_table_lock:
             arrival = self.arrivals_by_request_id.get(message.request_id)
         if arrival is None or arrival.operation != "append":
-            return False
+            return None
         else:
             # note (ruoyu): An accepted append parsed this metadata in register_operation, so it cannot raise here.
             session_operation = find_session_operation(message.data.request.metadata)
             assert isinstance(self.session_hooks, BatchedSessionHooks)
             assert session_operation is not None and session_operation.chunk is not None
-            return self.session_hooks.gathers_peers(
-                message.data, session_operation.chunk
-            )
+            if self.session_hooks.gathers_peers(message.data, session_operation.chunk):
+                return arrival.session_identity
+            else:
+                return None
 
     def compute_batch(
         self, payloads: list[StagePayload]

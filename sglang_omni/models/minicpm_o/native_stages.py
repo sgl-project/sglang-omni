@@ -299,10 +299,12 @@ class SpeechHooks(BatchedSessionHooks):
         reference_audio: bytes,
         *,
         gather_window_ms: float,
+        gather_gap_ms: float = 0.0,
         stream_decode_chunks: bool = False,
     ) -> None:
         self.runtime, self.reference_audio = runtime, reference_audio
         self.gather_window_ms = gather_window_ms
+        self.gather_gap_ms = gather_gap_ms
         self.stream_decode_chunks = stream_decode_chunks
         self.states: dict[SessionIdentity, SpeechState] = {}
 
@@ -620,6 +622,7 @@ def create_speech_scheduler(
     enable_chunk_npu_graph: bool = DEFAULT_SPEECH_SETTINGS.enable_chunk_npu_graph,
     enable_fused_qkv: bool = DEFAULT_SPEECH_SETTINGS.enable_fused_qkv,
     gather_window_ms: float = DEFAULT_SPEECH_SETTINGS.gather_window_ms,
+    gather_gap_ms: float = DEFAULT_SPEECH_SETTINGS.gather_gap_ms,
     stream_decode_chunks: bool = DEFAULT_SPEECH_SETTINGS.stream_decode_chunks,
 ) -> SessionScheduler:
     resolved_device = resolve_concrete_device(device, gpu_id)
@@ -679,6 +682,7 @@ def create_speech_scheduler(
             runtime,
             reference_audio_bytes,
             gather_window_ms=gather_window_ms,
+            gather_gap_ms=gather_gap_ms,
             stream_decode_chunks=stream_decode_chunks,
         ),
         max_open_sessions=max_open_sessions,
