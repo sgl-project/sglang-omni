@@ -239,6 +239,11 @@ class LiveActRenderer(ChunkRenderer):
                 self.stop_after_failed_step()
                 raise
             assert frames is not None
+            # note (anupa): torchvision encodes a JPEG on the device through nvjpeg, which only an NVIDIA CUDA build carries, so every other accelerator encodes the chunk's frames on the host.
+            if current_platform.is_cuda() and self.model.device.type == "cuda":
+                pass
+            else:
+                frames = frames.cpu()
             jpegs = encode_jpeg(list(frames), quality=JPEG_QUALITY)
             sizes = [jpeg.numel() for jpeg in jpegs]
             data = torch.cat(jpegs).cpu().numpy()

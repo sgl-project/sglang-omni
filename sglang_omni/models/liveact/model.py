@@ -401,7 +401,7 @@ class LiveActModel:
         self.generator.manual_seed(seed)
         # Note (Junnan Li): Primed, block 0 runs here on silence, so the Session's first chunk runs one block; the authors run it on a task's first speech.
         if self.prime:
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast(self.device.type, dtype=torch.bfloat16):
                 self.run_block(
                     0,
                     self.audio_features(np.zeros(WINDOW_SAMPLES, dtype=np.float32)),
@@ -421,7 +421,7 @@ class LiveActModel:
     ) -> tuple[LiveActState, torch.Tensor | None]:
         self.generator.set_state(state.generator_state)
         audio = self.audio_features(speech)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast(self.device.type, dtype=torch.bfloat16):
             # Note (Junnan Li): Block 0 reads the portrait, and none of its frames are shown.
             if state.is_first and not self.prime:
                 self.run_block(0, audio, update_cache=False)
