@@ -178,7 +178,7 @@ class AudioFusionGate(nn.Module):
 class Conditions:
     """A chunk's conditions as the decoder layers read them, the keys and values of each layer's cross-attentions computed once for the chunk's four solver steps."""
 
-    kp: torch.Tensor
+    keypoint: torch.Tensor
     # Note (Junnan Li): per layer, the keys and values of the past, last-past, own-speech and other-speech cross-attentions.
     keys_values: list[tuple[tuple[torch.Tensor, torch.Tensor], ...]]
 
@@ -218,7 +218,7 @@ class DecoderLayer(nn.Module):
         self,
         x: torch.Tensor,
         time_embedding: torch.Tensor,
-        kp: torch.Tensor,
+        keypoint: torch.Tensor,
         keys_values: tuple[tuple[torch.Tensor, torch.Tensor], ...],
         cos: torch.Tensor,
         sin: torch.Tensor,
@@ -245,7 +245,7 @@ class DecoderLayer(nn.Module):
                 routes[0],
                 routes[1] + own,
                 routes[2] + other,
-                routes[3] + self.kp_cross(kp),
+                routes[3] + self.kp_cross(keypoint),
             ]
         )
         return x + self.linear2(F.gelu(self.linear1(self.adaln3(x, time_embedding))))
@@ -336,7 +336,9 @@ class GestureDecoder(nn.Module):
         audio_self, audio_other = self.audio_fusion_gate(audio_features_window)
         audio_self = self.cond_encoder_self(audio_self, cos, sin)
         audio_other = self.cond_encoder_other(audio_other, cos, sin)
-        kp = F.layer_norm(self.canon_projection(keypoint_condition), (LATENT_DIM,))
+        keypoint = F.layer_norm(
+            self.canon_projection(keypoint_condition), (LATENT_DIM,)
+        )
         # Note (Junnan Li): every past chunk is clean at inference, so each of the fifteen chunks embeds quality 1.
         past_times = past_motion.new_ones(
             past_motion.shape[0], PAST_FRAMES // CHUNK_FRAMES, 1
@@ -346,7 +348,7 @@ class GestureDecoder(nn.Module):
         ) + self.quality_embed(past_times).repeat_interleave(CHUNK_FRAMES, dim=1)
         past_context, past_last = past.split([PAST_CONTEXT_FRAMES, CHUNK_FRAMES], dim=1)
         return Conditions(
-            kp=kp,
+            keypoint=keypoint,
             keys_values=[
                 layer.condition_keys_values(
                     past_context, past_last, audio_self, audio_other, cos, sin
@@ -371,16 +373,21 @@ class GestureDecoder(nn.Module):
             self.seqTransDecoder.stack, conditions.keys_values
         ):
             hidden_states = layer(
-                hidden_states, time_embedding, conditions.kp, keys_values, cos, sin
+                hidden_states,
+                time_embedding,
+                conditions.keypoint,
+                keys_values,
+                cos,
+                sin,
             )
-        past, own, other, kp = self.split_layer(hidden_states[:, -CHUNK_FRAMES:]).split(
-            batch
-        )
+        past, own, other, identity = self.split_layer(
+            hidden_states[:, -CHUNK_FRAMES:]
+        ).split(batch)
         guided = (
             past
             + guidance[0] * (own - past)
             + guidance[1] * (other - past)
-            + guidance[2] * (kp - past)
+            + guidance[2] * (identity - past)
         )
         return self.last_layer(guided)
 

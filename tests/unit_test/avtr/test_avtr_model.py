@@ -40,7 +40,7 @@ def test_each_guidance_route_adds_only_the_condition_its_mask_keeps():
     batch = 2
     x = torch.randn(ROUTES * batch, CHUNK_FRAMES, LATENT_DIM)
     time_embedding = torch.randn(ROUTES * batch, LATENT_DIM)
-    kp = torch.randn(batch, 1, LATENT_DIM)
+    keypoint = torch.randn(batch, 1, LATENT_DIM)
     past_context, past_last = torch.randn(batch, 70, LATENT_DIM), torch.randn(
         batch, 5, LATENT_DIM
     )
@@ -51,7 +51,7 @@ def test_each_guidance_route_adds_only_the_condition_its_mask_keeps():
         past_context, past_last, audio_self, audio_other, cos, sin
     )
     with torch.no_grad():
-        pruned = layer(x, time_embedding, kp, keys_values, cos, sin)
+        pruned = layer(x, time_embedding, keypoint, keys_values, cos, sin)
         repeated = [
             tuple(t.repeat(ROUTES, 1, 1, 1) for t in pair) for pair in keys_values
         ]
@@ -72,7 +72,7 @@ def test_each_guidance_route_adds_only_the_condition_its_mask_keeps():
             masks[:, 0] * (last + past)
             + masks[:, 1] * own
             + masks[:, 2] * other
-            + masks[:, 3] * layer.kp_cross(kp.repeat(ROUTES, 1, 1))
+            + masks[:, 3] * layer.kp_cross(keypoint.repeat(ROUTES, 1, 1))
         )
         reference = reference + layer.linear2(
             torch.nn.functional.gelu(
