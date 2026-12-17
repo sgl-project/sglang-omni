@@ -2,10 +2,17 @@ import { base64ToBytes } from "./session.js";
 
 export const JPEG_FRAME = "jpeg_frame";
 
+// note (wenyao): Already buffered device audio still plays through a pause.
+function holdsFirstPicture(reply) {
+  return reply?.paused && reply.playedMs === 0;
+}
+
 export class VideoFrameView {
-  constructor(canvas, { now = () => performance.now(), onReplyShown = () => {}, decode = null, onError = (error) => console.error("jpeg_frame decode failed", error) } = {}) {
+  constructor(canvas, { now = () => performance.now(), reply = () => null, record = () => {}, onReplyShown = () => {}, decode = null, onError = (error) => console.error("jpeg_frame decode failed", error) } = {}) {
     this.canvas = canvas;
     this.now = now;
+    this.reply = reply;
+    this.record = record;
     this.onReplyShown = onReplyShown;
     this.onError = onError;
     this.decode = decode || ((bytes) => createImageBitmap(new Blob([bytes], { type: "image/jpeg" })));
@@ -15,11 +22,10 @@ export class VideoFrameView {
   push(event) {
     if (event.response_id && this.dropped.has(event.response_id)) return;
     const responseId = event.response_id || null;
-    // note (ratish): A reply's frames are timed from the start of its voice, which its first frame releases unless the wait did, so a late first frame of the Session delays no later reply.
-    if (this.originMs === null || (responseId && !this.timed.has(responseId))) {
+    if (this.originMs === null || (responseId && !this.firstFrameMs.has(responseId))) {
       this.originMs = ((responseId && this.voiceStartedAtMs.get(responseId)) ?? this.now()) - event.t_start_ms;
       for (const entry of this.queue) entry.atMs = this.originMs + entry.startMs;
-      this.timed.add(responseId);
+      this.firstFrameMs.set(responseId, event.t_start_ms);
     }
     const bytes = event.payload_b64 ? base64ToBytes(event.payload_b64) : new Uint8Array(0);
     this.queue.push({ atMs: this.originMs + event.t_start_ms, startMs: event.t_start_ms, bytes, responseId });
@@ -27,46 +33,59 @@ export class VideoFrameView {
     this.takeDue();
   }
 
+  get playingId() {
+    const reply = this.reply(this.activeId);
+    return reply && reply.playedMs < reply.queuedMs ? this.activeId : null;
+  }
+
   takeDue() {
     const now = this.now();
-    while (this.queue.length && this.queue[0].atMs <= now) {
-      const entry = this.queue.shift();
+    while (this.queue.length) {
+      const entry = this.queue[0];
+      const reply = this.reply(entry.responseId);
+      if (reply) {
+        if (this.activeId !== entry.responseId && this.playingId) break;
+        // note (wenyao): Frame zero releases held audio, and the mouth can keep closing after the last sample.
+        const tailMs = reply.status && !reply.paused && reply.playedMs >= reply.queuedMs ? now - reply.playedAtMs : 0;
+        const offsetMs = entry.startMs - this.firstFrameMs.get(entry.responseId);
+        if (holdsFirstPicture(reply) || offsetMs > reply.playedMs + tailMs) break;
+      } else if (entry.atMs > now) break;
+      this.queue.shift();
+      if (reply && this.activeId !== entry.responseId) {
+        if (this.activeId) this.drop(this.activeId);
+        this.activeId = entry.responseId;
+      }
       // Note (Junnan Li): An empty frame keeps the previous picture.
       if (entry.bytes.length) this.duePicture = entry;
-      if (entry.responseId && !this.shown.has(entry.responseId)) this.dueReplies.add(entry.responseId);
     }
   }
 
   voiceStarted(responseId) {
+    if (this.reply(responseId) && !this.dropped.has(responseId)) this.activeId = responseId;
     if (!this.voiceStartedAtMs.has(responseId)) this.voiceStartedAtMs.set(responseId, this.now());
   }
 
   due() {
     this.takeDue();
-    for (const responseId of this.dueReplies) {
-      this.shown.add(responseId);
-      // Note (Junnan Li): The media gate plays the reply's audio from here, so voice and lips start together.
-      this.onReplyShown(responseId);
-    }
-    this.dueReplies.clear();
     const picture = this.duePicture;
+    if (holdsFirstPicture(this.reply(picture?.responseId))) return null;
     this.duePicture = null;
-    return picture === null ? null : picture.bytes;
+    return picture;
   }
 
   drop(responseId) {
     this.dropped.add(responseId);
     this.queue = this.queue.filter((entry) => entry.responseId !== responseId);
     if (this.duePicture !== null && this.duePicture.responseId === responseId) this.duePicture = null;
-    this.dueReplies.delete(responseId);
+    if (this.activeId === responseId) this.activeId = null;
   }
 
   reset() {
     this.queue = [];
     this.duePicture = null;
-    this.dueReplies = new Set();
+    this.activeId = null;
     this.originMs = null;
-    this.timed = new Set();
+    this.firstFrameMs = new Map();
     this.voiceStartedAtMs = new Map();
     this.shown = new Set();
     this.dropped = new Set();
@@ -75,18 +94,33 @@ export class VideoFrameView {
   }
 
   draw() {
-    const bytes = this.due();
-    if (bytes === null) return;
+    const frame = this.due();
+    if (frame === null) return;
+    const { responseId, startMs } = frame;
     const sequence = ++this.sequence;
-    this.decode(bytes).then((picture) => {
-      if (sequence === this.sequence) {
+    this.decode(frame.bytes).then((picture) => {
+      try {
+        if (sequence !== this.sequence || this.dropped.has(responseId)) return;
+        const reply = this.reply(responseId);
+        if (holdsFirstPicture(reply)) {
+          this.duePicture ??= frame;
+          return;
+        }
         this.canvas.width = picture.width;
         this.canvas.height = picture.height;
         this.canvas.getContext("2d").drawImage(picture, 0, 0);
         this.canvas.hidden = false;
+        this.record({
+          type: "avatar.frame", response_id: responseId, t_start_ms: startMs,
+          frame_ms: reply ? startMs - this.firstFrameMs.get(responseId) : null, played_ms: reply?.playedMs ?? null,
+        });
+        if (responseId && !this.shown.has(responseId)) {
+          this.shown.add(responseId);
+          this.onReplyShown(responseId);
+        }
+      } finally {
+        picture.close?.();
       }
-      // Note (Junnan Li): An ImageBitmap holds its pixels until closed, drawn or not.
-      if (picture.close) picture.close();
     }).catch((error) => this.onError(error));
   }
 }

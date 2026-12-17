@@ -9,12 +9,22 @@ function frame(name, tStartMs, responseId = null) {
 
 function view(now) {
   const shown = [];
-  const frames = new VideoFrameView(null, { now: () => now.ms, onReplyShown: (id) => shown.push([id, now.ms]) });
+  const painted = [];
+  const canvas = { getContext: () => ({ drawImage: (image) => painted.push(image.name) }) };
+  const frames = new VideoFrameView(canvas, {
+    now: () => now.ms, onReplyShown: (id) => shown.push([id, now.ms]),
+    decode: async (bytes) => ({ name: new TextDecoder().decode(bytes) }),
+  });
   const due = () => {
-    const bytes = frames.due();
-    return bytes === null ? null : new TextDecoder().decode(bytes);
+    const picture = frames.due();
+    return picture === null ? null : new TextDecoder().decode(picture.bytes);
   };
-  return { frames, shown, due };
+  const draw = async () => {
+    frames.draw();
+    await Promise.resolve();
+    return painted.pop() ?? null;
+  };
+  return { frames, shown, due, draw };
 }
 
 test("frames play on their media clock from the first frame's arrival, the newest due one drawn", () => {
@@ -43,30 +53,30 @@ test("a late frame shows on arrival and an empty frame keeps the previous pictur
   assert.equal(due(), null);
 });
 
-test("a reply is shown once, at its first frame's arrival, held frames included", () => {
+test("a reply is shown once when its first picture is painted, even if it starts with an empty hold", async () => {
   const now = { ms: 0 };
-  const { frames, shown, due } = view(now);
+  const { frames, shown, draw } = view(now);
   frames.push(frame("idle", 0));
   frames.push(frame("", 40, "resp_1"));
   frames.push(frame("talk", 80, "resp_1"));
-  assert.equal(due(), "idle");
-  assert.deepEqual(shown, [["resp_1", 0]]);
+  assert.equal(await draw(), "idle");
+  assert.deepEqual(shown, []);
   now.ms = 39;
-  assert.equal(due(), null);
+  assert.equal(await draw(), null);
   now.ms = 40;
-  assert.equal(due(), "talk");
-  assert.deepEqual(shown, [["resp_1", 0]]);
+  assert.equal(await draw(), "talk");
+  assert.deepEqual(shown, [["resp_1", 40]]);
 });
 
-test("a late first frame of the Session does not hold a later reply: the reply is timed from its own first frame", () => {
+test("a late first frame of the Session does not hold a later reply: the reply is timed from its own first frame", async () => {
   const now = { ms: 300 };
-  const { frames, shown, due } = view(now);
+  const { frames, shown, due, draw } = view(now);
   frames.push(frame("idle", 0));
   assert.equal(due(), "idle");
   now.ms = 2050;
   frames.push(frame("talk0", 2000, "resp_1"));
   frames.push(frame("talk1", 2040, "resp_1"));
-  assert.equal(due(), "talk0");
+  assert.equal(await draw(), "talk0");
   assert.deepEqual(shown, [["resp_1", 2050]]);
   now.ms = 2090;
   assert.equal(due(), "talk1");
@@ -101,16 +111,16 @@ test("an interrupted reply keeps its last shown picture: its frames not yet due 
   assert.equal(due(), "idle");
 });
 
-test("a page that draws nothing keeps one picture of the frames that came due, and shows it and their reply at the next draw", () => {
+test("a page that draws nothing keeps one picture of the frames that came due, and shows it and their reply at the next draw", async () => {
   const now = { ms: 0 };
-  const { frames, shown, due } = view(now);
+  const { frames, shown, draw } = view(now);
   for (let index = 0; index < 50; index += 1) {
     now.ms = index * 40;
     frames.push(frame(`f${index}`, index * 40, index < 25 ? null : "resp_1"));
   }
   assert.equal(frames.queue.length, 0);
   assert.deepEqual(shown, []);
-  assert.equal(due(), "f49");
+  assert.equal(await draw(), "f49");
   assert.deepEqual(shown, [["resp_1", 1960]]);
 });
 
