@@ -2731,7 +2731,7 @@ def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
         "qwen3-asr-inkling-2-mini-vivian-tts-tool"
     ).session_graph()
     fused = profile_config("qwen3-asr-qwen3-tts-base-clone").session_graph()
-    unsupported = profile_config(
+    avatar = profile_config(
         "qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk"
     ).session_graph()
 
@@ -2747,7 +2747,7 @@ def test_tentative_recovery_sources_are_derived_only_for_supported_profiles():
         speech_boundary_source="turn_detection",
         transcript_source="asr",
     )
-    assert unsupported.tentative_barge_in_sources is None
+    assert avatar.tentative_barge_in_sources is not None
 
 
 def recovery_profile_data(
@@ -2760,6 +2760,14 @@ def load_recovery_profile(tmp_path: Path, data: dict) -> StreamingCascadePipelin
     path = tmp_path / "launch.yaml"
     path.write_text(yaml.safe_dump(data))
     return ConfigManager.from_file(str(path)).config
+
+
+def test_renderer_without_reply_interrupt_cannot_recover(tmp_path: Path) -> None:
+    data = recovery_profile_data("qwen3-asr-inkling-2-mini-vivian-tts-tool-musetalk")
+    inputs = data["session_nodes"]["speech_video"]["inputs"]
+    inputs.remove({"kind": "control", "source": "dialog", "event": INTERRUPT})
+    config = load_recovery_profile(tmp_path, data)
+    assert config.session_graph().tentative_barge_in_sources is None
 
 
 @pytest.mark.parametrize(

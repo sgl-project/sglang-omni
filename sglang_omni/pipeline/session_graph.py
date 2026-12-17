@@ -333,11 +333,15 @@ class SessionGraphRunner(CoordinatorSessions):
         output: OutputChunk,
         turn: int,
     ) -> bool:
-        return (
-            name in graph.pacers
-            and output.turn == turn
-            and is_presentation_chunk(output)
-        )
+        if output.turn != turn:
+            return False
+        elif name in graph.pacers:
+            return is_presentation_chunk(output)
+        else:
+            return (
+                graph.graph.tentative_barge_in_sources is not None
+                and (name, output.format) in graph.graph.plugin_streams
+            )
 
     def is_presentation_interrupted(
         self, graph: SessionGraphRuntime, name: str, output: OutputChunk

@@ -20,7 +20,7 @@ def build_realtime_deployment(
         graph is not None
         and graph.reply_owner is not None
         and ports.output is not None
-        and not ports.plugin_output
+        and (not ports.plugin_output or graph.tentative_barge_in_sources is not None)
     )
     return RealtimeDeployment(
         capabilities=capabilities_of(
