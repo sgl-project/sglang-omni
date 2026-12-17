@@ -835,6 +835,11 @@ class SpeechRequestValidator:
         )
         payload = batch.model_dump(exclude={"items"}, exclude_none=True)
         item_payload = item.model_dump(exclude_none=True)
+        if "token_count" in item_payload or "duration_tokens" in item_payload:
+            payload.pop("token_count", None)
+            payload.pop("duration_tokens", None)
+        else:
+            pass
         payload.update(item_payload)
         self.validate_raw_payload(payload)
         if item_payload.get("stream"):
