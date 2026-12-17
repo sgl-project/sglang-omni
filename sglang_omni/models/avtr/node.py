@@ -78,11 +78,11 @@ class AvtrFactoryArgs(FactoryArgs):
     max_open_sessions: int | None = Field(default=None, ge=1)
     listen: bool | None = None
     "Whether the avatar hears the user: it reacts to the user's audio before each chunk and moves while the agent is silent."
-    cfg_self_audio: float | None = None
-    cfg_other_audio: float | None = None
-    cfg_kp: float | None = None
+    guidance_own_speech: float | None = Field(default=None, ge=0)
+    guidance_other_speech: float | None = Field(default=None, ge=0)
+    guidance_identity: float | None = Field(default=None, ge=0)
     noise_alpha: float | None = Field(default=None, ge=0)
-    noise_trunc_z: float | None = Field(default=None, gt=0)
+    noise_truncation: float | None = Field(default=None, gt=0)
 
 
 class AvtrStageConfig(ChunkRendererStageConfig):

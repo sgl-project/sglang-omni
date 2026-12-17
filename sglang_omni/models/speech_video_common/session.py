@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 
 import numpy as np
+from pydantic import TypeAdapter, ValidationError
 
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.timeline import (
@@ -21,9 +22,10 @@ from sglang_omni.models.speech_video_common.timeline import (
 from sglang_omni.proto.avatar import (
     MAX_AVATAR_PROMPT_CHARACTERS,
     MAX_AVATAR_SEED,
+    AvatarGuidance,
+    AvatarNoise,
     AvatarSetting,
     avatar_image,
-    avatar_numbers,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
@@ -40,6 +42,8 @@ from sglang_omni.scheduling.session import ChunkEmitter, SessionContext, Session
 
 logger = logging.getLogger(__name__)
 
+AVATAR_GUIDANCE = TypeAdapter(AvatarGuidance)
+AVATAR_NOISE = TypeAdapter(AvatarNoise)
 # Note (Junnan Li): A chunk waiting behind the one that renders is caught up by rendering both; a Session with more waiting does not keep real time.
 MAX_WAITING_CHUNKS = 1
 
@@ -104,8 +108,8 @@ class SessionSettings:
     # Note (Junnan Li): The names of a picture and a background the stage was started with.
     portrait: str | None = None
     background: str | None = None
-    guidance: dict[str, float] | None = None
-    noise: dict[str, float] | None = None
+    guidance: AvatarGuidance | None = None
+    noise: AvatarNoise | None = None
 
     @classmethod
     def from_request(
@@ -149,12 +153,27 @@ class SessionSettings:
                 raise ValueError(f"avatar.{name} must be text")
             else:
                 pass
-        numbers = {
-            name: avatar_numbers(name, avatar[name])
-            for name in ("guidance", "noise")
-            if name in avatar
-        }
-        return cls(image=image, prompt=prompt, seed=seed, **names, **numbers)
+        try:
+            guidance = (
+                AVATAR_GUIDANCE.validate_python(avatar["guidance"])
+                if "guidance" in avatar
+                else None
+            )
+            noise = (
+                AVATAR_NOISE.validate_python(avatar["noise"])
+                if "noise" in avatar
+                else None
+            )
+        except ValidationError as error:
+            raise ValueError(f"avatar guidance or noise: {error}") from error
+        return cls(
+            image=image,
+            prompt=prompt,
+            seed=seed,
+            guidance=guidance,
+            noise=noise,
+            **names,
+        )
 
 
 @dataclass(frozen=True, kw_only=True)

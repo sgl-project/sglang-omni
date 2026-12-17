@@ -15,7 +15,13 @@ from sglang_omni.models.avtr.node import (
     FPS,
     LOOKAHEAD_SAMPLES,
 )
-from sglang_omni.models.avtr.renderer import Avatar, AvtrRenderer, AvtrState
+from sglang_omni.models.avtr.renderer import (
+    Avatar,
+    AvtrRenderer,
+    AvtrState,
+    Guidance,
+    Noise,
+)
 from sglang_omni.models.speech_video_common.session import (
     ChunkGeometry,
     ChunkInput,
@@ -91,9 +97,8 @@ def renderer_at(width: int, height: int) -> AvtrRenderer:
         GEOMETRY,
         portraits={"white": fake_avatar(1.0)},
         backgrounds={"office": torch.ones(1, 3, 720, 1280)},
-        guidance=(2.0, 2.0, 4.0),
-        noise_alpha=2.0,
-        noise_trunc_z=1.2,
+        guidance=Guidance(own_speech=2.0, other_speech=2.0, identity=4.0),
+        noise=Noise(alpha=2.0, truncation=1.2),
         width=width,
         height=height,
         jpeg_quality=80,
@@ -270,8 +275,10 @@ def test_a_session_sets_some_guidance_and_noise_and_keeps_the_stages_others(rend
     state = renderer.prepare_state(
         SessionSettings(guidance={"other_speech": 0.0}, noise={"truncation": 0.5})
     ).result()
-    assert state.look.guidance == (2.0, 0.0, 4.0)
-    assert (state.look.noise_alpha, state.look.noise_trunc_z) == (2.0, 0.5)
+    assert state.look.guidance == Guidance(
+        own_speech=2.0, other_speech=0.0, identity=4.0
+    )
+    assert state.look.noise == Noise(alpha=2.0, truncation=0.5)
 
 
 @pytest.mark.accelerator

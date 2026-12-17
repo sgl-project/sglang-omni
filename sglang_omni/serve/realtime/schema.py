@@ -22,6 +22,8 @@ from sglang_omni.audio.segmentation import MinimumSpeechDurationMs
 from sglang_omni.proto.avatar import (
     MAX_AVATAR_PROMPT_CHARACTERS,
     MAX_AVATAR_SEED,
+    AvatarGuidance,
+    AvatarNoise,
     AvatarSetting,
     check_avatar_image,
     decode_avatar_image,
@@ -213,22 +215,6 @@ class AvatarImage(BaseModel):
     def check_image(self) -> "AvatarImage":
         check_avatar_image(self.data, self.media_type)
         return self
-
-
-AvatarNumber = Annotated[float, Field(ge=0, allow_inf_nan=False)]
-
-
-@with_config(ConfigDict(extra="forbid"))
-class AvatarGuidance(TypedDict, total=False):
-    own_speech: AvatarNumber
-    other_speech: AvatarNumber
-    identity: AvatarNumber
-
-
-@with_config(ConfigDict(extra="forbid"))
-class AvatarNoise(TypedDict, total=False):
-    alpha: AvatarNumber
-    truncation: Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 
 class AvatarConfig(TypedDict, total=False):

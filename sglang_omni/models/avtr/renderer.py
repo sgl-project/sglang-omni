@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -60,7 +60,6 @@ from sglang_omni.models.speech_video_common.session import (
     SpeechVideoHooks,
 )
 from sglang_omni.platforms import current_platform
-from sglang_omni.proto.avatar import AVATAR_NUMBERS
 from sglang_omni.proto.streams import SESSION_INPUT_SAMPLE_RATE_HZ
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
 from sglang_omni.utils.device import device_guard, resolve_concrete_device
@@ -163,14 +162,30 @@ class Portrait:
 
 
 @dataclass(frozen=True, kw_only=True)
+class Guidance:
+    """The weights of the agent's speech, the user's speech and the portrait's identity against the motion history alone."""
+
+    own_speech: float
+    other_speech: float
+    identity: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class Noise:
+    """The pull of each frame's starting noise toward the previous frame's, and the bound of the noise."""
+
+    alpha: float
+    truncation: float
+
+
+@dataclass(frozen=True, kw_only=True)
 class Look:
     """What a Session renders by from its first chunk to its last."""
 
     portrait: Portrait
     background: torch.Tensor
-    guidance: tuple[float, float, float]
-    noise_alpha: float
-    noise_trunc_z: float
+    guidance: Guidance
+    noise: Noise
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -278,9 +293,8 @@ class AvtrRenderer(ChunkRenderer):
         *,
         portraits: dict[str, Avatar],
         backgrounds: dict[str, torch.Tensor],
-        guidance: tuple[float, float, float],
-        noise_alpha: float,
-        noise_trunc_z: float,
+        guidance: Guidance,
+        noise: Noise,
         width: int,
         height: int,
         jpeg_quality: int,
@@ -325,8 +339,7 @@ class AvtrRenderer(ChunkRenderer):
             portrait=default,
             background=background,
             guidance=guidance,
-            noise_alpha=noise_alpha,
-            noise_trunc_z=noise_trunc_z,
+            noise=noise,
         )
         # Note (Junnan Li): Every chunk runs on the one thread the warm-up primed, as a thread's first chunk on the GPU pays a one-time setup.
         self.device_thread = ThreadPoolExecutor(max_workers=1)
@@ -370,19 +383,11 @@ class AvtrRenderer(ChunkRenderer):
 
     def prepare_state(self, settings: SessionSettings) -> Future[RendererState]:
         default = self.default_look
-        guidance = settings.guidance or {}
-        noise = settings.noise or {}
         look = Look(
             portrait=self.portraits[settings.portrait],
             background=self.backgrounds[settings.background],
-            guidance=tuple(
-                guidance.get(name, weight)
-                for name, weight in zip(
-                    AVATAR_NUMBERS["guidance"], default.guidance, strict=True
-                )
-            ),
-            noise_alpha=noise.get("alpha", default.noise_alpha),
-            noise_trunc_z=noise.get("truncation", default.noise_trunc_z),
+            guidance=replace(default.guidance, **(settings.guidance or {})),
+            noise=replace(default.noise, **(settings.noise or {})),
         )
         prepared: Future[RendererState] = Future()
         prepared.set_result(
@@ -593,8 +598,8 @@ class AvtrRenderer(ChunkRenderer):
                     chunk_noise(
                         state.noise_tail,
                         generator,
-                        alpha=state.look.noise_alpha,
-                        truncation=state.look.noise_trunc_z,
+                        alpha=state.look.noise.alpha,
+                        truncation=state.look.noise.truncation,
                         device=device,
                     )
                 )
@@ -605,9 +610,17 @@ class AvtrRenderer(ChunkRenderer):
                 torch.cat([state.past_cond for state in states]),
                 torch.cat([state.audio_features for state in states]),
                 torch.cat([look.portrait.kp_cond for look in looks]),
-                torch.tensor([look.guidance for look in looks], device=device).T[
-                    :, :, None, None
-                ],
+                torch.tensor(
+                    [
+                        [
+                            look.guidance.own_speech,
+                            look.guidance.other_speech,
+                            look.guidance.identity,
+                        ]
+                        for look in looks
+                    ],
+                    device=device,
+                ).T[:, :, None, None],
             )
             jpegs = self.encode(self.frames(motion_chunks, looks))
             return [
@@ -682,11 +695,11 @@ def create_scheduler(
     input_sample_rate_hz: int = SESSION_INPUT_SAMPLE_RATE_HZ,
     max_open_sessions: int = 1,
     listen: bool = True,
-    cfg_self_audio: float = 2.0,
-    cfg_other_audio: float = 2.0,
-    cfg_kp: float = 4.0,
+    guidance_own_speech: float = 2.0,
+    guidance_other_speech: float = 2.0,
+    guidance_identity: float = 4.0,
     noise_alpha: float = 2.0,
-    noise_trunc_z: float = 1.2,
+    noise_truncation: float = 1.2,
     timed_speech_format: str | None = None,
 ) -> SessionScheduler:
     window_samples = (
@@ -717,9 +730,12 @@ def create_scheduler(
             name: load_background(path, torch_device)
             for name, path in (backgrounds or {}).items()
         },
-        guidance=(cfg_self_audio, cfg_other_audio, cfg_kp),
-        noise_alpha=noise_alpha,
-        noise_trunc_z=noise_trunc_z,
+        guidance=Guidance(
+            own_speech=guidance_own_speech,
+            other_speech=guidance_other_speech,
+            identity=guidance_identity,
+        ),
+        noise=Noise(alpha=noise_alpha, truncation=noise_truncation),
         width=width,
         height=height,
         jpeg_quality=jpeg_quality,
@@ -772,5 +788,7 @@ __all__ = [
     "AvtrModel",
     "AvtrRenderer",
     "AvtrState",
+    "Guidance",
+    "Noise",
     "create_scheduler",
 ]
