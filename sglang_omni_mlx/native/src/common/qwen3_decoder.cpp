@@ -180,34 +180,22 @@ mx::array Qwen3Decoder::AttentionOutputAndMlp(const mx::array &x,
               prefix + ".mlp.down_proj"));
 }
 
-mx::array Qwen3Decoder::Layer(const mx::array &x, int layer,
-                              KVCache &cache) const {
-  const std::string prefix = Name("layers." + std::to_string(layer));
-  const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
-  const mx::array queries = Rotated(Queries(normed, prefix), cache);
-  const auto [keys, values] = KeysValues(normed, prefix, cache);
-  auto [cached_keys, cached_values] = cache.UpdateAndFetch(keys, values);
-  const mx::array attended = mx::fast::scaled_dot_product_attention(
-      queries, cached_keys, cached_values, AttentionScale(),
-      /*window_size=*/-1, x.shape(1) > 1 ? "causal" : "");
-  return AttentionOutputAndMlp(x, attended, prefix);
-}
-
-mx::array Qwen3Decoder::RowsLayer(
+mx::array Qwen3Decoder::Layer(
     const mx::array &x, int layer, const std::vector<int> &row_lengths,
     const std::vector<std::vector<KVCache> *> &row_caches) const {
   const std::string prefix = Name("layers." + std::to_string(layer));
   const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
   const mx::array queries = Queries(normed, prefix);
   // Each row's queries rotate at its cache's positions before the row's keys
-  // extend it.
+  // extend it. A slice over a whole axis is the array itself, so one row
+  // builds no extra operations.
   std::vector<mx::array> row_queries;
   int start = 0;
   for (size_t row = 0; row < row_lengths.size(); ++row) {
     row_queries.push_back(
         Rotated(mx::slice(queries, {0, 0, start, 0},
-                          {1, queries.shape(1), start + row_lengths[row],
-                           queries.shape(3)}),
+                          {queries.shape(0), queries.shape(1),
+                           start + row_lengths[row], queries.shape(3)}),
                 (*row_caches[row])[layer]));
     start += row_lengths[row];
   }
@@ -233,13 +221,15 @@ mx::array Qwen3Decoder::Forward(const mx::array &embeddings,
   // Note (XXXXRT666): only past kSingleGraphTokens, so a short input such as a
   // draft block or a code predictor's first step builds without waiting.
   const bool is_prefill = embeddings.shape(1) > kSingleGraphTokens;
+  const std::vector<int> row_lengths = {embeddings.shape(1)};
+  const std::vector<std::vector<KVCache> *> row_caches = {&caches};
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
     if (std::count(capture_layers.begin(), capture_layers.end(), layer) > 0) {
       captured->push_back(hidden);
     } else {
     }
     const mx::array layer_input = hidden;
-    hidden = Layer(hidden, layer, caches[layer]);
+    hidden = Layer(hidden, layer, row_lengths, row_caches);
     if (is_prefill) {
       mx::async_eval(hidden);
       mx::eval(layer_input);
@@ -267,7 +257,7 @@ Qwen3Decoder::ForwardRows(const mx::array &embeddings,
       captured->push_back(hidden);
     } else {
     }
-    hidden = RowsLayer(hidden, layer, row_lengths, row_caches);
+    hidden = Layer(hidden, layer, row_lengths, row_caches);
   }
   return hidden;
 }
@@ -293,13 +283,6 @@ Qwen3Decoder::UnrotatedKeysValues(const mx::array &x,
           mx::transpose(values, {0, 2, 1, 3})};
 }
 
-std::pair<mx::array, mx::array>
-Qwen3Decoder::KeysValues(const mx::array &x, const std::string &prefix,
-                         const KVCache &cache) const {
-  const auto [keys, values] = UnrotatedKeysValues(x, prefix);
-  return {Rotated(keys, cache), values};
-}
-
 std::vector<std::pair<mx::array, mx::array>> Qwen3Decoder::AppendRows(
     const mx::array &keys, const mx::array &values, int layer,
     const std::vector<int> &row_lengths,
@@ -310,7 +293,7 @@ std::vector<std::pair<mx::array, mx::array>> Qwen3Decoder::AppendRows(
     const int stop = start + row_lengths[row];
     const auto positions = [&](const mx::array &heads) {
       return mx::slice(heads, {0, 0, start, 0},
-                       {1, heads.shape(1), stop, heads.shape(3)});
+                       {heads.shape(0), heads.shape(1), stop, heads.shape(3)});
     };
     KVCache &cache = (*row_caches[row])[layer];
     filled.push_back(cache.UpdateAndFetch(Rotated(positions(keys), cache),

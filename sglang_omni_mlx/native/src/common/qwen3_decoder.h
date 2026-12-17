@@ -141,9 +141,9 @@ private:
                            const std::string &prefix) const;
   // Logits of normalized hidden states x.
   mlx::core::array OutputProjection(const mlx::core::array &x) const;
-  mlx::core::array Layer(const mlx::core::array &x, int layer,
-                         omni_common::KVCache &cache) const;
-  mlx::core::array RowsLayer(
+  // One layer over x laid out as ForwardRows takes its embeddings; a single
+  // row is a plain sequence of any batch.
+  mlx::core::array Layer(
       const mlx::core::array &x, int layer, const std::vector<int> &row_lengths,
       const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
   // Queries of the normed input, [batch, heads, length, head_dim], before
@@ -165,16 +165,12 @@ private:
   // positions.
   mlx::core::array Rotated(const mlx::core::array &heads,
                            const omni_common::KVCache &cache) const;
-  // One layer's keys, rotated at the cache's next positions, and values of x,
-  // each [batch, kv_heads, length, head_dim].
-  std::pair<mlx::core::array, mlx::core::array>
-  KeysValues(const mlx::core::array &x, const std::string &prefix,
-             const omni_common::KVCache &cache) const;
-  // KeysValues before the keys are rotated.
+  // One layer's keys, before rotation, and values of x, each [batch,
+  // kv_heads, length, head_dim].
   std::pair<mlx::core::array, mlx::core::array>
   UnrotatedKeysValues(const mlx::core::array &x,
                       const std::string &prefix) const;
-  // Appends each row's slice of unrotated keys and values, [1, kv_heads,
+  // Appends each row's slice of unrotated keys and values, [batch, kv_heads,
   // total, head_dim], to that row's cache at layer, the keys rotated at the
   // row's positions; returns each row's filled keys and values.
   std::vector<std::pair<mlx::core::array, mlx::core::array>> AppendRows(
