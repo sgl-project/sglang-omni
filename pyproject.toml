@@ -210,6 +210,7 @@ select = [
     "B006",     # Mutable argument defaults
     "B009",     # Constant-name getattr without a default
     "B010",     # Constant-name setattr
+    "E402",     # Module-level imports at top of file
     "E722",     # No bare except
     "F403",     # No wildcard imports
     "N801",     # Class names
@@ -221,7 +222,8 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"!sglang_omni/**" = ["ANN401"]
+"!sglang_omni/**" = ["ANN401", "E402"]
+"sglang_omni/vendor/**" = ["E402"]
 
 [tool.setuptools.packages.find]
 where = ["."]
