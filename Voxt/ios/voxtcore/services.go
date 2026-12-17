@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -60,14 +61,14 @@ func Presets() []Preset {
 	return out
 }
 
-// SpeechPresets are the remote speech services the iOS settings offer
-// (OpenAI, Aliyun Bailian Qwen3-ASR, Doubao, Zhipu, StepFun, MiMo, Gemini).
+// SpeechPresets are the remote speech services the iOS settings offer.
 func SpeechPresets() []SpeechPreset {
 	var out []SpeechPreset
 	for _, p := range providers.SpeechPresets() {
 		out = append(out, SpeechPreset{
-			ID: p.ID, Name: p.Name, Endpoint: p.Endpoint, Models: p.Models,
+			ID: p.ID, Name: p.Name, Transport: p.Transport, Endpoint: p.Endpoint, Models: p.Models,
 			DefaultModel: p.Model, KeyOptional: p.KeyOptional, AppID: p.AppID, KeyURL: p.KeyURL,
+			SupportsContext: p.SupportsContext, BatchCodec: p.BatchCodec, MaxPromptBytes: p.MaxPromptBytes,
 		})
 	}
 	return out
@@ -124,19 +125,12 @@ func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (Tes
 	return TestResult{LatencyMillis: res.Latency.Milliseconds()}, res.Err
 }
 
-// Transcribe sends a 16 kHz mono 16-bit PCM WAV recording to the configured
-// remote speech service (file upload or WebSocket stream via internal/providers.NewASR).
+// Transcribe sends a 16 kHz mono 16-bit PCM WAV (or hardware-compressed .m4a
+// for FileTranscriber presets) to the configured remote speech service.
 func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (SpeechResult, error) {
 	audio, err := os.ReadFile(req.Path)
 	if err != nil {
 		return SpeechResult{}, err
-	}
-	pcm, rate, channels, err := asr.ReadWAV(audio)
-	if err != nil {
-		return SpeechResult{}, err
-	}
-	if channels != 1 || rate != asr.SampleRate {
-		return SpeechResult{}, fmt.Errorf("voxtcore: expected %d Hz mono PCM WAV, got %d Hz %d channels", asr.SampleRate, rate, channels)
 	}
 	preset := strings.TrimSpace(req.Preset)
 	if preset == "" {
@@ -153,7 +147,58 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		hints = append(hints, t.Term)
 	}
 	start := time.Now()
-	res, err := asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, asr.Feed{})
+	var res asr.Result
+	if strings.EqualFold(filepath.Ext(req.Path), ".m4a") {
+		ft, ok := p.(asr.FileTranscriber)
+		if !ok || !p.Caps().File {
+			return SpeechResult{}, fmt.Errorf("voxtcore: preset %q does not accept compressed .m4a file upload", preset)
+		}
+		res, err = ft.Transcribe(ctx, asr.FileRequest{
+			Audio:         audio,
+			Format:        "m4a",
+			SampleRate:    asr.SampleRate,
+			Lang:          req.Language,
+			LanguageHints: req.LanguageHints,
+			Hints:         hints,
+			Prompt:        req.Prompt,
+		})
+		if err != nil {
+			return SpeechResult{}, err
+		}
+		return SpeechResult{Text: res.Text, Language: res.Lang, Model: res.Model, LatencyMillis: time.Since(start).Milliseconds()}, nil
+	}
+	pcm, rate, channels, err := asr.ReadWAV(audio)
+	if err != nil {
+		return SpeechResult{}, err
+	}
+	if channels != 1 || rate != asr.SampleRate {
+		return SpeechResult{}, fmt.Errorf("voxtcore: expected %d Hz mono PCM WAV, got %d Hz %d channels", asr.SampleRate, rate, channels)
+	}
+	if len(req.LanguageHints) > 0 {
+		if ft, ok := p.(asr.FileTranscriber); ok && p.Caps().File {
+			res, err = ft.Transcribe(ctx, asr.FileRequest{
+				Audio:         pcm,
+				Format:        "pcm",
+				SampleRate:    asr.SampleRate,
+				Lang:          req.Language,
+				LanguageHints: req.LanguageHints,
+				Hints:         hints,
+				Prompt:        req.Prompt,
+			})
+		} else if st, ok := p.(asr.Streamer); ok {
+			res, err = asr.StreamAll(ctx, st, asr.StreamRequest{
+				SampleRate:    asr.SampleRate,
+				Lang:          req.Language,
+				LanguageHints: req.LanguageHints,
+				Hints:         hints,
+				Prompt:        req.Prompt,
+			}, pcm, asr.Feed{})
+		} else {
+			res, err = asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, asr.Feed{})
+		}
+	} else {
+		res, err = asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, asr.Feed{})
+	}
 	if err != nil {
 		return SpeechResult{}, err
 	}

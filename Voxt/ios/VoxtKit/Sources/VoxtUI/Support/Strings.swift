@@ -38,6 +38,13 @@ func L(_ key: String, _ args: CVarArg...) -> String {
     String(format: L(key), locale: AppLocalization.locale(for: UILanguage.current), arguments: args)
 }
 
+/// L resolved for an explicit language tag (used by pure formatting helpers & unit tests).
+func L(_ key: String, language: String, _ args: CVarArg...) -> String {
+    let template = AppLocalization.string(key, in: Bundle.module, language: language)
+    guard !args.isEmpty else { return template }
+    return String(format: template, locale: AppLocalization.locale(for: language), arguments: args)
+}
+
 /// Whether the app shows Chinese (the language names follow it).
 var showsChinese: Bool {
     AppLocalization.isChinese(UILanguage.current)

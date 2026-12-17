@@ -64,6 +64,44 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("settings.broken.json").path))
     }
 
+    @Test func v1SettingsMigrateToNaturalStructureWhileRespectingV2OptOut() throws {
+        let dir = scratchDirectory()
+        let v1 = #"{"version":1,"transcribe":{"cleanup":true,"structure":false,"prompt":"keep concise"}}"#
+        try Data(v1.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let migrated = SettingsStore(directory: dir).load()
+        #expect(migrated.version == AppSettings.currentVersion)
+        #expect(migrated.transcribe.structure == true)
+        #expect(migrated.transcribe.prompt == "keep concise")
+
+        let v2OptOut = #"{"version":2,"transcribe":{"cleanup":true,"structure":false,"prompt":""}}"#
+        try Data(v2OptOut.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let respected = SettingsStore(directory: dir).load()
+        #expect(respected.version == 2)
+        #expect(respected.transcribe.structure == false)
+    }
+
+    @Test func developerDefaultsResetRestoresTuningAndCustomPromptsWithoutHidingMenu() {
+        var s = AppSettings()
+        s.developer.enabled = true
+        s.developer.liveStreamingEnabled = false
+        s.developer.speculativeHeadStartEnabled = false
+        s.transcribe.structure = false
+        s.transcribe.prompt = "custom transcribe rule"
+        s.translate.prompt = "custom translate rule"
+        s.rewrite.prompt = "custom rewrite rule"
+
+        s.resetDeveloperDefaults()
+
+        #expect(s.developer.enabled == true)
+        #expect(s.developer.liveStreamingEnabled == true)
+        #expect(s.developer.speculativeHeadStartEnabled == true)
+        #expect(s.transcribe.cleanup == true)
+        #expect(s.transcribe.structure == true)
+        #expect(s.transcribe.prompt.isEmpty)
+        #expect(s.translate.prompt.isEmpty)
+        #expect(s.rewrite.prompt.isEmpty)
+    }
+
     @Test func mainLanguageFollowsTheDevice() {
         var s = AppSettings()
         #expect(s.mainLanguage(preferred: ["zh-Hans-CN"]) == "zh")
@@ -162,24 +200,24 @@ import Testing
         recorder.handleConfigurationChange(rearmRecording: { throw RecorderError.noInput }, rearmIdle: { idleRearms += 1 })
         #expect(interrupts.count == 1 && idleRearms == 1)
 
-        // After the grace window, a route change interrupts without re-arming the recording.
-        clock.now = 100.0 + MicRecorder.startupRouteChangeGrace + 0.01
+        // Later during a long recording, a route change still attempts to re-arm seamlessly.
+        clock.now = 100.0 + MicRecorder.startupRouteChangeGrace + 30.0
         recorder.handleConfigurationChange(rearmRecording: { recordingRearms += 1 }, rearmIdle: { idleRearms += 1 })
-        #expect(recordingRearms == 1 && interrupts.count == 2 && idleRearms == 1)
+        #expect(recordingRearms == 2 && interrupts.count == 1 && idleRearms == 1)
 
         // After stop(), recording state is cleared and configuration changes only re-arm idle.
         _ = recorder.stop()
         recorder.handleConfigurationChange(rearmRecording: { recordingRearms += 1 }, rearmIdle: { idleRearms += 1 })
-        #expect(idleRearms == 2 && recordingRearms == 1 && interrupts.count == 2)
+        #expect(idleRearms == 2 && recordingRearms == 2 && interrupts.count == 1)
     }
 
     @Test func configurationChangeActionBoundaries() {
         #expect(MicRecorder.configurationChangeAction(running: false, startedAt: 10, now: 10.1) == .rearmHeld)
-        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: nil, now: 10.1) == .interruptRecording)
-        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 9.9) == .interruptRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: nil, now: 10.1) == .rearmRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 9.9) == .rearmRecording)
         #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 10.0) == .rearmRecording)
         #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 11.0) == .rearmRecording)
-        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 11.01) == .interruptRecording)
+        #expect(MicRecorder.configurationChangeAction(running: true, startedAt: 10, now: 55.0) == .rearmRecording)
     }
 
     @Test func remoteEngineSendsTheWAVThroughTheCore() async throws {
@@ -201,5 +239,34 @@ import Testing
         #expect(req.preset == "aliyun" && req.endpoint == "https://dashscope-intl.aliyuncs.com"
                 && req.model == "qwen3-asr-flash-realtime" && req.key == "sk-aliyun"
                 && req.appID == "app-1" && req.language == "zh")
+    }
+
+    @Test func syncSnapshotTransfersDictionarySnippetsAndPreferencesWithoutTouchingLocalConfig() throws {
+        var desktop = AppSettings()
+        desktop.dictionary.notes = "Synced notes"
+        desktop.dictionary.terms = [Term(term: "Voxt", aliases: ["fox"])]
+        desktop.snippets = [Snippet(trigger: "sig", text: "Best, Team")]
+        desktop.translate.targetLanguage = "ja"
+        desktop.languageModel.preset = "custom"
+        desktop.languageModel.baseURL = "http://desktop-only/v1"
+
+        let snapshot = VoxtSyncSnapshot.capture(from: desktop)
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(VoxtSyncSnapshot.self, from: data)
+
+        var phone = AppSettings()
+        phone.languageModel.preset = "openai"
+        phone.languageModel.baseURL = "https://api.openai.com/v1"
+        phone.keyboard.ready = true
+        decoded.apply(to: &phone)
+
+        #expect(phone.dictionary.notes == "Synced notes")
+        #expect(phone.dictionary.terms == [Term(term: "Voxt", aliases: ["fox"])])
+        #expect(phone.snippets == [Snippet(trigger: "sig", text: "Best, Team")])
+        #expect(phone.translate.targetLanguage == "ja")
+        // Local device settings remain isolated from desktop sync.
+        #expect(phone.languageModel.preset == "openai")
+        #expect(phone.languageModel.baseURL == "https://api.openai.com/v1")
+        #expect(phone.keyboard.ready == true)
     }
 }

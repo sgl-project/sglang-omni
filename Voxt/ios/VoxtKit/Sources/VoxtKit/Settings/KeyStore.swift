@@ -8,6 +8,12 @@ public protocol KeyStore: Sendable {
     func setKey(_ key: String?, for account: String) throws
 }
 
+/// Optional capability for KeyStores that can migrate keys between iCloud Keychain
+/// (end-to-end encrypted across Apple devices) and device-only Keychain.
+public protocol SyncCapableKeyStore: KeyStore {
+    func migrateKeys(accounts: [String], toSynchronizable synchronizable: Bool)
+}
+
 public enum KeyAccount {
     public static func languageModel(_ preset: String) -> String { "llm.\(preset)" }
     public static let speech = "asr.remote"
@@ -17,22 +23,59 @@ public enum KeyAccount {
 }
 
 /// The keys in the device's Keychain (service "Voxt"), readable after the
-/// first unlock and never synced or backed up off the device.
-public struct KeychainStore: KeyStore {
+/// first unlock. When iCloud sync is enabled (default), keys are stored with
+/// `kSecAttrSynchronizable = true` so Apple end-to-end encrypts and syncs them
+/// across the user's devices and app reinstalls via iCloud Keychain.
+public struct KeychainStore: SyncCapableKeyStore {
+    public static let syncPreferenceKey = "voxt.icloud.sync"
+
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String: String?] = [:]
+
+        func get(_ account: String) -> (hit: Bool, value: String?) {
+            lock.withLock {
+                if let entry = values[account] {
+                    return (true, entry)
+                }
+                return (false, nil)
+            }
+        }
+
+        func set(_ value: String?, for account: String) {
+            lock.withLock { values[account] = value }
+        }
+
+        func invalidateAll() {
+            lock.withLock { values.removeAll() }
+        }
+    }
+
     let service: String
+    private let syncEnabled: @Sendable () -> Bool
+    private let cache = Cache()
 
-    public init(service: String = "Voxt") {
+    public init(
+        service: String = "Voxt",
+        syncEnabled: @escaping @Sendable () -> Bool = {
+            UserDefaults.standard.object(forKey: KeychainStore.syncPreferenceKey) as? Bool ?? true
+        }
+    ) {
         self.service = service
+        self.syncEnabled = syncEnabled
     }
 
-    private func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
+    private func query(_ account: String, synchronizable: Bool) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!,
+        ]
     }
 
-    public func key(_ account: String) -> String? {
-        var q = query(account)
+    private func read(_ account: String, synchronizable: Bool) -> String? {
+        var q = query(account, synchronizable: synchronizable)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -42,32 +85,84 @@ public struct KeychainStore: KeyStore {
         return String(data: data, encoding: .utf8)
     }
 
-    public func setKey(_ key: String?, for account: String) throws {
-        guard let key, !key.isEmpty else {
-            let status = SecItemDelete(query(account) as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw KeychainError(status: status)
-            }
-            return
-        }
+    private func write(_ key: String, for account: String, synchronizable: Bool) throws {
+        let accessible: CFString = synchronizable
+            ? kSecAttrAccessibleAfterFirstUnlock
+            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let attributes: [String: Any] = [
             kSecValueData as String: Data(key.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrAccessible as String: accessible,
         ]
-        let updated = SecItemUpdate(query(account) as CFDictionary, attributes as CFDictionary)
+        let updated = SecItemUpdate(query(account, synchronizable: synchronizable) as CFDictionary, attributes as CFDictionary)
         if updated == errSecSuccess {
             return
         }
         guard updated == errSecItemNotFound else {
             throw KeychainError(status: updated)
         }
-        var q = query(account)
+        var q = query(account, synchronizable: synchronizable)
         q[kSecValueData as String] = Data(key.utf8)
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        q[kSecAttrAccessible as String] = accessible
         let added = SecItemAdd(q as CFDictionary, nil)
         guard added == errSecSuccess else {
             throw KeychainError(status: added)
         }
+    }
+
+    private func delete(_ account: String, synchronizable: Bool) throws {
+        let status = SecItemDelete(query(account, synchronizable: synchronizable) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError(status: status)
+        }
+    }
+
+    public func key(_ account: String) -> String? {
+        let cached = cache.get(account)
+        if cached.hit {
+            return cached.value
+        }
+        let preferSync = syncEnabled()
+        if let primary = read(account, synchronizable: preferSync) {
+            cache.set(primary, for: account)
+            return primary
+        }
+        if let fallback = read(account, synchronizable: !preferSync) {
+            // Silently migrate legacy device-only keys into iCloud Keychain when sync is enabled.
+            if preferSync {
+                if (try? write(fallback, for: account, synchronizable: true)) != nil {
+                    try? delete(account, synchronizable: false)
+                }
+            }
+            cache.set(fallback, for: account)
+            return fallback
+        }
+        cache.set(nil, for: account)
+        return nil
+    }
+
+    public func setKey(_ key: String?, for account: String) throws {
+        guard let key, !key.isEmpty else {
+            try delete(account, synchronizable: true)
+            try delete(account, synchronizable: false)
+            cache.set(nil, for: account)
+            return
+        }
+        let targetSync = syncEnabled()
+        try write(key, for: account, synchronizable: targetSync)
+        // Remove any copy in the opposite scope so turning sync on/off leaves one source of truth.
+        try? delete(account, synchronizable: !targetSync)
+        cache.set(key, for: account)
+    }
+
+    public func migrateKeys(accounts: [String], toSynchronizable synchronizable: Bool) {
+        for account in Set(accounts) {
+            let existing = read(account, synchronizable: !synchronizable) ?? read(account, synchronizable: synchronizable)
+            guard let existing, !existing.isEmpty else { continue }
+            if (try? write(existing, for: account, synchronizable: synchronizable)) != nil {
+                try? delete(account, synchronizable: !synchronizable)
+            }
+        }
+        cache.invalidateAll()
     }
 }
 

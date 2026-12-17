@@ -16,6 +16,7 @@ package voxtcore
 
 import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -45,9 +46,10 @@ type Snippet struct {
 
 // Feature is a feature's settings (settings.Feature's on macOS).
 type Feature struct {
-	Cleanup   bool   `json:"cleanup"`
-	Structure bool   `json:"structure,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
+	Cleanup        bool   `json:"cleanup"`
+	Structure      bool   `json:"structure,omitempty"`
+	Prompt         string `json:"prompt,omitempty"`
+	SystemOverride string `json:"systemOverride,omitempty"`
 }
 
 // Turn is an earlier request of a Rewrite conversation and its answer.
@@ -82,7 +84,13 @@ type ProcessRequest struct {
 	Terms    []Term    `json:"terms,omitempty"`
 	Snippets []Snippet `json:"snippets,omitempty"`
 	Previous []Turn    `json:"previous,omitempty"`
-	Provider Provider  `json:"provider"`
+	// Before is trailing polished context (<= 300 chars) from preceding blocks
+	// in an incremental long-session Transcribe run (compose.Input.Before).
+	Before string `json:"before,omitempty"`
+	// SummaryContext is an optional compact rolling summary (<= 150 words) for
+	// long-session topic continuity, sent alongside Before in the user message.
+	SummaryContext string   `json:"summaryContext,omitempty"`
+	Provider       Provider `json:"provider"`
 }
 
 // ProcessResult is the step's answer.
@@ -114,8 +122,9 @@ type SpeechRequest struct {
 	Model    string `json:"model,omitempty"`
 	Key      string `json:"key,omitempty"`
 	AppID    string `json:"appID,omitempty"`
-	Language string `json:"language,omitempty"`
-	Prompt   string `json:"prompt,omitempty"`
+	Language      string   `json:"language,omitempty"`
+	LanguageHints []string `json:"languageHints,omitempty"`
+	Prompt        string   `json:"prompt,omitempty"`
 	// Terms become the request's hints.
 	Terms []Term `json:"terms,omitempty"`
 }
@@ -131,22 +140,27 @@ type SpeechProvider struct {
 
 // SpeechPreset is a remote speech service the settings offer.
 type SpeechPreset struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Endpoint     string   `json:"endpoint,omitempty"`
-	Models       []string `json:"models,omitempty"`
-	DefaultModel string   `json:"defaultModel,omitempty"`
-	KeyOptional  bool     `json:"keyOptional,omitempty"`
-	AppID        bool     `json:"appID,omitempty"`
-	KeyURL       string   `json:"keyURL,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Transport       string   `json:"transport,omitempty"`
+	Endpoint        string   `json:"endpoint,omitempty"`
+	Models          []string `json:"models,omitempty"`
+	DefaultModel    string   `json:"defaultModel,omitempty"`
+	KeyOptional     bool     `json:"keyOptional,omitempty"`
+	AppID           bool     `json:"appID,omitempty"`
+	KeyURL          string   `json:"keyURL,omitempty"`
+	SupportsContext bool     `json:"supportsContext"`
+	BatchCodec      string   `json:"batchCodec,omitempty"`
+	MaxPromptBytes  int      `json:"maxPromptBytes,omitempty"`
 }
 
 // SpeechResult is the recognised text.
 type SpeechResult struct {
-	Text          string `json:"text"`
-	Language      string `json:"language,omitempty"`
-	Model         string `json:"model,omitempty"`
-	LatencyMillis int64  `json:"latencyMillis"`
+	Text          string              `json:"text"`
+	Language      string              `json:"language,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	LatencyMillis int64               `json:"latencyMillis"`
+	AudioReport   *dsp.AdaptiveReport `json:"audioReport,omitempty"`
 }
 
 // Preset is a language model service the settings offer.

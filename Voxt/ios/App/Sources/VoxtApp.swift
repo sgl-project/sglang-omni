@@ -12,19 +12,19 @@ struct VoxtApp: App {
         WindowGroup {
             RootView(model: model)
                 .onOpenURL { url in
-                    Task { await model.dictation?.open(url) } // the keyboard turning its session on
+                    Task { await model.handleExternalURL(url) } // the keyboard turning its session on
                 }
         }
-        .onChange(of: phase) { _, phase in
+        .onChange(of: phase, initial: true) { _, phase in
             if phase == .active {
                 Task { await model.readyKeyboard() } // the keyboard then works in other apps
+                Task { await model.checkForAppUpdatesIfNeeded() }
             } else {
+                model.keyboardJustWoken = false
                 model.saveNow() // settings typed just before leaving
             }
-            // The Voice screen's session does not record in the background (the keyboard's has its own).
-            if phase == .background && (model.session.state == .starting || model.session.state == .recording) {
-                model.session.cancel()
-            }
+            // Keep active Voice screen recordings running across screen lock / background
+            // (UIBackgroundModes=audio + TakeStore periodic flush preserve the raw audio).
         }
     }
 }

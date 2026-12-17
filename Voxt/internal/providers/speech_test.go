@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,18 @@ import (
 // model does (Realtime), and refuses an address of the wrong scheme.
 func TestSpeechPresets(t *testing.T) {
 	for _, pr := range SpeechPresets() {
+		if pr.ID == CustomASR {
+			if _, err := NewASR(settings.Provider{ID: CustomASR}, "k", nil); asr.KindOf(err) != asr.KindConfig {
+				t.Errorf("custom without endpoint/model accepted: %v", err)
+			}
+			if _, err := NewASR(settings.Provider{ID: CustomASR, Endpoint: "https://api.minimax.io/v1/speech_to_text", Model: "asr-1.0"}, "k", nil); err != nil {
+				t.Errorf("custom MiniMax rejected: %v", err)
+			}
+			if _, err := NewASR(settings.Provider{ID: CustomASR, Endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", Model: "qwen3-asr-flash"}, "k", nil); err != nil {
+				t.Errorf("custom Qwen chat-audio rejected: %v", err)
+			}
+			continue
+		}
 		if pr.Model == "" || len(pr.Models) == 0 || pr.KeyURL == "" {
 			t.Errorf("%s: preset %+v", pr.ID, pr)
 		}
@@ -30,8 +43,12 @@ func TestSpeechPresets(t *testing.T) {
 				t.Errorf("%s %s: %v", pr.ID, model, err)
 				continue
 			}
-			if caps := c.Caps(); caps.Stream != pr.Streams(model) || caps.File == pr.Streams(model) {
-				t.Errorf("%s %s: caps %+v", pr.ID, model, caps)
+			caps := c.Caps()
+			if pr.Streams(model) && !caps.Stream {
+				t.Errorf("%s %s: expected Stream capability, got caps %+v", pr.ID, model, caps)
+			}
+			if !pr.Streams(model) && !caps.File {
+				t.Errorf("%s %s: expected File capability, got caps %+v", pr.ID, model, caps)
 			}
 			bad := "http://example.com/x"
 			if pr.Streams(model) {
@@ -170,7 +187,11 @@ func TestSpeechErrorsHideKey(t *testing.T) {
 				if !pr.Streams(model) {
 					url = "http" + strings.TrimPrefix(url, "ws")
 				}
-				c, err := NewASR(settings.Provider{ID: pr.ID, Model: model, Endpoint: url}, key, nil)
+				testModel := model
+				if pr.ID == CustomASR && testModel == "" {
+					testModel = "asr-1.0"
+				}
+				c, err := NewASR(settings.Provider{ID: pr.ID, Model: testModel, Endpoint: url}, key, nil)
 				if err != nil {
 					t.Fatalf("%s %s: %v", pr.ID, model, err)
 				}
@@ -179,6 +200,147 @@ func TestSpeechErrorsHideKey(t *testing.T) {
 					t.Errorf("%s %s (%d bytes before the key): %v", pr.ID, model, len(pad), err)
 				}
 			}
+		}
+	}
+}
+
+func TestSpeechPresetsIncludeMiniMaxMOSSAndQwen3ASRFlash(t *testing.T) {
+	mm, ok := LookupSpeech("minimax")
+	if !ok {
+		t.Fatal("missing minimax speech preset")
+	}
+	if mm.Endpoint != "https://api.minimax.io/v1/speech_to_text" || mm.Model != "asr-1.0" {
+		t.Errorf("unexpected minimax preset: %+v", mm)
+	}
+
+	moss, ok := LookupSpeech("moss")
+	if !ok {
+		t.Fatal("missing moss speech preset")
+	}
+	if moss.Endpoint != "https://api.mosi.cn/v1/audio/transcriptions" || moss.Model != "moss-transcribe-diarize-pro" {
+		t.Errorf("unexpected moss preset: %+v", moss)
+	}
+	if !slices.Contains(moss.Models, "moss-transcribe-diarize-pro") || !slices.Contains(moss.Models, "moss-transcribe-diarize-flash-2026-09-02") {
+		t.Errorf("moss models missing pro/flash: %v", moss.Models)
+	}
+
+	sf, ok := LookupSpeech("siliconflow")
+	if !ok {
+		t.Fatal("missing siliconflow speech preset")
+	}
+	if sf.Endpoint != "https://api.siliconflow.cn/v1/audio/transcriptions" || sf.Model != "Qwen/Qwen3-ASR-1.7B" {
+		t.Errorf("unexpected siliconflow preset: %+v", sf)
+	}
+
+	or, ok := LookupSpeech("openrouter")
+	if !ok {
+		t.Fatal("missing openrouter speech preset")
+	}
+	if or.Endpoint != "https://openrouter.ai/api/v1/audio/transcriptions" || or.Model != "qwen/qwen3-asr-1.7b" {
+		t.Errorf("unexpected openrouter preset: %+v", or)
+	}
+
+	al, ok := LookupSpeech("aliyun")
+	if !ok {
+		t.Fatal("missing aliyun speech preset")
+	}
+	if al.Streams("qwen3-asr-flash") {
+		t.Errorf("qwen3-asr-flash should be HTTP upload, not WebSocket stream")
+	}
+	if !al.Streams("qwen3-asr-flash-realtime") {
+		t.Errorf("qwen3-asr-flash-realtime should stream")
+	}
+}
+
+func TestAliyunQwen3ASRFlashRoutesToChatCompletionsWithSystemContext(t *testing.T) {
+	var gotPath, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"choices":[{"message":{"content":"今天测试一下 vLLM 和 Qwen3 ASR"}}]}`))
+	}))
+	defer srv.Close()
+
+	// Even when the user left Aliyun's default WebSocket inference path, selecting qwen3-asr-flash
+	// must seamlessly route to /compatible-mode/v1/chat/completions over HTTP(S).
+	wsStyle := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api-ws/v1/inference"
+	c, err := NewASR(settings.Provider{ID: "aliyun", Model: "qwen3-asr-flash", Endpoint: wsStyle}, "sk-dashscope", srv.Client())
+	if err != nil {
+		t.Fatalf("NewASR aliyun qwen3-asr-flash failed: %v", err)
+	}
+	res, err := asr.Recognize(context.Background(), c, asr.Silence(time.Second), "zh", []string{"vLLM", "Qwen3"}, "技术词典：vLLM 推理引擎", asr.Feed{})
+	if err != nil {
+		t.Fatalf("Recognize failed: %v", err)
+	}
+	if gotPath != "/compatible-mode/v1/chat/completions" {
+		t.Errorf("path = %q, want /compatible-mode/v1/chat/completions", gotPath)
+	}
+	if !strings.Contains(gotBody, `"role":"system"`) || !strings.Contains(gotBody, "vLLM") {
+		t.Errorf("expected system context with vLLM in body: %.240s", gotBody)
+	}
+	if res.Text != "今天测试一下 vLLM 和 Qwen3 ASR" {
+		t.Errorf("text = %q", res.Text)
+	}
+}
+
+func TestSpeechPresetsDeclarativeCapabilities(t *testing.T) {
+	presets := SpeechPresets()
+	if len(presets) != 13 {
+		t.Fatalf("expected 13 speech presets, got %d", len(presets))
+	}
+	wantContext := map[string]bool{
+		"soniox":      true,
+		"aliyun":      true,
+		"openai":      true,
+		"doubao":      true,
+		"custom":      true,
+		"siliconflow": false,
+		"mimo":        false,
+		"gemini":      false,
+		"moss":        false,
+		"zhipu":       false,
+		"stepfun":     false,
+		"minimax":     false,
+		"openrouter":  false,
+	}
+	wantCodec := map[string]string{
+		"openai":      "m4a",
+		"siliconflow": "m4a",
+		"openrouter":  "m4a",
+		"soniox":      "m4a",
+		"minimax":     "m4a",
+		"moss":        "m4a",
+		"stepfun":     "m4a",
+		"zhipu":       "m4a",
+		"aliyun":      "wav",
+		"doubao":      "wav",
+		"mimo":        "wav",
+		"gemini":      "wav",
+		"custom":      "wav",
+	}
+	seen := map[string]bool{}
+	for _, pr := range presets {
+		seen[pr.ID] = true
+		wc, ok := wantContext[pr.ID]
+		if !ok {
+			t.Errorf("unexpected preset id %q", pr.ID)
+			continue
+		}
+		if pr.SupportsContext != wc {
+			t.Errorf("%s: SupportsContext = %v, want %v", pr.ID, pr.SupportsContext, wc)
+		}
+		if pr.BatchCodec != wantCodec[pr.ID] {
+			t.Errorf("%s: BatchCodec = %q, want %q", pr.ID, pr.BatchCodec, wantCodec[pr.ID])
+		}
+		if pr.Transport == "" {
+			t.Errorf("%s: Transport must not be empty", pr.ID)
+		}
+	}
+	for id := range wantContext {
+		if !seen[id] {
+			t.Errorf("missing expected speech preset %q", id)
 		}
 	}
 }

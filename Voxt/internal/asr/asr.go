@@ -65,6 +65,10 @@ type FileRequest struct {
 	SampleRate int // of "pcm"; 0: SampleRate
 	// Lang is a language hint (a lang code, "zh", "en"); "" detects.
 	Lang string
+	// LanguageHints is an ordered list of expected language codes (e.g. ["zh", "en", "ja"])
+	// for multilingual-capable providers such as Soniox. When set, Lang (if non-empty) is
+	// kept first and duplicates are removed.
+	LanguageHints []string
 	// Hints are words to favour; Prompt is free text about the speech.
 	// Speech models without Caps.Hints fold the hints into the prompt.
 	Hints  []string
@@ -109,9 +113,10 @@ type FileTranscriber interface {
 
 // StreamRequest opens a stream.
 type StreamRequest struct {
-	SampleRate int    // of the PCM Send gets; 0: SampleRate
-	Lang       string // a language hint, "" detects
-	Hints      []string
+	SampleRate    int      // of the PCM Send gets; 0: SampleRate
+	Lang          string   // a language hint, "" detects
+	LanguageHints []string // ordered expected languages for multilingual providers (e.g. Soniox)
+	Hints         []string
 	Prompt     string
 	// note (chenye): LatePartials requests advisory whole-text candidates while an authoritative Final runs.
 	LatePartials bool

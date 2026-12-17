@@ -1,0 +1,387 @@
+package voxtcore
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+)
+
+type fakeStreamer struct {
+	openCount atomic.Int32
+	onOpen    func(ctx context.Context, req asr.StreamRequest) (asr.Stream, error)
+}
+
+func (f *fakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true, File: true} }
+
+func (f *fakeStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	f.openCount.Add(1)
+	return f.onOpen(ctx, req)
+}
+
+type fakeFileOnlyProvider struct{}
+
+func (fakeFileOnlyProvider) Caps() asr.Caps { return asr.Caps{File: true} }
+
+type fakeLiveStream struct {
+	events       chan asr.Event
+	mu           sync.Mutex
+	bytes        int
+	closed       bool
+	finished     bool
+	salvage      string
+	failOnFinish error
+}
+
+func newFakeLiveStream() *fakeLiveStream {
+	return &fakeLiveStream{events: make(chan asr.Event, 16)}
+}
+
+func (s *fakeLiveStream) Send(pcm []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("closed")
+	}
+	s.bytes += len(pcm)
+	if s.bytes >= 6400 {
+		s.salvage = "partial so far"
+		select {
+		case s.events <- asr.Event{Kind: asr.EventPiece, Text: s.salvage}:
+		default:
+		}
+	}
+	return nil
+}
+
+func (s *fakeLiveStream) Finish() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.finished {
+		return nil
+	}
+	s.finished = true
+	if s.failOnFinish != nil {
+		s.events <- asr.Event{Kind: asr.EventError, Err: s.failOnFinish}
+	} else {
+		s.events <- asr.Event{
+			Kind: asr.EventFinal,
+			Text: "streamed final transcript",
+			Result: asr.Result{
+				Text:  "streamed final transcript",
+				Lang:  "zh",
+				Model: "fake-stream",
+			},
+		}
+	}
+	close(s.events)
+	return nil
+}
+
+func (s *fakeLiveStream) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		if !s.finished {
+			close(s.events)
+		}
+	}
+}
+
+func (s *fakeLiveStream) Events() <-chan asr.Event { return s.events }
+func (s *fakeLiveStream) Salvage() string          { s.mu.Lock(); defer s.mu.Unlock(); return s.salvage }
+
+func decodeReply[T any](t *testing.T, raw []byte) (T, *Error) {
+	t.Helper()
+	var r struct {
+		Result T      `json:"result"`
+		Error  *Error `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatalf("unmarshal reply %s: %v", string(raw), err)
+	}
+	return r.Result, r.Error
+}
+
+func TestStreamingASRStartPushFinishLifecycle(t *testing.T) {
+	live := newFakeLiveStream()
+	streamer := &fakeStreamer{
+		onOpen: func(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+			if req.SampleRate != asr.SampleRate {
+				t.Errorf("unexpected sample rate %d", req.SampleRate)
+			}
+			return live, nil
+		},
+	}
+
+	var calls Calls
+	calls.newASR = func(req StreamStartRequest, client *http.Client) (asr.Provider, error) {
+		return streamer, nil
+	}
+
+	startParams, _ := json.Marshal(StreamStartRequest{Preset: "doubao", Language: "zh"})
+	startRes, startErr := decodeReply[StreamStartResult](t, calls.Call("s1", MethodStreamStart, startParams))
+	if startErr != nil {
+		t.Fatalf("stream start error: %+v", startErr)
+	}
+	if !startRes.Streaming || startRes.StreamID == "" {
+		t.Fatalf("expected active stream, got %+v", startRes)
+	}
+
+	chunk := make([]byte, 6400) // 200ms 16kHz PCM16LE
+	pushParams, _ := json.Marshal(StreamPushRequest{
+		StreamID:  startRes.StreamID,
+		PCMBase64: base64.StdEncoding.EncodeToString(chunk),
+	})
+	pushRes, pushErr := decodeReply[StreamPushResult](t, calls.Call("p1", MethodStreamPush, pushParams))
+	if pushErr != nil {
+		t.Fatalf("stream push error: %+v", pushErr)
+	}
+	if pushRes.BytesSent != 6400 {
+		t.Fatalf("expected 6400 bytes sent, got %d", pushRes.BytesSent)
+	}
+
+	t0 := time.Now()
+	finParams, _ := json.Marshal(StreamFinishRequest{StreamID: startRes.StreamID})
+	finRes, finErr := decodeReply[SpeechResult](t, calls.Call("f1", MethodStreamFinish, finParams))
+	if finErr != nil {
+		t.Fatalf("stream finish error: %+v", finErr)
+	}
+	if finRes.Text != "streamed final transcript" || finRes.Language != "zh" {
+		t.Fatalf("unexpected final result: %+v", finRes)
+	}
+	if time.Since(t0) > 200*time.Millisecond {
+		t.Fatalf("stream finish took too long: %v", time.Since(t0))
+	}
+}
+
+func TestStreamingASRNonStreamingProviderReturnsFalse(t *testing.T) {
+	var calls Calls
+	calls.newASR = func(req StreamStartRequest, client *http.Client) (asr.Provider, error) {
+		return fakeFileOnlyProvider{}, nil
+	}
+	startParams, _ := json.Marshal(StreamStartRequest{Preset: "openai"})
+	res, err := decodeReply[StreamStartResult](t, calls.Call("s2", MethodStreamStart, startParams))
+	if err != nil {
+		t.Fatalf("unexpected error: %+v", err)
+	}
+	if res.Streaming || res.StreamID != "" {
+		t.Fatalf("expected non-streaming false, got %+v", res)
+	}
+}
+
+func TestStreamingASRCancelClosesStreamWithoutLeak(t *testing.T) {
+	live := newFakeLiveStream()
+	var calls Calls
+	calls.newASR = func(req StreamStartRequest, client *http.Client) (asr.Provider, error) {
+		return &fakeStreamer{onOpen: func(context.Context, asr.StreamRequest) (asr.Stream, error) { return live, nil }}, nil
+	}
+	startParams, _ := json.Marshal(StreamStartRequest{Preset: "doubao"})
+	startRes, startErr := decodeReply[StreamStartResult](t, calls.Call("sc1", MethodStreamStart, startParams))
+	if startErr != nil || !startRes.Streaming {
+		t.Fatalf("start failed: %+v %+v", startRes, startErr)
+	}
+	cancelParams, _ := json.Marshal(StreamCancelRequest{StreamID: startRes.StreamID})
+	_, cancelErr := decodeReply[StreamCancelResult](t, calls.Call("sc2", MethodStreamCancel, cancelParams))
+	if cancelErr != nil {
+		t.Fatalf("cancel failed: %+v", cancelErr)
+	}
+	live.mu.Lock()
+	closed := live.closed
+	live.mu.Unlock()
+	if !closed {
+		t.Fatalf("expected underlying stream to be closed on cancel")
+	}
+}
+
+func TestStreamingASRSalvagesTextWhenFinishFails(t *testing.T) {
+	live := newFakeLiveStream()
+	live.failOnFinish = errors.New("tail timeout")
+	var calls Calls
+	calls.newASR = func(req StreamStartRequest, client *http.Client) (asr.Provider, error) {
+		return &fakeStreamer{onOpen: func(context.Context, asr.StreamRequest) (asr.Stream, error) { return live, nil }}, nil
+	}
+	startParams, _ := json.Marshal(StreamStartRequest{Preset: "doubao"})
+	startRes, _ := decodeReply[StreamStartResult](t, calls.Call("sv1", MethodStreamStart, startParams))
+	pushParams, _ := json.Marshal(StreamPushRequest{
+		StreamID:  startRes.StreamID,
+		PCMBase64: base64.StdEncoding.EncodeToString(make([]byte, 6400)),
+	})
+	_, _ = decodeReply[StreamPushResult](t, calls.Call("sv2", MethodStreamPush, pushParams))
+
+	finParams, _ := json.Marshal(StreamFinishRequest{StreamID: startRes.StreamID})
+	finRes, finErr := decodeReply[SpeechResult](t, calls.Call("sv3", MethodStreamFinish, finParams))
+	if finErr != nil {
+		t.Fatalf("expected salvage instead of error, got %+v", finErr)
+	}
+	if finRes.Text != "partial so far" {
+		t.Fatalf("expected salvaged text, got %q", finRes.Text)
+	}
+}
+
+func TestWarmupPreconnectsProviderEndpoint(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var calls Calls
+	calls.HTTP = srv.Client()
+	params, _ := json.Marshal(WarmupRequest{
+		Provider: &Provider{Preset: "custom", BaseURL: srv.URL, Model: "fake"},
+	})
+	res, err := decodeReply[WarmupResult](t, calls.Call("w1", MethodWarmup, params))
+	if err != nil {
+		t.Fatalf("warmup failed: %+v", err)
+	}
+	if !res.Warmed {
+		t.Fatalf("expected warmed=true, got %+v", res)
+	}
+}
+
+func TestShortTranscribeDisablesThinkingForLowLatency(t *testing.T) {
+	var captured llm.Request
+	backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		captured = req
+		return llm.Response{Text: "Clean output."}, nil
+	}}
+	req := ProcessRequest{
+		Task:         "transcribe",
+		Text:         "uh hello world test",
+		MainLanguage: "en",
+		Feature:      Feature{Cleanup: true},
+	}
+	res, err := transcribe(context.Background(), backend, nil, req)
+	if err != nil {
+		t.Fatalf("transcribe failed: %v", err)
+	}
+	if res.Text != "Clean output." {
+		t.Fatalf("unexpected text %q", res.Text)
+	}
+	if captured.Thinking == nil || captured.Thinking.Mode != llm.ThinkOff {
+		t.Fatalf("expected short transcribe to set Thinking=ThinkOff, got %+v", captured.Thinking)
+	}
+}
+
+func TestTranscribeUsesChinesePromptWhenSpeechIsPredominantlyChinese(t *testing.T) {
+	var captured llm.Request
+	backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		captured = req
+		return llm.Response{Text: "<output>第一点明天开会，第二点发周报。</output>"}, nil
+	}}
+	req := ProcessRequest{
+		Task:         "transcribe",
+		Text:         "嗯，第一点我们明天开会，不对，后天开会，第二点把周报发给小李。",
+		MainLanguage: "en",
+		Feature:      Feature{Cleanup: true, Structure: true},
+	}
+	res, err := transcribe(context.Background(), backend, nil, req)
+	if err != nil {
+		t.Fatalf("transcribe failed: %v", err)
+	}
+	if res.Text != "第一点明天开会，第二点发周报。" {
+		t.Fatalf("unexpected text %q", res.Text)
+	}
+	var sys string
+	for _, m := range captured.Messages {
+		if m.Role == "system" {
+			sys = m.Content
+		}
+	}
+	if !strings.Contains(sys, "基础清理") || !strings.Contains(sys, "结构整理") {
+		t.Fatalf("expected zh-Hans cleanup+structure prompt for Chinese dictation even on English phone, got: %q", sys)
+	}
+}
+
+func TestTranscribeStructureInjectsNaturalParagraphingGuidanceChineseAndEnglish(t *testing.T) {
+	captureSystem := func(text, mainLang string, structure bool, userRules string) string {
+		var captured llm.Request
+		backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+			captured = req
+			return llm.Response{Text: "<output>ok</output>"}, nil
+		}}
+		_, err := transcribe(context.Background(), backend, nil, ProcessRequest{
+			Task:         "transcribe",
+			Text:         text,
+			MainLanguage: mainLang,
+			Feature:      Feature{Cleanup: true, Structure: structure, Prompt: userRules},
+		})
+		if err != nil {
+			t.Fatalf("transcribe failed: %v", err)
+		}
+		for _, m := range captured.Messages {
+			if m.Role == "system" {
+				return m.Content
+			}
+		}
+		return ""
+	}
+
+	zhSys := captureSystem("首先我觉得界面很简洁，其次分段也很自然。", "en", true, "口吻更亲切")
+	if !strings.Contains(zhSys, "结构整理：") || !strings.Contains(zhSys, "空行") {
+		t.Fatalf("expected Chinese natural paragraphing guidance when Structure=true, got: %q", zhSys)
+	}
+	if strings.Index(zhSys, "结构整理：") > strings.Index(zhSys, "附加规则：") {
+		t.Fatalf("expected user rules after built-in natural paragraphing guidance")
+	}
+
+	zhNoStruct := captureSystem("首先我觉得界面很简洁。", "zh", false, "")
+	if strings.Contains(zhNoStruct, "自动分段") {
+		t.Fatalf("did not expect natural paragraphing guidance when Structure=false")
+	}
+
+	enSys := captureSystem("First the UI is super clean. Second the paragraph breaks feel natural.", "en", true, "")
+	if !strings.Contains(enSys, "Structure:") || !strings.Contains(enSys, "blank lines") {
+		t.Fatalf("expected English natural paragraphing guidance when Structure=true, got: %q", enSys)
+	}
+}
+
+func TestTranscribeStructureSystemPromptIsCacheStableAcrossInputs(t *testing.T) {
+	var systems []string
+	backend := fakeChatter{fn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				systems = append(systems, m.Content)
+			}
+		}
+		return llm.Response{Text: "<output>ok</output>"}, nil
+	}}
+	for _, sample := range []string{
+		"明天见。",
+		"今天讨论了三件事：第一是界面简洁度，第二是长短文自适应分段，第三是保留说话人原本的语气，最后确认一下周五上线时间。",
+	} {
+		_, err := transcribe(context.Background(), backend, nil, ProcessRequest{
+			Task:         "transcribe",
+			Text:         sample,
+			MainLanguage: "zh",
+			Feature:      Feature{Cleanup: true, Structure: true},
+		})
+		if err != nil {
+			t.Fatalf("transcribe failed: %v", err)
+		}
+	}
+	if len(systems) != 2 || systems[0] != systems[1] {
+		t.Fatalf("expected byte-identical system prompt across short and long inputs for KV cache reuse")
+	}
+}
+
+type fakeChatter struct {
+	fn func(ctx context.Context, req llm.Request) (llm.Response, error)
+}
+
+func (f fakeChatter) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	return f.fn(ctx, req)
+}

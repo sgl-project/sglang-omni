@@ -68,6 +68,9 @@ func StageImport(ctx context.Context, dataDir, src string) error {
 	if err == nil && (v < 1 || v > sqlitestore.Version()) {
 		err = fmt.Errorf("not a Voxt library this version can read (schema %d, this Voxt reads 1 to %d)", v, sqlitestore.Version())
 	}
+	if err == nil { // a settings file's API keys go to no database: they belong in the Keychain
+		err = sqlitestore.DeleteDocument(ctx, staged, KeysKey)
+	}
 	if err == nil {
 		err = WriteJSON(filepath.Join(dataDir, ImportFile), struct{}{})
 	}
