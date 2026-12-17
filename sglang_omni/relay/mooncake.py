@@ -370,7 +370,7 @@ class MooncakeRelay(Relay):
         slot_size_mb: int = 64,
         credits: int = 2,
         device: str = "cuda",
-        hostname: str = None,
+        hostname: str | None = None,
         protocol: str = "tcp",
         device_name: str = "",
         **kwargs,

@@ -750,7 +750,8 @@ class DecoderBlock(nn.Module):
     ):
         super().__init__()
         conv_trans_class = CausalWNConvTranspose1d if causal else WNConvTranspose1d
-        transformer_module = (
+        # note (0xtoward): keep the constructor call for RNG parity until verified separately.
+        _ = (
             nn.Identity()
             if n_t_layer == 0
             else (
@@ -768,7 +769,6 @@ class DecoderBlock(nn.Module):
             )
         )
         self.block = nn.Sequential(
-            # transformer_module,
             Snake1d(input_dim),
             conv_trans_class(
                 input_dim,
@@ -839,7 +839,7 @@ class DAC(BaseModel, CodecMixin):
         self,
         encoder_dim: int = 64,
         encoder_rates: list[int] | None = None,
-        latent_dim: int = None,
+        latent_dim: int | None = None,
         decoder_dim: int = 1536,
         decoder_rates: list[int] | None | EllipsisType = ...,
         quantizer: torch.nn.Module = None,
@@ -928,7 +928,7 @@ class DAC(BaseModel, CodecMixin):
         self,
         audio_data: torch.Tensor,
         audio_lengths: torch.Tensor = None,
-        n_quantizers: int = None,
+        n_quantizers: int | None = None,
         **kwargs,
     ):
         """Encode given audio data and return quantized latent codes
@@ -1024,8 +1024,8 @@ class DAC(BaseModel, CodecMixin):
         audio_data: torch.Tensor,
         template: torch.Tensor = None,
         mask: torch.Tensor = None,
-        sample_rate: int = None,
-        n_quantizers: int = None,
+        sample_rate: int | None = None,
+        n_quantizers: int | None = None,
         **kwargs,
     ):
         """Model forward pass

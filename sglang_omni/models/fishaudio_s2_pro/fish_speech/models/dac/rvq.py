@@ -355,7 +355,11 @@ class DownsampleResidualVectorQuantize(nn.Module):
         return torch.stack(codes, dim=1)
 
     def forward(
-        self, z, n_quantizers: int = None, semantic_len: torch.Tensor = None, **kwargs
+        self,
+        z,
+        n_quantizers: int | None = None,
+        semantic_len: torch.Tensor = None,
+        **kwargs,
     ):
         # z: (B, D, T)
         original_shape = z.shape

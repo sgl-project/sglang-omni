@@ -85,7 +85,7 @@ def export(
         ),
     ],
     output_path: Annotated[
-        str, typer.Option(help="Path to the output JSON file.")
+        str | None, typer.Option(help="Path to the output JSON file.")
     ] = None,
 ) -> None:
     """Export the default pipeline configuration to a YAML file."""
