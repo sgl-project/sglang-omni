@@ -1240,6 +1240,56 @@ def test_contiguity_uses_integer_sample_positions_and_rejects_real_gaps() -> Non
         node.audio(400.3, pcm_samples(True, 1))
 
 
+def test_commit_finalizes_a_semantic_pause_after_switch_to_server_vad() -> None:
+    node = Node(
+        [0.99, 0.0],
+        eagerness="high",
+        vad_config=margin_vad_config(),
+    )
+    detector = node.session.detector_session.detector
+    node.audio(0, pcm_amplitude(1200, 5 * VAD_FRAME_SAMPLES))
+    node.frames(160, [False] * 7)
+    previous_reference_db = 10 * np.log10((1200 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(previous_reference_db)
+    assert not node.session.is_open
+
+    node.audio(384, pcm_amplitude(12000, 5 * VAD_FRAME_SAMPLES))
+    node.frames(544, [False] * 5)
+    assert node.session.is_open
+    assert node.session.pause_start_ms == 544
+    assert detector.utterance_frames == 5
+    node.control(
+        CONFIGURE,
+        turn_detection={"type": SERVER_VAD, "silence_duration_ms": 800},
+    )
+    assert node.session.is_open
+    assert node.session.pause_start_ms == 544
+    assert detector.reference_db == pytest.approx(previous_reference_db)
+
+    output_count = len(node.outputs)
+    node.control(COMMIT)
+    assert not node.session.is_open
+    assert node.session.pause_start_ms is None
+    expected_reference_db = 10 * np.log10((12000 / 32768.0) ** 2 + 1e-12)
+    assert detector.reference_db == pytest.approx(expected_reference_db)
+    assert detector.utterance_power == 0.0
+    assert detector.utterance_frames == 0
+    assert [control_type(chunk) for chunk in node.outputs[output_count:]] == [COMMIT]
+    assert node.boundaries() == [
+        (SPEECH_STARTED, 0),
+        (SPEECH_STOPPED, 160),
+        (SPEECH_STARTED, 384),
+    ]
+
+    node.audio(704, pcm_amplitude(1200, 5 * VAD_FRAME_SAMPLES))
+    assert not node.session.is_open
+    assert node.boundaries()[-1] == (SPEECH_STARTED, 384)
+    node.frames(864, [False])
+    node.audio(896, pcm_amplitude(12000, 5 * VAD_FRAME_SAMPLES))
+    assert node.session.is_open
+    assert node.boundaries()[-1] == (SPEECH_STARTED, 896)
+
+
 def test_server_vad_commit_discards_unfinished_power_and_preserves_reference() -> None:
     node = Node(
         mode=SERVER_VAD,

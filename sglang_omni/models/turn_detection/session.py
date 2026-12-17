@@ -509,7 +509,9 @@ class TurnDetectionHooks(SessionHooks):
                 pass
 
     def reset_after_commit(self, session: TurnSession) -> None:
-        if session.is_open and session.mode != SERVER_VAD:
+        if session.is_open and (
+            session.mode != SERVER_VAD or session.pause_start_ms is not None
+        ):
             session.detector_session.detector.finish_utterance()
         else:
             pass
