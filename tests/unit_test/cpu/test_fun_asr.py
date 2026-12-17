@@ -295,8 +295,9 @@ def test_cpu_kv_pool_cap_refuses_an_invalid_page_size(
         (XPUOmniPlatform(), XPUOmniPlatform()),
         (ROCMOmniPlatform(), ROCMOmniPlatform()),
         (CPUOmniPlatform(), CUDAOmniPlatform()),
+        (CUDAOmniPlatform(), CPUOmniPlatform()),
     ],
-    ids=["cuda", "xpu", "rocm", "only_omni_cpu"],
+    ids=["cuda", "xpu", "rocm", "only_omni_cpu", "only_sglang_cpu"],
 )
 @pytest.mark.parametrize(
     "server_args_overrides",

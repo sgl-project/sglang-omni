@@ -161,7 +161,9 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         ):
             # SGLang picks its fused kernels by its own platform, which SGLANG_OMNI_PLATFORM_SPEC does not change.
             raise ValueError(
-                f"{self.model_name} runs on CPU only under SGLANG_USE_CPU_ENGINE=1"
+                f"{self.model_name} requires both SGLang-Omni and SGLang to select CPU. "
+                "Set SGLANG_USE_CPU_ENGINE=1 before launching, and unset "
+                "SGLANG_OMNI_PLATFORM_SPEC if it selects a non-CPU platform."
             )
         elif self.uses_cpu():
             page_size = overrides.get("page_size")
@@ -276,7 +278,8 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             ):
                 raise ValueError(
                     f"{self.model_name} on CPU supports intel_amx or torch_native for "
-                    "both prefill and decode attention"
+                    f"both prefill and decode attention; got prefill {backends[0]} "
+                    f"and decode {backends[1]}"
                 )
             elif view.attention_backend == "ascend":
                 raise ValueError(
