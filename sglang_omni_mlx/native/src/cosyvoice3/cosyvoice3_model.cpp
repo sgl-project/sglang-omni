@@ -504,12 +504,13 @@ void CheckSpeechTokenizer(const std::filesystem::path &directory) {
       config.value("n_audio_layer", 0) != 12 ||
       config.value("n_audio_state", 0) != 1280 ||
       config.value("n_mels", 0) != 128 ||
-      config.value("n_codebook_size", 0) != kSpeechTokenSize ||
-      !std::filesystem::is_regular_file(directory / "model.safetensors")) {
+      config.value("n_codebook_size", 0) != kSpeechTokenSize) {
     throw std::invalid_argument(
         "speech_tokenizer/ must hold the S3 speech tokenizer v3");
   } else {
   }
+  // Reads the files' headers only; EncodeReference loads the weights.
+  omni_common::LoadSafetensors(directory);
 }
 
 // The checkpoint's campplus.* weights, as CamPlusEncoder names them.
@@ -652,7 +653,9 @@ Reference CosyVoice3Model::EncodeReference(const ReferenceAudio &audio) const {
     speech_tokens.assign(token_values, token_values + tokens.size());
   }
   // Note (Minyi Tang): the freed tokenizer weights would otherwise stay in
-  // MLX's buffer cache.
+  // MLX's buffer cache. The GPU may still hold the last of them when the
+  // tokens are ready.
+  mx::synchronize();
   mx::clear_cache();
   const mx::array mel = PromptMel(audio.samples_24k);
   // Note (Jiaxin Deng): the flow takes two mel frames per prompt token, so
