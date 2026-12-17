@@ -6,9 +6,9 @@
 #include <cmath>
 #include <fstream>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "yaml-cpp/yaml.h"
@@ -231,6 +231,12 @@ mx::array LeakyRelu(const mx::array &x, float negative_slope) {
   return mx::maximum(x, mx::multiply(x, Scalar(negative_slope, x)));
 }
 
+mx::array SplitHeads(const mx::array &x, int head_count) {
+  return mx::transpose(mx::reshape(x, {x.shape(0), x.shape(1), head_count,
+                                       x.shape(2) / head_count}),
+                       {0, 2, 1, 3});
+}
+
 mx::array ModulatedLayerNorm(const mx::array &x, const mx::array &shift,
                              const mx::array &scale, float eps) {
   return mx::fast::layer_norm(
@@ -272,14 +278,16 @@ mx::array RouteToExperts(const mx::array &hidden, const mx::array &indices,
 }
 
 std::string ReadFile(const std::filesystem::path &path) {
+  std::error_code error;
+  const auto size = std::filesystem::file_size(path, error);
+  std::string contents(error ? 0 : size, '\0');
   std::ifstream stream(path, std::ios::binary);
-  if (!stream) {
+  if (error || !stream.read(contents.data(),
+                            static_cast<std::streamsize>(contents.size()))) {
     throw std::runtime_error("cannot read " + path.string());
   } else {
   }
-  std::ostringstream contents;
-  contents << stream.rdbuf();
-  return contents.str();
+  return contents;
 }
 
 nlohmann::json ReadJson(const std::filesystem::path &path) {
