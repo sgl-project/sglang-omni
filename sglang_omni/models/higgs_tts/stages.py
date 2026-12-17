@@ -5,17 +5,17 @@ Pipeline shape::
 
     preprocessing → audio_encoder → tts_engine → vocoder
 
-- ``create_preprocessing_executor``: text tokenize + (if raw audio path)
+- create_preprocessing_executor: text tokenize + (if raw audio path)
   load waveform; fast path also delay-encodes client-supplied
-  ``reference_codes`` and builds the prompt. Returns a
-  :class:`ThreadedSimpleScheduler` for CPU-heavy work.
-- ``create_audio_encoder_executor``: GPU codec encode for the raw-audio
+  reference_codes and builds the prompt. Returns a
+  ThreadedSimpleScheduler for CPU-heavy work.
+- create_audio_encoder_executor: GPU codec encode for the raw-audio
   path → delayed ref codes + prompt assembly. No-op on the fast path.
-- ``create_sglang_tts_engine_executor``: runs :class:`HiggsTTSModel` under
+- create_sglang_tts_engine_executor: runs HiggsTTSModel under
   sglang's worker; the model runner computes the fused multi-codebook
-  embedding inline in prefill from ``reference_codes_delayed`` and overlays
-  it at ``-100`` placeholder positions. Returns a :class:`OmniScheduler`.
-- ``create_vocoder_executor``: creates the Higgs vocoder scheduler, preserving
+  embedding inline in prefill from reference_codes_delayed and overlays
+  it at -100 placeholder positions. Returns a OmniScheduler.
+- create_vocoder_executor: creates the Higgs vocoder scheduler, preserving
   batched non-streaming decode and incremental streaming audio chunks.
 """
 
@@ -272,11 +272,11 @@ def create_preprocessing_executor(
     """CPU stage: text tokenize + optional ref-audio file IO.
 
     Builds the full prompt + delays the codes when the client supplied
-    pre-encoded ``reference_codes``. When raw audio is supplied, defers
+    pre-encoded reference_codes. When raw audio is supplied, defers
     codec encoding (and prompt assembly) to the audio_encoder stage —
     only the loaded waveform is shipped forward.
 
-    Reference media is dropped from ``request.inputs`` once folded into the
+    Reference media is dropped from request.inputs once folded into the
     state, so downstream cross-process hops stop re-pickling the raw audio
     into the payload header.
     """
@@ -472,9 +472,9 @@ def create_audio_encoder_executor(
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     """GPU stage: codec-encode raw ref audio → delayed codes + prompt assembly.
 
-    No-op when preprocessing already produced ``reference_codes_delayed`` (the
+    No-op when preprocessing already produced reference_codes_delayed (the
     client-supplied pre-encoded fast path). Codec weights are extracted from
-    the TTS checkpoint itself (bundled at ``tied.embedding.modality_embeddings``).
+    the TTS checkpoint itself (bundled at tied.embedding.modality_embeddings).
     """
     from sglang_omni.platforms import current_platform
     from sglang_omni.utils.device import resolve_concrete_device

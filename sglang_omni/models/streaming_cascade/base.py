@@ -81,7 +81,7 @@ class StreamComponent:
         return True
 
     def place(self, settings: "ComponentGraphConfig", name: str) -> None:
-        """Learn what the graph around this node, named `name`, provides; a kind that needs nothing of it ignores it."""
+        """Learn what the graph around this node, named name, provides; a kind that needs nothing of it ignores it."""
 
     def state_bytes(self) -> int:
         return 0
@@ -301,7 +301,7 @@ def messages_of(chunk: TimedChunk) -> list[ChatMessage]:
 
 
 async def iterate(queue: asyncio.Queue[TimedChunk | None]) -> AsyncIterator[TimedChunk]:
-    """Chunks from `queue` until a None marks the end."""
+    """Chunks from queue until a None marks the end."""
     while (chunk := await queue.get()) is not None:
         yield chunk
 
@@ -309,7 +309,7 @@ async def iterate(queue: asyncio.Queue[TimedChunk | None]) -> AsyncIterator[Time
 async def streamed(
     work: Callable[[ChunkEmitter], Awaitable[None]],
 ) -> AsyncIterator[TimedChunk]:
-    """Yield what `work` emits while it runs, then raise what it raised."""
+    """Yield what work emits while it runs, then raise what it raised."""
     outputs: asyncio.Queue[TimedChunk] = asyncio.Queue()
     task = asyncio.ensure_future(work(outputs.put_nowait))
     getter: asyncio.Future[TimedChunk] | None = None
@@ -355,7 +355,7 @@ async def stop_running(tasks: Iterable[asyncio.Task[None] | None]) -> None:
 class Replies:
     """The one reply task a node runs beside its input reader.
 
-    `interrupted` holds the turns whose late chunks the node drops; a turn
+    interrupted holds the turns whose late chunks the node drops; a turn
     leaves it when its turn.done arrives or a later reply starts.
     """
 
@@ -397,7 +397,7 @@ ChunkHandler = Callable[[TimedChunk, Replies], Awaitable[None]]
 
 
 class Replier(StreamComponent):
-    """A node that runs one reply task beside its input reader; an `interrupt` control cancels the reply of its turn."""
+    """A node that runs one reply task beside its input reader; an interrupt control cancels the reply of its turn."""
 
     def __init__(self) -> None:
         self.replies = Replies()
@@ -420,7 +420,7 @@ async def replying(
     A failed reply fails the node at once; a reply cancelled by an interrupt
     control ends quietly; the end of the input waits for the running reply.
     The next input is requested only after the current chunk is handled, so
-    work in `handle` counts as unprocessed input of the node.
+    work in handle counts as unprocessed input of the node.
     """
     pending: asyncio.Task[TimedChunk | None] = asyncio.ensure_future(
         anext(inputs, None)
@@ -466,7 +466,7 @@ async def texts(inputs: AsyncIterator[TimedChunk]) -> AsyncIterator[str]:
 
 
 def first_sentence_end(text: str, is_complete: bool) -> int | None:
-    """Where the first sentence of `text` ends: after a whole word with terminal punctuation, after a run of CJK terminal punctuation that something follows, at the end of a line, or at the end of a complete text; None while it may still grow."""
+    """Where the first sentence of text ends: after a whole word with terminal punctuation, after a run of CJK terminal punctuation that something follows, at the end of a line, or at the end of a complete text; None while it may still grow."""
     ends = [len(text)] if is_complete else []
     word = next(
         (
@@ -494,7 +494,7 @@ def first_sentence_end(text: str, is_complete: bool) -> int | None:
 
 
 def sentence_end(text: str, max_words: int, *, is_complete: bool = False) -> int | None:
-    """Where the first span of `text` sent in one speech request ends; None while it may still grow.
+    """Where the first span of text sent in one speech request ends; None while it may still grow.
 
     A sentence of at most max_words words is one span. A longer one is cut
     so every span holds at most max_words words and at least half as many,
@@ -553,7 +553,7 @@ def blank_screen_blocks(text: str) -> str:
 
 
 class ComponentConfig(BaseModel):
-    """Common base for component options; `kind` selects the implementation."""
+    """Common base for component options; kind selects the implementation."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -567,7 +567,7 @@ def bearer_headers(api_key_env: str) -> dict[str, str]:
 
 
 async def probe_models(url: str, timeout_s: float, api_key_env: str) -> None:
-    """Require `GET url` to answer 200."""
+    """Require GET url to answer 200."""
     async with httpx.AsyncClient(
         timeout=min(timeout_s, PROBE_TIMEOUT_S),
         headers=bearer_headers(api_key_env),

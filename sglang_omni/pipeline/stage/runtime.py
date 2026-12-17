@@ -80,6 +80,7 @@ from sglang_omni.scheduling.message import (
     OutgoingMessage,
     ResultOwningScheduler,
     StageScheduler,
+    StreamSentCallback,
 )
 from sglang_omni.scheduling.stage_cache import (
     PROCESS_STAGE_CACHES,
@@ -151,13 +152,13 @@ class Stage:
     All stage compute is dispatched through the scheduler inbox/outbox
     contract, independent of scheduler implementation.
 
-    Note on ``role``: ``role="single"`` means this stage owns its own ZMQ
+    Note on role: role="single" means this stage owns its own ZMQ
     control plane and relay reader (i.e. it is NOT a TP follower). It does
     **not** imply this stage has its OS process to itself — since the
-    declarative topology PR, multiple ``role="single"`` stages can share
+    declarative topology PR, multiple role="single" stages can share
     one OS process (and one asyncio event loop). When they do, they share
-    a failure domain: see ``_run_process`` in ``stage_workers.py``.
-    ``role="leader"`` / ``role="follower"`` continue to denote TP rank 0
+    a failure domain: see _run_process in stage_workers.py.
+    role="leader" / role="follower" continue to denote TP rank 0
     vs rank > 0 within a multi-rank TP stage; TP stages must own their OS
     process exclusively.
     """
@@ -363,7 +364,7 @@ class Stage:
                 name_native_thread()
                 try:
                     try:
-                        # Active-stage binding so ``emit(stage=None)`` from
+                        # Active-stage binding so emit(stage=None) from
                         # scheduler-thread descendants resolves to this stage.
                         _set_active_stage(self.name)
                         if self.gpu_id is not None and not self.allow_child_processes:
@@ -2210,6 +2211,7 @@ class Stage:
                                     out.request_id,
                                     out.data,
                                     out.metadata,
+                                    on_sent=out.on_sent,
                                 )
                         elif out.type == "error":
                             await self.send_failure(out.request_id, str(out.data))
@@ -2453,7 +2455,7 @@ class Stage:
     ) -> None:
         """Route a completed result to next stage(s) or complete at coordinator.
 
-        ``on_submitted`` reports transport acceptance to a result owning
+        on_submitted reports transport acceptance to a result owning
         scheduler, which route_owned_result supplies.
         """
         if on_submitted is None and self.result_owner is not None:
@@ -3249,6 +3251,7 @@ class Stage:
         request_id: str,
         data: object,
         metadata: dict[str, object] | None = None,
+        on_sent: StreamSentCallback | None = None,
     ) -> None:
         """Forward a terminal stage's stream chunk to the Coordinator."""
         if not self.is_terminal:
@@ -3308,6 +3311,10 @@ class Stage:
             },
         )
         await self.control_plane.send_stream(msg)
+        if on_sent is not None:
+            on_sent()
+        else:
+            pass
 
     async def send_failure(
         self,

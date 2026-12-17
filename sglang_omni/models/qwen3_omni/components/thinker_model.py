@@ -65,7 +65,7 @@ def compute_yarn_parameters(
     Computes the inverse frequencies with NTK scaling. Please refer to the
     [original paper](https://huggingface.co/papers/2309.00071)
     Args:
-        config ([`~transformers.PretrainedConfig`]):
+        config ([~transformers.PretrainedConfig]):
             The model configuration.
     Returns:
         factor: float, the scaling factor for the RoPE embeddings

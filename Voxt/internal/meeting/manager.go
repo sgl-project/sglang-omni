@@ -24,18 +24,25 @@ type Manager struct {
 	// there).
 	modeStarted func()
 
-	voice      *voiceRun
-	acoustic   acousticSpeakers
-	speakers   speakerTracker
-	mu         sync.Mutex
-	id         string
-	seq        int64
-	mode       Mode
-	state      State
-	snap       Snapshot
-	timeline   *Timeline
-	heard      time.Duration // the timeline's time at the last sound (Snapshot.Quiet)
-	archive    *Archive
+	voice    *voiceRun
+	acoustic acousticSpeakers
+	speakers speakerTracker
+	mu       sync.Mutex
+	id       string
+	seq      int64
+	mode     Mode
+	state    State
+	snap     Snapshot
+	timeline *Timeline
+	heard    time.Duration // the timeline's time at the last sound (Snapshot.Quiet)
+	archive  *Archive
+	mix      *mixer            // the merged stream's (TrackASR.Stereo), nil otherwise
+	merged   *trackTranscriber // a Power-saving meeting's one stream for both tracks, until no track records
+	// ownSpeakers: the meeting is on Power-saving's route (TrackASR.Stereo),
+	// whose merged stream names the speakers; the live speaker model stays off.
+	ownSpeakers bool
+	// nextMode is the mode SetMode starts tracks for, until it switches to it.
+	nextMode   Mode
 	cancel     context.CancelFunc
 	runCtx     context.Context
 	tracks     map[Source]*track
@@ -108,6 +115,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	}
 	// A timed-out track can outlive an interrupted meeting; it must not own the new archive or transcript.
 	m.tracks = map[Source]*track{}
+	m.mix, m.merged, m.ownSpeakers = nil, nil, false
 	started := m.cfg.Now()
 	id := core.NewID(started)
 	m.id = id
@@ -142,6 +150,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		m.mu.Unlock()
 		if created {
 			_ = m.cfg.Store.DeleteMeeting(ctx, id)
+		}
+		m.mu.Lock()
+		archive := m.archive
+		m.mu.Unlock()
+		if archive != nil {
+			_ = archive.Close()
 		}
 		_ = os.RemoveAll(audioDir)
 		m.mu.Lock()
@@ -541,7 +555,8 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 			pending = append(pending, tr)
 		}
 	}
-	if len(pending) == 0 {
+	merged, end := m.endingMergedLocked(pending) // mix.go
+	if len(pending) == 0 && merged == nil {
 		return
 	}
 	// Live teardown updates the snapshot and must not run under Manager.mu (Finish holds it).
@@ -553,6 +568,7 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 		wg.Go(tr.stop)
 	}
 	wg.Wait()
+	endMerged(merged, end)
 	m.segWrites.Wait() // the last words are in the store before the meeting ends
 	m.mu.Lock()
 }

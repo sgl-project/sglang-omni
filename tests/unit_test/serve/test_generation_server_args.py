@@ -3,9 +3,9 @@
 
 The typed per-role flags are gone; a generation engine's ServerArgs are set
 with the same dotted spelling as everything else
-(``--<stage>.engine.max_running_requests 64``). These tests pin that the
+(--<stage>.engine.max_running_requests 64). These tests pin that the
 values reach each pipeline's generation stage -- and only that stage --
-through the same merge ``sgl-omni serve`` runs.
+through the same merge sgl-omni serve runs.
 """
 
 from __future__ import annotations

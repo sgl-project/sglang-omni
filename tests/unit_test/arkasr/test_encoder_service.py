@@ -40,7 +40,7 @@ def close_services() -> Iterator[None]:
 class StubModel(torch.nn.Module):
     def __init__(self, dtype: torch.dtype = torch.float32) -> None:
         super().__init__()
-        # ARK's model exposes the tower + adapter as ``audio_encoder``.
+        # ARK's model exposes the tower + adapter as audio_encoder.
         self.audio_encoder = torch.nn.Linear(2, 2).to(dtype)
         # ArkasrConfig subclasses Qwen2Config: hidden_size is top level.
         self.config = SimpleNamespace(hidden_size=HIDDEN_SIZE)

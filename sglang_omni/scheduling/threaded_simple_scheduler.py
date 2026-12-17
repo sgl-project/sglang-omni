@@ -22,7 +22,7 @@ _ABORTED_REQUEST_ID_RETAINED = 5000
 
 
 class CountingInbox(_queue_mod.Queue[IncomingMessage]):
-    """Track queued and claimed ``new_request`` ids."""
+    """Track queued and claimed new_request ids."""
 
     def _init(self, maxsize: int) -> None:
         super()._init(maxsize)
@@ -82,14 +82,14 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
     """Run per-request work concurrently while preserving scheduler IO shape.
 
     This is meant for CPU-bound or blocking simple stages that previously used
-    async workers plus ``asyncio.to_thread``. GPU stages should usually prefer
-    true tensor batching through ``SimpleScheduler(batch_compute_fn=...)``.
+    async workers plus asyncio.to_thread. GPU stages should usually prefer
+    true tensor batching through SimpleScheduler(batch_compute_fn=...).
 
-    A stage that wraps an asynchronous engine passes ``dispatch_fn`` instead of
-    running ``compute_fn`` on a worker thread. The dispatcher returns a
-    ``concurrent.futures.Future`` for the request (for example from
-    ``asyncio.run_coroutine_threadsafe``), so no thread is held per request and
-    ``max_concurrency=None`` lets the engine own admission through its own
+    A stage that wraps an asynchronous engine passes dispatch_fn instead of
+    running compute_fn on a worker thread. The dispatcher returns a
+    concurrent.futures.Future for the request (for example from
+    asyncio.run_coroutine_threadsafe), so no thread is held per request and
+    max_concurrency=None lets the engine own admission through its own
     running and queue limits.
 
     Request ids cannot be reused while an earlier lifecycle remains in the pipeline.
@@ -299,7 +299,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         return result
 
     def log_failure(self, request_id: str, exc: BaseException) -> None:
-        """Log a failed request from inside the handler of ``exc``."""
+        """Log a failed request from inside the handler of exc."""
         del exc
         logger.exception(
             "ThreadedSimpleScheduler: compute_fn failed for %s", request_id

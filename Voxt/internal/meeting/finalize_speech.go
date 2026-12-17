@@ -33,13 +33,18 @@ func findTrackSpeech(ctx context.Context, cfg Config, dir string, src Source, li
 	if len(pcm) < 2 {
 		return nil, nil
 	}
-	vadModel := cfg.VAD
-	if vadModel == nil && cfg.ASR != nil {
-		ta, err := cfg.ASR(ctx, src)
-		if err != nil {
+	var ta TrackASR
+	if cfg.ASR != nil {
+		if ta, err = cfg.ASR(ctx, src); err != nil {
 			return nil, err
 		}
+	}
+	vadModel := cfg.VAD
+	if vadModel == nil {
 		vadModel = ta.VADModel
+	}
+	if ta.OwnVAD {
+		vadModel = nil // cut by energy; the recogniser runs its own Silero, so no GPU VAD starts
 	}
 	regions := func(from, to int) []vad.Segment {
 		segs, _ := speechRegions(ctx, pcm[from*2:to*2], rate, vadModel) // it falls back to energy, never fails

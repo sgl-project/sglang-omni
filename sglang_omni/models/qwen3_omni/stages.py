@@ -1506,8 +1506,8 @@ def create_talker_ar_executor_from_config(
     gpu_id = concrete_device.index or 0
 
     # Note (Xuesong, Chenyang): cuda_graph defaults to ON for the talker
-    # after #384, which routed talker MoE through `self.experts` (FusedMoE)
-    # — the `fused_experts (full graph)` backend picked in #344. Caller can
+    # after #384, which routed talker MoE through self.experts (FusedMoE)
+    # — the fused_experts (full graph) backend picked in #344. Caller can
     # override via the talker stage's engine.disable_cuda_graph setting.
     # Note (Xuesong): pytorch backend works around an sglang upstream gap —
     # Sampler.forward doesn't forward seed to flashinfer, so

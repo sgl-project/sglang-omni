@@ -4,7 +4,7 @@
 Every test builds its expected embeddings directly from the constructed inputs,
 so the oracle stays independent of how the scatter is implemented. The
 test_no_host_syncs_* tests additionally assert that the merge calls none of
-``Tensor.item`` / ``Tensor.any`` / ``Tensor.nonzero`` / ``torch.where``.
+Tensor.item / Tensor.any / Tensor.nonzero / torch.where.
 """
 
 from __future__ import annotations

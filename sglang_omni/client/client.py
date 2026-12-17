@@ -238,7 +238,7 @@ class Client:
     ) -> CompletionResult:
         """Run a non-streaming completion and return an aggregated result.
 
-        Iterates ``generate()``, accumulates text, concatenates audio chunks,
+        Iterates generate(), accumulates text, concatenates audio chunks,
         and encodes audio to base64.
 
         Raises:
@@ -389,7 +389,7 @@ class Client:
         request_id: str,
         audio_format: str = "wav",
     ) -> AsyncIterator[CompletionStreamChunk]:
-        """Iterate ``generate()`` and yield high-level stream chunks.
+        """Iterate generate() and yield high-level stream chunks.
 
         Audio data is base64-encoded before yielding so that callers never
         need to touch numpy / raw bytes.
@@ -502,7 +502,15 @@ class Client:
         last_chunk: GenerateChunk | None = None
         extra_params = dict(request.extra_params)
         extra_params.pop("stream", None)
-        request = replace(request, stream=False, extra_params=extra_params)
+        metadata = dict(request.metadata)
+        metadata["accept_pcm16"] = (
+            response_format.strip().lower() in ("wav", "pcm")
+            and output_sample_rate is None
+            and speed == 1.0
+        )
+        request = replace(
+            request, stream=False, extra_params=extra_params, metadata=metadata
+        )
 
         async for chunk in self.generate(request, request_id=request_id):
             if chunk.audio_data is not None:
@@ -742,7 +750,12 @@ class Client:
         else:
             pass
         if audio_data is not None:
-            chunk.audio_data = audio_data
+            # note (XXXXRT666): local completions can carry a PCM view. A MessagePack round trip already produces bytes.
+            chunk.audio_data = (
+                audio_data.tobytes()
+                if isinstance(audio_data, memoryview)
+                else audio_data
+            )
             chunk.modality = "audio"
         else:
             pass

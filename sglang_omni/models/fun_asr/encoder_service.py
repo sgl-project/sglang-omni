@@ -178,9 +178,9 @@ class FunASRPreLMEncoderService(
             )
 
     def encode_item(self, item: MultimodalDataItem) -> None:
-        """Block until ``item.precomputed_embeddings`` holds the LM embedding.
+        """Block until item.precomputed_embeddings holds the LM embedding.
 
-        On success ``item.feature`` is cleared to release the CPU fbank/LFR
+        On success item.feature is cleared to release the CPU fbank/LFR
         tensor. Raises on encode failure; the request must not be admitted
         without the complete embedding.
         """
