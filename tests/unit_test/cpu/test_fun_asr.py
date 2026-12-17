@@ -24,13 +24,15 @@ from sglang.srt.runtime_context import get_context, override_platform
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.server_args import ServerArgs
 
-from sglang_omni.models.fun_asr import engine_builder, stages
+from sglang_omni.models.fun_asr import engine_builder, request_builders, stages
 from sglang_omni.models.fun_asr.engine_builder import FunASREngineBuilder
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.scheduling import bootstrap, omni_scheduler, sglang_backend
 from sglang_omni.scheduling.engine_factory import AsrEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
@@ -488,3 +490,75 @@ def test_cpu_kv_pool_cap_refuses_a_page_size_sglang_changed(
         assert (server_args.page_size, resolved_view(server_args).page_size) == (1, 64)
         with pytest.raises(ValueError, match="resolved page_size 64"):
             builder.validate_before_infrastructure(server_args)
+
+
+@pytest.mark.skipif(
+    not current_platform.is_cpu(), reason="needs SGLANG_USE_CPU_ENGINE=1"
+)
+def test_documented_cpu_launch_hands_the_kv_cap_and_synchronous_decode_downstream(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def tokenizer(text, add_special_tokens=False):
+        return SimpleNamespace(input_ids=[0] * len(text))
+
+    infrastructure_server_args: list[ServerArgs] = []
+    model_worker = SimpleNamespace(
+        gpu_id=0, model_runner=SimpleNamespace(model=object())
+    )
+    monkeypatch.setattr(
+        engine_builder.AutoTokenizer,
+        "from_pretrained",
+        lambda *args, **kwargs: tokenizer,
+    )
+    monkeypatch.setattr(
+        engine_builder.FunAsrNanoFeatureExtractor,
+        "from_pretrained",
+        lambda *args, **kwargs: SimpleNamespace(nb_max_frames=500),
+    )
+    monkeypatch.setattr(engine_builder, "init_mm_embedding_cache", lambda size: None)
+    monkeypatch.setattr(
+        engine_builder, "build_cache_namespace", lambda *args, **kwargs: "test"
+    )
+    monkeypatch.setattr(
+        engine_builder,
+        "FunASRPreLMEncoderService",
+        lambda *args, **kwargs: SimpleNamespace(close=lambda: None),
+    )
+    monkeypatch.setattr(
+        request_builders,
+        "make_fun_asr_scheduler_adapters",
+        lambda **kwargs: (object(), object()),
+    )
+    monkeypatch.setattr(
+        request_builders,
+        "make_fun_asr_stream_output_builder",
+        lambda **kwargs: object(),
+    )
+    monkeypatch.setattr(
+        sglang_backend, "SGLangOutputProcessor", lambda **kwargs: object()
+    )
+    monkeypatch.setattr(omni_scheduler, "OmniScheduler", SimpleNamespace)
+    monkeypatch.setattr(
+        bootstrap,
+        "create_sglang_infrastructure_defer_cuda_graph",
+        lambda server_args, gpu_id, **kwargs: (
+            infrastructure_server_args.append(server_args) or False,
+            (model_worker, object(), object(), object(), object()),
+        ),
+    )
+
+    scheduler = stages.create_sglang_fun_asr_executor(
+        write_mini_llama_checkpoint(tmp_path)
+    )
+
+    context_length = (
+        63 + 200 + request_builders.fun_asr_prompt_overhead_tokens(tokenizer)
+    )
+    (server_args,) = infrastructure_server_args
+    view = resolved_view(server_args)
+    assert (view.device, view.page_size, view.max_total_tokens) == (
+        "cpu",
+        1,
+        64 * (context_length + 2),
+    )
+    assert scheduler.enable_async_decode is False
