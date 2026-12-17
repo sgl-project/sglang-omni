@@ -772,15 +772,11 @@ def codebook_step_inputs(
 
 
 @pytest.mark.parametrize("batch_size", [1, 16, 64])
-@pytest.mark.parametrize("max_top_k,top_p", [(50, 1.0), (128, 0.8)])
+@pytest.mark.parametrize("max_top_k,top_p", [(50, 1.0), (128, 0.8), (256, 0.8)])
 @pytest.mark.parametrize("projected_size", [0, 1024])
 def test_sampled_codes_and_codec_gather_match_the_separate_launches(
     batch_size: int, max_top_k: int, top_p: float, projected_size: int
 ) -> None:
-    if torch.cuda.get_device_capability() != (9, 0):
-        pytest.skip("the split sampler runs on sm_90")
-    else:
-        pass
     inputs = codebook_step_inputs(batch_size, max_top_k, top_p, projected_size)
     expected_codes = sample_from_logits_with_seed_top_k_top_p(
         inputs.logits,
