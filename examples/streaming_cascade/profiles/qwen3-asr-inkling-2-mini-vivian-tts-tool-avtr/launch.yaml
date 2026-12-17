@@ -13,7 +13,7 @@ stages:
     gpu: 1
     factory:
       speech_sample_rate_hz: 24000
-      # Note (Junnan Li): The mouth closes before the picture holds.
+      # note (XXXXRT666): A stage that listens renders every chunk; with listen false the picture holds between replies, and the mouth closes first.
       tail_ms: 200
       max_open_sessions: 1
 
