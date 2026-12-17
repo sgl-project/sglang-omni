@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "gpt_sovits/gpt_sovits_model.h"
 
-#include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 
 #include <algorithm>
@@ -10,13 +9,13 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
-#include <list>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
 #include "common/reference_audio.h"
+#include "common/reference_cache.h"
 #include "gpt_sovits/gpt_sovits_reference.h"
 
 namespace gpt_sovits {
@@ -52,17 +51,6 @@ std::filesystem::path DefaultTextDataDirectory() {
     return std::filesystem::canonical(path).parent_path() /
            "gpt_sovits_text_data";
   }
-}
-
-std::string VoiceKey(const std::string &reference_wav,
-                     const std::string &reference_text) {
-  std::string key(2 * CC_SHA256_DIGEST_LENGTH, '\0');
-  auto *digest = reinterpret_cast<unsigned char *>(key.data());
-  CC_SHA256(reference_wav.data(), static_cast<CC_LONG>(reference_wav.size()),
-            digest);
-  CC_SHA256(reference_text.data(), static_cast<CC_LONG>(reference_text.size()),
-            digest + CC_SHA256_DIGEST_LENGTH);
-  return key;
 }
 
 // The samples to drop before speech: all but 50 ms of what comes before the
@@ -104,7 +92,6 @@ size_t LeadingSilenceSamples(const std::vector<float> &samples,
 struct GptSovitsModel::State {
   // A reference recording and its transcript, encoded.
   struct PreparedVoice {
-    std::string key;
     SemanticPrompt prompt;
     Voice voice;
   };
@@ -129,22 +116,20 @@ struct GptSovitsModel::State {
                      : IsFlowMatching(config.version) ? kDefaultFlowBatch
                                                       : kDefaultVitsBatch) {}
 
-  // The request's voice, prepared or from the cache; valid until the next
-  // call.
-  const PreparedVoice &PrepareVoice(const SynthesisRequest &request,
-                                    const std::function<void()> &check) {
-    std::string key = VoiceKey(request.reference_wav, request.reference_text);
-    const auto cached =
-        std::find_if(voices.begin(), voices.end(),
-                     [&key](const PreparedVoice &v) { return v.key == key; });
-    if (cached != voices.end()) {
-      voices.splice(voices.begin(), voices, cached);
-      return voices.front();
-    } else {
-    }
-    const std::string transcript = PreparePromptText(request.reference_text);
-    const ReferenceFeatures features = reference_encoder.Encode(
-        omni_common::DecodeAnyWav(request.reference_wav));
+  // The request's voice, prepared or from the cache.
+  std::shared_ptr<const PreparedVoice>
+  PrepareVoice(const std::string &reference_wav, const std::string &transcript,
+               const std::function<void()> &check) {
+    return voices.Get(
+        omni_common::ReferenceKey({reference_wav, transcript}),
+        [&]() { return EncodeVoice(reference_wav, transcript, check); });
+  }
+
+  std::shared_ptr<const PreparedVoice>
+  EncodeVoice(const std::string &reference_wav, const std::string &transcript,
+              const std::function<void()> &check) const {
+    const ReferenceFeatures features =
+        reference_encoder.Encode(omni_common::DecodeAnyWav(reference_wav));
     check();
     // Note (XXXXRT666): the transcript is read as Chinese with English spans
     // whatever the request's language, as on CUDA.
@@ -152,16 +137,10 @@ struct GptSovitsModel::State {
         frontend.Process({transcript}, TextLanguage::kChinese).front();
     mx::eval(phones.bert_features);
     Voice voice = decoder->PrepareVoice(features, phones.phone_ids);
-    voices.push_front(
-        {std::move(key),
-         {std::move(phones.phone_ids), std::move(phones.bert_features),
-          features.prompt_semantic_ids},
-         std::move(voice)});
-    if (voices.size() > kVoiceCacheSize) {
-      voices.pop_back();
-    } else {
-    }
-    return voices.front();
+    return std::make_shared<const PreparedVoice>(PreparedVoice{
+        {std::move(phones.phone_ids), std::move(phones.bert_features),
+         features.prompt_semantic_ids},
+        std::move(voice)});
   }
 
   const SoVITSConfig config;
@@ -172,8 +151,20 @@ struct GptSovitsModel::State {
   const std::unique_ptr<const SpeechDecoder> decoder;
   const int semantic_batch;
   const int decode_batch;
-  std::list<PreparedVoice> voices;
+  omni_common::ReferenceCache<std::shared_ptr<const PreparedVoice>> voices{
+      kVoiceCacheSize};
 };
+
+PreparedText PrepareText(const SynthesisRequest &request) {
+  PreparedText text{request.split_sentences
+                        ? SplitSentences(request.text)
+                        : std::vector<std::string>{request.text},
+                    PreparePromptText(request.reference_text)};
+  for (std::string &sentence : text.sentences) {
+    sentence = PrepareTargetText(sentence, request.language);
+  }
+  return text;
+}
 
 int ParseSemanticBits(const std::string &value) {
   if (value == std::to_string(kSemanticQuantizedBits)) {
@@ -209,17 +200,13 @@ GptSovitsModel::Synthesize(const SynthesisRequest &request,
   const auto started = std::chrono::steady_clock::now();
   const State &state = *state_;
   SynthesisResult result;
-  std::vector<std::string> texts = request.split_sentences
-                                       ? SplitSentences(request.text)
-                                       : std::vector<std::string>{request.text};
-  for (std::string &text : texts) {
-    text = PrepareTargetText(text, request.language);
-  }
-  const State::PreparedVoice &voice = state_->PrepareVoice(request, check);
+  const PreparedText text = PrepareText(request);
+  const std::shared_ptr<const State::PreparedVoice> voice =
+      state_->PrepareVoice(request.reference_wav, text.transcript, check);
   result.seconds.voice = SecondsSince(started);
   check();
 
-  const size_t sentence_count = texts.size();
+  const size_t sentence_count = text.sentences.size();
   std::vector<std::optional<SemanticOutput>> outputs(sentence_count);
   std::vector<std::vector<int>> phone_ids(sentence_count);
   std::vector<SpeechRow> ready_rows;
@@ -261,7 +248,7 @@ GptSovitsModel::Synthesize(const SynthesisRequest &request,
         batch.push_back(std::move(ready_rows[order[i]]));
       }
       const std::vector<mx::array> decoded =
-          state.decoder->Decode(batch, voice.voice, request.decode, check);
+          state.decoder->Decode(batch, voice->voice, request.decode, check);
       for (size_t i = start; i < end; ++i) {
         const mx::array &samples = decoded[i - start];
         waveforms[order[i]].assign(samples.data<float>(),
@@ -326,15 +313,15 @@ GptSovitsModel::Synthesize(const SynthesisRequest &request,
     read_count = std::min(last, first + kFrontendSentences);
     std::vector<PhoneSequence> sentences = state.frontend.Process(
         std::vector<std::string>(
-            texts.begin() + static_cast<std::ptrdiff_t>(first),
-            texts.begin() + static_cast<std::ptrdiff_t>(read_count)),
+            text.sentences.begin() + static_cast<std::ptrdiff_t>(first),
+            text.sentences.begin() + static_cast<std::ptrdiff_t>(read_count)),
         request.language);
     std::vector<mx::array> features;
     for (size_t i = 0; i < sentences.size(); ++i) {
       PhoneSequence &sentence = sentences[i];
-      const size_t prompt_length = voice.prompt.phone_ids.size() +
+      const size_t prompt_length = voice->prompt.phone_ids.size() +
                                    sentence.phone_ids.size() +
-                                   voice.prompt.semantic_ids.size();
+                                   voice->prompt.semantic_ids.size();
       const int token_limit = std::min(
           {request.max_new_tokens,
            request.split_sentences ? kMaxSentenceTokens : kMaxUnsplitTokens,
@@ -369,7 +356,7 @@ GptSovitsModel::Synthesize(const SynthesisRequest &request,
     const double other_seconds_before =
         result.seconds.frontend + result.seconds.decode;
     state.semantic_model.Generate(
-        voice.prompt,
+        voice->prompt,
         [&, last = last]() {
           if (read_rows.empty() && read_count < last) {
             read_sentences(last);

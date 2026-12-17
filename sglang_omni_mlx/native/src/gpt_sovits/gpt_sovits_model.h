@@ -65,6 +65,17 @@ struct SynthesisResult {
   StageSeconds seconds;
 };
 
+// A request's text as the model reads it.
+struct PreparedText {
+  // Each ready for the text frontend.
+  std::vector<std::string> sentences;
+  std::string transcript;
+};
+
+// Throws std::invalid_argument for text or a transcript the model cannot read,
+// which a server checks before the request waits for the model.
+PreparedText PrepareText(const SynthesisRequest &request);
+
 struct ModelOptions {
   // The dictionaries the build generates; gpt_sovits_text_data beside the
   // running program when empty.

@@ -207,6 +207,7 @@ ParsedSpeechRequest ParseSpeechRequest(const Json &body, SoVITSVersion version,
                            .value_or(decode.flow_steps));
   decode.guidance_rate = NumberField(vocoder, "cfg_rate", decode.guidance_rate,
                                      0.0, kMaxNumber, "of at least 0");
+  PrepareText(synthesis);
   return request;
 }
 
