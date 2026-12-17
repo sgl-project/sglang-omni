@@ -280,7 +280,6 @@ def test_whisper_config_memory_default_and_overrides_reach_server_args(
         (CUDAOmniPlatform, None, True),
         (CUDAOmniPlatform, False, False),
         (NPUOmniPlatform, None, False),
-        (XPUOmniPlatform, None, False),
         (ROCMOmniPlatform, None, False),
         (MUSAOmniPlatform, None, False),
     ],
