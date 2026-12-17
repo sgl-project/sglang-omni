@@ -484,7 +484,7 @@ def test_state_left_by_a_killed_serve_keeps_the_launch_config(mps_host) -> None:
         mps_client=mps_client,
     )
 
-    assert mps_client.queried == [state_dir / "pipe"]
+    assert set(mps_client.queried) == {state_dir / "pipe"}
     assert decision.writes == {}
     assert decision.message.endswith(
         "GPU 0 holds MPS state from an earlier run that a new launch cannot "

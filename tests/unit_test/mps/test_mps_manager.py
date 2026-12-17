@@ -365,7 +365,6 @@ def test_unresponsive_new_daemon_is_persisted_without_process_signals(
     )
 
     def unavailable(_pipe):
-        client.snapshot_calls += 1
         raise MpsRetryableControlError("control unavailable")
 
     monkeypatch.setattr(client, "snapshot", unavailable)
