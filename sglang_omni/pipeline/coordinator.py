@@ -161,6 +161,7 @@ class Coordinator(SessionGraphRunner):
         tentative_barge_in_sources_resolver: (
             TentativeBargeInSourcesResolver | None
         ) = None,
+        isolate_stream_request_ids: bool = False,
     ) -> None:
         """Initialize coordinator.
 
@@ -231,6 +232,9 @@ class Coordinator(SessionGraphRunner):
 
         # Request tracking
         self.requests: dict[str, RequestInfo] = {}
+        self.isolate_stream_request_ids = isolate_stream_request_ids
+        self.stage_request_ids: dict[str, str] = {}
+        self.public_request_ids: dict[str, str] = {}
         self.completion_futures: dict[str, asyncio.Future] = {}
         self.stream_queues: dict[
             str, asyncio.Queue[CompleteMessage | StreamMessage]
@@ -298,6 +302,8 @@ class Coordinator(SessionGraphRunner):
             else:
                 pass
         self.requests.clear()
+        self.stage_request_ids.clear()
+        self.public_request_ids.clear()
         self.partial_results.clear()
         # Note (Junnan Li): Session pumps await request futures; wake them before waiting for cleanup.
         await self.fail_sessions(message)
@@ -1149,8 +1155,16 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
 
+        # note (goldenfox2025): a caller may reuse an ID while stages still reject late chunks for the previous generation.
+        stage_request_id = request_id
+        if self.isolate_stream_request_ids and (request.params or {}).get("stream"):
+            stage_request_id = uuid.uuid4().hex
+            self.stage_request_ids[request_id] = stage_request_id
+            self.public_request_ids[stage_request_id] = request_id
+        else:
+            pass
         payload = StagePayload(
-            request_id=request_id,
+            request_id=stage_request_id,
             request=request,
             data={"raw_inputs": request.inputs},
         )
@@ -1178,7 +1192,7 @@ class Coordinator(SessionGraphRunner):
                 entry_instance,
                 entry_info.control_endpoint,
                 SubmitMessage(
-                    request_id=request_id,
+                    request_id=stage_request_id,
                     data=payload,
                     replica_bindings=replica_bindings,
                     generation=generation,
@@ -1188,7 +1202,7 @@ class Coordinator(SessionGraphRunner):
             # Serialization runs before the socket send, and a ZMQ send either
             # queues the whole message or raises. No stage holds this request,
             # so it is dropped without an abort that would retire its ID there.
-            self.requests.pop(request_id, None)
+            self.retire_request(request_id)
             self.clear_request_sampling(request_id)
             await self.release_submission(request_id, future)
             raise
@@ -1243,10 +1257,26 @@ class Coordinator(SessionGraphRunner):
             else:
                 pass
 
+    def retire_request(self, request_id: str) -> None:
+        self.requests.pop(request_id, None)
+        stage_request_id = self.stage_request_ids.pop(request_id, None)
+        if stage_request_id is not None:
+            self.public_request_ids.pop(stage_request_id)
+        else:
+            pass
+
+    def public_request_id(self, stage_request_id: str) -> str | None:
+        request_id = self.public_request_ids.get(stage_request_id, stage_request_id)
+        if self.stage_request_ids.get(request_id, request_id) != stage_request_id:
+            return None
+        else:
+            return request_id
+
     def request_id_is_reserved(self, request_id: str) -> bool:
         """Return whether any coordinator owner still holds this request ID."""
         return (
             request_id in self.requests
+            or request_id in self.public_request_ids
             or request_id in self.completion_futures
             or request_id in self.stream_queues
             or request_id in self.abort_tasks
@@ -1313,7 +1343,9 @@ class Coordinator(SessionGraphRunner):
             pass
 
         abort_task = asyncio.create_task(
-            self.run_abort(request_id),
+            self.run_abort(
+                request_id, self.stage_request_ids.get(request_id, request_id)
+            ),
             name=f"coordinator-abort-{request_id}",
         )
         self.abort_tasks[request_id] = abort_task
@@ -1325,8 +1357,11 @@ class Coordinator(SessionGraphRunner):
     async def run_abort(
         self,
         request_id: str,
+        stage_request_id: str,
     ) -> bool:
-        await self.control_plane.broadcast_abort(AbortMessage(request_id=request_id))
+        await self.control_plane.broadcast_abort(
+            AbortMessage(request_id=stage_request_id)
+        )
 
         info = self.requests.get(request_id)
         if info is None:
@@ -1351,7 +1386,7 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
 
-        self.requests.pop(request_id, None)
+        self.retire_request(request_id)
         self.partial_results.pop(request_id, None)
         self.clear_request_sampling(request_id)
 
@@ -1404,7 +1439,12 @@ class Coordinator(SessionGraphRunner):
 
     async def handle_completion(self, msg: CompleteMessage) -> None:
         """Handle a completion message from a stage."""
-        request_id = msg.request_id
+        request_id = self.public_request_id(msg.request_id)
+        if request_id is None:
+            discard_saved_media(msg.result)
+            return
+        else:
+            pass
         logger.debug(
             "Coordinator received completion: req=%s from %s success=%s",
             request_id,
@@ -1436,8 +1476,8 @@ class Coordinator(SessionGraphRunner):
         # Note (wenyao): the client reads from_stage off the completion.
         # Observability emits above keep the instance name.
         from_stage = self.replica_topology.logical_name(msg.from_stage)
-        if from_stage != msg.from_stage:
-            msg = replace(msg, from_stage=from_stage)
+        if from_stage != msg.from_stage or request_id != msg.request_id:
+            msg = replace(msg, request_id=request_id, from_stage=from_stage)
         else:
             pass
 
@@ -1467,7 +1507,9 @@ class Coordinator(SessionGraphRunner):
             info.error = msg.error
             try:
                 await self.control_plane.broadcast_abort(
-                    AbortMessage(request_id=request_id)
+                    AbortMessage(
+                        request_id=self.stage_request_ids.get(request_id, request_id)
+                    )
                 )
             except Exception:
                 # Other stages may still hold this request, so keep its ID and
@@ -1478,7 +1520,7 @@ class Coordinator(SessionGraphRunner):
                     exc_info=True,
                 )
             else:
-                self.requests.pop(request_id, None)
+                self.retire_request(request_id)
                 self.clear_request_sampling(request_id)
             self.partial_results.pop(request_id, None)
             self.reject_completion_future(
@@ -1518,7 +1560,7 @@ class Coordinator(SessionGraphRunner):
                     pass
             else:
                 pass
-            self.requests.pop(request_id, None)
+            self.retire_request(request_id)
             self.clear_request_sampling(request_id)
             if request_id in self.stream_queues:
                 await self.queue_stream_message(request_id, msg)
@@ -1546,7 +1588,7 @@ class Coordinator(SessionGraphRunner):
                     pass
             else:
                 pass
-            self.requests.pop(request_id, None)
+            self.retire_request(request_id)
             self.clear_request_sampling(request_id)
         else:
             pass
@@ -1559,7 +1601,13 @@ class Coordinator(SessionGraphRunner):
 
     async def handle_stream(self, msg: StreamMessage) -> None:
         """Handle a stream chunk from a stage."""
-        request_id = msg.request_id
+        request_id = self.public_request_id(msg.request_id)
+        if request_id is None:
+            return
+        elif request_id != msg.request_id:
+            msg = replace(msg, request_id=request_id)
+        else:
+            pass
         handler = self.session_stream_handlers.get(request_id)
         if handler is not None:
             handler(msg)
@@ -1668,7 +1716,12 @@ class Coordinator(SessionGraphRunner):
             if failed_request is None or failed_request.state == RequestState.FAILED:
                 failed_queue.put_nowait(failure)
             else:
-                await self.handle_completion(failure)
+                stage_request_id = self.stage_request_ids.get(
+                    failed_request_id, failed_request_id
+                )
+                await self.handle_completion(
+                    replace(failure, request_id=stage_request_id)
+                )
 
     def handle_admin_result(self, result: AdminResult) -> None:
         pending = self.admin_ops.get(result.op_id)

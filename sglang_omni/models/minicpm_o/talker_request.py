@@ -3,24 +3,37 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 import torch
+from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
+from sglang_omni.models.minicpm_o.components.sglang_talker import (
+    MiniCPMOTalkerForCausalLM,
+)
+from sglang_omni.models.minicpm_o.payload_types import (
+    MiniCPMOPipelineState,
+    SpeechCommit,
+)
 from sglang_omni.models.minicpm_o.request_builders import resolve_sampling_seed
-from sglang_omni.models.minicpm_o.routing import TALKER_STAGE, payload_with_state
+from sglang_omni.models.minicpm_o.routing import (
+    TALKER_STAGE,
+    payload_with_state,
+    uses_streaming_speech,
+)
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
-if TYPE_CHECKING:
-    from sglang_omni.models.minicpm_o.components.sglang_talker import (
-        MiniCPMOTalkerForCausalLM,
-    )
-    from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
-else:
-    pass
+
+class TalkerRequestBuilder(Protocol):
+    def __call__(self, payload: StagePayload) -> SGLangARRequestData: ...
+
+
+class TalkerResultAdapter(Protocol):
+    def __call__(self, data: SGLangARRequestData) -> StagePayload: ...
 
 
 def build_talker_request(
@@ -121,11 +134,6 @@ def build_sglang_talker_request(
     request_id: str | None = None,
 ) -> SGLangARRequestData:
     """Build a codec request carrying speech-condition embeddings."""
-    from sglang.srt.managers.schedule_batch import Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
-
-    from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
-
     span = build_talker_request(
         state,
         tts_bos_token_id=tts_bos_token_id,
@@ -186,6 +194,7 @@ def build_sglang_talker_request(
         talker_model_inputs={
             "rep_penalty": rep_penalty,
             "min_new_tokens": min_new_tokens,
+            "speech_input_tokens": tts_token_ids.numel(),
         },
         max_new_tokens=int(sampling_params.max_new_tokens),
         output_ids=req.output_ids,
@@ -202,16 +211,68 @@ def make_talker_scheduler_adapters(
     codec_eos_id: int,
     tts_bos_token_id: int,
     tts_eos_token_id: int,
-) -> tuple[
-    Callable[[StagePayload], SGLangARRequestData],
-    Callable[[SGLangARRequestData], StagePayload],
-]:
+) -> tuple[TalkerRequestBuilder, TalkerResultAdapter]:
     """Build StagePayload <-> scheduler adapters for the sglang talker."""
 
     @torch.no_grad()
     def request_builder(payload: StagePayload) -> SGLangARRequestData:
         state = MiniCPMOPipelineState.from_dict(payload.data)
-        req_data = build_sglang_talker_request(
+        is_streaming_speech = uses_streaming_speech(payload)
+        if is_streaming_speech:
+            thinker_output = (
+                state.thinker_out if isinstance(state.thinker_out, dict) else {}
+            )
+            extra_model_outputs = thinker_output.get("extra_model_outputs")
+            if (
+                not isinstance(extra_model_outputs, dict)
+                or "condition_rows" not in extra_model_outputs
+            ):
+                raise ValueError("Incomplete speech conditioning stream")
+            else:
+                pass
+            expected_condition_rows = extra_model_outputs["condition_rows"]
+            condition_blocks: list[torch.Tensor] = []
+            row_count = 0
+            for chunk in payload.prefetched_chunks:
+                metadata = chunk.metadata or {}
+                if metadata.get("start") != row_count or chunk.data.ndim != 2:
+                    raise ValueError("Discontinuous speech conditioning rows")
+                else:
+                    pass
+                producer_ready_event = metadata.get("producer_ready")
+                if producer_ready_event is not None:
+                    producer_ready_event.wait(
+                        torch.cuda.current_stream(chunk.data.device)
+                    )
+                else:
+                    pass
+                condition_blocks.append(chunk.data)
+                row_count += chunk.data.shape[0]
+            if (
+                isinstance(expected_condition_rows, bool)
+                or not isinstance(expected_condition_rows, int)
+                or expected_condition_rows < 0
+                or row_count != expected_condition_rows
+            ):
+                raise ValueError("Incomplete speech conditioning stream")
+            else:
+                pass
+            hidden_states_sequence = (
+                torch.cat(condition_blocks) if condition_blocks else torch.empty((0, 0))
+            )
+            if hidden_states_sequence.is_cuda:
+                # note (goldenfox2025): the producer may reuse IPC storage once the last imported reference is released.
+                torch.cuda.current_stream(hidden_states_sequence.device).synchronize()
+            else:
+                pass
+            state.thinker_out = {
+                **thinker_output,
+                "extra_model_outputs": {"hidden_states_seq": hidden_states_sequence},
+            }
+            payload.prefetched_chunks.clear()
+        else:
+            pass
+        request_data = build_sglang_talker_request(
             state,
             model=model,
             codec_vocab_size=codec_vocab_size,
@@ -221,14 +282,14 @@ def make_talker_scheduler_adapters(
             params=payload.request.params or {},
             request_id=payload.request_id,
         )
-        req_data.stage_payload = payload
-        return req_data
+        request_data.stage_payload = payload
+        return request_data
 
     def result_adapter(data: SGLangARRequestData) -> StagePayload:
         payload = data.stage_payload
         state = MiniCPMOPipelineState.from_dict(payload.data)
         if data.talker_model_inputs.get("empty_span"):
-            codec = torch.empty(0, dtype=torch.long)
+            output_ids = []
         else:
             output_ids = [int(t) for t in data.output_ids]
             # note (0xtoward): a speculative block can commit tokens past the stop, so the
@@ -237,8 +298,19 @@ def make_talker_scheduler_adapters(
                 output_ids = output_ids[: output_ids.index(int(codec_eos_id))]
             else:
                 pass
-            codec = torch.tensor(output_ids, dtype=torch.long)
-        state.engine_outputs[TALKER_STAGE] = {"codec_tokens": codec}
+        if uses_streaming_speech(payload):
+            speech_input_tokens = data.talker_model_inputs["speech_input_tokens"]
+            assert isinstance(speech_input_tokens, int)
+            state.engine_outputs[TALKER_STAGE] = SpeechCommit(
+                codec_count=len(output_ids),
+                speech_input_tokens=speech_input_tokens,
+                finish_reason=data.finish_reason,
+                spec_tokens_details=data.spec_tokens_details,
+            )
+        else:
+            state.engine_outputs[TALKER_STAGE] = {
+                "codec_tokens": torch.tensor(output_ids, dtype=torch.long)
+            }
         return payload_with_state(payload, state)
 
     return request_builder, result_adapter

@@ -788,6 +788,7 @@ class MultiProcessPipelineRunner:
                 entry_stage=prep.entry_stage,
                 terminal_stages=self.config.terminal_stages or None,
                 terminal_stages_resolver=terminal_stages_resolver,
+                isolate_stream_request_ids=self.config.isolate_stream_request_ids,
                 replica_topology=prep.replica_topology,
                 logical_process_plan=prep.logical_process_plan,
                 max_in_flight=max_in_flight,

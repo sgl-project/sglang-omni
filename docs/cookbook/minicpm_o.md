@@ -92,7 +92,13 @@ For video input, use inline `video_url` content parts or the top-level `videos` 
 
 ## Text to speech
 
-Use `/v1/audio/speech` to generate speech from text. In the shared [cURL example](../basic_usage/tts.md#use-curl), omit the Qwen3-TTS-specific `model` and `voice` fields; MiniCPM-o uses the served model and default voice. Set `language` to `Chinese` for Chinese text, or provide a base64 audio data URI as `ref_audio` for voice cloning. Output is non-streaming, and sampling fields such as `temperature`, `top_p`, and `max_new_tokens` apply to the Talker.
+Use `/v1/audio/speech` to generate speech from text. In the shared [cURL example](../basic_usage/tts.md#use-curl), omit the Qwen3-TTS-specific `model` and `voice` fields; MiniCPM-o uses the served model and default voice. Set `language` to `Chinese` for Chinese text, or provide a base64 audio data URI as `ref_audio` for voice cloning. Sampling fields such as `temperature`, `top_p`, and `max_new_tokens` apply to the Talker.
+
+Set `stream: true` and `response_format: "pcm"` for mono PCM16 at 24 kHz. Streaming WAV has one header followed by PCM samples. With `stream_format: "sse"`, concatenate the base64-decoded `speech.audio.delta` data in order until `speech.audio.done`. Short utterances can fit in a single audio delta.
+
+The final speech event and the saved outcome for a raw audio stream report the Talker's `finish_reason`. Input tokens count the text span supplied to the Talker. Output tokens count generated codec tokens before the first stop token.
+
+For streaming Chat Completions, request both text and audio modalities. Read text from `delta.content` and audio from `delta.audio.data`. Each WAV audio delta in chat has its own header. The final `finish_reason` describes the Thinker's text generation.
 
 ## Full duplex
 
@@ -170,11 +176,10 @@ sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --variant speech \
 
 Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker's codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default. Set `--talker.factory.enable_async_decode false` to run the Talker synchronously. Native full-duplex sessions use the ordinary Talker.
 
-On non-streaming speech requests, `seed` controls the Talker's codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.
+On speech requests, `seed` controls the Talker's codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.
 
 ## Known limitations
 
-- `/v1/audio/speech` output is non-streaming.
 - With a draft, requests with `frequency_penalty` are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply `presence_penalty` exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
 - DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty`, `presence_penalty` and `repetition_penalty`.
 - The limits shared by all omni models are in [Known Limitations](../basic_usage/omni.md#known-limitations).

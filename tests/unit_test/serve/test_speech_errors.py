@@ -51,6 +51,23 @@ def test_speech_generation_error_does_not_match_unrelated_token_message() -> Non
     assert err.error_type == "server_error"
 
 
+@pytest.mark.parametrize(
+    ("message", "status", "error_type"),
+    [
+        ("MiniCPM-o ref_audio must be inline audio bytes", 400, "BadRequestError"),
+        ("Invalid base64 audio data URI", 400, "BadRequestError"),
+        ("speech prompt must end at the TTS boundary", 500, "server_error"),
+        ("Incomplete speech conditioning stream", 500, "server_error"),
+    ],
+)
+def test_speech_conditioning_errors_preserve_caller_and_model_faults(
+    message: str, status: int, error_type: str
+) -> None:
+    error = speech_generation_error(RuntimeError(message))
+    assert error.status_code == status
+    assert error.error_type == error_type and error.message == message
+
+
 @pytest.mark.parametrize("params", [{}, {"nfe": 1}, {"gen_seconds": -1}])
 def test_auk_validation_reaches_http_as_bad_request(params, caplog):
     from fastapi.testclient import TestClient
@@ -92,14 +109,6 @@ def test_auk_validation_reaches_http_as_bad_request(params, caplog):
 @pytest.mark.parametrize(
     ("overrides", "speech_enabled", "template", "message", "status"),
     [
-        (
-            {"stream": True, "response_format": "wav"},
-            True,
-            "<|tts_bos|>",
-            "does not stream",
-            400,
-        ),
-        ({"stream_format": "sse"}, True, "<|tts_bos|>", "does not stream", 400),
         ({}, False, "<|tts_bos|>", "speech pipeline", 400),
         ({"input": "<|tts_bos|>"}, True, "<|tts_bos|>", "no speakable tokens", 400),
         ({}, True, "Hello.", "TTS boundary", 500),
@@ -155,3 +164,69 @@ def test_minicpmo_speech_validation_reaches_http(
     assert error["code"] == (400 if status == 400 else None)
     assert message in error["message"]
     assert any(record.exc_info for record in caplog.records) == (status == 500)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_content_type"),
+    [
+        ({"stream": True, "response_format": "wav"}, "audio/wav"),
+        ({"stream_format": "sse"}, "text/event-stream"),
+    ],
+)
+def test_minicpmo_speech_streaming_reaches_http(
+    overrides: dict[str, object], expected_content_type: str
+) -> None:
+    from fastapi.testclient import TestClient
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from transformers import PreTrainedTokenizerFast
+
+    from sglang_omni.client.client import Client
+    from sglang_omni.models.minicpm_o.components.preprocessor import (
+        MiniCPMOPreprocessor,
+    )
+    from sglang_omni.proto import CompleteMessage, StagePayload, StreamMessage
+    from sglang_omni.serve.openai_api import create_app
+
+    token_ids = {"Hello.": 0, "<|tts_bos|>": 1, "<|tts_eos|>": 2}
+    preprocessor = object.__new__(MiniCPMOPreprocessor)
+    preprocessor.speech_enabled = True
+    preprocessor.tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel(token_ids, unk_token="Hello.")),
+        chat_template="<|tts_bos|>",
+    )
+
+    class StreamingCoordinator:
+        async def stream(self, request_id, request):
+            payload = StagePayload(request_id=request_id, request=request, data={})
+            await preprocessor.preprocess_request(payload)
+            yield StreamMessage(
+                request_id=request_id,
+                from_stage="code2wav",
+                chunk={"audio_data": [0.0] * 480, "sample_rate": 24000},
+                modality="audio",
+            )
+            yield CompleteMessage(
+                request_id=request_id,
+                from_stage="code2wav",
+                success=True,
+                result={
+                    "type": "audio_stream_done",
+                    "finish_reason": "stop",
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "speech_input_tokens": 1,
+                    "speech_output_tokens": 1,
+                },
+            )
+
+        async def abort(self, request_id) -> bool:
+            return False
+
+    http = TestClient(
+        create_app(Client(StreamingCoordinator()), model_name="openbmb/MiniCPM-o-4_5")
+    )
+    response = http.post("/v1/audio/speech", json={"input": "Hello.", **overrides})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith(expected_content_type)
+    assert len(response.content) > 0

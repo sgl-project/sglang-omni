@@ -255,3 +255,78 @@ def test_extract_inputs_passes_pretokenized_multimodal_train_inputs() -> None:
         "input_ids": [1, 2, 3],
         "multimodal_train_inputs": bundle,
     }
+
+
+def test_audio_terminal_distinguishes_absent_usage_from_zero_tokens() -> None:
+    terminal = {"type": "audio_stream_done"}
+    empty = Client.default_result_builder("speech", terminal)
+    assert empty.modality == "audio" and empty.speech_generation is None
+    assert empty.finish_reason is None and empty.reported_finish_reason == ""
+
+    terminal.update(speech_input_tokens=3, speech_output_tokens=0)
+    chunk = Client.default_result_builder("speech", terminal)
+    assert chunk.finish_reason is None and chunk.usage is None
+    speech = chunk.speech_generation
+    assert speech is not None and speech.finish_reason == "unknown"
+    assert speech.usage.speech_input_tokens == 3
+    assert speech.usage.speech_output_tokens == 0
+
+
+def test_completion_preserves_text_usage_when_audio_terminal_arrives_last() -> None:
+    from sglang_omni.client.types import UsageInfo
+    from sglang_omni.proto import CompleteMessage
+
+    class MultimodalCoordinator:
+        async def stream(self, request_id: str, request: object):
+            yield CompleteMessage(
+                request_id=request_id,
+                from_stage="decode",
+                success=True,
+                result={
+                    "text": "hello",
+                    "finish_reason": "stop",
+                    "prompt_tokens": 3,
+                    "completion_tokens": 2,
+                },
+            )
+            yield CompleteMessage(
+                request_id=request_id,
+                from_stage="code2wav",
+                success=True,
+                result={
+                    "type": "audio_stream_done",
+                    "finish_reason": "stop",
+                    "prompt_tokens": 1,
+                    "completion_tokens": 4,
+                    "speech_input_tokens": 1,
+                    "speech_output_tokens": 4,
+                },
+            )
+
+    client = Client(MultimodalCoordinator())
+    out = asyncio.run(
+        client.completion(GenerateRequest(prompt="hi", stream=True), request_id="r-mm")
+    )
+    assert out.text == "hello"
+    assert out.finish_reason == "stop"
+    assert out.usage == UsageInfo(prompt_tokens=3, completion_tokens=2, total_tokens=5)
+
+
+def test_audio_terminal_to_dict_serializes_speech_generation() -> None:
+    chunk = Client.default_result_builder(
+        "speech",
+        {
+            "type": "audio_stream_done",
+            "finish_reason": "stop",
+            "prompt_tokens": 2,
+            "completion_tokens": 5,
+            "speech_input_tokens": 2,
+            "speech_output_tokens": 5,
+        },
+    )
+    serialized = chunk.to_dict()
+    speech = serialized["speech_generation"]
+    assert isinstance(speech, dict)
+    assert speech["finish_reason"] == "stop"
+    assert speech["usage"]["speech_input_tokens"] == 2
+    assert speech["usage"]["speech_output_tokens"] == 5

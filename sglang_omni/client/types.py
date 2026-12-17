@@ -205,6 +205,22 @@ class GenerateRequest:
         }
 
 
+@dataclass(kw_only=True)
+class SpeechGeneration:
+    """Speech metadata carried separately from the text completion in a multimodal stream."""
+
+    finish_reason: str
+    usage: UsageInfo
+    spec_tokens_details: SpecTokensDetailsDict | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "finish_reason": self.finish_reason,
+            "usage": self.usage.to_dict(),
+            "spec_tokens_details": self.spec_tokens_details,
+        }
+
+
 @dataclass
 class GenerateChunk:
     """Streaming chunk from the client."""
@@ -234,6 +250,7 @@ class GenerateChunk:
     n_best: list[TranscriptHypothesis] | None = None
     no_speech_prob: float | None = None
     language_probability: float | None = None
+    speech_generation: SpeechGeneration | None = None
 
     @property
     def reported_finish_reason(self) -> str:
@@ -263,6 +280,11 @@ class GenerateChunk:
             "media": self.media,
             "sample_rate": self.sample_rate,
             "image": self.image,
+            "speech_generation": (
+                self.speech_generation.to_dict()
+                if self.speech_generation is not None
+                else None
+            ),
         }
 
 

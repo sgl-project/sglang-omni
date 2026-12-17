@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import torch
 import torch.nn as nn
@@ -226,21 +227,22 @@ class TimestepEmbedder(nn.Module):
         self.scale = 1000
         half = frequency_embedding_size // 2
         # note (MayDomine): autocast timesteps can remain FP32 with FP16 weights.
+        # Keep cached frequencies keyed by (device, dtype) so streaming FP16 calls
+        # do not overwrite and free an FP32 tensor captured inside offline CUDA graphs.
         self.frequencies = torch.exp(
             -math.log(TIMESTEP_MAX_PERIOD) * torch.arange(half) / half
         )
-        self.frequency_cache: torch.Tensor | None = None
+        self.frequency_cache: dict[tuple[torch.device, torch.dtype], torch.Tensor] = {}
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
-        if (
-            self.frequency_cache is None
-            or self.frequency_cache.device != t.device
-            or self.frequency_cache.dtype != t.dtype
-        ):
-            self.frequency_cache = self.frequencies.to(t)
+        cache_key = (t.device, t.dtype)
+        frequencies = self.frequency_cache.get(cache_key)
+        if frequencies is None:
+            frequencies = self.frequencies.to(t)
+            self.frequency_cache[cache_key] = frequencies
         else:
             pass
-        angles = (t * self.scale)[:, None] * self.frequency_cache[None]
+        angles = (t * self.scale)[:, None] * frequencies[None]
         embedding = torch.cat([torch.cos(angles), torch.sin(angles)], dim=-1)
         if self.frequency_embedding_size % 2:
             embedding = torch.cat(
@@ -569,6 +571,18 @@ class FinalLayer(nn.Module):
         return self.linear(x)
 
 
+class DiTBlockForward(Protocol):
+    def __call__(
+        self,
+        x: torch.Tensor,
+        timestep_embedding: torch.Tensor,
+        attn_mask: torch.Tensor | None,
+        convolution_state: ConvBlockState | None = None,
+        attention_state: AttentionState | None = None,
+        attention_window: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, ConvBlockState | None, AttentionState | None]: ...
+
+
 class DiT(nn.Module):
     def __init__(
         self,
@@ -594,6 +608,7 @@ class DiT(nn.Module):
                 for _ in range(depth)
             ]
         )
+        self.dense_blocks: list[DiTBlockForward] | None = None
         self.final_layer = FinalLayer(hidden_size, self.out_channels)
         self.initialize_weights()
 
@@ -667,7 +682,10 @@ class DiT(nn.Module):
                     x = self.forward_packed(projected, conditioning, sequence_lengths)
         else:
             x = self.in_proj(x)
-            for block in self.blocks:
+            dense_blocks = (
+                self.dense_blocks if self.dense_blocks is not None else self.blocks
+            )
+            for block in dense_blocks:
                 x, _, _ = block(x, t, attn_mask)
             x = self.final_layer(x, t).transpose(1, 2)
         return x

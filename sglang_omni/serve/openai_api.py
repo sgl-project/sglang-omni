@@ -2022,6 +2022,7 @@ def register_speech(app: FastAPI) -> None:
                     gen_req=gen_req,
                     request_id=request_id,
                     speed=speech_service.resolve_encode_speed(req),
+                    continuous_speed=speech_service.continuous_stream_speed,
                     output_sample_rate=req.sample_rate,
                     speech_stream_outcomes=app.state.speech_stream_outcomes,
                     stream_format=req.stream_format,
@@ -2245,6 +2246,7 @@ async def speech_audio_response(
     speech_stream_outcomes: SpeechStreamOutcomes,
     enable_speech_sse_named_events: bool,
     return_spec_tokens_details: bool,
+    continuous_speed: bool,
     output_sample_rate: int | None = None,
 ) -> StreamingResponse:
     """Stream PCM/WAV bytes or SSE after the first audio sets the headers."""
@@ -2255,14 +2257,33 @@ async def speech_audio_response(
             "accept_pcm16": output_sample_rate is None and speed == 1.0,
         },
     )
-    audio_stream = SpeechAudioStream(output_sample_rate=output_sample_rate, speed=speed)
+    audio_stream = SpeechAudioStream(
+        output_sample_rate=output_sample_rate,
+        speed=speed,
+        continuous_speed=continuous_speed,
+    )
     stream_outcome = SpeechStreamOutcome(
         request_id=request_id, finish_reason=UNKNOWN_FINISH_REASON
     )
 
+    received_speech_terminal = False
+
     def record_terminal_chunk_state(chunk: GenerateChunk) -> None:
-        # note (Yucheng Hu): the terminal chunk carries these; the last reported
-        # value wins so the outcome can be served once the stream has ended.
+        nonlocal received_speech_terminal
+        # note (goldenfox2025): the text stage may finish on either side of the speech terminal.
+        if chunk.speech_generation is not None:
+            received_speech_terminal = True
+            speech = chunk.speech_generation
+            stream_outcome.finish_reason = speech.finish_reason
+            stream_outcome.usage = speech.usage
+            stream_outcome.sglext = build_sglext(
+                return_spec_tokens_details, speech.spec_tokens_details
+            )
+            return
+        elif received_speech_terminal:
+            return
+        else:
+            pass
         if chunk.reported_finish_reason:
             stream_outcome.finish_reason = chunk.reported_finish_reason
         else:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -26,16 +27,24 @@ from sglang_omni.models.minicpm_o.components.sglang_talker import (
     MiniCPMOTalkerForCausalLM,
     MiniCPMTTSProjector,
 )
+from sglang_omni.models.minicpm_o.speech_talker_scheduler import codec_stream_output
 from sglang_omni.models.minicpm_o.talker_model_runner import MiniCPMOTalkerModelRunner
-from sglang_omni.models.minicpm_o.talker_request import make_talker_scheduler_adapters
+from sglang_omni.models.minicpm_o.talker_request import (
+    TalkerRequestBuilder,
+    TalkerResultAdapter,
+    make_talker_scheduler_adapters,
+)
 from sglang_omni.models.minicpm_o.talker_session import (
     TALKER_TOKENS_PER_UNIT,
     TalkerAdapter,
 )
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionBridge
+from sglang_omni.scheduling.types import RequestOutput, SpecTokensDetailsDict
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 HIDDEN = 8
 LLM_DIM = 16
@@ -246,38 +255,136 @@ def test_talker_speculation_rejects_other_sampling_backends_before_loading(
         stages.prepare_talker_draft("missing-target", overrides, session_mode=False)
 
 
-def test_talker_request_builder_returns_inference_conditioning() -> None:
-    model = bare_model()
-    builder, _ = make_talker_scheduler_adapters(
+def talker_adapters(
+    model: MiniCPMOTalkerForCausalLM,
+) -> tuple[TalkerRequestBuilder, TalkerResultAdapter]:
+    return make_talker_scheduler_adapters(
         model=model,
-        codec_vocab_size=32,
-        codec_eos_id=31,
+        codec_vocab_size=NUM_AUDIO_TOKENS,
+        codec_eos_id=CODEC_EOS,
         tts_bos_token_id=30,
         tts_eos_token_id=31,
     )
-    hidden_states = torch.randn(2, LLM_DIM, requires_grad=True)
+
+
+def talker_payload(hidden: torch.Tensor, *, stream: bool = True) -> StagePayload:
+    tokens = [11, 12][: len(hidden)]
+    extra = {"condition_rows": len(hidden)} if stream else {"hidden_states_seq": hidden}
     payload = StagePayload(
-        request_id="inference-conditioning",
-        request=OmniRequest(inputs=None),
-        data={
-            "prompt": {
-                "input_ids": torch.tensor([30, 11, 12, 31]),
-                "known_tts_output_ids": [11, 12],
-            },
-            "thinker_out": {
-                "extra_model_outputs": {"hidden_states_seq": hidden_states}
-            },
+        "speech",
+        OmniRequest(inputs=None, params={"stream": stream}),
+        {
+            "prompt": {"input_ids": [30, *tokens, 31], "known_tts_output_ids": tokens},
+            "thinker_out": {"extra_model_outputs": extra},
         },
     )
+    if stream:
+        payload.prefetched_chunks = [
+            StreamItem(i, hidden[i : i + 1], "thinker", {"start": i})
+            for i in range(len(hidden))
+        ]
+    return payload
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_talker_condition_and_codec_stop_at_first_eos(stream: bool) -> None:
+    model = bare_model()
+    build, adapt = talker_adapters(model)
+    hidden = torch.randn(2, LLM_DIM, requires_grad=True)
+    payload = talker_payload(hidden, stream=stream)
     with torch.no_grad():
-        expected = model.build_condition_embeddings(
-            torch.tensor([11, 12]), hidden_states
-        )
+        expected = model.build_condition_embeddings(torch.tensor([11, 12]), hidden)
     with torch.enable_grad():
-        request = builder(payload)
-    torch.testing.assert_close(request.prefill_input_embeds, expected, rtol=0, atol=0)
+        request = build(payload)
+    assert not payload.prefetched_chunks
     assert not request.prefill_input_embeds.requires_grad
-    assert request.prefill_input_embeds.grad_fn is None
+    torch.testing.assert_close(request.prefill_input_embeds, expected, rtol=0, atol=0)
+
+    request.output_ids = [7, CODEC_EOS, 8]
+    request.finish_reason = "stop"
+    details = SpecTokensDetailsDict(
+        spec_accept_length=2.0,
+        spec_num_correct_drafts=1,
+        spec_verify_ct=1,
+        spec_correct_drafts_histogram=[0, 1],
+    )
+    request.spec_tokens_details = details
+    packets = [
+        packet
+        for token in (None, *request.output_ids)
+        for packet in codec_stream_output(
+            "speech", request, RequestOutput("speech", token)
+        )
+    ]
+    result = adapt(request).data["engine_outputs"]["talker"]
+    if stream:
+        (packet,) = packets
+        assert packet.target == "code2wav" and packet.data.tolist() == [7]
+        assert packet.metadata == {"modality": "audio_codes", "stream": True}
+        assert result == {
+            "codec_count": 1,
+            "speech_input_tokens": 2,
+            "finish_reason": "stop",
+            "spec_tokens_details": details,
+        }
+    else:
+        assert packets == [] and result["codec_tokens"].tolist() == [7]
+        payload.request.params["talker_min_new_tokens"] = -1
+        with pytest.raises(ValueError, match="talker_min_new_tokens"):
+            build(payload)
+        extra = payload.data["thinker_out"]["extra_model_outputs"]
+        assert extra["hidden_states_seq"] is hidden
+
+
+def test_empty_speech_span_discards_the_engine_step() -> None:
+    build, adapt = talker_adapters(bare_model())
+    request = build(talker_payload(torch.empty(0, LLM_DIM)))
+    request.output_ids = [7]
+    assert codec_stream_output("speech", request, RequestOutput("speech", 7)) == []
+    commit = adapt(request).data["engine_outputs"]["talker"]
+    assert commit["codec_count"] == commit["speech_input_tokens"] == 0
+
+
+@pytest.mark.parametrize(
+    "extra, start, rank, error",
+    [
+        ({}, 0, 2, "Incomplete"),
+        ({"condition_rows": True}, 0, 2, "Incomplete"),
+        ({"condition_rows": 2}, 0, 2, "Incomplete"),
+        ({"condition_rows": 1}, 1, 2, "Discontinuous"),
+        ({"condition_rows": 1}, 0, 1, "Discontinuous"),
+    ],
+)
+def test_talker_rejects_invalid_conditioning(
+    extra: dict[str, int], start: int, rank: int, error: str
+) -> None:
+    build, _ = talker_adapters(bare_model())
+    hidden = torch.zeros(1, LLM_DIM)
+    payload = talker_payload(hidden)
+    payload.data["thinker_out"]["extra_model_outputs"] = extra
+    data = hidden if rank == 2 else hidden[0]
+    payload.prefetched_chunks = [StreamItem(0, data, "thinker", {"start": start})]
+    with pytest.raises(ValueError, match=f"{error} speech conditioning"):
+        build(payload)
+
+
+@pytest.mark.accelerator
+def test_talker_waits_for_condition_on_the_consumer_stream() -> None:
+    require_cuda()
+    model = bare_model().cuda()
+    build, _ = talker_adapters(model)
+    producer, consumer = torch.cuda.Stream(), torch.cuda.Stream()
+    consumer.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(producer):
+        hidden = torch.ones(1, LLM_DIM, device="cuda")
+        ready = Mock(wraps=producer.record_event())
+    payload = talker_payload(hidden)
+    payload.prefetched_chunks[0].metadata["producer_ready"] = ready
+    with torch.cuda.stream(consumer):
+        actual = build(payload).prefill_input_embeds.cpu()
+    ready.wait.assert_called_once_with(consumer)
+    expected = model.build_condition_embeddings(torch.tensor([11]), hidden)
+    torch.testing.assert_close(actual, expected.cpu())
 
 
 class TalkerSessionScheduler:

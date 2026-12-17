@@ -50,6 +50,7 @@ from sglang_omni.models.minicpm_o.native_thinker_model_runner import (
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_sglang_thinker_request
+from sglang_omni.models.minicpm_o.routing import project_thinker_to_talker
 from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
 from sglang_omni.models.minicpm_o.special_tokens import (
     DELEGATE_SPECIAL_TOKENS,
@@ -57,7 +58,11 @@ from sglang_omni.models.minicpm_o.special_tokens import (
     MiniCPMOSpecialTokenIds,
     resolve_special_token_ids,
 )
-from sglang_omni.models.minicpm_o.thinker_model_runner import MiniCPMOThinkerModelRunner
+from sglang_omni.models.minicpm_o.thinker_model_runner import (
+    STREAM_CONDITION_BLOCK_ROWS,
+    MiniCPMOThinkerModelRunner,
+    ThinkerSpeechStreamOutput,
+)
 from sglang_omni.models.minicpm_o.thinker_state import (
     DuplexUnitRequestData,
     MiniCPMOThinkerSessionState,
@@ -80,6 +85,7 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
     SGLangARRequestData,
     ThinkerRequest,
 )
+from sglang_omni.scheduling.types import RequestOutput
 from sglang_omni.speculative.seeded_dspark import SeededDSparkWorker
 
 EOS_TOKEN_IDS = [1, 3]
@@ -339,6 +345,85 @@ def test_committed_verify_tokens_take_the_leading_rows_of_their_request_block() 
     ), "a request with no committed tokens gets no rows"
 
 
+def speech_request_data() -> SGLangARRequestData:
+    payload = StagePayload(
+        "speech", OmniRequest(inputs=None, params={"stream": True}), {}
+    )
+    return SGLangARRequestData(stage_payload=payload, req=SimpleNamespace())
+
+
+def test_stream_publishes_only_committed_verify_rows_after_graph_reuse() -> None:
+    hidden = torch.arange(12, dtype=torch.float32).reshape(4, 3)
+    expected = hidden[:2].clone()
+    runner = speculative_runner(hidden, None)
+    stream = ThinkerSpeechStreamOutput(runner)
+    data = speech_request_data()
+    batch = SimpleNamespace(reqs=[SimpleNamespace(rid="speech", omni_data=data)])
+    runner.after_speculative_step(batch, is_prefill=False, num_draft_tokens=4)
+    hidden.fill_(-1)
+    runner.on_speculative_tokens(SimpleNamespace(request_id="speech"), [1, 2])
+    for token in (1, 2):
+        (message,) = stream("speech", data, RequestOutput("speech", data=token))
+        assert message.target == "decode" and message.data.item() == token
+    runner.on_request_finished("speech", data)
+    (tail,) = stream.flush("speech", data)
+    assert tail.target == "talker" and tail.metadata["start"] == 0
+    torch.testing.assert_close(tail.data, expected)
+    assert data.extra_model_outputs == {"condition_rows": 2}
+
+
+def test_abort_discards_committed_tail_and_inflight_verify_rows() -> None:
+    runner = speculative_runner(torch.ones(2, 3), None)
+    data = speech_request_data()
+    batch = SimpleNamespace(reqs=[SimpleNamespace(rid="speech", omni_data=data)])
+    request = SimpleNamespace(request_id="speech")
+    runner.after_speculative_step(batch, is_prefill=False, num_draft_tokens=2)
+    runner.on_speculative_tokens(request, [1])
+    runner.after_speculative_step(batch, is_prefill=False, num_draft_tokens=2)
+    runner.reset_request("speech")
+    runner.on_speculative_tokens(request, [2])
+    assert runner.flush_stream_output("speech", data) == []
+    assert data.extra_model_outputs == {"condition_rows": 0}
+
+
+@pytest.mark.parametrize(
+    "rows", [0, STREAM_CONDITION_BLOCK_ROWS, STREAM_CONDITION_BLOCK_ROWS + 5]
+)
+def test_condition_blocks_are_flushed_once_with_consecutive_offsets(rows: int) -> None:
+    hidden = torch.arange(rows * 3, dtype=torch.float32).reshape(rows, 3)
+    runner = speculative_runner(hidden, None)
+    stream = ThinkerSpeechStreamOutput(runner)
+    data = speech_request_data()
+    schedule = SimpleNamespace(
+        requests=[SimpleNamespace(request_id="speech", data=data)], chunked_request=None
+    )
+    blocks = []
+    for index, row in enumerate(hidden):
+        output = RequestOutput("speech", data=index, extra={"hidden_states": row})
+        runner.post_process_outputs(None, schedule, {"speech": output})
+        text, *conditions = stream("speech", data, output)
+        assert text.target == "decode" and text.data.item() == index
+        assert len(conditions) == int(index + 1 == STREAM_CONDITION_BLOCK_ROWS)
+        blocks.extend(conditions)
+    runner.on_request_finished("speech", data)
+    blocks.extend(stream.flush("speech", data))
+    assert stream.flush("speech", data) == []
+    assert data.extra_model_outputs == {"condition_rows": rows}
+    assert len(blocks) == math.ceil(rows / STREAM_CONDITION_BLOCK_ROWS)
+    for index, block in enumerate(blocks):
+        start = index * STREAM_CONDITION_BLOCK_ROWS
+        assert block.target == "talker" and block.metadata["start"] == start
+        torch.testing.assert_close(
+            block.data, hidden[start : start + STREAM_CONDITION_BLOCK_ROWS]
+        )
+    data.stage_payload.data["thinker_out"] = {
+        "extra_model_outputs": data.extra_model_outputs
+    }
+    projection = project_thinker_to_talker(data.stage_payload)
+    extra = projection.data["thinker_out"]["extra_model_outputs"]
+    assert extra == {"condition_rows": rows}
+
+
 def test_a_compact_verify_hands_each_request_its_packed_rows() -> None:
     num_draft_tokens = 4
     # Requests a and b verified 2 and 3 rows, packed back to back and padded to a tier of 8.
@@ -475,7 +560,7 @@ def test_speculative_known_text_keeps_prefill_rows_across_chunks(
     request_data = SimpleNamespace(
         stage_payload=SimpleNamespace(
             data={"prompt": {"known_tts_output_ids": text_tokens}},
-            request=SimpleNamespace(metadata=None),
+            request=SimpleNamespace(metadata=None, params={}),
         ),
         extra_model_outputs={},
     )

@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import copy
+import gc
 import math
+import weakref
 from unittest.mock import Mock
 
 import pytest
@@ -20,6 +22,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.dit import (
     DiT,
     TimestepEmbedder,
 )
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 TIMESTEP_MAX_PERIOD = 10000
 TIMESTEP_SCALE = 1000
@@ -69,6 +72,92 @@ def test_timestep_embedding_autocast_keeps_fp32_frequencies(
     with torch.inference_mode(), torch.amp.autocast("cuda", dtype=weight_dtype):
         expected = embedder.mlp(reference_timestep_embedding(timesteps, 256))
         torch.testing.assert_close(embedder(timesteps), expected, rtol=0, atol=0)
+
+
+def extract_cached_frequency_tensor(
+    embedder: TimestepEmbedder, device: torch.device, dtype: torch.dtype
+) -> torch.Tensor:
+    cache = embedder.frequency_cache
+    if isinstance(cache, dict):
+        return cache[(device, dtype)]
+    else:
+        assert cache is not None
+        return cache
+
+
+def test_timestep_embedding_frequency_cache_preserves_per_dtype_tensors() -> None:
+    embedder = TimestepEmbedder(16).to(torch.bfloat16).eval()
+    timesteps_bf16 = torch.linspace(0, 1, 11, dtype=torch.bfloat16)
+    timesteps_fp32 = torch.linspace(0, 1, 11, dtype=torch.float32)
+
+    # BF16 on CPU allocates a tensor distinct from canonical FP32 self.frequencies,
+    # so weakref deterministically detects eviction when an FP32 call follows.
+    out_bf16 = embedder(timesteps_bf16)
+    bf16_tensor = extract_cached_frequency_tensor(
+        embedder, timesteps_bf16.device, torch.bfloat16
+    )
+    bf16_ptr = bf16_tensor.data_ptr()
+    bf16_ref = weakref.ref(bf16_tensor)
+    del bf16_tensor
+
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out_fp32 = embedder(timesteps_fp32)
+    gc.collect()
+
+    assert bf16_ref() is not None
+    assert bf16_ref().data_ptr() == bf16_ptr
+    fp32_tensor = extract_cached_frequency_tensor(
+        embedder, timesteps_fp32.device, torch.float32
+    )
+    assert fp32_tensor.dtype == torch.float32
+    torch.testing.assert_close(embedder(timesteps_bf16), out_bf16, rtol=0, atol=0)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        torch.testing.assert_close(embedder(timesteps_fp32), out_fp32, rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+def test_timestep_embedding_cuda_graph_survives_mixed_dtype_call() -> None:
+    require_cuda()
+    embedder = TimestepEmbedder(16).to(device="cuda", dtype=torch.float16).eval()
+    static_t = torch.linspace(0, 1, 11, device="cuda", dtype=torch.float32)
+    stream_t = static_t.to(torch.float16)
+
+    with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16):
+        # Warm up so the CUDA FP32 frequency tensor is allocated before graph capture.
+        expected = embedder(static_t).clone()
+        torch.cuda.synchronize()
+        fp32_tensor = extract_cached_frequency_tensor(
+            embedder, static_t.device, torch.float32
+        )
+        fp32_ptr = fp32_tensor.data_ptr()
+        fp32_ref = weakref.ref(fp32_tensor)
+        del fp32_tensor
+
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            graph_out = embedder(static_t)
+        torch.cuda.synchronize()
+
+        # Simulate a streaming FP16 call: the captured FP32 tensor must stay alive
+        # (verified deterministically via weakref without holding a strong reference).
+        stream_out = embedder(stream_t).clone()
+        gc.collect()
+        assert fp32_ref() is not None
+        assert fp32_ref().data_ptr() == fp32_ptr
+
+        _ = [
+            torch.full((128,), float("nan"), device="cuda", dtype=torch.float32)
+            for _ in range(32)
+        ]
+        torch.cuda.synchronize()
+
+        graph.replay()
+        torch.cuda.synchronize()
+
+    torch.testing.assert_close(graph_out, expected, rtol=0, atol=0)
+    with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16):
+        expected_stream = embedder.mlp(reference_timestep_embedding(stream_t, 256))
+    torch.testing.assert_close(stream_out, expected_stream, rtol=0, atol=0)
 
 
 def test_packed_causal_conv_preserves_sequence_boundaries() -> None:

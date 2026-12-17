@@ -1,14 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import asyncio
 import queue
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from sglang_omni.pipeline.stage.runtime import Stage
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
-from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto import AdminOperation, OmniRequest, StagePayload
+from sglang_omni.proto.admin import ADMIN_FLUSH_CACHE
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.simple_scheduler import RequestArrivalHook
+from sglang_omni.scheduling.stage_cache import (
+    StageCacheRegistry,
+    StageOutputCache,
+    stage_cache_scope,
+)
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
+from tests.unit_test.fixtures.pipeline_fakes import (
+    FakeRelay,
+    RecordingStageControlPlane,
+)
 
 
 def make_payload(request_id: str, *, stream: bool = False) -> StagePayload:
@@ -20,7 +36,14 @@ def make_payload(request_id: str, *, stream: bool = False) -> StagePayload:
 
 
 class StreamingSchedulerUnderTest(StreamingSimpleScheduler):
-    def __init__(self, *, max_batch_size: int = 4, max_batch_wait_ms: int = 0):
+    def __init__(
+        self,
+        *,
+        max_batch_size: int = 4,
+        max_batch_wait_ms: int = 0,
+        batch_wait_when_idle: bool = True,
+        request_arrival_hook: RequestArrivalHook | None = None,
+    ) -> None:
         self.single_calls: list[str] = []
         self.batch_calls: list[list[str]] = []
         self.stream_state: set[str] = set()
@@ -29,6 +52,8 @@ class StreamingSchedulerUnderTest(StreamingSimpleScheduler):
             batch_compute_fn=self.compute_batch,
             max_batch_size=max_batch_size,
             max_batch_wait_ms=max_batch_wait_ms,
+            batch_wait_when_idle=batch_wait_when_idle,
+            request_arrival_hook=request_arrival_hook,
         )
 
     def is_streaming_payload(self, payload: StagePayload) -> bool:
@@ -87,6 +112,7 @@ def drain_results(scheduler: StreamingSimpleScheduler) -> list[OutgoingMessage]:
 def test_streaming_simple_scheduler_batches_non_streaming_requests() -> None:
     scheduler = StreamingSchedulerUnderTest(max_batch_size=3)
     first = IncomingMessage("a", "new_request", make_payload("a"))
+    scheduler.inbox.put(IncomingMessage("", "wakeup"))
     scheduler.inbox.put(IncomingMessage("b", "new_request", make_payload("b")))
     scheduler.inbox.put(IncomingMessage("c", "new_request", make_payload("c")))
 
@@ -97,8 +123,7 @@ def test_streaming_simple_scheduler_batches_non_streaming_requests() -> None:
     assert [msg.request_id for msg in drain_results(scheduler)] == ["a", "b", "c"]
 
 
-@pytest.mark.parametrize("source", ["split"])
-def test_non_streaming_batch_skips_done_before_later_payloads(source: str) -> None:
+def test_non_streaming_batch_skips_done_before_later_payloads() -> None:
     scheduler = StreamingSchedulerUnderTest(max_batch_size=3)
     first = IncomingMessage("a", "new_request", make_payload("a"))
     messages = [
@@ -107,9 +132,8 @@ def test_non_streaming_batch_skips_done_before_later_payloads(source: str) -> No
         IncomingMessage("c", "stream_done"),
         IncomingMessage("c", "new_request", make_payload("c")),
     ]
-    pending_count = {"inbox": 0, "pending": 4, "split": 2}[source]
-    scheduler.pending_messages.extend(messages[:pending_count])
-    for msg in messages[pending_count:]:
+    scheduler.pending_messages.extend(messages[:2])
+    for msg in messages[2:]:
         scheduler.inbox.put(msg)
 
     batch = scheduler.collect_new_request_batch(first)
@@ -228,6 +252,55 @@ def test_streaming_simple_scheduler_abort_clears_all_stream_state() -> None:
     assert "req" in scheduler.aborted_request_ids
 
 
+def test_idle_abort_runs_cleanup_on_serving_thread() -> None:
+    """An idle scheduler must wake to release resources off the stage event loop."""
+    waiting = threading.Event()
+    released: list[tuple[str, threading.Thread]] = []
+
+    class IdleScheduler(StreamingSchedulerUnderTest):
+        def next_message(self) -> IncomingMessage | None:
+            waiting.set()
+            return self.inbox.get() if self.running else None
+
+    def release(request_id: str) -> None:
+        released.append((request_id, threading.current_thread()))
+        scheduler.stop()
+
+    scheduler = IdleScheduler()
+    scheduler.abort_callback = release
+    scheduler.handle_streaming_new_request("req", make_payload("req", stream=True))
+    worker = threading.Thread(target=scheduler.start, daemon=True)
+    worker.start()
+    try:
+        assert waiting.wait(timeout=5)
+        scheduler.abort("req")
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+    finally:
+        scheduler.stop()
+        scheduler.inbox.put(IncomingMessage("", "wakeup"))
+        worker.join(timeout=5)
+    assert released == [("req", worker)]
+    assert not scheduler.stream_state and not scheduler.stream_payloads
+
+
+def test_completion_cleanup_preserves_concurrent_abort() -> None:
+    """A cancellation racing completion must still reject late payloads and done."""
+    scheduler = StreamingSchedulerUnderTest()
+    payload = make_payload("req", stream=True)
+    scheduler.handle_streaming_new_request("req", payload)
+    with ThreadPoolExecutor(max_workers=1) as stage:
+        with scheduler.state_lock:
+            stage.submit(scheduler.abort, "req").result(timeout=5)
+            scheduler.clear_request_state("req")
+    assert scheduler.is_aborted("req")
+    scheduler.drain_abort_cleanup()
+    scheduler.handle_streaming_new_request("req", payload)
+    scheduler.handle_stream_done("req")
+    assert not scheduler.stream_state and not scheduler.stream_payloads
+    assert not scheduler.pending_done and scheduler.outbox.empty()
+
+
 def test_streaming_simple_scheduler_keeps_queued_control_message_out_of_batch() -> None:
     scheduler = StreamingSchedulerUnderTest(max_batch_size=3)
     first = IncomingMessage("a", "new_request", make_payload("a"))
@@ -295,6 +368,7 @@ def test_stream_chunk_batch_opt_out_dispatches_one_at_a_time() -> None:
 def test_stream_chunk_batch_coalesces_queued_chunks_into_one_pump() -> None:
     scheduler = BatchStreamingScheduler(max_batch_size=4)
     scheduler.inbox.put(make_chunk("b", "y"))
+    scheduler.inbox.put(IncomingMessage("", "wakeup"))
     scheduler.inbox.put(make_chunk("c", "z"))
     scheduler.handle_message(make_chunk("a", "x"), None)
     assert scheduler.pump_batches == [["a", "b", "c"]]
@@ -465,3 +539,117 @@ def test_stream_done_returning_none_defers_completion() -> None:
     assert [msg.data for msg in drain_results(scheduler)] == [{"done": "req"}]
     assert "req" not in scheduler.stream_state
     assert "req" not in scheduler.stream_payloads
+
+
+def test_batch_wait_starts_only_after_a_second_request_arrives() -> None:
+    """An idle worker dispatches immediately, while a backlog opens a batch window."""
+    arrivals: list[str] = []
+
+    def record_arrival(payload: StagePayload) -> None:
+        arrivals.append(payload.request_id)
+
+    class ArrivalQueue(queue.Queue[IncomingMessage]):
+        def get(
+            self, block: bool = True, timeout: float | None = None
+        ) -> IncomingMessage:
+            if timeout and timeout > 0:
+                return IncomingMessage("late", "new_request", make_payload("late"))
+            else:
+                return super().get(block=False)
+
+    scheduler = StreamingSchedulerUnderTest(
+        max_batch_size=3,
+        max_batch_wait_ms=5000,
+        batch_wait_when_idle=False,
+        request_arrival_hook=record_arrival,
+    )
+    scheduler.inbox = ArrivalQueue()
+    scheduler.enqueue(IncomingMessage("a", "new_request", make_payload("a")))
+    scheduler.enqueue(IncomingMessage("", "wakeup"))
+    first = scheduler.inbox.get_nowait()
+    assert scheduler.collect_new_request_batch(first) == [first]
+
+    for request_id in ("b", "c"):
+        scheduler.enqueue(
+            IncomingMessage(request_id, "new_request", make_payload(request_id))
+        )
+    batch = scheduler.collect_new_request_batch(scheduler.inbox.get_nowait())
+    assert [message.request_id for message in batch] == ["b", "c", "late"]
+    assert arrivals == ["a", "b", "c"]
+
+
+def test_flush_refuses_streaming_simple_scheduler_after_abort() -> None:
+    """An aborted request still computing on the serving thread blocks cache flush."""
+    stage_registry = StageCacheRegistry()
+    with stage_cache_scope(stage_registry):
+        cache: StageOutputCache[bytes] = StageOutputCache(
+            max_size=4, max_bytes=64, name="vocoder_prompts"
+        )
+    started = threading.Event()
+    proceed = threading.Event()
+    cleaned: list[str] = []
+
+    def compute_payload(payload: StagePayload) -> StagePayload:
+        started.set()
+        assert proceed.wait(timeout=5)
+        cache.put("item", payload.request_id.encode("utf-8"))
+        return payload
+
+    scheduler = StreamingSimpleScheduler(
+        compute_payload,
+        abort_callback=cleaned.append,
+    )
+    stage = Stage(
+        name="code2wav",
+        role="single",
+        get_next=lambda request_id, output: None,
+        gpu_id=None,
+        endpoints={},
+        control_plane=RecordingStageControlPlane(),
+        relay=FakeRelay(),
+        scheduler=scheduler,
+        stage_caches=stage_registry,
+    )
+    stage.active_requests.add("cancelled")
+    scheduler.enqueue(
+        IncomingMessage(
+            request_id="cancelled",
+            type="new_request",
+            data=make_payload("cancelled"),
+        )
+    )
+    scheduler_thread = threading.Thread(target=scheduler.start)
+    scheduler_thread.start()
+    try:
+        assert started.wait(timeout=5)
+        stage.on_abort("cancelled")
+        assert not stage.active_requests
+        assert scheduler.has_pending_cache_writes()
+        refused = asyncio.run(
+            stage.run_admin_operation(
+                AdminOperation(op_id="busy", action=ADMIN_FLUSH_CACHE)
+            )
+        )
+        assert not refused.success
+        assert "scheduler" in refused.message
+        proceed.set()
+        deadline = time.monotonic() + 5.0
+        while scheduler.has_pending_cache_writes() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not scheduler.has_pending_cache_writes()
+    finally:
+        proceed.set()
+        scheduler.stop()
+        scheduler.inbox.put(IncomingMessage(request_id="", type="wakeup"))
+        scheduler_thread.join(timeout=5)
+        assert not scheduler_thread.is_alive()
+
+    assert cleaned == ["cancelled"]
+    assert cache.get("item") == b"cancelled"
+    cleared = asyncio.run(
+        stage.run_admin_operation(
+            AdminOperation(op_id="idle", action=ADMIN_FLUSH_CACHE)
+        )
+    )
+    assert cleared.success
+    assert cache.get("item") is None

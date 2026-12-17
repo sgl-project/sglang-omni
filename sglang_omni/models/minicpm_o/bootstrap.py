@@ -14,8 +14,13 @@ from sglang.srt.speculative.ragged_verify import (
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.minicpm_o import thinker_model_runner
 from sglang_omni.models.minicpm_o.components.sglang_thinker import (
     SPECULATIVE_HIDDEN_ROWS,
+)
+from sglang_omni.models.minicpm_o.speech_talker_scheduler import (
+    MiniCPMOSpeechTalkerScheduler,
+    codec_stream_output,
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import (
@@ -145,7 +150,8 @@ def create_talker_scheduler(
         tts_eos_token_id=tokenizer.convert_tokens_to_ids("<|tts_eos|>"),
     )
 
-    return OmniScheduler(
+    scheduler = OmniScheduler if session_mode else MiniCPMOSpeechTalkerScheduler
+    return scheduler(
         tp_worker=model_worker,
         tree_cache=tree_cache,
         req_to_token_pool=req_to_token_pool,
@@ -155,6 +161,7 @@ def create_talker_scheduler(
         model_runner=model_runner,
         request_builder=request_builder,
         result_adapter=result_adapter,
+        stream_output_builder=None if session_mode else codec_stream_output,
         # note (0xtoward): The same request limit OmniScheduler enforces from the context and the KV pool.
         session_adapter=(
             TalkerAdapter(
@@ -193,9 +200,6 @@ def create_thinker_scheduler(
         make_thinker_scheduler_adapters,
     )
     from sglang_omni.models.minicpm_o.routing import should_generate_audio_output
-    from sglang_omni.models.minicpm_o.thinker_model_runner import (
-        MiniCPMOThinkerModelRunner,
-    )
     from sglang_omni.scheduling.bootstrap import (
         create_sglang_infrastructure,
         init_sglang_cuda_graphs,
@@ -318,7 +322,9 @@ def create_thinker_scheduler(
         int(tokenizer.convert_tokens_to_ids(token))
         for token in ("<|tts_eos|>", "<|im_end|>", "</s>")
     ]
-    model_runner = MiniCPMOThinkerModelRunner(model_worker, output_proc, eos_token_ids)
+    model_runner = thinker_model_runner.MiniCPMOThinkerModelRunner(
+        model_worker, output_proc, eos_token_ids
+    )
     if (
         speculative_algorithm.is_dflash() or speculative_algorithm.is_dspark()
     ) and current_platform.is_cuda():
@@ -351,7 +357,11 @@ def create_thinker_scheduler(
         model_runner=model_runner,
         request_builder=request_builder,
         result_adapter=result_adapter,
-        stream_output_builder=build_thinker_stream_output,
+        stream_output_builder=(
+            thinker_model_runner.ThinkerSpeechStreamOutput(model_runner)
+            if speech_enabled
+            else build_thinker_stream_output
+        ),
         abort_callback=model_runner.reset_request,
         enable_async_decode=enable_async_decode,
         async_decode_min_batch_size=async_decode_min_batch_size,

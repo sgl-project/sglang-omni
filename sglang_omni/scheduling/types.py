@@ -212,9 +212,9 @@ class ARRequestData:
     attention_mask: "torch.Tensor | None" = None
     model_inputs: dict[str, object] = field(default_factory=dict)
     output_ids: list[int] = field(default_factory=list)
-    extra_model_outputs: dict[str, torch.Tensor | list[torch.Tensor] | list[int]] = (
-        field(default_factory=dict)
-    )
+    extra_model_outputs: dict[
+        str, torch.Tensor | list[torch.Tensor] | list[int] | int
+    ] = field(default_factory=dict)
     finish_reason: str | None = None
     weight_version: str | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None

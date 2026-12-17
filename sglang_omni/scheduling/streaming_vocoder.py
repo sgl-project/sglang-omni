@@ -61,6 +61,7 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.simple_scheduler import RequestArrivalHook
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
@@ -166,14 +167,15 @@ class StreamingVocoderBase(
             | None
         ) = None,
         max_batch_size: int = 1,
-        max_batch_wait_ms: int = 0,
+        max_batch_wait_ms: float = 0,
+        batch_wait_when_idle: bool = True,
+        request_arrival_hook: RequestArrivalHook | None = None,
         request_cost_fn: Callable[[StagePayload], int] | None = None,
         max_batch_cost: int | None = None,
         abort_callback: Callable[[str], None] | None = None,
     ) -> None:
         self.stream_states: dict[str, StreamStateT] = {}
         self.emitted_stream_ids: set[str] = set()
-        self.completed_stream_request_ids: dict[str, None] = {}
         # Note (Junnan Li): A Session's appends reach the client as timed chunks in arrival order; a control unit waits for the units before it.
         self.session_appends: dict[str, SessionOperation] = {}
         # Note (Junnan Li): A unit that is a whole reply publishes turn.started before its first chunk and turn.done after its last.
@@ -194,6 +196,8 @@ class StreamingVocoderBase(
             batch_compute_fn=batch_compute_fn,
             max_batch_size=max_batch_size,
             max_batch_wait_ms=max_batch_wait_ms,
+            batch_wait_when_idle=batch_wait_when_idle,
+            request_arrival_hook=request_arrival_hook,
             request_cost_fn=request_cost_fn,
             max_batch_cost=max_batch_cost,
             abort_callback=abort_callback,
@@ -398,7 +402,9 @@ class StreamingVocoderBase(
         else:
             pass
         waveform = self.decode_delta(request_id, state, is_final=True)
-        if (
+        if self.is_aborted(request_id):
+            return []
+        elif (
             waveform is None
             and not self.stream_has_emitted(request_id)
             and operation is None
@@ -612,7 +618,7 @@ class StreamingVocoderBase(
             - _COMPLETED_STREAM_REQUEST_ID_RETAINED
         )
         for stale_request_id in list(self.completed_stream_request_ids)[:excess]:
-            del self.completed_stream_request_ids[stale_request_id]
+            self.completed_stream_request_ids.pop(stale_request_id)
 
     def ingest_stream_item(
         self, request_id: str, item: StreamItem
@@ -828,7 +834,9 @@ class StreamingVocoderBase(
             except queue.Empty:
                 break
         self.pending_messages.extend(
-            message for message in queued if message.type != "stream_chunk"
+            message
+            for message in queued
+            if message.type not in ("stream_chunk", "wakeup")
         )
         chunks = [
             message

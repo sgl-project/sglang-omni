@@ -41,11 +41,8 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_encoder_request
-from sglang_omni.models.minicpm_o.routing import (
-    IMAGE_STAGE,
-    TALKER_STAGE,
-    code2wav_reference_audio,
-)
+from sglang_omni.models.minicpm_o.routing import IMAGE_STAGE, code2wav_reference_audio
+from sglang_omni.models.minicpm_o.streaming_vocoder import SpeechVocoderScheduler
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.profiler.event_recorder import emit as emit_event
@@ -480,9 +477,7 @@ def vocode_code2wav_payloads(
     references: list[bytes | None] = []
     for payload in payloads:
         state = MiniCPMOPipelineState.from_dict(payload.data)
-        token_ids = (
-            state.engine_outputs[TALKER_STAGE]["codec_tokens"].reshape(-1).tolist()
-        )
+        token_ids = state.buffered_codec_tokens.reshape(-1).tolist()
         codec_tokens.append(token_ids)
         references.append(code2wav_reference_audio(payload))
 
@@ -535,11 +530,12 @@ def create_code2wav_executor(
     flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
     packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
     hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
-) -> SimpleScheduler[StagePayload, StagePayload]:
+) -> SpeechVocoderScheduler:
     model = MiniCPMOCode2Wav(
         model_path,
         device=str(resolve_concrete_device(device, gpu_id)),
         dtype=dtype,
+        request_streaming=True,
         enable_dit_torch_compile=enable_dit_torch_compile,
         enable_hift_torch_compile=enable_hift_torch_compile,
         enable_flow_variable_length=enable_flow_variable_length,
@@ -555,9 +551,13 @@ def create_code2wav_executor(
 
     def codec_token_cost(payload: StagePayload) -> int:
         state = MiniCPMOPipelineState.from_dict(payload.data)
-        return int(state.engine_outputs[TALKER_STAGE]["codec_tokens"].numel())
+        return int(state.buffered_codec_tokens.numel())
 
     def prefetch_reference(payload: StagePayload) -> None:
+        if payload.request.params.get("stream"):
+            return
+        else:
+            pass
         try:
             reference = code2wav_reference_audio(payload)
         except ValueError:
@@ -575,16 +575,16 @@ def create_code2wav_executor(
             for payload in payloads:
                 model.release_reference(payload.request_id)
 
-    return SimpleScheduler(
+    return SpeechVocoderScheduler(
+        model,
         lambda payload: vocode_and_release([payload])[0],
-        batch_compute_fn=vocode_and_release,
+        batch_compute=vocode_and_release,
         max_batch_size=max_batch_size,
         max_batch_wait_ms=max_batch_wait_ms,
         batch_wait_when_idle=batch_wait_when_idle,
-        request_cost_fn=codec_token_cost,
+        request_cost=codec_token_cost,
         max_batch_cost=max_batch_cost,
         abort_callback=model.release_reference,
-        shutdown_callback=model.close_reference_pool,
         request_arrival_hook=prefetch_reference,
     )
 
