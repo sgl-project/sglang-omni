@@ -1,6 +1,6 @@
 # Haru numerical reproduction
 
-These Haru pipeline settings reproduce the isolated Haru-4B H20 diagnosis on SGLang commit `297e54fd105e974cdf401e5b4d20253a22c16f90`. The defaults leave both settings off.
+These Haru pipeline settings reproduce the isolated Haru-4B H20 diagnosis (originally diagnosed on SGLang commit `297e54fd105e974cdf401e5b4d20253a22c16f90` and adapted to Omni's pinned SGLang `1.0.0` backend structure). The defaults leave both settings off.
 
 ## FA3 decode
 

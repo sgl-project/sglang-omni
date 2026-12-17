@@ -48,7 +48,6 @@ def test_fa3_decode_metadata_uses_one_split_and_preserves_prefill() -> None:
     runner = SimpleNamespace(
         decode_attention_backend_str="fa3",
         attn_backend=backend,
-        decode_attn_backend_group=[],
     )
     fa3.enable_single_split_fa3_decode(runner)
 
@@ -59,6 +58,46 @@ def test_fa3_decode_metadata_uses_one_split_and_preserves_prefill() -> None:
     assert compute_metadata(1, 16, metadata, metadata) is metadata
     assert recorded_splits == [1]
     assert backend.num_splits == 0
+
+
+def test_fa3_decode_unwraps_tbo_hybrid_linear_and_hybrid_backends() -> None:
+    fa3 = pytest.importorskip("sglang_omni.models.haru.fa3", exc_type=ImportError)
+
+    def make_fa3_backend() -> Mock:
+        backend = Mock(spec=fa3.FlashAttentionBackend)
+        backend.num_splits = 0
+        backend.decode_num_splits = 0
+        return backend
+
+    primary_fa3 = make_fa3_backend()
+    child_fa3 = make_fa3_backend()
+    prefill_only = Mock()
+
+    hybrid = Mock(spec=fa3.HybridAttnBackend)
+    hybrid.prefill_backend = prefill_only
+    hybrid.decode_backend = primary_fa3
+
+    primary_wrapper = Mock(spec=fa3.HybridLinearAttnBackend)
+    primary_wrapper.full_attn_backend = hybrid
+
+    child_wrapper = Mock(spec=fa3.HybridLinearAttnBackend)
+    child_wrapper.full_attn_backend = child_fa3
+
+    tbo = Mock(spec=fa3.TboAttnBackend)
+    tbo.primary = primary_wrapper
+    tbo.children = [child_wrapper]
+
+    runner = SimpleNamespace(
+        decode_attention_backend_str="fa3",
+        attn_backend=tbo,
+    )
+    fa3.enable_single_split_fa3_decode(runner)
+
+    assert primary_fa3.decode_num_splits == 1
+    assert child_fa3.decode_num_splits == 1
+    assert not hasattr(prefill_only, "decode_num_splits") or (
+        prefill_only.decode_num_splits != 1
+    )
 
 
 def test_fa3_single_split_rejects_other_backends() -> None:
@@ -97,6 +136,7 @@ def test_single_row_norm_only_runs_in_haru_decode() -> None:
     )
 
 
+@pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_single_row_gdn_norm_matches_across_decode_batch_sizes() -> None:
     generator = torch.Generator(device="cuda").manual_seed(91)
