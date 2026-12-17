@@ -279,3 +279,35 @@ Voice rehearsal (`tests/voice_seq.py`, Windows TTS voice through the real VAD, Q
 Not verified: a physical key stop inside the game (injected keys are filtered out by design; note that Esc also opens
 the game menu), a live microphone in the room, and the new click timing on Notepad and 2048 (they use keys and the
 fast route, so it should not matter).
+
+## Session memory replay (2026-12-17)
+
+`python -m bench.memory_replay` replays seeded synthetic sessions through the 16-line log tail the gateway used before and through the session memory (`gateway/memory.py`), and builds the context before every request as the router would get it. No model is called and no GPU is used. A session mixes screen tasks of 1 to 20 actions (one in five interrupted), single key presses and dictation runs. Retention is the share of earlier, uninterrupted instructions that are still in the context, by how many requests back they were given.
+
+200 sessions of 60 requests:
+
+| Context | Retention, all | 1-5 back | 6-20 back | 21+ back | Characters, mean | p95 | max | Build, p50 | Record, mean |
+|---|---|---|---|---|---|---|---|---|---|
+| Log tail, 16 lines | 4.9% | 30.2% | 0.0% | 0.0% | 573 | 656 | 704 | 0.5 us | 0.3 us |
+| Session memory, 4000 characters | 100.0% | 100.0% | 100.0% | 100.0% | 2672 | 3966 | 4000 | 18 us | 21 us |
+| Session memory, 2000 characters (default) | 96.8% | 100.0% | 100.0% | 92.7% | 1694 | 1996 | 2000 | 14 us | 25 us |
+
+100 sessions of 200 requests, where both limits are reached: the log tail keeps 1.5% of the instructions, the session memory 83.0% at 4000 characters (all of the last 20 requests, 79.0% of older ones) and 42.6% at 2000 characters, and the context never exceeds its limit.
+
+Build is one call that renders the context; record is the cost added to every logged event, which is where older events are folded and the size limit is applied. Times are CPython 3.12 on one core of a Threadripper PRO 7955WX that was busy with other jobs.
+
+With real models (same day): Qwen3.8-27B-FP8 as router and executor on SGLang 1.0.0 (`--mem-fraction-static 0.70`, one running request, a KV pool of 20,498 tokens) next to Qwen3-ASR-1.7B on one RTX A6000 that another job was also using. Browser mode, typed requests, a fresh gateway for every session, the two gateways taken from the same commit with and without the session memory, sessions interleaved. The model server was not restarted between sessions.
+
+`python tests/memory_run.py ws://127.0.0.1:8900/ws` plays 11 requests on three tabs. The first gives a name and an email address for the signup form, the form is reloaded, and the last asks to type "the email address I gave for the signup form" into the mail page, 34 session lines later. With the log tail the executor gave up on the last request in 3 of 3 sessions and typed nothing. With the session memory it typed the right address in 3 of 3. The ten requests before it ended the same way in all six sessions. The session context stayed small in this session (591 characters at the median, 820 at the 90th percentile), and a session took 68 to 79 s with the log tail and 73 to 78 s with the session memory, which did two more actions.
+
+Cost of a larger context in the routing call: 12 of the synthetic 60-request sessions per row, each context passed once to `gateway.router.route_request`, the two contexts of a session called back to back in alternating order.
+
+| Size limit | Log tail: characters | prompt tokens | route, median | Session memory: characters | prompt tokens | route, median | Memory against tail in a pair, median |
+|---|---|---|---|---|---|---|---|
+| 4000 | 601 | 1238 | 1.11 s | 3874 | 2623 | 3.18 s | 2.4x |
+| 4000, repeated | 601 | 1238 | 1.26 s | 3874 | 2623 | 3.14 s | 2.3x |
+| 2000 (default) | 601 | 1238 | 1.05 s | 1980 | 1921 | 1.66 s | 1.7x |
+
+The server took only the 896 tokens of the system prompt and the tool list from its prefix cache in every one of these calls, also in a separate check where a context had only grown at its end, so on this server the routing time follows the prompt size. That is why the default limit is 2000 characters and not 4000. Single calls ranged from 0.83 to 2.00 s with the log tail and from 2.06 to 4.75 s at 4000 characters: the card was shared, and the times came in two groups about a factor of two apart. All 72 calls were routed to the screen executor.
+
+Not verified: a server with more memory or several GPUs, where a prefix cache that holds the session part would change the cost; the tools executor style; spoken input and desktop mode; a session memory session that is long enough to reach the size limit with real models; and whether the larger context changes routing decisions.

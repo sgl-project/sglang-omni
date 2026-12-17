@@ -1,0 +1,320 @@
+"""Session memory checks. These tests contact no model service."""
+
+import asyncio
+import random
+import re
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from gateway import server
+from gateway.executor import Executor, Tabs
+from gateway.memory import FOLD_EVENTS, EventKind, SessionMemory
+from gateway.server import Gateway
+
+RAW_LINE = {
+    EventKind.INSTRUCTION: 'User: "{}"',
+    EventKind.DICTATION: 'User dictated: "{}"',
+    EventKind.ACTION: "  you: {}",
+    EventKind.RESULT: "  you: done {}",
+    EventKind.INTERRUPTION: "  (interrupted: {})",
+}
+History = list[tuple[EventKind, str]]
+
+
+def replay(
+    history: History, recent_events: int = 16, budget_characters: int = 4000
+) -> SessionMemory:
+    memory = SessionMemory(
+        recent_events=recent_events, budget_characters=budget_characters
+    )
+    for kind, text in history:
+        memory.record(kind, text)
+    return memory
+
+
+def raw_lines(history: History) -> list[str]:
+    return [RAW_LINE[kind].format(text) for kind, text in history]
+
+
+def random_history(seed: int, requests: int) -> History:
+    """Requests in the shapes the gateway logs: screen tasks, single keys, dictation runs, interruptions."""
+    generator = random.Random(seed)
+    history: History = []
+    for number in range(requests):
+        shape = generator.choice(["task", "task", "task", "key", "dictation"])
+        if shape == "dictation":
+            for part in range(generator.randint(1, 4)):
+                text = f"note {number}.{part}"
+                history += [
+                    (EventKind.DICTATION, text),
+                    (EventKind.ACTION, f"type_text {text}"),
+                ]
+        elif shape == "key":
+            history += [
+                (EventKind.INSTRUCTION, f"request {number} press enter"),
+                (EventKind.ACTION, "press_key Enter"),
+            ]
+        else:
+            history.append((EventKind.INSTRUCTION, f"request {number} fill the form"))
+            history += [
+                (EventKind.ACTION, f"click {step} {number} Field")
+                for step in range(generator.randint(0, 20))
+            ]
+            if generator.random() < 0.25:
+                history.append((EventKind.INTERRUPTION, "superseded"))
+            else:
+                history.append((EventKind.RESULT, f"finished request {number}"))
+    return history
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_recent_events_read_exactly_as_the_plain_log_did(seed: int) -> None:
+    """The newest 16 events keep the wording the router prompt was written against, at every length of history."""
+    history = random_history(seed, requests=12)
+    for length in range(len(history) + 1):
+        lines = replay(history[:length], budget_characters=100_000).lines()
+        expected_tail = raw_lines(history[:length])[-16:]
+        if length <= 16:
+            assert lines == expected_tail
+        else:
+            assert lines[-16:] == expected_tail
+
+
+def test_reset_forgets_folded_and_recent_history() -> None:
+    memory = replay(random_history(0, requests=12))
+    memory.reset()
+    assert memory.lines() == []
+    memory.record(EventKind.INSTRUCTION, "open the mail page")
+    assert memory.lines() == ['User: "open the mail page"']
+
+
+def test_an_earlier_request_survives_a_long_task() -> None:
+    """With the plain 16-line tail, one task of more than 16 actions pushed every earlier request out of the prompt."""
+    history: History = [
+        (EventKind.INSTRUCTION, "my email is ada@example.com"),
+        (EventKind.RESULT, "noted"),
+        (EventKind.INSTRUCTION, "fill the signup form"),
+        *[(EventKind.ACTION, f"click {step} 300 Field") for step in range(30)],
+    ]
+    lines = replay(history).lines()
+    assert 'User: "my email is ada@example.com"' in lines
+    assert 'User: "fill the signup form"' in lines
+
+
+@pytest.mark.parametrize(
+    "request_events,folded_lines",
+    [
+        (
+            [
+                (EventKind.INSTRUCTION, "fill the form"),
+                (EventKind.ACTION, "click 500 300 Name"),
+                (EventKind.ACTION, "type Ada"),
+                (EventKind.RESULT, "submitted"),
+            ],
+            ['User: "fill the form"', "  you: 2 actions, done submitted"],
+        ),
+        (
+            [
+                (EventKind.INSTRUCTION, "new line"),
+                (EventKind.ACTION, "press_key Enter"),
+            ],
+            ['User: "new line"', "  you: 1 action"],
+        ),
+        (
+            [
+                (EventKind.INSTRUCTION, "what is on the page"),
+                (EventKind.RESULT, "a signup form"),
+            ],
+            ['User: "what is on the page"', "  you: done a signup form"],
+        ),
+        (
+            [
+                (EventKind.INSTRUCTION, "book the flight"),
+                (EventKind.ACTION, "click 1 1 Search"),
+                (EventKind.ACTION, "click 2 2 Result"),
+                (EventKind.INTERRUPTION, "superseded"),
+            ],
+            ['User: "book the flight"', "  (interrupted: superseded after 2 actions)"],
+        ),
+        (
+            [
+                (EventKind.DICTATION, "first line"),
+                (EventKind.ACTION, "type_text first line"),
+                (EventKind.DICTATION, "second line"),
+                (EventKind.ACTION, "type_text second line"),
+            ],
+            ['User dictated 2 times, starting: "first line"'],
+        ),
+        (
+            [
+                (EventKind.DICTATION, "only line"),
+                (EventKind.ACTION, "type_text only line"),
+            ],
+            ['User dictated: "only line"'],
+        ),
+    ],
+)
+def test_an_older_request_folds_to_its_instruction_and_outcome(
+    request_events: History, folded_lines: list[str]
+) -> None:
+    newer_task: History = [
+        (EventKind.INSTRUCTION, "newest request"),
+        *[(EventKind.ACTION, f"click {step} 0 Field") for step in range(40)],
+    ]
+    lines = replay(request_events + newer_task, budget_characters=100_000).lines()
+    assert lines[: len(folded_lines) + 1] == [*folded_lines, 'User: "newest request"']
+
+
+@pytest.mark.parametrize("budget_characters", [300, 1200, 4000])
+@pytest.mark.parametrize("seed", range(4))
+def test_the_context_stays_bounded_ordered_and_marks_abandoned_requests(
+    seed: int, budget_characters: int
+) -> None:
+    """Checked after every event: the size limit, the order of requests, and that no interrupted request reads as live."""
+    memory = SessionMemory(recent_events=16, budget_characters=budget_characters)
+    interrupted_requests: set[str] = set()
+    current_request = ""
+    for kind, text in random_history(seed, requests=60):
+        memory.record(kind, text)
+        if kind is EventKind.INSTRUCTION:
+            current_request = text
+        elif kind is EventKind.INTERRUPTION:
+            interrupted_requests.add(current_request)
+        lines = memory.lines()
+        assert len("\n".join(lines)) <= budget_characters
+        request_numbers = [
+            int(match.group(1))
+            for line in lines
+            if (match := re.match(r"User.*?(?:request|note) (\d+)", line))
+        ]
+        assert request_numbers == sorted(request_numbers)
+        for index, line in enumerate(lines):
+            if line[7:-1] in interrupted_requests:
+                following = lines[index + 1 :]
+                next_request = next(
+                    (
+                        position
+                        for position, later in enumerate(following)
+                        if later.startswith("User")
+                    ),
+                    len(following),
+                )
+                assert any(
+                    later.startswith("  (interrupted:")
+                    for later in following[:next_request]
+                )
+
+
+def test_a_tighter_budget_drops_stale_and_minor_history_before_instructions() -> None:
+    """Dropped in this order: interrupted requests, dictation, outcomes of finished requests, then the oldest instructions."""
+    history: History = [
+        (EventKind.INSTRUCTION, "sort the list by price"),
+        (EventKind.ACTION, "click 1 1 Sort"),
+        (EventKind.RESULT, "the list is sorted"),
+        (EventKind.INSTRUCTION, "open the settings"),
+        (EventKind.ACTION, "click 2 2 Settings"),
+        (EventKind.INTERRUPTION, "superseded"),
+        (EventKind.DICTATION, "meeting notes"),
+        (EventKind.ACTION, "type_text meeting notes"),
+        (EventKind.INSTRUCTION, "newest request"),
+        *[(EventKind.ACTION, f"click {step} 0 Field") for step in range(40)],
+    ]
+    # Lowest priority first; each entry is text that only that part of the context contains.
+    markers = [
+        "open the settings",
+        "meeting notes",
+        "the list is sorted",
+        "sort the list by price",
+        "newest request",
+    ]
+    full_size = len("\n".join(replay(history, budget_characters=100_000).lines()))
+    survivors: set[tuple[bool, ...]] = set()
+    for budget_characters in range(full_size + 30, 0, -1):
+        memory = replay(history, budget_characters=100_000)
+        memory.budget_characters = budget_characters
+        memory.record(EventKind.ACTION, "click 0 0 Field")
+        context = "\n".join(memory.lines())
+        assert len(context) <= budget_characters
+        present = tuple(marker in context for marker in markers)
+        assert list(present) == sorted(present)
+        survivors.add(present)
+    assert len(survivors) == len(markers) + 1
+
+
+def test_typed_text_of_a_dropped_dictation_is_not_counted_for_the_request_before_it() -> (
+    None
+):
+    history: History = [
+        (EventKind.INSTRUCTION, "fill the form"),
+        *[(EventKind.ACTION, f"click {step} 0 Field") for step in range(6)],
+        (EventKind.RESULT, "submitted"),
+        (EventKind.DICTATION, "meeting notes"),
+        (EventKind.ACTION, "type_text meeting notes"),
+        (EventKind.INSTRUCTION, "newest request"),
+        *[(EventKind.ACTION, f"click {step} 1 Field") for step in range(14)],
+    ]
+    memory = replay(history, budget_characters=100_000)
+    assert memory.lines()[2:4] == [
+        'User dictated: "meeting notes"',
+        "  you: type_text meeting notes",
+    ]
+    memory.budget_characters = len("\n".join(memory.lines()))
+    memory.record(EventKind.ACTION, "click 14 1 Field")
+    assert 'User dictated: "meeting notes"' not in memory.lines()
+    memory.budget_characters = 100_000
+    for step in range(15, 15 + FOLD_EVENTS):
+        memory.record(EventKind.ACTION, f"click {step} 1 Field")
+    assert memory.lines()[:2] == [
+        'User: "fill the form"',
+        "  you: 6 actions, done submitted",
+    ]
+
+
+def test_the_context_only_grows_at_its_end_between_batches() -> None:
+    """Older lines are rewritten once per batch of events, so the prompt keeps a stable prefix in between."""
+    memory = SessionMemory(recent_events=16, budget_characters=100_000)
+    events = 20 * FOLD_EVENTS
+    rewrites = 0
+    previous: list[str] = []
+    memory.record(EventKind.INSTRUCTION, "play the game")
+    for step in range(events):
+        memory.record(EventKind.ACTION, f"key {step}")
+        lines = memory.lines()
+        rewrites += lines[: len(previous)] != previous
+        previous = lines
+    assert rewrites <= events // FOLD_EVENTS
+
+
+def test_a_budget_that_can_hold_nothing_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        SessionMemory(recent_events=16, budget_characters=0)
+
+
+def test_router_and_executor_are_given_the_session_memory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A request older than the recent events reaches both model calls of the next request."""
+    route = AsyncMock(return_value={"action": "look"})
+    execute = AsyncMock(return_value=None)
+    monkeypatch.setattr(server, "route_request", route)
+    monkeypatch.setattr(Executor, "run", execute)
+    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+
+    async def run() -> Gateway:
+        gateway = Gateway()
+        gateway.tabs = Tabs([Mock()])
+        gateway.memory.record(EventKind.INSTRUCTION, "my email is ada@example.com")
+        for step in range(30):
+            gateway.memory.record(EventKind.ACTION, f"click {step} 0 Field")
+        gateway.start_text("fill the signup form", 0)
+        await gateway.pending
+        await gateway.http.aclose()
+        return gateway
+
+    gateway = asyncio.run(run())
+    earlier_request = 'User: "my email is ada@example.com"'
+    assert earlier_request in route.await_args.args[4]
+    assert earlier_request in execute.await_args.args[0]
+    assert gateway.memory.lines()[-1] == 'User: "fill the signup form"'
+    assert len(gateway.samples["context_characters"]) == 2
