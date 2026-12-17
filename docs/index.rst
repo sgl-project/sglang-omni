@@ -205,6 +205,7 @@ Community & Resources
    cookbook/companies/google_deepmind.md
    cookbook/companies/higurashi_ai.md
    cookbook/companies/inclusionai.md
+   cookbook/companies/kuaishou.md
    cookbook/companies/map.md
    cookbook/companies/minimax.md
    cookbook/companies/mistral_ai.md

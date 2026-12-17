@@ -134,6 +134,8 @@ class ChunkRenderer:
     idle_picture: bytes
     # note (ratish): False for a model that keeps its own memory of the chunks before, which a state handed back cannot restore.
     can_render_again: bool = True
+    # Note (Junnan Li): True for a model that moves on its own while the agent is silent; its silent chunks render too, as far ahead as a reply's.
+    renders_silence: bool = False
     avatar_settings: tuple[AvatarSetting, ...] = ()
 
     def create_state(self) -> RendererState:
@@ -363,7 +365,11 @@ class SpeechVideoHooks(SessionHooks):
         now = self.clock()
         min_length = self.geometry.chunk_samples + self.geometry.lookahead_samples
         # Note (Junnan Li): The render lead is the first chunk's render budget, so a reply's first frame comes on time.
-        end = session.cursor + self.render_lead
+        if self.renderer.renders_silence:
+            # Note (Junnan Li): The silent chunks rendered ahead already put the cursor past the user's audio, so the lead counts from there and not again from the cursor.
+            end = max(session.cursor, self.user_position(session) + self.render_lead)
+        else:
+            end = session.cursor + self.render_lead
         for reply in replies.replies:
             length = replies.length(reply)
             if reply.start is not None:
@@ -544,7 +550,10 @@ class SpeechVideoHooks(SessionHooks):
             None,
         )
         has_audio = last is None or last.is_done or replies.end(last) >= until
-        if not self.speaks(session, start):
+        # Note (Junnan Li): Once the user's audio has ended nothing bounds how far ahead a chunk renders, so only replies render then.
+        if not self.speaks(session, start) and (
+            session.user_ended or not self.renderer.renders_silence
+        ):
             return None
         # note (ratish): A chunk renders no further ahead than a reply's audio is delivered, so its frames leave at the rate they show and an interrupt takes back at most the lead and the chunk it falls in.
         elif not session.user_ended and self.lead_wait_s(session) > 0:
