@@ -1821,6 +1821,40 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
 
 
 @pytest.mark.asyncio
+async def test_primary_speaker_check_outlives_the_interrupted_reply() -> None:
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    graph.check_primary_speaker = True
+
+    def start(speech_id: int) -> bool:
+        runner.emit_session_output(
+            boundary,
+            "start",
+            speech_id,
+            control_chunk(SPEECH_STARTED, **{SPEECH_ID: speech_id}),
+        )
+        return boundary.outputs[-1][0].payload.get(CHECK_PRIMARY_SPEAKER, False)
+
+    bind_reply(runner, dialog, 1)
+    assert start(1)
+    assert start(2)
+    runner.emit_session_output(transcript, "matched", 0, automatic_final([1], "stop"))
+    runner.emit_session_output(
+        dialog, "canceled", 1, control_chunk(TURN_INTERRUPTED, turn=1)
+    )
+    assert start(3)
+    runner.emit_session_output(transcript, "rest", 1, automatic_final([2, 3], ""))
+    runner.emit_session_output(
+        dialog, "reply", 2, messages_chunk([], 2, origin_group_id=1)
+    )
+    runner.emit_session_output(
+        dialog, "retired", 3, control_chunk(REPLY_RETIRED, turn=2)
+    )
+    assert not start(4)
+
+
+@pytest.mark.asyncio
 async def test_multiple_confirmed_groups_fence_older_reply_until_newer_origin_opens():
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)

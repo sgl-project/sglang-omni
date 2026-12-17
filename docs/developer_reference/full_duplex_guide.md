@@ -370,7 +370,9 @@ identity = await client.open_session(
 
 Only the transcription node receives the clip. It loads the pinned CAM++ speaker model on CPU and keeps one fixed voice embedding in memory until the session closes. An unusable reference, unavailable model or ineligible graph fails the open. The Realtime API cannot enroll a caller.
 
-When speech starts during a reply or while a confirmed turn awaits its reply, the recognizer skips early transcription. At the end of the utterance, it allows 500 ms for the voice check. Only a match proceeds to transcription. Other or uncertain voices, scoring errors and timeouts resolve that utterance as empty.
+Speech that starts during a reply or while a confirmed turn awaits its reply requires a voice check. Later utterances in that speech group still require a check after the reply ends.
+
+The recognizer skips early transcription for these utterances. It allows 500 ms for the check after each utterance ends. Only a match proceeds to transcription. Other or uncertain voices, scoring errors and timeouts resolve that utterance as empty.
 
 Clips under 0.5 seconds of audible span, over 10 seconds including padding, or sharing multiple speech starts are uncertain. A short “stop” can be missed and a dominant voice can mask another speaker. Keep a manual stop control. Ordinary turns are unfiltered. Never use a voice match to authorize an action.
 

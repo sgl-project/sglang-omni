@@ -197,10 +197,7 @@ class SessionGraphRunner(CoordinatorSessions):
             if observation is None:
                 return None
             else:
-                if graph.check_primary_speaker and (
-                    observation.reply_turn is not None
-                    or policy.latest_confirmed_group_id is not None
-                ):
+                if graph.check_primary_speaker and observation.is_barge_in:
                     payload = {**payload, CHECK_PRIMARY_SPEAKER: True}
                 else:
                     pass

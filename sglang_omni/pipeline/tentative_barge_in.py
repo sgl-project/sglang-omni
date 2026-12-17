@@ -19,6 +19,7 @@ class OutputControlDecision:
 class BargeInObservation:
     group_id: int
     reply_turn: int | None
+    is_barge_in: bool
     group_complete: bool | None = None
     output_control: OutputControlDecision | None = None
 
@@ -29,6 +30,7 @@ class TentativeSpeechGroup:
     pending_speech_ids: set[int] = field(default_factory=set)
     reply_turn: int | None = None
     has_nonempty_final: bool = False
+    is_barge_in: bool = False
 
 
 @dataclass
@@ -52,7 +54,10 @@ class TentativeBargeInPolicy:
             self.latest_started_speech_id = speech_id
         group = self.current_group
         if group is None:
-            group = TentativeSpeechGroup(group_id=speech_id)
+            group = TentativeSpeechGroup(
+                group_id=speech_id,
+                is_barge_in=self.latest_confirmed_group_id is not None,
+            )
             self.current_group = group
         else:
             pass
@@ -68,6 +73,7 @@ class TentativeBargeInPolicy:
         return BargeInObservation(
             group_id=group.group_id,
             reply_turn=group.reply_turn,
+            is_barge_in=group.is_barge_in,
             output_control=output_control,
         )
 
@@ -144,6 +150,7 @@ class TentativeBargeInPolicy:
         return BargeInObservation(
             group_id=group.group_id,
             reply_turn=group.reply_turn,
+            is_barge_in=group.is_barge_in,
             group_complete=is_complete,
             output_control=output_control,
         )
@@ -199,6 +206,8 @@ class TentativeBargeInPolicy:
             return None
         else:
             group.reply_turn = reply_turn
+            # note (wenyao): Later speech in this group can arrive after the reply retires.
+            group.is_barge_in = True
             return INTERRUPT if group.has_nonempty_final else YIELD_OUTPUT
 
     @staticmethod
