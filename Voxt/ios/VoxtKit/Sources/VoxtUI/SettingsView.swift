@@ -27,7 +27,7 @@ struct SettingsView: View {
             Section(L("Languages")) {
                 Picker(L("App language"), selection: $model.settings.general.language) {
                     Text(L("Same as this iPhone")).tag("")
-                    ForEach(AppLocalization.supported, id: \.self) { tag in
+                    ForEach(AppLocalization.supportedLocales(in: Bundle.module), id: \.self) { tag in
                         Text(AppLocalization.displayName(tag)).tag(tag)
                     }
                 }

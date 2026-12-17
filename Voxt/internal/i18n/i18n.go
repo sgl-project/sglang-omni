@@ -13,14 +13,18 @@
 // is, to keep unrelated pull requests from conflicting on one file);
 // en.json is empty by design.
 //
-// TestKeyParity (parity_test.go) scans every non-test .go file for T/N/X
-// calls with literal messages, and fails
-// when zh-Hans lacks one, keeps one nothing uses, or changes its format
-// verbs (a translation may reorder them with %[2]s). Every function is
-// safe from any goroutine; switching the locale takes effect at the next
-// build pass (the shell rebuilds the native menu itself).
+// Supported locales are discovered dynamically from locales/, and BCP-47
+// matching, native display names, and cardinal plural rules are locale-agnostic
+// so adding a new locale requires only adding its catalog files.
 //
-// Imports: nothing internal.
+// TestKeyParity (parity_test.go) scans every non-test .go file for T/N/X
+// calls with literal messages, and fails when any installed non-English
+// locale lacks one, keeps one nothing uses, or changes its format verbs (a
+// translation may reorder them with %[2]s). Every function is safe from any
+// goroutine; switching the locale takes effect at the next build pass (the
+// shell rebuilds the native menu itself).
+//
+// Imports: standard library and golang.org/x/text only (nothing internal).
 package i18n
 
 import (
@@ -29,8 +33,15 @@ import (
 	"fmt"
 	"io/fs"
 	"runtime"
+	"slices"
+	"sort"
 	"strings"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
 )
 
 //go:embed locales
@@ -43,24 +54,90 @@ type catalog struct {
 	sources  map[string]string // translation → English source, for Source
 }
 
-var current atomic.Pointer[catalog]
+var (
+	supportedLocales = discoverLocales(localeFS)
+	current          atomic.Pointer[catalog]
+)
 
 func init() { SetLocale("en") }
 
-// Supported lists the UI languages, as BCP-47 tags, English first.
-func Supported() []string { return []string{"en", "zh-Hans"} }
-
-// Name is the name of a supported language in that language, as a
-// language picker shows it ("English", "简体中文"); the tag itself for
-// others.
-func Name(tag string) string {
-	switch tag {
-	case "en":
-		return "English"
-	case "zh-Hans":
-		return "简体中文"
+// discoverLocales finds every locale installed under locales/ (<tag>.json or
+// <tag>/), returning English first followed by the remaining tags sorted.
+func discoverLocales(fsys fs.FS) []string {
+	entries, err := fs.ReadDir(fsys, "locales")
+	if err != nil {
+		return []string{"en"}
 	}
-	return tag
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		tag := ""
+		if e.IsDir() {
+			tag = name
+		} else if strings.HasSuffix(name, ".json") {
+			tag = strings.TrimSuffix(name, ".json")
+		}
+		if tag != "" && !seen[tag] {
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	if !seen["en"] {
+		out = append(out, "en")
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i] == "en" {
+			return true
+		}
+		if out[j] == "en" {
+			return false
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+// Supported lists the UI languages installed under locales/, as BCP-47 tags,
+// English first.
+func Supported() []string { return slices.Clone(supportedLocales) }
+
+// Name is the native display name of a BCP-47 language tag as a language
+// picker shows it ("English", "简体中文", "繁體中文", "日本語", "Español", ...),
+// or the raw tag when unknown.
+func Name(tag string) string {
+	trimmed := strings.TrimSpace(tag)
+	if trimmed == "" {
+		return tag
+	}
+	norm := strings.ReplaceAll(trimmed, "_", "-")
+	lower := strings.ToLower(norm)
+	switch lower {
+	case "zh-hans":
+		return "简体中文"
+	case "zh-hant":
+		return "繁體中文"
+	}
+	parsed, err := language.Parse(norm)
+	if err != nil || parsed == language.Und {
+		return tag
+	}
+	base, conf := parsed.Base()
+	if conf == language.No || base.String() == "und" {
+		return tag
+	}
+	native := display.Self.Name(parsed)
+	if native == "" || strings.EqualFold(native, trimmed) || strings.EqualFold(native, norm) {
+		return tag
+	}
+	r, size := utf8.DecodeRuneInString(native)
+	if r == utf8.RuneError {
+		return native
+	}
+	return string(unicode.ToTitle(r)) + native[size:]
 }
 
 // Locale returns the active tag.
@@ -107,9 +184,29 @@ func (t *Translator) X(context, msg string, args ...any) string {
 	return format(msg, args)
 }
 
+// useSingular applies CLDR cardinal singular selection by primary language
+// subtag so N works across English, CJK, Romance, Indic, and Slavic locales.
+func useSingular(locale string, n int) bool {
+	primary, _, _ := strings.Cut(strings.ToLower(strings.ReplaceAll(locale, "_", "-")), "-")
+	switch primary {
+	case "zh", "ja", "ko", "vi", "th", "id", "ms":
+		return false
+	case "fr", "hi", "fa", "bn", "gu", "kn", "mr", "pa":
+		return n == 0 || n == 1
+	case "ru", "uk", "be", "sr", "hr", "bs":
+		abs := n
+		if abs < 0 {
+			abs = -abs
+		}
+		return abs%10 == 1 && abs%100 != 11
+	default:
+		return n == 1
+	}
+}
+
 func (t *Translator) N(n int, one, other string, args ...any) string {
 	msg := other
-	if n == 1 && t.Locale() == "en" {
+	if useSingular(t.Locale(), n) {
 		msg = one
 	}
 	if translated, ok := t.catalog.messages[msg]; ok && translated != "" {
@@ -169,21 +266,73 @@ func readMessages(fsys fs.FS, tag string) (map[string]string, error) {
 	return messages, nil
 }
 
-// Match maps a system or user locale ("zh-CN", "zh_Hans_CN", "en-GB") to
-// the closest supported tag, English when none is close.
+// Match maps a system or user locale ("zh-CN", "zh_Hans_CN", "ja-JP", "en-GB")
+// to the closest supported tag, English when none is close.
 func Match(tag string) string {
-	t := strings.ToLower(strings.ReplaceAll(tag, "_", "-"))
-	switch {
-	case t == "zh" || strings.HasPrefix(t, "zh-hans") || t == "zh-cn" || t == "zh-sg" || strings.HasPrefix(t, "zh-cn-"):
-		return "zh-Hans"
-	}
-	// Exact matches of other supported tags (none yet besides en).
-	for _, s := range Supported() {
-		if strings.EqualFold(s, tag) {
-			return s
+	return matchTag(tag, supportedLocales)
+}
+
+// MatchPreferred picks the first supported tag matched by tags in preference
+// order, falling back to English when none match.
+func MatchPreferred(tags []string) string {
+	return matchPreferred(tags, supportedLocales)
+}
+
+func matchPreferred(tags []string, supported []string) string {
+	for _, tag := range tags {
+		if matched, ok := matchTagStrict(tag, supported); ok {
+			return matched
 		}
 	}
 	return "en"
+}
+
+func matchTag(tag string, supported []string) string {
+	if matched, ok := matchTagStrict(tag, supported); ok {
+		return matched
+	}
+	return "en"
+}
+
+// matchTagStrict resolves tag against supported without falling back to "en"
+// unless tag itself matches English.
+func matchTagStrict(tag string, supported []string) (string, bool) {
+	t := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(tag, "_", "-")))
+	if t == "" {
+		return "", false
+	}
+	for _, s := range supported {
+		if strings.EqualFold(s, t) {
+			return s, true
+		}
+	}
+	// Chinese script/region normalization: only match a script variant if installed.
+	if t == "zh" || strings.HasPrefix(t, "zh-hans") || t == "zh-cn" || strings.HasPrefix(t, "zh-cn-") || t == "zh-sg" || strings.HasPrefix(t, "zh-sg-") {
+		for _, s := range supported {
+			if strings.EqualFold(s, "zh-Hans") {
+				return s, true
+			}
+		}
+		return "", false
+	}
+	if strings.HasPrefix(t, "zh-hant") || t == "zh-tw" || strings.HasPrefix(t, "zh-tw-") || t == "zh-hk" || strings.HasPrefix(t, "zh-hk-") || t == "zh-mo" || strings.HasPrefix(t, "zh-mo-") {
+		for _, s := range supported {
+			if strings.EqualFold(s, "zh-Hant") {
+				return s, true
+			}
+		}
+		return "", false
+	}
+	primary, _, _ := strings.Cut(t, "-")
+	if primary == "zh" {
+		return "", false
+	}
+	for _, s := range supported {
+		if strings.EqualFold(s, primary) {
+			return s, true
+		}
+	}
+	return "", false
 }
 
 // T translates msg and, when args are given, formats it with fmt.Sprintf.
@@ -211,10 +360,9 @@ func X(context, msg string, args ...any) string {
 
 // N picks the singular (one) or plural (other) English source for n by the
 // active locale's plural rule, translates it and formats it with args.
-// Locales without a singular (zh-Hans) always use other.
 func N(n int, one, other string, args ...any) string {
 	msg := other
-	if n == 1 && Locale() == "en" {
+	if useSingular(Locale(), n) {
 		msg = one
 	}
 	return format(lookup(msg), args)
@@ -247,7 +395,7 @@ func PlatformN(n int, macOne, macOther, windowsOne, windowsOther string, args ..
 
 // Source is the English source of s, a translation T or X returned in the
 // active locale without arguments, or "" (English, or not a translation):
-// so a search finds a Chinese label by its English name too.
+// so a search finds a localized label by its English name too.
 func Source(s string) string { return current.Load().sources[s] }
 
 func lookup(msg string) string {

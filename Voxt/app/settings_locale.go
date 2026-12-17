@@ -38,15 +38,14 @@ func (a *app) applyLocale() {
 	a.loadSettingsForm() // its labels are translated
 }
 
-// systemLanguage is the user's first preferred language, as the system
-// lists them, "" when it lists none: the language VoxtNew follows unless
-// the settings name one. (Before MyGo 0.5, mygo.App.Locale; it is now the
-// language the app shows, of those it is written in.)
+// systemLanguage resolves the user's preferred system languages against the
+// installed UI locales, returning "" when the system reports none.
 func systemLanguage() string {
-	if langs := mygo.App.PreferredLanguages(); len(langs) > 0 {
-		return langs[0]
+	langs := mygo.App.PreferredLanguages()
+	if len(langs) == 0 {
+		return ""
 	}
-	return ""
+	return i18n.MatchPreferred(langs)
 }
 
 // showLanguage makes tag, one of i18n.Supported, the language MyGo shows

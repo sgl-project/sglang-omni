@@ -46,7 +46,7 @@ public struct KeyboardView: View {
                 .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.locale, AppLocalization.locale(for: model.language))
+        .environment(\.locale, AppLocalization.locale(for: model.language, supported: AppLocalization.supportedLocales(in: Bundle.module)))
         .onAppear(perform: model.appear)
         .onDisappear {
             touching = false
