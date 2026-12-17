@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -207,7 +208,12 @@ func TestOpenWaitsForTheModels(t *testing.T) {
 
 func TestOpenGivesUpWithItsContext(t *testing.T) {
 	e, _ := fake(t, "late")
-	e.Bin = "/bin/cat" // reads its input, never says ready
+	// Reads its input, never says ready. Plain /bin/cat would take "serve"
+	// as a file name and exit, so Open could fail on the broken pipe instead.
+	e.Bin = filepath.Join(t.TempDir(), "silent")
+	if err := os.WriteFile(e.Bin, []byte("#!/bin/sh\nexec cat >/dev/null\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := e.Open(ctx, asr.StreamRequest{}); !errors.Is(err, context.Canceled) {
