@@ -68,11 +68,7 @@ func missing(err error) bool {
 // Vacant checks for a missing item without reading its value. Only a
 // definite absence permits assigning a new address to an account.
 func (k Item) Vacant() bool {
-	if runtime.GOOS != "darwin" {
-		return false
-	}
-	args := k.with("find-generic-password", "-s", k.Service, "-a", k.Account)
-	return isExit(exec.Command("/usr/bin/security", args...).Run(), 44)
+	return platformVacant(k)
 }
 
 // Get returns the secret saved, "" when there is none.
