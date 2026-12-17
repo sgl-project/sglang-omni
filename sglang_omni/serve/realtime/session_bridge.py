@@ -140,6 +140,15 @@ def capabilities_of(
         supports_client_commit=COMMIT in ports.controls,
         skips_screen_blocks=ports.skips_screen_blocks,
         plugin_output_ports=ports.plugin_output,
+        avatar_settings=tuple(
+            sorted(
+                {
+                    setting
+                    for port in ports.plugin_output
+                    for setting in port.params.get("avatar_settings", [])
+                }
+            )
+        ),
     )
 
 
@@ -159,6 +168,17 @@ def session_params(config: SessionConfiguration) -> dict[str, object]:
         )
     else:
         pass
+    avatar = config.get("sglang", {}).get("avatar")
+    if avatar is None:
+        pass
+    elif "image" in avatar:
+        image = avatar["image"]
+        params["avatar"] = {
+            **avatar,
+            "image": {"media_type": image.media_type, "data": image.data},
+        }
+    else:
+        params["avatar"] = dict(avatar)
     return params
 
 

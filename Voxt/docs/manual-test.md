@@ -1053,7 +1053,7 @@
 - **做**：看 设置 → 存储、隐私、诊断与关于；点“复制诊断信息”，粘到 TextEdit 里看一眼。
 - **应看到**：
   - 存储：数据文件夹、所在磁盘的剩余空间；“模型文件夹”（`~/Library/Application Support/SGLang Omni/models`；和别的 app 共用一个文件夹时写“由使用这个模型库的所有 app 共用”）和“仅 Voxt”/“与使用这个模型库的其他 app 共享”的大小。
-  - 在“清除全部”一行点“清除…”（看完点“取消”，不要真的清除）：说明里写的是“没有使用这个模型库的其他 app 使用的本地模型”；有和其他 app 共用的模型时多一行“以下模型也被使用这个模型库的其他 app 使用，将被保留：…（x GB）”。
+  - 在“清除全部”一行点“清除”（看完点“取消”，不要真的清除）：说明里写的是“没有使用这个模型库的其他 app 使用的本地模型”；有和其他 app 共用的模型时多一行“以下模型也被使用这个模型库的其他 app 使用，将被保留：…（x GB）”。
   - 隐私：说明语音识别和语言模型在本机运行、只在检查更新和下载模型时联网。
   - 诊断与关于：版本号、辅助进程的版本和协议、系统、芯片、内存；Beta 更新开关（当前是 beta 时默认打开）。诊断信息里没有说的话（除非打开了“记录说话内容”）。
 
@@ -1446,6 +1446,13 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
   - 第 4 步：第二次清理那行的 `cached` 不是 0，约等于指令的长度（1,000 多 tokens）；第一次只写入缓存，还是 0。
   - 第 5 步：照常出结果，“提示词缓存”不见了。
 - **不对时看**：日志里 `connection test of remote language model anthropic`；`llm.bad_request` 的 detail 是 Anthropic 返回的原话（`invalid_request_error: …`）。
+
+### Presentation captions
+
+1. In Meetings, select a language model and a translation language. Click Start meeting, then choose Subtitles in the card's mode menu (or set Capture mode to Subtitles first). Change the language with the → button that shows when the pointer is over the captions; the mode menu there returns to Meeting or Live translation.
+2. With permission to record and send speech text to the selected model, turn on captions. Check the audience display itself. For screen sharing, check the Hide from screen sharing setting and share the screen containing the overlay.
+3. Speak for 15 minutes. Include pauses, a long sentence, names and numbers. Check that each edited line and its translation appear together, that earlier lines stay unchanged, and that resizing works. Note delays and missing captions. The saved transcript is separate from the projected captions.
+4. Interrupt the model connection. Expect a warning, no raw text and no replay of old lines when service resumes. End the meeting, then start another one. No old caption should appear. Turn Presentation captions off and check that normal live previews return.
 
 ### Meeting detection review follow-up
 

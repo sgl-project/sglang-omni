@@ -3,7 +3,7 @@
 
 Author: Jiaxin Deng
 
-Codifies the lifecycle contract of ``--mps`` end to end on real hardware:
+Codifies the lifecycle contract of --mps end to end on real hardware:
 auto activation on a colocated pipeline, attach verification, a real request,
 recovery after a hard kill, the shared daemon across two serve commands, and
 zero residue after teardown. Quality and throughput are out of scope here;

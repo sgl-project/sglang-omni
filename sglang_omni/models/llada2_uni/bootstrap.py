@@ -76,8 +76,8 @@ def create_dllm_thinker_scheduler(
 ) -> DllmScheduler:
     """Create an DllmScheduler for the LLaDA2-Uni thinker.
 
-    Returns a ``DllmScheduler`` with ``dllm_config`` set, ready to be
-    driven by a ``Stage``.
+    Returns a DllmScheduler with dllm_config set, ready to be
+    driven by a Stage.
     """
     validate_cfg(server_args)
     dllm_config = DllmConfig.from_server_args(server_args)

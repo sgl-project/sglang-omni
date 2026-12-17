@@ -106,6 +106,9 @@ func (a *app) setMeetingASR(speechModelID string) {
 
 func (a *app) setMeetingLanguage(languageCode string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Lang = languageCode })
+	if a.meetMgr != nil && a.meetingActive() {
+		a.meetMgr.SetSpeechLang(a.meetingLang()) // the meeting under way hears the new language too
+	}
 }
 
 // setMeetingSpeakers turns speaker labels on or off. A meeting that
@@ -120,6 +123,10 @@ func (a *app) setMeetingSpeakers(on bool) {
 
 func (a *app) setMeetingLLM(languageModelID string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.LLM = languageModelID })
+}
+
+func (a *app) setMeetingPresentation(seconds int) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.PresentationSeconds = seconds })
 }
 
 // setMeetingTranslateTarget sets the language live translation writes in

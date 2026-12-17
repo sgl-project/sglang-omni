@@ -187,6 +187,14 @@ CI_STAGES: tuple[CiStage, ...] = (
         preset_by_model_label={},
         random_presets=(),
     ),
+    CiStage(
+        name="npu",
+        label="run-npu-ci",
+        workflow="NPU CI",
+        runs_pr_test=True,
+        preset_by_model_label={},
+        random_presets=(),
+    ),
 )
 MPS_CONFIG_BY_PRESET = {
     "higgs": "examples/mps_dp/configs/higgs_h100_dp3.yaml",
@@ -212,7 +220,10 @@ MODEL_DIRECTORIES_BY_PRESET = {
     "minicpmo": ("minicpm_o",),
 }
 MAX_TARGETS_PER_SUGGESTION = 2
-XPU_TEST_PATH_BY_MODEL_LABEL = {"run-qwen3-asr-1.7b": "tests/unit_test/qwen3_asr"}
+XPU_TEST_PATH_BY_MODEL_LABEL = {
+    "run-qwen3-asr-1.7b": "tests/unit_test/qwen3_asr",
+    "run-whisper-large-v3": "tests/unit_test/whisper_asr",
+}
 
 
 @dataclass(frozen=True, kw_only=True)

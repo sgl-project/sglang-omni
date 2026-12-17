@@ -923,6 +923,42 @@ Voice cloning through `references` and streaming with `"stream": true` and `"res
 
 **Expected result:** `out.wav` holds 44.1 kHz mono speech of the requested text.
 
+### Fish Audio Realtime1-Mini (turn-based voice agent, six XPUs)
+
+Install the [S2-Pro packages](#fish-audio-s2-pro-text-to-speech-single-xpu) and `aiohttp`, then download the three checkpoints as the [cookbook](../cookbook/fishaudio_realtime1_mini.md#install-and-download-checkpoints) shows and run the commands below from the repository root.
+
+The three services need six 24 GB cards. The BF16 Thinker does not fit one card, so its native SGLang engine runs tensor parallel over four: `--thinker.runtime_gpu_ids` lists the cards and `--thinker.gpu` names the first. `--thinker.tp_size` does not apply, because the stage starts the engine ranks itself. On Arc Pro B60 the stock memory fraction left 1.05 GiB free on the first card, which also holds the audio encoder, and 5.7 GiB on each of the other three. S2-Pro takes one card at the memory fraction from its own section. The ATD engine in the checkpoint loads in FP32 on any device other than CUDA, 18.2 GiB on Arc Pro B60, so the session takes its own card instead of sharing S2-Pro's.
+
+**Launch**
+
+```bash
+# Thinker on cards 0-3
+HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/thinker.yaml \
+  --thinker.factory.trust_checkpoint_code true \
+  --thinker.gpu 0 --thinker.runtime_gpu_ids "[0, 1, 2, 3]" \
+  --model-name fishaudio/realtime1-mini-thinker --host 127.0.0.1 --port 8003
+
+# S2-Pro on card 4
+sgl-omni serve --config examples/configs/s2pro_tts.yaml \
+  --model-path checkpoints/s2-pro --model-name fishaudio/s2-pro \
+  --tts_engine.engine.mem_fraction_static 0.55 \
+  --preprocessing.gpu 4 --tts_engine.gpu 4 --vocoder.gpu 4 \
+  --host 127.0.0.1 --port 8005
+
+# Session with ATD on card 5
+HF_HUB_OFFLINE=1 sgl-omni serve \
+  --config examples/fish_realtime/session.yaml \
+  --model-path "$PWD/checkpoints/realtime1-mini-thinker" \
+  --fish_atd.factory.checkpoint_dir "$PWD/checkpoints/realtime1-mini-atd" \
+  --fish_atd.factory.trust_checkpoint_code true --fish_atd.gpu 5 \
+  --enable-realtime --host 127.0.0.1 --port 8000
+```
+
+Talk to the session as the cookbook describes; `semantic_vad`, `server_vad` and manual commits all work.
+
+**Expected result:** `curl -fsS http://127.0.0.1:8000/v1/realtime/capabilities` reports `"interaction":"turn_based"`. On Arc Pro B60 a warm session played its first reply audio 4.2-5.5 s after the last speech sample: ATD ended the turn after 1.1-1.5 s, and the first audio followed 3.0-4.3 s later, about 1.1 s of it for the Thinker's reply and the rest for S2-Pro, whose graphs are off on XPU. The reply then streamed in 40 ms deltas. Each 320 ms ATD step took about 140 ms. The first Thinker request took about two minutes while Triton compiled its kernels, and about 25 s after a restart with the kernel cache warm.
+
 ### PersonaPlex (speech-to-speech, single XPU)
 
 Follow the [PersonaPlex prerequisites](../cookbook/personaplex.md#prerequisites)

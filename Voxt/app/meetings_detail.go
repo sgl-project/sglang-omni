@@ -210,6 +210,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 					if state.CanReprocess && menu.Item(i18n.T("Reprocess transcript")).Chosen() {
 						actions.meetingReprocess(state.ID)
 					}
+					if state.CanReprocessSpeech && menu.Item(i18n.T("Reprocess with the speech model")).Chosen() {
+						actions.meetingReprocessSpeech(state.ID)
+					}
 					if state.CanCorrect && menu.Item(i18n.T("Correct with the language model")).Chosen() {
 						actions.meetingCorrect(state.ID)
 					}

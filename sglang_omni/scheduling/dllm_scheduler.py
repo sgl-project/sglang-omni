@@ -69,7 +69,7 @@ class DllmScheduler:
     """Stage-facing scheduler for Diffusion LLM stages.
 
     Public contract (used by Stage):
-        ``inbox``, ``outbox``, ``start()``, ``stop()``, ``abort(request_id)``
+        inbox, outbox, start(), stop(), abort(request_id)
     """
 
     def __init__(

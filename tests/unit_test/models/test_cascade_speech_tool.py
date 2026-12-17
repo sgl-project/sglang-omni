@@ -1107,7 +1107,7 @@ async def test_a_completion_the_token_budget_cut_flags_its_end(
 
 
 def speech_profile(**changes: dict[str, object]) -> StreamingCascadePipelineConfig:
-    """The speech tool profile's declaration with the options of its nodes replaced by `changes`."""
+    """The speech tool profile's declaration with the options of its nodes replaced by changes."""
     data = yaml.safe_load(SPEECH_PROFILE.read_text())
     return StreamingCascadePipelineConfig(
         model_path="m",
