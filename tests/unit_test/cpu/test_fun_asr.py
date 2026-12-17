@@ -262,13 +262,25 @@ def test_cpu_kv_pool_cap_defers_to_a_declared_kv_byte_budget(
     assert "max_total_tokens" not in overrides
 
 
+@pytest.mark.parametrize(
+    ("max_total_tokens", "kv_cache_bytes"),
+    [(None, None), (4096, None), (None, 2 * 1024**3)],
+    ids=["no_budget", "token_budget", "byte_budget"],
+)
 @pytest.mark.parametrize("page_size", [0, -16, "16", 16.0, True])
 def test_cpu_kv_pool_cap_refuses_an_invalid_page_size(
-    monkeypatch: pytest.MonkeyPatch, page_size: object
+    monkeypatch: pytest.MonkeyPatch,
+    page_size: object,
+    max_total_tokens: int | None,
+    kv_cache_bytes: int | None,
 ) -> None:
     builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
+    monkeypatch.setattr(
+        engine_builder, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+    )
     overrides: dict[str, object] = {
         "max_running_requests": builder.max_running_requests,
+        "max_total_tokens": max_total_tokens,
         "page_size": page_size,
     }
 

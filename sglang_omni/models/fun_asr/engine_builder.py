@@ -163,12 +163,7 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
             raise ValueError(
                 f"{self.model_name} runs on CPU only under SGLANG_USE_CPU_ENGINE=1"
             )
-        elif (
-            self.uses_cpu()
-            and overrides.get("max_total_tokens") is None
-            and peek_stage_kv_cache_bytes() is None
-        ):
-            # The CPU KV pool would otherwise be sized from free host RAM.
+        elif self.uses_cpu():
             page_size = overrides.get("page_size")
             if page_size is None:
                 page_size = 1
@@ -182,14 +177,22 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 )
             else:
                 pass
-            # Pin the page size the cap counts in; validate_before_infrastructure refuses another.
-            overrides["page_size"] = page_size
-            self.cpu_kv_pool_page_size = page_size
-            pages_per_request = -(-self.context_length // page_size)
-            # Two more pages per request cover SGLang's per-request admission page and reserve.
-            overrides["max_total_tokens"] = (
-                overrides["max_running_requests"] * (pages_per_request + 2) * page_size
-            )
+            if (
+                overrides.get("max_total_tokens") is None
+                and peek_stage_kv_cache_bytes() is None
+            ):
+                # The CPU KV pool would otherwise be sized from free host RAM.
+                # Pin the page size so the resolved size can be checked before allocation.
+                overrides["page_size"] = page_size
+                self.cpu_kv_pool_page_size = page_size
+                pages_per_request = -(-self.context_length // page_size)
+                # Two extra pages cover the admission page and reserve for each request.
+                tokens_per_request = (pages_per_request + 2) * page_size
+                overrides["max_total_tokens"] = (
+                    overrides["max_running_requests"] * tokens_per_request
+                )
+            else:
+                pass
         else:
             pass
 
