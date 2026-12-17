@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""PersonaPlex full-duplex sessions with an AVTR-1 avatar that speaks with the model's voice and listens to the user."""
+
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -38,9 +40,6 @@ def avtr_personaplex_stages_factory() -> list[StageConfig]:
 
 
 class AvtrPersonaPlexPipelineConfig(PersonaPlexSessionPipelineConfig):
-    """Full-duplex PersonaPlex sessions with an AVTR-1 avatar that speaks with the model's voice and listens to the user."""
-
-    architecture: ClassVar[str] = "AvtrForPersonaPlex"
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         **PersonaPlexSessionPipelineConfig.stage_config_types,
         AVTR_STAGE: AvtrStageConfig,
@@ -89,4 +88,4 @@ class AvtrPersonaPlexPipelineConfig(PersonaPlexSessionPipelineConfig):
             return kwargs
 
 
-EntryClass = AvtrPersonaPlexPipelineConfig
+__all__ = ["AvtrPersonaPlexPipelineConfig"]

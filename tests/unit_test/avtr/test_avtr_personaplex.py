@@ -3,8 +3,8 @@
 from pathlib import Path
 
 from sglang_omni.config.manager import ConfigManager
-from sglang_omni.models.avtr.config import AvtrPersonaPlexPipelineConfig
 from sglang_omni.models.avtr.node import AVTR_STAGE
+from sglang_omni.models.personaplex.avtr_config import AvtrPersonaPlexPipelineConfig
 from sglang_omni.models.personaplex.realtime import build_session_request
 from sglang_omni.models.personaplex.session_hooks import PERSONAPLEX_REPLY
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME
