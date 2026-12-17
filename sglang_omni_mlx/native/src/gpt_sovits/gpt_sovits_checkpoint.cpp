@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <array>
+#include <fstream>
+#include <iostream>
 #include <map>
+#include <optional>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -78,6 +81,24 @@ std::set<std::string> SharedParts(SoVITSVersion version) {
   return parts;
 }
 
+// The commit a `hf download --local-dir` into directory recorded, if any.
+std::optional<std::string>
+DownloadedRevision(const std::filesystem::path &directory) {
+  std::error_code error;
+  for (const std::filesystem::directory_entry &record :
+       std::filesystem::recursive_directory_iterator(
+           directory / ".cache" / "huggingface" / "download", error)) {
+    if (record.path().extension() == ".metadata") {
+      std::ifstream stream(record.path());
+      std::string commit;
+      std::getline(stream, commit);
+      return commit;
+    } else {
+    }
+  }
+  return std::nullopt;
+}
+
 // Where a component pinned as owner/name@revision is, for an entry at its
 // absolute path.
 std::filesystem::path FindComponent(const std::filesystem::path &entry,
@@ -114,6 +135,15 @@ std::filesystem::path FindComponent(const std::filesystem::path &entry,
     }
     const std::filesystem::path sibling = snapshots / name;
     if (std::filesystem::is_directory(sibling)) {
+      // Note (XXXXRT666): a plain directory may hold another revision, which
+      // still loads if its layout is the same.
+      const std::optional<std::string> downloaded = DownloadedRevision(sibling);
+      if (downloaded.has_value() && *downloaded != revision) {
+        std::cerr << "GPT-SoVITS component " << component << " in "
+                  << sibling.string() << " was downloaded at " << *downloaded
+                  << ", not at the pinned " << revision << "\n";
+      } else {
+      }
       return sibling;
     } else {
     }
