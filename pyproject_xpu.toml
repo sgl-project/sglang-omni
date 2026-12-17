@@ -99,6 +99,9 @@ dependencies = [
 
     # --- dots.tts ---
     "dots.tts==0.2.1",
+
+    # --- LLaDA2-Uni ---
+    "torchdiffeq>=0.2.4",     # LLaDA2-Uni image decoder sampling
 ]
 
 [project.optional-dependencies]
