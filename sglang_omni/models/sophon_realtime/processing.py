@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from transformers import PreTrainedTokenizerBase, WhisperFeatureExtractor
+from transformers import WhisperFeatureExtractor
 
 MEL_HOP_SAMPLES = 160
 INPUT_SAMPLE_RATE_HZ = 16000
@@ -102,25 +102,3 @@ class DuplexJevAudioProcessor:
             mel_lengths=mel_lengths,
             token_lengths=[int(tokens) for tokens in token_lengths],
         )
-
-
-def expand_audio_placeholders(
-    tokenizer: PreTrainedTokenizerBase,
-    text: str,
-    clips: list[AudioChunks],
-    audio_token_id: int,
-) -> list[int]:
-    """Token ids of text with each audio placeholder replaced by its clip's audio tokens."""
-    parts = text.split(AUDIO_PLACEHOLDER)
-    if len(parts) != len(clips) + 1:
-        raise ValueError(f"{len(parts) - 1} audio placeholders for {len(clips)} clips")
-    else:
-        pass
-    token_ids: list[int] = []
-    for i, part in enumerate(parts):
-        token_ids.extend(tokenizer(part, add_special_tokens=False)["input_ids"])
-        if i < len(clips):
-            token_ids.extend([audio_token_id] * clips[i].num_tokens)
-        else:
-            pass
-    return token_ids
