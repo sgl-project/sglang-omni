@@ -39,7 +39,7 @@ from sglang_omni.pipeline.sessions import (
 from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.proto.messages import SubmitMessage
+from sglang_omni.proto.messages import CompleteMessage, SubmitMessage
 from sglang_omni.proto.session import (
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
@@ -1718,11 +1718,13 @@ async def close_output_stream(
     [
         pytest.param("stalled_submission", id="submission-deadline"),
         pytest.param("waiting_for_ack", id="shutdown-withheld-ack"),
+        pytest.param("acknowledged", id="shutdown-successful-ack"),
     ],
 )
 async def test_reply_admission_sender_deadline_and_shutdown_cleanup(
     monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
+    """Closing as TTS acknowledges a hold must release the session on Python 3.11."""
     coordinator = Coordinator("inproc://complete", "inproc://abort", "speaker")
     control_plane = RecordingCoordinatorControlPlane()
     coordinator.control_plane = control_plane
@@ -1753,7 +1755,6 @@ async def test_reply_admission_sender_deadline_and_shutdown_cleanup(
     )
     graph.reply_admission_queue = asyncio.Queue()
     graph.reply_admission_queue.put_nowait(control_chunk(YIELD_OUTPUT, turn=1))
-    graph.reply_admission_queue.put_nowait(control_chunk(RESUME_OUTPUT, turn=1))
     session = coordinator.sessions[graph.nodes["speaker"].id]
     if scenario == "stalled_submission":
         session.limits = SessionLimits(operation_timeout_s=0.01)
@@ -1770,6 +1771,18 @@ async def test_reply_admission_sender_deadline_and_shutdown_cleanup(
     admission_request_id = message.request_id
     admission_future = coordinator.completion_futures[admission_request_id]
 
+    if scenario == "acknowledged":
+        await coordinator.handle_completion(
+            CompleteMessage(
+                request_id=admission_request_id,
+                from_stage="speaker",
+                success=True,
+                result={"applied": True},
+            )
+        )
+    else:
+        graph.reply_admission_queue.put_nowait(control_chunk(RESUME_OUTPUT, turn=1))
+
     if scenario == "stalled_submission":
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(admission_task, OUTPUT_TIMEOUT_S)
@@ -1779,10 +1792,14 @@ async def test_reply_admission_sender_deadline_and_shutdown_cleanup(
     await asyncio.wait_for(coordinator.close_graph(graph), OUTPUT_TIMEOUT_S)
     assert admission_cancelled.is_set() is (scenario == "stalled_submission")
     assert isinstance(graph.error, TimeoutError) is (scenario == "stalled_submission")
-    assert admission_task.cancelled() is (scenario == "waiting_for_ack")
+    if scenario == "acknowledged":
+        assert admission_future.result() == {"applied": True}
+        assert graph.error is None
+    else:
+        assert admission_task.cancelled() is (scenario == "waiting_for_ack")
+        assert admission_future.cancelled()
     assert graph.reply_admission_queue.empty()
     assert admission_task not in graph.tasks
-    assert admission_future.cancelled()
     assert admission_request_id not in coordinator.requests
     assert admission_request_id not in coordinator.completion_futures
     assert coordinator.sessions == {}

@@ -780,7 +780,7 @@ class SessionGraphRunner(CoordinatorSessions):
         identity = graph.nodes[target]
         session = self.get_session(identity)
         (owner,) = session.stages
-        while True:
+        while not graph.is_closing:
             event = await admission_queue.get()
             loop = asyncio.get_running_loop()
             deadline = loop.time() + session.limits.operation_timeout_s

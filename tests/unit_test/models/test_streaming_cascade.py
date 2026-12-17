@@ -2033,12 +2033,12 @@ async def test_openai_speech_fence_waits_for_canonical_interrupt(
             assert tts.replies.is_running(1)
             assert spoken == []
             await tts.control(interrupt)
-        await tts.apply_reply_admission(interrupt)
         await tts.apply_reply_admission(control_chunk(YIELD_OUTPUT, turn=1))
         await tts.apply_reply_admission(resume)
         assert not tts.replies.is_running(1)
         assert tts.reply_admission_blocked(1)
         assert spoken == []
+        await tts.apply_reply_admission(interrupt)
 
         tentative_tts_events.first_release.set()
         await feed.put(control_chunk(TURN_DONE, turn=1))
@@ -2924,6 +2924,17 @@ def load_recovery_profile(tmp_path: Path, data: dict) -> StreamingCascadePipelin
     path = tmp_path / "launch.yaml"
     path.write_text(yaml.safe_dump(data))
     return ConfigManager.from_file(str(path)).config
+
+
+def test_tentative_recovery_skips_admission_with_two_speech_targets(
+    tmp_path: Path,
+) -> None:
+    profile = recovery_profile_data()
+    profile["session_nodes"]["tts2"] = profile["session_nodes"]["tts"]
+    profile["session_publish"]["tts2"] = [PCM_F32]
+    graph = load_recovery_profile(tmp_path, profile).session_graph()
+    assert graph.tentative_barge_in_sources is not None
+    assert graph.tentative_barge_in_sources.reply_admission_target is None
 
 
 @pytest.mark.parametrize(
