@@ -22,6 +22,7 @@ from sglang.srt.managers.schedule_batch import (
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
+from sglang_omni.models.qwen3_omni.request_builders import resolve_seed
 from sglang_omni.models.sophon_realtime.processing import (
     AUDIO_PLACEHOLDER,
     INPUT_SAMPLE_RATE_HZ,
@@ -277,17 +278,24 @@ class SophonThinkerRequestBuilder:
             mm_inputs.audio_token_id = self.audio_token_id
         else:
             mm_inputs = None
-        temperature = (
-            0.0 if is_turn_question else float(params.get("temperature") or 0.0)
-        )
+        # A turn question is read greedily from its first token and a said text is forced, so only a free reply takes the sampling options.
+        is_free_reply = not is_turn_question and forced_token_ids is None
+        temperature = float(params.get("temperature") or 0.0) if is_free_reply else 0.0
         sampling = SamplingParams(
             max_new_tokens=max_new_tokens,
             temperature=temperature,
-            top_p=1.0 if is_turn_question else float(params.get("top_p") or 1.0),
-            stop_token_ids=self.stop_token_ids,
+            top_p=float(params.get("top_p") or 1.0) if is_free_reply else 1.0,
+            top_k=int(params.get("top_k") or -1) if is_free_reply else -1,
             repetition_penalty=float(params.get("repetition_penalty", 1.0)),
+            stop=params.get("stop") if is_free_reply else None,
+            stop_token_ids=[
+                *self.stop_token_ids,
+                *(params.get("stop_token_ids") or [] if is_free_reply else []),
+            ],
+            sampling_seed=resolve_seed(params) if is_free_reply else None,
         )
-        sampling.normalize(tokenizer=None)
+        sampling.normalize(self.tokenizer)
+        sampling.verify(len(self.tokenizer))
         scheduler_request = Req(
             rid=payload.request_id,
             origin_input_text="",
@@ -299,6 +307,7 @@ class SophonThinkerRequestBuilder:
                 None if prompt.is_conversation or not fingerprints else fingerprints[0]
             ),
         )
+        scheduler_request.tokenizer = self.tokenizer
         scheduler_request.multimodal_inputs = mm_inputs
         return SophonThinkerRequestData(
             input_ids=torch.tensor(input_ids, dtype=torch.long),
@@ -366,9 +375,9 @@ class SophonThinkerResultAdapter:
 
     def stream_builder(self) -> StreamOutputBuilder[SophonThinkerRequestData]:
         if self.speech_pipeline:
-            return token_stream_builder
+            builder = token_stream_builder
         else:
-            return make_token_text_stream_output_builder(
+            builder = make_token_text_stream_output_builder(
                 decode_fn=self.decode,
                 build_message_data=lambda text: {
                     "text": text,
@@ -384,6 +393,17 @@ class SophonThinkerResultAdapter:
                 eos_token_id=None,
                 allow_terminal_flush=True,
             )
+
+        def build(
+            request_id: str, request: SophonThinkerRequestData, output: OutgoingMessage
+        ) -> list[OutgoingMessage]:
+            # A turn question answers with its result's JSON (letter and probs), not a streamed letter.
+            if request.is_turn_question:
+                return []
+            else:
+                return builder(request_id, request, output)
+
+        return build
 
 
 def token_stream_builder(
@@ -407,9 +427,9 @@ def token_stream_builder(
 
 
 def build_decode_result(payload: StagePayload, is_streaming: bool) -> dict[str, object]:
-    """The thinker's result, without its text when that text already went out as a stream."""
+    """The thinker's result, without its text when that text already went out as a stream; a turn question's never does."""
     result = dict(payload.data or {})
-    if is_streaming:
+    if is_streaming and "option_order" not in result:
         result.pop("text", None)
     else:
         pass

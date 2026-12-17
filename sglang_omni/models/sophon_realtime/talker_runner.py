@@ -44,10 +44,10 @@ class SophonFlashTalkerModelRunner(Qwen3TTSModelRunner):
             )
             if not data.thinker_chunks_done:
                 # Running out of text is not the end of the reply while the thinker writes.
-                logits[row_index, codec_eos] = float("-inf")
+                logits[row_index, codec_eos : codec_eos + 1] = float("-inf")
             elif data.force_eos or len(data.output_codes) > max_frames:
                 data.force_eos = True
                 logits[row_index] = float("-inf")
-                logits[row_index, codec_eos] = 0.0
+                logits[row_index, codec_eos : codec_eos + 1] = 0.0
             else:
                 pass

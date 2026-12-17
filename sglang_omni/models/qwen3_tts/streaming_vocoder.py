@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal, Mapping, TypedDict, TypeVar, overload
 import numpy as np
 import torch
 
+from sglang_omni.models.qwen3_omni.payload_types import NO_SPEECH
 from sglang_omni.models.qwen3_tts.codec_state_arena import (
     CodecStateStats,
     Qwen3TTSCodecStateArena,
@@ -4004,6 +4005,20 @@ class Qwen3TTSStreamingVocoderScheduler(
         return (await self.vocode_payloads([payload]))[0]
 
     async def vocode_payloads(self, payloads: list[StagePayload]) -> list[StagePayload]:
+        if any(NO_SPEECH in payload.data for payload in payloads):
+            # note (BKtensor): a talker that completed without generating (a reply with nothing to speak) sent no codes; it gets empty audio and the rest of the batch is vocoded.
+            spoken = [payload for payload in payloads if NO_SPEECH not in payload.data]
+            vocoded = iter(await self.vocode_payloads(spoken) if spoken else [])
+            return [
+                (
+                    self.store_no_speech_result(payload)
+                    if NO_SPEECH in payload.data
+                    else next(vocoded)
+                )
+                for payload in payloads
+            ]
+        else:
+            pass
         states = [Qwen3TTSState.from_dict(payload.data) for payload in payloads]
         codes = []
         for state in states:
@@ -4102,6 +4117,17 @@ class Qwen3TTSStreamingVocoderScheduler(
             self.store_vocoder_result(payload, state, wav, sample_rate)
             for payload, state, wav in zip(payloads, states, wavs)
         ]
+
+    def store_no_speech_result(self, payload: StagePayload) -> StagePayload:
+        payload.data = dict(
+            audio_waveform_payload(
+                np.zeros(0, dtype=np.float32),
+                sample_rate=self.sample_rate,
+                modality="audio",
+                source_hint="Qwen3-TTS",
+            )
+        )
+        return payload
 
     def store_vocoder_result(
         self,

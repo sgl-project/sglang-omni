@@ -31,13 +31,16 @@ class CharacterTokenizer:
     def decode(self, token_ids: list[int], skip_special_tokens: bool) -> str:
         return "".join(chr(token_id) for token_id in token_ids)
 
-    def __call__(self, text: str, add_special_tokens: bool) -> "CharacterTokens":
+    def __call__(
+        self, text: str, add_special_tokens: bool, return_offsets_mapping: bool
+    ) -> "CharacterTokens":
         return CharacterTokens([ord(character) for character in text])
 
 
 class CharacterTokens:
     def __init__(self, input_ids: list[int]) -> None:
         self.input_ids = input_ids
+        self.offset_mapping = [(index, index + 1) for index in range(len(input_ids))]
 
 
 @pytest.mark.parametrize("reply", REPLIES)
