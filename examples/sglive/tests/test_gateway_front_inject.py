@@ -67,7 +67,9 @@ async def test_gateway_injects_done_and_confirm_when_front_supports_it() -> None
     assert "First paragraph." in front.sent[0]["item"]["content"][0]["text"]
     assert broadcasts[-1]["spoken_by_front"] is True
 
-    confirm_task = asyncio.create_task(gw.ask_confirm({"action": "click", "target": "Submit"}))
+    confirm_task = asyncio.create_task(
+        gw.ask_confirm({"action": "click", "target": "Submit"})
+    )
     await asyncio.sleep(0)
     assert len(front.sent) == 2
     assert front.sent[1]["type"] == "conversation.item.create"

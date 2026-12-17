@@ -11,8 +11,8 @@ from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexPipelineCon
 from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
 from sglang_omni.models.minicpm_o.session_adapters import (
     MAX_CALL_OUTPUT_CHARS,
-    MiniCPMOThinkerSessionAdapter,
     RealtimeAdapter,
+    ThinkerAdapter,
     build_realtime_deployment,
     sanitize_protocol_text,
 )
@@ -72,8 +72,10 @@ def make_special(with_delegate: bool) -> MiniCPMOSpecialTokenIds:
     )
 
 
-def make_thinker_adapter(with_delegate: bool) -> tuple[MiniCPMOThinkerSessionAdapter, MiniCPMOThinkerSessionState]:
-    adapter = object.__new__(MiniCPMOThinkerSessionAdapter)
+def make_thinker_adapter(
+    with_delegate: bool,
+) -> tuple[ThinkerAdapter, MiniCPMOThinkerSessionState]:
+    adapter = object.__new__(ThinkerAdapter)
     adapter.tokenizer = FakeTokenizer()
     adapter.special = make_special(with_delegate)
     state = MagicMock(spec=MiniCPMOThinkerSessionState)
@@ -83,7 +85,9 @@ def make_thinker_adapter(with_delegate: bool) -> tuple[MiniCPMOThinkerSessionAda
     return adapter, state
 
 
-def test_build_realtime_deployment_advertises_injection_and_instruction_updates() -> None:
+def test_build_realtime_deployment_advertises_injection_and_instruction_updates() -> (
+    None
+):
     config = MiniCPMODuplexPipelineConfig(model_path="openbmb/MiniCPM-o-4_5")
     deployment = build_realtime_deployment(MagicMock(), config)
     assert deployment.capabilities.supports_instruction_updates is True
