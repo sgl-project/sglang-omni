@@ -109,6 +109,25 @@ func TestTasksUndoOwnership(t *testing.T) {
 			if want && (len(item.undo.files) != 1 || item.undo.files[0].target.Path != "mine.txt") {
 				t.Fatal("wrong restore target")
 			}
+			if kind == "shell" {
+				other := send(t, a, tt, "Check the same folder")
+				finish := holdTaskPosts(a)
+				answer(a, other, "Checked.")
+				if !other.atRest() || other.before == nil {
+					t.Fatal("expected a final folder scan in progress")
+				}
+				choice := item.undo.files[0]
+				a.undoTaskFile(item.id, choice)
+				finish()
+				path := filepath.Join(dir, "mine.txt")
+				if _, err := os.Stat(path); err != nil || item.undo.message == "" || len(item.undo.files) != 1 {
+					t.Fatal("undo ran during the other task's final scan")
+				}
+				a.undoTaskFile(item.id, choice)
+				if _, err := os.Stat(path); !os.IsNotExist(err) || len(item.undo.files) != 0 {
+					t.Fatal("undo did not resume after the scan")
+				}
+			}
 		})
 	}
 }

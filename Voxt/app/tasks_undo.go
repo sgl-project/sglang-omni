@@ -44,7 +44,7 @@ func (a *app) undoTaskFile(id string, file undoFileViewState) {
 		return
 	}
 	for _, other := range a.tasks.items {
-		if !other.atRest() || other.services != nil && len(other.services.list) > 0 {
+		if !other.atRest() || other.before != nil || other.services != nil && len(other.services.list) > 0 {
 			item.undo.message = i18n.T("Wait for running tasks to finish and stop their background services before undoing changes.")
 			return
 		}

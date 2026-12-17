@@ -1,6 +1,7 @@
 {
   "New task": "新建任务",
   "Review new task": "查看新任务草稿",
+  "The task was deleted. Its unsent draft was cleared.": "任务已删除，未发送的草稿已清空。",
   "The task was deleted. Your speech was not added.": "任务已删除，本次语音未添加。",
   "Record": "录音",
   "Resume task": "继续执行",

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 // know keeps the names of the conversations snap tells of: the task's own,
@@ -27,14 +28,13 @@ func (item *taskItem) know(snap harness.Snapshot) {
 // atRest: item can go. One at work, or with words on their way, cannot.
 func (item *taskItem) atRest() bool { return !item.sending && !item.snap.State.Busy() }
 
-// forgetTasks deletes every task at rest and returns how many; the caller
-// saves the list.
+// Bulk deletion leaves parked drafts available for review.
 // A clear must supersede a pending read even if there is nothing on screen.
 func (a *app) forgetTasks() int {
 	a.discardUnreadTasks()
 	n := 0
 	for _, item := range slices.Clone(a.tasks.items) {
-		if item.atRest() {
+		if item.atRest() && item.waitingDraft == nil {
 			a.forgetTask(item)
 			n++
 		}
@@ -80,7 +80,11 @@ func (a *app) forgetTask(item *taskItem) {
 	a.panelDrop(item.id)
 	a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
 	if a.tasks.to == item.id {
-		a.tasks.to = ""
+		a.tasks.to, a.tasks.problem = "", nil
+		if a.tasksUI.draft != "" {
+			a.showNotice(sessionNotice{text: i18n.T("The task was deleted. Its unsent draft was cleared."), warn: true})
+		}
+		a.showTaskDraft(waitingTaskDraft{})
 	}
 	a.tasks.forgets.Add(1) // closeTasks waits for it
 	a.async(func() { defer a.tasks.forgets.Done(); forget() })

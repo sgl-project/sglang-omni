@@ -55,8 +55,10 @@ func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field
 		return true
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
-	if a.tasks.to == "" && (draft == "" || draft == a.tasks.sendingDraft) {
-		if item.waitingDraft != nil && draft == "" {
+	// During a send, keep adding to the parked draft instead of opening a second copy.
+	canFollowSend := draft == a.tasks.sendingDraft && item.waitingDraft == nil
+	if a.tasks.to == "" && (draft == "" || canFollowSend) {
+		if item.waitingDraft != nil {
 			a.showTaskDraft(*item.waitingDraft)
 			a.tasks.to, item.waitingDraft = to, nil
 		}

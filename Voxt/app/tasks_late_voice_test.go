@@ -175,3 +175,70 @@ func TestTaskSpeechAfterRemoval(t *testing.T) {
 		t.Fatal("missing warning for speech after removal")
 	}
 }
+
+func TestTaskDeleteFollowUp(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	item := send(t, a, tt, "first")
+	answer(a, item, "done")
+	a.prefs.Features.TaskDir = t.TempDir()
+	a.talkToTask(item.id)
+	a.taskSpoken("edit this", "private selection", panelNotes, "original", item.id)
+	a.tasksUI.draft = "typed follow-up"
+	a.notice = nil
+	a.removeTask(item.id)
+	a.sendTask()
+	if a.task(item.id) != nil || len(*runs) != 1 || len(a.tasks.items) != 0 {
+		t.Fatal("the deleted task's follow-up ran as a new task")
+	}
+	if a.tasks.to != "" || a.currentTaskDraft() != (waitingTaskDraft{}) || a.notice == nil || !a.notice.warn {
+		t.Fatal("deletion must clear the follow-up and its context with a warning")
+	}
+	next := send(t, a, tt, "new request")
+	if next.dir != a.tasksDir() || next.run.(*fakeTask).said[0].context != "" {
+		t.Fatal("the next task inherited the deleted task's destination or selection")
+	}
+}
+
+func TestTasksClearWithParkedDraft(t *testing.T) {
+	a, tt, _ := newTasksApp(t)
+	first := send(t, a, tt, "first")
+	answer(a, first, "done")
+	second := send(t, a, tt, "second")
+	answer(a, second, "done")
+	a.talkToTask(first.id)
+	a.tasksUI.draft = "keep this follow-up"
+	a.talkToTask(second.id)
+	a.clearHistory()
+	a.talkToTask(first.id)
+	if a.task(first.id) != first || a.task(second.id) != nil || a.tasksUI.draft != "keep this follow-up" {
+		t.Fatal("clearing history lost a parked draft or kept a task without one")
+	}
+}
+
+func TestTaskLateSpeechDuringNewSend(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	prior := send(t, a, tt, "prior")
+	a.talkToTask(prior.id)
+	a.taskSpoken("first part", "prior selection", panelNotes, "old", prior.id)
+	a.newPanelTask()
+	a.tasksUI.draft = "separate request"
+	finish := holdTaskPosts(a)
+	a.sendTask()
+	if !a.tasks.sending || prior.waitingDraft == nil {
+		t.Fatal("expected a parked draft and a pending send")
+	}
+	a.taskSpoken("second part", "", panelNotes, "latest", prior.id)
+	finish()
+	next := a.tasks.items[0]
+	a.talkToTask(next.id)
+	a.talkToTask(prior.id)
+	const want = "first part\nsecond part"
+	if a.tasksUI.draft != want || a.tasks.field != "latest" || a.tasks.selection.Text != "prior selection" {
+		t.Fatalf("recovered draft: %+v", a.currentTaskDraft())
+	}
+	a.sendTask()
+	first, second := prior.run.(*fakeTask).said, next.run.(*fakeTask).said
+	if len(*runs) != 2 || len(first) != 2 || first[1].words != want || len(second) != 1 || second[0].words != "separate request" {
+		t.Fatal("the follow-up must go to its own task exactly once")
+	}
+}
