@@ -93,8 +93,9 @@ public:
   // sequence's block in one draft pass and verifying them in one target pass.
   // commit(index, token_id) takes each sequence's tokens and returns true once
   // that sequence is done, at its max_new_tokens tokens at the latest;
-  // on_finished(index, statistics) follows its last round. Neither guesses
-  // nor the adaptive backoff apply.
+  // on_finished(index, statistics) follows its last round, and the
+  // sequence's caches are released after it returns. Neither guesses nor the
+  // adaptive backoff apply.
   void DecodeGreedyBatch(
       const Qwen3Decoder &target, std::vector<DraftSequence> &sequences,
       const std::function<bool(size_t, int)> &commit,

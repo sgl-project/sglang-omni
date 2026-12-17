@@ -384,11 +384,18 @@ void DFlashDraft::DecodeGreedyBatch(
   for (const DraftSequence &sequence : sequences) {
     entry_offsets.push_back(sequence.target.caches[0].offset());
   }
+  // Nothing reads a finished sequence's caches again, so they go at once
+  // rather than when the whole batch ends.
+  const auto finish = [&](size_t i) {
+    on_finished(i, statistics[i]);
+    sequences[i].target.caches.clear();
+    sequences[i].draft_caches.clear();
+  };
   // The indices of the sequences still decoding.
   std::vector<size_t> active;
   for (size_t i = 0; i < sequences.size(); ++i) {
     if (commit(i, anchor_ids[i])) {
-      on_finished(i, statistics[i]);
+      finish(i);
     } else {
       active.push_back(i);
     }
@@ -435,6 +442,7 @@ void DFlashDraft::DecodeGreedyBatch(
     mx::eval({proposed_ids, predictions});
     std::vector<int> row_starts;
     std::vector<int> context_token_counts;
+    std::vector<std::vector<KVCache> *> context_caches;
     std::vector<size_t> still_active;
     int row_start = 0;
     for (int row = 0; row < row_count; ++row) {
@@ -454,20 +462,23 @@ void DFlashDraft::DecodeGreedyBatch(
       for (KVCache &cache : sequences[i].target.caches) {
         cache.Trim(verify_count - 1 - block.accepted_count);
       }
-      row_starts.push_back(row_start);
-      context_token_counts.push_back(block.accepted_count + 1);
-      row_start += verify_count;
       if (block.finished) {
-        on_finished(i, statistics[i]);
+        finish(i);
       } else {
+        row_starts.push_back(row_start);
+        context_token_counts.push_back(block.accepted_count + 1);
+        context_caches.push_back(&sequences[i].draft_caches);
         still_active.push_back(i);
       }
+      row_start += verify_count;
     }
-    // Finished rows take their context too, so every row's draft caches cover
-    // the positions its target caches do, as Decode leaves them.
+    if (still_active.empty()) {
+      break;
+    } else {
+    }
     AppendContext(aux_hidden_states, row_starts, context_token_counts,
-                  row_draft_caches);
-    for (const size_t i : active) {
+                  context_caches);
+    for (const size_t i : still_active) {
       CheckAlignment(sequences[i].target.caches, sequences[i].draft_caches,
                      entry_offsets[i] + committed_token_counts[i] - 1);
     }

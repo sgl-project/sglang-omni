@@ -880,8 +880,36 @@ struct BatchRowCase {
   int stop_token_count;
 };
 
+// Requires every layer of actual to hold the first positions of expected's, all
+// of them when is_whole.
+void RequireCachePrefix(const std::vector<omni_common::KVCache> &actual,
+                        const std::vector<omni_common::KVCache> &expected,
+                        bool is_whole, const std::string &label) {
+  Require(actual.size() == expected.size(), label + ": cache count differs");
+  for (size_t layer = 0; layer < actual.size(); ++layer) {
+    const std::string layer_label = label + " layer " + std::to_string(layer);
+    const int length = actual[layer].offset();
+    Require(is_whole ? length == expected[layer].offset()
+                     : length <= expected[layer].offset(),
+            layer_label + ": holds " + std::to_string(length) + " of " +
+                std::to_string(expected[layer].offset()) + " positions");
+    const auto first = [&](const mx::array &heads) {
+      return mx::slice(
+          heads, {0, 0, 0, 0},
+          {heads.shape(0), heads.shape(1), length, heads.shape(3)});
+    };
+    const auto [actual_keys, actual_values] = actual[layer].Filled();
+    const auto [expected_keys, expected_values] = expected[layer].Filled();
+    RequireClose(actual_keys, first(expected_keys), 1e-4f,
+                 layer_label + " keys");
+    RequireClose(actual_values, first(expected_values), 1e-4f,
+                 layer_label + " values");
+  }
+}
+
 // Each row of DecodeGreedyBatch commits the tokens, reports the statistics and
-// leaves the caches that Decode gives the same sequence alone.
+// finishes with the target caches Decode leaves for the same sequence, and the
+// first positions of its draft caches, which then go.
 void RequireBatchMatchesSerial(const TargetModel &model,
                                const omni_common::DFlashDraft &draft,
                                const std::vector<BatchRowCase> &cases,
@@ -890,7 +918,8 @@ void RequireBatchMatchesSerial(const TargetModel &model,
   std::vector<mx::array> embeddings;
   std::vector<std::vector<int>> serial_tokens(cases.size());
   std::vector<omni_common::DraftStatistics> serial_statistics;
-  std::vector<int> serial_offsets;
+  std::vector<std::vector<omni_common::KVCache>> serial_caches;
+  std::vector<std::vector<omni_common::KVCache>> serial_draft_caches;
   std::vector<omni_common::DraftSequence> sequences;
   for (size_t i = 0; i < cases.size(); ++i) {
     embeddings.push_back(PromptEmbeddings(model.decoder, cases[i].prompt_ids));
@@ -904,7 +933,11 @@ void RequireBatchMatchesSerial(const TargetModel &model,
                  cases[i].stop_token_count;
         },
         cancel, caches, draft_caches));
-    serial_offsets.push_back(caches[0].offset());
+    VerifyCaches(model.decoder, draft, embeddings[i], serial_tokens[i], caches,
+                 draft_caches, caches[0].offset(),
+                 std::string(label) + " serial row " + std::to_string(i));
+    serial_caches.push_back(std::move(caches));
+    serial_draft_caches.push_back(std::move(draft_caches));
 
     auto batch_caches = model.decoder.NewCaches();
     auto batch_draft_caches = draft.NewCaches();
@@ -930,9 +963,15 @@ void RequireBatchMatchesSerial(const TargetModel &model,
                cases[i].stop_token_count;
       },
       [&](size_t i, const omni_common::DraftStatistics &statistics) {
+        const std::string row_label =
+            std::string(label) + " row " + std::to_string(i);
         Require(!batch_statistics[i].has_value(),
-                std::string(label) + ": a row finished twice");
+                row_label + ": finished twice");
         batch_statistics[i] = statistics;
+        RequireCachePrefix(sequences[i].target.caches, serial_caches[i], true,
+                           row_label + " target");
+        RequireCachePrefix(sequences[i].draft_caches, serial_draft_caches[i],
+                           false, row_label + " draft");
       });
 
   for (size_t i = 0; i < cases.size(); ++i) {
@@ -947,9 +986,9 @@ void RequireBatchMatchesSerial(const TargetModel &model,
                 batch_statistics[i]->accepted_token_count ==
                     serial_statistics[i].accepted_token_count,
             row_label + ": statistics differ from Decode's");
-    VerifyCaches(model.decoder, draft, embeddings[i], batch_tokens[i],
-                 sequences[i].target.caches, sequences[i].draft_caches,
-                 serial_offsets[i], row_label);
+    Require(sequences[i].target.caches.empty() &&
+                sequences[i].draft_caches.empty(),
+            row_label + ": caches kept after the row finished");
   }
 }
 
