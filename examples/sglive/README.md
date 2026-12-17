@@ -23,6 +23,9 @@ Model services (one GPU box; ports are loopback only):
 WORK_DIR=/path/to/work bash scripts/serve_models.sh   # MiniCPM-o :28900, Qwen3-ASR :28902, Qwen3.8-27B :28903
 ```
 
+The script runs with `HF_HUB_OFFLINE=1`, so download every model into `$WORK_DIR/hf` first, including the ASR draft
+model `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` that Qwen3-ASR loads on CUDA.
+
 Gateway and client, from this folder, on the machine whose screen should be operated:
 
 ```bash
@@ -84,9 +87,23 @@ To run checks without model services, install `pytest` and run `python -m pytest
 * **Executor** (`gateway/executor.py`): screenshot → a few action lines per call, each run as soon as it is complete.
   Card games with number keys get a whole turn per call.
 * **Emergency stop**: the STOP button, Esc, a physical key or click on the desktop, or saying "停" / "等等" / "stop".
-* **Confirmation** pauses actions recognized as send, submit, delete or pay. The browser mode also accepts a button click.
+* **Confirmation** pauses actions recognized as send, submit, delete or pay, and in browser mode Enter in a form that posts. Only a
+  plain yes ("确认", "yes") approves; any other reply declines and is not taken as a new request. The browser mode also
+  accepts a button click.
 * **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `DESKTOP=1`
   operates your real desktop; run it on a machine and account you are willing to hand over.
+
+## Known limitations
+
+* The gateway's VAD advances on incoming audio. The web client streams continuously; a client that stops sending in
+  the middle of a sound leaves the executor paused until audio resumes.
+* Natural pauses longer than 0.6 s split one spoken request into several tasks, each replacing the last.
+* Rare names are often misheard (for example "SGLang"); `VOCABULARY` helps the executor fix them only when it can
+  recognize the mangled form.
+* The MiniCPM-o front does not know what the executor did (see gap 2 in [docs/GAPS.md](docs/GAPS.md)), so its words
+  can contradict the actions, and frames can hit `buffer_overflow` at the default frame period.
+* The executor's final answer is the model's claim and can disagree with the page.
+* If the isolated browser page is closed, restart the gateway.
 
 ## Results, gaps
 

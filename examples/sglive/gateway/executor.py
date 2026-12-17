@@ -38,6 +38,8 @@ VIEWPORT = {"width": 1280, "height": 800}
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "25"))
 # Debugging aid: every screenshot and the actions taken on it are written here.
 DUMP_DIR = os.environ.get("DUMP_DIR")
+if DUMP_DIR:
+    Path(DUMP_DIR).mkdir(parents=True, exist_ok=True)
 DUMP_COUNTER = itertools.count(1)
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
@@ -314,7 +316,7 @@ def parse_action(line: str) -> dict:
                 "append": "text",
                 "key": "key",
                 "done": "answer",
-            }[kind]: rest,
+            }[kind]: (rest.rstrip(".。") if kind == "key" else rest),
         }
     elif kind in ("enter", "ignore", "wait"):
         return {"action": kind}
@@ -661,7 +663,12 @@ class Executor:
                 [x, y],
             )
             return bool(RISKY.search(label))
-        elif action["action"] == "enter":
+        elif action["action"] == "enter" or str(
+            action.get("key", "")
+        ).strip().lower() in (
+            "enter",
+            "return",
+        ):
             # Enter in a form field submits the form.
             return await self.page.evaluate(
                 "()=>{const f=document.activeElement&&document.activeElement.form;return !!f&&f.method.toLowerCase()==='post'}"
@@ -718,7 +725,7 @@ class Executor:
             await self.page.mouse.dblclick(*self.pixel(action))
         elif kind == "type":
             if not DESKTOP:
-                await self.page.keyboard.press("Control+a")
+                await self.page.keyboard.press("ControlOrMeta+a")
             await self.page.keyboard.type(action["text"])
         elif kind == "append":
             await self.page.keyboard.press("Control+End")
@@ -729,9 +736,11 @@ class Executor:
             # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
             x, y = self.pixel(action)
             handle = await self.page.evaluate_handle(
-                "([x,y])=>document.elementFromPoint(x,y).closest('select')", [x, y]
+                "([x,y])=>document.elementFromPoint(x,y)?.closest('select')", [x, y]
             )
             select = handle.as_element()
+            if select is None:
+                raise PlaywrightError(f"no dropdown at {action['x']} {action['y']}")
             labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
