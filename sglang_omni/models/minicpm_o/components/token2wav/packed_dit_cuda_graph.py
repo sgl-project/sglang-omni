@@ -16,6 +16,12 @@ from sglang_omni.models.minicpm_o.components.token2wav.fixed_packed import (
     FixedPackedLayout,
     build_fixed_packed_layout,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import (
+    DeviceGraphPool,
+    ReplayableGraph,
+    batch_capture,
+)
 
 # note (wirybeaver): SeedTTS EN packed batches stay below 784 mel frames; longer runs use eager.
 PACKED_DIT_GRAPH_MAX_SEQUENCE_LENGTH = 1024
@@ -46,7 +52,7 @@ class PackedDiTWorkspace:
 
 @dataclass(kw_only=True)
 class CapturedPackedDiTGraph:
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     inputs: tuple[torch.Tensor, ...]
     output: torch.Tensor
     workspace: PackedDiTWorkspace
@@ -73,7 +79,7 @@ class PackedDiTCudaGraphRunner:
         self.minimum_free_bytes: int = int(minimum_free_gibibytes * 1024**3)
         self.graphs: dict[tuple[int, int], CapturedPackedDiTGraph] = {}
         self.workspaces: dict[int, PackedDiTWorkspace] = {}
-        self.pool: tuple[int, int] | None = None
+        self.pool: DeviceGraphPool | None = None
         self.lock: Lock = Lock()
         self.graph_replays: int = 0
         self.graph_misses: int = 0
@@ -97,24 +103,36 @@ class PackedDiTCudaGraphRunner:
             )
         else:
             pass
-        current_stream = torch.cuda.current_stream(self.device)
-        stream = torch.cuda.Stream(device=self.device)
-        stream.wait_stream(current_stream)
+        backend = current_platform.get_device_graph_backend(self.device)
+        if backend is None:
+            return
+        else:
+            pass
+        mem_get_info = (
+            getattr(torch.get_device_module(self.device), "mem_get_info", None)
+            if self.device.type != "cpu"
+            else None
+        )
         graphs: dict[tuple[int, int], CapturedPackedDiTGraph] = {}
-        with torch.cuda.device(self.device), torch.cuda.stream(stream):
-            self.pool = torch.cuda.graph_pool_handle()
+        with batch_capture(
+            backend, device=self.device, thread_local_errors=True
+        ) as capture_batch:
+            self.pool = capture_batch.pool
             self.workspaces = {}
             for batch_size, packed_capacity in sorted(
                 shapes, key=lambda shape: shape[1], reverse=True
             ):
-                free_bytes, _ = torch.cuda.mem_get_info(self.device)
-                if free_bytes < self.minimum_free_bytes:
-                    logger.warning(
-                        f"MiniCPM-o packed DiT graph skipped batch={batch_size} "
-                        f"capacity={packed_capacity}: free VRAM {free_bytes / 1024**3:.1f} GB "
-                        f"is below {self.minimum_free_bytes / 1024**3:.1f} GB headroom"
-                    )
-                    continue
+                if mem_get_info is not None:
+                    free_bytes, _ = mem_get_info(self.device)
+                    if free_bytes < self.minimum_free_bytes:
+                        logger.warning(
+                            f"MiniCPM-o packed DiT graph skipped batch={batch_size} "
+                            f"capacity={packed_capacity}: free VRAM {free_bytes / 1024**3:.1f} GB "
+                            f"is below {self.minimum_free_bytes / 1024**3:.1f} GB headroom"
+                        )
+                        continue
+                    else:
+                        pass
                 else:
                     pass
                 try:
@@ -174,7 +192,7 @@ class PackedDiTCudaGraphRunner:
                         f"batch={batch_size} capacity={packed_capacity}: {exc}; using eager"
                     )
                     continue
-                with torch.autocast("cuda", dtype=torch.bfloat16):
+                with torch.autocast(self.device.type, dtype=torch.bfloat16):
                     maximum_sequence_length = min(
                         packed_capacity, PACKED_DIT_GRAPH_MAX_SEQUENCE_LENGTH
                     )
@@ -199,7 +217,7 @@ class PackedDiTCudaGraphRunner:
                         )
 
                     try:
-                        for _ in range(3):
+                        for _ in range(capture_batch.warmup_iters()):
                             run_packed_blocks()
                     except torch.cuda.OutOfMemoryError as exc:
                         logger.warning(
@@ -207,13 +225,7 @@ class PackedDiTCudaGraphRunner:
                         )
                         continue
                     try:
-                        graph = torch.cuda.CUDAGraph()
-                        with torch.cuda.graph(
-                            cuda_graph=graph,
-                            pool=self.pool,
-                            stream=stream,
-                            capture_error_mode="thread_local",
-                        ):
+                        with capture_batch.capture() as graph:
                             run_packed_blocks()
                     except TorchDynamoException:
                         raise
@@ -229,7 +241,6 @@ class PackedDiTCudaGraphRunner:
                     output=output,
                     workspace=workspace,
                 )
-        current_stream.wait_stream(stream)
         self.graphs = graphs
         logger.info(f"Captured {len(graphs)} MiniCPM-o packed DiT CUDA graph shapes")
 

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,6 +23,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
     PACKED_DIT_GRAPH_MAX_SEQUENCE_LENGTH,
     PackedDiTCudaGraphRunner,
 )
+from sglang_omni.platforms import current_platform
 
 
 def packed_runner(dit: DiT, device: torch.device) -> PackedDiTCudaGraphRunner:
@@ -82,19 +83,36 @@ def test_capture_rejects_capacity_beyond_workspace_before_cuda(
 
 
 @pytest.fixture
-def cpu_capture_runner(monkeypatch: pytest.MonkeyPatch) -> PackedDiTCudaGraphRunner:
+def cpu_capture_backend() -> MagicMock:
+    backend = MagicMock()
+    backend.graph_pool_handle.return_value = (1, 1)
+    backend.supports_non_reclaiming_capture.return_value = True
+
+    @contextmanager
+    def fake_capture(**kwargs):
+        yield MagicMock()
+
+    backend.capture.side_effect = fake_capture
+    return backend
+
+
+@pytest.fixture
+def cpu_capture_runner(
+    monkeypatch: pytest.MonkeyPatch, cpu_capture_backend: MagicMock
+) -> PackedDiTCudaGraphRunner:
     dit = DiT(in_channels=16, out_channels=4, depth=1, hidden_size=32)
     runner = packed_runner(dit, torch.device("cuda:0"))
     runner.device = torch.device("cpu")
     stream = MagicMock()
+    monkeypatch.setattr(
+        current_platform,
+        "get_device_graph_backend",
+        lambda device: cpu_capture_backend,
+    )
     monkeypatch.setattr(torch.cuda, "current_stream", lambda device: stream)
     monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: stream)
     monkeypatch.setattr(torch.cuda, "device", lambda device: nullcontext())
     monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())
-    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: (1, 1))
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (10 * 1024**3, 0))
-    monkeypatch.setattr(torch.cuda, "CUDAGraph", MagicMock)
-    monkeypatch.setattr(torch.cuda, "graph", lambda **kwargs: nullcontext())
     monkeypatch.setattr(torch, "autocast", lambda *args, **kwargs: nullcontext())
     return runner
 
@@ -116,26 +134,40 @@ def test_packed_warmup_only_falls_back_on_out_of_memory(
 
 def test_compiler_error_inside_capture_is_not_an_eager_fallback(
     cpu_capture_runner: PackedDiTCudaGraphRunner,
-    monkeypatch: pytest.MonkeyPatch,
+    cpu_capture_backend: MagicMock,
 ) -> None:
     cpu_capture_runner.run_packed_blocks = MagicMock(return_value=torch.zeros(128, 4))
-    monkeypatch.setattr(
-        torch.cuda, "graph", MagicMock(side_effect=Unsupported("compiler guard failed"))
-    )
+    cpu_capture_backend.capture.side_effect = Unsupported("compiler guard failed")
     with pytest.raises(Unsupported, match="compiler guard failed"):
         cpu_capture_runner.capture(((2, 128),))
 
 
 def test_graph_capture_failure_retains_eager_fallback(
     cpu_capture_runner: PackedDiTCudaGraphRunner,
-    monkeypatch: pytest.MonkeyPatch,
+    cpu_capture_backend: MagicMock,
 ) -> None:
     cpu_capture_runner.run_packed_blocks = MagicMock(return_value=torch.zeros(128, 4))
-    monkeypatch.setattr(
-        torch.cuda, "graph", MagicMock(side_effect=RuntimeError("capture unsupported"))
-    )
+    cpu_capture_backend.capture.side_effect = RuntimeError("capture unsupported")
     cpu_capture_runner.capture(((2, 128),))
     assert cpu_capture_runner.graphs == {}
+
+
+def test_packed_capture_uses_batch_warmup_schedule_across_shapes(
+    cpu_capture_runner: PackedDiTCudaGraphRunner,
+    cpu_capture_backend: MagicMock,
+) -> None:
+    cpu_capture_runner.run_packed_blocks = MagicMock(
+        side_effect=lambda packed, *args: torch.zeros(packed.shape[0], 4)
+    )
+    cpu_capture_runner.capture(((2, 128), (2, 160)))
+    assert set(cpu_capture_runner.graphs) == {(2, 128), (2, 160)}
+    # 3 warmups + 1 capture for the first (largest) shape, then 1 warmup + 1 capture.
+    assert cpu_capture_runner.run_packed_blocks.call_count == 6
+    assert cpu_capture_backend.capture.call_count == 2
+    assert all(
+        call.kwargs["reclaim_memory"] is False
+        for call in cpu_capture_backend.capture.call_args_list
+    )
 
 
 def test_capture_keeps_all_sequences_within_attention_length_bound(

@@ -9,8 +9,9 @@ choice belongs on the platform rather than in a per-model branch.
 
 from __future__ import annotations
 
+import gc
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from typing import Literal, Protocol, TypedDict
 
 import torch
@@ -282,11 +283,164 @@ class XpuDeviceGraphBackend:
                     graph.capture_end()
 
 
+@contextmanager
+def freeze_gc_for_capture() -> Iterator[None]:
+    """Freeze long-lived Python objects during a graph capture batch.
+
+    Leaves an already-frozen heap intact so nested batches or post-startup lazy
+    captures do not unfreeze the serving process heap.
+    """
+    if gc.get_freeze_count() > 0:
+        yield
+    else:
+        gc.collect()
+        gc.freeze()
+        try:
+            yield
+        finally:
+            gc.unfreeze()
+            gc.collect()
+
+
+class DeviceGraphBatchCapture:
+    """Shared state for capturing a family of graphs on one accelerator stream.
+
+    Batch capture eliminates repeated per-graph GC collections and cache flushes
+    when the backend honours reclaim_memory=False. Before the first capture of
+    each warmup group opens its private graph pool, the capture stream is
+    synchronized and the device allocator cache is flushed once so eager warmup
+    blocks do not inflate peak reserved memory.
+    """
+
+    def __init__(
+        self,
+        backend: DeviceGraphBackend,
+        *,
+        device: torch.device,
+        pool: DeviceGraphPool,
+        stream: torch.Stream | None,
+        thread_local_errors: bool = False,
+        first_warmup_iters: int = 3,
+        subsequent_warmup_iters: int = 1,
+    ) -> None:
+        if first_warmup_iters < 0 or subsequent_warmup_iters < 0:
+            raise ValueError("Warmup iteration counts must be non-negative")
+        else:
+            pass
+        self.backend = backend
+        self.device = device
+        self.pool = pool
+        self.stream = stream
+        self.thread_local_errors = thread_local_errors
+        self.first_warmup_iters = first_warmup_iters
+        self.subsequent_warmup_iters = subsequent_warmup_iters
+        self.reclaim_memory = not backend.supports_non_reclaiming_capture()
+        self.warmed_groups: set[str] = set()
+        self.flushed_groups: set[str] = set()
+        self.captured_count: int = 0
+
+    def warmup_iters(self, group: str = "default") -> int:
+        """Return warmup passes needed before capturing the next graph in group."""
+        if group in self.warmed_groups:
+            return self.subsequent_warmup_iters
+        else:
+            return self.first_warmup_iters
+
+    def prepare_capture(self, group: str = "default") -> None:
+        """Flush eager warmup blocks once per group before opening a graph pool."""
+        self.warmed_groups.add(group)
+        if self.reclaim_memory or group in self.flushed_groups:
+            return
+        else:
+            pass
+        if self.stream is not None:
+            self.stream.synchronize()
+        else:
+            pass
+        if self.device.type != "cpu":
+            device_module = torch.get_device_module(self.device)
+            empty_cache = getattr(device_module, "empty_cache", None)
+            if empty_cache is not None:
+                empty_cache()
+            else:
+                pass
+        else:
+            pass
+        self.flushed_groups.add(group)
+
+    @contextmanager
+    def capture(self, group: str = "default") -> Iterator[ReplayableGraph]:
+        """Record one graph into the shared pool on the batch capture stream."""
+        self.prepare_capture(group=group)
+        with self.backend.capture(
+            pool=self.pool,
+            stream=self.stream,
+            thread_local_errors=self.thread_local_errors,
+            reclaim_memory=self.reclaim_memory,
+        ) as graph:
+            yield graph
+        self.captured_count += 1
+
+
+@contextmanager
+def batch_capture(
+    backend: DeviceGraphBackend,
+    *,
+    device: torch.device,
+    pool: DeviceGraphPool | None = None,
+    stream: torch.Stream | None = None,
+    thread_local_errors: bool = False,
+    first_warmup_iters: int = 3,
+    subsequent_warmup_iters: int = 1,
+    freeze_gc: bool = True,
+) -> Iterator[DeviceGraphBatchCapture]:
+    """Open a shared stream, graph pool, and GC freeze for multi-shape capture."""
+    if device.type == "cpu":
+        device_context: AbstractContextManager[object] = nullcontext()
+        stream_context: AbstractContextManager[object] = nullcontext()
+        caller_stream: torch.Stream | None = None
+        capture_stream = stream
+    else:
+        device_module = torch.get_device_module(device)
+        caller_stream = device_module.current_stream(device)
+        if stream is None:
+            capture_stream = device_module.Stream(device=device)
+        else:
+            capture_stream = stream
+        capture_stream.wait_stream(caller_stream)
+        device_context = device_module.device(device)
+        stream_context = device_module.stream(capture_stream)
+
+    gc_context: AbstractContextManager[None] = (
+        freeze_gc_for_capture() if freeze_gc else nullcontext()
+    )
+    try:
+        with gc_context, device_context, stream_context:
+            resolved_pool = backend.graph_pool_handle() if pool is None else pool
+            yield DeviceGraphBatchCapture(
+                backend,
+                device=device,
+                pool=resolved_pool,
+                stream=capture_stream,
+                thread_local_errors=thread_local_errors,
+                first_warmup_iters=first_warmup_iters,
+                subsequent_warmup_iters=subsequent_warmup_iters,
+            )
+    finally:
+        if caller_stream is not None:
+            caller_stream.wait_stream(capture_stream)
+        else:
+            pass
+
+
 __all__ = [
     "CudaDeviceGraphBackend",
     "DeviceGraphBackend",
+    "DeviceGraphBatchCapture",
     "DeviceGraphPool",
     "NpuDeviceGraphBackend",
     "ReplayableGraph",
     "XpuDeviceGraphBackend",
+    "batch_capture",
+    "freeze_gc_for_capture",
 ]
