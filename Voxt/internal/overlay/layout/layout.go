@@ -218,6 +218,9 @@ const (
 	CardLangMaxW   = 128 // the language's name in its capsule, at most (Voxt 92: "Simplified Chinese" did not fit)
 	CardWaveW      = 96  // a conversation's waveform
 
+	CaptionSourceSize      = 23
+	CaptionTranslationSize = 21
+
 	// A conversation's bubbles.
 	BubbleW         = 340
 	BubblePadX      = 12
