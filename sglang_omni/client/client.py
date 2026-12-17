@@ -138,13 +138,15 @@ class Client:
         limits: SessionLimits | None = None,
         session_id: str | None = None,
         tentative_barge_in: bool = False,
+        primary_speaker_pcm16: bytes | None = None,
     ) -> SessionIdentity:
-        """Open the Session the pipeline declares."""
+        """Open a session, optionally checking interruptions against a caller-approved 16 kHz mono PCM16 clip."""
         return await self.coordinator.open_session(
             request,
             limits=limits,
             session_id=session_id,
             tentative_barge_in=tentative_barge_in,
+            primary_speaker_pcm16=primary_speaker_pcm16,
         )
 
     async def append_session(

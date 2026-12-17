@@ -222,6 +222,7 @@ class SessionGraphRuntime:
     output_control_sink: OutputControlSink | None = None
     tentative_barge_in_policy: TentativeBargeInPolicy | None = None
     tentative_barge_in_sources: TentativeBargeInSources | None = None
+    check_primary_speaker: bool = False
     client_sequences: dict[str, dict[int, int]] = field(default_factory=dict)
     pending_input_done: dict[int, int] = field(default_factory=dict)
     output_end_ms: float = 0.0
@@ -350,12 +351,19 @@ class CoordinatorSessions:
         limits: SessionLimits | None = None,
         session_id: str | None = None,
         tentative_barge_in: bool = False,
+        primary_speaker_pcm16: bytes | None = None,
     ) -> SessionIdentity:
         """Open an explicit route, or else the pipeline's declared Session, before accepting input.
 
         An open a full owner refuses while another session is closing is retried when that close finishes, until the operation timeout.
         """
         self.reject_session_metadata(request)
+        if primary_speaker_pcm16 is not None and (
+            stages is not None or self.session_graph is None
+        ):
+            raise ValueError("primary speaker checks require a cascade graph")
+        else:
+            pass
         limits = limits or SessionLimits()
         loop = asyncio.get_running_loop()
         deadline_s = loop.time() + limits.operation_timeout_s
@@ -374,6 +382,7 @@ class CoordinatorSessions:
                         limits=limits,
                         session_id=session_id,
                         tentative_barge_in=tentative_barge_in,
+                        primary_speaker_pcm16=primary_speaker_pcm16,
                     )
                 elif self.session_route is not None:
                     return await self.open_route(

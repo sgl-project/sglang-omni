@@ -42,11 +42,15 @@ from sglang_omni.proto.session import (
 from sglang_omni.proto.streams import (
     AUDIO,
     AUDIO_FORMATS,
+    CHECK_PRIMARY_SPEAKER,
     CONFIGURE,
     CONTROL,
     INTERRUPT,
+    MAX_SPEAKER_CLIP_BYTES,
     MESSAGES,
+    MIN_SPEAKER_REFERENCE_BYTES,
     NODE_CONTROLS,
+    PCM16_BYTES_PER_SAMPLE,
     REPLY_DELIVERED,
     REPLY_RETIRED,
     REPORT_CONTROLS,
@@ -193,6 +197,10 @@ class SessionGraphRunner(CoordinatorSessions):
             if observation is None:
                 return None
             else:
+                if graph.check_primary_speaker and observation.is_barge_in:
+                    payload = {**payload, CHECK_PRIMARY_SPEAKER: True}
+                else:
+                    pass
                 output = replace(
                     output,
                     payload={
@@ -615,6 +623,7 @@ class SessionGraphRunner(CoordinatorSessions):
         limits: SessionLimits | None,
         session_id: str | None,
         tentative_barge_in: bool = False,
+        primary_speaker_pcm16: bytes | None = None,
     ) -> SessionIdentity:
         """Open one node session per node, then route between them."""
         limits = limits or SessionLimits()
@@ -651,7 +660,29 @@ class SessionGraphRunner(CoordinatorSessions):
             request,
             metadata={**request.metadata, **recovery_metadata},
         )
-        nodes = await self.open_graph_nodes(node_request, graph, limits, session_id)
+        if primary_speaker_pcm16 is None:
+            nodes = await self.open_graph_nodes(node_request, graph, limits, session_id)
+        elif tentative_barge_in_sources is None:
+            raise ValueError("primary speaker checks require tentative barge-in")
+        elif (
+            not isinstance(primary_speaker_pcm16, bytes)
+            or len(primary_speaker_pcm16) % PCM16_BYTES_PER_SAMPLE
+            or len(primary_speaker_pcm16) < MIN_SPEAKER_REFERENCE_BYTES
+            or len(primary_speaker_pcm16) > MAX_SPEAKER_CLIP_BYTES
+            or not any(primary_speaker_pcm16)
+        ):
+            raise ValueError(
+                "primary speaker needs 1–10 seconds of mono 16 kHz PCM16 speech"
+            )
+        else:
+            source = tentative_barge_in_sources.transcript_source
+            nodes = await self.open_graph_nodes(
+                node_request,
+                graph,
+                limits,
+                session_id,
+                enrollment=(source, primary_speaker_pcm16),
+            )
         runtime = SessionGraphRuntime(
             session_identity=SessionIdentity(session_id, self.next_open_index),
             graph=graph,
@@ -671,6 +702,7 @@ class SessionGraphRunner(CoordinatorSessions):
                 else None
             ),
             tentative_barge_in_sources=tentative_barge_in_sources,
+            check_primary_speaker=primary_speaker_pcm16 is not None,
         )
         self.next_open_index += 1
         self.graphs[session_id] = runtime
@@ -685,6 +717,8 @@ class SessionGraphRunner(CoordinatorSessions):
         graph: SessionGraph,
         limits: SessionLimits,
         session_id: str,
+        *,
+        enrollment: tuple[str, bytes] | None = None,
     ) -> dict[str, SessionIdentity]:
         """Open the node sessions upstream first; a failed open closes the ones already open."""
         input_nodes = graph.input_nodes()
@@ -692,8 +726,20 @@ class SessionGraphRunner(CoordinatorSessions):
         try:
             for name in graph.order():
                 node = graph.nodes[name]
+                if enrollment is not None and name == enrollment[0]:
+                    # note (wenyao): open_route clears inputs after this node opens.
+                    context = request.metadata[TENTATIVE_BARGE_IN_METADATA_KEY]
+                    assert isinstance(context, dict)
+                    metadata = dict(request.metadata)
+                    metadata[TENTATIVE_BARGE_IN_METADATA_KEY] = {
+                        **context,
+                        "check_primary_speaker": True,
+                    }
+                    opening = replace(request, inputs=enrollment[1], metadata=metadata)
+                else:
+                    opening = request
                 nodes[name] = await self.open_route(
-                    request,
+                    opening,
                     stages=list(node.stages),
                     # Note (Junnan Li): A node fed only by other nodes may wait a whole conversation; the input nodes bound the idle time.
                     limits=(

@@ -8,10 +8,14 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
 from typing import cast
 
+from sglang_omni.audio.speaker_embedding import PrimarySpeaker
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.config import ComponentGraphConfig
 from sglang_omni.models.streaming_cascade.dialog import Dialog
+from sglang_omni.models.streaming_cascade.recognizers import (
+    OpenAITranscriptionRecognizer,
+)
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     TENTATIVE_BARGE_IN_METADATA_KEY,
@@ -247,14 +251,28 @@ class ComponentHooks(SessionHooks):
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         async def create() -> None:
-            self.sessions[session_identity] = ComponentSession(
-                self.name,
-                self.settings.apply(dict(request.params)),
-                cast(
-                    TentativeBargeInContext | None,
-                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY),
-                ),
+            context = cast(
+                TentativeBargeInContext | None,
+                request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY),
             )
+            if context is not None and context.get("check_primary_speaker"):
+                if self.name != context["transcript_source"] or not isinstance(
+                    request.inputs, bytes
+                ):
+                    raise ValueError("invalid primary speaker reference")
+                else:
+                    speaker = await asyncio.to_thread(PrimarySpeaker, request.inputs)
+            else:
+                speaker = None
+            session = ComponentSession(
+                self.name, self.settings.apply(dict(request.params)), context
+            )
+            if speaker is not None:
+                assert isinstance(session.component, OpenAITranscriptionRecognizer)
+                session.component.primary_speaker = speaker
+            else:
+                pass
+            self.sessions[session_identity] = session
 
         self.call(create())
 

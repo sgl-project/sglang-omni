@@ -22,6 +22,7 @@ from sglang_omni.audio.segmentation import (
     OPEN_UTTERANCE,
     UtteranceSegmenter,
 )
+from sglang_omni.audio.speaker_embedding import PrimarySpeaker
 from sglang_omni.audio.wav import pcm16_wav
 from sglang_omni.models.streaming_cascade.base import (
     ComponentConfig,
@@ -40,6 +41,7 @@ from sglang_omni.models.streaming_cascade.base import (
 from sglang_omni.models.streaming_cascade.generators import ChatEvent, ChatExtraBody
 from sglang_omni.proto.session import TimedChunk
 from sglang_omni.proto.streams import (
+    CHECK_PRIMARY_SPEAKER,
     IMAGE_FRAME,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     SPEECH_ID,
@@ -54,6 +56,7 @@ from sglang_omni.proto.streams import (
 from sglang_omni.scheduling.session import ChunkEmitter
 
 logger = logging.getLogger(__name__)
+SPEAKER_CHECK_TIMEOUT_S = 0.5
 
 # note (wenyao): The request Inkling-2-Mini answered in 35 ms p50 on an H100, in its first token, over 155 pauses of 29 zh and en clips; with the dialog's history it took 59 ms and said yes at fewer real turn ends.
 TURN_END_JUDGE_PROMPT = "You decide whether a speaker has finished their turn in a voice conversation. You are given the conversation so far and the live transcript of what the user has said up to a short pause. The recognizer always ends the transcript with a punctuation mark, so the final mark tells you nothing. Answer yes if the transcript is a complete request or statement that can be answered now. Answer no if the user will probably keep talking: the transcript stops mid-sentence, ends with a filler or a connecting word (um, uh, and, so, but, because, 嗯, 呃, 那个, 就是, 然后, 还有), or leaves a thought unfinished."
@@ -191,6 +194,7 @@ class UtteranceRecognizer(StreamComponent):
     def __init__(self) -> None:
         self.segmenter = UtteranceSegmenter()
         self.frame: TimedChunk | None = None
+        self.primary_speaker: PrimarySpeaker | None = None
 
     def utterance(self, audio: AsyncIterator[TimedChunk]) -> AsyncIterator[TimedChunk]:
         raise NotImplementedError
@@ -221,6 +225,10 @@ class UtteranceRecognizer(StreamComponent):
                             if current.speech_start_ms is None
                             else max(current.speech_start_ms, speech_ms)
                         )
+                        if self.primary_speaker is not None:
+                            current.feed(chunk)
+                        else:
+                            pass
                         if SPEECH_ID in chunk.payload:
                             current.speech_ids.append(chunk.payload[SPEECH_ID])
                         else:
@@ -273,6 +281,7 @@ class UtteranceRecognizer(StreamComponent):
         if isinstance(previous, UtteranceRecognizer):
             self.segmenter = previous.segmenter
             self.frame = previous.frame
+            self.primary_speaker = previous.primary_speaker
         else:
             pass
 
@@ -422,9 +431,15 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
         early: PauseWork | None = None
         early_image: bytes | None = None
         stopped_by_vad = False
+        check_speaker = False
+        starts = 0
         try:
             async for chunk in audio:
-                if control_type(chunk) == SPEECH_PAUSED and pcm:
+                event = control_type(chunk)
+                if event == SPEECH_STARTED:
+                    starts += 1
+                    check_speaker |= chunk.payload.get(CHECK_PRIMARY_SPEAKER) is True
+                elif event == SPEECH_PAUSED and pcm and not check_speaker:
                     await discard(early)
                     early_image = chunk.payload.get("image")
                     transcript = asyncio.ensure_future(
@@ -446,7 +461,7 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                             )
                         ),
                     )
-                elif control_type(chunk) in (SPEECH_PAUSED, SPEECH_RESUMED):
+                elif event in (SPEECH_PAUSED, SPEECH_RESUMED):
                     if (
                         early is not None
                         and early.transcript.done()
@@ -458,11 +473,14 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                         pass
                     await discard(early)
                     early = None
-                elif control_type(chunk) == SPEECH_STOPPED:
+                elif event == SPEECH_STOPPED:
                     stopped_by_vad = True
                 else:
                     pcm.extend(audio_bytes(chunk))
-            if not pcm:
+            if not pcm or (
+                check_speaker
+                and (starts != 1 or not await self.matches_primary(bytes(pcm)))
+            ):
                 yield transcript_chunk("", True)
                 return
             else:
@@ -483,6 +501,19 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
             if image is None
             else replace(final, payload={**final.payload, "image": image})
         )
+
+    async def matches_primary(self, pcm: bytes) -> bool:
+        assert self.primary_speaker is not None
+        try:
+            result = await asyncio.wait_for(
+                self.primary_speaker.classify(pcm),
+                timeout=SPEAKER_CHECK_TIMEOUT_S,
+            )
+        except Exception:
+            logger.warning("Primary speaker check unavailable")
+            return False
+        else:
+            return result == "primary"
 
     async def transcribe(self, pcm: bytes) -> TranscriptionResult:
         response = await request_transcription(
@@ -582,7 +613,11 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
             logger.warning(f"turn end judge failed: {error!r}")
         return False
 
+    def state_bytes(self) -> int:
+        return self.primary_speaker.reference.nbytes if self.primary_speaker else 0
+
     async def close(self) -> None:
+        self.primary_speaker = None
         await self.client.aclose()
         if self.judge_client is not None:
             await self.judge_client.aclose()

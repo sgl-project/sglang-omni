@@ -88,6 +88,7 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.proto.streams import (
     AUDIO,
+    CHECK_PRIMARY_SPEAKER,
     COMMIT,
     CONFIGURE,
     CONFIGURED,
@@ -3821,6 +3822,53 @@ class FakeSpeakerModel:
         values = list(SPEAKER_WORDS)
         value = round(float(samples[0]) * 32768)
         return SPEAKER_VOICES.get(value, np.eye(len(values))[values.index(value)])
+
+
+@pytest.mark.asyncio
+async def test_primary_speaker_filters_only_interruptions(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        speaker_embedding,
+        "load_speaker_embedding_model",
+        lambda path: FakeSpeakerModel(),
+    )
+    reference = speaker_audio(1000, 2000)
+    side = speaker_audio(-1000, 1000)
+    short = speaker_audio(1000, 20)
+    uncertain = speaker_audio(4000, 1000)
+    switched = speaker_audio(1000, 1000) + side
+    scorer_error = speaker_audio(99, 1000)
+    clips = [reference, side, uncertain, short, switched, scorer_error, side]
+    for enrollment, texts in [
+        (reference, ["stop", "", "", "", "", "", "stop"]),
+        (side * 2, ["", "stop", "", "", "", "", "stop"]),
+    ]:
+        answer = MagicMock(return_value=httpx.Response(200, json={"text": "stop"}))
+        recognizer = transcriber(answer)
+        recognizer.primary_speaker = speaker_embedding.PrimarySpeaker(enrollment)
+        inputs = []
+        for i, pcm in enumerate(clips, 1):
+            fields = {SPEECH_ID: i}
+            if i < len(clips):
+                fields[CHECK_PRIMARY_SPEAKER] = True
+            else:
+                pass
+            inputs += [
+                control_chunk(SPEECH_STARTED, t_ms=i * 3000, **fields),
+                TimedChunk(AUDIO, i * 3000, len(pcm) / 32, i, pcm, format=PCM16),
+                control_chunk(SPEECH_PAUSED, t_ms=i * 3000 + 2000),
+                control_chunk(SPEECH_STOPPED, t_ms=i * 3000 + 2500),
+            ]
+        outputs = await drain(recognizer, inputs)
+        assert recognizer.primary_speaker is None
+        assert answer.call_count == 2
+        assert sum(control_type(c) == EARLY_TRANSCRIPT for c in outputs) == 1
+        assert [
+            (c.payload[TENTATIVE_BARGE_IN_SPEECH_IDS], c.payload["text"])
+            for c in outputs
+            if c.format == TRANSCRIPT_FORMAT
+        ] == [([i], text) for i, text in enumerate(texts, 1)]
 
 
 @pytest.fixture

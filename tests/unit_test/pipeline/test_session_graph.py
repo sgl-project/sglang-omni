@@ -56,6 +56,7 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.proto.streams import (
     AUDIO,
+    CHECK_PRIMARY_SPEAKER,
     COMMIT,
     CONFIGURE,
     CONTROL,
@@ -1615,6 +1616,15 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             }
         else:
             assert TENTATIVE_BARGE_IN_METADATA_KEY not in metadata
+            with pytest.raises(ValueError, match="primary speaker"):
+                await runner.open_graph(
+                    request,
+                    graph=session_graph,
+                    limits=None,
+                    session_id=None,
+                    tentative_barge_in=opted_in,
+                    primary_speaker_pcm16=bytes(64000),
+                )
 
     with pytest.raises(ValueError, match="unknown cascade settings"):
         await runner.open_graph(
@@ -1624,6 +1634,38 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             session_id="invalid-settings",
             tentative_barge_in=True,
         )
+
+    async def capture_route(request, *, session_id, **kwargs):
+        opened_requests[session_id] = request
+        return SessionIdentity(session_id)
+
+    monkeypatch.delattr(runner, "open_graph_nodes")
+    monkeypatch.setattr(runner, "open_route", capture_route)
+    opened_requests.clear()
+
+    async def enroll(clip: bytes) -> SessionIdentity:
+        return await runner.open_graph(
+            OmniRequest(None),
+            graph=eligible_graph,
+            limits=None,
+            session_id=None,
+            tentative_barge_in=True,
+            primary_speaker_pcm16=clip,
+        )
+
+    for invalid in (b"\x01" * 320002, b"\x01" * 32001, bytes(64000)):
+        with pytest.raises(ValueError, match="primary speaker"):
+            await enroll(invalid)
+    assert not opened_requests
+    clip = b"\x10\x01" * 32000
+    identity = await enroll(clip)
+    for name, node in runner.graphs[identity.id].nodes.items():
+        opening = opened_requests[node.id]
+        assert opening.inputs == (clip if name == "asr" else None)
+        assert opening.metadata[TENTATIVE_BARGE_IN_METADATA_KEY].get(
+            "check_primary_speaker", False
+        ) == (name == "asr")
+        assert opening.params == {}
 
 
 def automatic_final(
@@ -1779,6 +1821,40 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
 
 
 @pytest.mark.asyncio
+async def test_primary_speaker_check_outlives_the_interrupted_reply() -> None:
+    runner = NodeOutputsRunner([])
+    graph, dialog = output_control_runtime(runner)
+    boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    graph.check_primary_speaker = True
+
+    def start(speech_id: int) -> bool:
+        runner.emit_session_output(
+            boundary,
+            "start",
+            speech_id,
+            control_chunk(SPEECH_STARTED, **{SPEECH_ID: speech_id}),
+        )
+        return boundary.outputs[-1][0].payload.get(CHECK_PRIMARY_SPEAKER, False)
+
+    bind_reply(runner, dialog, 1)
+    assert start(1)
+    assert start(2)
+    runner.emit_session_output(transcript, "matched", 0, automatic_final([1], "stop"))
+    runner.emit_session_output(
+        dialog, "canceled", 1, control_chunk(TURN_INTERRUPTED, turn=1)
+    )
+    assert start(3)
+    runner.emit_session_output(transcript, "rest", 1, automatic_final([2, 3], ""))
+    runner.emit_session_output(
+        dialog, "reply", 2, messages_chunk([], 2, origin_group_id=1)
+    )
+    runner.emit_session_output(
+        dialog, "retired", 3, control_chunk(REPLY_RETIRED, turn=2)
+    )
+    assert not start(4)
+
+
+@pytest.mark.asyncio
 async def test_multiple_confirmed_groups_fence_older_reply_until_newer_origin_opens():
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
@@ -1823,6 +1899,7 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    graph.check_primary_speaker = True
     nodes = dict(graph.graph.nodes)
     nodes["vad"] = SessionNode(stages=("vad",), inputs=("input",))
     nodes["asr"] = SessionNode(stages=("asr",), inputs=("vad:session",))
@@ -1862,6 +1939,7 @@ async def test_automatic_speech_recovery_metadata_is_isolated_by_owner():
         **expected_public,
         SPEECH_ID: 1,
         TENTATIVE_BARGE_IN_GROUP_ID: 1,
+        CHECK_PRIMARY_SPEAKER: True,
     }
 
     runner.emit_session_output(
