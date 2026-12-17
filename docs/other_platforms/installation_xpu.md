@@ -1523,16 +1523,42 @@ curl -s -X POST http://localhost:8000/v1/audio/transcriptions \
 
 **Expected result:** The JSON response contains the transcription in `text`.
 
+### LLaDA2.0-Uni (text, image understanding, image generation and editing, three XPUs)
+
+The thinker holds 30.4 GB of bf16 weights, so on 24 GB Intel Arc Pro B60 cards it runs tensor-parallel across two cards, and the image encoder and image decoder share a third. On XPU the thinker masks classifier-free guidance padding with Triton instead of FlashInfer.
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path inclusionAI/LLaDA2.0-Uni --port 8000 \
+  --thinker.engine.enable_torch_compile false \
+  --thinker.process thinker --thinker.tp_size 2 --thinker.gpu '[0, 1]' \
+  --image_encoder.gpu 2 --image_decode.gpu 2
+```
+
+The `interleaved` variant has no image encoder, so launch it with `--variant interleaved` and without `--image_encoder.gpu 2`.
+
+**Request**
+
+```bash
+curl -s http://localhost:8000/v1/images/generations -H "Content-Type: application/json" \
+  -d '{"model":"inclusionAI/LLaDA2.0-Uni","prompt":"A sailboat on a calm lake.","size":"1024x1024","response_format":"b64_json","decode_mode":"decoder-turbo","num_inference_steps":8,"dllm_steps":32,"guidance_scale":4.0,"seed":42}' \
+  | python3 -c "import base64, json, sys; open('generated.png', 'wb').write(base64.b64decode(json.load(sys.stdin)['data'][0]['b64_json']))"
+```
+
+**Expected result:** Open `generated.png` to see a 1024x1024 sailboat on a lake. Text, image understanding, editing and thinking requests from the [LLaDA2.0-Uni cookbook](../cookbook/llada2_uni.md) work unchanged. The thinker stays eager on XPU, because its Triton padding mask does not run in graph replay. Serial stage offload and the `sglang` image decoder backend are CUDA-only.
+
 Health check for any of the above: `curl http://localhost:8000/v1/models`.
 
 > **Expected on XPU:** `Failed to import mooncake` / `Failed to import nixl` warnings are harmless
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
 > Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
-> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts and Cosmos3 Nano all serve end-to-end on Intel XPU**
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
 > (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
+> LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
 > Ming-Omni chat single-card and speech two-card, with the thinker offloaded to host memory;
 > Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker across 8 cards with tensor parallelism).
 
