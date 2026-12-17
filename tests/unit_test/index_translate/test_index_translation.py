@@ -29,9 +29,10 @@ from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
     Qwen3OmniMoeAudioEncoderConfig,
 )
 
-from sglang_omni.config.manager import resolve_config_cls_for_model_path
+from sglang_omni.config.manager import ConfigManager, resolve_config_cls_for_model_path
 from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.models.index_echo_s2st.config import IndexEchoS2STPipelineConfig
 from sglang_omni.models.index_echo_s2tt.config import IndexEchoS2TTPipelineConfig
 from sglang_omni.models.index_translate import IndexRequestError
 from sglang_omni.models.index_translate.config import (
@@ -202,6 +203,34 @@ def test_echo_config_without_hf_architectures(
         assert vocoder.flow_prefix_cache_gb == 20
         assert vocoder.flow_prefix_extra_frames == (2000, 2400, 3200, 4000)
         assert vocoder.prioritize_ready_continuations
+
+
+@pytest.mark.parametrize(
+    ("pipeline_cls", "name", "default"),
+    [
+        (IndexTranslatePipelineConfig, "translate", 131072),
+        (IndexEchoS2TTPipelineConfig, "translate", 131072),
+        (IndexEchoS2STPipelineConfig, "translate", 16384),
+        (IndexEchoS2STPipelineConfig, "tts_engine", 16384),
+    ],
+)
+def test_index_kv_pool_defaults_yield_to_engine_budget(
+    tmp_path: Path, pipeline_cls: type, name: str, default: int
+) -> None:
+    manager = ConfigManager(pipeline_cls(model_path=str(tmp_path)))
+
+    def overrides(**settings):
+        config = manager.merge_config(
+            {f"{name}.engine.{key}": value for key, value in settings.items()}
+        )
+        stage = config.stage_named(name)
+        return resolve_stage_factory_args(stage, config)["server_args_overrides"]
+
+    assert overrides()["max_total_tokens"] == default
+    assert overrides(max_total_tokens=8192)["max_total_tokens"] == 8192
+    assert "max_total_tokens" not in overrides(kv_cache_bytes="2GiB")
+    with pytest.raises(ValueError, match="kv_cache_bytes cannot be set together"):
+        overrides(max_total_tokens=8192, kv_cache_bytes="2GiB")
 
 
 def test_echo_gdn_capture_only_applies_to_cuda_translation(

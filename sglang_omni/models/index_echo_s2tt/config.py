@@ -10,7 +10,7 @@ from sglang_omni.config.schema import (
     PipelineConfig,
     StageConfig,
 )
-from sglang_omni.models.index_translate.config import echo_checkpoint
+from sglang_omni.models.index_translate.config import echo_checkpoint, kv_pool_defaults
 from sglang_omni.platforms import current_platform
 
 PACKAGE = "sglang_omni.models.index_translate"
@@ -39,9 +39,7 @@ class IndexEchoS2TTPipelineConfig(PipelineConfig):
             process="translate",
             factory_path=f"{PACKAGE}.stages.create_executor",
             factory=FactoryArgs(dtype="bfloat16"),
-            engine=EngineArgs(
-                max_running_requests=16, context_length=8192, max_total_tokens=131072
-            ),
+            engine=EngineArgs(max_running_requests=16, context_length=8192),
             gpu=0,
             stream_to=["subtitles"],
             stream_done_to_fn=f"{PACKAGE}.subtitles.stream_done_targets",
@@ -57,9 +55,12 @@ class IndexEchoS2TTPipelineConfig(PipelineConfig):
         ),
     ]
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, str]:
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
         if stage_name in ("windows", "translate"):
-            return {"model_path": str(echo_checkpoint(self))}
+            return {
+                "model_path": str(echo_checkpoint(self)),
+                **kv_pool_defaults(self.stage_named(stage_name), 131072),
+            }
         else:
             return {}
 

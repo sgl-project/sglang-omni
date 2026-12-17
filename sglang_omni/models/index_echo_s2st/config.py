@@ -11,7 +11,7 @@ from sglang_omni.config.schema import (
     PlacementConfig,
     StageConfig,
 )
-from sglang_omni.models.index_translate.config import echo_checkpoint
+from sglang_omni.models.index_translate.config import echo_checkpoint, kv_pool_defaults
 
 DUBBING = "sglang_omni.models.index_translate.dubbing"
 VOICE = "sglang_omni.models.fun_cosyvoice3.stages"
@@ -37,9 +37,7 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
             process="translate",
             factory_path=f"{DUBBING}.create_executor",
             factory=FactoryArgs(dtype="bfloat16"),
-            engine=EngineArgs(
-                max_running_requests=16, context_length=4096, max_total_tokens=16384
-            ),
+            engine=EngineArgs(max_running_requests=16, context_length=4096),
             gpu=0,
             next=["translate", "preprocessing"],
             route_fn=f"{DUBBING}.next_stage",
@@ -54,7 +52,7 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
             name="tts_engine",
             process="voice",
             factory_path=f"{VOICE}.create_sglang_tts_engine_executor",
-            engine=EngineArgs(max_running_requests=16, max_total_tokens=16384),
+            engine=EngineArgs(max_running_requests=16),
             gpu=0,
             next="vocoder",
             stream_to=["vocoder"],
@@ -84,13 +82,17 @@ class IndexEchoS2STPipelineConfig(PipelineConfig):
         ),
     ]
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, str]:
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
         if stage_name == "translate":
-            return {"model_path": str(echo_checkpoint(self))}
+            path = echo_checkpoint(self)
         elif stage_name in ("tts_engine", "vocoder"):
-            return {"model_path": str(echo_checkpoint(self) / "cosyvoice3")}
+            path = echo_checkpoint(self) / "cosyvoice3"
         else:
             return {}
+        return {
+            "model_path": str(path),
+            **kv_pool_defaults(self.stage_named(stage_name), 16384),
+        }
 
 
 EntryClass = IndexEchoS2STPipelineConfig

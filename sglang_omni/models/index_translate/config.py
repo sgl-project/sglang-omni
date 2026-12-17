@@ -79,6 +79,14 @@ def echo_checkpoint(pipeline: PipelineConfig) -> Path:
     )
 
 
+def kv_pool_defaults(stage: StageConfig, tokens: int) -> dict[str, object]:
+    # A token cap in the stage declaration would conflict with a byte budget.
+    if stage.engine is None or stage.engine.kv_cache_bytes is not None:
+        return {}
+    else:
+        return {"server_args_overrides": {"max_total_tokens": tokens}}
+
+
 def is_bf16_omni_on_cuda(model_path: str | Path) -> bool:
     # A local BF16 release has release.json. FP8 uses a different manifest.
     return current_platform.is_cuda() and (
@@ -111,17 +119,14 @@ class IndexTranslatePipelineConfig(PipelineConfig):
             process="translate",
             factory_path=f"{PACKAGE}.create_executor",
             factory=FactoryArgs(dtype="bfloat16"),
-            engine=EngineArgs(
-                max_running_requests=16,
-                context_length=8192,
-                # Admission reserves each request's output limit, so the pool
-                # holds a full context for every running request.
-                max_total_tokens=131072,
-            ),
+            engine=EngineArgs(max_running_requests=16, context_length=8192),
             gpu=0,
             terminal=True,
         ),
     ]
+
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
+        return kv_pool_defaults(self.stage_named(stage_name), 131072)
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         defaults = super().resolved_stage_env_defaults(stage_name)
