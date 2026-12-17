@@ -191,8 +191,19 @@ def test_int4_other_formats_are_rejected(
         ExpertDenseInt4Config.from_config(quantization)
 
 
+@pytest.mark.parametrize(
+    ("device_name", "expected_table"),
+    [
+        pytest.param(moe_configs.DEVICE_NAME, moe_configs.TUNED_CONFIGS, id="h100"),
+        pytest.param(
+            moe_configs.H20_DEVICE_NAME, moe_configs.H20_TUNED_CONFIGS, id="h20"
+        ),
+    ],
+)
 def test_sglangs_moe_kernel_lookup_serves_the_tuned_tile_for_the_fp8_experts(
     monkeypatch: pytest.MonkeyPatch,
+    device_name: str,
+    expected_table: dict[int, dict[str, int]],
 ) -> None:
     """sglang's kernel config lookup for the block-FP8 expert weights returns the tuned
     tile; a lookup that bypassed the installed one would silently keep the default."""
@@ -200,7 +211,7 @@ def test_sglangs_moe_kernel_lookup_serves_the_tuned_tile_for_the_fp8_experts(
         fused_moe_triton_config, "get_moe_configs", moe_configs.SGLANG_GET_MOE_CONFIGS
     )
     monkeypatch.setattr(
-        fused_moe_triton_config, "get_device_name", lambda: moe_configs.DEVICE_NAME
+        fused_moe_triton_config, "get_device_name", lambda: device_name
     )
     monkeypatch.setattr(moe_configs.triton, "__version__", moe_configs.TRITON_VERSION)
     monkeypatch.setattr(
@@ -224,4 +235,4 @@ def test_sglangs_moe_kernel_lookup_serves_the_tuned_tile_for_the_fp8_experts(
         block_shape=EXPERT_WEIGHT_BLOCK_SIZE,
     )
 
-    assert config == moe_configs.TUNED_CONFIGS[token_count]
+    assert config == expected_table[token_count]
