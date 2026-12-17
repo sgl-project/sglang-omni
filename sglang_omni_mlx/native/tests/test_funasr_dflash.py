@@ -18,12 +18,12 @@ from __future__ import annotations
 import json
 import math
 import random
-import struct
 import subprocess
 from pathlib import Path
 from typing import TypedDict
 
 import pytest
+from checkpoint_files import byte_level_vocabulary, write_safetensors
 
 ENCODER_WIDTH = 8
 HIDDEN = 32
@@ -46,38 +46,6 @@ class ProbeRow(TypedDict):
     finish_reason: str
     verify_rounds: int
     accepted_draft_tokens: int
-
-
-def write_safetensors(
-    path: Path, tensors: dict[str, tuple[list[int], list[float]]]
-) -> None:
-    header = {}
-    data = bytearray()
-    for name, (shape, values) in tensors.items():
-        header[name] = {
-            "dtype": "F32",
-            "shape": shape,
-            "data_offsets": [len(data), len(data) + 4 * len(values)],
-        }
-        data += struct.pack(f"<{len(values)}f", *values)
-    encoded = json.dumps(header).encode()
-    encoded += b" " * (-len(encoded) % 8)
-    path.write_bytes(struct.pack("<Q", len(encoded)) + encoded + bytes(data))
-
-
-def byte_level_vocabulary() -> dict[str, int]:
-    printable = set(range(ord("!"), ord("~") + 1))
-    printable |= set(range(0xA1, 0xAC + 1))
-    printable |= set(range(0xAE, 0xFF + 1))
-    vocabulary = {}
-    next_code_point = 256
-    for byte in range(256):
-        if byte in printable:
-            vocabulary[chr(byte)] = byte
-        else:
-            vocabulary[chr(next_code_point)] = byte
-            next_code_point += 1
-    return vocabulary
 
 
 def text_config(layer_count: int) -> dict[str, object]:
