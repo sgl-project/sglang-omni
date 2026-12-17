@@ -394,7 +394,7 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
             launch = DotsFlowLaunchBuf(data_rows, states, snapshots)
             self.active_launches.append(launch)
         try:
-            launch.steps = flow.decode_batch(
+            launch.steps, launch.eos = flow.decode_batch_with_eos(
                 states,
                 hidden_states=hidden,
                 num_steps=[data.state.num_steps for data in data_rows],
@@ -403,10 +403,6 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                 eos_thresholds=[data.state.eos_threshold for data in data_rows],
                 append_hidden=append_hidden,
             )
-            if tail is not None:
-                launch.eos = flow.pending_eos[-1]
-            else:
-                pass
             token_ids = torch.tensor(
                 [data.control_token_id for data in data_rows],
                 dtype=torch.long,
@@ -588,6 +584,9 @@ class DotsTTSModelRunner(ModelRunner[DotsTTSSGLangRequestData]):
                 self.retire_launch(self.active_launches[-1], failed=True)
             while flow.pending_eos:
                 flow.retire_batched_eos(flow.pending_eos[-1])
+            for data in self.request_data.values():
+                self.release_flow(data, resume=False)
+            self.request_data.clear()
         if flow.batched_tail is not None:
             flow.batched_tail.log_graph_counters()
         else:

@@ -659,7 +659,6 @@ class DotsTTSFlowHead(nn.Module):
             emit=emit,
         )
 
-    @torch.inference_mode()
     def decode_batch(
         self,
         states: list[DotsFlowState],
@@ -671,6 +670,29 @@ class DotsTTSFlowHead(nn.Module):
         eos_thresholds: list[float],
         append_hidden: bool,
     ) -> list[DotsFlowStep]:
+        steps, _ = self.decode_batch_with_eos(
+            states,
+            hidden_states=hidden_states,
+            num_steps=num_steps,
+            ode_methods=ode_methods,
+            guidance_scales=guidance_scales,
+            eos_thresholds=eos_thresholds,
+            append_hidden=append_hidden,
+        )
+        return steps
+
+    @torch.inference_mode()
+    def decode_batch_with_eos(
+        self,
+        states: list[DotsFlowState],
+        *,
+        hidden_states: torch.Tensor,
+        num_steps: list[int],
+        ode_methods: list[str],
+        guidance_scales: list[float],
+        eos_thresholds: list[float],
+        append_hidden: bool,
+    ) -> tuple[list[DotsFlowStep], DotsBatchedEosHandle | None]:
         if not self.is_batched:
             if len(states) != 1:
                 raise RuntimeError("dots.tts single-stream tail received a batch")
@@ -685,16 +707,15 @@ class DotsTTSFlowHead(nn.Module):
                 self.append_hidden(states[0], hidden)
             else:
                 pass
-            return [
-                self.decode_next(
-                    states[0],
-                    hidden_states=hidden,
-                    num_steps=num_steps[0],
-                    ode_method=ode_methods[0],
-                    guidance_scale=guidance_scales[0],
-                    eos_threshold=eos_thresholds[0],
-                )
-            ]
+            step = self.decode_next(
+                states[0],
+                hidden_states=hidden,
+                num_steps=num_steps[0],
+                ode_method=ode_methods[0],
+                guidance_scale=guidance_scales[0],
+                eos_threshold=eos_thresholds[0],
+            )
+            return [step], None
         else:
             pass
         if len(self.pending_eos) == STAGING_SLOTS:
@@ -758,8 +779,7 @@ class DotsTTSFlowHead(nn.Module):
                     emit=emit,
                 )
             )
-        self.stage_batched_eos(eos_hits)
-        return results
+        return results, self.stage_batched_eos(eos_hits)
 
     @property
     def has_pending_batched_eos(self) -> bool:
@@ -801,13 +821,13 @@ class DotsTTSFlowHead(nn.Module):
             else []
         )
 
-    def stage_batched_eos(self, eos_hits: torch.Tensor) -> None:
+    def stage_batched_eos(self, eos_hits: torch.Tensor) -> DotsBatchedEosHandle | None:
         if eos_hits.ndim != 1:
             raise RuntimeError(
                 f"dots.tts batched EOS flags must be rank-1, got {tuple(eos_hits.shape)}"
             )
         elif not eos_hits.numel():
-            return
+            return None
         elif len(self.pending_eos) == STAGING_SLOTS:
             raise RuntimeError(
                 "dots.tts batched EOS staging overwritten before resolve_batched_eos"
@@ -827,7 +847,9 @@ class DotsTTSFlowHead(nn.Module):
         else:
             transfer = None
             flags = eos_hits.to(device="cpu", dtype=torch.bool, copy=True)
-        self.pending_eos.append(DotsBatchedEosHandle(flags, transfer))
+        handle = DotsBatchedEosHandle(flags, transfer)
+        self.pending_eos.append(handle)
+        return handle
 
     def release_request(self, state: DotsFlowState | None) -> None:
         if state is not None and state.slot is not None and (self.tail is not None):

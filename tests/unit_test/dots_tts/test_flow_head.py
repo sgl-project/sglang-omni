@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,9 +13,10 @@ from unittest.mock import Mock, patch
 import pytest
 import torch
 
-from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.base import ModelRunner, PendingStep
 from sglang_omni.models.dots_tts.engine_builder import DotsTTSEngineBuilder
 from sglang_omni.models.dots_tts.flow_head import (
+    DotsBatchedEosHandle,
     DotsFlowState,
     DotsFlowStep,
     DotsTTSFlowHead,
@@ -27,6 +30,7 @@ from sglang_omni.models.dots_tts.request_builders import (
     DotsTTSSGLangRequestData,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.omni_scheduler import OmniScheduler, PendingDecode
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 from tests.unit_test.fixtures.accelerator import require_device_streams
@@ -638,15 +642,14 @@ def test_batched_eos_handle_retire_preserves_earlier_launch_and_frees_slot(
     flow = flow_head(tmp_path)
     flow.init_batched_tail(num_slots=2, nfe=NFE, max_audio_patches=8)
 
-    flow.stage_batched_eos(torch.tensor([True, False]))
-    first = flow.pending_eos[-1]
-    flow.stage_batched_eos(torch.tensor([False]))
-    second = flow.pending_eos[-1]
+    first = flow.stage_batched_eos(torch.tensor([True, False]))
+    second = flow.stage_batched_eos(torch.tensor([False]))
+    assert first is not None and second is not None
     flow.retire_batched_eos(second)
     flow.retire_batched_eos(second)
 
-    flow.stage_batched_eos(torch.tensor([False, True]))
-    third = flow.pending_eos[-1]
+    third = flow.stage_batched_eos(torch.tensor([False, True]))
+    assert third is not None
 
     assert flow.resolve_batched_eos(first) == [True, False]
     assert flow.resolve_batched_eos(third) == [False, True]
@@ -892,6 +895,60 @@ def test_shutdown_drains_outstanding_reads_after_suspend_or_abort(
     assert not batch.flow.has_pending_batched_eos
     assert not runner.active_launches
     logged.assert_called_once_with()
+
+
+@pytest.mark.parametrize("async_decode", [False, True], ids=["sync", "async"])
+def test_stop_releases_live_requests_after_the_last_flow_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, async_decode: bool
+) -> None:
+    batch = AcousticBatch(tmp_path, 8)
+    request = batch.request(7)
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.enable_overlap = False
+    scheduler.enable_async_decode = async_decode
+    scheduler.should_run_top_priority_stream = False
+    scheduler.prefill_start_done = set()
+    scheduler.request_build_executor = None
+    scheduler.request_admission_lock = threading.RLock()
+    scheduler.pending_request_admissions = {}
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = batch.runner.on_shutdown
+    scheduler.async_d2h_worker = None
+    scheduler.async_pending = None
+    stage_eos = batch.flow.stage_batched_eos
+
+    def stop_after_staging(flags: torch.Tensor) -> DotsBatchedEosHandle | None:
+        handle = stage_eos(flags)
+        pool.submit(scheduler.stop).result(timeout=5)
+        return handle
+
+    def run_sync_step() -> None:
+        batch.runner.resolve_flow_finish(batch.launch([request], 3))
+
+    def run_async_step() -> None:
+        launch = batch.launch([request], 3)
+        scheduler.async_pending = Mock(
+            spec=PendingDecode, device_step=Mock(spec=PendingStep, launch_buf=launch)
+        )
+        pool.submit(scheduler.stop).result(timeout=5)
+
+    if async_decode:
+        scheduler.event_loop_async_decode = run_async_step
+    else:
+        monkeypatch.setattr(batch.flow, "stage_batched_eos", stop_after_staging)
+        scheduler.event_loop_normal = run_sync_step
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        scheduler.start()
+
+    assert not batch.runner.active_launches
+    assert not batch.flow.pending_eos
+    assert not batch.runner.request_data
+    assert scheduler.async_pending is None
+    assert request.data.flow_state is None
+    assert sorted(batch.flow.tail.free_slots) == list(
+        range(batch.flow.tail.spec.num_slots)
+    )
 
 
 @pytest.mark.parametrize(

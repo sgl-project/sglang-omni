@@ -295,27 +295,31 @@ def test_dots_post_decode_resolve_applies_batched_eos_finish() -> None:
         batched_tail = SimpleNamespace(
             spec=SimpleNamespace(num_slots=2), slot_rng_state=lambda slot: None
         )
-        pending_eos = [SimpleNamespace()]
+        eos = SimpleNamespace()
         retire_batched_eos = Mock()
 
-        decode_batch = Mock(
-            return_value=[
-                DotsFlowStep(
-                    feedback_embedding=torch.zeros(4),
-                    latent_patch=torch.zeros(1, 2, 2),
-                    finished=False,
-                    emit=True,
-                ),
-                DotsFlowStep(
-                    feedback_embedding=torch.ones(4),
-                    latent_patch=torch.ones(1, 2, 2),
-                    finished=False,
-                    emit=True,
-                ),
-            ]
+        decode_batch_with_eos = Mock(
+            return_value=(
+                [
+                    DotsFlowStep(
+                        feedback_embedding=torch.zeros(4),
+                        latent_patch=torch.zeros(1, 2, 2),
+                        finished=False,
+                        emit=True,
+                    ),
+                    DotsFlowStep(
+                        feedback_embedding=torch.ones(4),
+                        latent_patch=torch.ones(1, 2, 2),
+                        finished=False,
+                        emit=True,
+                    ),
+                ],
+                eos,
+            )
         )
 
         def resolve_batched_eos(self, handle: SimpleNamespace) -> list[bool]:
+            assert handle is self.eos
             return [False, True]
 
     runner = make_runner()
@@ -370,15 +374,18 @@ def test_dots_post_decode_resolve_uses_step_finished_for_single_request() -> Non
         is_batched = False
         batched_tail = None
 
-        decode_batch = Mock(
-            return_value=[
-                DotsFlowStep(
-                    feedback_embedding=torch.zeros(4),
-                    latent_patch=torch.zeros(1, 2, 2),
-                    finished=True,
-                    emit=True,
-                )
-            ]
+        decode_batch_with_eos = Mock(
+            return_value=(
+                [
+                    DotsFlowStep(
+                        feedback_embedding=torch.zeros(4),
+                        latent_patch=torch.zeros(1, 2, 2),
+                        finished=True,
+                        emit=True,
+                    )
+                ],
+                None,
+            )
         )
 
         def resolve_batched_eos(self) -> list[bool]:

@@ -60,6 +60,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
         self,
         *,
         optimize: bool = True,
+        enable_async_decode: bool | None = None,
         num_steps: int | None = None,
         max_audio_patches: int = 500,
         max_running_requests: int = 16,
@@ -68,6 +69,7 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
 
         self.model_arch_override = DOTS_TTS_MODEL_ARCH_OVERRIDE
         self.optimize = bool(optimize)
+        self.async_decode_override: bool | None = enable_async_decode
         self.num_steps = None if num_steps is None else int(num_steps)
         self.max_audio_patches = int(max_audio_patches)
         self.max_running_requests = int(max_running_requests)
@@ -281,12 +283,17 @@ class DotsTTSEngineBuilder(TtsEngineBuilder["DotsTTSSGLangRequestData"]):
     @property
     def enable_async_decode(self) -> bool:
         tail = self.acoustic_tail
-        return (
-            self.optimize
-            and tail is not None
+        supported = (
+            tail is not None
             and current_platform.is_cuda()
             and tail.device.type == "cuda"
         )
+        if self.async_decode_override is None:
+            return self.optimize and supported
+        elif self.async_decode_override and not supported:
+            raise ValueError("dots.tts async decode requires a batched CUDA tail")
+        else:
+            return self.async_decode_override
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[DotsTTSSGLangRequestData]:
         from sglang_omni.models.dots_tts.request_builders import build_stream_output
