@@ -3,10 +3,9 @@
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
-from typing import cast
 
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
@@ -233,6 +232,33 @@ class ComponentSession:
         await self.component.close()
 
 
+def parse_tentative_barge_in_context(raw: object) -> TentativeBargeInContext | None:
+    if raw is None:
+        return None
+    else:
+        pass
+    if not isinstance(raw, Mapping):
+        raise TypeError(
+            f"Expected Mapping for {TENTATIVE_BARGE_IN_METADATA_KEY}, got "
+            f"{type(raw).__name__}"
+        )
+    else:
+        pass
+    reply_owner = raw.get("reply_owner")
+    transcript_source = raw.get("transcript_source")
+    if not isinstance(reply_owner, str) or not isinstance(transcript_source, str):
+        raise TypeError(
+            f"Expected string reply_owner and transcript_source for "
+            f"{TENTATIVE_BARGE_IN_METADATA_KEY}"
+        )
+    else:
+        pass
+    return TentativeBargeInContext(
+        reply_owner=reply_owner,
+        transcript_source=transcript_source,
+    )
+
+
 class ComponentHooks(SessionHooks):
     """Keep streaming work on a persistent I/O loop while stage controls remain callable."""
 
@@ -265,13 +291,13 @@ class ComponentHooks(SessionHooks):
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         async def create() -> None:
+            barge_in_context = parse_tentative_barge_in_context(
+                request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY)
+            )
             self.sessions[session_identity] = ComponentSession(
                 self.name,
                 self.settings.apply(dict(request.params)),
-                cast(
-                    TentativeBargeInContext | None,
-                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY),
-                ),
+                barge_in_context,
             )
 
         self.call(create())
