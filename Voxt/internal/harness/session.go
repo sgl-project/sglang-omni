@@ -46,10 +46,10 @@ type Session struct {
 	before   children   // services from earlier requests
 	retired  []*process // earlier services whose dsh was unresponsive
 	asks     map[string]asked
-	turn     bool       // a turn runs
-	prompted bool       // a prompt is in, and its turn has not started
-	held     []delivery // words for that turn
-	passed   int        // how many of the Snapshot's Words dsh was given
+	turn     bool     // a turn runs
+	prompted bool     // a prompt is in, and its turn has not started
+	held     []string // words for that turn
+	passed   int      // how many of the Snapshot's Words dsh was given
 	end      endReason
 	looking  bool // a look is on its way
 	quiet    int  // looks in a row that found nothing running
@@ -103,7 +103,7 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 	}
 	if s.snap.State.Busy() {
 		s.snap.Words = append(s.snap.Words, words)
-		s.doLocked(func() { s.tell(delivery{text: text}) })
+		s.doLocked(func() { s.tell(text) })
 	} else {
 		if s.snap.State == Stopped {
 			reminder := afterStop
@@ -527,9 +527,6 @@ func (s *Session) fail(err error) {
 
 // rest ends the work in state.
 func (s *Session) rest(state State, reason Reason, err error) {
-	for _, d := range s.held {
-		d.finish(false)
-	}
 	s.drop()
 	s.prompted, s.held, s.quiet, s.missed = false, nil, 0, 0
 	s.update(func(now *Snapshot) {

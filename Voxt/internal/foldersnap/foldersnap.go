@@ -32,10 +32,15 @@ type Folder []entry
 // Look lists dir, at most most entries. Left out are .trash, where Harness
 // puts a file it deletes and the old version of one it overwrites (to the
 // user that file is deleted, or changed), the files Finder writes for
-// itself as the user looks, and sockets and devices. No link is followed.
+// itself as the user looks, and sockets and devices. Resolve the selected root only.
+// Links inside the folder are recorded without following them.
 func Look(dir string, most int) (Folder, error) {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
 	folder := Folder{}
-	err := filepath.WalkDir(dir, func(at string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(at string, d fs.DirEntry, err error) error {
 		if err != nil || at == dir {
 			return err
 		}

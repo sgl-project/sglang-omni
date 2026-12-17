@@ -182,7 +182,7 @@ func TestTasksPageSendsWhatTheUserChecked(t *testing.T) {
 	if len(*runs) != 1 || !slices.Equal((*runs)[0].said, []fakeWords{{"make notes.txt", ""}}) {
 		t.Fatalf("sent %+v", *runs)
 	}
-	if cfg := (*runs)[0].cfg; cfg.Dir != own || cfg.Home != home || !cfg.Approve || !cfg.Bare || cfg.Aloud || !slices.Equal(cfg.Command, []string{"/dsh"}) || !slices.Equal(cfg.Env, []string{"DEEPSEEK_API_KEY=sk-test"}) {
+	if cfg := (*runs)[0].cfg; cfg.Dir != own || cfg.Home != home || !cfg.Approve || !cfg.Bare || !slices.Equal(cfg.Command, []string{"/dsh"}) || !slices.Equal(cfg.Env, []string{"DEEPSEEK_API_KEY=sk-test"}) {
 		t.Errorf("ran as %+v", cfg)
 	}
 	if st, err := os.Stat(own); err != nil || !st.IsDir() {

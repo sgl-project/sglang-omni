@@ -52,7 +52,7 @@ func checkCloseVerification(t *testing.T, warm bool) {
 }
 
 func TestCloseWithApprovalQueued(t *testing.T) {
-	s := fake(t, func(c *Config) { c.Approve, c.Aloud = true, true })
+	s := fake(t, func(c *Config) { c.Approve = true })
 	path := filepath.Join(t.TempDir(), "pending.txt")
 	if err := os.WriteFile(path, []byte("pending"), 0600); err != nil {
 		t.Fatal(err)

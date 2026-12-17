@@ -42,8 +42,7 @@ type Config struct {
 	// ID is the Snapshot.ID of an earlier Session to go on with, in the
 	// same Home and Dir; "" starts a new conversation.
 	ID string
-	// Aloud: what dsh says is read aloud to the user, not shown.
-	Aloud bool
+
 	// Approve: dsh writes in Dir only and asks for the rest (Ask.Step).
 	// Without it dsh may do whatever the user's account can, and asks for
 	// nothing.

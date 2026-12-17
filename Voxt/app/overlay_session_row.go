@@ -46,6 +46,7 @@ type sessionRowActions interface {
 	switchTaskSession(id string)
 	newSession()
 	deleteSession(id int)
+	askClearSessions()
 	renameSession(id int)
 	nameSession(id int, name string)
 }
@@ -76,6 +77,10 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 			})
 		})
 		ui.Box(context).Height(1).Margin(sessionChipH/2, 0, 0, 0).Grow(1).MinWidth(0).Background(ovCardRule(context))
+		// Normal sessions come first. Task chips are not cleared with them.
+		if len(chips) > 1 && !chips[1].Task && sessionChipButton(context.Key("ov-sessions-clear"), i18n.T("Clear all sessions…"), icons.TrashBinMinimalistic) {
+			actions.askClearSessions()
+		}
 	})
 	return true
 }

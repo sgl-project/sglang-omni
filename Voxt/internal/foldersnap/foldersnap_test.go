@@ -103,3 +103,21 @@ func TestLookHasALimit(t *testing.T) {
 		t.Errorf("at the limit: %v, %v", folder, err)
 	}
 }
+
+func TestLookLinkedRoot(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	link := filepath.Join(t.TempDir(), "selected")
+	must(t, os.Symlink(dir, link))
+	must(t, os.Symlink(other, filepath.Join(dir, "alias")))
+	write(t, dir, "note.txt")
+	write(t, other, "outside.txt")
+	got := look(t, link)
+	if len(got) != 2 || got[0].path != "alias" || got[1].path != "note.txt" {
+		t.Fatalf("linked root: %+v", got)
+	}
+	missing := filepath.Join(dir, "missing")
+	must(t, os.Symlink(filepath.Join(dir, "absent"), missing))
+	if _, err := Look(missing, 10); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("broken root: %v", err)
+	}
+}

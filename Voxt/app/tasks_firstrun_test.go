@@ -563,8 +563,19 @@ func TestTasksQuitDuringSetup(t *testing.T) {
 }
 
 func TestTasksNewerDesktop(t *testing.T) {
+	t.Run("user", func(t *testing.T) { checkNewerDesktop(t, false) })
+	t.Run("system", func(t *testing.T) { checkNewerDesktop(t, true) })
+}
+
+func checkNewerDesktop(t *testing.T, system bool) {
 	a, r := newFirstRunApp(t)
 	shared := filepath.Join(a.homeDir, "Applications")
+	if system {
+		old := taskSystemApplications
+		t.Cleanup(func() { taskSystemApplications = old })
+		taskSystemApplications = filepath.Join(t.TempDir(), "Applications")
+		shared = taskSystemApplications
+	}
 	write := func(dir, version string) string {
 		t.Helper()
 		bundle := filepath.Join(dir, "DeepSeek Harness.app")
@@ -624,4 +635,5 @@ func TestTasksNewerDesktop(t *testing.T) {
 	if _, err := harness.FindRuntime(shared); err != harness.ErrDesktopUnknown {
 		t.Fatalf("changed shared app: %v", err)
 	}
+
 }

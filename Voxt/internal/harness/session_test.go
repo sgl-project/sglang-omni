@@ -465,35 +465,6 @@ func TestWordsAsDshComesToRest(t *testing.T) {
 	}
 }
 
-func TestForwardLosesRaceToEnd(t *testing.T) {
-	s := fake(t)
-	say(t, s, "hello")
-	until(t, s, "answer", func(now Snapshot) bool { return len(now.Said) > 0 })
-	result := make(chan bool, 1)
-	for ended := false; !ended; {
-		s.wait(func() {
-			if ended = !s.turn; ended {
-				if !s.Forward("new request", func(ok bool) { result <- ok }) {
-					t.Error("not queued")
-					return
-				}
-				s.atRest()
-			}
-		})
-	}
-	select {
-	case ok := <-result:
-		if ok {
-			t.Error("unread words acknowledged")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("missing receipt")
-	}
-	if now := s.Snapshot(); now.State != Waiting || !slices.Equal(now.Words, []string{"hello"}) {
-		t.Errorf("late words changed finished task: %+v", now)
-	}
-}
-
 func TestCloseKeepsTheConversation(t *testing.T) {
 	changed := errors.New("runtime changed")
 	s := fake(t, func(cfg *Config) {
@@ -655,20 +626,6 @@ func TestInUse(t *testing.T) {
 	s.Close()
 	if s.InUse() || p.left() {
 		t.Error("what it started goes on after Close")
-	}
-}
-
-func TestSplit(t *testing.T) {
-	for answer, want := range map[string][2]string{
-		"Done.":                               {"Done.", ""},
-		"Done.\n\nA list:\n- a":               {"Done.", "A list:\n- a"},
-		"It is ready.\n```go\nx\n\ny\n```":    {"It is ready.", "```go\nx\n\ny\n```"},
-		"```go\nx\n```":                       {"", "```go\nx\n```"},
-		"Done.\n\n```go\nx\n```\n\nRun it.\n": {"Done.", "```go\nx\n```\n\nRun it."},
-	} {
-		if say, show := Split(answer); say != want[0] || show != want[1] {
-			t.Errorf("%q: %q, %q", answer, say, show)
-		}
 	}
 }
 

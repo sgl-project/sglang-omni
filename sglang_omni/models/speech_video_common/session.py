@@ -29,6 +29,7 @@ from sglang_omni.proto.streams import (
     INTERRUPT,
     PCM16,
     PCM_F32,
+    REPLY_SYNTHESIZED,
     SESSION_CONTROL,
     SESSION_INPUT_SAMPLE_RATE_HZ,
     TURN_DONE,
@@ -323,7 +324,8 @@ class SpeechVideoHooks(SessionHooks):
                     np.frombuffer(chunk.payload, dtype="<f4"),
                     now=self.clock(),
                 )
-            elif control_type(chunk) == TURN_DONE:
+            # note (ratish): No audio follows reply.synthesized, so the rest of the reply's last chunk is silence and need not wait for the turn.done, which a graph holds for the audio's time.
+            elif control_type(chunk) in (REPLY_SYNTHESIZED, TURN_DONE):
                 session.replies.finish(chunk.turn)
             elif chunk.format == SESSION_CONTROL:
                 pass
