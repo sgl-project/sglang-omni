@@ -118,3 +118,11 @@ repos:
         additional_dependencies: [emoji==2.15.0]
         files: ^(docs/.*\.(md|rst)$|scripts/check_doc_style\.py$|tests/unit_test/scripts/test_check_doc_style.*\.py$)
         pass_filenames: false
+      # Check only. Scans all of docs/ on every run, since moving or deleting
+      # any file can break a link on a page the commit does not touch.
+      - id: doc-links
+        name: relative links in docs resolve to existing files
+        entry: python3 scripts/check_doc_links.py
+        language: system
+        always_run: true
+        pass_filenames: false
