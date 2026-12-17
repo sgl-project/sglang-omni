@@ -16,7 +16,7 @@ import (
 )
 
 // TestSessionTask: the task shortcut, speech, the shortcut: the text
-// waits on the Tasks page with the text that was selected, and nothing is
+// waits in the card with the text that was selected, and nothing is
 // sent or inserted. Once the task ended, Insert pastes its answer into the
 // app it was spoken in.
 func TestSessionTask(t *testing.T) {
@@ -61,20 +61,19 @@ func TestSessionTask(t *testing.T) {
 	if len(*runs) != 1 || len(task.said) != 1 || task.said[0].words != "Tidy the folder." || !strings.Contains(task.said[0].context, "buy milk") {
 		t.Errorf("sent %+v", task.said)
 	}
-	// The card is the task's, and the keyboard went back to the app.
-	if item := a.tasks.items[0]; a.panel.draft || a.panel.keyed || a.panel.current != item.id {
+	// The selected card keeps the keyboard so Escape can close it.
+	if item := a.tasks.items[0]; a.panel.draft || !a.panel.keyed || !a.panel.open || a.panel.current != item.id {
 		t.Errorf("after Send: panel %+v", a.panel)
 	}
-	// A result stays folded until the user reopens it to insert.
+	// Insert directly from the result without reopening the card.
 	task.mu.Lock()
 	task.snap.State, task.snap.Result = harness.Waiting, "Here it is:\n```\nops[op](a, b)\n```"
 	task.mu.Unlock()
 	task.changes <- struct{}{}
 	a.pump("the answer", func() bool { return a.tasks.items[0].snap.State == harness.Waiting })
-	if a.notice != nil || a.panel.open || a.panel.current != a.tasks.items[0].id {
+	if a.notice != nil || !a.panel.open || !a.panelVisible() || a.panel.current != a.tasks.items[0].id {
 		t.Errorf("the end: notice %+v, panel %+v", a.notice, a.panel)
 	}
-	a.reopenTaskPanel()
 	a.insertTaskAnswer(a.tasks.items[0].id)
 	a.pump("the paste", func() bool { return len(a.pasted()) > 0 })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "ops[op](a, b)" || p[0].TargetPID != target.PID || p[0].TaskField != "test-field" {

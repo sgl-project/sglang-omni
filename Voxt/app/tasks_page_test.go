@@ -496,6 +496,7 @@ func TestTasksAreKept(t *testing.T) {
 		t.Errorf("the task at work at the quit: %+v", view)
 	}
 	runs := fakeTasks(t, b)
+	tt2.SetSize(windowWidth, windowMinHeight)
 	b.navigate(tasksPath)
 	b.talkToTask(kept.id)
 	send(t, b, tt2, "third")

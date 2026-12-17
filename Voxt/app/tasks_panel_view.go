@@ -271,10 +271,13 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		}
 		return true
 	})
+	revealSend := local.focusDraft && draft.Voice == nil && draft.To != ""
 	if local.focusDraft {
 		local.focusDraft = false
 		field.Focus()
-		field.ScrollIntoView()
+		if !revealSend {
+			field.ScrollIntoView()
+		}
 	}
 	if local.draftSel != nil {
 		field.SetTextSelection(local.draftSel[0], local.draftSel[1])
@@ -294,7 +297,12 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 		}
 	}
 	taskFixLine(c, "send-problem", "", draft.Problem, actions)
-	ui.Row(c.Key("draft-foot")).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0).Children(func() {
+	foot := ui.Row(c.Key("draft-foot")).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0)
+	if revealSend {
+		// A restored conversation can push Send below the visible draft.
+		foot.ScrollIntoView()
+	}
+	foot.Children(func() {
 		left()
 		if draft.Recognizing || draft.Voice != nil && draft.Voice.Recording {
 			return // Review the transcript before sending it.
