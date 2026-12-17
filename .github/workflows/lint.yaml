@@ -1,17 +1,18 @@
 name: Lint
 
-# Runs on every pull request without CI labels, and is a required check on
-# main. The self-hosted CI gates (.github/scripts/pr_ci_gate.py) wait for the
-# lint job on the same commit, so keep this workflow fast. Pushes to main only
-# refresh the pre-commit cache that pull requests read.
+# Runs on every pull request and merge queue group without CI labels, and is a
+# required check on main. The self-hosted CI gates (.github/scripts/pr_ci_gate.py)
+# wait for the lint job on the same commit, so keep this workflow fast. Pushes to
+# main only refresh the pre-commit cache that pull requests read.
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
 
 concurrency:
-  group: lint-${{ github.event.pull_request.number || github.ref }}
+  group: lint-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
