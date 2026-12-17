@@ -1087,6 +1087,16 @@ pytest tests/unit_test/flashhead/test_flashhead_model.py -v
 
 **Unverified on XPU.** The cookbook's bundled profile was not run here: Inkling-2-Mini holds 64.4 GB on its own card in that profile, against 23.91 GiB on a B60, so only the stage was validated. Qwen3-ASR and Qwen3-TTS have XPU sections of their own above; the profile's forced-alignment worker has no XPU path and runs on the CPU, as the ELLSA 2 section notes. Nothing here was compared against a CUDA card, because this host has none.
 
+### SoulX-LiveAct (avatar rendering stage, two XPUs)
+
+The `liveact` stage animates a portrait from the agent's reply audio with an audio-driven Wan2.1 I2V 14B transformer and publishes one JPEG per frame at 20 fps on the `jpeg_frame` port, in chunks of 1.6 s. It needs `Soul-AILab/LiveAct` at revision `1bcdef1d8941edf2a9a6e1d21f5657f0a69fcd37` (54.5 GB without `assets/`) and `TencentGameMate/chinese-wav2vec2-base` at revision `3991242c806928916fff4a8c0e4f76acf661b743`. See [docs/cookbook/liveact.md](../cookbook/liveact.md).
+
+On 24 GB cards the stage fits only on two cards and at a small frame size. Its transformer is 37.8 GB in bf16, and each of the two cards holds all of it while they split the attention heads, so on XPU the transformer blocks keep their linear weights in FP8, about 19 GB, and multiply in bf16: the FP8 GEMM the H100 path runs measured 23x slower than bf16 on a B60. The checkpoint loads on the host and each block is quantized on the card. The KV cache takes 2.46 MB per cache token over the three denoising steps, halved on each of the two cards, so the default 416x720 would need 20 GB per card beside the weights. On two Arc Pro B60 cards the stage is stable at 96x160 with CLIP offloaded; 128x224 ran out of device memory in some runs. For stage-only validation on a host exposing two XPUs, configure `gpu: 0`, `runtime_gpu_ids: [0, 1]` and `allow_child_processes: true`, and pass `--liveact.factory.width 96 --liveact.factory.height 160 --liveact.factory.clip_offload true`. The bundled profile's `gpu: 2` and `runtime_gpu_ids: [2, 3]` reserve the third and fourth visible cards for LiveAct; that cascade deployment is unverified on XPU.
+
+Measured on two Arc Pro B60 23.91 GiB with torch 2.14.0+xpu, driving `create_scheduler` and its Session hooks directly. The stage was ready 173 s after start with a warm Inductor cache and 886 s cold. A chunk took p50 883 to 892 ms, so RTF 0.56, and the first card peaked at 21.35 GiB allocated with 23.04 and 23.6 GiB in use on the two cards. A 5.36 s reply published 128 frames, every one a 96x160 JPEG, 50 ms apart; an interrupt stopped a reply after one chunk; and a second Session rendered its own picture, prompt and seed. Rendered on one B60 and on the CPU with the same FP8 numerics and noise, two chunks differed by 3.3/255 and 6.3/255 on average, less than FP8 itself moves the CPU's output from bf16 (5.7/255 and 15.7/255).
+
+**Unverified on XPU.** The cookbook's bundled profile was not run here: Inkling-2-Mini needs 64.4 GB on its own card. Nothing was compared against a CUDA card.
+
 ### Nemotron VoiceChat (speech-to-speech, two XPUs)
 
 Follow the [Nemotron VoiceChat prerequisites](../cookbook/nemotron_voicechat.md#prerequisites)

@@ -12,6 +12,8 @@ The [LiveAct weights](https://huggingface.co/Soul-AILab/LiveAct) are released un
 
 Install SGLang-Omni by following [Installation](../get_started/installation.md). LiveAct needs no other package.
 
+For Intel GPUs, follow the [LiveAct XPU recipe](../other_platforms/installation_xpu.md#soulx-liveact-avatar-rendering-stage-two-xpus).
+
 The bundled profile `qwen3-asr-inkling-2-mini-vivian-tts-tool-liveact` runs on 4× H100:
 
 | GPU | Runs |
@@ -90,7 +92,7 @@ Set these under `stages.liveact` in `launch.yaml`, or on the command line as `--
 | `width`, `height` | `416`, `720` | `416`, `720` | Output frame size, multiples of 16; the authors use 416x720 and 512x512. |
 | `gpu` | `0` | `2` | GPU of the stage process. |
 | `runtime_gpu_ids` | the stage GPU | `[2, 3]` | One or two GPUs, starting with `gpu`; on two, with `allow_child_processes: true`, the transformer splits its attention heads over them. |
-| `fp8` | `true` | default | On H100 and H200, runs the transformer blocks' linear layers in FP8; `false` keeps them in bf16. |
+| `fp8` | `true` | default | On H100 and H200, runs the transformer blocks' linear layers in FP8; on Intel XPU, keeps their weights in FP8 and multiplies in bf16; `false` keeps them in bf16. |
 | `prime` | `true` | default | Runs a Session's first block on silence when the Session opens, so its first chunk runs one block; `false` runs it on the Session's first chunk, on the 1.05 s before it. The stage shows none of that block's frames, where the authors' `generate.py` shows its 21. |
 | `t5_device` | `cpu` | default | Where the T5 text encoder lives; `gpu` keeps it on the stage GPU in bf16, about 11 GB more, and encodes a Session's new prompt well under a second instead of about 5 s on the CPU. |
 | `clip_offload` | `false` | default | `true` keeps CLIP on the CPU and moves it to the GPU only to encode a Session's picture, about 1.1 GiB less GPU memory; a new picture takes slightly longer. |

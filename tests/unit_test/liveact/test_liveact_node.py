@@ -30,6 +30,7 @@ from sglang_omni.models.qwen3_omni.config import Qwen3OmniSessionPipelineConfig
 from sglang_omni.models.speech_video_common.formats import JPEG_FRAME, VIDEO
 from sglang_omni.models.speech_video_common.session import SessionSettings
 from sglang_omni.proto.streams import INTERRUPT, PCM_F32
+from tests.unit_test.fixtures.accelerator import require_device_streams
 
 ROOT = Path(__file__).parents[3]
 INKLING_PROFILE = (
@@ -344,6 +345,23 @@ class SessionModel:
         raise self.error
 
 
+class FrameModel(SessionModel):
+    def __init__(self, device: torch.device) -> None:
+        super().__init__()
+        self.device = device
+
+    def render(
+        self, state: LiveActState, speech: np.ndarray
+    ) -> tuple[LiveActState, torch.Tensor]:
+        frames = torch.full(
+            (GEOMETRY.chunk_frames, 3, 32, 32),
+            128,
+            dtype=torch.uint8,
+            device=self.device,
+        )
+        return state, frames
+
+
 def test_a_chunk_of_a_session_the_model_has_left_starts_on_no_gpu():
     """The model's memory is the last opened Session's, so a chunk of an earlier one is refused before any GPU is sent it."""
     pipe = Pipe()
@@ -398,3 +416,26 @@ def test_the_stage_stops_when_the_other_gpus_process_exits(monkeypatch):
     lost.exit(1)
     watch_follower(lost, threading.Event())
     assert stopped.is_set()
+
+
+@pytest.mark.accelerator
+def test_a_chunks_frames_reach_the_jpeg_encoder_on_a_device_it_can_encode_on(
+    monkeypatch,
+):
+    device = require_device_streams()
+    liveact = LiveActRenderer(FrameModel(device), [], threading.Event())
+    encoder_devices = []
+    encode_jpeg = renderer.encode_jpeg
+
+    def recording_encode_jpeg(images, quality):
+        encoder_devices.extend(image.device.type for image in images)
+        return encode_jpeg(images, quality=quality)
+
+    monkeypatch.setattr(renderer, "encode_jpeg", recording_encode_jpeg)
+    _, jpegs = liveact.render_jpegs(
+        LiveActState(generator_state=torch.zeros(1), is_first=False, session=2),
+        np.zeros(1, dtype=np.float32),
+    )
+    assert set(encoder_devices) <= {"cpu", "cuda"}
+    assert len(jpegs) == GEOMETRY.chunk_frames
+    assert np.asarray(Image.open(io.BytesIO(jpegs[0]))).shape == (32, 32, 3)
