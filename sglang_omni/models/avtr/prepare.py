@@ -20,7 +20,11 @@ from PIL import Image, ImageOps
 from safetensors.torch import save_file
 
 from sglang_omni.models.avtr import face_insightface, face_mediapipe
-from sglang_omni.models.avtr.image_ops import transform_points, warp_affine
+from sglang_omni.models.avtr.image_ops import (
+    resize_linear_uint8,
+    transform_points,
+    warp_affine,
+)
 from sglang_omni.models.avtr.liveportrait import (
     NUM_KEYPOINTS,
     AppearanceFeatureExtractor,
@@ -50,6 +54,7 @@ LANDMARK203_FILE = "ditto_onnx/landmark203.onnx"
 APPEARANCE_FILE = "ditto_pytorch/models/appearance_extractor.pth"
 MOTION_EXTRACTOR_FILE = "ditto_pytorch/models/motion_extractor.pth"
 PASTEBACK_FILE = "avatars_artifacts/pasteback_mask.png"
+MAX_SIDE = 1280
 # Note (Junnan Li): the transparent part of an RGBA portrait is filled with this gray before detection and as the paste-back source.
 FILL_GRAY = 200.0
 LANDMARK203_SIZE = 224
@@ -140,12 +145,25 @@ def prepare(
     if width - picture.width > 1 or height - picture.height > 1:
         framed = Image.new(picture.mode, (width, height))
         framed.paste(picture, ((width - picture.width) // 2, height - picture.height))
-        picture = framed
+        pixels = np.asarray(framed)
+    else:
+        pixels = np.asarray(picture)
+    # note (ratish): The two resizes and their unsmoothed two-tap rule are the reference preparation's; a prepared source that differs from it moves the motion model's identity condition and with it every chunk's motion.
+    height, width = pixels.shape[:2]
+    if max(height, width) > MAX_SIDE:
+        # Note (Junnan Li): the short side is truncated, then each side made even.
+        if width >= height:
+            size = (MAX_SIDE, int(height * MAX_SIDE / width))
+        else:
+            size = (int(width * MAX_SIDE / height), MAX_SIDE)
+        size = (size[0] - size[0] % 2, size[1] - size[1] % 2)
+        pixels = resize_linear_uint8(pixels, size)
     else:
         pass
-    pixels = np.asarray(
-        picture.resize((FRAME_WIDTH, FRAME_HEIGHT), Image.Resampling.BILINEAR)
-    )
+    if pixels.shape[:2] != (FRAME_HEIGHT, FRAME_WIDTH):
+        pixels = resize_linear_uint8(pixels, (FRAME_WIDTH, FRAME_HEIGHT))
+    else:
+        pass
     if has_matting:
         alpha = pixels[..., 3:].astype(np.float64) / 255
         picture = pixels[..., :3].astype(np.float64) * alpha + FILL_GRAY * (1 - alpha)

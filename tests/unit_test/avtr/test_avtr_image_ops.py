@@ -40,8 +40,8 @@ def test_a_crops_pixel_is_the_picture_at_the_matrixs_inverse_of_it(
 
 def test_a_crop_is_zero_outside_the_picture():
     crop = warp_affine(
-        np.ones((40, 60)), np.array([[1.0, 0.0, 5.0], [0.0, 1.0, 0.0]]), SIZE
+        np.ones((40, 60, 1)), np.array([[1.0, 0.0, 5.0], [0.0, 1.0, 0.0]]), SIZE
     )
-    assert crop.shape == (SIZE, SIZE)
+    assert crop.shape == (SIZE, SIZE, 1)
     assert np.allclose(crop[:, :5], 0.0)
     assert np.allclose(crop[:, 5:], 1.0)

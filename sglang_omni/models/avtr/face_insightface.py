@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import numpy as np
 import onnxruntime
-import torch
-import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 
-from sglang_omni.models.avtr.image_ops import transform_points, warp_affine
+from sglang_omni.models.avtr.image_ops import (
+    resize_linear_float,
+    transform_points,
+    warp_affine,
+)
 from sglang_omni.models.avtr.node import DITTO_REPO, DITTO_REVISION
 
 DETECTOR_FILE = "ditto_onnx/insightface_det.onnx"
@@ -35,18 +37,14 @@ def detect_face(
     else:
         new_height, new_width = int(DETECTOR_SIZE * (height / width)), DETECTOR_SIZE
     detector_scale = new_height / height
-    canvas = np.zeros((DETECTOR_SIZE, DETECTOR_SIZE, 3), dtype=np.float32)
-    canvas[:new_height, :new_width] = (
-        F.interpolate(
-            torch.from_numpy(np.ascontiguousarray(picture)).permute(2, 0, 1)[None],
-            size=(new_height, new_width),
-            mode="bilinear",
-            align_corners=False,
-        )[0]
-        .permute(1, 2, 0)
-        .numpy()
+    canvas = np.zeros((DETECTOR_SIZE, DETECTOR_SIZE, 3), dtype=np.uint8)
+    # Note (Junnan Li): the resized float picture goes into a uint8 canvas, which truncates it.
+    canvas[:new_height, :new_width] = resize_linear_float(
+        picture, (new_width, new_height)
     )
-    blob = ((canvas[..., ::-1] - 127.5) / 128).transpose(2, 0, 1)[None]
+    blob = ((canvas[..., ::-1].astype(np.float32) - 127.5) / 128).transpose(2, 0, 1)[
+        None
+    ]
     outputs = session.run(
         None, {session.get_inputs()[0].name: np.ascontiguousarray(blob)}
     )
