@@ -37,7 +37,7 @@ func TestLiveTranslatorSkipsEchoes(t *testing.T) {
 	var mu sync.Mutex
 	got := map[int]string{}
 	done := make(chan struct{}, 2)
-	tr := &meeting.LiveTranslator{Chat: chat, Target: "zh-Hans", OnDone: func(i int, text string) {
+	tr := &meeting.LiveTranslator{Chat: chat, Target: "zh-Hans", OnDone: func(_ uint64, i int, text string) {
 		mu.Lock()
 		got[i] = text
 		mu.Unlock()
@@ -97,7 +97,7 @@ func TestLiveTranslatorAutomaticFlips(t *testing.T) {
 			var mu sync.Mutex
 			got := map[int]string{}
 			done := make(chan struct{}, 2)
-			tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", Main: tc.main, OnDone: func(i int, text string) {
+			tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", Main: tc.main, OnDone: func(_ uint64, i int, text string) {
 				mu.Lock()
 				got[i] = text
 				mu.Unlock()
@@ -127,7 +127,7 @@ func TestLiveTranslatorAutomaticFlips(t *testing.T) {
 func TestLiveTranslatorTargetChanges(t *testing.T) {
 	const n = 9
 	done := make(chan struct{}, n)
-	tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", OnDone: func(int, string) { done <- struct{}{} }}
+	tr := &meeting.LiveTranslator{Chat: &langChat{}, Target: "en", OnDone: func(uint64, int, string) { done <- struct{}{} }}
 	changed := make(chan struct{})
 	go func() {
 		defer close(changed)

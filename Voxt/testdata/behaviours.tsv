@@ -87,6 +87,8 @@ Notes	L	TestSessionNote	none
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none
+Presentation captions	L	TestPresentationStartsWithCaptions	Check the microphone, model quality and projector in docs/manual-test.md
+Presentation captions	L	TestPresentationDoesNotExposeDrafts	none
 Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
@@ -116,6 +118,7 @@ Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessR
 Local speech models	L	TestKeepIdle	none
 Local speech models	L	TestModelsPageMatchesCatalogue	none
 Local speech models	L	TestModelsMemory	none
+Local speech models	L	TestModelsViewStateNoRuntime	none
 Local speech models	M	TestMacE2EOmni	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechUpload	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechStreaming	none
@@ -203,6 +206,8 @@ Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
 Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
 Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
 Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Storage export privacy notice in both languages	L	TestStorageLibraryExportNotice	none
+Settings transfer controls, conflict review and stopping sync	L	TestSettingsTransferPanel	Native file pickers need a desktop
 Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
 Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
 Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none

@@ -471,8 +471,17 @@ def test_scrape_preserves_negotiation(
     assert response.headers["content-type"].startswith(
         "application/openmetrics-text" if openmetrics else "text/plain"
     )
-    metric_prefix = "sglang_omni_" if openmetrics else "sglang_omni:"
-    assert f"{metric_prefix}audio_duration_seconds_sum 0.5" in response.text
+    # note (goldenfox2025): prometheus-client 0.27.0 keeps colons in OpenMetrics
+    # sample names (#1204), whereas earlier releases rewrote them to underscores.
+    expected_lines = (
+        {
+            "sglang_omni:audio_duration_seconds_sum 0.5",
+            "sglang_omni_audio_duration_seconds_sum 0.5",
+        }
+        if openmetrics
+        else {"sglang_omni:audio_duration_seconds_sum 0.5"}
+    )
+    assert any(line in expected_lines for line in response.text.splitlines())
     assert response.text.endswith("# EOF\n") == openmetrics
 
 
