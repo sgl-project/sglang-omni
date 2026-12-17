@@ -197,17 +197,12 @@ class ChunkRenderer:
         """A chunk's frames as JPEG bytes, and the state the Session's next chunk renders from."""
         raise NotImplementedError
 
-    def render_listening(
-        self, state: RendererState, speech: np.ndarray, listen: np.ndarray
-    ) -> tuple[RendererState, list[bytes]]:
-        """As render, for a renderer whose geometry listens, with the listen_samples of the user's audio that end a render lead before the chunk, or with the chunk's own window of it beside a full-duplex model."""
-        raise NotImplementedError
-
     def render_batch(
         self, chunks: list[ChunkInput]
     ) -> list[tuple[RendererState, list[bytes]]]:
-        """As render or render_listening, for chunks of different Sessions at once."""
-        raise NotImplementedError
+        """As render, for chunks of different Sessions at once; a renderer whose geometry listens overrides it to read each chunk's listen."""
+        assert all(chunk.listen is None for chunk in chunks)
+        return [self.render(chunk.state, chunk.speech) for chunk in chunks]
 
 
 @dataclass(kw_only=True)
@@ -831,20 +826,21 @@ class SpeechVideoHooks(SessionHooks):
                 works.append(work)
         return works
 
-    def render_chunk(self, work: ChunkWork) -> tuple[RendererState, list[bytes]]:
-        state = self.renders_from(work)
-        if work.listen is None:
-            return self.renderer.render(state, work.speech)
-        else:
-            return self.renderer.render_listening(state, work.speech, work.listen)
+    def chunk_input(self, work: ChunkWork) -> ChunkInput:
+        return ChunkInput(
+            state=self.renders_from(work), speech=work.speech, listen=work.listen
+        )
 
     def publish(
-        self,
-        work: ChunkWork,
-        render: Callable[[ChunkWork], tuple[RendererState, list[bytes]]],
+        self, work: ChunkWork, rendered: tuple[RendererState, list[bytes]] | None
     ) -> None:
+        """Emits a chunk's frames and goes on with its Session; a chunk no batch rendered renders alone first."""
         try:
-            state, jpegs = render(work)
+            if rendered is None:
+                (rendered,) = self.renderer.render_batch([self.chunk_input(work)])
+            else:
+                pass
+            state, jpegs = rendered
             with self.lock:
                 if self.is_open(work):
                     for index, turn in enumerate(work.turns):
@@ -871,31 +867,21 @@ class SpeechVideoHooks(SessionHooks):
 
     def render_together(
         self, works: list[ChunkWork]
-    ) -> list[tuple[RendererState, list[bytes]]] | None:
+    ) -> list[tuple[RendererState, list[bytes]] | None]:
         try:
             return self.renderer.render_batch(
-                [
-                    ChunkInput(
-                        state=self.renders_from(work),
-                        speech=work.speech,
-                        listen=work.listen,
-                    )
-                    for work in works
-                ]
+                [self.chunk_input(work) for work in works]
             )
         # Note (Junnan Li): An error of a batch does not say whose chunk raised it, so each renders alone and only that Session fails.
         except Exception:
             logger.exception(f"a batch of {len(works)} chunks failed")
-            return None
+            return [None] * len(works)
 
     def render_sessions(self) -> None:
         while works := self.take_works():
-            rendered = self.render_together(works) if len(works) > 1 else None
-            for index, work in enumerate(works):
-                if rendered is None:
-                    self.publish(work, self.render_chunk)
-                else:
-                    self.publish(work, lambda _, index=index: rendered[index])
+            rendered = self.render_together(works) if len(works) > 1 else [None]
+            for work, chunk in zip(works, rendered, strict=True):
+                self.publish(work, chunk)
 
 
 __all__ = [

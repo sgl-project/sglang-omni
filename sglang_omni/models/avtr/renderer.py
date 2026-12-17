@@ -642,22 +642,6 @@ class AvtrRenderer(ChunkRenderer):
     ) -> list[tuple[AvtrState, list[bytes]]]:
         return self.device_thread.submit(self.draw, chunks).result()
 
-    def render(
-        self, state: RendererState, speech: np.ndarray
-    ) -> tuple[AvtrState, list[bytes]]:
-        (rendered,) = self.render_batch(
-            [ChunkInput(state=state, speech=speech, listen=None)]
-        )
-        return rendered
-
-    def render_listening(
-        self, state: RendererState, speech: np.ndarray, listen: np.ndarray
-    ) -> tuple[AvtrState, list[bytes]]:
-        (rendered,) = self.render_batch(
-            [ChunkInput(state=state, speech=speech, listen=listen)]
-        )
-        return rendered
-
     def close(self) -> None:
         self.device_thread.shutdown()
 
@@ -748,7 +732,9 @@ def create_scheduler(
     start = time.perf_counter()
     renderer.prime()
     # Note (Junnan Li): the first chunk starts from no noise tail and the second from one, so both paths are primed before a Session renders.
-    state, _ = renderer.render_listening(renderer.create_state(), speech, speech)
+    ((state, _),) = renderer.render_batch(
+        [ChunkInput(state=renderer.create_state(), speech=speech, listen=speech)]
+    )
     # Note (Junnan Li): Each batch size has convolution plans of its own.
     for batch_size in range(1, max_open_sessions + 1):
         renderer.render_batch(

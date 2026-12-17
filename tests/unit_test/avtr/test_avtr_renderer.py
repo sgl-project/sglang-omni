@@ -118,6 +118,18 @@ def audio(level: float) -> np.ndarray:
     return np.full(WINDOW_SAMPLES, level, dtype=np.float32)
 
 
+def render_one(
+    renderer: AvtrRenderer,
+    state: AvtrState,
+    speech: np.ndarray,
+    listen: np.ndarray | None,
+) -> tuple[AvtrState, list[bytes]]:
+    ((next_state, jpegs),) = renderer.render_batch(
+        [ChunkInput(state=state, speech=speech, listen=listen)]
+    )
+    return next_state, jpegs
+
+
 def opened(renderer: AvtrRenderer, seed: int | None = None) -> AvtrState:
     state = renderer.prepare_state(SessionSettings(seed=seed)).result()
     assert isinstance(state, AvtrState)
@@ -126,10 +138,10 @@ def opened(renderer: AvtrRenderer, seed: int | None = None) -> AvtrState:
 
 def test_a_chunk_rendered_again_from_its_state_is_the_same_chunk(renderer):
     """An interrupt hands a chunk's state back, and what was rendered after it must leave no trace."""
-    first, _ = renderer.render_listening(opened(renderer), audio(0.2), audio(0.1))
-    second, jpegs = renderer.render_listening(first, audio(0.4), audio(0.0))
-    renderer.render_listening(second, audio(0.9), audio(0.3))
-    again, jpegs_again = renderer.render_listening(first, audio(0.4), audio(0.0))
+    first, _ = render_one(renderer, opened(renderer), audio(0.2), audio(0.1))
+    second, jpegs = render_one(renderer, first, audio(0.4), audio(0.0))
+    render_one(renderer, second, audio(0.9), audio(0.3))
+    again, jpegs_again = render_one(renderer, first, audio(0.4), audio(0.0))
     assert len(jpegs) == CHUNK_FRAMES
     assert jpegs_again == jpegs
     assert torch.equal(again.past_cond, second.past_cond)
@@ -141,8 +153,8 @@ def test_sessions_rendered_in_turn_are_the_sessions_rendered_alone(renderer):
     def chunks(levels, states):
         for level in levels:
             for index, state in enumerate(states):
-                states[index], _ = renderer.render_listening(
-                    state, audio(level * (index + 1)), audio(0.0)
+                states[index], _ = render_one(
+                    renderer, state, audio(level * (index + 1)), audio(0.0)
                 )
         return states
 
@@ -154,9 +166,7 @@ def test_sessions_rendered_in_turn_are_the_sessions_rendered_alone(renderer):
 
 def test_a_sessions_seed_sets_its_motion_and_the_global_generator_does_not(renderer):
     def motion(seed):
-        state, _ = renderer.render_listening(
-            opened(renderer, seed), audio(0.2), audio(0.0)
-        )
+        state, _ = render_one(renderer, opened(renderer, seed), audio(0.2), audio(0.0))
         return state.past_cond
 
     default = motion(None)
@@ -172,9 +182,9 @@ def test_a_sessions_seed_sets_its_motion_and_the_global_generator_does_not(rende
 
 def test_an_avatar_that_does_not_listen_hears_silence(renderer):
     state = opened(renderer)
-    plain, _ = renderer.render(state, audio(0.2))
-    silent, _ = renderer.render_listening(state, audio(0.2), audio(0.0))
-    heard, _ = renderer.render_listening(state, audio(0.2), audio(0.4))
+    plain, _ = render_one(renderer, state, audio(0.2), None)
+    silent, _ = render_one(renderer, state, audio(0.2), audio(0.0))
+    heard, _ = render_one(renderer, state, audio(0.2), audio(0.4))
     assert torch.equal(plain.past_cond, silent.past_cond)
     assert not torch.equal(heard.past_cond, silent.past_cond)
 
@@ -200,7 +210,7 @@ def test_a_stopped_stage_renders_no_more(monkeypatch):
     renderer = scheduler.session_hooks.renderer
     scheduler.shutdown_callback()
     with pytest.raises(RuntimeError, match="after shutdown"):
-        renderer.render(renderer.create_state(), audio(0.0))
+        render_one(renderer, renderer.create_state(), audio(0.0), None)
 
 
 def test_a_stage_whose_warm_up_fails_does_not_start(monkeypatch):
@@ -216,7 +226,7 @@ def test_a_stage_whose_warm_up_fails_does_not_start(monkeypatch):
 @pytest.mark.parametrize("size", [(1280, 720), (640, 360)])
 def test_the_pictures_have_the_stages_size(size):
     renderer = renderer_at(*size)
-    _, jpegs = renderer.render(opened(renderer), audio(0.2))
+    _, jpegs = render_one(renderer, opened(renderer), audio(0.2), None)
     renderer.close()
     assert {picture_size(jpeg) for jpeg in [renderer.idle_picture, *jpegs]} == {size}
 
@@ -229,7 +239,7 @@ def test_a_batch_renders_each_sessions_chunk_as_alone(renderer):
         SessionSettings(seed=3, background="office", noise={"alpha": 0.0}),
     )
     states = [renderer.prepare_state(setting).result() for setting in settings]
-    states[0], _ = renderer.render(states[0], audio(0.1))
+    states[0], _ = render_one(renderer, states[0], audio(0.1), None)
     chunks = [
         ChunkInput(state=state, speech=audio(0.1 * index), listen=audio(0.3))
         for index, state in enumerate(states)

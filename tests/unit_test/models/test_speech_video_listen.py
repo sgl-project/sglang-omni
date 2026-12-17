@@ -48,19 +48,16 @@ class ListeningRenderer(ChunkRenderer):
     def create_state(self) -> CountedState:
         return CountedState(chunks=0)
 
-    def render(
-        self, state: RendererState, speech: np.ndarray
-    ) -> tuple[CountedState, list[bytes]]:
-        raise AssertionError(
-            "a renderer that listens is always handed the user's audio"
-        )
+    def render_batch(
+        self, chunks: list[ChunkInput]
+    ) -> list[tuple[CountedState, list[bytes]]]:
+        return [self.draw(chunk) for chunk in chunks]
 
-    def render_listening(
-        self, state: RendererState, speech: np.ndarray, listen: np.ndarray
-    ) -> tuple[CountedState, list[bytes]]:
-        assert isinstance(state, CountedState)
-        self.speeches.append(speech.copy())
-        self.listens.append(listen.copy())
+    def draw(self, chunk: ChunkInput) -> tuple[CountedState, list[bytes]]:
+        state = chunk.state
+        assert isinstance(state, CountedState) and chunk.listen is not None
+        self.speeches.append(chunk.speech.copy())
+        self.listens.append(chunk.listen.copy())
         return CountedState(chunks=state.chunks + 1), [
             f"c{state.chunks}:{k}".encode() for k in range(GEOMETRY.chunk_frames)
         ]
@@ -214,14 +211,14 @@ def test_a_session_that_falls_behind_goes_on_from_its_newest_chunk(listening):
     """Two seconds of the user's audio arrive while one chunk renders, so the chunks before the newest hold the picture."""
     renderer, session = listening
     started, proceed = threading.Event(), threading.Event()
-    render_listening = renderer.render_listening
+    draw = renderer.draw
 
-    def slow(state, speech, listen):
+    def slow(chunk: ChunkInput):
         started.set()
         assert proceed.wait(WAIT_S)
-        return render_listening(state, speech, listen)
+        return draw(chunk)
 
-    renderer.render_listening = slow
+    renderer.draw = slow
     session.user(0, 20)
     assert started.wait(WAIT_S)
     session.user(20, 1980)
@@ -312,21 +309,22 @@ class BatchRenderer(ListeningRenderer):
         self.proceed = threading.Event()
 
     def render_batch(self, chunks: list[ChunkInput]):
-        self.batches.append(len(chunks))
-        return [self.draw(chunk.state, chunk.speech, chunk.listen) for chunk in chunks]
+        # Note (Junnan Li): The first chunk holds the render thread until the other Sessions' chunks are ready.
+        if not self.first_started.is_set():
+            self.first_started.set()
+            assert self.proceed.wait(WAIT_S)
+        else:
+            self.batches.append(len(chunks))
+        return super().render_batch(chunks)
 
-    def render_listening(self, state, speech, listen):
-        self.first_started.set()
-        assert self.proceed.wait(WAIT_S)
-        return self.draw(state, speech, listen)
-
-    def draw(self, state, speech, listen):
+    def draw(self, chunk: ChunkInput):
+        assert chunk.listen is not None
         if self.broken_level is not None and np.isclose(
-            listen.max(), self.broken_level
+            chunk.listen.max(), self.broken_level
         ):
             raise RuntimeError("broken chunk")
         else:
-            return super().render_listening(state, speech, listen)
+            return super().draw(chunk)
 
 
 def batch_sessions(renderer: BatchRenderer) -> list[Session]:
