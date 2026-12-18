@@ -5411,6 +5411,11 @@ def construct_omni_scheduler(
         lambda: parallel_context,
     )
     monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_parallel",
+        lambda: parallel_context,
+    )
+    monkeypatch.setattr(
         "sglang.srt.runtime_context.get_context",
         lambda: runtime_context,
     )
@@ -5530,9 +5535,10 @@ def test_a_draft_scheduler_asked_to_overlap_off_cuda_and_xpu_is_refused(
 
 def test_omni_scheduler_initializes_upstream_queue_limit(monkeypatch) -> None:
     """Upstream requeue helpers read max_queued_requests on OmniScheduler."""
-    scheduler, runtime_context = construct_omni_scheduler(
-        monkeypatch, return_runtime_context=True
-    )
+    with get_parallel().override(pp_max_micro_batch_size=8):
+        scheduler, runtime_context = construct_omni_scheduler(
+            monkeypatch, return_runtime_context=True
+        )
 
     assert (
         scheduler._pending_chunked_abort_req is None
@@ -5683,6 +5689,11 @@ def test_omni_scheduler_binds_one_execution_bridge_to_any_runner(
 
     monkeypatch.setattr(
         "sglang.srt.runtime_context.get_parallel",
+        lambda: bridge_parallel,
+    )
+    monkeypatch.setattr(
+        omni_scheduler_module,
+        "get_parallel",
         lambda: bridge_parallel,
     )
     monkeypatch.setattr(

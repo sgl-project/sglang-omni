@@ -281,9 +281,6 @@ def create_audio_decode_executor(
     import torch
 
     from sglang_omni.models.ming_tts.audio_decode import MingAudioDecoder
-    from sglang_omni.models.ming_tts.streaming_vocoder import (
-        MingTTSStreamingVocoderScheduler,
-    )
 
     if streaming_cuda_graph and not current_platform.supports_graph_captured_fft():
         logger.warning(

@@ -47,8 +47,6 @@ logger = logging.getLogger(__name__)
 def as_qwen3_config(
     config: PretrainedConfig | dict[str, object] | None,
 ) -> Qwen3Config | None:
-    from transformers import Qwen3Config
-
     if isinstance(config, Qwen3Config):
         return config
     else:

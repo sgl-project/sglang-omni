@@ -171,8 +171,6 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
             pass
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
-        from sglang.srt.arg_groups.model_override_base import resolved_view
-
         cfg = resolved_view(server_args)
         moss_local_stages.logger.info(
             f"MOSS-TTS Local SGLang startup: gpu_id={self.gpu_id} "

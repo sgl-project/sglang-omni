@@ -290,9 +290,6 @@ def req_from_continuation(
 ) -> Req:
     """Install a transferred request as SGLang's existing PREBUILT input."""
 
-    from sglang.srt.managers.schedule_batch import Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
-
     sampling_values = dict(continuation.sampling_params)
     if isinstance(sampling_values.get("stop_token_ids"), list):
         sampling_values["stop_token_ids"] = set(sampling_values["stop_token_ids"])

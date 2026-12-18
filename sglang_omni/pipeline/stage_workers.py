@@ -997,8 +997,6 @@ def reclaim_process_gpu_memory(
         pass
     gc.collect()
     try:
-        import torch
-
         if current_platform.is_cpu():
             return
         else:
@@ -1292,8 +1290,6 @@ def apply_total_reserve_cap(
         return
     else:
         pass
-    import torch
-
     if not torch.cuda.is_available():
         return
     else:
