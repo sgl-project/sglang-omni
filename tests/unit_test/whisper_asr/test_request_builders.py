@@ -772,6 +772,9 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
     )
     model = Mock()
     model.config.median_filter_width = 7
+    model.model.decoder.layers = [
+        SimpleNamespace(encoder_attn=SimpleNamespace(num_heads=2))
+    ]
     builder = SimpleNamespace(
         processor=processor,
         tokenizer=FakeTokenizer(),
@@ -783,9 +786,8 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
         speculative_num_steps=0,
         start_of_transcript=None,
     )
-    aligned = [[{"word": " hello", "start": 0.0, "end": 0.08}], []]
-    align = Mock(return_value=aligned)
-    monkeypatch.setattr(engine_builder, "align_beam_words", align)
+    align = Mock()
+    monkeypatch.setattr(engine_builder, "prepare_beam_alignment", align)
     build_request, adapt = engine_builder.WhisperASREngineBuilder.make_adapters(
         builder, model
     )
@@ -810,21 +812,23 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
                 finish_reason="stop",
             ),
         ]
-        result = adapt(data).data["n_best"]
+        adapted = adapt(data)
         if requested:
             assert data.alignment_encoder_states is encoder
-            assert [entry["words"] for entry in result] == aligned
+            assert adapted is align.return_value
+            result = align.call_args.kwargs["result"].data["n_best"]
+            assert all("words" not in entry for entry in result)
             assert [entry["score"] for entry in result] == [-0.2, -0.5]
             assert align.call_args.kwargs["encoder_states"] is encoder
             assert align.call_args.kwargs["prompt_token_ids"] == PREFIX
             align.assert_called_once()
         else:
             assert data.alignment_encoder_states is None
-            assert all("words" not in entry for entry in result)
+            assert all("words" not in entry for entry in adapted.data["n_best"])
             align.assert_not_called()
 
     with monkeypatch.context() as missing_dependency:
-        missing_dependency.setattr(engine_builder, "align_beam_words", None)
+        missing_dependency.setattr(engine_builder, "prepare_beam_alignment", None)
         without_whisper, _ = engine_builder.WhisperASREngineBuilder.make_adapters(
             builder, model
         )
@@ -835,12 +839,22 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
                 make_payload({"beam_width": 2, "return_word_timestamps": True})
             )
 
-    config.alignment_heads = None
-    unsupported, _ = engine_builder.WhisperASREngineBuilder.make_adapters(
-        builder, model
-    )
-    with pytest.raises(ValueError, match="checkpoint with alignment heads"):
-        unsupported(make_payload({"beam_width": 2, "return_word_timestamps": True}))
+    for invalid in (
+        None,
+        [],
+        [[1, 0]],
+        [[0, 2]],
+        [[-1, 0]],
+        [[0, -1]],
+        [[0]],
+        [[0, 1], [1, 1]],
+    ):
+        config.alignment_heads = invalid
+        unsupported, _ = engine_builder.WhisperASREngineBuilder.make_adapters(
+            builder, model
+        )
+        with pytest.raises(ValueError, match="checkpoint with alignment heads"):
+            unsupported(make_payload({"beam_width": 2, "return_word_timestamps": True}))
     assert service.encode_item.call_count == (0 if cached else 3)
 
 

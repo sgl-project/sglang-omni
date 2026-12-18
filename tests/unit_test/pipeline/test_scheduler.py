@@ -110,6 +110,7 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.scheduling.types import (
+    DeferredResult,
     ModelRunnerOutput,
     RequestOutput,
     SchedulerOutput,
@@ -4061,6 +4062,85 @@ def test_stream_output_sets_finish_reason_and_drains_runner_before_terminal() ->
     assert scheduler.outbox.get().type == "result"
     assert req.omni_data is None
     assert data.req is req
+
+
+@pytest.mark.parametrize("outcome", ["complete", "abort", "error"])
+def test_slow_host_result_does_not_hold_up_other_requests(outcome: str) -> None:
+    """A slow result must release its request and let ordinary results overtake it."""
+    scheduler = object.__new__(OmniScheduler)
+    init_terminal_output_state(scheduler)
+    scheduler.outbox = Queue()
+    scheduler.aborted_request_ids = set()
+    scheduler.first_emit_done = set()
+    scheduler.prefill_start_done = set()
+    scheduler.prefill_end_done = set()
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = None
+    scheduler.async_d2h_worker = None
+    scheduler.running = True
+    scheduler.max_running_requests = 1
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowResult(DeferredResult):
+        def finish(self) -> StagePayload:
+            started.set()
+            assert release.wait(timeout=5)
+            if outcome == "error":
+                raise ValueError("alignment failed")
+            else:
+                return new_stage_payload("slow")
+
+    def completed_request(request_id: str) -> SimpleNamespace:
+        data = SimpleNamespace(prefill_input_embeds=None, decode_input_embeds=None)
+        data.req = SimpleNamespace(
+            rid=request_id,
+            beam_group=None,
+            finished=lambda: True,
+            finished_reason=None,
+            output_ids=[1],
+            omni_data=data,
+            _omni_terminal_claimed=False,
+        )
+        return data.req
+
+    slow = completed_request("slow")
+    scheduler.result_adapter = lambda data: SlowResult()
+    try:
+        scheduler.stream_output([slow])
+        assert started.wait(timeout=5)
+        assert slow.omni_data is None
+        scheduler.stream_output([completed_request("overflow")])
+        rejected = scheduler.outbox.get_nowait()
+        assert rejected.request_id == "overflow"
+        assert rejected.type == "error"
+        assert isinstance(rejected.data, QueueFullError)
+        scheduler.result_adapter = lambda data: new_stage_payload("plain")
+        scheduler.stream_output([completed_request("plain")])
+        plain = scheduler.outbox.get_nowait()
+        assert plain.request_id == "plain"
+        assert plain.type == "result"
+        assert scheduler.outbox.empty()
+        if outcome == "abort":
+            with scheduler.request_admission_lock:
+                scheduler.aborted_request_ids.add("slow")
+        else:
+            pass
+    finally:
+        release.set()
+        scheduler.shutdown_resources()
+    if outcome == "abort":
+        assert scheduler.outbox.empty()
+    else:
+        terminal = scheduler.outbox.get_nowait()
+        assert terminal.request_id == "slow"
+        if outcome == "error":
+            assert terminal.type == "error"
+            assert str(terminal.data) == "alignment failed"
+        else:
+            assert terminal.type == "result"
+            assert terminal.data.request_id == "slow"
+    assert scheduler.outbox.empty()
 
 
 def test_stream_output_cleans_request_when_runner_finish_hook_fails() -> None:
