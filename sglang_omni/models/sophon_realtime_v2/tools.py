@@ -40,7 +40,7 @@ TOOL_NAME_LIKE = re.compile(r"[_.]|[a-z][A-Z]")
 
 @dataclass(frozen=True)
 class CallAnswer:
-    """The client's result of a call. For a direct tool, say (when set) is spoken verbatim as the answer, and speak=False says nothing more for the call."""
+    """The client's result of a call. speak=False: nothing more is said for the call. For a direct tool, say (when set) is spoken verbatim as the answer."""
 
     output: str
     say: str | None = None

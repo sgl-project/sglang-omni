@@ -236,3 +236,43 @@ def test_a_direct_tool_answer_with_speak_false_says_nothing_more() -> None:
     # Only the opening said while the call was out.
     assert "".join(texts) == "Okay."
     assert spoken == ["Okay."]
+
+
+def test_speak_false_silences_any_tool() -> None:
+    brain = ToolBrain()
+    texts = []
+
+    async def call(name, arguments):
+        await asyncio.sleep(0.2)
+        return CallAnswer("handed off", speak=False)
+
+    async def run():
+        released = asyncio.Event()
+        released.set()
+
+        async def nothing(*args):
+            pass
+
+        async def text(delta):
+            texts.append(delta)
+
+        reply = Reply(
+            brain=brain,
+            conversation=Conversation(
+                instructions="", thinker_instructions="", tools=chat_tools([WEATHER])
+            ),
+            voice=Voice(brain, "chelsie", "en", nothing),
+            options=ReplyOptions(lead=0.0, quiet=0.0),
+            start=nothing,
+            released=released,
+            text=text,
+            call=call,
+            split=nothing,
+        )
+        await asyncio.wait_for(reply.run(), 10)
+        return reply
+
+    reply = asyncio.run(run())
+    # get_weather is not a direct tool, yet nothing is said after the call and the thinker does not go on.
+    assert texts == []
+    assert len(brain.rounds_seen) == 1 and reply.thought.is_silent

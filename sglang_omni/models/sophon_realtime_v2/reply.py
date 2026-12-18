@@ -485,11 +485,13 @@ class Reply:
                         else:
                             output = answer
                             answer = CallAnswer(output)
-                        if name in self.options.direct_tools:
+                        if not answer.speak:
+                            # Nothing more is said for this call, whatever the tool: the client answers it later on its own.
                             is_direct = True
-                            if not answer.speak:
-                                thought.is_silent = True
-                            elif answer.say is not None and answer.say.strip():
+                            thought.is_silent = True
+                        elif name in self.options.direct_tools:
+                            is_direct = True
+                            if answer.say is not None and answer.say.strip():
                                 thought.verbatim = answer.say.strip()
                             else:
                                 pass
