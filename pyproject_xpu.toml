@@ -130,6 +130,9 @@ fun-cosyvoice3 = [
     "matplotlib",
     "hydra-core",
 ]
+index-echo-s2st = [
+    "pyopenjtalk==0.4.1",
+]
 haru = [
     "haru-speech==0.1.1",
 ]
