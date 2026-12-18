@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 from collections.abc import Mapping
@@ -17,10 +18,10 @@ from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 from sglang.srt.server_args import ServerArgs
 from transformers import WhisperConfig
 
-import sglang_omni.model_runner.base as model_runner_base
 import sglang_omni.models.whisper_asr.config as whisper_asr_config
 import sglang_omni.models.whisper_asr.stages as whisper_asr_stages
 import sglang_omni.scheduling.bootstrap as bootstrap
+import sglang_omni.scheduling.engine_factory as engine_factory
 import sglang_omni.scheduling.omni_scheduler as omni_scheduler
 import sglang_omni.scheduling.sglang_backend as sglang_backend
 import sglang_omni.utils.cuda_graph_batch_validator as cuda_graph_batch_validator
@@ -43,7 +44,9 @@ from sglang_omni.models.whisper_asr.text_streaming import (
 )
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.musa import MUSAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -271,6 +274,38 @@ def test_whisper_config_memory_default_and_overrides_reach_server_args(
     assert resolved_view(server_args).mem_fraction_static == expected_memory_fraction
 
 
+@pytest.mark.parametrize(
+    "platform_type,explicit,expected",
+    [
+        (CUDAOmniPlatform, None, True),
+        (CUDAOmniPlatform, False, False),
+        (NPUOmniPlatform, None, False),
+        (ROCMOmniPlatform, None, False),
+        (MUSAOmniPlatform, None, False),
+    ],
+)
+def test_whisper_dense_prefill_defaults_on_for_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+    explicit: bool | None,
+    expected: bool,
+) -> None:
+    """CUDA serves the dense prefill graph by default, and an explicit setting still wins."""
+    monkeypatch.setattr(whisper_asr_config, "current_platform", platform_type())
+    config = WhisperASRPipelineConfig(model_path="openai/whisper-large-v3")
+    if explicit is not None:
+        config.stage_named("asr").factory.enable_dense_prefill_cuda_graph = explicit
+    else:
+        pass
+    args = resolve_stage_factory_args(config.stage_named("asr"), config)
+    factory_default = (
+        inspect.signature(whisper_asr_stages.create_sglang_whisper_asr_executor)
+        .parameters["enable_dense_prefill_cuda_graph"]
+        .default
+    )
+    assert args.get("enable_dense_prefill_cuda_graph", factory_default) is expected
+
+
 def test_whisper_breakable_prefill_graph_policy() -> None:
     builder = whisper_asr_builder.WhisperASREngineBuilder(
         encoder_attention_backend="auto",
@@ -493,6 +528,11 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
         tokenizer=object(),
         feature_extractor=SimpleNamespace(nb_max_frames=3000),
     )
+    fake_generation_config = SimpleNamespace(
+        from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+            no_timestamps_token_id=50364, lang_to_id={"<|en|>": 50259}
+        )
+    )
     monkeypatch.setitem(
         sys.modules,
         "transformers",
@@ -505,20 +545,17 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
             AutoProcessor=SimpleNamespace(
                 from_pretrained=lambda *args, **kwargs: fake_processor
             ),
-            GenerationConfig=SimpleNamespace(
-                from_pretrained=lambda *args, **kwargs: SimpleNamespace(
-                    no_timestamps_token_id=50364, lang_to_id={"<|en|>": 50259}
-                )
-            ),
+            GenerationConfig=fake_generation_config,
         ),
     )
+    monkeypatch.setattr(whisper_asr_builder, "GenerationConfig", fake_generation_config)
     monkeypatch.setattr(
         whisper_request_builders,
         "make_whisper_scheduler_adapters",
         lambda **kwargs: (object(), object()),
     )
     monkeypatch.setattr(
-        model_runner_base,
+        engine_factory,
         "ModelRunner",
         lambda *args, **kwargs: object(),
     )

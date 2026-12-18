@@ -32,12 +32,15 @@ type sessionOverlayActions interface {
 	stopLLM()
 	followUpAnswer(hold string) bool
 	retryAnswer(language string)
+	answerToTask()
 	insertAnswer()
 	copyAnswer()
 	closeAnswer()
+	switchTaskSession(id string)
 	switchSession(id int)
 	newSession()
 	deleteSession(id int)
+	askClearSessions()
 	renameSession(id int)
 	nameSession(id int, name string)
 	noticeAction(action string)
@@ -100,6 +103,7 @@ const (
 	sessionNoticeError   = "error"
 	sessionNoticeWarning = "warning"
 	sessionNoticeSuccess = "success"
+	sessionNoticeInfo    = "info"
 )
 
 type sessionNoticeViewState struct {
@@ -195,6 +199,8 @@ func buildSessionNoticeViewState(translator *i18n.Translator, notice sessionNoti
 	switch {
 	case notice.ok:
 		tone = sessionNoticeSuccess
+	case notice.info:
+		tone = sessionNoticeInfo
 	case notice.warn:
 		tone = sessionNoticeWarning
 	}

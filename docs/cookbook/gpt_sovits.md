@@ -17,6 +17,8 @@ pip install -e ".[gpt-sovits,gpt-sovits-convert]"
 python -m nltk.downloader averaged_perceptron_tagger_eng
 ```
 
+For Intel GPUs, follow the [GPT-SoVITS XPU recipe](../other_platforms/installation_xpu.md#gpt-sovits-voice-cloning-tts-single-xpu).
+
 ## Convert a release
 
 Serving reads one directory of safetensors and JSON. Convert the original release once:
@@ -113,7 +115,7 @@ The response is 32 kHz audio for v2, v2Pro and v2ProPlus and 48 kHz audio for v5
 | `stage_params.preprocessing.split_sentences` | `true` | Set to `false` to synthesize the entire input as one segment. |
 | `speed` | 1.0 | Speaking rate, applied by SoVITS. |
 | `stage_params.vocoder.noise_scale` | 0.5 | v2 family only: SoVITS prior noise; 0 decodes deterministically. V5 checkpoints reject it with HTTP 400. |
-| `stage_params.vocoder.sample_steps` | 16 for v5dev with NVIDIA float16 graphs, 32 for other v5dev configurations, 4 for v5turbo | V5 accepts 1 to 128 Euler steps. More steps take longer. The v2 family rejects this option with HTTP 400. |
+| `stage_params.vocoder.sample_steps` | 16 for v5dev with NVIDIA float16 graphs and on the [native Apple Silicon server](#apple-silicon), 32 for other v5dev configurations, 4 for v5turbo | V5 accepts 1 to 128 Euler steps. More steps take longer. The v2 family rejects this option with HTTP 400. |
 | `stage_params.vocoder.cfg_rate` | 1.3 for v5dev, 0 for v5turbo | V5 only: classifier-free guidance strength, from 0; 0 runs no unguided pass. v2-family checkpoints reject it with HTTP 400. |
 
 Every number must be finite: NaN or an infinity is rejected with HTTP 400, as is a value outside its range. For example, a v5dev request with 16 steps and no guidance adds `"stage_params": {"vocoder": {"sample_steps": 16, "cfg_rate": 0}}`.
@@ -261,3 +263,49 @@ sgl-omni serve --model-path /path/to/gpt-sovits-v5dev \
 | `--vocoder.factory.block_cache_threshold` | 0.05 for v5dev with float16 NVIDIA graphs, 0.02 otherwise | Reuse requires a relative L1 change strictly below this value. Zero disables reuse. |
 | `--vocoder.factory.block_cache_warmup_steps` | 1 for v5dev with float16 NVIDIA graphs, 8 otherwise | Initial steps per chunk that run every block. Zero and one both start with one full step to populate the cache. |
 | `--vocoder.factory.block_cache_downsample` | 4 | Frame stride of the change measure. |
+
+## Apple Silicon
+
+`gpt_sovits_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves the same `/v1/audio/speech` API on an Apple Silicon Mac, as one C++ process without PyTorch or Python. It reads the published Hugging Face repositories as they are: put an entry and the shared repositories it names side by side, or pass the entry's snapshot in the Hugging Face cache.
+
+```bash
+sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
+
+for name in v2ProPlus s1v3 chinese-roberta-wwm-ext-large chinese-hubert-base G2PW frontend ERes2NetV2; do
+  hf download "XXXXRT/GPT-SoVITS-$name" --local-dir "gpt-sovits/GPT-SoVITS-$name"
+done
+
+~/omni-runtime/bin/gpt_sovits_server --model-path gpt-sovits/GPT-SoVITS-v2ProPlus \
+  --model-name XXXXRT/GPT-SoVITS-v2ProPlus --port 8000 --allowed-local-media-path "$PWD"
+```
+
+`v2Pro` takes the same shared repositories; `v5turbo` and `v5dev` take `v5-vocoder` in place of `ERes2NetV2`.
+
+```bash
+curl -s http://localhost:8000/v1/audio/speech -H "Content-Type: application/json" \
+  -d "{\"input\": \"今天天气真好，我们去公园走走吧。\", \"ref_audio\": \"$PWD/reference.wav\",
+       \"ref_text\": \"What the reference recording says.\", \"seed\": 1}" -o cloned.wav
+```
+
+The native server differs from the CUDA server in that:
+
+- Reference audio is a WAV file of 3 to 10 seconds, sent as a base64 data URL (`ref_audio` or `references[0].data`), or as a path or `file://` URL inside `--allowed-local-media-path`; http(s) URLs and other containers return 400. Its transcript is at most 510 characters.
+- `response_format` is `wav` or `pcm`, and a stream is binary PCM: `"stream_format": "sse"` returns 400, and there is no `GET /v1/audio/speech/{id}`. Audio keeps the model's own rate, so `sample_rate` returns 400, as does a setting the loaded version does not take, such as `sample_steps` on v2ProPlus.
+- The noise comes from MLX's generator, so a seed repeats its speech here but does not give the CUDA server's.
+- Once `max_new_tokens` is spent, the rest of the text is not generated, and `prompt_tokens` counts only the sentences read.
+- Requests run one at a time, the sentences of one text in batches (`--max-semantic-batch` and `--max-decode-batch`). `--max-queued-requests` (default 2) more wait; the rest get 503. A request not finished `--request-timeout-s` (default 600) seconds after it arrives is cancelled with 504, or its stream ends early, and so is one whose client disconnects.
+- The text-to-semantic layers' matrices are stored in 6 bits; `--semantic-bits 16` keeps them in float16, which takes about 0.7 ms more per token of one sentence. The text and reference encoders, V5's flow model and the waveform generator run in float16, and the rest of SoVITS in float32. `--full-precision` runs everything in float32.
+- V5 computes the reference's attention states at the first flow step of each chunk and reuses them at the later steps, also with `--full-precision`.
+
+Measured on an Apple M4 MacBook Air (32 GB) with a 6-second Chinese reference already encoded, cooling down before each run, as medians over four processes (two for v5dev and the long texts, one for v5dev's long text):
+
+| Model | One 4 s sentence | First audio of a stream | 176 s of speech from 1,000 characters | Real-time factor, long text | Peak MLX memory |
+| --- | --- | --- | --- | --- | --- |
+| v2Pro | 0.26 s | 0.21 s | 6.1 s | 0.035 | 2.0 GiB |
+| v2ProPlus | 0.31 s | 0.23 s | 8.7 s | 0.050 | 2.3 GiB |
+| v5turbo | 0.66 s | 0.50 s | 24.3 s | 0.138 | 2.4 GiB |
+| v5dev | 1.76 s | 1.47 s | 82.0 s | 0.467 | 2.4 GiB |
+
+Loading takes about 0.3 s once macOS has the weights cached, and encoding a new reference about 0.15 s. The first run after installing a new build also compiles shaders, which adds about 2 s to its first request. A MacBook Air slows down after a few minutes of continuous synthesis: the v5dev long text took 103 s on a machine that was already hot.
+
+Transcribed back with Whisper large-v3, 24 Chinese, English and mixed sentences give error rates of 3.2% (v2Pro), 3.0% (v2ProPlus), 3.7% (v5turbo) and 3.6% (v5dev). Speaker similarity with ERes2NetV2 is 0.735, 0.692, 0.741 and 0.759. The CUDA server's audio for the same sentences, scored the same way, gives 3.5%, 5.1% and 4.7% with similarities of 0.694, 0.749 and 0.762 for v2ProPlus, v5turbo and v5dev.
