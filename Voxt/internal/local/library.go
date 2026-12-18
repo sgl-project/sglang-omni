@@ -59,12 +59,13 @@ func NewLibrary(m *models.Manager, open Openers, name func(id string) string) *L
 	return &Library{models: m, open: open, name: name}
 }
 
-// Installed lists kind's installed models in the catalogue's order, the
-// recommended first; never a retired one. Memory only.
+// Installed lists the installed models of kind in catalogue order, the
+// recommended first. It skips retired models and Neural Engine models
+// (models.Model.NeuralEngine). Memory only.
 func (l *Library) Installed(kind Kind) []Model {
 	var out []Model
 	for m := range models.All() {
-		if string(m.Kind) == string(kind) && !m.Retired && l.models.Installed(m.ID) {
+		if string(m.Kind) == string(kind) && !m.Retired && !m.NeuralEngine() && l.models.Installed(m.ID) {
 			out = append(out, Model{Kind: kind, ID: m.ID, Name: l.name(m.ID), Features: m.Features, Stream: kind == ASR && m.Runtime == models.Omni})
 		}
 	}

@@ -6,9 +6,9 @@ Every Markdown file under docs/ is in scope, including files added later.
 
 Rules, enforced on ATX headings outside fenced code blocks:
 
-  1. A file must have exactly one level-1 heading (``#``). Zero or more than
+  1. A file must have exactly one level-1 heading ('#'). Zero or more than
      one H1 is a violation.
-  2. Headings may not go deeper than level 3 (``###``). Any ``####`` (or deeper)
+  2. Headings may not go deeper than level 3 ('###'). Any '####' (or deeper)
      is an immediate error.
 
 There is no noqa exemption. Run without arguments to check every doc file, or

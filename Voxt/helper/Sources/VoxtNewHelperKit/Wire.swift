@@ -37,6 +37,7 @@ public enum Method {
     public static let textFocus = "textio.focus"
     public static let textSelection = "textio.selection"
     public static let textPaste = "textio.paste"
+    public static let textWaitForRestore = "textio.waitForRestore"
     public static let textRead = "textio.read"
     public static let appList = "app.list"
     public static let appConfigure = "app.configure"
@@ -71,7 +72,7 @@ public enum Method {
     public static let requests = [
         hello, shutdown, jobCancel, permissionsStatus, permissionsRequest,
         captureDevices, captureStart, captureStop, captureSystem, hotkeyConfigure, hotkeyStatus, hotkeyRecord, hotkeyCancelRecord,
-        appFrontmost, appList, appConfigure, appIcons, textFocus, textSelection, textPaste, textRead,
+        appFrontmost, appList, appConfigure, appIcons, textFocus, textSelection, textPaste, textWaitForRestore, textRead,
         browserURL, screenWindow, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
         speechRecognize, speechAudio, micWatch,
     ]

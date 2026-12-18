@@ -10,7 +10,8 @@ from sglang_omni.models.liveact.fp8_kernels import (
     scaled_gemm,
     supports_fp8,
 )
-from tests.unit_test.fixtures.accelerator import require_cuda
+from sglang_omni.platforms import current_platform
+from tests.unit_test.fixtures.accelerator import require_cuda, require_device_streams
 
 
 def require_fp8_gpu() -> None:
@@ -97,3 +98,37 @@ def test_fp8_linear_compiles_without_graph_breaks():
     eager = block(x, layer).float()
     # Note (Junnan Li): Inductor quantizes the fused SiLU from fp32 without rounding to bf16 first, so a value near a rounding boundary lands on the neighbouring e4m3 value, within the FP8 rounding error.
     assert (compiled - eager).norm() < (eager - block(x, linear).float()).norm()
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not current_platform.is_xpu(), reason="Requires an XPU")
+@pytest.mark.parametrize("shape", [(64, 1024), (2, 300, 1024)])
+@pytest.mark.parametrize("bias", [True, False])
+def test_xpu_fp8_linear_matches_the_dequantized_weight_linear(shape, bias):
+    device = require_device_streams()
+    torch.manual_seed(0)
+    linear = torch.nn.Linear(1024, 768, bias=bias, device=device, dtype=torch.bfloat16)
+    with torch.no_grad():
+        linear.weight.mul_(torch.logspace(-2, 1, 768, device=device)[:, None])
+    x = torch.randn(shape, device=device, dtype=torch.bfloat16)
+    q, scale = quantize_rows(linear.weight.detach())
+    expected = torch.nn.functional.linear(
+        x, dequantized(q, scale).to(torch.bfloat16), linear.bias
+    )
+    layer = FP8Linear(linear)
+    out = layer(x)
+    assert layer.weight.dtype == FP8
+    assert out.dtype == torch.bfloat16 and out.shape == (*shape[:-1], 768)
+    torch.testing.assert_close(out, expected)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not current_platform.is_xpu(), reason="Requires an XPU")
+def test_xpu_fp8_linear_compiles_to_its_eager_output():
+    device = require_device_streams()
+    torch.manual_seed(0)
+    torch.compiler.reset()
+    layer = FP8Linear(torch.nn.Linear(512, 256, device=device, dtype=torch.bfloat16))
+    x = torch.randn(2, 64, 512, device=device, dtype=torch.bfloat16)
+    compiled = torch.compile(layer, fullgraph=True)(x)
+    torch.testing.assert_close(compiled, layer(x))

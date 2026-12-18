@@ -21,6 +21,7 @@ from sglang_omni.utils import (
     try_resolve_arch_from_zonos3_layout,
     try_resolve_ming3_dense_tts,
 )
+from sglang_omni.utils.hf import is_index_translate_omni
 
 
 def resolve_config_cls_for_model_path(model_path: str):
@@ -93,6 +94,14 @@ def resolve_config_cls_for_model_path(model_path: str):
         )
     else:
         pass
+    if arch in (
+        "Qwen3OmniMoeForConditionalGeneration",
+        "Qwen3_5ForConditionalGeneration",
+        "Qwen3_5MoeForConditionalGeneration",
+    ) and is_index_translate_omni(repo_id, revision):
+        return PIPELINE_CONFIG_REGISTRY.get_config("IndexTranslateOmni")
+    else:
+        pass
     return PIPELINE_CONFIG_REGISTRY.get_config(arch)
 
 
@@ -116,7 +125,7 @@ class ConfigManager:
         )
 
     def parse_extra_args(self, args: list[str]) -> list[tuple[str, str]]:
-        """Parse the CLI arguments into ordered ``(key, value)`` pairs.
+        """Parse the CLI arguments into ordered (key, value) pairs.
 
         Pairs, not a mapping: a flag written twice must survive parsing so the
         resolver can rule on it -- two equal values are harmless, two
@@ -217,7 +226,7 @@ def normalize_flag_key(key: str) -> str:
     """Strip the leading dashes and normalize the flag's first segment.
 
     Only the first dotted segment gets its dashes rewritten to underscores:
-    later segments can be document keys -- ``--stages.thinker.env.MY-FLAG``
+    later segments can be document keys -- --stages.thinker.env.MY-FLAG
     names an env var whose spelling must survive verbatim.
     """
     key = key.lstrip("-")

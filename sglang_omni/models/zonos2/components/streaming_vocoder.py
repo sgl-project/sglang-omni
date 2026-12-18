@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Streaming entry point for the ZONOS2 DAC vocoder.
 
-``decode_to_pcm`` decodes the full delayed code sequence in one shot (the
-non-streaming terminal path). ``Zonos2StreamingVocoderScheduler`` adds true
+decode_to_pcm decodes the full delayed code sequence in one shot (the
+non-streaming terminal path). Zonos2StreamingVocoderScheduler adds true
 streaming: it consumes the per-frame delayed code rows emitted by the AR engine
 and decodes them incrementally with raised-cosine overlap-add (OLA), withholding
-the delay/flush tail until ``stream_done``.
+the delay/flush tail until stream_done.
 """
 
 from __future__ import annotations
@@ -72,16 +72,16 @@ def decode_to_pcm(
     *,
     device: str,
 ) -> torch.Tensor:
-    """Decode delayed ``[T, 9]`` AR codes to 1-D float32 PCM @ 44.1 kHz.
+    """Decode delayed [T, 9] AR codes to 1-D float32 PCM @ 44.1 kHz.
 
     Args:
-        audio_codes: delayed per-frame codes ``[T, 9]`` (or batched ``[B, T, 9]``)
+        audio_codes: delayed per-frame codes [T, 9] (or batched [B, T, 9])
             straight from AR decode, before the delay is sheared out.
         eos_frame: number of aligned frames to keep before EOS, if known.
         device: torch device the DAC model runs on.
 
     Returns:
-        1-D ``float32`` PCM tensor at 44.1 kHz on CPU.
+        1-D float32 PCM tensor at 44.1 kHz on CPU.
     """
     return get_vocoder(device).decode(audio_codes, eos_frame=eos_frame)
 
@@ -92,7 +92,7 @@ def decode_batch(
     *,
     device: str,
 ) -> list[torch.Tensor]:
-    """Batched analogue of ``decode_to_pcm``: one DAC forward for many items.
+    """Batched analogue of decode_to_pcm: one DAC forward for many items.
 
     Reuses the process-wide DAC cache, so no second checkpoint load.
     """
@@ -105,9 +105,9 @@ def decode_batch(
 class Zonos2OLADecoder:
     """Incremental de-shear + DAC decode of delayed rows with OLA cross-fade.
 
-    Reuses ``Zonos2DACVocoder.decode`` per window: given delayed rows
-    ``[lo, hi + WITHHOLD)`` it returns the aligned PCM for frames ``[lo, hi)``.
-    Consecutive windows overlap by ``overlap`` frames; the overlap PCM is held
+    Reuses Zonos2DACVocoder.decode per window: given delayed rows
+    [lo, hi + WITHHOLD) it returns the aligned PCM for frames [lo, hi).
+    Consecutive windows overlap by overlap frames; the overlap PCM is held
     back and raised-cosine cross-faded into the next window to mask the DAC
     ConvTranspose edge transients at chunk boundaries.
     """
@@ -219,7 +219,7 @@ class Zonos2StreamingVocoderScheduler(StreamingVocoderBase[Zonos2StreamState, No
 
     The base owns the streaming lifecycle; this scheduler owns the OLA cursor,
     the withhold/EOS-guard tail, and the stream-done top-up. Non-streaming
-    requests use the one-shot ``compute_fn`` / ``batch_compute_fn`` (the terminal
+    requests use the one-shot compute_fn / batch_compute_fn (the terminal
     DAC decode) exactly like the base's non-streaming path.
     """
 
