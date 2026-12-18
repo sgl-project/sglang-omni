@@ -100,7 +100,15 @@ python playground/cascade/app.py --api-base http://127.0.0.1:8765 --port 8090
 
 Once the terminal prints `Running on`, open <http://localhost:8090> and click **Start talking**. If the server is remote, first run `ssh -N -L 8090:127.0.0.1:8090 USER@SERVER` on your own machine; open the page through `localhost`, or the browser will not grant microphone access.
 
-The playground draws the `jpeg_frame` stream in place of the orb. While the agent is silent the portrait holds its idle picture; when a reply starts, the page holds the reply's audio until its first frame is due, so voice and mouth start together. Speak over a reply to interrupt it: the audio stops, the reply's frames the page has not shown are dropped, and the frames rendered past the cut close the mouth.
+The playground displays the `jpeg_frame` stream in place of the orb. It briefly buffers each reply's audio to keep it in sync with the avatar's lips. If you interrupt, the playground stops the audio and discards the remaining frames of the reply. The avatar's mouth closes.
+
+### Animate the avatar while listening
+
+By default, the avatar stays still between replies (`idle_mode: hold`). To show natural movements such as blinks and head turns, prepare the avatar from a short video of someone listening with their mouth closed. Add `--speech_video.factory.idle_mode loop` to the `sgl-omni serve` command. If you prepare the avatar from a single image, it stays still between replies in either mode.
+
+In loop mode, the video plays forward and backward at 25 fps as the server receives microphone audio. Each session has its own playback position. When the agent replies, MuseTalk continues from the current pose and fades in the lip movements over the first three frames.
+
+The stage encodes the video frames as JPEGs once at startup and shares them across sessions. Loop mode uses additional host memory and network bandwidth, but idle playback requires no model inference.
 
 ## Stage options
 
@@ -110,9 +118,10 @@ Set these under `stages.speech_video` in `launch.yaml`, or on the command line a
 |---|---|---|---|
 | `avatar_dir` | required | none | The prepared avatar directory. |
 | `speech_sample_rate_hz` | required | `24000` | Sample rate of the `tts` node's `pcm_f32le` audio; 24000 for `openai_speech`. |
+| `idle_mode` | `hold` | `hold` | `hold` keeps the last frame on screen. `loop` plays the prepared video between replies. |
 | `chunk_ms` | `200` | `200` | Audio per render call; a whole number of 40 ms frames. |
 | `render_lead_ms` | `chunk_ms` | `80` | How far past the current frame a reply starts, which gives its first chunk time to render. |
-| `tail_ms` | `0` | `200` | Rendering continues this long after a reply so the mouth closes before the picture holds. |
+| `tail_ms` | `0` | `200` | How long to keep rendering after a reply so the mouth closes before idle playback resumes. |
 | `width`, `height` | `512`, `512` | `512`, `512` | Output frame size; the avatar scaled to `width` must be `height` high. |
 | `max_open_sessions` | `1` | `1` | Sessions the stage holds; its one renderer draws one chunk at a time. |
 | `gpu` | `0` | `0`, or `1` in the two-GPU profile | GPU of the stage process. |
