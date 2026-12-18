@@ -39,6 +39,7 @@ from sglang_omni.pipeline.sessions import (
 from sglang_omni.pipeline.tentative_barge_in import TentativeBargeInPolicy
 from sglang_omni.pipeline.types import SessionOutputBudgetError
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.proto.messages import CompleteMessage, SubmitMessage
 from sglang_omni.proto.session import (
     TENTATIVE_BARGE_IN_METADATA_KEY,
     ControlEdge,
@@ -69,6 +70,7 @@ from sglang_omni.proto.streams import (
     REPLY_RETIRED,
     REPLY_TRACE,
     RESUME_OUTPUT,
+    SESSION_CONTROL,
     SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -95,6 +97,7 @@ from sglang_omni.scheduling.session import (
     SessionScheduler,
 )
 from tests.unit_test.fixtures.cascade_fakes import build, drain
+from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 from tests.unit_test.fixtures.session_outputs import control_chunk
 from tests.unit_test.fixtures.session_pipeline import (
     VAD_FACTORY,
@@ -151,7 +154,7 @@ def test_graph_declaration_names_its_sources_and_readers():
 def voicechat_tool(
     *responses: str | DataEdge, controls: tuple[ControlEdge, ...] = ()
 ) -> dict[str, SessionNode]:
-    """A chat node and the tool node it calls, answered on `responses` or `controls`."""
+    """A chat node and the tool node it calls, answered on responses or controls."""
     return {
         "voicechat": SessionNode(
             ("voicechat",), ("input", *responses), controls=controls
@@ -630,7 +633,7 @@ class NodeOutputsRunner(SessionGraphRunner):
 
 
 def reply_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
-    """A graph of one `reply` node interrupted by the client, with its node session registered."""
+    """A graph of one reply node interrupted by the client, with its node session registered."""
     node = SessionIdentity("graph:reply")
     sessions.sessions[node.id] = Session(
         session_identity=node,
@@ -784,7 +787,7 @@ def timeline_runtime(
     publish: tuple[str, ...],
     plugin_streams: frozenset[tuple[str, str]],
 ) -> SessionGraphRuntime:
-    """The `reply` graph with a shared timeline, publishing `publish`, after 600 ms of input."""
+    """The reply graph with a shared timeline, publishing publish, after 600 ms of input."""
     graph = reply_runtime(sessions)
     graph.graph = replace(
         graph.graph,
@@ -910,7 +913,7 @@ async def test_an_interrupt_drops_the_interrupted_turn_of_a_stream_on_the_input_
 
 
 def report_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
-    """A `tts` node whose session output the `aligner` reads, and a `dialog` that takes the aligner's progress on a control edge; both publish `session`."""
+    """A tts node whose session output the aligner reads, and a dialog that takes the aligner's progress on a control edge; both publish session."""
     nodes = {
         "tts": SessionNode(("tts",), ("input",)),
         "aligner": SessionNode(("aligner",), ("tts:session",)),
@@ -969,12 +972,18 @@ async def test_a_report_reaches_the_client_only_from_a_node_no_node_reads():
 
 
 @pytest.mark.asyncio
-async def test_the_synthesizer_language_of_a_sentence_reaches_its_readers_but_never_the_client():
-    """reply.sentence is only for the aligner; as an ordinary control the client would get it before every sentence as an event the realtime API does not define."""
-    sentence = {"type": "reply.sentence", "language": "English"}
+@pytest.mark.parametrize(
+    "control",
+    [{"type": "reply.sentence", "language": "English"}, {"type": "reply.synthesized"}],
+    ids=["sentence", "synthesized"],
+)
+async def test_what_the_synthesizer_tells_other_nodes_reaches_its_readers_but_never_the_client(
+    control,
+):
+    """reply.sentence and reply.synthesized are only for the nodes that read the speech; as ordinary controls the client would get them as events the realtime API does not define."""
     sessions = NodeOutputsRunner(
         [
-            reply_output("session", sentence, 1),
+            reply_output("session", control, 1),
             reply_output("session", {"type": "turn.started"}, 1),
         ]
     )
@@ -983,7 +992,7 @@ async def test_the_synthesizer_language_of_a_sentence_reaches_its_readers_but_ne
     assert graph.outputs.get_nowait()[0].payload == {"type": "turn.started"}
     assert graph.outputs.empty()
     assert [chunk.payload for _, chunk, _ in graph.inboxes["aligner"].queued] == [
-        sentence,
+        control,
         {"type": "turn.started"},
     ]
 
@@ -991,7 +1000,7 @@ async def test_the_synthesizer_language_of_a_sentence_reaches_its_readers_but_ne
 def input_runtime(
     nodes: dict[str, SessionNode], limits: SessionLimits
 ) -> SessionGraphRuntime:
-    """An open graph of `nodes` whose tasks are not started, so client input stays in their inboxes."""
+    """An open graph of nodes whose tasks are not started, so client input stays in their inboxes."""
     return SessionGraphRuntime(
         session_identity=SessionIdentity("graph"),
         graph=SessionGraph(nodes=nodes, publish={}),
@@ -1554,7 +1563,14 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
     )
     runner = NodeOutputsRunner([], config.tentative_barge_in_sources_resolver())
     eligible_graph = config.session_graph()
+    static_sources = eligible_graph.tentative_barge_in_sources
+    assert static_sources is not None
+    assert static_sources.reply_admission_target == "tts"
     opened_requests: dict[str, OmniRequest] = {}
+    recovery_only_graph = replace(
+        eligible_graph,
+        tentative_barge_in_sources=replace(static_sources, reply_admission_target=None),
+    )
 
     async def open_nodes(request, graph, limits, session_id):
         opened_requests[session_id] = request
@@ -1564,13 +1580,14 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
     monkeypatch.setattr(runner, "start_graph_tasks", lambda graph: None)
 
     cases = (
-        ("default", eligible_graph, OmniRequest(None), False, False),
+        ("default", eligible_graph, OmniRequest(None), False, False, None),
         (
             "manual",
             eligible_graph,
             OmniRequest(None, {"turn_detection": None}),
             True,
             False,
+            None,
         ),
         (
             "unsupported",
@@ -1578,8 +1595,16 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             OmniRequest(None),
             True,
             False,
+            None,
         ),
-        ("enabled", eligible_graph, OmniRequest(None), True, True),
+        (
+            "enabled",
+            eligible_graph,
+            OmniRequest(None),
+            True,
+            True,
+            static_sources.reply_admission_target,
+        ),
         (
             "supported-override",
             eligible_graph,
@@ -1590,6 +1615,15 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             ),
             True,
             True,
+            static_sources.reply_admission_target,
+        ),
+        (
+            "recovery-without-admission",
+            recovery_only_graph,
+            OmniRequest(None),
+            True,
+            True,
+            None,
         ),
         (
             "replacement-recognizer",
@@ -1608,9 +1642,17 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
             ),
             True,
             False,
+            None,
         ),
     )
-    for session_id, session_graph, request, opted_in, expected in cases:
+    for (
+        session_id,
+        session_graph,
+        request,
+        opted_in,
+        expected,
+        admission_target,
+    ) in cases:
         identity = await runner.open_graph(
             request,
             graph=session_graph,
@@ -1622,15 +1664,21 @@ async def test_session_open_resolves_opt_in_and_rejects_unsupported_modes(
         assert (runtime.tentative_barge_in_policy is not None) is expected
         assert (runtime.tentative_barge_in_sources is not None) is expected
         metadata = opened_requests[session_id].metadata
+        assert runtime.reply_admission_target == admission_target
         if session_id == "supported-override":
             assert metadata["client_tag"] == "preserved"
         else:
             pass
         if expected:
-            assert metadata[TENTATIVE_BARGE_IN_METADATA_KEY] == {
+            expected_context = {
                 "reply_owner": "dialog",
                 "transcript_source": "asr",
             }
+            if admission_target is not None:
+                expected_context["reply_admission_target"] = admission_target
+            else:
+                pass
+            assert metadata[TENTATIVE_BARGE_IN_METADATA_KEY] == expected_context
         else:
             assert TENTATIVE_BARGE_IN_METADATA_KEY not in metadata
 
@@ -1688,6 +1736,99 @@ async def close_output_stream(
     await outputs.aclose()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param("stalled_submission", id="submission-deadline"),
+        pytest.param("waiting_for_ack", id="shutdown-withheld-ack"),
+        pytest.param("acknowledged", id="shutdown-successful-ack"),
+    ],
+)
+async def test_reply_admission_sender_deadline_and_shutdown_cleanup(
+    monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    """Closing as TTS acknowledges a hold must release the session on Python 3.11."""
+    coordinator = Coordinator("inproc://complete", "inproc://abort", "speaker")
+    control_plane = RecordingCoordinatorControlPlane()
+    coordinator.control_plane = control_plane
+    submission_started = asyncio.Event()
+    admission_cancelled = asyncio.Event()
+
+    async def submit_to_stage(
+        stage: str, endpoint: str, message: SubmitMessage
+    ) -> None:
+        control_plane.submitted.append((stage, endpoint, message))
+        submission_started.set()
+        if scenario == "stalled_submission":
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                admission_cancelled.set()
+                raise
+        else:
+            pass
+
+    monkeypatch.setattr(control_plane, "submit_to_stage", submit_to_stage)
+    coordinator.register_stage("speaker", "inproc://speaker")
+
+    graph = paced_speaker_runtime(coordinator)
+    coordinator.graphs[graph.session_identity.id] = graph
+    graph.tentative_barge_in_sources = TentativeBargeInSources(
+        "dialog", "dialog", "speaker"
+    )
+    graph.reply_admission_queue = asyncio.Queue()
+    graph.reply_admission_queue.put_nowait(control_chunk(YIELD_OUTPUT, turn=1))
+    session = coordinator.sessions[graph.nodes["speaker"].id]
+    if scenario == "stalled_submission":
+        session.limits = SessionLimits(operation_timeout_s=0.01)
+    else:
+        pass
+    admission_task = coordinator.graph_task(
+        graph, "reply admission sender", coordinator.reply_admission_sender(graph)
+    )
+    graph.reply_admission_task = admission_task
+    graph.tasks.append(admission_task)
+
+    await asyncio.wait_for(submission_started.wait(), OUTPUT_TIMEOUT_S)
+    message = control_plane.submitted[-1][2]
+    admission_request_id = message.request_id
+    admission_future = coordinator.completion_futures[admission_request_id]
+
+    if scenario == "acknowledged":
+        await coordinator.handle_completion(
+            CompleteMessage(
+                request_id=admission_request_id,
+                from_stage="speaker",
+                success=True,
+                result={"applied": True},
+            )
+        )
+    else:
+        graph.reply_admission_queue.put_nowait(control_chunk(RESUME_OUTPUT, turn=1))
+
+    if scenario == "stalled_submission":
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(admission_task, OUTPUT_TIMEOUT_S)
+    else:
+        pass
+
+    await asyncio.wait_for(coordinator.close_graph(graph), OUTPUT_TIMEOUT_S)
+    assert admission_cancelled.is_set() is (scenario == "stalled_submission")
+    assert isinstance(graph.error, TimeoutError) is (scenario == "stalled_submission")
+    if scenario == "acknowledged":
+        assert admission_future.result() == {"applied": True}
+        assert graph.error is None
+    else:
+        assert admission_task.cancelled() is (scenario == "waiting_for_ack")
+        assert admission_future.cancelled()
+    assert graph.reply_admission_queue.empty()
+    assert admission_task not in graph.tasks
+    assert admission_request_id not in coordinator.requests
+    assert admission_request_id not in coordinator.completion_futures
+    assert coordinator.sessions == {}
+
+
 def test_transcript_input_confirmation_does_not_read_its_empty_payload():
     """A transcript input receipt has no payload and must skip transcript inspection."""
     runner = SessionGraphRunner()
@@ -1717,6 +1858,8 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
     boundary, transcript = attach_tentative_barge_in_sources(runner, graph)
+    queue = asyncio.Queue()
+    graph.reply_admission_queue = queue
     notifications: list[TimedChunk] = []
     runner.set_output_control_sink(graph.session_identity, notifications.append)
     bind_reply(runner, dialog, 1)
@@ -1736,6 +1879,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
+    assert queue.qsize() == 1
     assert graph.held_turn == 1
 
     runner.emit_session_output(transcript, "final", 0, automatic_final([1, 2], ""))
@@ -1747,11 +1891,13 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1)
     ]
+    assert queue.qsize() == 1
     accepted_finals = len(transcript.outputs)
     runner.emit_session_output(
         transcript, "duplicate-final", 2, automatic_final([1, 2], "")
     )
     assert len(transcript.outputs) == accepted_finals
+    assert queue.qsize() == 1
 
     runner.emit_session_output(transcript, "final", 3, automatic_final([3], ""))
     assert transcript.outputs[-1][0].payload[TENTATIVE_BARGE_IN_GROUP_COMPLETE] is True
@@ -1760,6 +1906,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
     ]
+    assert queue.qsize() == 2
     assert graph.held_turn is None and graph.active_reply_turn == 1
 
     for seq, speech_id in enumerate((4, 5), start=4):
@@ -1771,6 +1918,7 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
         )
     confirmed_group = policy.current_group
     assert confirmed_group is not None and confirmed_group.pending_speech_ids == {4, 5}
+    assert queue.qsize() == 3
     with pytest.raises(RuntimeError, match="does not match pending speech IDs"):
         runner.emit_session_output(
             transcript, "mixed-stale-final", 6, automatic_final([3, 4], "")
@@ -1782,10 +1930,20 @@ async def test_automatic_speech_is_observed_at_ingress_with_exact_pending_member
     assert policy.current_group is confirmed_group
     assert confirmed_group.pending_speech_ids == {4, 5}
     assert policy.latest_final_speech_id == 3
+    assert queue.qsize() == 3
     runner.emit_session_output(transcript, "final", 8, automatic_final([4], "yes"))
     assert confirmed_group.pending_speech_ids == {5}
+    assert queue.qsize() == 4
     runner.emit_session_output(transcript, "final", 9, automatic_final([5], ""))
     assert policy.current_group is None
+    assert queue.qsize() == 4
+    admission_events = [queue.get_nowait() for _ in range(queue.qsize())]
+    assert [(control_type(event), event.turn) for event in admission_events] == [
+        (YIELD_OUTPUT, 1),
+        (RESUME_OUTPUT, 1),
+        (YIELD_OUTPUT, 1),
+        (INTERRUPT, 1),
+    ]
     assert [(control_type(event), event.turn) for event in notifications] == [
         (YIELD_OUTPUT, 1),
         (RESUME_OUTPUT, 1),
@@ -2291,6 +2449,7 @@ async def test_turn_detection_cannot_change_after_tentative_barge_in_admission()
 async def test_reply_retirement_releases_only_the_matching_hold(terminal: str) -> None:
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
+    graph.reply_admission_queue = asyncio.Queue()
     client = Client(runner)
     notifications: list[TimedChunk] = []
 
@@ -2337,6 +2496,11 @@ async def test_reply_retirement_releases_only_the_matching_hold(terminal: str) -
     else:
         pass
     assert [control_type(event) for event in notifications] == expected_notifications
+    assert [
+        control_type(graph.reply_admission_queue.get_nowait())
+        for _ in range(len(expected_notifications))
+    ] == expected_notifications
+    assert graph.reply_admission_queue.empty()
 
 
 @pytest.mark.asyncio
@@ -2450,6 +2614,8 @@ async def test_eos_does_not_resume_a_reply_already_interrupted() -> None:
 async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> None:
     runner = NodeOutputsRunner([])
     graph, dialog = output_control_runtime(runner)
+    queue = asyncio.Queue()
+    graph.reply_admission_queue = queue
     client = Client(runner)
     notifications: list[TimedChunk] = []
     client.set_output_control_sink(graph.session_identity, notifications.append)
@@ -2473,9 +2639,9 @@ async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> N
     assert not client.apply_runtime_output_control(
         graph.session_identity, control_chunk(RESUME_OUTPUT, turn=2)
     )
-    assert runner.apply_output_control(
-        graph.session_identity, control_chunk(INTERRUPT, turn=2)
-    )
+    accepted_interrupt = control_chunk(INTERRUPT, turn=2, source="dialog")
+    assert runner.apply_output_control(graph.session_identity, accepted_interrupt)
+    assert notifications[-1] == accepted_interrupt
     runner.emit_session_output(dialog, "prompt", 0, control_chunk(TURN_STARTED, turn=2))
     assert graph.active_reply_turn is None
     with pytest.raises(ValueError, match="only yield and resume"):
@@ -2513,6 +2679,16 @@ async def test_reply_output_controls_reject_stale_and_interrupted_replies() -> N
         (YIELD_OUTPUT, 3),
         (INTERRUPT, 1),
     ]
+    admission_events = [queue.get_nowait() for _ in range(queue.qsize())]
+    assert [(control_type(event), event.turn) for event in admission_events] == [
+        (YIELD_OUTPUT, 2),
+        (RESUME_OUTPUT, 2),
+        (INTERRUPT, 2),
+        (YIELD_OUTPUT, 3),
+        (INTERRUPT, 1),
+    ]
+    assert admission_events[2].payload == {"type": INTERRUPT}
+    assert admission_events[2].format == SESSION_CONTROL
 
 
 @pytest.mark.parametrize(("turn", "active_turn"), [(None, None), (None, 1), (1, 1)])
@@ -2960,6 +3136,29 @@ async def test_an_interrupt_drops_the_turn_output_the_client_has_not_taken():
     await outputs.aclose()
 
 
+@pytest.mark.asyncio
+async def test_a_paced_speakers_readers_hear_its_audio_is_whole_before_its_held_turn_done():
+    """A paced node's readers get reply.synthesized right after its audio; its turn.done leaves the pacer only once the time its 100 ms of audio takes to play has passed."""
+    runner = NodeOutputsRunner(
+        [
+            speaker_audio(1, 0),
+            reply_output("session", {"type": "reply.synthesized"}, 1),
+            reply_output("session", {"type": "turn.done"}, 1),
+        ]
+    )
+    graph, _ = output_control_runtime(runner)
+    await runner.route_graph_outputs(graph, "speaker")
+    assert [
+        control_type(chunk) or chunk.format
+        for _, chunk, _ in graph.inboxes["listener"].queued
+    ] == ["pcm16", "reply.synthesized"]
+    pacer = graph.pacers["speaker"]
+    assert [
+        [control_type(output) or output.format for output, _ in pacer.release(now)]
+        for now in (0.0, 0.099, 0.101)
+    ] == [["pcm16"], [], [TURN_DONE]]
+
+
 QUEUED_AUDIO_OF_TURN_1 = (speaker_audio(1, 0), 0, "speaker")
 QUEUED_INPUT_DONE = (
     OutputChunk(
@@ -3136,7 +3335,7 @@ async def test_a_preempting_interrupt_drops_its_turn_at_every_owner_of_the_targe
 def fragment_runtime(
     sessions: SessionGraphRunner, limits: SessionLimits
 ) -> tuple[SessionGraphRuntime, Session]:
-    """A graph whose `reader` node takes `writer` units, with the reader's node session registered and not pumped."""
+    """A graph whose reader node takes writer units, with the reader's node session registered and not pumped."""
     node = SessionIdentity("graph:reader")
     session = Session(
         session_identity=node,

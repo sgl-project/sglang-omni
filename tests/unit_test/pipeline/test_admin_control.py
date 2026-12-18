@@ -998,6 +998,72 @@ def test_enable_torch_false_never_starts_the_profiler(
     assert scheduler.profiler_calls == []
 
 
+@pytest.mark.parametrize(
+    ("scheduler_thread", "owner", "process_has_owner"),
+    [(False, False, False), (True, True, True), (True, False, True)],
+)
+def test_runtime_registers_recorder_without_starting_torch(
+    monkeypatch: pytest.MonkeyPatch,
+    scheduler_thread: bool,
+    owner: bool,
+    process_has_owner: bool,
+) -> None:
+    monkeypatch.setenv(
+        "SGLANG_TORCH_PROFILER_SCHEDULER_THREAD", "1" if scheduler_thread else "0"
+    )
+    direct_calls: list[tuple] = []
+    patch_direct_torch_profiler(monkeypatch, direct_calls)
+    recorder = mock.Mock()
+    recorder.is_active.return_value = True
+    recorder.active_run_id.return_value = "run-1"
+    monkeypatch.setattr(runtime_mod, "_get_recorder", lambda: recorder)
+    scheduler = ProfilerControlScheduler()
+    stage = profiler_stage(
+        scheduler, name="tts_engine", owner=owner, process_has_owner=process_has_owner
+    )
+
+    profile_start(
+        stage,
+        ProfilerStartMessage(
+            run_id="run-1",
+            trace_path_template="/tmp/{stage}/trace",
+            event_dir="/tmp/events",
+            enable_torch=True,
+            event_buffer_capacity=23,
+            mode="runtime",
+            sampling_unit="session",
+            sample_rate=0.5,
+            max_event_file_bytes=4096,
+        ),
+    )
+    recorder.start.assert_called_once_with(
+        run_id="run-1",
+        event_dir="/tmp/events",
+        stage="tts_engine",
+        event_buffer_capacity=23,
+        mode="runtime",
+        sampling_unit="session",
+        sample_rate=0.5,
+        max_event_file_bytes=4096,
+    )
+    assert direct_calls == []
+    assert scheduler.profiler_calls == []
+    profile_stop(stage, ProfilerStopMessage(run_id="other"))
+    recorder.release_stage.assert_not_called()
+    profile_stop(stage, ProfilerStopMessage(run_id="run-1"))
+    profile_stop(stage, ProfilerStopMessage())
+    assert recorder.release_stage.call_args_list == [mock.call("tts_engine")] * 2
+    assert direct_calls == []
+    if scheduler_thread and owner:
+        assert scheduler.profiler_calls == [
+            ("stop", "other"),
+            ("stop", "run-1"),
+            ("stop", None),
+        ]
+    else:
+        assert scheduler.profiler_calls == []
+
+
 def test_scheduler_admin_runs_torch_profiler_on_the_scheduler_thread() -> None:
     """The point of the fix: Kineto CPU callbacks are thread-local, so
     TorchProfiler.start/stop must execute on the model-execution thread, not

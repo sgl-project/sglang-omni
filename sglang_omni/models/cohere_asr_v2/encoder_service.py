@@ -45,6 +45,12 @@ class CohereAsrV2PreLMEncoderService(
             if supports_device_streams(self.device)
             else None
         )
+        # Named here because attach_embedding runs with the encoder stream current.
+        self.consumer_stream: torch.Stream | None = (
+            self.device_module.current_stream(self.device)
+            if self.stream is not None
+            else None
+        )
         self.max_batch_size = max_batch_size
         self.max_batch_wait_s = max_batch_wait_ms / 1000.0
         self.lifecycle_lock = threading.Lock()
@@ -147,11 +153,11 @@ class CohereAsrV2PreLMEncoderService(
     def attach_embedding(
         self, item: MultimodalDataItem, embedding: torch.Tensor
     ) -> None:
-        if self.stream is not None:
+        if self.consumer_stream is not None:
             # note (0xjeffro): the encoder stream allocates these states but the decoder
             # reads them on the default stream; without this the allocator could reuse
             # the memory for the next encoder batch before the decoder has read it.
-            embedding.record_stream(self.device_module.default_stream(self.device))
+            embedding.record_stream(self.consumer_stream)
         else:
             pass
         item.precomputed_embeddings = embedding
