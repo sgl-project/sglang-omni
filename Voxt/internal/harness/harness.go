@@ -72,6 +72,7 @@ func (s State) Busy() bool { return s == Working || s == Asking || s == Stopping
 type Reason string
 
 const (
+	ReasonExit    Reason = "exit"    // the runtime exited during a turn
 	ReasonInstall Reason = "install" // there is no runtime to start
 	ReasonKey     Reason = "key"     // DeepSeek did not accept the key, or there is none
 	ReasonBalance Reason = "balance" // the account has no balance left

@@ -579,6 +579,8 @@ func (s *Session) ended(p *process) {
 		if err != nil {
 			s.retired = append(s.retired, p)
 		}
-		s.fail(errors.Join(fmt.Errorf("DeepSeek Harness ended by itself: %s", p.stderr()), err))
+		// Earlier stderr lines can mention credentials even after a successful sign-in.
+		exit := &turnError{ReasonExit, "DeepSeek Harness ended by itself: " + p.stderr()}
+		s.fail(errors.Join(exit, err))
 	}
 }

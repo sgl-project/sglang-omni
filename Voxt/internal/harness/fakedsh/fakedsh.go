@@ -298,6 +298,7 @@ func (a *agent) next() {
 		a.deaf = true
 		a.say("it is done")
 	case first == "die":
+		fmt.Fprintln(os.Stderr, "credentials loaded")
 		fmt.Fprintln(os.Stderr, "out of memory")
 		os.Exit(3)
 	case first == "recall":

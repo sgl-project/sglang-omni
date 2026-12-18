@@ -376,7 +376,7 @@ func TestGoesOnAfterAnAnswer(t *testing.T) {
 }
 
 func TestFailure(t *testing.T) {
-	for words, want := range map[string]Reason{"fail 401": ReasonKey, "fail 402": ReasonBalance, "fail 503": ReasonBusy, "fail 0": "", "die": ""} {
+	for words, want := range map[string]Reason{"fail 401": ReasonKey, "fail 402": ReasonBalance, "fail 503": ReasonBusy, "fail 0": "", "die": ReasonExit} {
 		s := fake(t)
 		say(t, s, "serve")
 		until(t, s, "at rest", rested)

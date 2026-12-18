@@ -483,6 +483,14 @@ func TestBackupFailureIsSpokenWithoutPaths(t *testing.T) {
 	}
 }
 
+func TestRuntimeExitAfterLoadingCredentials(t *testing.T) {
+	s := newServer(t)
+	s.start("t1", "die")
+	if n := s.next("end"); n.State != "failed" || !strings.Contains(n.Text, "意外退出") || strings.Contains(n.Text, "钥匙") {
+		t.Fatalf("unexpected exit report: %+v", n)
+	}
+}
+
 func TestFailureIsLoggedWithoutTheUsersWords(t *testing.T) {
 	s := newServer(t)
 	logged := make(lines, 8)
