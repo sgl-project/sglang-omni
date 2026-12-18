@@ -46,6 +46,7 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --e
 | `language` | `en` | The session's language when nothing has been said yet. |
 | `voice` | `chelsie` | The talker's speaker. |
 | `turn_question_version` | `1` | `3` asks the six-option turn question, which adds "only the conditions so far" and "talking to someone else". |
+| `turn_question_language` | `auto` | `auto` asks the turn question in the conversation's language; `zh` or `en` fixes it. The 27B is more decisive with `zh`, whatever the conversation's language. |
 | `turn_checks`, `turn_thresholds` | see above | Seconds of silence at which the turn question is asked, and the P(finished) that takes the turn at each. |
 | `fallback`, `barge_ms`, `merge_t` | `1.4`, `450`, `2.0` | Silence that always takes the turn; voice that stops a reply; how soon after the turn was taken the user's voice merges the reply back. |
 | `side_gate` | `false` | With the six-option question: backchannels and side talk neither stop a reply nor get answered, and a reply they cut goes on. |

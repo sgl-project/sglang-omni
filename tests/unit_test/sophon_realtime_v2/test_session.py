@@ -131,6 +131,8 @@ def test_the_turn_question_follows_the_conversation_language() -> None:
     assert question_language("en", "今天天气不错。") == "zh"
     assert question_language("zh", "Sure, here it is.") == "en"
     assert question_language("ja", "") == "en"
+    assert question_language("en", "Sure, here it is.", "zh") == "zh"
+    assert question_language("zh", "今天天气不错。", "en") == "en"
 
 
 def test_prompts_give_the_thinker_the_character_and_the_reference_facts() -> None:

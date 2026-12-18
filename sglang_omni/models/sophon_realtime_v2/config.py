@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -76,6 +76,8 @@ class SophonV2Options(BaseModel):
     voice: str = "chelsie"
     # 3: the six-option turn question, which adds "only the conditions so far" and "talking to someone else"; needed by side_gate
     turn_question_version: int = Field(default=1, ge=1, le=3)
+    # The language the turn question is asked in: "auto" follows the conversation; the 27B is more decisive with "zh" whatever the conversation's language
+    turn_question_language: Literal["auto", "en", "zh"] = "auto"
     # Seconds of silence at which the turn question is asked, and the P(finished) that takes the turn at each
     turn_checks: list[float] = Field(
         default_factory=lambda: [0.2, 0.35, 0.5, 0.8, 1.3, 2.0]

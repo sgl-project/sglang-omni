@@ -76,9 +76,11 @@ class Response:
         return self.response_id + "-item"
 
 
-def question_language(language: str, said: str) -> str:
-    """The turn question is asked in the conversation's language: that of what the assistant said last, else the session's."""
-    if said:
+def question_language(language: str, said: str, fixed: str = "auto") -> str:
+    """The turn question is asked in the fixed language when one is set, else in the conversation's: that of what the assistant said last, else the session's."""
+    if fixed in ("en", "zh"):
+        return fixed
+    elif said:
         return "zh" if CJK.search(said) else "en"
     elif language in ("en", "zh"):
         return language
@@ -263,7 +265,9 @@ class SophonV2Session(InteractionAdapter):
         try:
             return await self.brain.turn_probabilities(
                 samples,
-                question_language(self.options.language, said),
+                question_language(
+                    self.options.language, said, self.options.turn_question_language
+                ),
                 said,
                 self.options.turn_question_version,
             )
