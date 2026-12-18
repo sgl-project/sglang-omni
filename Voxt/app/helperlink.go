@@ -172,6 +172,7 @@ func (a *app) helperNotified(m proto.Message) {
 			a.front = front
 			a.frontChanged(front) // appenhance.go
 			a.closeLangMenu()     // overlay_lang.go: the user went elsewhere
+			a.syncTaskPanel()     // tasks_panel.go: none while the Tasks page is in front
 		}
 	}
 }
