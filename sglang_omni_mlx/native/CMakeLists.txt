@@ -98,10 +98,6 @@ set_source_files_properties(src/common/campplus.cpp
 # rounding they had in campplus and sensevoice_asr.
 set_source_files_properties(src/common/kaldi_fbank.cpp
   PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-# Note (Mengwei Liu): energy cuts retain Cohere's and MOSS's separate float
-# operations.
-set_source_files_properties(src/common/audio_chunks.cpp
-  PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # Note (XXXXRT666): the relative position table keeps the rounding it had in
 # parakeet_asr and nemotron_asr.
 set_source_files_properties(src/common/fastconformer.cpp

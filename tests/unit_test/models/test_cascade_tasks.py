@@ -36,6 +36,7 @@ from sglang_omni.proto.streams import (
     MESSAGES,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    REPLY_SCREEN,
     SPEECH_ID,
     SPEECH_STARTED,
     SPEECH_STOPPED,
@@ -50,7 +51,12 @@ from sglang_omni.proto.streams import (
     TURN_DONE,
     control_type,
 )
-from sglang_omni.proto.tools import ToolCall, tool_call_chunk, tool_calls_of
+from sglang_omni.proto.tools import (
+    ToolCall,
+    is_partial_call,
+    tool_call_chunk,
+    tool_calls_of,
+)
 from tests.unit_test.fixtures.cascade_backends import task_tls
 from tests.unit_test.fixtures.cascade_fakes import build, drain
 
@@ -162,14 +168,41 @@ def test_the_working_before_a_speech_is_neither_spoken_nor_told_to_the_task():
     for piece in (arguments[:30], arguments[30:]):
         call = ToolCall(id="say", name="tts_start", arguments=piece)
         talk.take(tool_call_chunk([call], talk.dialog.reply_turn, is_partial=True))
-    assert talk.spoken == ["It is 36."]
+    assert [
+        (is_partial_call(chunk), tool_calls_of(chunk)[0].arguments)
+        for chunk in talk.outputs
+        if chunk.format == TOOL_CALL
+    ] == [(True, {"text": "It is 36."}), (False, {"text": "It is 36."})]
     whole = say("It is 36.").model_copy(update={"arguments": json.loads(arguments)})
-    talk.model(whole).user("make a note of it").model(START)
+    assert not talk.model(whole).spoken
+    talk.user("make a note of it").model(START)
     assert [line["text"] for line in talk.sent[0]["chat"]] == [
         "what do 3 at 12 cost",
         "It is 36.",
         "make a note of it",
     ]
+
+
+def test_a_task_question_waits_for_the_rest_of_the_spoken_call() -> None:
+    """A task question displaced a pending screen and its own speech was lost."""
+    talk = working().user("Please wait")
+    turn = talk.dialog.reply_turn
+    piece = ToolCall(id="reply", name="tts_start", arguments='{"text":"Sure."')
+    talk.take(tool_call_chunk([piece], turn, is_partial=True))
+    talk.take(control_chunk(TURN_DONE, turn=turn))
+    talk.take(news({"type": "ask", "id": "t1", "text": "Which city?"}))
+    assert talk.prompt is None
+    whole = ToolCall(
+        id="reply", name="tts_start", arguments={"text": "Sure.", "screen": "Notes"}
+    )
+    talk.take(tool_call_chunk([whole], turn))
+    assert [
+        chunk.payload["text"]
+        for chunk in talk.outputs
+        if control_type(chunk) == REPLY_SCREEN
+    ] == ["Notes"]
+    assert "Which city?" in talk.prompt
+    assert talk.model(say("Which city?")).spoken == ["Which city?"]
 
 
 def test_the_users_words_go_to_the_task_and_answer_its_question_once_asked():
