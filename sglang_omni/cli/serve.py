@@ -31,7 +31,7 @@ from sglang_omni.models.minimax_music3.config import MiniMaxMusic3PipelineConfig
 from sglang_omni.mps.control import SubprocessMpsControlClient
 from sglang_omni.mps.devices import NvmlDeviceInfo
 from sglang_omni.mps.replica_profiles import decide_replica_profile, placed_gpu_ids
-from sglang_omni.platforms import current_platform
+from sglang_omni.platforms import cpu_numa, cpu_numa_memory, current_platform
 from sglang_omni.preprocessing.resource_connector import (
     resolve_allowed_local_media_path,
 )
@@ -242,6 +242,62 @@ def stage_tp_gpu_ids(stage) -> list[int]:
     else:
         pass
     return [int(g) for g in gpu]
+
+
+def explicit_stage_gpus(
+    cli_patches: ConfigPatchSet,
+) -> dict[str, int | list[int]]:
+    """Stage device ids the command line sets, such as --talker_ar.gpu 2."""
+    stage_gpus: dict[str, int | list[int]] = {}
+    for key, patch in cli_patches.winners().items():
+        parts = key.split(".")
+        if (
+            len(parts) == 3
+            and parts[0] == "stages"
+            and parts[2] == "gpu"
+            and patch.value is not None
+        ):
+            stage_gpus[parts[1]] = patch.value
+    return stage_gpus
+
+
+def mem_fraction_static_stages(user_patches: ConfigPatchSet) -> set[str]:
+    """Stages whose engine.mem_fraction_static a user source sets, as opposed to a model or builder default."""
+    stages: set[str] = set()
+    for key, patch in user_patches.winners().items():
+        parts = key.split(".")
+        if (
+            len(parts) == 4
+            and parts[0] == "stages"
+            and parts[2:] == ["engine", "mem_fraction_static"]
+            and patch.value is not None
+        ):
+            stages.add(parts[1])
+        else:
+            pass
+    return stages
+
+
+def cpu_stage_env_writes(
+    *,
+    stage_gpus: dict[str, int | list[int]],
+    mem_fraction_static_stages: set[str],
+) -> dict[str, object]:
+    """Stage env writes that carry what CPU placement and KV sizing need to know about the user's settings.
+
+    A stage's --<stage>.gpu ids name its NUMA nodes, beneath any NUMA map the worker's env sets. A stage the user gave a static memory fraction keeps SGLang's own KV sizing.
+    """
+    writes: dict[str, object] = {
+        f"stages.{stage}.env.{cpu_numa.STAGE_NODES_ENV}": "+".join(
+            map(str, [gpus] if isinstance(gpus, int) else gpus)
+        )
+        for stage, gpus in stage_gpus.items()
+    }
+    for stage in mem_fraction_static_stages:
+        writes[f"stages.{stage}.env.{cpu_numa_memory.MEM_FRACTION_STATIC_SET_ENV}"] = (
+            "1"
+        )
+    return writes
 
 
 def gate_custom_all_reduce_on_topology(
@@ -742,6 +798,18 @@ def serve(
         # carries a message written to be read; a traceback would bury it
         # under the merge internals.
         raise typer.BadParameter(str(exc)) from exc
+    if current_platform.is_cpu():
+        merged_config = apply_engine_writes(
+            merged_config,
+            cpu_stage_env_writes(
+                stage_gpus=explicit_stage_gpus(cli_patches),
+                mem_fraction_static_stages=mem_fraction_static_stages(
+                    config_manager.source_patches.merge(cli_patches)
+                ),
+            ),
+        )
+    else:
+        pass
     if colocate:
         validate_colocate_config(merged_config)
     else:

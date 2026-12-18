@@ -126,6 +126,7 @@ class ModelWorker:
             self.nccl_port = resolve_nccl_port()
         else:
             pass
+        current_platform.prepare_engine_runtime(bootstrap)
         bootstrap.init_parallel_runtime(
             server_args=self.server_args,
             device=get_device().device,
