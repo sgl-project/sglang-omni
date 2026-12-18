@@ -375,7 +375,7 @@ def gather_streaming_kv(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Gather and append chronological K/V for eligible indexed inference.
 
-    The caller checks ``can_fuse_streaming_kv`` first. Current K/V must match
+    The caller checks can_fuse_streaming_kv first. Current K/V must match
     the cache dtype/head shape; query_positions is contiguous [B, T]. K/V may
     be strided. The returned tensors own separate contiguous storage.
     """
@@ -432,7 +432,7 @@ def commit_streaming_kv_(
 ) -> None:
     """Commit a gather result to unique valid slots, preserving inactive rows.
 
-    Inputs follow ``can_fuse_streaming_kv`` and ``gather_streaming_kv``. Run
+    Inputs follow can_fuse_streaming_kv and gather_streaming_kv. Run
     gather and commit in order on the same stream; the gather outputs must not
     alias the persistent cache. Invalid rows never access persistent offsets.
     """

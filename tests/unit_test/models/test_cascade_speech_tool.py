@@ -39,6 +39,7 @@ from sglang_omni.proto.streams import (
     PREFETCH,
     REPLY_DELIVERED,
     REPLY_PROGRESS,
+    REPLY_SYNTHESIZED,
     REPLY_TRUNCATED,
     SESSION_CONTROL,
     SPEECH_ERROR,
@@ -768,7 +769,8 @@ async def test_the_synthesizer_speaks_a_call_and_emits_its_text_before_the_audio
     assert sentences == ["One.", "Two."]
     formats = [control_type(output) or output.format for output in outputs]
     assert formats.index(TEXT_DELTA) < formats.index(PCM_F32)
-    assert formats[-1] == TURN_DONE
+    assert formats[-2:] == [REPLY_SYNTHESIZED, TURN_DONE]
+    assert formats.count(REPLY_SYNTHESIZED) == 1
     [text] = [output for output in outputs if output.format == TEXT_DELTA]
     assert (text.payload["text"], text.payload["language"], text.turn) == (
         "One. Two.",
@@ -824,7 +826,10 @@ async def test_a_failed_speech_service_ends_the_speech_with_the_error_instead_of
 
     synthesizer.speak = speak
     outputs = await drain(synthesizer, [speech_call("One. Two.")])
-    assert control_type(outputs[-1]) == TURN_DONE
+    assert [control_type(output) for output in outputs[-2:]] == [
+        REPLY_SYNTHESIZED,
+        TURN_DONE,
+    ]
     assert "refused" in outputs[-1].payload[SPEECH_ERROR]
     # The failure says where the speech stopped, since the dialog may read reply.progress after it.
     [progress] = [
@@ -1107,7 +1112,7 @@ async def test_a_completion_the_token_budget_cut_flags_its_end(
 
 
 def speech_profile(**changes: dict[str, object]) -> StreamingCascadePipelineConfig:
-    """The speech tool profile's declaration with the options of its nodes replaced by `changes`."""
+    """The speech tool profile's declaration with the options of its nodes replaced by changes."""
     data = yaml.safe_load(SPEECH_PROFILE.read_text())
     return StreamingCascadePipelineConfig(
         model_path="m",

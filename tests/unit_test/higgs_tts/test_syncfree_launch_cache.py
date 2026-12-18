@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """CPU-only tests for the sync-free decode-launch cache
-(``HiggsTTSModelRunner._populate_cg_buffers`` +
-``SGLANG_OMNI_SYNCFREE_LAUNCH``).
+(HiggsTTSModelRunner._populate_cg_buffers +
+SGLANG_OMNI_SYNCFREE_LAUNCH).
 
 Covers: hit skips the sampling-param extraction/upload; every
 composition-change shape (admission, finish/removal, reorder, padded-bs

@@ -30,9 +30,9 @@ def render_router_config(
 ) -> str:
     """Render one current-schema router config for a homogeneous CI worker pool.
 
-    ``named_voice`` describes a TTS pool whose checkpoint serves preset voices
-    from the text alone; the speech profiles then advertise ``text_to_speech``
-    without a reference instead of ``voice_clone``.
+    named_voice describes a TTS pool whose checkpoint serves preset voices
+    from the text alone; the speech profiles then advertise text_to_speech
+    without a reference instead of voice_clone.
     """
     preamble = router_preamble(topology, router_port)
     worker_blocks = [
