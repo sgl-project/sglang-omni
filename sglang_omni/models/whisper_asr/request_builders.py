@@ -23,6 +23,7 @@ from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 from sglang_omni.models.whisper_asr.beam_rules import WhisperBeamLogitRules
 from sglang_omni.models.whisper_asr.config import WHISPER_MAX_INPUT_SECONDS
 from sglang_omni.models.whisper_asr.encoder_service import WhisperPreLMEncoderService
+from sglang_omni.models.whisper_asr.sglang_model import WhisperForConditionalGeneration
 from sglang_omni.models.whisper_asr.start_of_transcript import (
     StartOfTranscriptPrompt,
     WhisperStartOfTranscript,
@@ -31,6 +32,7 @@ from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
     WhisperTimestampLogitProcessor,
     WhisperTimestampParams,
 )
+from sglang_omni.models.whisper_asr.word_timestamps import align_beam_words
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
@@ -64,6 +66,7 @@ class WhisperASRRequestData(SGLangARRequestData):
     language: str = "en"
     detect_language: bool = False
     segment_timestamps: bool = False
+    alignment_encoder_states: torch.Tensor | None = None
     engine_start_s: float = 0.0
     exact_text_stream_state: ExactTextStreamState | None = None
     start_of_transcript_prompt: StartOfTranscriptPrompt | None = None
@@ -220,6 +223,7 @@ def make_whisper_scheduler_adapters(
     encoder_token_count: int,
     max_new_tokens: int,
     decoder_context_len: int | None = None,
+    model: WhisperForConditionalGeneration | None = None,
     audio_encoder_service: WhisperPreLMEncoderService | None = None,
     speculative_num_steps: int = 0,
     start_of_transcript: WhisperStartOfTranscript | None = None,
@@ -227,6 +231,7 @@ def make_whisper_scheduler_adapters(
     Callable[[StagePayload], WhisperASRRequestData],
     Callable[[WhisperASRRequestData], StagePayload],
 ]:
+    alignment_heads = getattr(generation_config, "alignment_heads", None)
     logit_bias = build_logit_bias(generation_config)
     suppress_token_ids = [
         int(token_id)
@@ -358,6 +363,26 @@ def make_whisper_scheduler_adapters(
             raise ValueError(
                 "beam_width > 1 returns final transcripts only; set stream to false"
             )
+        else:
+            pass
+        return_word_timestamps = params.get("return_word_timestamps", False)
+        if not isinstance(return_word_timestamps, bool):
+            raise ValueError("return_word_timestamps must be a boolean")
+        elif return_word_timestamps:
+            if beam_width == 1 or segment_timestamps or task != "transcribe":
+                raise ValueError(
+                    "return_word_timestamps requires a beam transcription without segment timestamps"
+                )
+            elif audio_encoder_service is None:
+                raise ValueError(
+                    "return_word_timestamps requires enable_pre_lm_encoder"
+                )
+            elif not alignment_heads or model is None:
+                raise ValueError(
+                    "return_word_timestamps requires a Whisper checkpoint with alignment heads"
+                )
+            else:
+                pass
         else:
             pass
         if detect_language:
@@ -521,6 +546,9 @@ def make_whisper_scheduler_adapters(
             language=language,
             detect_language=detect_language,
             segment_timestamps=segment_timestamps,
+            alignment_encoder_states=(
+                audio_item.precomputed_embeddings if return_word_timestamps else None
+            ),
             engine_start_s=time.perf_counter(),
             stage_payload=payload,
             beam_search=beam_search,
@@ -559,6 +587,26 @@ def make_whisper_scheduler_adapters(
                 for hypothesis in data.beam_hypotheses
             ]
         )
+        if data.alignment_encoder_states is not None and n_best is not None:
+            assert (
+                data.prompt_token_ids is not None and data.beam_hypotheses is not None
+            )
+            assert model is not None and alignment_heads
+            word_lists = align_beam_words(
+                decoder=model.model.decoder,
+                encoder_states=data.alignment_encoder_states,
+                tokenizer=tokenizer,
+                prompt_token_ids=data.prompt_token_ids,
+                hypotheses=data.beam_hypotheses,
+                language=data.language,
+                audio_duration_s=data.audio_duration_s,
+                alignment_heads=alignment_heads,
+                median_filter_width=model.config.median_filter_width,
+            )
+            for hypothesis, words in zip(n_best, word_lists, strict=True):
+                hypothesis["words"] = words
+        else:
+            pass
         scores = (
             None
             if start_of_transcript is None or data.start_of_transcript_prompt is None

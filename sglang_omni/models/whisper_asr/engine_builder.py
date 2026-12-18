@@ -20,6 +20,7 @@ from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
 from sglang_omni.model_runner.whisper_prefill_cuda_graph_runner import (
     WhisperPrefillCudaGraphRunner,
 )
+from sglang_omni.models.whisper_asr import request_builders
 from sglang_omni.models.whisper_asr.dense_prefill import WhisperDensePrefillRunner
 from sglang_omni.models.whisper_asr.encoder_service import (
     WhisperPreLMEncoderService,
@@ -666,16 +667,12 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
             pass
         return defaults
 
-    def make_adapters(self, model: object) -> tuple[
+    def make_adapters(self, model: WhisperForConditionalGeneration) -> tuple[
         Callable[[StagePayload], WhisperASRRequestData],
         Callable[[WhisperASRRequestData], StagePayload],
     ]:
-        del model
-        from sglang_omni.models.whisper_asr.request_builders import (
-            make_whisper_scheduler_adapters,
-        )
-
-        return make_whisper_scheduler_adapters(
+        return request_builders.make_whisper_scheduler_adapters(
+            model=model,
             processor=self.processor,
             tokenizer=self.tokenizer,
             generation_config=self.generation_config,

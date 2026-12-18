@@ -305,6 +305,19 @@ Pass `--asr.factory.enable_shared_beam_cross_attention true` (or set `enable_sha
 
 Beam search returns final transcripts only. These requests return HTTP 400 with `beam_width` above 1: `stream=true`, `temperature` above 0, audio long enough to be split into chunks, `/v1/audio/translations`, and servers running speculative decoding. A `beam_width` above 16 also returns 400. `json` and `verbose_json` carry `sglext.n_best`; `srt`, `vtt` and `text` are plain text and return the best hypothesis only.
 
+### Word Timestamps for Each Hypothesis
+
+Add `-F return_word_timestamps=true` to the beam request above to get a `words` list on each entry in `sglext.n_best`. The entries give the word as decoded, including leading spaces, and its start and end times in seconds from the beginning of the upload. An empty transcript has an empty list.
+
+```json
+[
+  {"word": " Hello", "start": 0.0, "end": 0.42},
+  {"word": " there.", "start": 0.42, "end": 0.98}
+]
+```
+
+Use `beam_width` from 2 to 16 and `response_format=json` or `verbose_json` on `/v1/audio/transcriptions`. This option needs the pre-LM encoder and a checkpoint with `alignment_heads`. After beam search finishes, Whisper reuses the encoded audio and runs an extra decoder pass over the final hypotheses, then aligns each one with dynamic time warping. This adds latency and memory use. The default skips alignment and omits `words`.
+
 ## No-Speech and Language Probabilities
 
 Set `return_no_speech_prob=true` and `return_language_probability=true` to get `sglext.no_speech_prob` and `sglext.language_probability`, SGLang-Omni extensions, on greedy and beam requests:

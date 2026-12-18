@@ -14,10 +14,9 @@ from typing import (
     Protocol,
     SupportsIndex,
     SupportsInt,
-    TypedDict,
 )
 
-from typing_extensions import TypeVar
+from typing_extensions import TypedDict, TypeVar
 
 from sglang_omni.scheduling.message import OutgoingMessage
 
@@ -100,6 +99,14 @@ class ModelRunnerOutput:
     # Optional pinned-host copy used for CPU-side result processing without a
     # pageable device-to-host synchronization.
     host_token_ids: "torch.Tensor | None" = None
+
+
+class TranscriptWord(TypedDict):
+    """One word with start and end in seconds from the beginning of the audio."""
+
+    word: str
+    start: float
+    end: float
 
 
 class SpecTokensDetailsDict(TypedDict):
