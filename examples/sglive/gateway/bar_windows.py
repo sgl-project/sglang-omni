@@ -108,7 +108,6 @@ user32.UpdateLayeredWindow.argtypes = [
 
 
 def main() -> None:
-    views = start_reading()
     in_use = user32.GetForegroundWindow()
     # Note (Yanchuan Tang): per monitor, as in the gateway. With one setting for the whole process, Windows stretches the bar on a monitor whose scaling differs from it, which blurs it.
     shcore.SetProcessDpiAwareness(PER_MONITOR_AWARE)
@@ -150,6 +149,8 @@ def main() -> None:
         sys.exit(
             "The status bar needs Windows 10 version 2004 or later; running without it."
         )
+    # Note (Yanchuan Tang): reading starts only now that the bar is sure to stay. Python aborts a process that leaves while a thread of it waits on the input, with a fatal error after the message above.
+    views = start_reading()
     screen = user32.GetDC(None)
     memory = gdi32.CreateCompatibleDC(screen)
     # A negative height puts the first row at the top, as in the picture.
