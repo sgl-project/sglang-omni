@@ -344,6 +344,7 @@ jobs:
               tests/unit_test/xpu/test_fishaudio_s2_pro.py \
               tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_registers_the_default_entry_points \
               tests/unit_test/xpu/test_install_script.py::test_the_xpu_manifest_requires_the_default_silero_vad \
+              tests/unit_test/xpu/test_index_echo_s2tt.py \
               tests/unit_test/xpu/test_moss_tts_local.py \
               tests/unit_test/xpu/test_moss_tts.py \
               tests/unit_test/miburi/test_miburi_gesture_xpu.py \
