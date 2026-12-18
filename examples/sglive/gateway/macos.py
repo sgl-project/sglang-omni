@@ -69,7 +69,16 @@ def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) 
     return max(displays, key=area)
 
 
-def screenshot(target: Target, quality: int) -> bytes:
+def screenshot(target: Target, quality: int, timeout: float = 0) -> bytes:
+    deadline = time.monotonic() + timeout / 1000 if timeout > 0 else None
+
+    def wait(result: Future):
+        remaining = 2 if deadline is None else max(0, deadline - time.monotonic())
+        try:
+            return result.result(timeout=remaining)
+        except TimeoutError as exc:
+            raise PlaywrightError("Screen capture timed out") from exc
+
     with objc.autorelease_pool():
         content_result = Future()
         SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
@@ -77,7 +86,7 @@ def screenshot(target: Target, quality: int) -> bytes:
             True,
             lambda content, error: content_result.set_result((content, error)),
         )
-        content, error = content_result.result(timeout=2)
+        content, error = wait(content_result)
         if error:
             raise PlaywrightError(str(error))
         display = next(
@@ -99,7 +108,7 @@ def screenshot(target: Target, quality: int) -> bytes:
             config,
             lambda image, error: image_result.set_result((image, error)),
         )
-        image, error = image_result.result(timeout=2)
+        image, error = wait(image_result)
         if error or image is None:
             raise PlaywrightError(f"Screen capture failed: {error}")
         output = AppKit.NSMutableData.data()
@@ -207,7 +216,9 @@ class DesktopPage:
         *,
         target: Target | None = None,
     ) -> bytes:
-        return await asyncio.to_thread(screenshot, target or self.foreground(), quality)
+        return await asyncio.to_thread(
+            screenshot, target or self.foreground(), quality, timeout
+        )
 
     async def elements(self, target: Target) -> list[ax.Control]:
         return await asyncio.to_thread(ax.controls, target.pid, target.display)

@@ -208,6 +208,24 @@ def test_desktop_socket(
     assert local_client(socket) is allowed
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
+def test_capture_shares_timeout_between_callbacks(monkeypatch):
+    content, image = Mock(), Mock()
+    target = Mock(display_id=1, image_size=(100, 100))
+    display = Mock()
+    display.displayID.return_value = target.display_id
+    content.result.return_value = (Mock(displays=lambda: [display]), None)
+    image.result.side_effect = TimeoutError
+    monkeypatch.setattr(macos, "SC", Mock())
+    monkeypatch.setattr(macos, "Future", Mock(side_effect=[content, image]))
+    monkeypatch.setattr(macos, "time", Mock(monotonic=Mock(side_effect=[0, 0, 0.75])))
+
+    with pytest.raises(PlaywrightError, match="timed out"):
+        macos.screenshot(target, 70, timeout=1000)
+    content.result.assert_called_once_with(timeout=1)
+    image.result.assert_called_once_with(timeout=0.25)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
 def test_retina_and_secondary_screen_mapping() -> None:
     displays = {1: (0, 0, 1470, 956), 2: (-1920, -100, 0, 980), 3: (0, -1440, 2560, 0)}
