@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -506,4 +507,11 @@ func (r *run) streamDSP() (*dsp.HighPass, *dsp.Leveler) {
 // pcmDuration is how long n bytes of the recording's PCM play.
 func pcmDuration(n int) time.Duration {
 	return time.Duration(n/2) * time.Second / asr.SampleRate
+}
+
+// isCancelled reports whether a capture error is the end of a job that
+// Stop discarded (cancelled after Config.StopGrace).
+func isCancelled(err error, stopped bool) bool {
+	var pe *proto.Error
+	return stopped && errors.As(err, &pe) && pe.Code == proto.CodeCancelled
 }

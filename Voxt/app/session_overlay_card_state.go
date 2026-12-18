@@ -69,9 +69,12 @@ type sessionCardViewState struct {
 	// CanUseTranscript: Transcribe's clean-up or Translate's speech can go in as recognised instead (#3821).
 	CanUseTranscript bool `json:"can_use_transcript,omitempty"`
 	CanRetry         bool `json:"can_retry"`
-	CanLanguage      bool `json:"can_language"`
-	ShowThinking     bool `json:"show_thinking"`
-	CanThink         bool `json:"can_think"`
+	// CanTask: what was asked can go to DeepSeek Harness as a task (the
+	// Tasks page), to be done and not only answered.
+	CanTask      bool `json:"can_task,omitempty"`
+	CanLanguage  bool `json:"can_language"`
+	ShowThinking bool `json:"show_thinking"`
+	CanThink     bool `json:"can_think"`
 }
 
 // sessionCardInput is the JSON-safe form of one original sent with the answer.
@@ -125,6 +128,7 @@ type sessionCardProjectionInput struct {
 	ShownDraft        string
 	FollowKeys        string
 	CanFollowUp       bool
+	Tasks             bool // DeepSeek Harness is there for a task
 	CopyKey           bool
 	InsertKey         bool
 	ThinkingProvider  settings.Provider
@@ -203,6 +207,8 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		CanFollowUp: input.CanFollowUp, CanStop: follow && snapshot.State == session.Recording,
 		CanStopAnswer: follow && snapshot.CanStop(), CanRetry: card.problem != nil && !snapshot.State.Live(),
 		FollowTooltip: continueTipFor(translator, input.FollowKeys),
+		CanTask: input.Tasks && card.kind == store.KindRewrite && card.problem == nil && !input.Own &&
+			strings.TrimSpace(card.input.Raw) != "" && !snapshot.State.Live(),
 	}
 	state.Attachment, state.ThumbnailCount = sessionCardAttachment(input)
 	state.Inputs = sessionCardInputs(card.previews)
@@ -466,7 +472,7 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 		SizeStep: a.prefs.Features.CardSize(string(kind)), Frame: a.cardFrame(string(kind)), BoxSessionID: a.boxSessionID(), BoxThumbnailCount: len(a.box.thumbs),
 	}
 	if showSessions {
-		input.Sessions = a.sessionChips()
+		input.Sessions = a.taskSessionChips(false)
 	}
 	if !a.answer.open {
 		input.Chat = a.boxWriting() // the first turn, sent, above its answer
@@ -482,6 +488,7 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 	input.Reveal, _ = a.revealedAnswer()
 	input.FollowKeys = a.featureKeys(hotkey.Rewrite)
 	input.CanFollowUp = a.canFollowUp()
+	input.Tasks = a.prefs.Features.TasksOn && a.tasks.found
 	for _, binding := range hotkey.CardBindings(1, a.hotkeyPlan().Cancel) {
 		action, _, _ := hotkey.CardAction(binding.ID)
 		switch action {

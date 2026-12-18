@@ -1,0 +1,195 @@
+package main
+
+// The task panel's window: a panel (mygo.WindowOptions.Panel), as the
+// windows of launchers are, so it floats over every app and full screen,
+// takes the keyboard without bringing Voxt in front, and gives it back to
+// the app in front when it lets go. It sits where Voxt's overlay shows,
+// moved as far as the user dragged the answer card or the panel, and keeps the size the user chose.
+
+import (
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+)
+
+const (
+	panelCardW    = 462
+	panelCardH    = 380
+	panelDraftH   = 196
+	panelCapsuleH = 36
+	panelCapsuleW = 300 // at most
+)
+
+type taskPanelWindow struct {
+	w                  *mygo.Window
+	shown, key         bool
+	frame, area        mygo.Rectangle
+	resize             cardResize
+	capsuleW, capsuleH int
+	style              mygo.VibrancyStyle
+}
+
+// panelVisible says whether the panel shows now.
+func (a *app) panelVisible() bool {
+	has := a.panel.draft || len(a.panelTasks()) > 0
+	covered := (a.ov.mode == ovAnswer || a.box.open) && !a.taskInFront()
+	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
+}
+
+// syncTaskPanel shows, hides, places and focuses the panel's window. Main thread.
+func (a *app) syncTaskPanel() {
+	pw := &a.panel.win
+	if !a.panelVisible() {
+		if pw.w != nil && pw.shown {
+			pw.w.Hide()
+		}
+		pw.shown, pw.key = false, false
+		if a.panel.keyed && !a.panel.draft {
+			a.panel.keyed = false
+		}
+		return
+	}
+	a.syncCapsule()
+	if !a.overlayNative() {
+		return // tests: the state is enough
+	}
+	if pw.w == nil {
+		content := taskPanelContent(func() taskPanelViewState { return a.taskPanelModel(time.Now()) }, a, &a.tasksUI, a.taskPanelLook)
+		options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
+		options.Panel = true
+		options.Vibrancy = mygo.VibrancyHUD
+		pw.w = mygo.NewWindow(options)
+		pw.w.SetVisibleOnAllWorkspaces(true)
+		pw.w.OnMove(func() { a.post(a.panelMoved) })
+		pw.w.OnFocus(func() { a.post(func() { a.panelFocused(true) }) })
+		pw.w.OnBlur(func() { a.post(func() { a.panelFocused(false) }) })
+	}
+	if !pw.shown {
+		pw.area = a.overlayArea()
+	}
+	if frame := a.panelFrame(); frame != pw.frame {
+		pw.frame = frame
+		pw.w.SetContentBounds(frame)
+	}
+	radius := float32(faceRadius(a.prefs.Overlay, ovAnswer, pw.frame.Height))
+	if !a.panel.open {
+		radius = panelCapsuleH / 2
+	}
+	if style := floatingVibrancyStyle(radius, a.prefs.Overlay.Dark); style != pw.style {
+		pw.style = style
+		pw.w.SetVibrancyStyle(style)
+	}
+	pw.w.Invalidate()
+	if !pw.shown {
+		showFloating(pw.w, pw.frame.X, pw.frame.Y)
+		pw.shown = true
+	}
+	switch {
+	case a.panel.keyed && !pw.key:
+		pw.w.Focus() // a panel: the keyboard, and the app in front stays in front
+		pw.key = true
+	case !a.panel.keyed && pw.key:
+		// The keyboard goes back to the app in front: a panel that hides
+		// gives it back; shown again, it does not take it.
+		pw.w.Hide()
+		pw.w.ShowInactive()
+		pw.key = false
+	}
+}
+
+func (a *app) taskPanelLook() taskPanelLook {
+	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
+		Alpha: layout.FaceAlpha(a.prefs.Overlay), Motion: a.overlayMotion()}
+}
+
+func (a *app) panelFace() (int, int) {
+	pw := &a.panel.win
+	switch {
+	case a.panel.open:
+		card := taskCardWindow{a}
+		frame := a.prefs.Features.CardFrames[card.sizeKey()]
+		if pw.resize.edges != 0 {
+			frame = pw.resize.frame
+		} else if frame.W == 0 || frame.H == 0 {
+			frame.W, frame.H = panelCardW, panelCardH
+			if a.panel.current == "" {
+				frame.H = panelDraftH
+			}
+		}
+		minW, minH := card.minFace()
+		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
+	case pw.capsuleW > 0:
+		return pw.capsuleW, pw.capsuleH
+	default:
+		return 160, panelCapsuleH
+	}
+}
+
+// panelFrame is where the window goes: at the overlay's place, as far as
+// the user moved it, on the screen.
+func (a *app) panelFrame() mygo.Rectangle {
+	pw := &a.panel.win
+	w, h := a.panelFace()
+	frame := layout.Frame(pw.area, a.prefs.Overlay, w, h)
+	frame.X, frame.Y = frame.X+a.ov.cardDragged.x, frame.Y+a.ov.cardDragged.y
+	if pw.resize.edges != 0 && a.panel.open {
+		frame = pw.resize.resizedFrame(frame)
+	}
+	return a.onScreen(frame, pw.area)
+}
+
+func (a *app) measureTaskCapsule(w, h float32) {
+	pw := &a.panel.win
+	fw, fh := int(w+0.5), int(h+0.5)
+	if a.panel.open || fw <= 0 || fh <= 0 || fw == pw.capsuleW && fh == pw.capsuleH {
+		return
+	}
+	pw.capsuleW, pw.capsuleH = fw, fh
+	a.post(a.syncTaskPanel)
+}
+
+// panelMoved keeps where the user dragged the panel, which the answer
+// card takes too: one place for Voxt's cards.
+func (a *app) panelMoved() {
+	pw := &a.panel.win
+	if pw.w == nil || !pw.shown || pw.resize.edges != 0 {
+		return
+	}
+	bounds := pw.w.ContentBounds()
+	if bounds.X == pw.frame.X && bounds.Y == pw.frame.Y {
+		return // its own move
+	}
+	pw.area = mygo.Screen.DisplayMatching(bounds).WorkArea
+	taskCardWindow{a}.placed(bounds)
+	pw.frame.X, pw.frame.Y = bounds.X, bounds.Y
+}
+
+// panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a
+// card with an answer, as for the answer card (wall 146).
+func (a *app) panelLetterKeys() bool {
+	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || !a.panelVisible() {
+		return false
+	}
+	item := a.task(a.panel.current)
+	return item != nil && taskGives(item.snap)
+}
+
+// panelLetter is r or c on the panel's card.
+func (a *app) panelLetter(action string) {
+	switch action {
+	case hotkey.CardInsert:
+		a.insertTaskAnswer(a.panel.current)
+	case hotkey.CardCopy:
+		a.copyTaskAnswer(a.panel.current)
+	}
+}
+
+func (a *app) closeTaskPanel() {
+	if a.panel.win.w != nil {
+		a.panel.win.w.Destroy()
+		a.panel.win.w, a.panel.win.shown, a.panel.win.key = nil, false, false
+	}
+}
