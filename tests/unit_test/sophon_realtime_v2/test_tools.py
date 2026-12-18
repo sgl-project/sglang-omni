@@ -9,6 +9,7 @@ from sglang_omni.models.sophon_realtime_v2.backend import Conversation, Piece
 from sglang_omni.models.sophon_realtime_v2.config import engine_options
 from sglang_omni.models.sophon_realtime_v2.reply import Reply, ReplyOptions, Voice
 from sglang_omni.models.sophon_realtime_v2.tools import (
+    CallAnswer,
     chat_tools,
     fit_arguments,
     parse_calls,
@@ -146,3 +147,92 @@ def test_a_call_goes_to_the_client_and_the_answer_waits_for_its_result() -> None
     assert texts == ["It's sunny and 24 degrees in Melbourne."]
     assert brain.rounds_seen[1][1] == {"role": "tool", "content": "sunny, 24 degrees"}
     assert "[called get_weather" in reply.thought.text
+
+
+class ConfirmBrain(ToolBrain):
+    """The thinker calls answer_confirmation; the speaker would otherwise talk on about it."""
+
+    async def think_with_tools(self, conversation, instructions, rounds, max_tokens):
+        self.rounds_seen.append(list(rounds))
+        yield Piece(text="The user agreed.</think>")
+        yield Piece(
+            text="<tool_call>\n<function=answer_confirmation>\n<parameter=approve>\ntrue\n</parameter>\n</function>\n</tool_call>"
+        )
+
+    async def write(self, conversation, reasoning, said, max_tokens):
+        await asyncio.sleep(0.05)
+        yield Piece(text="" if said else "Okay.")
+        yield Piece(is_end=True)
+
+
+CONFIRM = {
+    "type": "function",
+    "name": "answer_confirmation",
+    "parameters": {
+        "type": "object",
+        "properties": {"approve": {"type": "boolean"}},
+        "required": ["approve"],
+    },
+}
+
+
+def run_confirmation(answer: CallAnswer) -> tuple[list[str], list[str]]:
+    brain = ConfirmBrain()
+    texts: list[str] = []
+    spoken: list[str] = []
+
+    async def say(text, voice, language):
+        spoken.append(text)
+        yield np.zeros(240, np.float32)
+
+    brain.say = say
+
+    async def call(name, arguments):
+        await asyncio.sleep(0.2)
+        return answer
+
+    async def run():
+        released = asyncio.Event()
+        released.set()
+
+        async def nothing(*args):
+            pass
+
+        async def text(delta):
+            texts.append(delta)
+
+        reply = Reply(
+            brain=brain,
+            conversation=Conversation(
+                instructions="", thinker_instructions="", tools=chat_tools([CONFIRM])
+            ),
+            voice=Voice(brain, "chelsie", "en", nothing),
+            options=ReplyOptions(
+                lead=0.0, quiet=0.0, direct_tools=frozenset({"answer_confirmation"})
+            ),
+            start=nothing,
+            released=released,
+            text=text,
+            call=call,
+            split=nothing,
+        )
+        await asyncio.wait_for(reply.run(), 10)
+
+    asyncio.run(run())
+    return texts, spoken
+
+
+def test_a_direct_tool_answer_given_by_the_client_is_said_verbatim() -> None:
+    texts, spoken = run_confirmation(
+        CallAnswer("submitted", say="Sent. Anything else?")
+    )
+    assert "".join(texts).endswith("Sent. Anything else?")
+    assert spoken[-2:] == ["Sent.", "Anything else?"]
+    assert "".join(texts) == "Okay. Sent. Anything else?"
+
+
+def test_a_direct_tool_answer_with_speak_false_says_nothing_more() -> None:
+    texts, spoken = run_confirmation(CallAnswer("the step runs", speak=False))
+    # Only the opening said while the call was out.
+    assert "".join(texts) == "Okay."
+    assert spoken == ["Okay."]

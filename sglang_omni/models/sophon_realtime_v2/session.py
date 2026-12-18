@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from dataclasses import dataclass, replace
 
@@ -24,10 +25,18 @@ from sglang_omni.models.sophon_realtime_v2.backend import (
 )
 from sglang_omni.models.sophon_realtime_v2.config import SophonV2Options, engine_options
 from sglang_omni.models.sophon_realtime_v2.prompts import SophonV2Prompts
-from sglang_omni.models.sophon_realtime_v2.reply import CJK, Reply, ReplyResult, Voice
+from sglang_omni.models.sophon_realtime_v2.reply import (
+    CJK,
+    Reply,
+    ReplyResult,
+    Voice,
+    language_of,
+    sentences,
+)
 from sglang_omni.models.sophon_realtime_v2.tools import (
     DIRECT_TOOLS,
     TOOL_WAIT_S,
+    CallAnswer,
     chat_tools,
 )
 from sglang_omni.models.sophon_realtime_v2.turn import Action, Record, TurnPolicy
@@ -59,6 +68,10 @@ MAX_HISTORY = 8
 IMAGE_TTL_S = 10.0
 # An utterance this long gets the session's long_hold before the reply's first sound
 LONG_UTTERANCE_S = 6.0
+# The newest notes the model reads (sglang.note)
+MAX_NOTES = 3
+# The longest a verbatim text waits for the reply that is speaking
+SAY_WAIT_S = 30.0
 
 
 @dataclass
@@ -116,7 +129,16 @@ class SophonV2Session(InteractionAdapter):
         # This session's engine options (session.sglang.engine)
         self.engine: dict[str, object] = {}
         # Calls waiting for the client's result, by call id
-        self.calls: dict[str, asyncio.Future[str]] = {}
+        self.calls: dict[str, asyncio.Future[CallAnswer]] = {}
+        # Notes the model reads with its next replies (sglang.note), and the lead-ins the session has heard (fill_once)
+        self.notes: list[str] = []
+        self.fillers_heard: set[str] = set()
+        # Verbatim texts (sglang.say) are said one at a time; the user's voice stops the one being said and those queued
+        self.say_lock = asyncio.Lock()
+        self.say_generation = 0
+        self.saying: asyncio.Task[None] | None = None
+        # When the audio sent so far ends at the listener
+        self.audio_end = 0.0
         # note (BKtensor): close does not wait for the reply tasks to notice; once closed, nothing starts.
         self.is_closed = False
 
@@ -175,6 +197,7 @@ class SophonV2Session(InteractionAdapter):
         for action in actions:
             kind = action[0]
             if kind == "speech_started":
+                self.stop_saying()
                 await self.emit(
                     SpeechStarted(
                         f"item-{self.session_id}-user-{uuid.uuid4().hex[:8]}",
@@ -304,8 +327,8 @@ class SophonV2Session(InteractionAdapter):
         self.replies += 1
         user = record.get("user")
         conversation = Conversation(
-            instructions=self.instructions,
-            thinker_instructions=self.thinker_instructions,
+            instructions=self.with_notes(self.instructions),
+            thinker_instructions=self.with_notes(self.thinker_instructions),
             history=list(self.history),
             user=user if user is not None else np.zeros(0, np.float32),
             image=record.get("image"),
@@ -373,6 +396,7 @@ class SophonV2Session(InteractionAdapter):
         async def audio(samples: np.ndarray) -> None:
             response.has_audio = True
             record["sent"] = voice.sent_s
+            self.audio_end = max(self.audio_end, voice.playback_end or 0.0)
             pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
             await emit(
                 AudioDelta(response.response_id, response.item_id, pcm.tobytes())
@@ -382,7 +406,9 @@ class SophonV2Session(InteractionAdapter):
             await start()
             response.calls += 1
             call_id = f"call_{uuid.uuid4().hex[:12]}"
-            future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+            future: asyncio.Future[CallAnswer] = (
+                asyncio.get_running_loop().create_future()
+            )
             self.calls[call_id] = future
             await emit(
                 FunctionCallFinished(
@@ -399,7 +425,7 @@ class SophonV2Session(InteractionAdapter):
                     asyncio.shield(future), reply_options.tool_wait
                 )
             except asyncio.TimeoutError:
-                return "error: the tool did not answer in time"
+                return CallAnswer("error: the tool did not answer in time")
             finally:
                 self.calls.pop(call_id, None)
 
@@ -408,6 +434,7 @@ class SophonV2Session(InteractionAdapter):
             self.options.reply_options(),
             tool_wait=float(self.engine.get("twait", TOOL_WAIT_S)),
             direct_tools=self.engine.get("direct_tools", DIRECT_TOOLS),
+            fill_once=bool(self.engine.get("fill_once", False)),
         )
         reply = Reply(
             brain=self.brain,
@@ -420,6 +447,7 @@ class SophonV2Session(InteractionAdapter):
             said=said,
             call=call,
             split=split,
+            fillers_heard=self.fillers_heard,
         )
         response.text_start = said_before
         status: ResponseStatus = "completed"
@@ -441,9 +469,15 @@ class SophonV2Session(InteractionAdapter):
 
     async def answer_call(self, call_id: str, output: str) -> None:
         """The client's result of a call: the thinker goes on with it."""
+        await self.answer_call_spoken(call_id, output, None, True)
+
+    async def answer_call_spoken(
+        self, call_id: str, output: str, say: str | None, speak: bool
+    ) -> None:
+        """A call's result; for a direct tool, say is spoken as the answer and speak=False says nothing more for it."""
         future = self.calls.get(call_id)
         if future is not None and not future.done():
-            future.set_result(output)
+            future.set_result(CallAnswer(output, say, speak))
         else:
             logger.info(
                 f"{self.session_id}: result of {call_id} ignored: no call waits for it"
@@ -471,6 +505,113 @@ class SophonV2Session(InteractionAdapter):
         else:
             pass
         self.policy.reply_done(record)
+
+    def with_notes(self, instructions: str) -> str:
+        """The instructions with the client's newest notes after them."""
+        if self.notes:
+            return instructions + "\n\n" + "\n".join(self.notes)
+        else:
+            return instructions
+
+    async def note(self, text: str) -> None:
+        """A note the model reads with its next replies (what a tool has done so far); it is never spoken."""
+        self.notes = (self.notes + [text.strip()])[-MAX_NOTES:]
+
+    async def say(self, text: str) -> None:
+        """Speak the text verbatim, as its own response, after the reply that is speaking now."""
+        if not self.is_closed and text.strip():
+            self.spawn(self.say_verbatim(text.strip(), self.say_generation))
+        else:
+            pass
+
+    def stop_saying(self) -> None:
+        """The user speaks: the verbatim text being said stops, and those queued are dropped."""
+        self.say_generation += 1
+        if self.saying is not None and not self.saying.done():
+            self.saying.cancel()
+        else:
+            pass
+
+    async def say_verbatim(self, text: str, generation: int) -> None:
+        assert self.emit is not None
+        emit = self.emit
+        async with self.say_lock:
+            if generation != self.say_generation or self.is_closed:
+                return
+            else:
+                pass
+            start = time.monotonic()
+            while time.monotonic() - start < SAY_WAIT_S and (
+                self.audio_end - time.monotonic() > 0.05 or self.is_replying()
+            ):
+                await asyncio.sleep(0.05)
+            self.replies += 1
+            response = Response(f"resp-{self.session_id}-{self.replies}")
+
+            async def audio(samples: np.ndarray) -> None:
+                response.has_audio = True
+                self.audio_end = max(self.audio_end, voice.playback_end or 0.0)
+                pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
+                await emit(
+                    AudioDelta(response.response_id, response.item_id, pcm.tobytes())
+                )
+
+            voice = Voice(
+                self.brain, self.voice, language_of(text, self.options.language), audio
+            )
+            await emit(ResponseStarted(response.response_id))
+            await emit(TextDelta(response.response_id, response.item_id, text))
+            status: ResponseStatus = "completed"
+            reason = "stop"
+            self.saying = asyncio.current_task()
+            try:
+                for sentence in sentences(text):
+                    voice.add(sentence, is_first=True)
+                await voice.finish()
+            except asyncio.CancelledError:
+                status, reason = "cancelled", "barge_in"
+                await voice.cancel()
+                if self.playback_control is not None:
+                    self.playback_control(
+                        PlaybackControl(response.response_id, "interrupt")
+                    )
+                else:
+                    pass
+            finally:
+                self.saying = None
+            await emit(TextFinished(response.response_id, response.item_id, text))
+            if response.has_audio:
+                await emit(AudioFinished(response.response_id, response.item_id))
+            else:
+                pass
+            await emit(
+                ResponseFinished(
+                    response.response_id,
+                    response.item_id,
+                    text,
+                    response.has_audio,
+                    status,
+                    reason,
+                )
+            )
+            if status == "completed" and self.history:
+                # What the session said goes after the last reply, so later replies know it was said.
+                last = self.history[-1]
+                self.history[-1] = Exchange(
+                    user=last.user, assistant=(last.assistant + " " + text).strip()
+                )
+                self.last_said = text
+            else:
+                pass
+
+    def is_replying(self) -> bool:
+        """A released reply that is still being said."""
+        record = self.policy.reply
+        if record is None or not record.get("released"):
+            return False
+        else:
+            task = record.get("task")
+            return isinstance(task, asyncio.Task) and not task.done()
 
     async def cancel(self) -> None:
         for action in self.policy.cancel("client_cancelled"):

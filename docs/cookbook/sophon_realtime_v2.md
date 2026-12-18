@@ -35,6 +35,7 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --e
 - **Barge-in.** 450 ms of the user's voice over a playing reply stops it; shorter sounds are ignored. If the user goes on within 2 s after the turn was taken, the reply is withdrawn and the next one hears both parts of the utterance.
 - **Thinking while speaking.** The thinker starts with the reply. The speaker writes ahead of the listener by at most 1.2 s of speech. A clause that states an answer, a verdict or a number before the thought is complete is not said yet: the speaker first says a short lead-in it writes itself ("Let me …"), then waits at most 3 s for the thought.
 - **Tools.** With `tools` in the session, the thinker may call them. The call goes to the client as `response.function_call_arguments.done` and closes the response; the client answers with a `function_call_output` item, and the answer comes as a new response. The speaker never reads a call aloud and does not claim a result before it has arrived. The functions a client may declare are set per deployment (`--duplex.tool_names`).
+- **Words the client gives.** `sglang.say` (`text`) is said verbatim as its own response, after the reply that is speaking; the user's voice stops it and drops those queued behind it. `sglang.note` (`text`) is read by the model with its next replies and never spoken (the newest three are kept), for example what a tool has done so far. A `function_call_output` item may carry `sglang.say`, the words that answer a direct tool's call, said verbatim instead of a reply the speaker writes, or `sglang.speak: false`, nothing more is said for the call.
 - **History.** The last four exchanges (the user's speech and what the assistant said) are part of every reply.
 
 ## Deployment options
@@ -54,7 +55,18 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --e
 | `tool_names` | `["delegate"]` | The functions a client may declare as tools. |
 | `max_sessions` | `8` | Concurrent sessions. |
 
-A session may set some of them for itself in `session.sglang.engine`: `fallback`, `vad_k` (the voice threshold over the noise floor), `long_hold` (seconds the first sound waits after an utterance of 6 s or more), `twait` (the longest wait for a tool result), `direct_tools` (tools whose result is said as the answer) and `fill_hist` (`false` keeps the engine's lead-ins out of the history).
+A session may set some of them for itself in `session.sglang.engine`: `fallback`, `vad_k` (the voice threshold over the noise floor), `long_hold` (seconds the first sound waits after an utterance of 6 s or more), `twait` (the longest wait for a tool result), `direct_tools` (tools whose result is the answer: the thinker does not think again, and the call's `sglang.say` is said as given), `fill_hist` (`false` keeps the engine's lead-ins out of the history) and `fill_once` (`true`: a lead-in the session has already heard is not said again; the reply waits quietly for the thought). The sophon-realtime engine takes the same options in `session.extra_body.engine`.
+
+## SGLive
+
+[SGLive](../../examples/sglive) runs on this server with Sophon as its voice and its brain: Sophon hears the user and decides by calling `computer_task`, `stop_task` and `answer_confirmation`, and the same server reads the screen for the executor. Declare the three tools at deployment:
+
+```bash
+sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --enable-realtime \
+  --duplex.tool_names '["computer_task", "stop_task", "answer_confirmation"]' ...
+```
+
+The gateway sets `session.sglang.engine.direct_tools` to `["stop_task", "answer_confirmation"]`, so their answers (`sglang.say` on the call output) are said at once; reports what the executor did with `sglang.note`; and says a confirmation question with `sglang.say`. The executor posts screenshots to `POST /v1/chat/completions` with `"modalities": ["text"]`; the model name is not checked, so `sophon-v2-executor`, the name of the hosted engine, works as is.
 
 ## Thinker and talker options
 

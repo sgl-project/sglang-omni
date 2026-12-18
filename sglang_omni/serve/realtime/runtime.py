@@ -532,6 +532,32 @@ class SessionRuntime:
             await self.adapter.answer_call(call_id, output)
             self.mark_activity()
 
+    async def answer_call_spoken(
+        self, call_id: str, output: str, say: str | None, speak: bool
+    ) -> None:
+        """Hand the session a call's result with how to answer it: say verbatim, or (speak False) say nothing more for it."""
+        async with self.command_lock:
+            self.require_open()
+            assert self.adapter is not None
+            await self.adapter.answer_call_spoken(call_id, output, say, speak)
+            self.mark_activity()
+
+    async def say(self, text: str) -> None:
+        """Have the session speak the text verbatim."""
+        async with self.command_lock:
+            self.require_open()
+            assert self.adapter is not None
+            await self.adapter.say(text)
+            self.mark_activity()
+
+    async def note(self, text: str) -> None:
+        """Give the model a note it reads with its next replies and does not speak."""
+        async with self.command_lock:
+            self.require_open()
+            assert self.adapter is not None
+            await self.adapter.note(text)
+            self.mark_activity()
+
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""
         async with self.command_lock:

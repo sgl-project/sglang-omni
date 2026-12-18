@@ -146,3 +146,57 @@ def test_prompts_give_the_thinker_the_character_and_the_reference_facts() -> Non
     assert thinker.startswith("You are Ada.\n\nReference facts") and thinker.endswith(
         "Facts."
     )
+
+
+def test_a_note_is_read_with_the_next_reply_and_never_spoken() -> None:
+    brain = FakeBrain("Done.")
+
+    async def run():
+        events = []
+
+        async def emit(event) -> None:
+            events.append(event)
+
+        session = SophonV2Session(brain, SophonV2Options(), SophonV2Prompts())
+        await session.open("s", {"instructions": "You are Ada."}, emit)
+        for index in range(5):
+            await session.note(f"step {index} done")
+        await stream(session, np.concatenate([quiet(0.3), voice(1.0), quiet(0.8)]))
+        await asyncio.sleep(0.3)
+        await session.close()
+        return events
+
+    events = asyncio.run(run())
+    instructions = brain.conversations[0].instructions
+    # The newest three notes, after the instructions.
+    assert instructions.endswith("step 2 done\nstep 3 done\nstep 4 done")
+    assert "step 1 done" not in instructions
+    assert all(
+        "step" not in event.text for event in events if isinstance(event, TextDelta)
+    )
+
+
+def test_a_given_text_is_said_verbatim_and_the_user_stops_it() -> None:
+    brain = FakeBrain("Hello.", said_seconds=3.0)
+
+    async def run():
+        events = []
+
+        async def emit(event) -> None:
+            events.append(event)
+
+        session = SophonV2Session(brain, SophonV2Options(), SophonV2Prompts())
+        await session.open("s", {"instructions": ""}, emit)
+        await session.say("Submit the form now? Please confirm or cancel.")
+        await stream(session, quiet(0.5))
+        await stream(session, voice(0.8))
+        await asyncio.sleep(0.2)
+        await session.close()
+        return events
+
+    events = asyncio.run(run())
+    deltas = [event.text for event in events if isinstance(event, TextDelta)]
+    assert deltas[0] == "Submit the form now? Please confirm or cancel."
+    finished = [event for event in events if isinstance(event, ResponseFinished)]
+    # The user's voice stopped it.
+    assert finished[0].status == "cancelled"

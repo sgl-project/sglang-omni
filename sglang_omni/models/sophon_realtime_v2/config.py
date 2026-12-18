@@ -27,7 +27,7 @@ ENGINE_RANGES = {
     "fallback": (0.5, 4.0),
     "vad_k": (1.5, 8.0),
 }
-ENGINE_FLAGS = ("fill_hist",)
+ENGINE_FLAGS = ("fill_hist", "fill_once")
 MAX_DIRECT_TOOLS = 16
 
 

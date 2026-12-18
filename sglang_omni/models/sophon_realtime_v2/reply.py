@@ -29,6 +29,7 @@ from sglang_omni.models.sophon_realtime_v2.tools import (
     RESULT_CLAIM,
     TOOL_ROUNDS,
     TOOL_WAIT_S,
+    CallAnswer,
     call_note,
     fit_arguments,
     parse_calls,
@@ -57,6 +58,7 @@ NUMBER = re.compile(
     re.I,
 )
 MARKUP = re.compile(r"[*#_`~>]")
+NOT_WORD = re.compile(r"[\W_]+")
 FILLERS = {"en": [" Let me", " Hold on, let me"], "zh": [" 让我", " 等一下，我"]}
 BUDGET_CLOSE = "\n\nI have used up my reasoning budget, so I commit to the most likely answer now. The answer is:"
 MAX_CLAUSES = 80
@@ -64,6 +66,8 @@ MAX_CLAUSES = 80
 TOOL_THOUGHT_BUDGET = 1200
 # With tools, the speaker goes on without a call once the opening has played but this much
 TOOL_QUIET_S = 0.3
+# Where a verbatim text is cut into sentences: after a Chinese end mark, or after an end mark and a space
+SENTENCE_BREAK = re.compile(r"(?<=[。！？；\n])|(?<=[.!?;])\s+")
 LEADING_MARKS = re.compile(r"^[\s。，、,.!！?？;；:：…]+")
 PHRASE_END = "，。！？；：…,.!?;:"
 MAX_REPLY_CHARACTERS = 2500
@@ -100,6 +104,8 @@ class ReplyOptions:
     # The longest wait for a tool call's result, and the tools whose result is the answer
     tool_wait: float = TOOL_WAIT_S
     direct_tools: frozenset[str] = DIRECT_TOOLS
+    # A lead-in the session has already heard is not said again: the reply holds quietly for the thought instead
+    fill_once: bool = False
 
 
 @dataclass(kw_only=True)
@@ -111,6 +117,14 @@ class Thought:
     is_cut: bool = False
     # The tools called so far
     calls: list[str] = field(default_factory=list)
+    # A direct tool's answer to say verbatim, or nothing more to say for it
+    verbatim: str | None = None
+    is_silent: bool = False
+
+    @property
+    def is_answered(self) -> bool:
+        """The client has answered the reply for the speaker: what remains is said as given, or not at all."""
+        return self.is_complete and (self.verbatim is not None or self.is_silent)
 
     @property
     def is_complete(self) -> bool:
@@ -149,6 +163,16 @@ def clause_end(text: str, min_words: int) -> re.Match[str] | None:
             return match
         else:
             position = match.end()
+
+
+def sentences(text: str) -> list[str]:
+    """A verbatim text cut into sentences, each said as one segment."""
+    return [part.strip() for part in SENTENCE_BREAK.split(text) if part.strip()]
+
+
+def filler_key(text: str) -> str:
+    """A lead-in as fill_once compares it: lower case, without spaces or marks."""
+    return NOT_WORD.sub("", text.lower())
 
 
 def is_conclusion(text: str) -> bool:
@@ -322,11 +346,16 @@ class Reply:
         released: asyncio.Event,
         text: Callable[[str], Awaitable[None]],
         said: str = "",
-        call: Callable[[str, dict[str, object]], Awaitable[str]] | None = None,
+        call: (
+            Callable[[str, dict[str, object]], Awaitable[str | CallAnswer]] | None
+        ) = None,
         split: Callable[[], Awaitable[None]] | None = None,
+        fillers_heard: set[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.brain = brain
+        # The lead-ins this session has heard (fill_once), shared by its replies
+        self.fillers_heard = fillers_heard if fillers_heard is not None else set()
         self.call = call
         self.split = split
         self.conversation = conversation
@@ -450,8 +479,22 @@ class Reply:
                         )
                     else:
                         thought.calls.append(name)
-                        output = await self.call(name, arguments)
-                        is_direct = is_direct or name in self.options.direct_tools
+                        answer = await self.call(name, arguments)
+                        if isinstance(answer, CallAnswer):
+                            output = answer.output
+                        else:
+                            output = answer
+                            answer = CallAnswer(output)
+                        if name in self.options.direct_tools:
+                            is_direct = True
+                            if not answer.speak:
+                                thought.is_silent = True
+                            elif answer.say is not None and answer.say.strip():
+                                thought.verbatim = answer.say.strip()
+                            else:
+                                pass
+                        else:
+                            pass
                     rounds.append({"role": "tool", "content": output})
                     base += (
                         reasoning.strip()
@@ -560,6 +603,11 @@ class Reply:
                     calls_seen = await self.wait_for_decision(calls_seen)
                 else:
                     pass
+                if thought.is_answered:
+                    await self.say_answer()
+                    break
+                else:
+                    pass
                 if index > 0:
                     if (
                         self.voice.open_characters > 0
@@ -650,7 +698,13 @@ class Reply:
                         is_end = False
                         fill += 1
                         is_filler = True
-                        if self.is_held(text):
+                        if options.fill_once and filler_key(text) in self.fillers_heard:
+                            # The session has heard this lead-in: hold quietly instead.
+                            self.voice.flush()
+                            held = True
+                            await self.wait_for_thought(options.hold_max)
+                            continue
+                        elif self.is_held(text):
                             continue
                         else:
                             pass
@@ -663,6 +717,9 @@ class Reply:
                     pass
                 if self.tools and tool_mark(text, self.tools) is not None:
                     # A tool call the speaker copied from the thought is never said.
+                    continue
+                elif thought.is_answered:
+                    # The client's answer came while the clause was written: it is said instead.
                     continue
                 else:
                     pass
@@ -715,6 +772,21 @@ class Reply:
             result.first_audio = self.voice.first_audio
         return result
 
+    async def say_answer(self) -> None:
+        """The client's answer to a direct tool, said as given (in segments of whole sentences), or nothing."""
+        verbatim = self.thought.verbatim
+        if verbatim is None or self.thought.is_silent:
+            return
+        else:
+            pass
+        for sentence in sentences(verbatim):
+            if self.result.said and not CJK.search(sentence[:1]):
+                sentence = " " + sentence
+            else:
+                pass
+            await self.say(sentence, False)
+            self.voice.flush()
+
     async def quiet_wait(self) -> None:
         """While enough speech is still to play, wait for the thought in silence."""
         if self.options.quiet > 0 and not self.thought.is_complete:
@@ -739,6 +811,7 @@ class Reply:
             pass
         if is_filler:
             result.fillers.append(text)
+            self.fillers_heard.add(filler_key(text))
         else:
             pass
         result.said += text

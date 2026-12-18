@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 TOOL_ROUNDS = 4
 # Seconds a call may take before the thinker goes on without its result
@@ -35,6 +36,17 @@ TOOL_ARGUMENTS = re.compile(r"^\s*\(\s*\w+\s*=")
 TOOL_CALLED = re.compile(r"\[\s*called\b")
 # A tool name that cannot be an ordinary word
 TOOL_NAME_LIKE = re.compile(r"[_.]|[a-z][A-Z]")
+
+
+@dataclass(frozen=True)
+class CallAnswer:
+    """The client's result of a call. For a direct tool, say (when set) is spoken verbatim as the answer, and speak=False says nothing more for the call."""
+
+    output: str
+    say: str | None = None
+    speak: bool = True
+
+
 GUIDES = {
     "zh": (
         "\n\n【本次运行方式】开场的那句过渡语（“好嘞”“我查一下”之类）由语音模块替你说，你不用写、也不用考虑要不要先说。"

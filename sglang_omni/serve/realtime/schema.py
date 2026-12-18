@@ -311,6 +311,11 @@ class SessionUpdateRequest(BaseModel):
     session: SessionConfiguration
 
 
+# The longest text a client asks the session to speak or to note
+MAX_SPOKEN_TEXT_LENGTH = 4000
+MAX_NOTE_LENGTH = 2000
+
+
 class ClientEvent(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
@@ -354,12 +359,22 @@ class ConversationItemTruncateEvent(ClientEvent):
     audio_end_ms: float
 
 
+class FunctionCallOutputMetadata(BaseModel):
+    """How the session answers the call: say is spoken verbatim as the answer, speak=False says nothing more for it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    say: str | None = Field(default=None, max_length=MAX_SPOKEN_TEXT_LENGTH)
+    speak: bool = True
+
+
 class FunctionCallOutputItem(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
     type: Literal["function_call_output"]
     call_id: str = Field(min_length=1)
     output: str
+    sglang: FunctionCallOutputMetadata | None = None
 
 
 class ConversationItemCreateEvent(ClientEvent):
@@ -367,6 +382,20 @@ class ConversationItemCreateEvent(ClientEvent):
 
     type: Literal["conversation.item.create"]
     item: FunctionCallOutputItem
+
+
+class SayEvent(ClientEvent):
+    """Words the session speaks verbatim in its voice, after what it is saying now."""
+
+    type: Literal["sglang.say"]
+    text: str = Field(min_length=1, max_length=MAX_SPOKEN_TEXT_LENGTH)
+
+
+class NoteEvent(ClientEvent):
+    """A note the model reads with its next replies and never speaks, such as what a tool has done so far."""
+
+    type: Literal["sglang.note"]
+    text: str = Field(min_length=1, max_length=MAX_NOTE_LENGTH)
 
 
 class SessionCommandEvent(ClientEvent):
@@ -386,6 +415,8 @@ CLIENT_EVENT: TypeAdapter[
     | ImageAppendEvent
     | ConversationItemTruncateEvent
     | ConversationItemCreateEvent
+    | SayEvent
+    | NoteEvent
     | SessionCommandEvent
 ] = TypeAdapter(
     Annotated[
@@ -394,6 +425,8 @@ CLIENT_EVENT: TypeAdapter[
         | ImageAppendEvent
         | ConversationItemTruncateEvent
         | ConversationItemCreateEvent
+        | SayEvent
+        | NoteEvent
         | SessionCommandEvent,
         Field(discriminator="type"),
     ]

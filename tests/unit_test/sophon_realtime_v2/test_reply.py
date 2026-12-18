@@ -14,6 +14,7 @@ from sglang_omni.models.sophon_realtime_v2.reply import (
     Thought,
     Voice,
     clause_end,
+    filler_key,
     is_conclusion,
 )
 
@@ -177,3 +178,48 @@ def test_a_resumed_reply_goes_on_from_what_was_said() -> None:
     result, texts, _, _ = asyncio.run(run_reply(brain, said="The weather today is"))
     assert texts == [" sunny and warm."]
     assert result.said == "The weather today is sunny and warm."
+
+
+def test_fill_once_holds_quietly_instead_of_a_lead_in_already_heard() -> None:
+    def script(reasoning, said):
+        if not said:
+            return "So the answer is 391.", True
+        elif said == " Let me":
+            return " work it out first.", False
+        else:
+            return "", True
+
+    async def run():
+        brain = FakeBrain(
+            ["23 times 17 ", "is 391.", "</think>"], script, think_delay=0.3
+        )
+        texts: list[str] = []
+
+        async def nothing(*args) -> None:
+            pass
+
+        async def text(delta: str) -> None:
+            texts.append(delta)
+
+        released = asyncio.Event()
+        released.set()
+        heard = {filler_key(" Let me work it out first.")}
+        reply = Reply(
+            brain=brain,
+            conversation=Conversation(instructions="", thinker_instructions=""),
+            voice=Voice(brain, "chelsie", "en", nothing),
+            options=ReplyOptions(
+                lead=0.0, hold_max=2.0, end_max=1.0, quiet=0.0, fill_once=True
+            ),
+            start=nothing,
+            released=released,
+            text=text,
+            fillers_heard=heard,
+        )
+        result = await asyncio.wait_for(reply.run(), 10)
+        return result, texts
+
+    result, texts = asyncio.run(run())
+    # The session has heard that lead-in: the reply waits for the thought and says the answer.
+    assert result.fillers == []
+    assert texts == ["So the answer is 391."]
