@@ -23,7 +23,7 @@ from sglang_omni.models.ming3_tts import config as ming3_tts_config
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.mps import replica_profiles
 from sglang_omni.mps.devices import MpsPhysicalDevice
-from sglang_omni.mps.manager import MpsClientRef
+from sglang_omni.mps.manager import MpsClientRef, MpsProcessIdentity
 from sglang_omni.mps.replica_profiles import (
     B200,
     H100,
@@ -74,9 +74,9 @@ class FakeMpsClient:
         self.owner_leases_held = owner_leases_held
         self.queried: list[Path] = []
 
-    def read_daemon_identity(self, pipe_dir: Path) -> int:
+    def read_daemon_process_identity(self, pipe_dir: Path) -> MpsProcessIdentity:
         self.queried.append(pipe_dir)
-        return 4242
+        return MpsProcessIdentity(4242, 1)
 
     def snapshot(self, pipe_dir: Path) -> set[MpsClientRef]:
         return set()
@@ -484,7 +484,7 @@ def test_state_left_by_a_killed_serve_keeps_the_launch_config(mps_host) -> None:
         mps_client=mps_client,
     )
 
-    assert mps_client.queried == [state_dir / "pipe"]
+    assert set(mps_client.queried) == {state_dir / "pipe"}
     assert decision.writes == {}
     assert decision.message.endswith(
         "GPU 0 holds MPS state from an earlier run that a new launch cannot "
