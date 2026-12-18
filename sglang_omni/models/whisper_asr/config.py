@@ -28,6 +28,7 @@ class WhisperASRFactoryArgs(FactoryArgs):
     encoder_attention_backend: Literal["auto", "sdpa", "fa4"] = "auto"
     enable_encoder_cuda_graph: bool | None = None
     enable_dense_prefill_cuda_graph: bool | None = None
+    enable_shared_beam_cross_attention: bool | None = None
     stream_emit_interval_s: float | None = Field(default=None, ge=0)
     pre_lm_pipeline_batches: bool | None = None
     cpu_intra_op_threads: int | None = Field(default=None, ge=1)
