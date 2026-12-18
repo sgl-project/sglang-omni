@@ -104,6 +104,7 @@ class WordTokenizer:
             6: b"\xb8\xad",
             7: "文".encode(),
             8: b"\n",
+            9: b" ",
         }
         return b"".join(pieces[token] for token in tokens).decode(errors="replace")
 
@@ -162,6 +163,32 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
         ],
         [],
         [],
+    ]
+
+
+@pytest.mark.parametrize("language", ["zh", "mandarin"])
+def test_standalone_space_does_not_advance_word_start(language: str) -> None:
+    """A separate space token made the next Chinese word start 300 ms early."""
+    # note (zhumengzhiren): The space spans 15 frames between the two characters.
+    token_per_frame = torch.tensor([0, 1] + [2] * 15 + [3, 4])
+    attention = -(torch.arange(6)[:, None] - token_per_frame).abs().float()
+    with patch.object(word_timestamps, "alignment_matrices", return_value=[attention]):
+        words = word_timestamps.align_beam_words(
+            decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=6)),
+            encoder_states=torch.zeros((19, 16)),
+            tokenizer=WordTokenizer(),
+            prompt_token_ids=[101],
+            hypotheses=[hypothesis([5, 6, 9, 7, 100])],
+            language=language,
+            audio_duration_s=0.38,
+            alignment_heads=[[0, 1]],
+            median_filter_width=3,
+        )
+    assert words == [
+        [
+            {"word": "中", "start": 0.0, "end": 0.04},
+            {"word": " 文", "start": 0.34, "end": 0.36},
+        ]
     ]
 
 

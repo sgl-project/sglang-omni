@@ -9,8 +9,9 @@ import torch.nn.functional as F
 from transformers import WhisperTokenizer
 from transformers.models.whisper.generation_whisper import _median_filter
 from transformers.models.whisper.tokenization_whisper import (
-    LANGUAGES,
-    _combine_tokens_into_words,
+    TO_LANGUAGE_CODE,
+    _split_tokens_on_spaces,
+    _split_tokens_on_unicode,
 )
 from whisper.audio import HOP_LENGTH, SAMPLE_RATE, TOKENS_PER_SECOND
 from whisper.timing import WordTiming, dtw_cpu, merge_punctuations
@@ -157,6 +158,11 @@ def align_beam_words(
         .cpu()
         .split(lengths)
     )
+    language_code = TO_LANGUAGE_CODE.get(language, language)
+    if language_code in {"zh", "ja", "th", "lo", "my", "yue"}:
+        split_tokens = _split_tokens_on_unicode
+    else:
+        split_tokens = _split_tokens_on_spaces
     words_by_hypothesis: list[list[TranscriptWord]] = []
     for tokens, costs in zip(text_sequences, paths, strict=True):
         if not tokens:
@@ -168,14 +174,8 @@ def align_beam_words(
         boundary_frames = frame_indices[
             np.searchsorted(token_indices, np.arange(len(tokens) + 1))
         ]
-        # note (zhumengzhiren): Attach punctuation after alignment so a trailing period does not extend the spoken word.
-        words, word_tokens, groups = _combine_tokens_into_words(
-            tokenizer,
-            tokens,
-            LANGUAGES.get(language, language),
-            prepend_punctuations="",
-            append_punctuations="",
-        )
+        # note (zhumengzhiren): Merging a standalone space before timing would give the next word the space's start frame.
+        words, word_tokens, groups = split_tokens(tokenizer, tokens)
         if not any(word.strip() for word in words):
             words_by_hypothesis.append([])
             continue
