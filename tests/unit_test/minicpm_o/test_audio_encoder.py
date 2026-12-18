@@ -504,6 +504,27 @@ def test_graph_replay_matches_eager_on_padded_mixed_lengths() -> None:
 
 
 @pytest.mark.accelerator
+def test_graph_replay_matches_eager_without_frame_counts() -> None:
+    device = require_device_streams()
+    encoder, eager = graph_audio_encoder(device, max_batch_size=4)
+    torch.manual_seed(5)
+    # note (Jiaxuan Huang): 1235 frames make conv2's last kept window read one frame past the audio, so a wrong inferred frame count changes the output.
+    lens = torch.tensor([1235])
+    mel = torch.randn(1, 80, 1235, device=device)
+    assert (
+        encoder.graph_runner.run(mel, lens.to(device), None) is not None
+    ), "no graph replayed for 1 row of 1235 frames"
+
+    with torch.no_grad():
+        graph_out = encoder(audio_features=mel, audio_feature_lens=lens)
+        reference = eager(audio_features=mel, audio_feature_lens=lens)
+    assert graph_out["audio_embeds"].shape == reference["audio_embeds"].shape
+    torch.testing.assert_close(
+        graph_out["audio_embeds"], reference["audio_embeds"], rtol=1e-4, atol=1e-4
+    )
+
+
+@pytest.mark.accelerator
 def test_batches_outside_the_frame_budget_or_row_buckets_stay_eager() -> None:
     device = require_device_streams()
     encoder, eager = graph_audio_encoder(device, max_batch_size=2)
