@@ -3,6 +3,7 @@ package sqlitestore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +13,24 @@ import (
 
 // documentRepo stores small JSON documents by key (store.Documents).
 type documentRepo struct{ db *sqlite.DB }
+
+// ReadDocument reads a saved document without creating or migrating the library.
+func ReadDocument(ctx context.Context, path, key string) (doc []byte, version int, err error) {
+	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	version, err = userVersion(ctx, db)
+	if err != nil {
+		return nil, 0, err
+	}
+	if version < 1 || version > Version() {
+		return nil, 0, core.ErrUnsupported
+	}
+	doc, _, err = (&documentRepo{db: db}).Get(ctx, key)
+	return doc, version, err
+}
 
 func (r *documentRepo) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	rows, err := r.db.Query(ctx, `SELECT doc FROM documents WHERE key = ?`, key)

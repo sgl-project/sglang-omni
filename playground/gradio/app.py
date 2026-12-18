@@ -47,8 +47,8 @@ def file_to_data_uri(file_path: str) -> str:
 def stream_chat_completion(api_base: str, payload: dict) -> Generator[dict, None, None]:
     """POST /v1/chat/completions with stream=True.
 
-    Yields dicts: ``{"type": "text", "value": "..."}``
-    or ``{"type": "audio", "value": "<base64>"}`` (once, at the end).
+    Yields dicts: {"type": "text", "value": "..."}
+    or {"type": "audio", "value": "<base64>"} (once, at the end).
     """
     payload["stream"] = True
     with httpx.stream(

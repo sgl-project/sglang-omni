@@ -320,7 +320,7 @@ class S2ProSGLangTextModel(nn.Module):
         self.sampling_rep_penalty = torch.full(
             (max_batch_size,), _DEFAULT_REP_PENALTY, device=device
         )
-        # Per-request seed (``_NO_SEED`` = unseeded) + AR step for reproducible
+        # Per-request seed (_NO_SEED = unseeded) + AR step for reproducible
         # semantic-token sampling via multinomial_with_seed.
         self.sampling_seeds = torch.full(
             (max_batch_size,), _NO_SEED, dtype=torch.long, device=device

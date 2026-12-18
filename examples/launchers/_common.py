@@ -131,8 +131,8 @@ def apply_stage_factory_updates(
 ) -> None:
     """Fold launcher flag values into one stage's consumer groups.
 
-    ``updates`` are constructor kwargs and merge into the stage's ``factory``
-    group; ``server_arg_updates`` merge into its ``engine`` block.
+    updates are constructor kwargs and merge into the stage's factory
+    group; server_arg_updates merge into its engine block.
     """
     from sglang_omni.config.schema import EngineArgs
 

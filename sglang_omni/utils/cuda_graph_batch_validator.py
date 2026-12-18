@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class BufferProbe:
-    """Per-model ``(label, fn)`` extractors reading the allocated buffer first dim."""
+    """Per-model (label, fn) extractors reading the allocated buffer first dim."""
 
     extractors: tuple[tuple[str, Callable[[torch.nn.Module], int]], ...]
     note: str = ""
@@ -245,7 +245,7 @@ def read_captured_bs(model_runner: object) -> list[int] | None:
 
 
 def read_model_buffer_capacity(model: object) -> tuple[int | None, str]:
-    """Return ``(min_capacity, source)`` over the model's registered buffers.
+    """Return (min_capacity, source) over the model's registered buffers.
 
     A model may register several per-request buffers; the safe capacity is the
     smallest one, so all that resolve are read and the minimum is returned.

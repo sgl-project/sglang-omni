@@ -74,7 +74,8 @@ func TestCommitSegmentDropsLiveEcho(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	m := NewManager(Config{Store: db.Meetings()})
-	m.updateLive(SourceSystem, "我想问一下，那个你说那个插件，它就是因为我其实对那个Fox的理解是", nil)
+	tr := &trackTranscriber{mgr: m, src: SourceSystem, live: &Live{timeline: 8 * time.Second}}
+	tr.updateLive("我想问一下，那个你说那个插件，它就是因为我其实对那个Fox的理解是")
 	m.commitSegment(Segment{Source: SourceMic, Start: 0, End: 8 * time.Second,
 		Text: "我想问一下，那个你说那个插件，它就是因为我其实对那个box的理解是"}, nil)
 	m.commitSegment(Segment{Source: SourceSystem, Start: 8 * time.Second, End: 16 * time.Second,
