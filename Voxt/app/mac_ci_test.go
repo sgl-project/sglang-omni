@@ -37,10 +37,13 @@ func TestMacCIVendorsMyGoOnMacOS(t *testing.T) {
 	if start < 0 {
 		t.Fatal("Mac CI has no Voxt job")
 	}
-	job := workflow[start:]
+	job := strings.Join(strings.Fields(workflow[start:]), " ")
 	for _, want := range []string{
 		"needs: [preflight]",
-		"if: needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac == 'true' && needs.preflight.outputs.run_voxt_helper == 'true'",
+		"if: >- (success() || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && " +
+			"!cancelled() && needs.preflight.result == 'success' && " +
+			"needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_mac == 'true' && " +
+			"needs.preflight.outputs.run_voxt_helper == 'true'",
 		"runs-on: macos-26",
 		"working-directory: Voxt",
 		"go-version-file: Voxt/go.mod",
