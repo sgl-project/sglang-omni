@@ -822,13 +822,26 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
             assert data.alignment_encoder_states is None
             assert all("words" not in entry for entry in result)
             align.assert_not_called()
+
+    with monkeypatch.context() as missing_dependency:
+        missing_dependency.setattr(engine_builder, "align_beam_words", None)
+        without_whisper, _ = engine_builder.WhisperASREngineBuilder.make_adapters(
+            builder, model
+        )
+        plain = without_whisper(make_payload({"beam_width": 2}))
+        assert plain.alignment_encoder_states is None
+        with pytest.raises(ValueError, match="openai-whisper"):
+            without_whisper(
+                make_payload({"beam_width": 2, "return_word_timestamps": True})
+            )
+
     config.alignment_heads = None
     unsupported, _ = engine_builder.WhisperASREngineBuilder.make_adapters(
         builder, model
     )
     with pytest.raises(ValueError, match="checkpoint with alignment heads"):
         unsupported(make_payload({"beam_width": 2, "return_word_timestamps": True}))
-    assert service.encode_item.call_count == (0 if cached else 2)
+    assert service.encode_item.call_count == (0 if cached else 3)
 
 
 def test_result_adapter_returns_the_n_best_in_score_order() -> None:

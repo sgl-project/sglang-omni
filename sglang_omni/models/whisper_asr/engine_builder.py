@@ -41,7 +41,6 @@ from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTra
 from sglang_omni.models.whisper_asr.text_streaming import (
     ExactWhisperStreamOutputBuilder,
 )
-from sglang_omni.models.whisper_asr.word_timestamps import align_beam_words
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling import types as scheduling_types
@@ -57,6 +56,15 @@ from sglang_omni.scheduling.generation_batch_policy import (
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.cpu import effective_cpu_count
+
+# note (zhumengzhiren): CPU and NPU installations may omit openai-whisper.
+try:
+    from sglang_omni.models.whisper_asr.word_timestamps import align_beam_words
+except ModuleNotFoundError as failure:
+    if failure.name != "whisper":
+        raise
+    else:
+        align_beam_words = None
 
 if TYPE_CHECKING:
 
@@ -682,6 +690,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
                 data.prompt_token_ids is not None and data.beam_hypotheses is not None
             )
             assert data.alignment_encoder_states is not None and alignment_heads
+            assert align_beam_words is not None
             return align_beam_words(
                 decoder=model.model.decoder,
                 encoder_states=data.alignment_encoder_states,
@@ -695,7 +704,7 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
             )
 
         return request_builders.make_whisper_scheduler_adapters(
-            word_aligner=align_words if alignment_heads else None,
+            word_aligner=align_words if align_beam_words is not None else None,
             processor=self.processor,
             tokenizer=self.tokenizer,
             generation_config=self.generation_config,
