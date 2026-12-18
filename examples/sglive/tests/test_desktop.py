@@ -5,7 +5,7 @@ import subprocess
 import sys
 from array import array
 from dataclasses import dataclass, field
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
@@ -347,7 +347,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             raising=False,
         )
         monkeypatch.setattr(server, "FRONT_WS", "")
-        bar = Mock(pid=4242)
+        bar = MagicMock(pid=4242)
         start_bar = Mock(return_value=bar)
         monkeypatch.setattr(subprocess, "Popen", start_bar)
 

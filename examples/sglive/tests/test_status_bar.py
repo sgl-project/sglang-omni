@@ -1,5 +1,7 @@
 """Desktop status bar checks. These tests open no window and contact no model service."""
 
+from __future__ import annotations
+
 import asyncio
 import io
 import json
@@ -13,7 +15,12 @@ import httpx
 import pytest
 from gateway import server
 from gateway.bar import (
+    BAR_HEIGHT,
+    CARD_HEIGHT,
+    CIRCLE,
+    GAP,
     QUEUED_LINES,
+    WIDTH,
     Bar,
     BarProcess,
     BarView,
@@ -21,7 +28,9 @@ from gateway.bar import (
     read_views,
     wave_heights,
 )
+from gateway.bar_image import BarFonts, draw_base, draw_wave, drawable, fit
 from gateway.server import Gateway
+from PIL import ImageChops, ImageFont
 
 LOOK = {"type": "task", "text": "send the mail", "route": "look"}
 CLICK = {
@@ -256,6 +265,57 @@ def test_event_lines_become_views_and_the_end_of_the_stream_closes_the_bar() -> 
     ]
 
 
+FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(14))
+HEARD = BarView(
+    voice="open the mail", status="Step 3 · click Send", phase=Phase.WORKING
+)
+
+
+def test_the_picture_has_soft_edges_and_nothing_around_its_shapes() -> None:
+    """Edges drawn with whole pixels only, and a color standing in for see-through, looked like a staircase."""
+    alpha = draw_base(HEARD, 1.0, FONTS).getchannel("A")
+    assert alpha.size == (WIDTH, CARD_HEIGHT + GAP + BAR_HEIGHT)
+    # Outside a rounded corner and between the card and the capsule the screen shows through; the shapes hide it.
+    assert alpha.getpixel((0, 0)) == alpha.getpixel((WIDTH // 2, CARD_HEIGHT + 3)) == 0
+    assert alpha.getpixel((WIDTH // 2, CARD_HEIGHT // 2)) == 255
+    assert alpha.getpixel((WIDTH // 2, CARD_HEIGHT + GAP + BAR_HEIGHT // 2)) == 255
+    assert set(alpha.crop((0, 0, 16, 16)).tobytes()) - {0, 255}
+
+
+def test_the_card_is_not_drawn_when_nothing_was_heard() -> None:
+    silent = BarView(voice="", status="Ready", phase=Phase.IDLE)
+    alpha = draw_base(silent, 1.0, FONTS).getchannel("A")
+    assert alpha.crop((0, 0, WIDTH, CARD_HEIGHT + GAP)).getextrema() == (0, 0)
+    assert alpha.getpixel((WIDTH // 2, CARD_HEIGHT + GAP + BAR_HEIGHT // 2)) == 255
+
+
+def test_the_picture_grows_with_the_display_scale() -> None:
+    assert draw_base(HEARD, 1.5, FONTS).size == (
+        round(WIDTH * 1.5),
+        round((CARD_HEIGHT + GAP + BAR_HEIGHT) * 1.5),
+    )
+
+
+def test_the_wave_changes_nothing_outside_its_circle() -> None:
+    base = draw_base(HEARD, 1.0, FONTS)
+    changed = ImageChops.difference(base, draw_wave(base, Phase.HEARING, 0.3, 1.0))
+    left, top, right, bottom = changed.convert("RGB").getbbox()
+    pill_top = CARD_HEIGHT + GAP + (BAR_HEIGHT - 34) / 2
+    assert 10 <= left and right <= 10 + CIRCLE
+    assert pill_top + 3 <= top and bottom <= pill_top + 3 + CIRCLE
+
+
+def test_a_mark_the_windows_font_lacks_is_drawn_as_one_it_has() -> None:
+    """A picture gets no fallback font, so a missing glyph would be drawn as an empty box."""
+    assert drawable("✓ Notepad is open") == "√ Notepad is open"
+
+
+def test_text_too_long_for_its_place_is_cut_to_fit() -> None:
+    cut = fit("word " * 60, FONTS.body, 200)
+    assert cut.endswith("…") and FONTS.body.getlength(cut) <= 200
+    assert fit("short", FONTS.body, 200) == "short"
+
+
 class Pipe:
     """The bar's standard input: it keeps what is written, and can stop taking more or break, as a bar's does."""
 
@@ -279,6 +339,12 @@ class Pipe:
 
     def close(self) -> None:
         self.closed.set()
+
+    def __enter__(self) -> Pipe:
+        return self
+
+    def __exit__(self, *error: object) -> None:
+        self.close()
 
 
 def test_the_gateway_tells_the_bar_everything_but_frames_and_audio(
@@ -333,6 +399,7 @@ def test_a_bar_that_stops_reading_cannot_hold_up_the_gateway() -> None:
 def test_a_bar_that_is_gone_does_not_stop_the_gateway() -> None:
     pipe = Pipe()
     pipe.is_broken = True
+    # Its pipe is closed all the same, or the unwritten rest of it raises again when the gateway ends.
     gateway = Gateway()
     gateway.bar = BarProcess(Mock(stdin=pipe))
     client = AsyncMock()
@@ -345,7 +412,7 @@ def test_a_bar_that_is_gone_does_not_stop_the_gateway() -> None:
     asyncio.run(run())
     gateway.bar.writer.join(5)
     client.send_text.assert_awaited_once()
-    assert not gateway.bar.is_open
+    assert not gateway.bar.is_open and pipe.closed.is_set()
 
 
 def test_closing_lets_the_bar_leave_by_itself_and_ends_one_that_stays() -> None:
@@ -359,7 +426,8 @@ def test_closing_lets_the_bar_leave_by_itself_and_ends_one_that_stays() -> None:
     staying = Mock(stdin=Pipe())
     staying.wait.side_effect = [subprocess.TimeoutExpired("bar", 2), 0]
     BarProcess(staying).close()
-    staying.terminate.assert_called_once()
+    # A bar that is still there has had its chance to leave, so it is not asked again but ended outright.
+    staying.kill.assert_called_once()
 
 
 def test_the_end_of_speech_is_announced() -> None:

@@ -185,11 +185,11 @@ class BarProcess:
 
     def write_lines(self) -> None:
         try:
-            while (line := self.lines.get()) is not None:
-                self.process.stdin.write(line)
-                self.process.stdin.flush()
-            # The end of its input is what tells the bar to leave.
-            self.process.stdin.close()
+            # Leaving this block closes the pipe: the end of its input is what tells the bar to leave, and a pipe left open raises once more when the gateway ends.
+            with self.process.stdin as pipe:
+                while (line := self.lines.get()) is not None:
+                    pipe.write(line)
+                    pipe.flush()
         except OSError:
             # Note (Yanchuan Tang): a bar that failed to start or was closed must not take the session down with it.
             self.is_open = False
@@ -212,5 +212,6 @@ class BarProcess:
             self.lines.put_nowait(None)
             self.process.wait(timeout=EXIT_SECONDS)
         except (queue.Full, subprocess.TimeoutExpired):
-            self.process.terminate()
+            # It has had its chance to leave, and a process can ignore being asked.
+            self.process.kill()
             self.process.wait()
