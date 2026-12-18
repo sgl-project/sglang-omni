@@ -345,13 +345,14 @@ Whisper accepts up to 30 seconds of audio per engine request. For longer non-str
 | `--audio_chunking.max_total_audio_s` | `3600` | Upper limit on one upload; you get HTTP 400 above it |
 | `--audio_chunking.max_concurrent_long_audio_requests` | `max_running_requests // (2 × max_concurrent_chunks)`, at least 1; `4` with the stock defaults | How many long uploads the server admits at once. A long upload past the cap gets HTTP 503 instead of queueing; short uploads are never gated |
 
-These model properties are ClassVars on the pipeline config and cannot be changed through configuration. `WhisperASRPipelineConfig` sets the first three and inherits the `PipelineConfig` default of `false` for `condition_on_previous_text`.
+These model properties are ClassVars on the pipeline config and cannot be changed through configuration. `WhisperASRPipelineConfig` sets the first three and inherits `split_search_window_s` and `condition_on_previous_text` from `PipelineConfig`.
 
 | Name | Value | Meaning |
 |---|---|---|
 | `allow_audio_chunking` | `true` | Whisper transcribes an isolated chunk correctly, so chunking is on |
 | `max_native_clip_s` | `30` | The mel-window edge. Streaming cannot chunk, so `stream=true` takes audio up to 30 s and gets HTTP 400 above that |
 | `min_tail_s` | `1` | When the chunk size allows it, the splitter moves the preceding cut earlier to leave at least one second for the final chunk |
+| `split_search_window_s` | `2` (inherited default) | The splitter searches up to two seconds before the maximum chunk boundary for a quiet cut point |
 | `condition_on_previous_text` | `false` (inherited default, not overridden by Whisper) | Whether one request's chunks decode sequentially, each conditioned on the preceding chunk's decoded text. While disabled, chunks stay independent and can use the per-request concurrency cap |
 
 By default chunks decode independently and the caller's `prompt` is sent to

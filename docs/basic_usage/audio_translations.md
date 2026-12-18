@@ -2,7 +2,7 @@
 
 This guide uses [Whisper ASR](../cookbook/whisper_asr.md) as an example model
 with the OpenAI-compatible `POST /v1/audio/translations` endpoint, which
-translates source speech to English. The endpoint is served only by pipelines
+translates source speech to English with Whisper. The endpoint is served only by pipelines
 that declare audio-translation capability; other ASR models return an explicit
 HTTP 400 instead of silently transcribing.
 
@@ -36,7 +36,7 @@ curl -X POST http://localhost:8000/v1/audio/translations \
   -F response_format=json
 ```
 
-Whisper detects the source language when `language` is omitted. This optional source-language hint is an SGLang-Omni extension to OpenAI's translations schema. Both APIs translate to English.
+Whisper detects the source language when `language` is omitted. This optional source-language hint is an SGLang-Omni extension to OpenAI's translations schema. Whisper translates speech to English in both SGLang-Omni and the OpenAI API. For Index-Translate Omni, use `language=en` to translate English to Chinese. Its default source language is Chinese.
 
 ## Model Support
 
@@ -44,6 +44,8 @@ Whisper detects the source language when `language` is omitted. This optional so
 |---|---|
 | [Whisper ASR](../cookbook/whisper_asr.md) | Supported |
 | [Hy-SimulMT](../cookbook/hy_simulmt.md) | Chinese to English |
+| [Index-Translate Omni](../cookbook/index_translate.md) | Chinese to English and English to Chinese |
+| [Index-Echo S2TT](../cookbook/index_translate.md#bilingual-subtitles) | Bilingual subtitles, Chinese to English by default |
 | [Qwen3-ASR](../cookbook/qwen3_asr.md) | HTTP 400 |
 | [Fun-ASR](../cookbook/fun_asr.md) | HTTP 400 |
 | [ARK-ASR](../cookbook/arkasr.md) | HTTP 400 |
@@ -59,7 +61,7 @@ See each model's cookbook for its transcription workflow.
 | `json` | JSON object containing `text` |
 | `verbose_json` | JSON with `task="translate"`, text, duration, and segments |
 | `text` | Translated text after model-specific cleanup, with `text/plain` content type |
-| `srt`, `vtt` | Whisper subtitles with model-derived segment timestamps |
+| `srt`, `vtt` | Whisper or Index-Echo S2TT subtitles with model-derived segment timestamps |
 
 For a Whisper clip with translated text, `verbose_json` returns a segment spanning the clip and reports the source language by name when available. See [No-Speech and Language Probabilities](../cookbook/whisper_asr.md#no-speech-and-language-probabilities) for the optional confidence fields. Subtitle formats require a model adapter with real segment timestamps. An unsupported model returns HTTP 400 before inference.
 
