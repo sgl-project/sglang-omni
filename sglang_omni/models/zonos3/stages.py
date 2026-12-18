@@ -7,16 +7,22 @@ import os
 
 from tokenizers import Tokenizer
 
+from sglang_omni.models.zonos3.chat_prompt import Zonos3ChatPreprocessor
+from sglang_omni.models.zonos3.chat_requests import Zonos3ChatRequestData
 from sglang_omni.models.zonos3.components.codec import (
     Zonos3CodecDecoder,
     codec_registry_entry,
 )
 from sglang_omni.models.zonos3.components.codec_encoder import Zonos3CodecEncoder
 from sglang_omni.models.zonos3.components.codec_stream import Zonos3DecoderSlots
-from sglang_omni.models.zonos3.engine_builder import Zonos3EngineBuilder
+from sglang_omni.models.zonos3.engine_builder import (
+    Zonos3EngineBuilder,
+    chat_vocabulary,
+)
 from sglang_omni.models.zonos3.hf_config import (
-    LANGUAGE_MODEL_DIRECTORY,
+    language_model_directory,
     load_params,
+    serving_checkpoint,
     zonos3_config_from_params,
 )
 from sglang_omni.models.zonos3.prompt import Zonos3SpeechPreprocessor
@@ -26,7 +32,6 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
-from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 
 
@@ -37,15 +42,15 @@ def create_preprocessing_executor(
     gpu_id: int | None = None,
     max_new_tokens: int,
     max_reference_seconds: float,
+    max_input_seconds: float,
     silence_prefill_frames: int,
     max_concurrency: int,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
-    """Speech requests to prompt rows; reference audio is encoded with the codec on the GPU."""
-    snapshot_directory = resolve_checkpoint(model_path)
-    language_model_directory = os.path.join(
-        snapshot_directory, LANGUAGE_MODEL_DIRECTORY
-    )
-    params = load_params(language_model_directory)
+    """Requests to prompt rows; reference and input audio is encoded with the codec on the GPU."""
+    snapshot_directory = serving_checkpoint(model_path)
+    model_directory = language_model_directory(snapshot_directory)
+    params = load_params(model_directory)
+    config = zonos3_config_from_params(params)
     model_params = params["model"]
     assert isinstance(model_params, dict)
     tokenizer_spec = model_params["text_tokenizer_spec"]
@@ -57,14 +62,28 @@ def create_preprocessing_executor(
         reference_encoder.capture_encode_graphs()
     else:
         pass
+    if config.chat_format is not None:
+        return SimpleScheduler(
+            Zonos3ChatPreprocessor(
+                vocabulary=chat_vocabulary(model_directory),
+                config=config,
+                reference_encoder=reference_encoder,
+                max_new_tokens=max_new_tokens,
+                max_reference_seconds=max_reference_seconds,
+                max_input_seconds=max_input_seconds,
+            ),
+            max_concurrency=max_concurrency,
+        )
+    else:
+        pass
     preprocessor = Zonos3SpeechPreprocessor(
         tokenizer=Tokenizer.from_file(
-            os.path.join(language_model_directory, tokenizer_spec["path"])
+            os.path.join(model_directory, tokenizer_spec["path"])
         ),
         text_token_offset=int(tokenizer_spec["offset"]),
         begin_of_text_id=int(tokenizer_spec["bos"]),
         end_of_text_id=int(tokenizer_spec["eos"]),
-        config=zonos3_config_from_params(params),
+        config=config,
         reference_encoder=reference_encoder,
         silence_frame=codec_registry_entry(snapshot_directory).silence_frame,
         silence_prefill_frames=silence_prefill_frames,
@@ -87,9 +106,13 @@ def create_tts_engine_executor(
     async_decode: bool,
     vocoder_initial_chunk_frames: int,
     vocoder_steady_chunk_frames: int,
+    has_sm9_pair: bool = False,
     server_args_overrides: dict[str, object] | None = None,
-) -> OmniScheduler[Zonos3RequestData]:
-    """The AR engine; max_new_tokens is consumed by preprocessing as the request default."""
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
+) -> OmniScheduler[Zonos3RequestData | Zonos3ChatRequestData]:
+    """The AR engine of one tensor-parallel rank; max_new_tokens is consumed by preprocessing as the request default."""
     if max_new_tokens >= context_length:
         raise ValueError(
             f"Zonos3 max_new_tokens={max_new_tokens} leaves no prompt room in "
@@ -103,8 +126,12 @@ def create_tts_engine_executor(
         mem_fraction_static=total_gpu_memory_fraction,
         cuda_graph=cuda_graph,
         async_decode=async_decode,
+        has_sm9_pair=has_sm9_pair,
         vocoder_initial_chunk_frames=vocoder_initial_chunk_frames,
         vocoder_steady_chunk_frames=vocoder_steady_chunk_frames,
+        tp_rank=tp_rank,
+        tp_size=tp_size,
+        nccl_port=nccl_port,
     ).build(
         model_path,
         device=device,
@@ -125,13 +152,15 @@ def create_vocoder_executor(
     pass_frame_buckets: tuple[int, ...],
     max_stream_frames: int,
     max_running_requests: int,
+    use_shared_device_graph: bool,
+    use_shared_codec_state: bool,
     stream_slots: int | None = None,
 ) -> Zonos3StreamingVocoderScheduler:
     """One codec handles whole requests and streaming prefixes at 44.1 kHz, at the registry's headroom.
 
     Streams that hold a decoder slot, one per running request unless stream_slots sets the count, decode only their new frames, in captured passes of up to max_step_streams rows over pass_frame_buckets frames.
     """
-    snapshot_directory = resolve_checkpoint(model_path)
+    snapshot_directory = serving_checkpoint(model_path)
     decoder = Zonos3CodecDecoder.from_model_directory(
         snapshot_directory, resolve_concrete_device(device, gpu_id)
     )
@@ -141,7 +170,7 @@ def create_vocoder_executor(
     else:
         pass
     stream_slot_count = max_running_requests if stream_slots is None else stream_slots
-    # Slots need FA3's paged appending window attention and were measured only on the sm90 GPUs that run the fused trunk.
+    # Slots need FA3's paged window attention and were measured only on the sm90 GPUs that run the fused trunk.
     if (
         stream_slot_count > 0
         and decoder.uses_fused_trunk
@@ -150,6 +179,7 @@ def create_vocoder_executor(
         slots = Zonos3DecoderSlots(
             decoder,
             stream_slots=stream_slot_count,
+            use_shared_codec_state=use_shared_codec_state,
             row_buckets=tuple(
                 sorted(
                     {
@@ -161,7 +191,7 @@ def create_vocoder_executor(
             pass_frame_buckets=pass_frame_buckets,
             max_stream_frames=max_stream_frames,
         )
-        slots.capture_graphs()
+        slots.capture_graphs(use_shared_device_graph=use_shared_device_graph)
     else:
         slots = None
     return Zonos3StreamingVocoderScheduler(

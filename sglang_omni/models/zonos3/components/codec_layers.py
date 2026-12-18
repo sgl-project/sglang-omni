@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from sglang_omni.kernels.codec_state import exchange_padded_history
 from sglang_omni.models.zonos3.components.codec_kernels import nearest_codes
 
 CONVNEXT_LAYER_NORM_EPSILON = 1e-6
@@ -136,6 +137,63 @@ class ConvNeXtBlock(nn.Module):
         residual = self.norm(convolved_states.transpose(1, 2))
         residual = self.pwconv2(F.gelu(self.pwconv1(residual)))
         return hidden_states + residual.transpose(1, 2)
+
+
+def convnext_with_history(
+    blocks: list[ConvNeXtBlock],
+    hidden_states: torch.Tensor,
+    histories: torch.Tensor,
+    row_slots: torch.Tensor,
+    valid_frame_counts: torch.Tensor,
+    *,
+    history_pad_slot: int | None,
+) -> torch.Tensor:
+    """Run causal ConvNeXt blocks on (rows, channels, frames), retaining only real inputs in each layer's slot history."""
+    next_histories: list[torch.Tensor] = []
+    history_frames = histories.shape[-1]
+    for block_index, block in enumerate(blocks):
+        if history_pad_slot is None:
+            extended_states = torch.cat(
+                [histories[block_index, row_slots], hidden_states], dim=-1
+            )
+        else:
+            extended_states = F.pad(hidden_states, (history_frames, 0))
+            exchange_padded_history(
+                extended_states.transpose(1, 2),
+                histories[block_index].transpose(1, 2),
+                row_slots,
+                new_samples=hidden_states.shape[-1],
+                is_cold=False,
+                pad_slot=history_pad_slot,
+                valid_sample_counts=valid_frame_counts,
+            )
+        convolved = F.conv1d(
+            extended_states,
+            block.dwconv.weight,
+            block.dwconv.bias,
+            groups=block.dwconv.groups,
+        )
+        if history_pad_slot is None:
+            history_indices = (
+                valid_frame_counts[:, None]
+                + torch.arange(history_frames, device=extended_states.device)[None, :]
+            )
+            next_histories.append(
+                extended_states.gather(
+                    2,
+                    history_indices[:, None, :].expand(
+                        -1, extended_states.shape[1], -1
+                    ),
+                )
+            )
+        else:
+            pass
+        hidden_states = block.add_pointwise(hidden_states, convolved)
+    if history_pad_slot is None:
+        histories.index_copy_(1, row_slots, torch.stack(next_histories))
+    else:
+        pass
+    return hidden_states
 
 
 class FactorizedVectorQuantizer(nn.Module):

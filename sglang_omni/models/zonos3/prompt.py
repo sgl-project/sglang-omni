@@ -175,6 +175,60 @@ class Zonos3ReferenceCodeHook(TensorReferenceEncodeHook[torch.Tensor]):
                     return self.encoder.encode_lanes(lanes).cpu()
 
 
+def clip_codes(
+    reference: Mapping[str, object],
+    *,
+    config: Zonos3Config,
+    reference_service: ReferenceEncodeService,
+    max_frames: int,
+) -> torch.Tensor:
+    """Codes [codebooks, frames] of a clip: given vq_codes, or its audio encoded; longer audio keeps its first max_frames frames."""
+    vq_codes = reference.get("vq_codes")
+    if vq_codes is not None:
+        codes = torch.tensor(vq_codes, dtype=torch.int64)
+        if codes.dim() != 2 or codes.shape[0] != config.codebook_count:
+            raise ValueError(
+                f"{REQUEST_ERROR_PREFIX} vq_codes must be "
+                f"[{config.codebook_count}, frames]"
+            )
+        else:
+            return codes.clamp(0, config.codebook_size - 1)
+    else:
+        pass
+    audio_sources = [
+        reference[field_name]
+        for field_name in REFERENCE_AUDIO_FIELDS
+        if reference.get(field_name) is not None
+    ]
+    data_uri = audio_data_uri_from_reference(reference)
+    if data_uri is not None:
+        audio_sources.append(data_uri)
+    else:
+        pass
+    if not audio_sources:
+        raise ValueError(f"{REQUEST_ERROR_PREFIX} a reference needs audio or vq_codes")
+    else:
+        pass
+    waveform = torch.from_numpy(
+        load_audio(audio_sources[0], target_sample_rate=SAMPLE_RATE_HZ, mono=True)
+    ).reshape(1, -1)
+    if waveform.shape[1] < MIN_REFERENCE_SECONDS * SAMPLE_RATE_HZ:
+        raise ValueError(
+            f"{REQUEST_ERROR_PREFIX} reference audio is shorter than "
+            f"{MIN_REFERENCE_SECONDS:g} s"
+        )
+    else:
+        pass
+    peak = float(waveform.abs().amax())
+    if peak > 1.0:
+        waveform = waveform / peak
+    else:
+        pass
+    # Longer clips keep their first whole frames up to the limit.
+    waveform = waveform[:, : max_frames * EXTERNAL_SAMPLES_PER_FRAME]
+    return reference_service.get_or_encode(waveform.contiguous())
+
+
 def number_parameter(
     request_params: Mapping[str, object], field_name: str, default: float
 ) -> float:
@@ -237,52 +291,12 @@ class Zonos3SpeechPreprocessor:
 
     def reference_codes(self, reference: Mapping[str, object]) -> torch.Tensor:
         """Codes [codebooks, frames] of a reference: given vq_codes, or its audio encoded."""
-        vq_codes = reference.get("vq_codes")
-        if vq_codes is not None:
-            codes = torch.tensor(vq_codes, dtype=torch.int64)
-            if codes.dim() != 2 or codes.shape[0] != self.config.codebook_count:
-                raise ValueError(
-                    f"{REQUEST_ERROR_PREFIX} vq_codes must be "
-                    f"[{self.config.codebook_count}, frames]"
-                )
-            else:
-                return codes.clamp(0, self.config.codebook_size - 1)
-        else:
-            pass
-        audio_sources = [
-            reference[field_name]
-            for field_name in REFERENCE_AUDIO_FIELDS
-            if reference.get(field_name) is not None
-        ]
-        data_uri = audio_data_uri_from_reference(reference)
-        if data_uri is not None:
-            audio_sources.append(data_uri)
-        else:
-            pass
-        if not audio_sources:
-            raise ValueError(
-                f"{REQUEST_ERROR_PREFIX} a reference needs audio or vq_codes"
-            )
-        else:
-            pass
-        waveform = torch.from_numpy(
-            load_audio(audio_sources[0], target_sample_rate=SAMPLE_RATE_HZ, mono=True)
-        ).reshape(1, -1)
-        if waveform.shape[1] < MIN_REFERENCE_SECONDS * SAMPLE_RATE_HZ:
-            raise ValueError(
-                f"{REQUEST_ERROR_PREFIX} reference audio is shorter than "
-                f"{MIN_REFERENCE_SECONDS:g} s"
-            )
-        else:
-            pass
-        peak = float(waveform.abs().amax())
-        if peak > 1.0:
-            waveform = waveform / peak
-        else:
-            pass
-        # Longer clips keep their first whole frames up to the limit.
-        waveform = waveform[:, : self.max_reference_frames * EXTERNAL_SAMPLES_PER_FRAME]
-        return self.reference_service.get_or_encode(waveform.contiguous())
+        return clip_codes(
+            reference,
+            config=self.config,
+            reference_service=self.reference_service,
+            max_frames=self.max_reference_frames,
+        )
 
     def __call__(self, payload: StagePayload) -> StagePayload:
         request = payload.request

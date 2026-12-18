@@ -334,6 +334,11 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
             # note (Anmuliar): symmetric memory needs consistent device ordinals across ranks.
             env_updates.pop("CUDA_VISIBLE_DEVICES")
             env_updates["SGLANG_ONE_VISIBLE_DEVICE_PER_PROCESS"] = "false"
+        elif "SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2" not in source_env and (
+            "SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2" not in spec.env_defaults
+        ):
+            # note (wilsonzheng0327): the symmetric memory all-reduce cannot rendezvous across ranks that each see one device and falls back to NCCL, which cost ZONOS3-Small a fifth of its greedy chat throughput at TP 2 on H200; the IPC all-reduce works here and matches the NCCL outputs. A value from the shell or the stage configuration stands.
+            env_updates["SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2"] = "0"
         else:
             pass
         # note (ratish): NVLS multicast binding is not available on every host,

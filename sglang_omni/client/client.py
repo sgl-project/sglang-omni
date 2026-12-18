@@ -252,6 +252,7 @@ class Client:
         logprobs_parts: list[list[float | int]] = []
         saw_output_token_logprobs = False
         omni_rollout: dict[str, object] | None = None
+        text_logprobs: list[dict[str, object]] | None = None
         weight_version: str | None = None
         spec_tokens_details: SpecTokensDetailsDict | None = None
         language: str | None = None
@@ -295,6 +296,10 @@ class Client:
                 pass
             if chunk.omni_rollout is not None:
                 omni_rollout = chunk.omni_rollout
+            else:
+                pass
+            if chunk.text_logprobs is not None:
+                text_logprobs = chunk.text_logprobs
             else:
                 pass
             if chunk.weight_version is not None:
@@ -360,6 +365,7 @@ class Client:
                 logprobs_parts if saw_output_token_logprobs else None
             ),
             omni_rollout=omni_rollout,
+            text_logprobs=text_logprobs,
             weight_version=weight_version,
             spec_tokens_details=spec_tokens_details,
             language=language,
@@ -897,6 +903,7 @@ class Client:
                 chunk.omni_rollout = omni_rollout
             else:
                 pass
+            chunk.text_logprobs = result.get("text_logprobs")
             weight_version = result.get("weight_version")
             if weight_version is not None:
                 chunk.weight_version = weight_version
@@ -1026,6 +1033,7 @@ class Client:
                 chunk.omni_rollout = omni_rollout
             else:
                 pass
+            chunk.text_logprobs = data.get("text_logprobs")
             weight_version = data.get("weight_version")
             if weight_version is not None:
                 chunk.weight_version = weight_version

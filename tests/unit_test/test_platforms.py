@@ -63,8 +63,19 @@ def test_cuda_tp_stage_env_is_the_narrowing_plus_nvls_off() -> None:
         "CUDA_VISIBLE_DEVICES": "4",
         "SGLANG_ONE_VISIBLE_DEVICE_PER_PROCESS": "true",
         "SGLANG_ENABLE_TP_MEMORY_INBALANCE_CHECK": "false",
+        "SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2": "0",
         "NCCL_NVLS_ENABLE": "0",
     }
+
+
+def test_cuda_tp_stage_keeps_a_shell_custom_all_reduce_choice() -> None:
+    spec = StageLaunchConfig(stage_name="thinker", tp_size=2, gpu_id=1)
+
+    env = CUDAOmniPlatform().get_stage_process_env(
+        spec, {"SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2": "1"}
+    )
+
+    assert "SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2" not in env
 
 
 def test_rocm_platform_keeps_cuda_compatible_tp_mapping() -> None:
