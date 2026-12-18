@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Close reasons of shared realtime sessions."""
+"""Wire formats and close reasons of shared realtime sessions."""
+
+G711_SAMPLE_RATE_HZ = 8000
+G711_AUDIO_FORMATS = {
+    "audio/pcma": "g711_alaw",
+    "audio/pcmu": "g711_ulaw",
+}
 
 CLOSE_REASON_CLIENT_CLOSED = "client_closed"
 CLOSE_REASON_DISCONNECT = "disconnect"

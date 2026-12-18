@@ -73,6 +73,49 @@ def test_empty_update_grants_deployment_defaults() -> None:
     assert granted["rejections"] == []
 
 
+def test_native_g711_input_requires_eight_khz_and_is_frozen_after_open() -> None:
+    negotiation = build_negotiation()
+    alaw = {"type": "audio/pcma", "rate": 8000}
+    ulaw = {"type": "audio/pcmu", "rate": 8000}
+    session_config, granted = negotiation.negotiate(
+        {}, "CREATED", {"audio": {"input": {"format": alaw}}}
+    )
+    assert granted["input_audio_formats"] == [
+        {"type": "audio/pcm", "rate": 16000},
+        alaw,
+        ulaw,
+    ]
+    assert granted["input_audio_format"] == alaw
+    with pytest.raises(ProtocolError) as wrong_rate:
+        negotiation.negotiate(
+            {}, "CREATED", {"audio": {"input": {"format": {**alaw, "rate": 16000}}}}
+        )
+    assert wrong_rate.value.param == "session.audio.input.format"
+    with pytest.raises(ProtocolError) as format_change:
+        negotiation.negotiate(
+            session_config, "OPEN", {"audio": {"input": {"format": ulaw}}}
+        )
+    assert format_change.value.code == "invalid_state"
+
+
+def test_g711_input_stays_mono_when_stereo_pcm_is_available() -> None:
+    negotiation = build_negotiation(Capabilities(input_channels=(1, 2)))
+    with pytest.raises(ProtocolError) as stereo_g711:
+        negotiation.negotiate(
+            {},
+            "CREATED",
+            {
+                "audio": {
+                    "input": {
+                        "format": {"type": "audio/pcmu", "rate": 8000, "channels": 2}
+                    }
+                }
+            },
+        )
+    assert stereo_g711.value.code == "not_applicable"
+    assert stereo_g711.value.param == "session.audio.input.format.channels"
+
+
 def test_natural_finish_is_granted_with_a_bounded_default() -> None:
     """A native session that opts into natural finish gets an echoed mode and a bounded reply tail."""
     negotiation = build_negotiation(Capabilities(supports_natural_finish=True))
