@@ -125,6 +125,8 @@ func (s *Session) handle(p *process, m incoming) {
 		return // it was given up
 	}
 	switch m.Method {
+	case "voxt/backup":
+		s.backupIntent(m.Params)
 	case "session.event":
 		var e event
 		if json.Unmarshal(m.Params, &e) == nil {

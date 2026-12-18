@@ -38,6 +38,38 @@ export function requiresApproval({ name, arguments: args }) {
   return !direct.has(name);
 }
 
+// Preserve any stricter SDK intent. Otherwise bind the replacement to
+// the version we backed up, even if someone edits the file during the copy.
+export function guard(ctx, backup, enabled) {
+  // A patch checks the same intent twice, before and during commit.
+  const saved = new WeakMap();
+  for (const name of ['write', 'edit', 'delete']) {
+    ctx.on('fs/' + name + '-intent', async (target, actor, next) => {
+      const intent = await next();
+      const file = ctx.fs.processPath(target);
+      if (!enabled(file, actor, name) || intent?.kind === 'createIfAbsent') return intent;
+      if (actor?.name !== name && actor?.name !== 'apply_patch') return intent;
+      // In rc.2 Add File and a move destination both use writeText, which
+      // can replace an existing file. Leave actual updates to Update File.
+      if (actor.name === 'apply_patch' && name === 'write') return { kind: 'createIfAbsent' };
+      const info = await ctx.fs.stat(target, actor.signal);
+      if (!info && name === 'write') return intent ?? { kind: 'createIfAbsent' };
+      if (info?.type !== 'file') throw Error('Expected an existing file');
+      let files = saved.get(actor);
+      if (!files) {
+        files = new Map();
+        saved.set(actor, files);
+      }
+      if (!files.has(file) || files.get(file) !== info.version) {
+        await backup(file, name);
+        files.set(file, info.version);
+      }
+      actor.signal?.throwIfAborted();
+      return intent ?? (name === 'write' ? { kind: 'replaceIfVersion', version: info.version } : { version: info.version });
+    }, { prepend: true });
+  }
+}
+
 export function apply(ctx, { socket: path }) {
   const cwd = process.cwd();
   const approvals = process.env.DSH_PERMISSION_MODE === 'workspace-write';
@@ -67,19 +99,42 @@ export function apply(ctx, { socket: path }) {
       }
       return { kind: 'ask' };
     }, { prepend: true });
-    for (const operation of ['write', 'edit', 'delete']) {
-      ctx.on('fs/' + operation + '-intent', async (target, actor, next) => {
-        const intent = await next();
-        if (!reviewing) return intent;
-        if (readOnly) throw Error(refused);
-        if (confined || actor?.name === 'apply_patch') {
-          const file = relative(cwd, ctx.fs.processPath(target));
-          if (file === '..' || file.startsWith('../')) throw Error('Choose a file inside the task folder.');
-        }
-        return intent;
-      }, { prepend: true });
-    }
   }
+  let failed = false;
+  let versions = false;
+  const pending = new Map();
+  const backup = async (file) => {
+    const id = randomUUID();
+    let timer;
+    try {
+      const saved = await new Promise((resolve) => {
+        pending.set(id, resolve);
+        timer = setTimeout(resolve, 15000, false);
+        const params = { id, path: relative(cwd, file) };
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'voxt/backup', params }) + '\n');
+      });
+      if (!saved) {
+        failed = true;
+        throw Error('Original could not be saved. Stop editing, do not retry with another tool.');
+      }
+    } finally {
+      clearTimeout(timer);
+      pending.delete(id);
+    }
+  };
+  guard(ctx, backup, (file, actor) => {
+    if (reviewing) {
+      if (readOnly) throw Error(refused);
+      if (confined || actor?.name === 'apply_patch') {
+        const rel = relative(cwd, file);
+        if (rel === '..' || rel.startsWith('../')) throw Error('Choose a file inside the task folder.');
+      }
+    }
+    if (!versions) return false;
+    if (failed) throw Error('The backup failed. Stop editing.');
+    const path = relative(cwd, file);
+    return path !== '..' && !path.startsWith('../');
+  });
 
   // An agent, its subagents, and theirs: a session names the one that started it.
   const family = (agent) => {
@@ -118,6 +173,16 @@ export function apply(ctx, { socket: path }) {
   };
 
   const answer = async ({ method, sessionId, text }) => {
+    if (method === 'versions') {
+      failed = false;
+      versions = text === 'true';
+      return { ok: true };
+    }
+    if (method === 'saved') {
+      const resolve = pending.get(sessionId);
+      resolve?.(text === 'ok');
+      return { ok: !!resolve };
+    }
     if (method === 'review-turn') {
       reviewing = approvals;
       confined = text === 'confined';

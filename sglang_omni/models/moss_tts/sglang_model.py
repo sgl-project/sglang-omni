@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import os
 from copy import copy
-from typing import TYPE_CHECKING, Iterable, Literal, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Iterable, Literal, Sequence
 
 import torch
 from sglang.srt.environ import envs
@@ -123,8 +123,6 @@ class MossNPUAttention(Qwen3Attention):
 def as_qwen3_config(
     config: PretrainedConfig | dict[str, object] | None,
 ) -> Qwen3Config | None:
-    from transformers import Qwen3Config
-
     if isinstance(config, Qwen3Config):
         return config
     else:
@@ -162,7 +160,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
     def __init__(
         self,
         config: PretrainedConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -426,9 +424,9 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
         omni_prefill_rids: list[str] | None = None,
-        pp_proxy_tensors: Optional[PPProxyTensors] = None,
+        pp_proxy_tensors: PPProxyTensors | None = None,
         input_embeds_are_projected: bool = False,
     ) -> LogitsProcessorOutput | PPProxyTensors:
         del omni_prefill_rids
@@ -1018,7 +1016,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
                 )
             )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         stacked_params_mapping = [
             ("qkv_proj", "q_proj", "q"),
             ("qkv_proj", "k_proj", "k"),

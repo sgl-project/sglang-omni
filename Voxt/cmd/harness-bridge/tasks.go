@@ -429,19 +429,6 @@ func (t *tasks) answer(one *task, o order, done func(bool)) {
 	one.Question, one.Options = "", []string{}
 }
 
-// why is what the user hears when a task failed.
-var why = map[harness.Reason]string{
-	harness.ReasonStop:    "我还不能确认后台进程是不是都停了。",
-	harness.ReasonBackup:  "任务文件夹备份失败，这次请求没有发给 dsh。",
-	harness.ReasonExit:    "DeepSeek Harness 意外退出了。请先检查已修改的文件，再决定是否继续。",
-	harness.ReasonInstall: "这台电脑上没有装好 DeepSeek Harness。",
-	harness.ReasonKey:     "DeepSeek 的钥匙没有填，或者不对。",
-	harness.ReasonBalance: "DeepSeek 账户的余额用完了。",
-	harness.ReasonNetwork: "这台电脑连不上 DeepSeek，检查一下网络再试。",
-	harness.ReasonBusy:    "DeepSeek 现在太忙，过一会儿再试。",
-	harness.ReasonLength:  "回答太长，没有说完，已经做的都在。",
-}
-
 // rest is the end of a task: the Session waits for the user.
 func (t *tasks) rest(one *task, now harness.Snapshot) {
 	state, say, show := string(now.State), "", ""

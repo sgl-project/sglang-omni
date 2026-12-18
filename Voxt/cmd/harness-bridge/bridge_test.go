@@ -491,6 +491,31 @@ func TestRuntimeExitAfterLoadingCredentials(t *testing.T) {
 	}
 }
 
+func TestVersionFailureExplainsBlockedEdit(t *testing.T) {
+	s := newServer(t)
+	s.tasks.mu.Lock()
+	cfg := s.tasks.cfg
+	s.tasks.mu.Unlock()
+	file := filepath.Join(cfg.Dir, "report.txt")
+	if err := os.WriteFile(file, []byte("V2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Folder snapshots still work, but a per-edit copy cannot be created.
+	if err := os.WriteFile(filepath.Join(cfg.Home, "Versions"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	zips := t.TempDir()
+	s.tasks.mu.Lock()
+	s.tasks.cfg.BackupDir = zips
+	s.tasks.mu.Unlock()
+	s.start("v", "version report.txt")
+	n := s.next("end")
+	b, err := os.ReadFile(file)
+	if err != nil || string(b) != "V2" || n.State != "failed" || n.Text != "没能备份原文件，已阻止这次编辑。" {
+		t.Fatalf("state=%s, result=%q, file=%q, error=%v", n.State, n.Text, b, err)
+	}
+}
+
 func TestFailureIsLoggedWithoutTheUsersWords(t *testing.T) {
 	s := newServer(t)
 	logged := make(lines, 8)

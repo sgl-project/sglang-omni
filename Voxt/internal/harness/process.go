@@ -38,6 +38,7 @@ type process struct {
 	*conn
 	cmd      *exec.Cmd
 	stdin    io.Closer
+	versions bool   // the plugin is waiting for a backup before each edit
 	dir      string // the plugin, the patch that loads it and its socket
 	exited   chan struct{}
 	baseline atomic.Pointer[children] // services at the start of this request
@@ -93,7 +94,8 @@ func (s *Session) open() error {
 		// A failed resume must never turn "continue" into a new conversation.
 		err = p.call(ctx, "session/resume", map[string]any{"sessionId": id})
 	}
-	s.update(func(now *Snapshot) { now.ID = id })
+	_, versionErr := VersionDir(s.cfg.Home, id)
+	s.update(func(now *Snapshot) { now.ID, now.HasVersions = id, versionErr == nil })
 	if err != nil {
 		err = fmt.Errorf("%w %s", err, p.stderr())
 		if ctx.Err() != nil {

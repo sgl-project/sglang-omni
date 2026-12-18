@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
 
 // words are the user's request, and the chat before it that dsh does not
@@ -51,4 +53,18 @@ func (talk *talk) words(o order) (words, background string) {
 // knows reports whether dsh was given a line of the chat before.
 func (talk *talk) knows(l line) bool {
 	return l.At <= talk.given || l.Role == "user" && slices.Contains(talk.told, l.Text)
+}
+
+// why is what the user hears when a task failed.
+var why = map[harness.Reason]string{
+	harness.ReasonStop:    "我还不能确认后台进程是不是都停了。",
+	harness.ReasonBackup:  "任务文件夹备份失败，这次请求没有发给 dsh。",
+	harness.ReasonVersion: "没能备份原文件，已阻止这次编辑。",
+	harness.ReasonExit:    "DeepSeek Harness 意外退出了。请先检查已修改的文件，再决定是否继续。",
+	harness.ReasonInstall: "这台电脑上没有装好 DeepSeek Harness。",
+	harness.ReasonKey:     "DeepSeek 的钥匙没有填，或者不对。",
+	harness.ReasonBalance: "DeepSeek 账户的余额用完了。",
+	harness.ReasonNetwork: "这台电脑连不上 DeepSeek，检查一下网络再试。",
+	harness.ReasonBusy:    "DeepSeek 现在太忙，过一会儿再试。",
+	harness.ReasonLength:  "回答太长，没有说完，已经做的都在。",
 }

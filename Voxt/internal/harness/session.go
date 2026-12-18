@@ -3,8 +3,8 @@ package harness
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -114,7 +114,7 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 		if s.started != nil {
 			s.started.baseline.Store(nil)
 		}
-		s.snap = Snapshot{State: Working, ID: s.snap.ID, Agents: s.snap.Agents, Words: []string{words}, Tokens: s.snap.Tokens, Started: time.Now()}
+		s.snap = Snapshot{State: Working, ID: s.snap.ID, HasVersions: s.snap.HasVersions, Agents: s.snap.Agents, Words: []string{words}, Tokens: s.snap.Tokens, Started: time.Now()}
 		s.doLocked(func() { s.begin(text, backupDir) })
 	}
 	s.touch()
@@ -177,6 +177,12 @@ func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error
 	if _, permit := result.(permission); permit != (a.Questions == nil) {
 		return ErrNoAsk
 	}
+	if result == allowed(false) {
+		// Match the actual pending call. Helpers can reuse a call ID.
+		if j := slices.Index(s.snap.Steps, a.Step); j >= 0 {
+			s.snap.Steps[j].Denied = true
+		}
+	}
 	s.dropLocked(i)
 	s.doLocked(func() {
 		if choice, permissionAsk := result.(permission); permissionAsk && s.cfg.Approve {
@@ -184,8 +190,8 @@ func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error
 				return
 			}
 			if choice == allowed(true) {
-				if err := backupApproved(s.cfg.Dir, a.Step); err != nil {
-					s.backupErr = fmt.Errorf("could not back up the file: %w", err)
+				if err := s.backupApproved(a.Step); err != nil {
+					s.backupErr = &turnError{ReasonVersion, err.Error()}
 					result = allowed(false)
 				}
 			}
@@ -344,6 +350,16 @@ func (s *Session) begin(text, backupDir string) {
 		s.fail(err)
 		return
 	}
+	// Only a fresh user request can lift a refusal, never an automatic retry.
+	if enabled := backupDir != ""; enabled || s.p.versions {
+		reply, err := s.p.plugin(2*time.Second, "versions", s.Snapshot().ID, strconv.FormatBool(enabled))
+		if err != nil || !reply.OK {
+			s.giveUp()
+			s.fail(&turnError{ReasonBackup, "could not configure file backups"})
+			return
+		}
+		s.p.versions = enabled
+	}
 	// Only a new reviewed turn can lift a refusal. Never silently downgrade.
 	if s.cfg.Aloud && s.cfg.Approve {
 		mode := ""
@@ -364,17 +380,9 @@ func (s *Session) begin(text, backupDir string) {
 	}
 	s.before = before
 	s.p.baseline.Store(&before)
-	s.prompt(text + "\n\n" + standing(s.cfg))
-}
-
-// A busy Mac can miss the process scan deadline when several voice tasks
-// start together. Only retry the snapshot, before sending anything to dsh.
-func (s *Session) turnBaseline(scan func() (children, error)) (children, error) {
-	before, err := scan()
-	if s.cfg.Aloud && errors.Is(err, context.DeadlineExceeded) && s.Snapshot().State != Stopping {
-		return scan()
-	}
-	return before, err
+	cfg := s.cfg
+	cfg.BackupDir = backupDir
+	s.prompt(text + "\n\n" + standing(cfg))
 }
 
 // prompt gives dsh a turn to do.

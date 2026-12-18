@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -342,4 +343,14 @@ func (all children) subtree(known children) children {
 		}
 	}
 	return selected
+}
+
+// A busy Mac can miss the process scan deadline when several voice tasks
+// start together. Only retry the snapshot, before sending anything to dsh.
+func (s *Session) turnBaseline(scan func() (children, error)) (children, error) {
+	before, err := scan()
+	if s.cfg.Aloud && errors.Is(err, context.DeadlineExceeded) && s.Snapshot().State != Stopping {
+		return scan()
+	}
+	return before, err
 }

@@ -13,10 +13,18 @@ func standing(cfg Config) string {
 		ask = "Ask at most two questions, each one short sentence I can answer aloud, with two or three options of a few words each whenever the possible answers can be listed. " +
 			"I hear only the question, never the list or the plan you wrote before it: a question that asks me to agree to a plan, or to files being deleted, moved or overwritten, says itself, in one breath, what happens to which files; when they are many, how many, of what kind, and the two or three that matter most. "
 	}
-	backup := "[固定要求：改写或覆盖已有文件之前，先把原文件复制一份到当前文件夹下的 .trash/ 里。]"
+	backup := "改写或覆盖已有文件之前，先把原文件复制一份到当前文件夹下的 .trash/ 里。"
+	if cfg.BackupDir != "" {
+		backup = "改写任务文件夹内的文件时用 write 或 edit，应用会自动备份，不要重复复制。备份失败就停下，禁止换用其他工具绕过。"
+		if !cfg.Approve {
+			backup += "改写任务文件夹外的已有文件前先复制到 .trash/。"
+		}
+	} else if cfg.Approve {
+		backup = "改写任务文件夹内的已有文件前，先把原文件复制到 .trash/。"
+	}
 	permission := ""
 	if cfg.Approve {
-		backup = "[固定要求：改写任务文件夹内的已有文件前，先把原文件复制到 .trash/。任务文件夹外的文件由应用在用户批准编辑后自动备份，禁止自行复制或另存。直接请求编辑权限，在理由里告知用户批准后原文会备份到任务文件夹的 .trash/。]"
+		backup += "任务文件夹外的文件由应用在用户批准编辑后自动备份，禁止自行复制或另存。"
 		permission = "Outside the working folder, change what is in a file only with the write or edit tool on that exact path, not with a shell command. " +
 			"To delete, move or rename something there, use one shell command that does only that and names the exact path, and ask for the permission it needs; nothing else goes in that command. " +
 			"When something is refused for lack of permission, say in plain words what was refused, and never the names of sandbox or permission modes. "
@@ -39,7 +47,7 @@ func standing(cfg Config) string {
 		// What keeps the user's files, with nothing to approve: 18 of 18
 		// requests to delete and 18 of 18 to overwrite lost nothing.
 		"Deleting is different: unless I named exactly what to delete, ask first.\n\n" +
-		"[固定要求：删除任何文件时都不要用 rm，改成把文件移到当前文件夹下的 .trash/ 里（没有就先建），这样用户之后还能找回来。]\n" + backup
+		"[固定要求：删除任何文件时都不要用 rm，改成把文件移到当前文件夹下的 .trash/ 里（没有就先建），这样用户之后还能找回来。]\n[固定要求：" + backup + "]"
 }
 
 const (
