@@ -479,7 +479,7 @@ export class DuplexSession {
       case "response.created":
         this.responseOpen = true;
         this.responseId = (event.response && event.response.id) || null;
-        this.replies.set(this.responseId, { text: "", itemId: null, progress: [], playedMs: 0, queuedMs: 0, captionEnd: 0, stopped: false, status: null, keptEnd: null });
+        this.replies.set(this.responseId, { text: "", screen: "", itemId: null, progress: [], playedMs: 0, queuedMs: 0, captionEnd: 0, stopped: false, status: null, keptEnd: null });
         this.lastReplyId = this.responseId;
         if (this.replies.size > MAX_REPLIES_KEPT) this.replies.delete(this.replies.keys().next().value);
         this.emit("response", { open: true, id: this.responseId });
@@ -524,7 +524,7 @@ export class DuplexSession {
       }
       case "sglang.response.screen": {
         const reply = this.reply(event.response_id);
-        if (reply && !reply.stopped && reply.status === null) {
+        if (reply && !reply.stopped && !reply.screen && (reply.status === null || reply.status === "completed")) {
           reply.screen = event.text;
           this.emit("progress", event.response_id);
         }

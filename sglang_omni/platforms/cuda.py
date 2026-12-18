@@ -170,8 +170,6 @@ def is_modelopt_nvfp4_serialized(
 
 def model_config_is_bfloat16(model_config: ModelConfig) -> bool:
     """True when the resolved model activation dtype is torch.bfloat16."""
-    import torch
-
     return getattr(model_config, "dtype", None) is torch.bfloat16
 
 
