@@ -821,3 +821,83 @@ def test_feedback_appends_only_valid_history_and_preserves_old_views(device):
         assert runner.decode_feedback(request.data).user_rows is unchanged_rows
     for old_rows, old_copy in saved_views:
         assert torch.equal(old_rows, old_copy)
+
+
+def record_row_builds(runner) -> tuple[list[str], list[int]]:
+    """Record which requests missing_rows builds and how many rows embed_rows takes."""
+    missing, embedded = [], []
+    missing_rows, embed_rows = runner.missing_rows, runner.model.embed_rows
+
+    def record_missing(data, req) -> torch.Tensor:
+        missing.append(data.req.rid)
+        return missing_rows(data, req)
+
+    def record_embed(rows_NK: torch.Tensor) -> torch.Tensor:
+        embedded.append(rows_NK.shape[0])
+        return embed_rows(rows_NK)
+
+    runner.missing_rows = record_missing
+    runner.model.embed_rows = record_embed
+    return missing, embedded
+
+
+def test_live_rows_build_together_and_apart_from_a_new_prompt() -> None:
+    runner = make_runner(FakeModel(max_batch=3))
+    live = [make_request(5, request_id="a"), make_request(5, request_id="b")]
+    tokens = [[77, 78, 79], [87, 88]]
+    for request, generated in zip(live, tokens, strict=True):
+        generate(runner, request, generated)
+    fresh = make_request(5, request_id="c")
+    prompt = fresh.data.talker_model_inputs["timeline"].num_prompt_positions
+    live_reqs = [
+        scheduled(request, generated, prefix_len=prompt + len(generated) - 1)
+        for request, generated in zip(live, tokens, strict=True)
+    ]
+    expected = [
+        runner.missing_rows(request.data, req)
+        for request, req in zip(live, live_reqs, strict=True)
+    ]
+    missing, embedded = record_row_builds(runner)
+
+    def rows_of(requests, reqs) -> torch.Tensor:
+        missing.clear()
+        embedded.clear()
+        total = sum(
+            len(req.origin_input_ids) + len(req.output_ids) - req.prefix_len
+            for req in reqs
+        )
+        forward_batch = SimpleNamespace(
+            replace_embeds=None, input_ids=torch.zeros(total)
+        )
+        runner.before_prefill(forward_batch, SimpleNamespace(reqs=reqs), requests)
+        return get_omni_prefill_inputs(forward_batch).input_embeds
+
+    together = rows_of([*live, fresh], [*live_reqs, scheduled(fresh)])
+    assert missing == ["c"]
+    assert embedded == [prompt, len(live)]
+    assert torch.equal(together[:2], torch.cat(expected))
+    assert torch.equal(rows_of(live, live_reqs), together[:2])
+    assert missing == []
+    assert embedded == [len(live)]
+    assert torch.equal(rows_of([fresh], [scheduled(fresh)]), together[2:])
+    for request in live:
+        feedback = request.data.talker_model_inputs["decode_feedback"]
+        assert torch.equal(
+            feedback.agent_row, request.data.talker_model_inputs["agent_rows"][-1]
+        )
+        assert (request.data.talker_model_inputs["prefill_forced"] == -1).all()
+
+
+def test_a_live_row_reads_the_committed_text_token() -> None:
+    runner = make_runner(FakeModel())
+    request = make_request(5)
+    generate(runner, request, [77, 78])
+    prompt = request.data.talker_model_inputs["timeline"].num_prompt_positions
+    req = scheduled(request, [77, 78], prefix_len=prompt + 1)
+    expected = runner.missing_rows(request.data, req)
+    missing, embedded = record_row_builds(runner)
+    # A discarded lookahead launch leaves its own token in the feedback.
+    request.data.talker_model_inputs["decode_feedback"].text_token = torch.tensor(5)
+    assert torch.equal(prefill(runner, request, req), expected)
+    assert missing == []
+    assert embedded == [1]
