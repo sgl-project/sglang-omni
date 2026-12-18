@@ -166,28 +166,33 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
     ]
 
 
-@pytest.mark.parametrize("language", ["zh", "mandarin"])
-def test_standalone_space_does_not_advance_word_start(language: str) -> None:
-    """A separate space token made the next Chinese word start 300 ms early."""
-    # note (zhumengzhiren): The space spans 15 frames between the two characters.
-    token_per_frame = torch.tensor([0, 1] + [2] * 15 + [3, 4])
-    attention = -(torch.arange(6)[:, None] - token_per_frame).abs().float()
+@pytest.mark.parametrize(
+    ("language", "separator_token", "second_word"),
+    [("zh", 9, " 文"), ("mandarin", 9, " 文"), ("zh", 8, "\n文")],
+)
+def test_word_boundaries_ignore_standalone_whitespace(
+    language: str, separator_token: int, second_word: str
+) -> None:
+    """A space made the next word start 300 ms early and trailing whitespace got its own timestamp."""
+    # note (zhumengzhiren): The separator spans 15 frames between the two characters.
+    token_per_frame = torch.tensor([0, 1] + [2] * 15 + [3, 4, 5])
+    attention = -(torch.arange(7)[:, None] - token_per_frame).abs().float()
     with patch.object(word_timestamps, "alignment_matrices", return_value=[attention]):
         words = word_timestamps.align_beam_words(
-            decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=6)),
-            encoder_states=torch.zeros((19, 16)),
+            decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=7)),
+            encoder_states=torch.zeros((20, 16)),
             tokenizer=WordTokenizer(),
             prompt_token_ids=[101],
-            hypotheses=[hypothesis([5, 6, 9, 7, 100])],
+            hypotheses=[hypothesis([5, 6, separator_token, 7, 9, 100])],
             language=language,
-            audio_duration_s=0.38,
+            audio_duration_s=0.4,
             alignment_heads=[[0, 1]],
             median_filter_width=3,
         )
     assert words == [
         [
             {"word": "中", "start": 0.0, "end": 0.04},
-            {"word": " 文", "start": 0.34, "end": 0.36},
+            {"word": second_word, "start": 0.34, "end": 0.36},
         ]
     ]
 
