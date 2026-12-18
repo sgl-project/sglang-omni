@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import io
 import json
+import os
 import queue
 import subprocess
 import sys
 import threading
 from array import array
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
@@ -504,3 +506,28 @@ def test_the_end_of_speech_is_announced() -> None:
         return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
 
     assert asyncio.run(run()) == ["speech_started", "speech_stopped"]
+
+
+def test_macos_bar_reads_its_hide_delay_and_opacity() -> None:
+    pytest.importorskip("AppKit")
+    from gateway import bar_macos
+
+    try:
+        with patch.dict(
+            os.environ, STATUS_BAR_HIDE_SECONDS="0", STATUS_BAR_OPACITY="0.3"
+        ):
+            importlib.reload(bar_macos)
+            assert (bar_macos.HIDE_AFTER_SECONDS, bar_macos.GLASS_OPACITY) == (0, 0.3)
+    finally:
+        importlib.reload(bar_macos)
+
+
+def test_macos_bar_measures_text_to_fit_it() -> None:
+    AppKit = pytest.importorskip("AppKit")
+    from gateway.bar_macos import text_width
+
+    font = AppKit.NSFont.systemFontOfSize_(13)
+    short, long = text_width("Clicking Send", font), text_width(
+        "Clicking Send" * 4, font
+    )
+    assert 0 < short < long
