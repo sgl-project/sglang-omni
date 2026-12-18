@@ -4,7 +4,13 @@
 from pydantic import BaseModel
 
 from sglang_omni.proto.session import TimedChunk
-from sglang_omni.proto.streams import REPLY_TRUNCATED, TOOL, TOOL_CALL, TOOL_RESPONSE
+from sglang_omni.proto.streams import (
+    REPLY_TRUNCATED,
+    SPEECH_TEXT_COMPLETE,
+    TOOL,
+    TOOL_CALL,
+    TOOL_RESPONSE,
+)
 
 
 class ToolCall(BaseModel):
@@ -25,6 +31,7 @@ def tool_call_chunk(
     language: str | None = None,
     is_partial: bool = False,
     is_truncated: bool = False,
+    speech_text_complete: bool = False,
 ) -> TimedChunk:
     """The calls of a completion, or with is_partial one increment of a call still being written: from a generator the next piece of its arguments text, from a dialog {"text": ...} with the next piece of a speech. The complete chunk follows the partial ones, flagged with REPLY_TRUNCATED when the completion stopped at its token budget."""
     payload: dict[str, object] = {"calls": [call.model_dump() for call in calls]}
@@ -34,6 +41,10 @@ def tool_call_chunk(
         pass
     if is_partial:
         payload["is_partial"] = True
+    else:
+        pass
+    if speech_text_complete:
+        payload[SPEECH_TEXT_COMPLETE] = True
     else:
         pass
     if is_truncated:
