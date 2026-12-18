@@ -60,7 +60,7 @@ if DESKTOP:
         0,
         tool(
             "open_app",
-            "Open an application",
+            "Open an application, only when opening it is the whole request; when something must also be done in it (search, type, click, go to a page), use look",
             {
                 "name": {
                     "type": "string",
