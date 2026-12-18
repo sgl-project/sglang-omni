@@ -718,9 +718,13 @@ def test_main_token_takes_the_request_top_k_and_codebook_heads_at_most_30(
         top_p: torch.Tensor,
         sampler: CodebookSampler | None,
         stream_id: int,
+        *,
+        max_top_k: int | None = None,
     ) -> torch.Tensor:
         codebook_top_ks.append(top_k.tolist())
-        return sample_top_k_top_p(logits, temperature, top_k, top_p, sampler, stream_id)
+        return sample_top_k_top_p(
+            logits, temperature, top_k, top_p, sampler, stream_id, max_top_k=max_top_k
+        )
 
     monkeypatch.setattr(
         f"{AudioDecoder.__module__}.sample_semantic_with_ras", recorded_main_token_draw
