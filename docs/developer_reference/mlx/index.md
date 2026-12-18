@@ -13,7 +13,7 @@ Rules for Apple Silicon work. They write down what the native runtime PRs under
 
 | Path | Contents |
 | --- | --- |
-| `sglang_omni_mlx/native/` | C++ runtime on MLX: one server binary per model, a parity CLI per model in `tools/`. Each model's code is in `src/<model>/`; code shared across models (`audio`, `campplus`, `form`, `layers`, `npz`, `reference_audio`, `tokenizer`, built as the `common` library, plus `swift_port` and `http`) is in `src/common/`. The shared ASR server code (`asr_service`, `worker`, `realtime`) is still in `src/qwen3_asr/`, and so is the `/v1/audio/speech` API that `voxtral_tts_server`, `fishaudio_drama3_server`, `fish_s2_pro_server`, `ming_tts_server` and `auk_server` share (`speech_service`), built on `asr_service`. `ming3_audio_server` serves `/v1/chat/completions` from its own service in `src/ming3_audio/`. |
+| `sglang_omni_mlx/native/` | C++ runtime on MLX: one server binary per model, a parity CLI per model in `tools/`. Each model's code is in `src/<model>/`; code shared across models (`audio`, `campplus`, `form`, `layers`, `npz`, `reference_audio`, `tokenizer`, built as the `common` library, plus `swift_port` and `http`) is in `src/common/`. The shared server code is there too: `asr_service`, `worker`, and `speech_service`, the `/v1/audio/speech` API the TTS servers share. Only Qwen3-ASR's `realtime` is in `src/qwen3_asr/`. `ming3_audio_server` serves `/v1/chat/completions` from its own service in `src/ming3_audio/`. |
 | `sglang_omni_mlx/native/ci/` | Model pins, the 392-clip corpus, golden outputs, server API tests and the [long-recording benchmark](long_audio.md). |
 | `sglang_omni_mlx/<model>/` | Python MLX servers, e.g. the Qwen3-ASR reference server. |
 | `Voxt/` | Voxt, the macOS app that runs the native servers. See [`Voxt/README.md`](https://github.com/sgl-project/sglang-omni/blob/main/Voxt/README.md). |
@@ -124,7 +124,7 @@ Under adaptive drafting, the draft counts cover speculative rounds only; plain p
 - Mac CI runs `tests/` with no checkpoint. List a new server and its model
   kinds in `tests/test_runtime_binaries.py`, with a row for each flag its
   startup rejects. A change to the shared protocol (`common/service.cpp`,
-  `qwen3_asr/asr_service.cpp`, `speech_service.cpp`, `realtime.cpp`) gets a
+  `common/asr_service.cpp`, `common/speech_service.cpp`, `qwen3_asr/realtime.cpp`) gets a
   case against `tests/stub_server.cpp`.
 
 **Robustness**

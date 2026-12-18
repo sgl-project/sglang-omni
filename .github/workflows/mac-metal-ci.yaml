@@ -316,6 +316,7 @@ jobs:
             sglang_omni_mlx/native/ci/test_model_servers.py \
             sglang_omni_mlx/native/ci/test_parakeet_api.py \
             sglang_omni_mlx/native/ci/test_cosyvoice3_api.py \
+            sglang_omni_mlx/native/ci/test_gpt_sovits_api.py \
             sglang_omni_mlx/native/ci/test_qwen3_tts_api.py \
             sglang_omni_mlx/native/ci/test_voxtral_tts_api.py \
             sglang_omni_mlx/native/ci/test_ming_tts_api.py \
