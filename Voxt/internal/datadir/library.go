@@ -6,6 +6,7 @@ package datadir
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,8 +15,20 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
+
+// The portable document is shared with iOS. Never copy it into the live library.
+const libraryKeys = "keys:portable"
+
+// LibraryKeys pairs keys with the source services before local settings are
+// preserved. Only the in-memory result of a successful import carries keys.
+type LibraryKeys struct {
+	Providers settings.Providers
+	Values    map[string]string
+}
 
 const (
 	ImportFile   = "import.json"
@@ -27,17 +40,18 @@ const (
 var staging sync.Mutex
 
 type importIntent struct {
-	SHA256 []byte `json:"sha256"`
+	ImportKeys bool   `json:"importKeys,omitempty"`
+	SHA256     []byte `json:"sha256"`
 }
 
 // ExportLibrary shares the same snapshot path as the command-line exporter.
-func ExportLibrary(ctx context.Context, dataDir, dst string) error {
-	return ExportSnapshot(ctx, filepath.Join(dataDir, sqlitestore.FileName), dst)
+func ExportLibrary(ctx context.Context, dataDir, dst string, readKeys func(settings.Providers) (map[string]string, error)) error {
+	return exportSnapshot(ctx, filepath.Join(dataDir, sqlitestore.FileName), dst, readKeys)
 }
 
 // StageImport checks the library before arming a restart. Re-check its
 // fingerprint and the current local settings at the actual swap.
-func StageImport(ctx context.Context, dataDir, src string) error {
+func StageImport(ctx context.Context, dataDir, src string, importKeys bool) error {
 	staging.Lock()
 	defer staging.Unlock()
 	intent := filepath.Join(dataDir, ImportFile)
@@ -58,6 +72,19 @@ func StageImport(ctx context.Context, dataDir, src string) error {
 	if _, _, err := librarySettings(ctx, candidate); err != nil {
 		return err
 	}
+	if importKeys {
+		if err := sqlitestore.EditLibraryDocuments(ctx, candidate, func(docs store.Documents) error {
+			_, err := readLibraryKeys(ctx, docs)
+			return err
+		}); err != nil {
+			return err
+		}
+	} else if err := removeLibraryKeys(ctx, candidate, nil); err != nil {
+		return err
+	}
+	if err := standalone(ctx, candidate, nil); err != nil {
+		return err
+	}
 	sum, err := fileHash(candidate)
 	if err != nil {
 		return err
@@ -74,14 +101,14 @@ func StageImport(ctx context.Context, dataDir, src string) error {
 	if err := os.Rename(candidate, staged); err != nil {
 		return err
 	}
-	if err := WriteJSON(intent, importIntent{sum}); err != nil {
+	if err := WriteJSON(intent, importIntent{SHA256: sum, ImportKeys: importKeys}); err != nil {
 		removeDB(staged)
 		return err
 	}
 	return nil
 }
 
-func finishImport(ctx context.Context, dir string) {
+func finishImport(ctx context.Context, dir string) *LibraryKeys {
 	staging.Lock()
 	defer staging.Unlock()
 	intent := filepath.Join(dir, ImportFile)
@@ -90,21 +117,26 @@ func finishImport(ctx context.Context, dir string) {
 	ok := readJSON(intent, &pending)
 	if err := os.Remove(intent); err != nil {
 		log.Printf("data folder: unable to consume library import: %v", err)
-		return
+		return nil
 	}
 	defer removeDB(staged)
 	if !ok || len(pending.SHA256) == 0 {
 		log.Print("data folder: missing library confirmation, please choose the file again")
-		return
+		return nil
 	}
-	if err := replaceLibrary(ctx, dir, staged, pending.SHA256); err != nil {
+	var keys *LibraryKeys
+	if pending.ImportKeys {
+		keys = &LibraryKeys{}
+	}
+	if err := replaceLibrary(ctx, dir, staged, pending.SHA256, keys); err != nil {
 		log.Printf("data folder: the library import failed, keeping the current one: %v", err)
-		return
+		return nil
 	}
 	log.Printf("data folder: imported a library into %s, previous library kept as %s", dir, BeforeImport)
+	return keys
 }
 
-func replaceLibrary(ctx context.Context, dir, staged string, want []byte) error {
+func replaceLibrary(ctx context.Context, dir, staged string, want []byte, keys *LibraryKeys) error {
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		if _, err := os.Lstat(staged + suffix); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("unexpected staged library sidecar")
@@ -118,6 +150,9 @@ func replaceLibrary(ctx context.Context, dir, staged string, want []byte) error 
 		return errors.New("staged library changed")
 	}
 	if _, err := sqlitestore.CheckFile(ctx, staged); err != nil {
+		return err
+	}
+	if err := removeLibraryKeys(ctx, staged, keys); err != nil {
 		return err
 	}
 	if _, err := sqlitestore.RewritePaths(ctx, staged, exportedRoot, dir); err != nil {
@@ -148,6 +183,9 @@ func replaceLibrary(ctx context.Context, dir, staged string, want []byte) error 
 	defer os.RemoveAll(tmp)
 	snap := filepath.Join(tmp, "original")
 	if err := sqlitestore.BackupFile(ctx, db, snap); err != nil {
+		return err
+	}
+	if err := removeLibraryKeys(ctx, snap, nil); err != nil {
 		return err
 	}
 	if _, err := sqlitestore.CheckFile(ctx, snap); err != nil {
@@ -203,4 +241,36 @@ func removeDB(path string) {
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		os.Remove(path + suffix)
 	}
+}
+
+func readLibraryKeys(ctx context.Context, docs store.Documents) (map[string]string, error) {
+	raw, ok, err := docs.Get(ctx, libraryKeys)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var keys map[string]string
+	if json.Unmarshal(raw, &keys) != nil {
+		return nil, errors.New("invalid library API keys")
+	}
+	return keys, nil
+}
+
+func removeLibraryKeys(ctx context.Context, path string, keys *LibraryKeys) error {
+	if keys != nil {
+		src, _, err := librarySettings(ctx, path)
+		if err != nil {
+			return err
+		}
+		keys.Providers = src.Providers
+	}
+	return sqlitestore.EditLibraryDocuments(ctx, path, func(docs store.Documents) error {
+		if keys != nil {
+			var err error
+			keys.Values, err = readLibraryKeys(ctx, docs)
+			if err != nil {
+				return err
+			}
+		}
+		return docs.Delete(ctx, libraryKeys)
+	})
 }

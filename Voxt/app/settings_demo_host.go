@@ -218,8 +218,8 @@ func (host *meetingDemoHost) resetSettings()            { host.record("resetSett
 func (host *meetingDemoHost) manageTransfer(in settingsTransferIntent) {
 	host.record("manageTransfer %s", in.Op)
 }
-func (host *meetingDemoHost) exportLibrary() { host.record("exportLibrary") }
-func (host *meetingDemoHost) importLibrary() { host.record("importLibrary") }
+func (host *meetingDemoHost) exportLibrary(withKeys bool) { host.record("exportLibrary %t", withKeys) }
+func (host *meetingDemoHost) importLibrary(withKeys bool) { host.record("importLibrary %t", withKeys) }
 func (host *meetingDemoHost) askErase() {
 	host.settingsStorageUI.resetAsk = "everything"
 	host.settingsStorageUI.resetText = ""

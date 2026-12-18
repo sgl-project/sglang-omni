@@ -453,8 +453,11 @@ func sessionCardLiveKeyFor(input sessionCardProjectionInput) sessionCardLiveProj
 func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 	snapshot := a.cardSnapshot()
 	kind := a.answer.kind
+	showSessions := !a.answer.temporary
 	if !a.answer.open {
 		kind = snapshot.Kind
+		// An empty slot can still have the previous run's snapshot.
+		showSessions = a.emptyCard || a.inSession(kind)
 	}
 	input := sessionCardProjectionInput{
 		Snapshot: snapshot, Answer: a.answer, Empty: a.emptyCard, KeepsHistory: a.prefs.Privacy.KeepHistory,
@@ -462,9 +465,7 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 		HideLiveText: a.prefs.Overlay.HideLiveText, ShownDraft: a.shownDraft(snapshot),
 		SizeStep: a.prefs.Features.CardSize(string(kind)), Frame: a.cardFrame(string(kind)), BoxSessionID: a.boxSessionID(), BoxThumbnailCount: len(a.box.thumbs),
 	}
-	if a.inSession(kind) {
-		// A card outside the sessions (Translate's, card off) shows no
-		// session row: it is in none of them (wall 177).
+	if showSessions {
 		input.Sessions = a.sessionChips()
 	}
 	if !a.answer.open {

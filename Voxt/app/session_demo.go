@@ -172,6 +172,7 @@ func (host *meetingDemoHost) closeAnswer() {
 
 func (host *meetingDemoHost) switchSession(id int) { host.record("switchSession %d", id) }
 func (host *meetingDemoHost) newSession()          { host.record("newSession") }
+func (host *meetingDemoHost) askClearSessions()    { host.record("askClearSessions") }
 func (host *meetingDemoHost) deleteSession(id int) { host.record("deleteSession %d", id) }
 
 func (host *meetingDemoHost) renameSession(id int) {
