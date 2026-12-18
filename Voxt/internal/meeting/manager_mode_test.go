@@ -43,6 +43,13 @@ func newCaptureRig(t *testing.T) captureRig {
 		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
 		FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
 	})
+	t.Cleanup(func() {
+		// An unfinished meeting holds its WAVs open; Windows cannot
+		// remove the temporary folder with them open.
+		if cur := r.m.Current(); cur.ID != "" && (cur.State == meeting.StateRecording || cur.State == meeting.StatePaused || cur.State == meeting.StateStarting) {
+			_ = r.m.Finish(context.Background(), cur.ID)
+		}
+	})
 	return r
 }
 
@@ -64,6 +71,8 @@ func TestSetModeKeepsSharedTracks(t *testing.T) {
 		{"recording to meeting", meeting.ModeRecording, meeting.ModeMeeting, 1, 1, 1, 1, true, false},
 		{"subtitles to meeting", meeting.ModeSubtitles, meeting.ModeMeeting, 1, 1, 1, 1, false, true},
 		{"subtitles to recording", meeting.ModeSubtitles, meeting.ModeRecording, 1, 1, 1, 0, false, false},
+		// 12-14: a presenter picked Subtitles in the overlay; the microphone stopped.
+		{"recording to subtitles", meeting.ModeRecording, meeting.ModeSubtitles, 1, 1, 0, 1, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

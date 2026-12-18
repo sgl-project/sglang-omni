@@ -1084,6 +1084,7 @@ class OmniScheduler(Generic[RequestDataT]):
             device=torch.device(self.device),
             worker=self.tp_worker,
             future_map=self.plain_future_map,
+            blocking_completion=model_runner.blocking_completion,
         )
         model_runner.async_enabled = (
             self.enable_async_decode and self.draft_worker is None

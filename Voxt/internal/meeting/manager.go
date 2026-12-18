@@ -51,8 +51,16 @@ type Manager struct {
 	segIdx     int
 	segWrites  sync.WaitGroup // segments on their way to the store
 	// compressing are the kept recordings being compressed (compressLater).
-	compressing sync.WaitGroup
-	translator  *LiveTranslator
+	compressing  sync.WaitGroup
+	translator   *LiveTranslator
+	captions     chan captionJob
+	captionLimit time.Duration
+	captionStop  context.CancelFunc // the caption worker and its log
+	plain        [2]string          // the transcript's translation (target, main) while captions show
+	diag         captionDiag
+	// speechLang is SetSpeechLang's language, once speechLangSet.
+	speechLang    string
+	speechLangSet bool
 	// translateMain is SetTranslate's main ("" for a target the user picked).
 	translateMain string
 	subs          []func(Snapshot)
@@ -132,7 +140,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.speakers = speakerTracker{}
 	m.voice = nil
 	m.acoustic = acousticSpeakers{}
-	m.initTranslator()
+	m.startCaptionState(req)
 	// Made here so Finish can cancel a start that hangs.
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
@@ -151,6 +159,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		if created {
 			_ = m.cfg.Store.DeleteMeeting(ctx, id)
 		}
+		m.mu.Lock()
+		archive := m.archive
+		m.mu.Unlock()
+		if archive != nil {
+			_ = archive.Close()
+		}
 		_ = os.RemoveAll(audioDir)
 		m.mu.Lock()
 		m.resetIdle()
@@ -159,12 +173,15 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		m.notify(s)
 		return "", err
 	}
+	if err := m.startCaptionWork(runCtx, req, id); err != nil {
+		return fail(err)
+	}
 	if err := os.MkdirAll(audioDir, 0o755); err != nil {
 		return fail(err)
 	}
 	mt := store.Meeting{
 		ID: id, CreatedAt: started, Status: store.MeetingRecording,
-		Mode: toStoreMode(req.Mode), Audio: folder,
+		Mode: StoreMode(req.Mode), Audio: folder,
 	}
 	row, err := m.cfg.Store.CreateMeeting(ctx, mt)
 	if err != nil {
@@ -268,9 +285,7 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 	m.state = StateRecording
 	m.snap.State = StateRecording
 	sources := m.mode.Sources()
-	runCtx, cancel := context.WithCancel(context.Background())
-	m.cancel = cancel
-	m.runCtx = runCtx
+	runCtx := m.resumeContextLocked()
 	m.mu.Unlock()
 	if err := m.startTracks(runCtx, sources); err != nil {
 		return err
@@ -338,7 +353,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	}
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
-		Status: store.MeetingDone, Mode: toStoreMode(m.mode),
+		Status: store.MeetingDone, Mode: StoreMode(m.mode),
 		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
 	mistake := m.cfg.ASR != nil && elapsed < MistakeWithin && heardWords(m.snap.Segments, m.snap.Live) < MistakeWords
@@ -466,6 +481,10 @@ func (m *Manager) SetTranslate(id, target, main string) error {
 		m.mu.Unlock()
 		return err
 	}
+	if m.snap.Presenting && target == "" {
+		m.mu.Unlock()
+		return fmt.Errorf("meeting: presentation captions require a target language")
+	}
 	m.snap.Translate = target
 	m.translateMain = main
 	m.refreshTranslatorTarget()
@@ -514,6 +533,8 @@ func (m *Manager) resetIdle() {
 	m.trackFails = map[Source]int{}
 	m.segIdx = 0
 	m.translator = nil
+	m.captions = nil
+	m.captionLimit = 0
 	m.runCtx = nil
 }
 
@@ -568,8 +589,9 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 }
 
 // noteSpeech is a track's Silero hearing someone now (Snapshot.Quiet).
-func (m *Manager) noteSpeech() {
+func (m *Manager) noteSpeech(src Source) {
 	m.mu.Lock()
+	m.diag.track(src).speech = m.cfg.Now()
 	if m.timeline != nil {
 		m.heard = m.timeline.Elapsed()
 	}
