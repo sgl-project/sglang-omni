@@ -38,6 +38,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
 from sglang_omni.models.minicpm_o.components.token2wav.speech_tokenizer import (
     S3TokenizerV2,
 )
+from sglang_omni.platforms.device_graph import freeze_gc_for_capture
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeHook,
@@ -309,26 +310,27 @@ class Token2Wav(torch.nn.Module):
         """Capture dense steps or compose Flow boundaries around eager packed DiT."""
         decoder = self.flow.decoder
         estimator = decoder.estimator
-        if estimator.enable_variable_length and packed_capture_shapes:
-            packed_runner = PackedDiTCudaGraphRunner(
-                estimator.run_packed_blocks,
-                device=self.device,
-                hidden_size=estimator.in_proj.out_features,
-                output_channels=estimator.out_channels,
-                convolution_guard_frames=estimator.blocks[0].conv.kernel_size - 1,
+        with freeze_gc_for_capture():
+            if estimator.enable_variable_length and packed_capture_shapes:
+                packed_runner = PackedDiTCudaGraphRunner(
+                    estimator.run_packed_blocks,
+                    device=self.device,
+                    hidden_size=estimator.in_proj.out_features,
+                    output_channels=estimator.out_channels,
+                    convolution_guard_frames=estimator.blocks[0].conv.kernel_size - 1,
+                )
+                packed_runner.capture(packed_capture_shapes)
+                estimator.packed_graph_runner = packed_runner
+            else:
+                pass
+            runner = FlowCudaGraphRunner(
+                decoder.euler_step,
+                decoder.rand_noise,
+                estimator=estimator,
+                inference_cfg_rate=decoder.inference_cfg_rate,
             )
-            packed_runner.capture(packed_capture_shapes)
-            estimator.packed_graph_runner = packed_runner
-        else:
-            pass
-        runner = FlowCudaGraphRunner(
-            decoder.euler_step,
-            decoder.rand_noise,
-            estimator=estimator,
-            inference_cfg_rate=decoder.inference_cfg_rate,
-        )
-        runner.capture(flow_capture_shapes)
-        decoder.graph_runner = runner
+            runner.capture(flow_capture_shapes)
+            decoder.graph_runner = runner
 
     @torch.inference_mode()
     def prepare_prompt(self, source: str | bytes) -> SpeakerPrompt:
