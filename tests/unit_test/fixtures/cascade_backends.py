@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -20,33 +21,49 @@ SPEECH_SAMPLES = np.array([0, 16384, -16384], dtype="<i2")
 CHAT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 
 
+class TentativeTtsEvents(NamedTuple):
+    first_started: threading.Event
+    first_release: threading.Event
+    second_started: threading.Event
+
+
 @pytest.fixture
 def backend_requests():
     return []
 
 
 @pytest.fixture
-def tentative_tts_gate():
-    return threading.Event(), threading.Event()
+def tentative_tts_events():
+    return TentativeTtsEvents(*(threading.Event() for _ in range(3)))
 
 
 @pytest.fixture(params=["streaming"])
-def backends(request, backend_requests, tentative_tts_gate):
+def backends(request, backend_requests, tentative_tts_events):
     with loopback_backends(
-        request.param, backend_requests, tentative_tts_gate=tentative_tts_gate
+        request.param, backend_requests, tentative_tts_events=tentative_tts_events
     ) as services:
         yield services
 
 
 @contextmanager
 def loopback_backends(
-    scenario, backend_requests, *, first_chat_closed=None, tentative_tts_gate=None
+    scenario,
+    backend_requests,
+    *,
+    first_chat_closed=None,
+    tentative_tts_events=None,
 ):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
     speech service has sent audio, so a cascade that waits for the whole reply fails.
     """
+    if tentative_tts_events is None:
+        tentative_tts_events = TentativeTtsEvents(
+            *(threading.Event() for _ in range(3))
+        )
+    else:
+        pass
     audio_sent = threading.Event()
     received_audio, received_words, received_messages = [], [], []
 
@@ -90,14 +107,20 @@ def loopback_backends(
                 assert request["references"] == [reference]
                 received_words.append(request["input"])
                 if scenario.startswith("tentative") and len(received_words) == 1:
-                    started, released = tentative_tts_gate
-                    started.set()
-                    if not released.wait(10):
+                    tentative_tts_events.first_started.set()
+                    if not tentative_tts_events.first_release.wait(60):
                         self.send_response(503)
                         self.end_headers()
                         return
                     else:
                         pass
+                elif (
+                    scenario in ("tentative_backlog", "tentative_confirmed")
+                    and request["input"] == "Second."
+                ):
+                    tentative_tts_events.second_started.set()
+                else:
+                    pass
                 if scenario == "speech_tool_failed_speech" and len(received_words) == 1:
                     self.send_response(500)
                     self.end_headers()
@@ -122,6 +145,7 @@ def loopback_backends(
                     pass
                 self.send("audio/pcm", pcm[:3], **rate)
                 self.wfile.write(pcm[3:])
+                self.wfile.flush()
                 audio_sent.set()
             elif self.path == "/align" and scenario == "failed_align":
                 self.send_response(500)
@@ -172,7 +196,11 @@ def loopback_backends(
                 return
             else:
                 pass
-            deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
+            if scenario.startswith("tentative"):
+                response = "First. Second. " if len(received_messages) == 1 else "Next."
+                deltas = [{"content": response}]
+            else:
+                deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
             finish_reason = {"failed_chat": "abort", "length_chat": "length"}.get(
                 scenario, "stop"
             )
@@ -253,10 +281,7 @@ def loopback_backends(
     try:
         yield settings, received_audio, received_words, received_messages
     finally:
-        if tentative_tts_gate is not None:
-            tentative_tts_gate[1].set()
-        else:
-            pass
+        tentative_tts_events.first_release.set()
         server.shutdown()
         server.server_close()
         thread.join(5)
@@ -443,7 +468,7 @@ def loopback_speech_tool_graph(base_url: str) -> StreamingCascadePipelineConfig:
 
 
 def loopback_graph(base_url: str) -> StreamingCascadePipelineConfig:
-    """A commit-driven cascade of the OpenAI-compatible kinds, every one served at `base_url`."""
+    """A commit-driven cascade of the OpenAI-compatible kinds, every one served at base_url."""
     declaration = yaml.safe_load(LOOPBACK_GRAPH.replace("URL", base_url))
     return StreamingCascadePipelineConfig(
         model_path="loopback", timeout_s=5, **declaration

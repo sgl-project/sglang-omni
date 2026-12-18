@@ -403,12 +403,12 @@ class Token2Wav(torch.nn.Module):
     ) -> None:
         """Capture the flow's chunk loop for streams that continue this voice, or any voice with a prompt no longer.
 
-        A stream's history never exceeds the prompt plus FLOW_CACHE_TAIL_FRAMES; non-CUDA devices decode eagerly.
+        A stream's history never exceeds the prompt plus FLOW_CACHE_TAIL_FRAMES; longer histories run eagerly.
         """
         flow_cache, _ = caches
-        if self.device.type == "cuda":
+        if self.device.type in {"cuda", "npu"}:
             with torch.amp.autocast(
-                "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
+                self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
             ):
                 self.flow.decoder.capture_chunk_graphs(
                     stream_counts=stream_counts,

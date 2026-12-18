@@ -1,7 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,6 +68,10 @@ func (a *app) loadMeetingDetail(id string) {
 		stored, segments, err := repo.Meeting(ctx, id)
 		audioReady := false
 		if err == nil {
+			// A turn recovered after recording has a new index even in the middle of the meeting.
+			if stored.Status == store.MeetingDone {
+				slices.SortStableFunc(segments, func(a, b store.MeetingSegment) int { return cmp.Compare(a.StartMS, b.StartMS) })
+			}
 			audioReady = meeting.AudioFolderReady(filepath.Join(a.dataDir(), "meetings"), stored.Audio)
 		}
 		a.post(func() {
@@ -88,6 +95,10 @@ func (a *app) loadMeetingDetail(id string) {
 			}
 			detail.audioReady = audioReady
 			a.rebuildMeetingDetail()
+			// A live confirmation can arrive while the store read is in flight.
+			if stored.Status == store.MeetingRecording && a.meetSnap.ID == id && a.meetSnap.State.Active() {
+				a.followMeetingSegments(a.meetSnap.Segments)
+			}
 		})
 	})
 }
@@ -108,9 +119,17 @@ func (a *app) followMeeting(snapshot, previous meeting.Snapshot) {
 		a.loadMeetingDetail(snapshot.ID)
 		return
 	}
-	if slices.Equal(snapshot.Segments, previous.Segments) {
-		return
+	if !maps.Equal(snapshot.Speakers, previous.Speakers) {
+		detail.meeting.Speakers = meetingSpeakerNames(snapshot.Speakers)
+		a.rebuildMeetingDetail()
 	}
+	if !slices.Equal(snapshot.Segments, previous.Segments) {
+		a.followMeetingSegments(snapshot.Segments)
+	}
+}
+
+func (a *app) followMeetingSegments(segments []meeting.Segment) {
+	detail := a.mv.detail
 	if a.mv.detailView == nil {
 		a.rebuildMeetingDetail()
 	}
@@ -118,23 +137,36 @@ func (a *app) followMeeting(snapshot, previous meeting.Snapshot) {
 	if detail.segmentIndex == nil {
 		detail.segmentIndex = make(map[int]int, len(detail.segments))
 	}
-	for _, segment := range snapshot.Segments {
+	names := meetingViewSpeakerNameMap(detail.meeting.Speakers)
+	newVoice := false
+	for _, segment := range segments {
 		if index, ok := detail.segmentIndex[segment.StoreIdx]; ok {
-			if detail.segments[index].Translation != segment.Translation {
-				detail.segments[index].Translation = segment.Translation
-				if view != nil {
-					view.Segments[index].Translation = segment.Translation
-				}
+			row := &detail.segments[index]
+			if segment.Translation != "" && row.Translation != segment.Translation {
+				row.Translation = segment.Translation
+				view.Segments[index].Translation = segment.Translation
 			}
+			if row.Speaker != "" || !meeting.IsNumberedSpeaker(segment.Speaker) {
+				continue
+			}
+			row.Speaker = segment.Speaker
+			view.Segments[index] = meetingSegmentViewStateFromStore(a.mv.translator, *row, names)
 		} else {
 			stored := segment.Row()
+			stored.Translation = segment.Translation
 			detail.segments = append(detail.segments, stored)
 			detail.segmentIndex[stored.Idx] = len(detail.segments) - 1
-			if view != nil {
-				view.Segments = append(view.Segments, meetingSegmentViewStateFromStore(a.mv.translator, stored, meetingViewSpeakerNameMap(detail.meeting.Speakers)))
-				view.HasTranscript = true
-			}
+			view.Segments = append(view.Segments, meetingSegmentViewStateFromStore(a.mv.translator, stored, names))
+			view.HasTranscript = true
 		}
+		if meeting.IsNumberedSpeaker(segment.Speaker) && !slices.ContainsFunc(view.Voices, func(v meetingVoiceViewState) bool {
+			return v.ID == segment.Speaker
+		}) {
+			newVoice = true
+		}
+	}
+	if newVoice {
+		view.Voices = meetingVoices(a.mv.translator, detail.segments, names)
 	}
 }
 
@@ -162,7 +194,8 @@ func (a *app) rebuildMeetingDetail() {
 		Loading: detail.loading, Answering: detail.busy, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,
 		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
-		ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
+		ReadingFont:    settings.ResolveFont(a.prefs.Appearance.Font),
+		OnNeuralEngine: a.meetingANEOn(),
 		Playback: meetingPlaybackStateInput{
 			Position: detail.playback.pos, Playing: detail.playback.playing, Highlight: detail.playback.highlight,
 		},
@@ -348,4 +381,26 @@ func (a *app) meetingFinishingSince(id string) time.Time {
 		return time.Time{}
 	}
 	return a.meetSnap.Since
+}
+
+func meetingSpeakerNames(names map[string]string) string {
+	b, _ := json.Marshal(names) // a string-to-string map is always encodable
+	return string(b)
+}
+
+// renameMeetingSpeakers saves names the user typed for numbered voices, during
+// the meeting (the overlay follows at once) or on a finished meeting.
+func (a *app) renameMeetingSpeakers(id string, names map[string]string) {
+	if a.meetMgr == nil || len(names) == 0 {
+		return
+	}
+	a.async(func() {
+		if err := a.meetMgr.RenameSpeakers(context.Background(), id, names); err != nil {
+			a.post(func() {
+				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "speaker names: " + err.Error()})
+			})
+			return
+		}
+		a.post(func() { a.meetingUpdated(id) })
+	})
 }

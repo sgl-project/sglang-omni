@@ -20,7 +20,12 @@ from sglang_omni.proto.session import (
 )
 from sglang_omni.proto.streams import PCM16_STEREO, PluginPort
 from sglang_omni.serve.realtime.constants import CLOSE_REASON_INTERNAL
-from sglang_omni.serve.realtime.output import OutputEvent, PluginChunk, TurnFailure
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    OutputEvent,
+    PluginChunk,
+    TurnFailure,
+)
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
 from sglang_omni.serve.realtime.types import (
@@ -60,7 +65,7 @@ class OutputConverter(Protocol):
 
 
 class CoordinatorAdapter(InteractionAdapter):
-    """Publish output after unit success."""
+    """Publish unit output after success, or publish audio as it arrives when enabled."""
 
     def __init__(
         self,
@@ -70,6 +75,8 @@ class CoordinatorAdapter(InteractionAdapter):
         output_converter: OutputConverter,
         input_sample_rate_hz: int | None = None,
         atomic_consumption: bool = False,
+        deliver_partial_audio: bool = False,
+        defer_output_conversion: bool = False,
         limits: SessionLimits | None = None,
         plugin_output_ports: tuple[PluginPort, ...] = (),
     ) -> None:
@@ -93,6 +100,11 @@ class CoordinatorAdapter(InteractionAdapter):
         self.unit_completion: asyncio.Future[int] | None = None
         self.unit_output_events: list[OutputEvent] = []
         self.unit_output_bytes = 0
+        self.unit_output_count = 0
+        self.deliver_partial_audio = deliver_partial_audio
+        self.defer_output_conversion = defer_output_conversion
+        self.deferred_outputs: list[OutputChunk] = []
+        self.deferred_output_bytes = 0
         self.output_sink: OutputSink | None = None
         self.reader_error: Exception | None = None
         self.is_closing = False
@@ -127,6 +139,30 @@ class CoordinatorAdapter(InteractionAdapter):
     def reset_unit_outputs(self) -> None:
         self.unit_output_events.clear()
         self.unit_output_bytes = 0
+        self.unit_output_count = 0
+        self.deferred_outputs.clear()
+        self.deferred_output_bytes = 0
+
+    def queue_output_events(self, output: OutputChunk) -> int:
+        audio_prefix_count = 0
+        for event in self.output_converter(output):
+            event_size_bytes = len(repr(event).encode())
+            if (
+                self.unit_output_count >= self.limits.max_output_chunks
+                or self.unit_output_bytes + event_size_bytes
+                > self.limits.max_output_bytes
+            ):
+                raise OutputBudgetError("native unit output budget exhausted")
+            else:
+                pass
+            self.unit_output_events.append(event)
+            self.unit_output_bytes += event_size_bytes
+            self.unit_output_count += 1
+            if self.deliver_partial_audio and isinstance(event, AudioDelta):
+                audio_prefix_count = len(self.unit_output_events)
+            else:
+                pass
+        return audio_prefix_count
 
     async def read_session_outputs(self) -> None:
         assert self.session_identity is not None and self.output_sink is not None
@@ -147,6 +183,8 @@ class CoordinatorAdapter(InteractionAdapter):
                 ):
                     continue
                 elif output.kind == "input_done":
+                    for deferred_output in self.deferred_outputs:
+                        self.queue_output_events(deferred_output)
                     for event in self.unit_output_events:
                         await self.output_sink(event, self.active_unit)
                     self.reset_unit_outputs()
@@ -157,22 +195,28 @@ class CoordinatorAdapter(InteractionAdapter):
                         self.unit_completion.set_result(self.active_unit.real_samples)
                     else:
                         pass
+                elif self.defer_output_conversion:
+                    # note (GitWJW): A buffered chunked unit is not committed to the reply until input_done.
+                    output_size_bytes = len(repr(output.payload).encode())
+                    if (
+                        len(self.deferred_outputs) >= self.limits.max_output_chunks
+                        or self.deferred_output_bytes + output_size_bytes
+                        > self.limits.max_output_bytes
+                    ):
+                        raise OutputBudgetError("native unit output budget exhausted")
+                    else:
+                        pass
+                    self.deferred_outputs.append(output)
+                    self.deferred_output_bytes += output_size_bytes
                 else:
-                    for event in self.output_converter(output):
-                        event_size_bytes = len(repr(event).encode())
-                        if (
-                            len(self.unit_output_events)
-                            >= self.limits.max_output_chunks
-                            or self.unit_output_bytes + event_size_bytes
-                            > self.limits.max_output_bytes
-                        ):
-                            raise OutputBudgetError(
-                                "native unit output budget exhausted"
-                            )
-                        else:
-                            pass
-                        self.unit_output_events.append(event)
-                        self.unit_output_bytes += event_size_bytes
+                    audio_prefix_count = self.queue_output_events(output)
+                    if audio_prefix_count:
+                        audio_prefix = self.unit_output_events[:audio_prefix_count]
+                        del self.unit_output_events[:audio_prefix_count]
+                        for event in audio_prefix:
+                            await self.output_sink(event, self.active_unit)
+                    else:
+                        pass
             if not self.is_closing:
                 raise RuntimeError("session output stream closed")
             else:
@@ -243,6 +287,10 @@ class CoordinatorAdapter(InteractionAdapter):
 
     async def close(self) -> None:
         self.is_closing = True
+        if self.unit_completion is not None:
+            self.unit_completion.cancel()
+        else:
+            pass
         try:
             if self.session_identity is not None:
                 await self.client.close_session(self.session_identity)

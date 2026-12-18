@@ -790,7 +790,7 @@ def test_kv_cleanup_aborts_reserved_destination() -> None:
 # --- trace events on the paged KV path -------------------------------------
 #
 # These tests use the fake relay, so they cover the engine-side events only.
-# `cuda_ipc_kv_put` and `cuda_ipc_kv_get` live in CudaIpcRelay and need a GPU.
+# cuda_ipc_kv_put and cuda_ipc_kv_get live in CudaIpcRelay and need a GPU.
 
 
 def kv_events(events: list[dict]) -> list[str]:

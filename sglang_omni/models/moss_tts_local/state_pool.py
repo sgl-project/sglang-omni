@@ -6,10 +6,10 @@ embedding, request-static sampling parameters/seed, repetition penalty state,
 and generation step) lives in stable, process-lifetime GPU buffers indexed by a
 per-request row.
 Output-only frame collection moves to a per-step
-:class:`MossTTSLocalDecodeJournal`.
+MossTTSLocalDecodeJournal.
 
-``P = max_running_requests + 1`` rows indexed by a per-request row. The last
-row (``padding_row = P - 1``) is reserved — never acquired — as a stable
+P = max_running_requests + 1 rows indexed by a per-request row. The last
+row (padding_row = P - 1) is reserved — never acquired — as a stable
 routing target for non-real/done rows under a future CUDA graph (#736). Buffer
 addresses are fixed for the process lifetime.
 """
@@ -34,8 +34,8 @@ else:
 class MossTTSLocalDecodeStatePool:
     """Row-indexed pool of next-step-critical decode state.
 
-    Sizing and placement are derived from ``model._decode_input_embedding``
-    (itself sized at runtime from ``max_running_requests``) so the pool tracks
+    Sizing and placement are derived from model._decode_input_embedding
+    (itself sized at runtime from max_running_requests) so the pool tracks
     the configured concurrency cap without any literal row count.
     """
 
@@ -116,11 +116,11 @@ class MossTTSLocalDecodeStatePool:
         self.free_rows: list[int] = list(range(self.padding_row))
 
     def acquire_row(self, rid: str) -> int:
-        """Assign (or return the existing) row for ``rid``.
+        """Assign (or return the existing) row for rid.
 
         Idempotent by rid: a request that already holds a row keeps it (the
         first-collect call site invokes this defensively every step). Raises
-        ``RuntimeError`` when the pool is exhausted.
+        RuntimeError when the pool is exhausted.
         """
         existing = self.rid_to_row.get(rid)
         if existing is not None:
@@ -139,7 +139,7 @@ class MossTTSLocalDecodeStatePool:
         return row_idx
 
     def release_row(self, rid: str) -> None:
-        """Free ``rid``'s row and reset it. No-op if ``rid`` holds no row."""
+        """Free rid's row and reset it. No-op if rid holds no row."""
         row_idx = self.rid_to_row.pop(rid, None)
         if row_idx is None:
             return
@@ -150,7 +150,7 @@ class MossTTSLocalDecodeStatePool:
         self.free_rows.append(row_idx)
 
     def reset_row(self, row_idx: int) -> None:
-        """Zero every field of ``row_idx`` (clears stranded feedback/params)."""
+        """Zero every field of row_idx (clears stranded feedback/params)."""
         self.feedback_embeds[row_idx].zero_()
         self.text_temp[row_idx] = 0.0
         self.text_top_p[row_idx] = 0.0
@@ -166,10 +166,10 @@ class MossTTSLocalDecodeStatePool:
         self.audio_repetition_penalty_rows.discard(int(row_idx))
 
     def write_params(self, row_idx: int, data: "MossTTSLocalSGLangRequestData") -> None:
-        """Write the seven request-static sampling fields into ``row_idx``.
+        """Write the seven request-static sampling fields into row_idx.
 
-        Routed through the same ``float(...)``/``int(...)`` host casts the
-        previous per-composition ``_param_cache`` used so the rounded values
+        Routed through the same float(...)/int(...) host casts the
+        previous per-composition _param_cache used so the rounded values
         are bit-identical.
         """
         self.text_temp[row_idx] = float(data.text_temperature)
@@ -200,7 +200,7 @@ class MossTTSLocalDecodeStatePool:
             pass
 
     def invalidate_params(self, rid: str) -> None:
-        """Force params to be rewritten on the next ``ensure_params`` call."""
+        """Force params to be rewritten on the next ensure_params call."""
         self.params_written_rids.discard(rid)
 
     def commit_generation_step(self, rid: str, generation_steps: int) -> None:
@@ -231,9 +231,9 @@ class MossTTSLocalDecodeStatePool:
         self.sampling_steps[row_t] = torch.maximum(self.sampling_steps[row_t], steps)
 
     def reset_for_refill(self, rid: str, generation_steps: int = 0) -> bool:
-        """Invalidate params and zero ``rid``'s row for a retraction re-prefill.
+        """Invalidate params and zero rid's row for a retraction re-prefill.
 
-        Returns ``False`` (no-op) when ``rid`` holds no row.
+        Returns False (no-op) when rid holds no row.
         """
         row_idx = self.row_for(rid)
         if row_idx is None:
@@ -281,7 +281,7 @@ class MossTTSLocalDecodeStatePool:
         )
 
     def rebuild_audio_history(self, rid: str, output_rows: list[torch.Tensor]) -> bool:
-        """Rebuild ``rid``'s pool-resident history after retraction re-prefill."""
+        """Rebuild rid's pool-resident history after retraction re-prefill."""
         row_idx = self.row_for(rid)
         if row_idx is None:
             return False
@@ -303,7 +303,7 @@ class MossTTSLocalDecodeStatePool:
         return True
 
     def row_for(self, rid: str) -> int | None:
-        """Return ``rid``'s row, or ``None`` if it holds no row."""
+        """Return rid's row, or None if it holds no row."""
         return self.rid_to_row.get(rid)
 
     def prepare_active_rows(
@@ -333,9 +333,9 @@ class MossTTSLocalDecodeJournal:
 
     Pool rows are overwritten by the same request every step, so they cannot
     carry the "consume one step later" output data. The journal pins the
-    per-step ``rows`` tensor together with the request ids (for an alignment
+    per-step rows tensor together with the request ids (for an alignment
     assertion at apply time) and the pool rows the step touched; it is attached
-    to the step's ``batch_result`` so the async-decode lookahead window (#734)
+    to the step's batch_result so the async-decode lookahead window (#734)
     keeps it alive until resolve.
     """
 
