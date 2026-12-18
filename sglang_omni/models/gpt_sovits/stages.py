@@ -109,15 +109,16 @@ def create_preprocessing_executor(
     bert_encoder = ChineseBertEncoder.from_directory(
         checkpoint_directory / "bert", device=resolved_device, dtype=torch_dtype
     )
+    reference_encoder = ReferenceEncoder.from_directory(
+        checkpoint_directory,
+        sovits_config=sovits_config,
+        device=resolved_device,
+        dtype=torch_dtype,
+    )
     preprocessor = GPTSoVITSPreprocessor(
         frontend=TextFrontend(asset_dir=checkpoint_directory / "frontend", g2pw=g2pw),
         bert_encoder=bert_encoder,
-        reference_encoder=ReferenceEncoder.from_directory(
-            checkpoint_directory,
-            sovits_config=sovits_config,
-            device=resolved_device,
-            dtype=torch_dtype,
-        ),
+        reference_encoder=reference_encoder,
         sovits_version=sovits_config.version,
         device=resolved_device,
         reference_cache=reference_cache,
@@ -130,6 +131,10 @@ def create_preprocessing_executor(
     ):
         # note (XXXXRT666): a single frontend worker consumes each replay before reusing the shared graph pool.
         pool = torch.cuda.graph_pool_handle()
+        if reference_encoder.speaker_encoder is not None:
+            reference_encoder.speaker_encoder.capture_graphs(preprocessor.stream, pool)
+        else:
+            pass
         if bert_encoder.fast_encoder is not None:
             bert_encoder.fast_encoder.capture_graphs(preprocessor.stream, pool)
         else:

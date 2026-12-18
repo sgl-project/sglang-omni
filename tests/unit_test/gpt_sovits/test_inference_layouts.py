@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 import torch
 from torch import nn
@@ -516,7 +518,7 @@ def test_sentence_batch_matches_independent_decodes(
         torch.testing.assert_close(waveform, single, rtol=1e-4, atol=1e-5)
 
 
-def test_folding_the_batch_norms_keeps_the_speaker_embedding() -> None:
+def small_speaker_encoder() -> ERes2NetV2:
     config = ERes2NetV2Config(
         base_width=26,
         scale=2,
@@ -527,10 +529,53 @@ def test_folding_the_batch_norms_keeps_the_speaker_embedding() -> None:
     )
     model = ERes2NetV2(config).eval()
     randomize_parameters(model)
-    filter_bank_features = torch.randn(1, FILTER_BANK_FRAMES, config.mel_bins)
+    return model
+
+
+def test_folding_the_batch_norms_keeps_the_speaker_embedding() -> None:
+    model = small_speaker_encoder()
+    filter_bank_features = torch.randn(1, FILTER_BANK_FRAMES, model.config.mel_bins)
     with torch.no_grad():
         expected = model(filter_bank_features)
         model.fold_batch_norms()
         embedding = model(filter_bank_features)
     assert not any(isinstance(module, nn.BatchNorm2d) for module in model.modules())
     torch.testing.assert_close(embedding, expected, rtol=1e-4, atol=1e-4)
+
+
+@torch.inference_mode()
+def test_speaker_padding_does_not_leak_through_time_convolutions() -> None:
+    model = small_speaker_encoder()
+    model.fold_batch_norms()
+    features = torch.randn(1, FILTER_BANK_FRAMES, model.config.mel_bins)
+    for frames in range(FILTER_BANK_FRAMES - 8, FILTER_BANK_FRAMES + 1):
+        mask = torch.arange(FILTER_BANK_FRAMES) < frames
+        padded = model.frame_features(features * mask[:, None], mask)
+        expected = model.frame_features(features[:, :frames])
+        torch.testing.assert_close(padded[..., : expected.shape[-1]], expected)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available()
+    or torch.version.hip is not None
+    or torch.cuda.get_device_capability()[0] < 8,
+    reason="NVIDIA speaker graphs",
+)
+@torch.inference_mode()
+def test_speaker_graph_replays_alternating_reference_lengths() -> None:
+    model = small_speaker_encoder()
+    model.fold_batch_norms()
+    model.cuda().half()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        audio = [
+            torch.randn(1, samples, device="cuda")
+            for samples in (160000, 48000, 82480, 82240, 49920, 159999, 48000)
+        ]
+        expected = [model.embed(waveform) for waveform in audio]
+        model.capture_graphs(stream, torch.cuda.graph_pool_handle())
+        with patch.object(model, "forward", side_effect=AssertionError("eager")):
+            outputs = [model.embed(waveform) for waveform in audio]
+        for output, reference in zip(outputs, expected, strict=True):
+            torch.testing.assert_close(output, reference, rtol=2e-3, atol=2e-4)
