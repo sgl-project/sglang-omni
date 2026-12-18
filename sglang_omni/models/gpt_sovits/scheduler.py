@@ -22,7 +22,11 @@ from sglang_omni.models.gpt_sovits.model_runner import (
     GPTSoVITSModelRunner,
     GPTSoVITSRequestData,
 )
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, SentenceStream
+from sglang_omni.models.gpt_sovits.payload_types import (
+    GPTSoVITSState,
+    HandoffEvents,
+    SentenceStream,
+)
 from sglang_omni.models.gpt_sovits.top_k import TOP_K_LIMIT
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
@@ -55,6 +59,7 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         super().__init__(**kwargs)
         self.sentence_rows: dict[str, tuple[str, ...]] = {}
         self.prefix_rows = 0
+        self.handoff_events = HandoffEvents()
 
     def on_stream_chunk(self, request_id: str, chunk: StreamItem) -> None:
         assert isinstance(chunk.data, StagePayload)
@@ -75,11 +80,16 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
     def built_request_rows(
         self, request_data: GPTSoVITSRequestData
     ) -> tuple[GPTSoVITSRequestData, ...]:
+        payload = request_data.stage_payload
+        assert payload is not None and isinstance(payload.data, GPTSoVITSState)
+        if payload.data.stream_event is not None:
+            payload.data.stream_event.wait()
+            payload.data.stream_event = None
+        else:
+            pass
         if not request_data.other_sentences:
             return (request_data,)
         else:
-            payload = request_data.stage_payload
-            assert payload is not None and isinstance(payload.data, GPTSoVITSState)
             if self.prefix_rows and payload.data.stream is None:
                 if payload.request.params.get("stream"):
                     payload.data.stream = SentenceStream(emit_chunks=True)
@@ -356,14 +366,14 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
                     )
                 )
             )
-            if (
-                (should_notify or complete)
-                and self.prefix_rows
-                and current_platform.is_cuda()
-            ):
-                event = torch.cuda.Event()
-                event.record()
-                state.stream_event = event
+            if (should_notify or complete) and current_platform.is_cuda():
+                if self.prefix_rows:
+                    state.stream_event = self.handoff_events.record(
+                        torch.cuda.current_stream()
+                    )
+                else:
+                    # note (XXXXRT666): A separate vocoder process cannot wait on the local event. Finish all sentence uploads once at handoff.
+                    torch.cuda.current_stream().synchronize()
             else:
                 pass
             if should_notify:

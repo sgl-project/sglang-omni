@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Queue
 from threading import RLock, Thread, get_ident
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -27,7 +28,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 from torch import nn
 
 from sglang_omni.config.schema import EngineArgs
-from sglang_omni.models.gpt_sovits import decode_kernels
+from sglang_omni.models.gpt_sovits import decode_kernels, payload_types
 from sglang_omni.models.gpt_sovits.config import GPTSoVITSEngineFactoryArgs
 from sglang_omni.models.gpt_sovits.decode_kernels import (
     DECODE_BURST_STEPS,
@@ -55,7 +56,11 @@ from sglang_omni.models.gpt_sovits.model_runner import (
     GPTSoVITSRequestData,
     TextToSemanticState,
 )
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, SentenceStream
+from sglang_omni.models.gpt_sovits.payload_types import (
+    GPTSoVITSState,
+    HandoffEvents,
+    SentenceStream,
+)
 from sglang_omni.models.gpt_sovits.scheduler import (
     GPTSoVITSScheduler,
     vocoder_stream_targets,
@@ -369,6 +374,62 @@ def test_document_refills_do_not_hold_other_requests_or_the_last_rows(
     short.rid = "another"
     move([rows[31], short, rows[32]], scheduler.waiting_queue)
     assert scheduler.get_new_batch_prefill(running) is running
+
+
+def test_one_frontend_event_orders_all_sentences_before_ar(
+    scheduler: GPTSoVITSScheduler,
+) -> None:
+    request = build_request(10, 4096, (6, 7))
+    ready = Mock(spec=torch.cuda.Event)
+    request.stage_payload.data.stream_event = ready
+    scheduler.enqueue_built_request(request.stage_payload, False, request)
+    assert len(scheduler.waiting_queue) == 2
+    ready.wait.assert_called_once_with()
+    ready.synchronize.assert_not_called()
+    assert request.stage_payload.data.stream_event is None
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_semantic_uploads_finish_once_at_vocoder_handoff(
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    stream = Mock(spec=torch.cuda.Stream)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    handoff_events = Mock(spec=HandoffEvents)
+    scheduler.handoff_events = handoff_events
+    scheduler.prefix_rows = 8 if local else 0
+    request = build_request(10, 4096, (6, 7))
+    payload = request.stage_payload
+    assert payload is not None
+    for row in scheduler.built_request_rows(request):
+        row.output_ids = [1, 2, EOS_TOKEN_ID]
+        row.finish_reason = "stop"
+        scheduler.emit_request_result(row.req.rid, scheduler.result_adapter(row))
+    assert scheduler.outbox.get_nowait().data is payload
+    assert scheduler.outbox.empty()
+    if local:
+        handoff_events.record.assert_called_once_with(stream)
+        stream.synchronize.assert_not_called()
+        assert payload.data.stream_event is handoff_events.record.return_value
+    else:
+        handoff_events.record.assert_not_called()
+        stream.synchronize.assert_called_once_with()
+        assert payload.data.stream_event is None
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA events")
+def test_handoff_events_reuse_one_ring_per_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(payload_types, "HANDOFF_EVENT_COUNT", 2)
+    handoff_events = HandoffEvents()
+    stream = torch.cuda.Stream()
+    first, second, third = (handoff_events.record(stream) for _ in range(3))
+    assert second is not first
+    assert third is first
+    assert handoff_events.record(torch.cuda.Stream()) not in (first, second)
 
 
 def test_sentences_finish_out_of_order_and_emit_one_parent(

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 from unittest.mock import Mock
@@ -29,7 +30,9 @@ from sglang_omni.models.gpt_sovits.request_builders import (
     parse_request,
 )
 from sglang_omni.models.gpt_sovits.sovits.config import SoVITSVersion
+from sglang_omni.models.gpt_sovits.stages import PreprocessingScheduler
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import CreateSpeechRequest
 from sglang_omni.serve.speech_errors import SpeechAPIError
@@ -660,11 +663,12 @@ def test_vocoder_reference_key_tracks_transcript_and_audio_eviction() -> None:
     assert None not in keys and len(set(keys)) == 3
 
 
+@pytest.mark.accelerator
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.version.hip is not None,
     reason="The frontend uses a dedicated NVIDIA CUDA stream",
 )
-def test_frontend_finishes_its_stream_before_local_delivery(
+def test_frontend_waits_on_host_only_without_a_colocated_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     preprocessor = GPTSoVITSPreprocessor(
@@ -692,6 +696,24 @@ def test_frontend_finishes_its_stream_before_local_delivery(
     )
     assert ready.query() and torch.cuda.current_stream() == caller
     assert result.data.sentences[0].phone_ids.is_cuda
+
+    scheduler = PreprocessingScheduler(preprocessor)
+    payload = StagePayload(
+        request_id="wav", request=voice_request("你好", 0.5), data=None
+    )
+    synchronize = Mock(wraps=preprocessor.stream.synchronize)
+    monkeypatch.setattr(preprocessor.stream, "synchronize", synchronize)
+    scheduler.run_single(
+        IncomingMessage("wav", "new_request", payload),
+        Mock(spec=asyncio.AbstractEventLoop),
+    )
+    local = scheduler.outbox.get_nowait().data
+    synchronize.assert_not_called()
+    assert local.data.stream_event is not None
+    local.data.stream_event.wait(caller)
+    torch.testing.assert_close(
+        local.data.sentences[0].phone_ids, result.data.sentences[0].phone_ids
+    )
 
 
 def test_frontend_rejections_become_client_errors() -> None:

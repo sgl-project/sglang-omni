@@ -176,9 +176,11 @@ class TextToSemanticResultAdapter:
             semantic_ids = semantic_ids[:-1]
         else:
             pass
+        # note (XXXXRT666): A blocking upload here also waits for the next decode already queued on this stream.
+        device = state.prompt_semantic_ids.device
         state.semantic_ids = torch.tensor(
-            semantic_ids, dtype=torch.int64, device=state.prompt_semantic_ids.device
-        )
+            semantic_ids, dtype=torch.int64, device="cpu"
+        ).to(device, non_blocking=device.type == "cuda")
         state.finish_reason = request_data.finish_reason
         return payload
 

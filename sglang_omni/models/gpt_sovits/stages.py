@@ -33,7 +33,11 @@ from sglang_omni.models.gpt_sovits.engine_builder import GPTSoVITSEngineBuilder
 from sglang_omni.models.gpt_sovits.frontend.g2pw import G2PWPredictor
 from sglang_omni.models.gpt_sovits.frontend.text_frontend import TextFrontend
 from sglang_omni.models.gpt_sovits.model_runner import GPTSoVITSRequestData
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, SentenceStream
+from sglang_omni.models.gpt_sovits.payload_types import (
+    GPTSoVITSState,
+    HandoffEvents,
+    SentenceStream,
+)
 from sglang_omni.models.gpt_sovits.request_builders import GPTSoVITSPreprocessor
 from sglang_omni.models.gpt_sovits.scheduler import GPTSoVITSScheduler
 from sglang_omni.models.gpt_sovits.sovits.config import (
@@ -156,15 +160,14 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
     def __init__(self, preprocessor: GPTSoVITSPreprocessor) -> None:
         super().__init__(preprocessor)
         self.preprocessor = preprocessor
+        self.handoff_events = HandoffEvents()
 
     def run_single(self, msg: IncomingMessage, loop: asyncio.AbstractEventLoop) -> None:
         first = isinstance(msg.data, StagePayload)
         if first:
-            if not msg.data.request.params.get("stream"):
-                super().run_single(msg, loop)
-                return
-            else:
-                work = self.preprocessor.prepare_batches(msg.data, stream_first=True)
+            work = self.preprocessor.prepare_batches(
+                msg.data, stream_first=bool(msg.data.request.params.get("stream"))
+            )
         else:
             assert isinstance(msg.data, Iterator)
             work = msg.data
@@ -172,12 +175,14 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
         assert stream is not None
         with torch.cuda.stream(stream):
             result = next(work)
-            stream.synchronize()
+            # note (XXXXRT666): Only the colocated AR stream needs to wait for these features.
+            ready = self.handoff_events.record(stream)
         if self.consume_if_aborted(msg.request_id):
             return
         else:
             state = result.data
             assert isinstance(state, GPTSoVITSState)
+            state.stream_event = ready
         if first and state.stream is not None:
             # note (XXXXRT666): only a local CUDA pipeline shares this continuation. The frontend worker stays free for other requests.
             state.resume_frontend = partial(
