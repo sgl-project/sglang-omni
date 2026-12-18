@@ -656,6 +656,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-vocoder-cuda-graphs">Streaming vocoder CUDA graphs</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-xpu">Intel XPU</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
@@ -775,6 +776,16 @@ context are rejected with an OpenAI-compatible HTTP 400 error.</p>
 </div>
 <p>For non-streaming workloads, set <code class="docutils literal notranslate"><span class="pre">vocoder_cuda_graph:</span> <span class="pre">false</span></code> in YAML or pass <code class="docutils literal notranslate"><span class="pre">--vocoder_cuda_graph</span> <span class="pre">false</span></code> to leave more GPU memory available for decoding. A complete example is available at <code class="docutils literal notranslate"><span class="pre">examples/configs/moss_tts_local_non_streaming.yaml</span></code>.</p>
 <p>The same names are used by the pipeline configuration and the vocoder factory/scheduler APIs. Replace the former <code class="docutils literal notranslate"><span class="pre">cuda_graph</span></code>, <code class="docutils literal notranslate"><span class="pre">cuda_graph_frames</span></code>, and <code class="docutils literal notranslate"><span class="pre">cuda_graph_min_free_gb</span></code> spellings in YAML, CLI overrides, and direct Python calls with the <code class="docutils literal notranslate"><span class="pre">vocoder_</span></code> prefix.</p>
+</section>
+<section id="intel-xpu">
+<h3>Intel XPU<a class="headerlink" href="#intel-xpu" title="Link to this heading">#</a></h3>
+<p>Follow the <a class="reference internal" href="../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation guide</span></a> and run this command from the SGLang-Omni checkout on a single Intel GPU. The default pipeline uses eager generation and PyTorch SDPA for codec attention on XPU.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/moss_tts_local.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
 </section>
 </section>
 <section id="synthesizing-speech">
@@ -1030,7 +1041,8 @@ sampled tokens across deployments.</p></li>
 <section id="benchmarking">
 <h2>Benchmarking<a class="headerlink" href="#benchmarking" title="Link to this heading">#</a></h2>
 <p>MOSS-TTS-Local clones from each prompt (<code class="docutils literal notranslate"><span class="pre">--ref-format</span> <span class="pre">references</span></code>) and estimates a per-sample
-duration with <code class="docutils literal notranslate"><span class="pre">--token-count</span> <span class="pre">auto</span></code>. Run at <code class="docutils literal notranslate"><span class="pre">--concurrency</span> <span class="pre">16</span></code>.</p>
+duration with <code class="docutils literal notranslate"><span class="pre">--token-count</span> <span class="pre">auto</span></code>. Use <code class="docutils literal notranslate"><span class="pre">--concurrency</span> <span class="pre">16</span></code> to match the H100 performance reference.
+For accuracy evaluation on a single Intel Arc Pro B60, start with <code class="docutils literal notranslate"><span class="pre">--concurrency</span> <span class="pre">2</span></code>.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>tts/seedtts-en<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--model<span class="w"> </span>OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--ref-format<span class="w"> </span>references<span class="w"> </span><span class="se">\</span>
@@ -1176,6 +1188,7 @@ configuration and GPU; see <a class="reference internal" href="#seed-reproducibi
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-vocoder-cuda-graphs">Streaming vocoder CUDA graphs</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-xpu">Intel XPU</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
