@@ -68,6 +68,8 @@ ATTENTION_BACKEND = "triton"
 PAGE_SIZE = 1
 # note (zhaochenyang20): A 60 s voice reference is about 900 prompt rows at 15 frames per second; larger prefills run eagerly. SeedTTS EN prompts (sheared reference, three condition rows, three silence rows) are 69-178 rows, and at concurrency 16 every prefill batch, at most 1275 rows, replayed a captured bucket on one H100.
 PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048
+# note (wilsonzheng0327): verify keeps a gated delta state per draft position, 9 times the decode state; on two H100s at the default engine fraction 64 requests needed 15.8 GiB of state against a 4.2 GiB budget and 16 left 0.1 GiB for the KV cache, and with the DFlash2 draft greedy throughput no longer beat the plain server from 8 to 16 requests.
+DRAFT_MAX_RUNNING_REQUESTS = 12
 # The file names the SGLang loader looks for next to config.json, by the checkpoint's own extension.
 SHIM_CHECKPOINT_FILE_NAMES = {
     ".pth": "pytorch_model.bin",
@@ -274,6 +276,12 @@ class Zonos3EngineBuilder(
             # note (wilsonzheng0327): with Triton gated delta rule kernels the captured verify graph raised an illegal instruction from 3 requests on (H200, TP=2), and FlashInfer's ran clean at 2, 3, 4 and 8; SGLang runs FlashInfer verify only beside FlashInfer decode or prefill.
             overrides.setdefault("linear_attn_decode_backend", "flashinfer")
             overrides.setdefault("linear_attn_verify_backend", "flashinfer")
+            if "max_running_requests" not in self.server_args_overrides:
+                overrides["max_running_requests"] = min(
+                    self.max_running_requests, DRAFT_MAX_RUNNING_REQUESTS
+                )
+            else:
+                pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         chunked_prefill_size = server_args.chunked_prefill_size or 0
