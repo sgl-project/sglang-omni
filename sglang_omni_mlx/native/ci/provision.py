@@ -19,7 +19,7 @@ from pathlib import Path
 
 CI_DIRECTORY = Path(__file__).resolve().parent
 CORPUS_SOURCES = {
-    "librispeech-test-clean.tar.gz": "https://www.openslr.org/resources/12/test-clean.tar.gz",
+    "librispeech-test-clean.tar.gz": "https://openslr.elda.org/resources/12/test-clean.tar.gz",
     "fleurs-cmn-test.tar.gz": "https://huggingface.co/datasets/google/fleurs/resolve/main/data/cmn_hans_cn/audio/test.tar.gz",
     "fleurs-cmn-test.tsv": "https://huggingface.co/datasets/google/fleurs/resolve/main/data/cmn_hans_cn/test.tsv",
     "ascend-test.parquet": "https://huggingface.co/datasets/CAiRE/ASCEND/resolve/main/main/test-00000-of-00001.parquet",
