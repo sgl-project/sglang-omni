@@ -154,69 +154,96 @@ class NemotronStreamingEncoderGraphRunner:
         self.device: torch.device = pool.layout.device
         self.device_module: ModuleType = torch.get_device_module(self.device)
         self.subsequent_mel_frames: int = subsequent_mel_frames
+        self.model: Nemotron3_5AsrForRNNT = model
+        self.pool: NemotronEncoderStatePool = pool
+        self.graph_backend: DeviceGraphBackend = graph_backend
+        self.num_lookahead_tokens: int = num_lookahead_tokens
         self.captured_batches: dict[int, CapturedEncoderBatch] = {}
-        graph_pool = graph_backend.graph_pool_handle()
-        capture_stream = self.device_module.Stream(device=self.device)
-        max_batch_size = min(max_batch_size, pool.capacity_slots)
-        capture_slots = [pool.acquire() for _ in range(max_batch_size)]
+        self.failed_batches: set[int] = set()
+        self.graph_pool = graph_backend.graph_pool_handle()
+        self.capture_stream = self.device_module.Stream(device=self.device)
+        self.max_batch_size: int = min(max_batch_size, pool.capacity_slots)
+        self.capture_slots: list[EncoderStateSlot] = [
+            pool.acquire() for _ in range(self.max_batch_size)
+        ]
         try:
-            for batch_size in range(max_batch_size, 0, -1):
-                input_features = torch.zeros(
-                    batch_size,
-                    subsequent_mel_frames,
-                    model.config.encoder_config.num_mel_bins,
-                    device=self.device,
-                    dtype=pool.layout.dtype,
-                )
-                prompt_ids = torch.zeros(
-                    batch_size, dtype=torch.long, device=self.device
-                )
-                slot_ids = torch.tensor(
-                    [slot.slot_id for slot in capture_slots[:batch_size]],
-                    device=self.device,
-                )
-                current_stream = self.device_module.current_stream(self.device)
-                capture_stream.wait_stream(current_stream)
-                with self.device_module.stream(capture_stream):
-                    for _ in range(CAPTURE_WARMUP_STEPS):
-                        encode_pooled_windows(
-                            model,
-                            input_features,
-                            prompt_ids,
-                            slot_ids,
-                            pool,
-                            is_first_chunk=False,
-                            num_lookahead_tokens=num_lookahead_tokens,
-                        )
-                current_stream.wait_stream(capture_stream)
-                self.device_module.synchronize(self.device)
-                with graph_backend.capture(
-                    pool=graph_pool,
-                    stream=capture_stream,
-                    thread_local_errors=True,
-                ) as graph:
-                    encoded_frames = encode_pooled_windows(
-                        model,
-                        input_features,
-                        prompt_ids,
-                        slot_ids,
-                        pool,
-                        is_first_chunk=False,
-                        num_lookahead_tokens=num_lookahead_tokens,
-                    )
-                self.captured_batches[batch_size] = CapturedEncoderBatch(
-                    input_features=input_features,
-                    prompt_ids=prompt_ids,
-                    slot_ids=slot_ids,
-                    encoded_frames=encoded_frames,
-                    graph=graph,
-                )
-                logger.info(f"Captured Nemotron streaming encoder batch={batch_size}")
+            self.capture_all()
         finally:
             self.device_module.synchronize(self.device)
-            for slot in capture_slots:
+            for slot in self.capture_slots:
                 slot.release()
+
+    def capture_all(self) -> None:
+        """Capture every batch size up front. A failed batch stays eager."""
+        for batch_size in range(self.max_batch_size, 0, -1):
+            if batch_size in self.captured_batches or batch_size in self.failed_batches:
+                continue
+            else:
+                pass
+            try:
+                self.captured_batches[batch_size] = self.capture_batch(batch_size)
+            except Exception as exc:
+                logger.warning(
+                    "Nemotron encoder graph capture failed for batch=%d: %s; "
+                    "batch stays eager",
+                    batch_size,
+                    exc,
+                )
+                self.failed_batches.add(batch_size)
+            else:
+                logger.info(f"Captured Nemotron streaming encoder batch={batch_size}")
+
+    def capture_batch(self, batch_size: int) -> CapturedEncoderBatch:
+        input_features = torch.zeros(
+            batch_size,
+            self.subsequent_mel_frames,
+            self.model.config.encoder_config.num_mel_bins,
+            device=self.device,
+            dtype=self.pool.layout.dtype,
+        )
+        prompt_ids = torch.zeros(batch_size, dtype=torch.long, device=self.device)
+        slot_ids = torch.tensor(
+            [slot.slot_id for slot in self.capture_slots[:batch_size]],
+            device=self.device,
+        )
+        current_stream = self.device_module.current_stream(self.device)
+        self.capture_stream.wait_stream(current_stream)
+        with self.device_module.stream(self.capture_stream):
+            for _ in range(CAPTURE_WARMUP_STEPS):
+                encode_pooled_windows(
+                    self.model,
+                    input_features,
+                    prompt_ids,
+                    slot_ids,
+                    self.pool,
+                    is_first_chunk=False,
+                    num_lookahead_tokens=self.num_lookahead_tokens,
+                )
+        current_stream.wait_stream(self.capture_stream)
+        self.device_module.synchronize(self.device)
+        with self.graph_backend.capture(
+            pool=self.graph_pool,
+            stream=self.capture_stream,
+            thread_local_errors=True,
+        ) as graph:
+            encoded_frames = encode_pooled_windows(
+                self.model,
+                input_features,
+                prompt_ids,
+                slot_ids,
+                self.pool,
+                is_first_chunk=False,
+                num_lookahead_tokens=self.num_lookahead_tokens,
+            )
+        return CapturedEncoderBatch(
+            input_features=input_features,
+            prompt_ids=prompt_ids,
+            slot_ids=slot_ids,
+            encoded_frames=encoded_frames,
+            graph=graph,
+        )
 
     def close(self) -> None:
         self.device_module.synchronize(self.device)
         self.captured_batches.clear()
+        self.failed_batches.clear()
