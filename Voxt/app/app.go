@@ -38,6 +38,7 @@ import (
 //	muteState         mute_link.go    the system's output, muted while recording
 //	updateState       updates.go      the updater, an update installed while running
 //	notesState        notes_controller.go   the Notes page
+//	tasksState        tasks_controller.go   the Tasks page: DeepSeek Harness in the background
 //	learnState        learn_link.go   the watch that learns from the user's corrections
 //	historyAccessState history_access_controller.go  other programs reading the history
 //	transcribeSocketState transcribe_socket.go  `Voxt transcribe`'s socket
@@ -92,6 +93,7 @@ type app struct {
 	muteState
 	updateState
 	notesState
+	tasksState
 	announcementsState
 	learnState
 	historyAccessState
@@ -115,6 +117,7 @@ func newApp(lib *library, h *helperHost) *app {
 	a.openAudio()           // settings_audio.go
 	a.openHistorySettings() // history_settings_ops.go: the recordings folder, the clean-up
 	a.openDictionary()      // dictionary_suggest.go: the suggestions, for the sidebar's count
+	a.openTasks()           // tasks_store.go: the tasks of earlier runs
 	return a
 }
 
@@ -158,8 +161,10 @@ func (a *app) quit() {
 		a.stopLearning() // learn_link.go: no read goes to a helper that stopped
 	}
 	a.closeSessions() // session_link.go
+	a.closeTasks()    // tasks_controller.go
 	a.closeOverlay()  // overlay.go
 	a.closeBoxWindow()
+	a.closeTaskPanel()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.destroyMeetingOverlay()
 	a.destroyMeetingAsk()

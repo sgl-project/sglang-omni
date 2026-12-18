@@ -69,13 +69,19 @@ def display_for_window(window: ax.Rectangle, displays: dict[int, ax.Rectangle]) 
     return max(displays, key=area)
 
 
-def screenshot(target: Target, quality: int, timeout: float = 0) -> bytes:
-    deadline = time.monotonic() + timeout / 1000 if timeout > 0 else None
+def screenshot(
+    target: Target, quality: int, *, hidden_process_id: int | None, timeout: float = 0
+) -> bytes:
+    deadline_seconds = time.monotonic() + timeout / 1000 if timeout > 0 else None
 
-    def wait(result: Future):
-        remaining = 2 if deadline is None else max(0, deadline - time.monotonic())
+    def wait(result: Future) -> tuple:
+        remaining_seconds = (
+            2
+            if deadline_seconds is None
+            else max(0, deadline_seconds - time.monotonic())
+        )
         try:
-            return result.result(timeout=remaining)
+            return result.result(timeout=remaining_seconds)
         except TimeoutError as exc:
             raise PlaywrightError("Screen capture timed out") from exc
 
@@ -94,8 +100,15 @@ def screenshot(target: Target, quality: int, timeout: float = 0) -> bytes:
         )
         if display is None:
             raise PlaywrightError("Display disconnected during capture")
+        # Note (Yanchuan Tang): the status bar lies over the screen without being part of it, so the model must not see it.
+        hidden = [
+            window
+            for window in content.windows()
+            if window.owningApplication() is not None
+            and window.owningApplication().processID() == hidden_process_id
+        ]
         capture = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
-            display, []
+            display, hidden
         )
         config = SC.SCStreamConfiguration.new()
         width, height = target.image_size
@@ -162,8 +175,9 @@ async def open_app(name: str) -> None:
 class DesktopPage:
     url = "desktop://macos"
 
-    def __init__(self, monitor: InputMonitor) -> None:
+    def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
+        self.hidden_process_id = hidden_process_id
         if not AX.AXIsProcessTrusted():
             raise RuntimeError("Allow Accessibility for the launching app and restart")
         if not Q.CGPreflightScreenCaptureAccess():
@@ -217,7 +231,11 @@ class DesktopPage:
         target: Target | None = None,
     ) -> bytes:
         return await asyncio.to_thread(
-            screenshot, target or self.foreground(), quality, timeout
+            screenshot,
+            target or self.foreground(),
+            quality,
+            hidden_process_id=self.hidden_process_id,
+            timeout=timeout,
         )
 
     async def elements(self, target: Target) -> list[ax.Control]:

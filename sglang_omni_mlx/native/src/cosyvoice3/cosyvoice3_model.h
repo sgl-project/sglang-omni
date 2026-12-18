@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/campplus.h"
+#include "common/dflash_draft.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
@@ -34,6 +35,10 @@ inline constexpr int kTaskTokenId = kSpeechTokenSize + 2;
 inline constexpr int kMaxSpeechTokens = 2048;
 // The decoder's context: SOS, text, TASK and speech tokens.
 inline constexpr int kMaxContextTokens = 32768;
+// The recent speech tokens a sampled token must not repeat, else it is drawn
+// again from the whole distribution without it.
+inline constexpr int kRepetitionWindow = 10;
+inline constexpr float kGreedyTemperature = 1e-6f;
 
 // The sampler's settings; the defaults are the CUDA server's.
 struct SamplingOptions {
@@ -77,11 +82,16 @@ struct GeneratedSpeech {
   // As sampled, before silent runs are trimmed.
   std::vector<int> speech_tokens;
   omni_common::FinishReason finish_reason = omni_common::FinishReason::kStop;
+  omni_common::DraftStatistics draft_statistics;
 };
+
+class CosyVoice3DSparkDraft;
 
 class CosyVoice3Model {
 public:
-  explicit CosyVoice3Model(const std::filesystem::path &model_directory);
+  explicit CosyVoice3Model(const std::filesystem::path &model_directory,
+                           const omni_common::DraftOptions &draft = {});
+  ~CosyVoice3Model();
   CosyVoice3Model(const CosyVoice3Model &) = delete;
   CosyVoice3Model &operator=(const CosyVoice3Model &) = delete;
 
@@ -143,7 +153,61 @@ private:
   // each EncodeReference and freed after it, so a server that clones no new
   // voice does not hold them.
   std::filesystem::path speech_tokenizer_directory_;
+  std::unique_ptr<CosyVoice3DSparkDraft> draft_;
 };
+
+// Speech tokens the language model samples after prompt_embeddings [1,
+// length, hidden]: decoder is its Qwen2 layers, checkpoint holds its
+// speech_embedding, model.norm and llm_decoder. A stop is suppressed before
+// min_tokens tokens and at most max_tokens are sampled; with a draft, each
+// round verifies the draft's block. Calls on_token with each token and throws
+// GenerationCancelled once cancel is set.
+GeneratedSpeech DecodeSpeechTokens(const omni_common::Qwen3Decoder &decoder,
+                                   const omni_common::Checkpoint &checkpoint,
+                                   const mlx::core::array &prompt_embeddings,
+                                   const SamplingOptions &options,
+                                   int min_tokens, int max_tokens,
+                                   const CosyVoice3DSparkDraft *draft,
+                                   const std::atomic<bool> &cancel,
+                                   const std::function<void(int)> &on_token);
+
+// The distributions [k + 1, 6761] the sampler draws each token of a draft
+// block from, after target_logits [k + 1, 6761]: row j follows the anchor,
+// the committed_count-th token, and the proposals [k] before j, which join
+// seen [6761] and recent [kRepetitionWindow].
+mlx::core::array BlockTargetProbabilities(const mlx::core::array &target_logits,
+                                          const mlx::core::array &proposed,
+                                          const mlx::core::array &seen,
+                                          const mlx::core::array &recent,
+                                          int committed_count, int min_tokens,
+                                          const SamplingOptions &options);
+
+struct BlockVerification {
+  // Whether each proposal [k] is accepted, bool.
+  mlx::core::array accepted;
+  // The token [k + 1], int32, committed at each row when its proposal is
+  // rejected, or at the last row after every proposal is accepted.
+  mlx::core::array tokens;
+};
+
+// Speculative rejection sampling: accepts each proposal x [k], drawn from
+// draft_probabilities [k, 6761], with probability min(1, p(x) / q(x)) under
+// target_probabilities [k + 1, 6761], draws each row's replacement from
+// max(p - q, 0), and the last row's token from p.
+BlockVerification RejectionSample(const mlx::core::array &target_probabilities,
+                                  const mlx::core::array &draft_probabilities,
+                                  const mlx::core::array &proposed,
+                                  const mlx::core::array &random_key);
+
+// Verifies the draft's proposals [k], drawn after draft_logits [k, 6761]
+// scaled by the temperature, against target_logits [k + 1, 6761] on the GPU,
+// so that the committed tokens are distributed as plain decoding's; a greedy
+// request accepts the proposals equal to the target's argmax.
+BlockVerification VerifyDraftBlock(
+    const mlx::core::array &target_logits, const mlx::core::array &draft_logits,
+    const mlx::core::array &proposed, const mlx::core::array &seen,
+    const mlx::core::array &recent, int committed_count, int min_tokens,
+    const SamplingOptions &options, const mlx::core::array &random_key);
 
 // The reference recording in WAV bytes at both encoders' rates; throws
 // std::invalid_argument for audio it cannot take.

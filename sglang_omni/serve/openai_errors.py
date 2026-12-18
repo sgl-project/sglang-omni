@@ -79,6 +79,7 @@ _BAD_REQUEST_MARKERS = (
     "PersonaPlex takes one caller recording",
     "Unsupported PersonaPlex audio input",
     "Drama 3 request:",
+    "Zonos3 request:",
     "Ming 3 ASR request:",
     "YuE2 request:",
     "Magenta RT3 request:",
