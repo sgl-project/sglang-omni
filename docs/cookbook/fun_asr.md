@@ -61,7 +61,7 @@ sgl-omni serve \
 
 ### Ascend NPU
 
-Prepare the runtime using the [NPU installation guide](../get_started/installation_npu.md). The NPU example uses a pipeline configuration to collect the recommended NPU settings in one reusable launch command.
+Prepare the runtime using the [NPU installation guide](../other_platforms/installation_npu.md). The NPU example uses a pipeline configuration to collect the recommended NPU settings in one reusable launch command.
 
 ```bash
 # Recommended: use the model path from the config file
