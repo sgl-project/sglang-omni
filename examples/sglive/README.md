@@ -37,6 +37,8 @@ If the models are on another machine, forward the ports first
 Environment:
 
 * `EXECUTOR_BASE_URL`, `EXECUTOR_MODEL`: the router and fast path (default Qwen3.8-27B on :28903).
+  For a Claude router, set `EXECUTOR_BASE_URL=https://api.anthropic.com/v1`, `EXECUTOR_MODEL` to a `claude-*` model and
+  `EXECUTOR_API_KEY` to the Anthropic key; the router then omits `temperature`, which that endpoint rejects.
 * Set `EXECUTOR_API_KEY` to the raw token if the Chat Completions server requires Bearer authentication. Both the router and the screenshot executor use it for requests to `EXECUTOR_BASE_URL` in line and tools modes. Leave it unset for servers without authentication. ASR, realtime and the Anthropic SDK use separate connections.
 * `VISION_MODEL`: the screenshot executor. A `claude-*` name uses the Anthropic API (`ANTHROPIC_API_KEY`); anything else
   goes to `EXECUTOR_BASE_URL`. Defaults to `EXECUTOR_MODEL`.

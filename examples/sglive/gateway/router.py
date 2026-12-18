@@ -167,11 +167,11 @@ async def route_request(
     session = "\n".join(log) or "(nothing yet)"
     body = {
         "model": model,
-        "temperature": 0,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": ROUTER_TOOLS,
         "tool_choice": "auto",
+        **({} if model.startswith("claude-") else {"temperature": 0}),
         "messages": [
             {
                 "role": "system",
