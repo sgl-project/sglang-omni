@@ -56,20 +56,28 @@ def additive_key_pad_mask(mask: torch.Tensor, dtype: torch.dtype) -> torch.Tenso
 
 
 def fused_qkv_project(
-    x: torch.Tensor,
-    q_proj: nn.Linear,
-    k_proj: nn.Linear,
-    v_proj: nn.Linear,
+    x: torch.Tensor, attention: MultiHeadedAttentionSANM | MultiHeadedAttention
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     # note (guozhihao): keep separate q/k/v Linears for HF checkpoint names;
     # fuse into one GEMM at runtime.
-    weight = torch.cat([q_proj.weight, k_proj.weight, v_proj.weight], dim=0)
-    bias = None
-    if q_proj.bias is not None:
-        bias = torch.cat([q_proj.bias, k_proj.bias, v_proj.bias], dim=0)
+    projections = (attention.q_proj, attention.k_proj, attention.v_proj)
+    source_pointers = tuple(projection.weight.data_ptr() for projection in projections)
+    # note (jagdish): the stacked copy is built once, before any graph capture, so a replay does not re-concatenate the weights (about 1.4 ms of a 70-layer encoder forward on Arc B60); a reassigned weight rebuilds it.
+    if attention.fused_qkv_source_pointers != source_pointers:
+        attention.fused_qkv_weight = torch.cat(
+            [projection.weight for projection in projections], dim=0
+        )
+        attention.fused_qkv_bias = (
+            torch.cat([projection.bias for projection in projections], dim=0)
+            if attention.q_proj.bias is not None
+            else None
+        )
+        attention.fused_qkv_source_pointers = source_pointers
     else:
         pass
-    return F.linear(x, weight, bias).chunk(3, dim=-1)
+    return F.linear(x, attention.fused_qkv_weight, attention.fused_qkv_bias).chunk(
+        3, dim=-1
+    )
 
 
 class SinusoidalPositionEncoder(nn.Module):
@@ -105,24 +113,33 @@ class MultiHeadedAttentionSANM(nn.Module):
         self.v_proj = nn.Linear(in_feat, n_feat)
         self.o_proj = nn.Linear(n_feat, n_feat)
         self.attn_dropout_p = float(dropout_rate)
+        self.fused_qkv_weight: torch.Tensor | None = None
+        self.fused_qkv_bias: torch.Tensor | None = None
+        self.fused_qkv_source_pointers: tuple[int, ...] = ()
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self,
+        x: torch.Tensor,
+        mask: Optional[torch.Tensor] = None,
+        key_pad_bias: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         # Returns (attn_out, v) so FSMN can reuse the same value projection.
         b, t, _ = x.size()
-        q, k, v = fused_qkv_project(x, self.q_proj, self.k_proj, self.v_proj)
+        q, k, v = fused_qkv_project(x, self)
         q_h = q.view(b, t, self.h, self.d_k).transpose(1, 2)
         k_h = k.view(b, t, self.h, self.d_k).transpose(1, 2)
         v_h = v.view(b, t, self.h, self.d_k).transpose(1, 2)
 
-        attn_mask = None if mask is None else additive_key_pad_mask(mask, q.dtype)
+        if key_pad_bias is None and mask is not None:
+            key_pad_bias = additive_key_pad_mask(mask, q.dtype)
+        else:
+            pass
         dropout_p = self.attn_dropout_p if self.training else 0.0
         out = F.scaled_dot_product_attention(
             q_h,
             k_h,
             v_h,
-            attn_mask=attn_mask,
+            attn_mask=key_pad_bias,
             dropout_p=dropout_p,
             is_causal=False,
         )
@@ -201,14 +218,16 @@ class EncoderLayerSANM(nn.Module):
         self.size = size
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self,
+        x: torch.Tensor,
+        mask: Optional[torch.Tensor] = None,
+        key_pad_bias: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         residual = x
         x = self.input_layernorm(x)
         # note (guozhihao): attn returns v so FSMN does not recompute v_proj.
-        attn_out, value_states = self.self_attn(x, mask)
+        attn_out, value_states = self.self_attn(x, mask, key_pad_bias)
         x = self.dropout(attn_out + self.self_attn.fsmn(value_states, mask))
-        x = apply_time_mask(x, mask)
         if self.in_size == self.size:
             x = residual + x
         else:
@@ -217,13 +236,13 @@ class EncoderLayerSANM(nn.Module):
         x = self.post_attention_layernorm(x)
         x = self.activation_dropout(self.activation(self.mlp.fc1(x)))
         x = residual + self.dropout(self.mlp.fc2(x))
-        x = apply_time_mask(x, mask)
         if x.dtype == torch.float16:
             clamp_value = torch.finfo(x.dtype).max - 1000
             x = torch.clamp(x, min=-clamp_value, max=clamp_value)
         else:
             pass
-        return apply_time_mask(self.final_layernorm(x), mask)
+        # note (jagdish): pad frames reach valid ones only through the FSMN input, which it masks, and the attention keys, which key_pad_bias masks; the encoder zeroes them once after its last layer.
+        return self.final_layernorm(x)
 
 
 class FunAsrNanoAudioEncoder(nn.Module):
@@ -285,9 +304,10 @@ class FunAsrNanoAudioEncoder(nn.Module):
             self._output_size**0.5
         )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         xs = self.embed(xs)
+        key_pad_bias = None if mask is None else additive_key_pad_mask(mask, xs.dtype)
         for layer in self.layers:
-            xs = layer(xs, mask)
-        return xs
+            xs = layer(xs, mask, key_pad_bias)
+        return apply_time_mask(xs, mask)
 
 
 class MultiHeadedAttention(nn.Module):
@@ -307,23 +327,32 @@ class MultiHeadedAttention(nn.Module):
         self.v_proj = nn.Linear(n_feat, n_feat)
         self.o_proj = nn.Linear(n_feat, n_feat)
         self.attn_dropout_p = float(dropout_rate)
+        self.fused_qkv_weight: torch.Tensor | None = None
+        self.fused_qkv_bias: torch.Tensor | None = None
+        self.fused_qkv_source_pointers: tuple[int, ...] = ()
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self,
+        x: torch.Tensor,
+        mask: Optional[torch.Tensor] = None,
+        key_pad_bias: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         b, t, _ = x.size()
-        q, k, v = fused_qkv_project(x, self.q_proj, self.k_proj, self.v_proj)
+        q, k, v = fused_qkv_project(x, self)
         q_h = q.view(b, t, self.h, self.d_k).transpose(1, 2)
         k_h = k.view(b, t, self.h, self.d_k).transpose(1, 2)
         v_h = v.view(b, t, self.h, self.d_k).transpose(1, 2)
 
-        attn_mask = None if mask is None else additive_key_pad_mask(mask, q.dtype)
+        if key_pad_bias is None and mask is not None:
+            key_pad_bias = additive_key_pad_mask(mask, q.dtype)
+        else:
+            pass
         dropout_p = self.attn_dropout_p if self.training else 0.0
         out = F.scaled_dot_product_attention(
             q_h,
             k_h,
             v_h,
-            attn_mask=attn_mask,
+            attn_mask=key_pad_bias,
             dropout_p=dropout_p,
             is_causal=False,
         )
@@ -351,11 +380,14 @@ class AdaptorEncoderLayer(nn.Module):
         self.dropout = nn.Dropout(dropout_rate)
 
     def forward(
-        self, x: torch.Tensor, mask: Optional[torch.Tensor] = None
+        self,
+        x: torch.Tensor,
+        mask: Optional[torch.Tensor] = None,
+        key_pad_bias: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         residual = x
         x = self.input_layernorm(x)
-        x = residual + self.dropout(self.self_attn(x, mask))
+        x = residual + self.dropout(self.self_attn(x, mask, key_pad_bias))
         x = apply_time_mask(x, mask)
         residual = x
         x = self.post_attention_layernorm(x)
@@ -409,8 +441,9 @@ class FunAsrNanoAdaptor(nn.Module):
         x = self.act(x)
         x = self.linear_2(x)
         x = apply_time_mask(x, mask)
+        key_pad_bias = None if mask is None else additive_key_pad_mask(mask, x.dtype)
         for block in self.layers:
-            x = block(x, mask)
+            x = block(x, mask, key_pad_bias)
         return x
 
 

@@ -206,6 +206,23 @@ def test_sanm_fused_qkv_matches_separate_projections() -> None:
     assert q_ref.shape == k_ref.shape == v_ref.shape
 
 
+def test_sanm_fused_qkv_weight_is_stacked_once_and_follows_reassignment() -> None:
+    torch.manual_seed(6)
+    attn = MultiHeadedAttentionSANM(n_head=2, in_feat=8, n_feat=8, dropout_rate=0.0)
+    attn.eval()
+    x = torch.randn(1, 5, 8)
+    with torch.no_grad():
+        attn(x)
+        stacked = attn.fused_qkv_weight
+        attn(x)
+        assert attn.fused_qkv_weight is stacked
+
+        attn.v_proj.weight = nn.Parameter(torch.randn_like(attn.v_proj.weight))
+        _, v = attn(x)
+    assert attn.fused_qkv_weight is not stacked
+    assert torch.allclose(v, attn.v_proj(x), atol=1e-5, rtol=1e-5)
+
+
 def test_encoder_layer_runs_attention_once() -> None:
     torch.manual_seed(5)
     layer = FunAsrNanoAudioEncoder(
@@ -224,9 +241,9 @@ def test_encoder_layer_runs_attention_once() -> None:
     calls = {"attn": 0}
     original = layer.self_attn.forward
 
-    def counting_attn(x, mask=None):
+    def counting_attn(x, mask=None, key_pad_bias=None):
         calls["attn"] += 1
-        return original(x, mask)
+        return original(x, mask, key_pad_bias)
 
     layer.self_attn.forward = counting_attn  # type: ignore[method-assign]
     with torch.no_grad():
