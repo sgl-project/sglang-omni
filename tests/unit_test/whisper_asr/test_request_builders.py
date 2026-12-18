@@ -817,7 +817,12 @@ def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
             assert data.alignment_encoder_states is encoder
             assert isinstance(adapted, DeferredResult)
             align.assert_not_called()
-            assert adapted.prepare() is align.return_value.finish
+            assert (
+                adapted.buffer_bytes == 5 * ENCODER_TOKEN_COUNT * torch.float32.itemsize
+            )
+            prepared = adapted.prepare()
+            assert prepared.finish is align.return_value.finish
+            assert prepared.discard is align.return_value.wait_for_copy
             result = align.call_args.kwargs["result"].data["n_best"]
             assert all("words" not in entry for entry in result)
             assert [entry["score"] for entry in result] == [-0.2, -0.5]

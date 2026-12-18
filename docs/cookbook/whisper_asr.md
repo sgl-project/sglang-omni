@@ -318,7 +318,7 @@ Add `-F return_word_timestamps=true` to the beam request above to get a `words` 
 
 Use `beam_width` from 2 to 16 and `response_format=json` or `verbose_json` on `/v1/audio/transcriptions`. This option needs the `openai-whisper` package, the pre-LM encoder and a checkpoint with `alignment_heads`. If your CPU or NPU installation omits `openai-whisper`, install it before requesting word timestamps. The alignment head indices must refer to existing decoder layers and attention heads.
 
-After beam search finishes, Whisper reuses the encoded audio and runs an extra decoder pass over the final hypotheses. A separate worker waits for the CUDA copy and aligns each hypothesis using dynamic time warping. This adds latency and memory use. A replica can hold up to `max_running_requests` pending alignments, including the one in progress. If those slots are full, the replica returns a queue-full error for the new alignment. Ordinary transcriptions skip this work and omit `words`.
+After beam search finishes, Whisper reuses the encoded audio and runs an extra decoder pass over the final hypotheses. A separate worker waits for the CUDA copy and aligns each hypothesis using dynamic time warping. This adds latency and memory use. A replica reserves up to 128 MiB for outstanding alignment cost matrices across at most `max_running_requests` requests. It estimates each matrix using the full encoder length and one FP32 row per generated token plus a final boundary. If either limit would be exceeded, the replica returns HTTP 503 before the extra decoder pass. Cancelling a queued request keeps its reservation until the copy completes. Ordinary transcriptions skip this work and omit `words`.
 
 ## No-Speech and Language Probabilities
 

@@ -40,6 +40,7 @@ from sglang_omni.scheduling.types import (
     BeamSearchSettings,
     DeferredResult,
     DiversityMode,
+    PreparedResult,
 )
 
 _WHISPER_SAMPLE_RATE = 16000
@@ -218,9 +219,7 @@ def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
         )
 
 
-WordAligner = Callable[
-    [WhisperASRRequestData, StagePayload], Callable[[], StagePayload]
-]
+WordAligner = Callable[[WhisperASRRequestData, StagePayload], PreparedResult]
 
 
 def make_whisper_scheduler_adapters(
@@ -647,7 +646,14 @@ def make_whisper_scheduler_adapters(
 
         if data.alignment_encoder_states is not None and n_best is not None:
             assert word_aligner is not None
-            return DeferredResult(prepare=partial(word_aligner, data, result))
+            # note (zhumengzhiren): At most one FP32 cost row per generated token plus a final boundary. Reserve the full encoder length before cropping.
+            rows = sum(len(entry["token_ids"]) + 1 for entry in n_best)
+            return DeferredResult(
+                prepare=partial(word_aligner, data, result),
+                buffer_bytes=rows
+                * data.alignment_encoder_states.shape[0]
+                * torch.float32.itemsize,
+            )
         else:
             return result
 
