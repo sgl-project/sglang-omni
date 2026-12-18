@@ -29,6 +29,7 @@ from sglang_omni.serve.realtime.constants import (
     CLOSE_REASON_INTERNAL,
     CLOSE_REASON_OUTPUT_BUDGET_EXHAUSTED,
     CLOSE_REASON_SESSION_UPDATE_TIMEOUT,
+    G711_AUDIO_FORMATS,
 )
 from sglang_omni.serve.realtime.control import (
     Accepted,
@@ -261,6 +262,19 @@ class SessionRuntime:
             candidate, granted = await asyncio.to_thread(
                 self.negotiation.negotiate, self.config, self.state, patch
             )
+            # note (Cole): WebSocket codecs are converted at the transport boundary; adapters still exchange PCM.
+            adapter_config = copy.deepcopy(candidate)
+            for direction, pcm_sample_rate_hz in (
+                ("input", self.capabilities.input_sample_rate_hz),
+                ("output", self.capabilities.output_sample_rate_hz),
+            ):
+                adapter_audio = adapter_config["audio"][direction]
+                if adapter_audio["format"]["type"] in G711_AUDIO_FORMATS:
+                    adapter_audio["format"] = dict(
+                        type="audio/pcm", rate=pcm_sample_rate_hz
+                    )
+                else:
+                    pass
             is_opening = self.state == "CREATED"
             if is_opening:
                 input_channels = candidate["audio"]["input"]["format"].get(
@@ -272,7 +286,7 @@ class SessionRuntime:
                 adapter.set_limits(self.limits)
                 self.is_admitting = True
                 try:
-                    is_open = await self.open_adapter(adapter, candidate, event_id)
+                    is_open = await self.open_adapter(adapter, adapter_config, event_id)
                 except asyncio.CancelledError:
                     self.abandon_admission(
                         adapter, "session admission cancelled", event_id
@@ -295,7 +309,9 @@ class SessionRuntime:
                 self.pump_task = asyncio.create_task(self.pump())
             else:
                 assert self.adapter is not None
-                await self.adapter.update_at_input(candidate, self.accepted_samples)
+                await self.adapter.update_at_input(
+                    adapter_config, self.accepted_samples
+                )
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {
