@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import queue
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -71,6 +75,20 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.device import resolve_concrete_device
+
+logger = logging.getLogger(__name__)
+
+# note (XXXXRT666): each copy busies one CPU at the lowest scheduling class and exits within 0.1 s of losing its stage process, so a crash leaves no busy loop behind.
+IDLE_SPIN_PROGRAM = """
+import os, sys, time
+cpu, stage_pid = int(sys.argv[1]), int(sys.argv[2])
+os.sched_setaffinity(0, {cpu})
+os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+while os.getppid() == stage_pid:
+    deadline = time.monotonic() + 0.1
+    while time.monotonic() < deadline:
+        pass
+"""
 
 
 def load_sovits_config(checkpoint_directory: Path) -> SoVITSConfig | SoVITSV5Config:
@@ -220,10 +238,34 @@ def create_tts_engine_executor(
     async_decode: bool,
     compile_sampler: bool,
     sampler_cuda_graph: bool,
+    keep_cpus_awake: bool,
     prefix_rows: int | None = 0,
     server_args_overrides: dict[str, object] | None = None,
 ) -> OmniScheduler[GPTSoVITSRequestData]:
     """The text-to-semantic engine on SGLang."""
+    if keep_cpus_awake and not sys.platform.startswith("linux"):
+        raise ValueError("keep_cpus_awake needs Linux SCHED_IDLE")
+    elif keep_cpus_awake:
+        cpu_ids = sorted(os.sched_getaffinity(0))
+        for cpu_id in cpu_ids:
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    IDLE_SPIN_PROGRAM,
+                    str(cpu_id),
+                    str(os.getpid()),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        logger.info(
+            f"Keeping CPUs {cpu_ids} out of idle states with SCHED_IDLE spin processes"
+        )
+    else:
+        pass
     checkpoint_directory = resolve_checkpoint(model_path)
     scheduler = GPTSoVITSEngineBuilder(
         context_length=context_length,

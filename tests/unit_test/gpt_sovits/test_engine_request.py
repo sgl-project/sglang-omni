@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from queue import Queue
@@ -29,7 +32,7 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from torch import nn
 
 from sglang_omni.config.schema import EngineArgs
-from sglang_omni.models.gpt_sovits import decode_kernels, payload_types
+from sglang_omni.models.gpt_sovits import decode_kernels, payload_types, stages
 from sglang_omni.models.gpt_sovits.config import GPTSoVITSEngineFactoryArgs
 from sglang_omni.models.gpt_sovits.decode_kernels import (
     DECODE_BURST_STEPS,
@@ -1133,3 +1136,21 @@ def test_embed_decode_and_splitk_decode_kernels_match_reference() -> None:
     assert (h1 - ref_h1).abs().max().item() <= 1e-2
     assert (act - ref_act).abs().max().item() <= 2e-2
     assert (h2 - ref_h2).abs().max().item() <= 1e-2
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="SCHED_IDLE is Linux only"
+)
+def test_idle_spin_process_exits_once_its_stage_process_is_gone() -> None:
+    """A spin process whose stage process has gone must stop rather than keep its CPU busy."""
+    spinner = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            stages.IDLE_SPIN_PROGRAM,
+            str(min(os.sched_getaffinity(0))),
+            str(os.getppid()),
+        ]
+    )
+    assert spinner.wait(timeout=30) == 0
