@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 from collections.abc import Mapping
@@ -43,7 +44,9 @@ from sglang_omni.models.whisper_asr.text_streaming import (
 )
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.musa import MUSAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -269,6 +272,38 @@ def test_whisper_config_memory_default_and_overrides_reach_server_args(
         **resolve_stage_factory_args(config.stage_named("asr"), config)
     )
     assert resolved_view(server_args).mem_fraction_static == expected_memory_fraction
+
+
+@pytest.mark.parametrize(
+    "platform_type,explicit,expected",
+    [
+        (CUDAOmniPlatform, None, True),
+        (CUDAOmniPlatform, False, False),
+        (NPUOmniPlatform, None, False),
+        (ROCMOmniPlatform, None, False),
+        (MUSAOmniPlatform, None, False),
+    ],
+)
+def test_whisper_dense_prefill_defaults_on_for_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+    explicit: bool | None,
+    expected: bool,
+) -> None:
+    """CUDA serves the dense prefill graph by default, and an explicit setting still wins."""
+    monkeypatch.setattr(whisper_asr_config, "current_platform", platform_type())
+    config = WhisperASRPipelineConfig(model_path="openai/whisper-large-v3")
+    if explicit is not None:
+        config.stage_named("asr").factory.enable_dense_prefill_cuda_graph = explicit
+    else:
+        pass
+    args = resolve_stage_factory_args(config.stage_named("asr"), config)
+    factory_default = (
+        inspect.signature(whisper_asr_stages.create_sglang_whisper_asr_executor)
+        .parameters["enable_dense_prefill_cuda_graph"]
+        .default
+    )
+    assert args.get("enable_dense_prefill_cuda_graph", factory_default) is expected
 
 
 def test_whisper_breakable_prefill_graph_policy() -> None:
