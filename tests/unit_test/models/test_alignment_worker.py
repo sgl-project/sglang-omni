@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The forced-alignment worker's request contract; it runs where the worker's `qwen-asr` package is installed."""
+"""The forced-alignment worker's request contract; it runs where the worker's qwen-asr package is installed."""
 
 import base64
 from collections.abc import Iterator

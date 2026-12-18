@@ -243,9 +243,9 @@ class ThinkerModelRunner(ModelRunner):
         prefix: int,
         length: int,
     ) -> tuple[torch.Tensor, int, int]:
-        """Plan the embed slice for positions in ``[prefix, prefix + length)``.
+        """Plan the embed slice for positions in [prefix, prefix + length).
 
-        The caller owns cursor advancement; this helper never mutates ``consumed``.
+        The caller owns cursor advancement; this helper never mutates consumed.
         """
         in_chunk = (positions >= prefix) & (positions < prefix + length)
         relative_positions = positions[in_chunk] - prefix

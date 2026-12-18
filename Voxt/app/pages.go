@@ -144,7 +144,8 @@ func (a *app) tryCard(c *uiContext, options tryOpts) {
 func (a *app) recordFeatureKeys(row *keyRow, event uiInputEvent, save func(string)) {
 	keys, ok := pressedKeys(event)
 	row.unknown = !ok
-	if ok {
+	row.refused = false
+	if ok && !refuseKeys(row, keys) {
 		row.text, row.edited = keys, false
 		save(keys)
 	}
@@ -160,6 +161,7 @@ func (a *app) meetingSettingsDialog(c *uiContext) {
 		a.featureShortcuts(c, hotkey.Meeting)
 		meetingASRSettings(c, state, a)
 		meetingLLMSettings(c, state, a)
+		meetingLiveSpeakerSettings(c, state, a)
 		meetingCorrectionStyleSettings(c, state, a, a.meetingUI)
 		meetingConsent(c)
 	}, func() {

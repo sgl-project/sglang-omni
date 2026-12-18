@@ -299,6 +299,36 @@ test("a turn-based reply plays untrimmed at 1.0x and its unplayed tail is droppe
   assert.ok(statuses.length > 0 && statuses.every((status) => status.rate === 1 && status.droppedMs === 0));
 });
 
+test("speech still queued when a native reply ends on a pause plays on in the next reply", async () => {
+  const speechSample = 0x2020 / 32768;
+  for (const reason of ["pause", "stop"]) {
+    const app = createApp();
+    await app.connect();
+    const socket = app.sockets[0];
+    socket.open();
+    grant(socket, 400);
+    await app.settled();
+    const node = app.nodes[0];
+    node.render(240);
+    // note (Haoling Pu): Haru ends a reply after 2 s of quiet output, so 0.3 s of speech is still queued at the rollover when playback is 2.3 s behind, under the catch-up skip.
+    socket.receive({ type: "response.created", response: { id: "spoken" } });
+    socket.receive({ type: "response.output_audio.delta", response_id: "spoken", delta: Buffer.alloc(14400, 32).toString("base64") });
+    socket.receive({ type: "response.output_audio.delta", response_id: "spoken", delta: Buffer.alloc(96000).toString("base64") });
+    socket.receive({ type: "response.done", response: { id: "spoken", status: "completed", status_details: { reason } } });
+    socket.receive({ type: "response.created", response: { id: "next" } });
+    await app.settled();
+    const speechPlayed = node.render(24000).filter((sample) => sample > speechSample / 2).length;
+    const droppedMs = app.session.trace.findLast((row) => row.event.type === "playback.status").event.droppedMs;
+    if (reason === "pause") {
+      assert.ok(speechPlayed > 6000, `${speechPlayed} samples of speech played`);
+      assert.equal(droppedMs, 0);
+    } else {
+      assert.equal(speechPlayed, 0);
+      assert.ok(droppedMs > 1500);
+    }
+  }
+});
+
 test("audio waits for a replacement node to be configured and old node status is ignored", async () => {
   const moduleReady = Promise.withResolvers();
   const moduleLoading = Promise.withResolvers();

@@ -211,7 +211,7 @@ jobs:
                 reason = "mode=pr(shadow): gate observed";
               } else if (clean) {
                 approved = "true";
-                reason = "mode=commit: ci-approved + commit gate passed";
+                reason = "mode=commit: approved-to-run-ci + commit gate passed";
               } else {
                 approved = "false";
                 reason = `mode=commit: commit gate blocked; requires /approve-ci ${headSha} --force`;

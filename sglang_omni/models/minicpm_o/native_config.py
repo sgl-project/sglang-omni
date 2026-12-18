@@ -131,11 +131,20 @@ class MiniCPMODuplexSpeech(BaseModel):
     enable_dit_torch_compile: bool = False
     enable_hift_torch_compile: bool = False
     n_timesteps: int = Field(default=5, ge=1)
+    enable_fused_qkv: bool = False
     enable_chunk_cuda_graph: bool = True
     "Replay the flow's chunk loop from CUDA graphs captured at startup; false decodes every chunk eagerly."
+    enable_chunk_npu_graph: bool = False
+    "Replay FP32 flow chunks on Ascend from graphs captured at startup."
+    chunk_npu_graph_max_streams: int = Field(default=1, ge=1, le=4)
+    "Maximum streams per captured Ascend Flow graph. Wider batches run eagerly."
     # note (Junnan Li): Units that wait for another session's unit wait at most half the forward that unit would otherwise run alone.
     gather_window_ms: float = Field(default=FORWARD_FLOOR_MS / 2, ge=0)
     "How long an idle speech stage waits for other sessions' units to decode them together; 0 decodes what is ready."
+    stream_decode_chunks: bool = False
+    """Deliver playable PCM before the final decode round of a speech unit."""
+    deliver_partial_audio: bool = False
+    """Publish audio to realtime clients before an input unit finishes."""
 
 
 DEFAULT_SPEECH_SETTINGS = MiniCPMODuplexSpeech()
@@ -212,8 +221,14 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                     self.speech.enable_hift_torch_compile
                 )
                 kwargs["n_timesteps"] = self.speech.n_timesteps
+                kwargs["enable_fused_qkv"] = self.speech.enable_fused_qkv
                 kwargs["enable_chunk_cuda_graph"] = self.speech.enable_chunk_cuda_graph
+                kwargs["enable_chunk_npu_graph"] = self.speech.enable_chunk_npu_graph
+                kwargs["chunk_npu_graph_max_streams"] = (
+                    self.speech.chunk_npu_graph_max_streams
+                )
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
+                kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
             else:
                 pass
             return kwargs

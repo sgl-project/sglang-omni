@@ -217,6 +217,41 @@ func TestMeetingDetailFollowsRecording(t *testing.T) {
 	if !has(tt, "second line") || !has(tt, "第一行") {
 		t.Fatalf("the details did not follow the meeting: %q", firstTexts(tt))
 	}
+	// The detail can already be open when a preview becomes a confirmed voice.
+	first.Speaker = "~5"
+	snap.Segments = []meeting.Segment{first, snap.Segments[1]}
+	a.meetingChanged(snap)
+	if len(a.mv.detailView.Voices) != 0 || a.mv.detail.segments[0].Speaker != "" {
+		t.Fatal("offered an unconfirmed preview for naming or export")
+	}
+	first.Speaker = "s5"
+	snap.Segments = []meeting.Segment{first, snap.Segments[1]}
+	a.meetingChanged(snap)
+	if firstRow.SpeakerID != "s5" || firstRow.Speaker != "Speaker 5" || firstRow.Translation != "第一行" ||
+		storeSegmentsToExport(a.mv.detail.segments)[0].Speaker != "s5" || len(a.mv.detailView.Voices) != 1 {
+		t.Errorf("confirmation missed: row %+v, voices %+v", firstRow, a.mv.detailView.Voices)
+	}
+	snap.Segments = append(snap.Segments, meeting.Segment{
+		ID: "s2", StoreIdx: 2, Source: meeting.SourceSystem, Speaker: "s2", Text: "third line", Translation: "第三行", Final: true,
+	})
+	a.meetingChanged(snap)
+	if voices := a.mv.detailView.Voices; len(voices) != 2 || voices[0].ID != "s2" || voices[1].ID != "s5" {
+		t.Errorf("newly arrived voice missing from rename list: %+v", voices)
+	}
+	// The snapshot can arrive before SQLite returns the rows for an open detail.
+	a.openMeetingDetail("live")
+	for i := 0; i < 50 && a.mv.detail.loading; i++ {
+		frames(tt)
+	}
+	if view := a.mv.detailView; view == nil || len(view.Voices) != 2 || len(view.Segments) != 3 ||
+		view.Segments[0].Translation != "第一行" || view.Segments[2].Translation != "第三行" {
+		t.Fatal("reopening before the store catches up lost confirmed voices or translation")
+	}
+	snap.Speakers = map[string]string{"s5": "Pat"}
+	a.meetingChanged(snap)
+	if got := a.mv.detailView.Segments[0].Speaker; got != "Pat" {
+		t.Errorf("confirmed name did not reach the open detail: %q", got)
+	}
 	// It ends: the final pass rewrote the lines and the manager lets the
 	// meeting go; then the correction and summary land.
 	if err := repo.AppendSegments(ctx, rec.Seq, []store.MeetingSegment{{Idx: 5, Source: store.SegmentMic, StartMS: 4000, EndMS: 5000, Text: "final pass line", Final: true}}); err != nil {
