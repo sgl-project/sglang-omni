@@ -1,14 +1,140 @@
-.github @FrankLeeeee
-/docker @FrankLeeeee
-/examples @FrankLeeeee @sleepcoo
-/sglang_omni/config @FrankLeeeee
-/sglang_omni/engines @shuaills @ocss884 @FlamingoPg @sleepcoo
-/sglang_omni/executors @shuaills @ocss884 @FlamingoPg @sleepcoo
-/sglang_omni/frontends @FrankLeeeee @shuaills
-/sglang_omni/client @shuaills
-/sglang_omni/models @FlamingoPg @shuaills @ocss884
-/sglang_omni/pipeline @FrankLeeeee @shuaills
-/sglang_omni/proto @FrankLeeeee
-/sglang_omni/relay @sleepcoo
-/sglang_omni/serve @shuaills
-/sglang_omni_mlx @XXXXRT666
+# Later matches replace earlier ones. Keep each owner list on one line.
+
+# Repository metadata
+/.editorconfig @FrankLeeeee
+/.isort.cfg @FrankLeeeee
+/.gitignore @zhaochenyang20
+/CITATION.cff @luojiaxuan
+/LICENSE @zhaochenyang20
+/.claude/ @zhaochenyang20
+/AGENTS.md @zhaochenyang20
+/CLAUDE.md @zhaochenyang20
+/MAINTAINERS.md @zhaochenyang20 @FrankLeeeee
+
+# CI and build tooling
+/.github/ @0xtoward @fengxiaohu
+/.github/CODEOWNERS @zhaochenyang20 @FrankLeeeee
+/.github/CI_PERMISSIONS.json @zhaochenyang20 @0xtoward
+/.github/workflows/voxt* @cosekii @XXXXRT666
+/.github/workflows/voxt-release.yaml @cosekii @yxs
+/.github/workflows/mac-* @XXXXRT666 @cosekii
+/.github/workflows/rust-router.yml @Ratish1 @stephenkgli
+/.pre-commit-config.yaml @stevejake007 @fengxiaohu
+/pyproject*.toml @Ratish1
+/.dockerignore @Ratish1
+/docker/ @Ratish1
+/install.sh @Ratish1
+/scripts/ @Ratish1
+/scripts/ci/ @0xtoward @Ratish1
+/scripts/docs_review/ @fengxiaohu @stevejake007
+/scripts/review_docs.py @fengxiaohu @stevejake007
+/scripts/check_doc*.py @fengxiaohu @stevejake007
+/scripts/requirements-doc-lint.txt @fengxiaohu @stevejake007
+
+# Documentation and examples
+/docs/ @stevejake007
+/docs/cookbook/ @WilsonZheng0327
+/docs/cookbook/companies/ @lijrjyan
+/docs/cookbook/fun_cosyvoice3.md @charliechenye
+/docs/cookbook/minicpm_o.md @0xtoward
+/docs/cookbook/qwen3_asr.md @0xjeffro
+/docs/cookbook/qwen3_omni* @Ratish1
+/docs/cookbook/qwen3_tts* @luojiaxuan
+/docs/cookbook/whisper_asr.md @zhumengzhiren
+/docs/basic_usage/ @JiaxinD @stephenkgli
+/docs/developer_reference/ci_labels.md @0xtoward @fengxiaohu
+/docs/developer_reference/full_duplex_guide.md @edwingao28
+/docs/developer_reference/mlx* @XXXXRT666
+/README.md @stevejake007
+/CONTRIBUTING.md @zhaochenyang20
+/examples/ @edwingao28
+/playground/ @lijrjyan @edwingao28
+
+# Benchmarks
+/benchmarks/ @luojiaxuan
+/benchmarks/tasks/ @db-ol @WilsonZheng0327
+/benchmarks/duplex/ @luojiaxuan @0xjeffro
+
+# Runtime
+/sglang_omni/ @Ratish1
+/sglang_omni/audio/ @edwingao28
+/sglang_omni/client/ @charliechenye @zhumengzhiren
+/sglang_omni/comm/ @JingwenGu0829 @zhaochenyang20
+/sglang_omni/config/ @FrankLeeeee @MayDomine
+/sglang_omni/model_runner/ @Ratish1 @WilsonZheng0327
+/sglang_omni/mps/ @JiaxinD @zhumengzhiren
+/sglang_omni/native_generation/ @rwang5203
+/sglang_omni/pipeline/ @rwang5203 @JingwenGu0829
+/sglang_omni/proto/ @charliechenye @lijrjyan
+/sglang_omni/relay/ @JingwenGu0829 @zhaochenyang20
+/sglang_omni/scheduling/ @AkazaAkane @luojiaxuan
+/sglang_omni/serve/ @rwang5203 @lijrjyan
+/sglang_omni/speculative/ @WilsonZheng0327 @0xtoward
+/sglang_omni_router/ @Ratish1 @stephenkgli
+/sglang_omni_mlx/ @XXXXRT666 @JiaxinD
+
+# Models
+/sglang_omni/models/ @AkazaAkane
+/sglang_omni/models/cosmos3/ @rwang5203
+/sglang_omni/models/dots_tts/ @0xtoward @Hayden727
+/sglang_omni/models/fishaudio_s2_pro/ @SandyLuXY @luojiaxuan
+/sglang_omni/models/fun_asr/ @WilsonZheng0327 @SandyLuXY
+/sglang_omni/models/fun_cosyvoice3/ @Ratish1 @charliechenye
+/sglang_omni/models/higgs_tts/ @JiaxinD @Hayden727
+/sglang_omni/models/minicpm_o/ @0xtoward @MayDomine
+/sglang_omni/models/ming_omni/ @edwingao28 @AkazaAkane
+/sglang_omni/models/moss_transcribe_diarize/ @WilsonZheng0327 @Ccyest
+/sglang_omni/models/moss_tts*/ @JiaxinD @Ccyest
+/sglang_omni/models/nemotron_voicechat/ @lijrjyan
+/sglang_omni/models/qwen3_asr/ @0xjeffro @SandyLuXY
+/sglang_omni/models/qwen3_omni/ @Ratish1 @edwingao28
+/sglang_omni/models/qwen3_tts/ @Ratish1 @luojiaxuan
+/sglang_omni/models/streaming_cascade/ @edwingao28 @luojiaxuan
+/sglang_omni/models/voxtral_tts/ @luojiaxuan @JiaxinD
+/sglang_omni/models/whisper_asr/ @zhumengzhiren @WilsonZheng0327
+
+# Voxt
+/Voxt/ @cosekii @XXXXRT666
+/Voxt/internal/transfer/ @fcranzhou @cosekii
+/Voxt/app/settings_transfer* @fcranzhou @cosekii
+
+# Tests
+/tests/ @JiaxinD
+/tests/README.md @zhaochenyang20
+/tests/test_ci/ @edwingao28 @JiaxinD
+/tests/test_model/ @zhaochenyang20 @Ratish1
+/tests/unit_test/ @AkazaAkane
+/tests/unit_test/benchmarks/ @luojiaxuan @0xjeffro
+/tests/unit_test/ci/ @0xtoward @fengxiaohu
+/tests/unit_test/client/ @charliechenye @zhumengzhiren
+/tests/unit_test/config/ @FrankLeeeee @MayDomine
+/tests/unit_test/cosmos3/ @rwang5203
+/tests/unit_test/dots_tts/ @0xtoward @Hayden727
+/tests/unit_test/fishaudio_s2_pro/ @SandyLuXY @luojiaxuan
+/tests/unit_test/fun_asr/ @WilsonZheng0327 @SandyLuXY
+/tests/unit_test/fun_cosyvoice3/ @Ratish1 @charliechenye
+/tests/unit_test/higgs_tts/ @JiaxinD @Hayden727
+/tests/unit_test/ming_omni/ @edwingao28 @AkazaAkane
+/tests/unit_test/minicpm_o/ @0xtoward @MayDomine
+/tests/unit_test/model_runner/ @Ratish1 @WilsonZheng0327
+/tests/unit_test/moss_transcribe_diarize/ @WilsonZheng0327 @Ccyest
+/tests/unit_test/moss_tts*/ @JiaxinD @Ccyest
+/tests/unit_test/mps/ @JiaxinD @zhumengzhiren
+/tests/unit_test/native_generation/ @rwang5203
+/tests/unit_test/nemotron_voicechat/ @lijrjyan
+/tests/unit_test/pipeline/ @rwang5203 @JingwenGu0829
+/tests/unit_test/platforms/ @Ratish1
+/tests/unit_test/playground/ @lijrjyan @edwingao28
+/tests/unit_test/preprocessing/ @Ratish1
+/tests/unit_test/qwen3_asr/ @0xjeffro @SandyLuXY
+/tests/unit_test/qwen3_omni/ @Ratish1 @edwingao28
+/tests/unit_test/qwen3_tts/ @Ratish1 @luojiaxuan
+/tests/unit_test/relay/ @JingwenGu0829 @zhaochenyang20
+/tests/unit_test/scheduling/ @AkazaAkane @luojiaxuan
+/tests/unit_test/scripts/ @fengxiaohu @stevejake007
+/tests/unit_test/serve/ @rwang5203 @lijrjyan
+/tests/unit_test/speculative/ @WilsonZheng0327 @0xtoward
+/tests/unit_test/utils/ @Ratish1
+/tests/unit_test/vendor/ @Ratish1
+/tests/unit_test/voxtral_tts/ @luojiaxuan @JiaxinD
+/tests/unit_test/whisper_asr/ @zhumengzhiren @WilsonZheng0327
