@@ -12,7 +12,7 @@ from PIL import Image
 
 from sglang_omni.models.musetalk.avatar import PreparedAvatar
 from sglang_omni.models.musetalk.model import frame_audio_features, positional_encoding
-from sglang_omni.models.musetalk.renderer import MuseTalkRenderer
+from sglang_omni.models.musetalk.renderer import MuseTalkRenderer, create_scheduler
 from sglang_omni.models.speech_video_common.session import ChunkGeometry
 
 GEOMETRY = ChunkGeometry(
@@ -166,6 +166,9 @@ class StubModel:
     def __init__(self) -> None:
         self.calls: list[tuple[int, int]] = []
 
+    def compile(self) -> None:
+        pass
+
     def audio_prompts(self, speech, first_feature, frames):
         self.calls.append((first_feature, frames))
         return torch.full((frames, 50, 384), float(np.abs(speech).max()))
@@ -205,12 +208,26 @@ def test_the_renderer_draws_a_chunk_of_jpegs_and_fades_a_sessions_first_chunk_in
 
 def test_loop_shares_cached_frames_and_keeps_the_pose_across_speech(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The speech video stage failed to start because the renderer never received the configured idle mode."""
     write_avatar(tmp_path, frames=4)
     model = StubModel()
-    avatar = PreparedAvatar.load(tmp_path, 64)
-    renderer = MuseTalkRenderer(model, avatar, GEOMETRY, idle_mode="loop")
+    monkeypatch.setattr(
+        "sglang_omni.models.musetalk.renderer.MuseTalkModel", lambda device: model
+    )
+    scheduler = create_scheduler(
+        avatar_dir=str(tmp_path),
+        speech_sample_rate_hz=24000,
+        max_output_lead_ms=1000,
+        width=64,
+        height=64,
+        idle_mode="loop",
+    )
+    renderer = scheduler.session_hooks.renderer
     try:
+        avatar = renderer.avatar
+        model.calls.clear()
         original_encode = renderer.encode
         encode_calls: list[Image.Image] = []
 
@@ -218,7 +235,7 @@ def test_loop_shares_cached_frames_and_keeps_the_pose_across_speech(
             encode_calls.append(picture)
             return original_encode(picture)
 
-        renderer.encode = count_encode  # type: ignore[method-assign]
+        monkeypatch.setattr(renderer, "encode", count_encode)
         state = renderer.create_state()
         idle_indices: list[int] = []
         for _ in range(6):

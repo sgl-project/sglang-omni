@@ -187,7 +187,7 @@ def create_scheduler(
     avatar = PreparedAvatar.load(avatar_dir, width)
     model = MuseTalkModel(torch.device(resolve_device_spec(None, gpu_id)))
     model.compile()
-    renderer = MuseTalkRenderer(model, avatar, geometry)
+    renderer = MuseTalkRenderer(model, avatar, geometry, idle_mode=idle_mode)
     rng = np.random.default_rng(0)
     state = renderer.create_state()
     for index in range(WARMUP_CHUNKS):
