@@ -32,8 +32,8 @@ from sglang_omni.platforms import current_platform
 
 logger = logging.getLogger(__name__)
 
-# note (AnuSajikumar6264): oneDNN builds each tower convolution once per batch size,
-# about 0.2 s for every new clip length. Fixed chunk batches leave few enough to warm.
+# oneDNN builds each tower convolution once per batch size, about 0.2 s for every
+# new clip length. Fixed chunk batches leave few enough to warm.
 XPU_CONV_CHUNK_BATCH = 16
 
 ECHO_2B_METADATA_SHA256 = (
@@ -187,9 +187,9 @@ class IndexFrontend(nn.Module):
     def warm_conv_chunk_batches(self) -> None:
         tower = self.encoder.audio_tower
         start = time.perf_counter()
-        for chunks in range(1, tower.conv_chunksize + 1):
+        for chunk_count in range(1, tower.conv_chunksize + 1):
             self.encode_batch(
-                [torch.zeros(tower.num_mel_bins, chunks * 2 * tower.n_window)]
+                [torch.zeros(tower.num_mel_bins, chunk_count * 2 * tower.n_window)]
             )
         logger.info(
             f"audio convolutions warmed for chunk batches 1 to {tower.conv_chunksize} "

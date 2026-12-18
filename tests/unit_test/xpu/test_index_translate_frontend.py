@@ -6,34 +6,13 @@ from unittest.mock import patch
 
 import pytest
 import torch
-from safetensors.torch import save_file
-from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
-    Qwen3OmniMoeAudioEncoder,
-    Qwen3OmniMoeAudioEncoderConfig,
-)
 
 from sglang_omni.models.index_translate.frontend import (
     XPU_CONV_CHUNK_BATCH,
     IndexFrontend,
 )
 from sglang_omni.models.qwen3_asr.audio_lengths import qwen3_asr_num_audio_tokens
-
-
-def write_audio_package(root: Path) -> Qwen3OmniMoeAudioEncoder:
-    torch.manual_seed(2026)
-    config = Qwen3OmniMoeAudioEncoderConfig(
-        d_model=256,
-        encoder_layers=2,
-        encoder_attention_heads=4,
-        encoder_ffn_dim=512,
-        downsample_hidden_size=16,
-        output_dim=64,
-    )
-    (root / "audio_config.json").write_text(config.to_json_string(use_diff=False))
-    reference = Qwen3OmniMoeAudioEncoder(config).eval()
-    save_file(reference.state_dict(), root / "audio_tower.safetensors")
-    save_file({"proj.weight": torch.eye(64)}, root / "connector.safetensors")
-    return reference
+from tests.unit_test.fixtures.index_translate import write_audio_package
 
 
 def test_frontend_keeps_the_tower_convolution_batch_off_xpu(tmp_path: Path) -> None:
