@@ -657,6 +657,11 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#worker-endpoints">Worker Endpoints</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-and-tp-behavior">Stage and TP Behavior</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#weight-checker">Weight Checker</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cache-administration">Cache Administration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#post-flush-cache"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/flush_cache</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#get-cache-stats"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/cache_stats</span></code></a></li>
+</ul>
+</li>
 </ul>
             </nav>
         </div>
@@ -702,6 +707,8 @@ require <code class="docutils literal notranslate"><span class="pre">Authorizati
 <li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/destroy_weights_update_group</span></code></p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/update_weights_from_distributed</span></code></p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GET|POST</span> <span class="pre">/weights_checker</span></code></p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/flush_cache</span></code></p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/cache_stats</span></code></p></li>
 </ul>
 <p><code class="docutils literal notranslate"><span class="pre">/update_weights_from_disk</span></code> is the primary implemented update path. It pauses
 the target scheduler, optionally aborts active requests, calls the underlying
@@ -743,6 +750,26 @@ pre/post-processing stages.</p>
 name, dtype, shape, and raw bytes, then derives a per-rank checksum from the
 sorted tensor digests. Full-model SHA256 checks block inference on that worker
 until the digest completes.</p>
+</section>
+<section id="cache-administration">
+<h2>Cache Administration<a class="headerlink" href="#cache-administration" title="Link to this heading">#</a></h2>
+<p>The worker API exposes <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/flush_cache</span></code> and <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/cache_stats</span></code> on every app built with <code class="docutils literal notranslate"><span class="pre">create_app(...)</span></code> via <code class="docutils literal notranslate"><span class="pre">register_admin</span></code>.</p>
+<blockquote>
+<div><p><strong>Security recommendation:</strong> Set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_ADMIN_KEY</span></code> (or pass <code class="docutils literal notranslate"><span class="pre">admin_api_key</span></code> to <code class="docutils literal notranslate"><span class="pre">create_app(...)</span></code>) in any shared or production deployment. <code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code> is cheap to call and costly to absorb because it drops cached KV prefixes, encoder outputs, reference prompts, and speaker artifacts across the server. When configured, both endpoints require <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">Bearer</span> <span class="pre">&lt;key&gt;</span></code>.</p>
+</div></blockquote>
+<section id="post-flush-cache">
+<span id="post-flush_cache"></span><h3><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/flush_cache</span></code><a class="headerlink" href="#post-flush-cache" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code> clears the Omni scheduler prefix cache and reusable caches registered with stages or the API server, including uploaded-voice artifacts, between idle runs (such as benchmark iterations). Native engine KV caches such as Cosmos3 Reasoner’s and unregistered model caches such as Nemotron Transcribe’s multimodal embedding cache are outside this interface. A stage reports <code class="docutils literal notranslate"><span class="pre">prefix_cache:</span> <span class="pre">&quot;not_applicable&quot;</span></code> when it does not expose a prefix-cache flush.</p>
+<ul class="simple">
+<li><p><strong>Up-front refusal and single-round commit (<code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">400</span></code>):</strong> The coordinator first rejects the request before messaging stages if it tracks in-flight requests, pending completions, abort tasks, open sessions, session graphs, or busy API-process caches. Otherwise it dispatches one <code class="docutils literal notranslate"><span class="pre">flush_cache</span></code> round without holding an admission gate. Each stage checks its active requests, receive tasks, in-flight aborted scheduler work (including <code class="docutils literal notranslate"><span class="pre">OmniScheduler</span></code> request-build threads, <code class="docutils literal notranslate"><span class="pre">SimpleScheduler</span></code>, and <code class="docutils literal notranslate"><span class="pre">ThreadedSimpleScheduler</span></code>), and cache busy state; a busy stage refuses without clearing its own caches, and the response carries per-stage receipts (<code class="docutils literal notranslate"><span class="pre">prefix_cache</span></code>, <code class="docutils literal notranslate"><span class="pre">cleared_stage_caches</span></code>, <code class="docutils literal notranslate"><span class="pre">busy_stage_caches</span></code>, and <code class="docutils literal notranslate"><span class="pre">cleared_process_caches</span></code> / <code class="docutils literal notranslate"><span class="pre">busy_process_caches</span></code> on cache owners) showing what each stage cleared or skipped. API-process caches are cleared only when all stages succeed. New traffic can refill evicted caches immediately.</p></li>
+<li><p><strong>Deadline enforcement and partial timeout receipts (<code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">504</span></code>):</strong> One monotonic <code class="docutils literal notranslate"><span class="pre">_deadline</span></code> spans the coordinator admin-lock wait and IPC dispatch and is checked when a stage or queued scheduler action picks up the request. On TP stages, ranks agree on expiry and readiness over the TP CPU process group; uniform errors across every rank return <code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">400</span></code> like TP1, while only diverged TP reset outcomes (or an unavailable outcome collective) terminate the worker. Timeouts or expired actions return <code class="docutils literal notranslate"><span class="pre">HTTP</span> <span class="pre">504</span></code> carrying <code class="docutils literal notranslate"><span class="pre">{&quot;detail&quot;:</span> <span class="pre">&lt;AdminResponse&gt;}</span></code> with every stage receipt received before the deadline and timeout rows for missing stages.</p></li>
+<li><p><strong>Busy cache IDs:</strong> Any cache that refuses a clear is reported by its stable registry ID (<code class="docutils literal notranslate"><span class="pre">&lt;name&gt;:&lt;id&gt;</span></code>), matching the keys returned by <code class="docutils literal notranslate"><span class="pre">/cache_stats</span></code>.</p></li>
+</ul>
+</section>
+<section id="get-cache-stats">
+<span id="get-cache_stats"></span><h3><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/cache_stats</span></code><a class="headerlink" href="#get-cache-stats" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">/cache_stats</span></code> returns lifetime counters and current occupancy (<code class="docutils literal notranslate"><span class="pre">entries</span></code>, <code class="docutils literal notranslate"><span class="pre">bytes</span></code>, <code class="docutils literal notranslate"><span class="pre">evictions</span></code>, and wrapper <code class="docutils literal notranslate"><span class="pre">hits</span></code>/<code class="docutils literal notranslate"><span class="pre">misses</span></code>/<code class="docutils literal notranslate"><span class="pre">merged</span></code> where tracked; unavailable counters are <code class="docutils literal notranslate"><span class="pre">null</span></code>) for each stage’s <code class="docutils literal notranslate"><span class="pre">stage_caches</span></code>, each worker process’s shared <code class="docutils literal notranslate"><span class="pre">process_caches</span></code> (reported once by its <code class="docutils literal notranslate"><span class="pre">process_cache_owner</span></code>), and the API server process (<code class="docutils literal notranslate"><span class="pre">stage=&quot;api_server&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">role=&quot;api_server&quot;</span></code>). A null <code class="docutils literal notranslate"><span class="pre">prefix_cache</span></code> means that the stage does not report prefix-cache statistics. Prefix-cache counters (<code class="docutils literal notranslate"><span class="pre">new_tokens</span></code>, <code class="docutils literal notranslate"><span class="pre">cached_tokens</span></code>, <code class="docutils literal notranslate"><span class="pre">cached_share</span></code>) persist across <code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code>; benchmark clients should take deltas around their measurement window.</p>
+</section>
 </section>
 </section>
 
@@ -797,6 +824,11 @@ until the digest completes.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#worker-endpoints">Worker Endpoints</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-and-tp-behavior">Stage and TP Behavior</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#weight-checker">Weight Checker</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cache-administration">Cache Administration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#post-flush-cache"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/flush_cache</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#get-cache-stats"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/cache_stats</span></code></a></li>
+</ul>
+</li>
 </ul>
   </nav></div>
 

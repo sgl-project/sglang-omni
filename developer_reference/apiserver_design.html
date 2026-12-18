@@ -797,6 +797,14 @@
 <td><p>Text-to-speech, raw audio response or raw PCM chunks when <code class="docutils literal notranslate"><span class="pre">stream=true</span></code></p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/flush_cache</span></code></p></td>
+<td><p>Flush stage and API-process caches; see <code class="docutils literal notranslate"><span class="pre">docs/developer_reference/rl_admin_control.md</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">GET</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/cache_stats</span></code></p></td>
+<td><p>Snapshot prefix, stage, and API-process cache statistics; see <code class="docutils literal notranslate"><span class="pre">docs/developer_reference/rl_admin_control.md</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">POST</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">/start_profile</span></code></p></td>
 <td><p>Torch trace + (optional) request-level events. Added by the built-in launcher</p></td>
 </tr>
