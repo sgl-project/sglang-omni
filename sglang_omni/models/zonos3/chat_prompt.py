@@ -455,6 +455,7 @@ class Zonos3ChatPreprocessor:
                 text_top_p=number_parameter(options, "text_top_p", DEFAULT_TEXT_TOP_P),
                 seed=seed,
                 min_new_frames=min_new_frames,
+                guidance_requested=any(scale > 1.0 for scale in scales.values()),
                 guidance=guidance,
                 top_logprobs=int(top_logprobs),
             ),

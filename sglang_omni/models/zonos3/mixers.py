@@ -170,7 +170,7 @@ class Zonos3GatedDeltaNet(nn.Module):
             )
             decay_logits, beta_logits = self.ab_proj(hidden_states).chunk(2, dim=-1)
         # note (zhaochenyang20): the decode convolution and recurrence kernels read the projection's columns by row stride, which dropped 27 copy kernels from each decode step; prefill keeps its packed copies.
-        # note (wilsonzheng0327): verify runs the same convolution update and its recurrence over views of the projection's rows; the strided columns dropped 70 copy kernels, 125 us, from each 8-token Zonos3-Small verify on two H200s with the greedy chat outputs unchanged.
+        # note (wilsonzheng0327): verify runs the same convolution update and its recurrence over views of the projection's rows; the strided columns dropped 70 copy kernels, 125 us, from each 8-token ZONOS3-Small verify on two H200s with the greedy chat outputs unchanged.
         if (
             forward_batch.forward_mode.is_decode()
             or forward_batch.forward_mode.is_target_verify()

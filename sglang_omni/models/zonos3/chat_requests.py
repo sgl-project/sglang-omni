@@ -73,6 +73,8 @@ class Zonos3ChatGenerationInput:
     text_top_p: float
     seed: int | None
     min_new_frames: int = 0
+    # A text task can request guidance even though only speech builds twins.
+    guidance_requested: bool = False
     guidance: tuple[GuidanceTwin, ...] = ()
     top_logprobs: int = 0
 
@@ -180,14 +182,15 @@ class Zonos3ChatRequestBuilder:
         if self.draft_stop_token_ids is not None and (
             generation_input.starts_in_audio_span
             or generation_input.scripted_text_ids
-            or generation_input.guidance
+            or generation_input.guidance_requested
             or generation_input.top_logprobs > 0
             or generation_input.text_temperature != 0.0
         ):
             # note (wilsonzheng0327): the draft proposes greedy text rows only, and verify keeps no per-token log-probabilities.
             raise ValueError(
                 f"{REQUEST_ERROR_PREFIX} under a DFlash draft a request decodes "
-                "greedy text only: no speech, guidance, scripted text or top_logprobs"
+                "greedy text only: set temperature to 0 and omit speech, guidance, "
+                "scripted text and top_logprobs"
             )
         else:
             pass

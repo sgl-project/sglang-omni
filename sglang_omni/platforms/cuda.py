@@ -337,7 +337,7 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
         elif "SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2" not in source_env and (
             "SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2" not in spec.env_defaults
         ):
-            # note (wilsonzheng0327): the symmetric memory all-reduce cannot rendezvous across ranks that each see one device and falls back to NCCL, which cost Zonos3-Small a fifth of its greedy chat throughput at TP 2 on H200; the IPC all-reduce works here and matches the NCCL outputs. A value from the shell or the stage configuration stands.
+            # note (wilsonzheng0327): the symmetric memory all-reduce cannot rendezvous across ranks that each see one device and falls back to NCCL, which cost ZONOS3-Small a fifth of its greedy chat throughput at TP 2 on H200; the IPC all-reduce works here and matches the NCCL outputs. A value from the shell or the stage configuration stands.
             env_updates["SGLANG_OPT_USE_CUSTOM_ALL_REDUCE_V2"] = "0"
         else:
             pass

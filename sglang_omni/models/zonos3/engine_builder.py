@@ -73,6 +73,10 @@ DRAFT_MAX_RUNNING_REQUESTS = 12
 # note (wilsonzheng0327): two H200s hold the verify state of 32 requests at the default engine fraction, and the 32 slots raised greedy chat at 32 requests from 1225 to 1752 tok/s and ASR from 1278 to 1784 tok/s with the DFlash2 draft.
 LARGE_GPU_DRAFT_MAX_RUNNING_REQUESTS = 32
 LARGE_GPU_MIN_BYTES = 120 * 1024**3
+# On one H200 the bf16 target and draft leave 3.30 GiB at the default
+# fraction. Four requests need 2.43 GiB of verify state, 32 need 16.03 GiB.
+SINGLE_GPU_DRAFT_MAX_RUNNING_REQUESTS = 4
+SINGLE_GPU_LARGE_DRAFT_MIN_BYTES = 160 * 1024**3
 # The file names the SGLang loader looks for next to config.json, by the checkpoint's own extension.
 SHIM_CHECKPOINT_FILE_NAMES = {
     ".pth": "pytorch_model.bin",
@@ -278,18 +282,23 @@ class Zonos3EngineBuilder(
             overrides.setdefault("linear_attn_decode_backend", "flashinfer")
             overrides.setdefault("linear_attn_verify_backend", "flashinfer")
             if "max_running_requests" not in self.server_args_overrides:
-                is_large_gpu = (
-                    current_platform.is_cuda()
-                    and torch.cuda.get_device_properties(self.device).total_memory
-                    >= LARGE_GPU_MIN_BYTES
+                gpu_bytes = (
+                    torch.cuda.get_device_properties(self.device).total_memory
+                    if current_platform.is_cuda()
+                    else 0
                 )
+                if (
+                    self.is_small_chat
+                    and self.tp_size == 1
+                    and gpu_bytes < SINGLE_GPU_LARGE_DRAFT_MIN_BYTES
+                ):
+                    draft_limit = SINGLE_GPU_DRAFT_MAX_RUNNING_REQUESTS
+                elif gpu_bytes >= LARGE_GPU_MIN_BYTES:
+                    draft_limit = LARGE_GPU_DRAFT_MAX_RUNNING_REQUESTS
+                else:
+                    draft_limit = DRAFT_MAX_RUNNING_REQUESTS
                 overrides["max_running_requests"] = min(
-                    self.max_running_requests,
-                    (
-                        LARGE_GPU_DRAFT_MAX_RUNNING_REQUESTS
-                        if is_large_gpu
-                        else DRAFT_MAX_RUNNING_REQUESTS
-                    ),
+                    self.max_running_requests, draft_limit
                 )
             else:
                 pass

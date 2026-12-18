@@ -1,14 +1,16 @@
 # Zonos3
 
-[Zonos3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) is Zyphra's text-to-speech model. Generate **44.1 kHz** speech with a default voice or clone a voice from reference audio through the OpenAI-compatible `/v1/audio/speech` API.
+[ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) is Zyphra's text-to-speech model. Generate **44.1 kHz** speech with a default voice or clone a voice from reference audio through the OpenAI-compatible `/v1/audio/speech` API.
 
-## Quick start
+[ZONOS3-Small](https://huggingface.co/Zyphra/ZONOS3-Small) also supports sound generation, audio chat, transcription and translation. For its launch commands and sampling defaults, see [ZONOS3-Small](#zonos3-small).
+
+## Quick start for ZONOS3-Mini
 
 <a id="installation"></a>
 
 ### Installation requirements
 
-Follow the [CUDA installation guide](../get_started/installation.md), using a checkout that includes Zonos3 support. No additional model-specific dependencies are required. Your Hugging Face account must have access to `Zyphra-staging/Zonos3-Mini-Staging-Release`; authenticate the server environment before launching.
+Follow the [CUDA installation guide](../get_started/installation.md), using a checkout that includes Zonos3 support. No additional model-specific dependencies are required. Make sure the server can download the model and authenticate with Hugging Face if needed.
 
 <a id="launch-the-server"></a>
 
@@ -16,7 +18,7 @@ Follow the [CUDA installation guide](../get_started/installation.md), using a ch
 
 ```bash
 sgl-omni serve \
-  --model-path Zyphra-staging/Zonos3-Mini-Staging-Release \
+  --model-path Zyphra/ZONOS3-Mini \
   --port 8000
 ```
 
@@ -47,7 +49,7 @@ The response is a complete WAV file containing 44.1 kHz mono speech. Open `outpu
 
 ## Voice cloning
 
-Add `references` to the same request to use a reference voice. **No transcript is needed.** Zonos3 accepts at most one reference clip, at least **0.5 seconds** long. By default, clips longer than **60 seconds** are truncated to their first 60 seconds.
+Add `references` to the same request to use a reference voice. **No transcript is needed.** ZONOS3-Mini accepts at most one reference clip, at least **0.5 seconds** long. By default, clips longer than **60 seconds** are truncated to their first 60 seconds.
 
 ```json
 {
@@ -66,11 +68,11 @@ Add `"stream": true` and `"response_format": "pcm"` to either request above to r
 
 Use the shared [streaming examples](../basic_usage/tts.md#raw-wav-and-pcm) or [Python streaming client](../basic_usage/tts.md#python-streaming-client) with the request fields above. Zonos3 outputs **44.1 kHz, signed 16-bit little-endian mono PCM**. The Python client reads the sample rate from the response headers and supports this format.
 
-Streaming PCM can differ from non-streaming WAV even with the same seed. The default first chunk targets 0.8 s of audio; this is playback duration, not the wait for the first chunk.
+Streaming PCM can differ from non-streaming WAV even with the same seed. On Mini the first chunk targets 0.8 s of playback. Time to first audio depends on the server load.
 
 <a id="generation-parameters"></a>
 
-## Common options
+## ZONOS3-Mini options
 
 Add these fields to the JSON request as needed:
 
@@ -85,12 +87,12 @@ Add these fields to the JSON request as needed:
 
 Text, reference audio, and the generation budget must fit the server's default 8192-row context window. The generation budget is an upper limit, not a requested audio duration. Shared fields are documented in [Request Parameters](../basic_usage/tts.md#request-parameters).
 
-## Zonos3-Small (chat-layout checkpoints)
+## ZONOS3-Small
 
-A checkpoint whose `params.json` sets `chat_format` supports speech and sound generation, transcription, translation and audio chat. Point the server at a prepared serving directory or a complete HF export with `serving/` metadata. The export uses the Mini autoencoder, which must be available locally or accessible through Hugging Face.
+The [ZONOS3-Small](https://huggingface.co/Zyphra/ZONOS3-Small) chat checkpoint supports speech and sound generation, transcription, translation and audio chat. Point the server at a prepared serving directory or a complete HF export with `serving/` metadata. The export uses the `Zyphra/ZONOS3-Mini` autoencoder, which must be available locally or accessible through Hugging Face.
 
 ```bash
-sgl-omni serve --model-path <checkpoint> --port 8000
+sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000
 ```
 
 For the bf16 Small checkpoint, expose two H100 GPUs or one H200. On H100 the engine runs with tensor parallelism across both GPUs. Preprocessing runs on GPU 0 and the vocoder on GPU 1. On H200 all three stages share GPU 0. On the two-rank H100 layout, pass `--preprocessing.gpu 1 --vocoder.gpu 0` to swap the codec stages. If you override tensor parallelism, set the engine device list and process placement together. To run on a single GPU with sufficient memory, expose just that device before starting the server.
@@ -116,9 +118,9 @@ References that share a `speaker` number are clips of one voice: the server join
 
 Each guidance scale above 1 whose condition the request has adds a twin: the same prompt without the references (`reference_cfg`), without the descriptions and instructions (`instruction_cfg`), or with the text's expressive tags removed (`tag_cfg`; `[speaker:k]`, backchannel and `[pause:s]` tags stay, and later streamed chunks or turns reach the twin as the request's own rows, tags included). The twins enter the queue behind the request and decode in step with it; each audio row is drawn from `full + Σ (scale − 1) · (full − twin)` of the soft-capped logits (`twin + scale · (full − twin)` for one twin), and every twin is fed the row the request drew. Each twin takes one more engine slot. A twin that the scheduler admits in a different prefill is dropped and the request goes on without that guidance (the server logs it).
 
-A `tts` request without `max_new_tokens` gets a budget from its text instead of the server-wide 2048 rows: 4 s, plus 1 s per 5 characters (a CJK character counts 3, a space 0.5), 2 s per bracket tag, and each `[pause:s]` (at most 5 s). Speech without a voice can sample silence that never ends; the budget stops it at about three times the slowest normal reading (on step 23100, 132 test speeches all ended by half their budget). Set `max_new_tokens` to go longer.
+For `tts` without `max_new_tokens`, the server estimates a budget of 4 seconds plus 1 second per 5 characters (wide characters count as 3 and spaces as 0.5), 2 seconds per bracket tag and the duration of each pause up to 5 seconds. It also allows for audio codec overhead and scripted text, up to the server limit of 2048 rows. Set `max_new_tokens` explicitly for a longer budget.
 
-Audio sampling defaults for a chat-layout checkpoint are temperature `1.2`, `top_k` `240` and `top_p` `0.8`. Keep `top_p` at 0.8 or above: once a few silent frames are sampled, one silence code can hold over 60% of the probability, and a lower `top_p` then leaves only that code, so the speech never starts and never ends (at 0.6, step 25300 went silent on 14 of 96 short sentences without a voice; at 0.8, 4, none of them runaways).
+ZONOS3-Small defaults to audio temperature `1.2`, `top_k` `240` and `top_p` `0.8`. Keep these defaults when starting out. Greedy audio decoding (`temperature=0`) or a lower `top_p` can keep selecting silence until the budget runs out, especially without a reference voice.
 
 Text tasks return text through `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/chat/completions` and `/generate`. Multi-speaker text marks each turn with `[speaker:k]`; reference `k` is the voice of speaker `k`.
 
@@ -134,19 +136,29 @@ curl -N http://localhost:8000/v1/chat/completions -H "Content-Type: application/
 
 ### Text-only serving with a DFlash draft
 
-A DFlash or DFlash2 draft trained for the checkpoint speeds up greedy transcription, translation and chat. This example assumes the target checkpoint is in a local directory named `Zonos3-Small`. Replace that path with your checkpoint directory. The server downloads the pinned DFlash2 draft when you opt in.
+Use a compatible DFlash or DFlash2 draft to accelerate greedy text generation. The server downloads the pinned DFlash2 draft when you opt in.
 
 ```bash
-sgl-omni serve --model-path Zonos3-Small --port 8000 \
+sgl-omni serve --model-path Zyphra/ZONOS3-Small --port 8000 \
     --tts_engine.engine.speculative_algorithm DFLASH \
     --tts_engine.engine.speculative_draft_model_path wilsonzheng0327/Zonos3-Small-DFlash2-draft
 ```
 
-Speculative decoding is off by default because a drafted server serves greedy text only. It rejects with HTTP 400 every request for speech or sound, guidance (`reference_cfg`, `instruction_cfg`, `tag_cfg`), scripted text, `top_logprobs`, or a text `temperature` above 0; Zonos3 has no per-request plain fallback yet, so a drafted server does not decode these requests without its draft. Text tasks decode greedily by default, so plain transcription and chat requests need no extra fields. Turn the draft on only for a server dedicated to greedy text, such as transcription, translation or text chat, and serve speech from a separate server without a draft.
+Speculative decoding is **off by default**. A drafted server supports only greedy text output (`asr`, `translate`, `chat`, `caption` and `continue_text`). Text tasks default to temperature 0. Audio input is supported.
 
-A drafted engine runs at most 12 requests at once on GPUs under 120 GiB and 32 on larger ones, the most whose verify state fits at the default memory fraction. Greedy answers can differ from a server without a draft in the last bits of the logits, as they already do between batch sizes on one server; transcription WER is unchanged.
+Use a separate server without a draft for speech, sound, scripted text, guidance (any of `reference_cfg`, `instruction_cfg` or `tag_cfg` above 1), `top_logprobs` above 0, or text sampling above temperature 0. There is no per-request fallback. Unsupported requests return HTTP 400. For a chat stream whose HTTP headers have already been sent, read the SSE error event with `error.code` 400 followed by `[DONE]`.
 
-Measured with the DFlash2 draft [wilsonzheng0327/Zonos3-Small-DFlash2-draft](https://huggingface.co/wilsonzheng0327/Zonos3-Small-DFlash2-draft), TP=2, CUDA graphs, closed-loop clients after one warm pass, `max_tokens` 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips. Each cell is output tokens per second with the draft, and in parentheses its speedup over the same server without one:
+On **one H200** (TP=1) the bf16 target and draft share the GPU with the codec. The default engine memory fraction of 0.88 leaves room for four active requests. Higher client concurrency queues requests and can be slower than ordinary decoding. On a dedicated H200, append both flags below to the DFlash command to run up to 12 requests at once. This uses more GPU memory.
+
+```bash
+--tts_engine.gpu_memory_fraction 0.91 --tts_engine.engine.max_running_requests 12
+```
+
+On **two H100s** (TP=2) the default draft limit is 12 active requests. On **two H200s** with TP=2 it is 32. Greedy answers can differ across batch sizes and between ordinary and speculative decoding because of small differences in logits.
+
+**Two-GPU measurements**
+
+The following results use the DFlash2 draft [wilsonzheng0327/Zonos3-Small-DFlash2-draft](https://huggingface.co/wilsonzheng0327/Zonos3-Small-DFlash2-draft), TP=2, CUDA graphs, closed-loop clients after one warm pass, `max_tokens` 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips. Each cell is output tokens per second with the draft, and in parentheses its speedup over the same server without one:
 
 | Workload | GPUs | 1 | 4 | 8 | 16 | 32 |
 |---|---|---|---|---|---|---|
@@ -159,9 +171,9 @@ Without the draft, chat at 32 requests runs slower than at 16 (752 and 947 token
 
 ## Next steps
 
-Use the shared [Python requests](../basic_usage/tts.md#python), [OpenAI Python SDK](../basic_usage/tts.md#openai-python-sdk), and [Python streaming client](../basic_usage/tts.md#python-streaming-client) examples with the checkpoint ID above. Remove the Qwen-specific `language` field; omit `voice` in HTTP requests or use `voice="default"` in the SDK.
+Use the shared [Python requests](../basic_usage/tts.md#python), [OpenAI Python SDK](../basic_usage/tts.md#openai-python-sdk), and [Python streaming client](../basic_usage/tts.md#python-streaming-client) examples with the ID of the model you launched. Remove the Qwen-specific `language` field; omit `voice` in HTTP requests or use `voice="default"` in the SDK.
 
-## Benchmark results
+## ZONOS3-Mini benchmark results
 
 SeedTTS EN voice cloning (1088 samples), one H100 per server, concurrency 16, default server and sampling settings, no request seed, scored with Qwen3-ASR-1.7B. Values are means of 30 passes: six per warm server on five GPUs. SIM is WavLM-large speaker similarity to the reference, in percentage points.
 
@@ -180,4 +192,4 @@ Throughput by concurrency on the same H100 setup: one pass per level, except con
 | Streaming (qps) | 8.54 | 23.22 | 48.03 | 57.97 | 61.66 |
 | Streaming first audio (s) | 0.057 | 0.078 | 0.140 | 0.221 | 0.264 |
 
-These original measurements did not record an immutable checkpoint revision and have not been rerun for the staging checkpoint linked above.
+The original runs did not record an immutable checkpoint revision. Treat these figures as historical measurements for Mini.
