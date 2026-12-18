@@ -22,6 +22,19 @@ from sglang_omni.models.sophon_realtime_v2.backend import (
     Brain,
     Conversation,
 )
+from sglang_omni.models.sophon_realtime_v2.tools import (
+    DIRECT_TOOLS,
+    GUIDES,
+    MAX_CALLS_PER_ROUND,
+    RESULT_CLAIM,
+    TOOL_ROUNDS,
+    TOOL_WAIT_S,
+    call_note,
+    fit_arguments,
+    parse_calls,
+    tool_mark,
+    tool_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +60,12 @@ MARKUP = re.compile(r"[*#_`~>]")
 FILLERS = {"en": [" Let me", " Hold on, let me"], "zh": [" 让我", " 等一下，我"]}
 BUDGET_CLOSE = "\n\nI have used up my reasoning budget, so I commit to the most likely answer now. The answer is:"
 MAX_CLAUSES = 80
+# Thought tokens of one round of a thinker with tools
+TOOL_THOUGHT_BUDGET = 1200
+# With tools, the speaker goes on without a call once the opening has played but this much
+TOOL_QUIET_S = 0.3
+LEADING_MARKS = re.compile(r"^[\s。，、,.!！?？;；:：…]+")
+PHRASE_END = "，。！？；：…,.!?;:"
 MAX_REPLY_CHARACTERS = 2500
 CLAUSE_TOKENS = 60
 # Speech left to play below which the open segment is said before its sentence ends
@@ -87,6 +106,8 @@ class Thought:
     is_closed: bool = False
     is_done: bool = False
     is_cut: bool = False
+    # The tools called so far
+    calls: list[str] = field(default_factory=list)
 
     @property
     def is_complete(self) -> bool:
@@ -248,6 +269,14 @@ class Voice:
                     await self.emit(samples)
             self.saying = ""
 
+    async def drain(self) -> None:
+        """Say what is written, and wait until it has played."""
+        self.flush()
+        while self.queued or self.saying:
+            await asyncio.sleep(0.02)
+        while self.playback_end is not None and self.playback_end - self.clock() > 0.05:
+            await asyncio.sleep(0.05)
+
     async def finish(self) -> None:
         """Say what is left, and wait until all of it is sent."""
         self.flush()
@@ -290,9 +319,13 @@ class Reply:
         released: asyncio.Event,
         text: Callable[[str], Awaitable[None]],
         said: str = "",
+        call: Callable[[str, dict[str, object]], Awaitable[str]] | None = None,
+        split: Callable[[], Awaitable[None]] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.brain = brain
+        self.call = call
+        self.split = split
         self.conversation = conversation
         self.voice = voice
         self.options = options
@@ -302,6 +335,8 @@ class Reply:
         self.clock = clock
         self.thought = Thought()
         self.result = ReplyResult(said=said)
+        # The response was closed for a call; the reply goes on in a new one
+        self.is_after_split = False
 
     @property
     def fillers(self) -> list[str]:
@@ -310,7 +345,16 @@ class Reply:
         else:
             return FILLERS.get(self.conversation.language, FILLERS["en"])
 
+    @property
+    def tools(self) -> list[dict[str, object]]:
+        return self.conversation.tools
+
     async def think(self) -> None:
+        if self.tools:
+            await self.think_with_tools()
+            return
+        else:
+            pass
         thought = self.thought
         text = ""
         try:
@@ -345,6 +389,115 @@ class Reply:
         except (RuntimeError, ValueError) as error:
             logger.warning(f"the thinker failed: {error!r}")
         thought.is_done = True
+
+    async def think_with_tools(self) -> None:
+        """The thought with the client's tools: a call goes to the client and its result into the next round; a direct tool's result is the answer."""
+        thought = self.thought
+        language = language_of(self.result.said, self.conversation.language)
+        instructions = self.conversation.instructions + GUIDES.get(
+            language, GUIDES["en"]
+        )
+        declared = {tool_name(tool) for tool in self.tools}
+        rounds: list[dict[str, str]] = []
+        base = ""
+        try:
+            for _ in range(TOOL_ROUNDS):
+                text = ""
+                async with aclosing(
+                    self.brain.think_with_tools(
+                        self.conversation, instructions, rounds, TOOL_THOUGHT_BUDGET
+                    )
+                ) as pieces:
+                    async for piece in pieces:
+                        if not piece.text:
+                            continue
+                        else:
+                            pass
+                        text += piece.text
+                        thought.pieces += 1
+                        head = text.split(THINK_END)[0].replace("<think>", "")
+                        thought.text = (base + head).strip()
+                if THINK_END in text:
+                    reasoning, content = text.split(THINK_END, 1)
+                elif "<tool_call>" in text:
+                    reasoning, content = "", text
+                else:
+                    reasoning, content = text, ""
+                reasoning = reasoning.replace("<think>", "")
+                calls = parse_calls(content)
+                if not calls:
+                    conclusion = content.strip()
+                    thought.text = (base + reasoning).strip() + (
+                        "\nConclusion: " + conclusion if conclusion else ""
+                    )
+                    break
+                else:
+                    pass
+                rounds.append({"role": "assistant", "content": content})
+                is_direct = False
+                for call in calls[:MAX_CALLS_PER_ROUND]:
+                    # Never act on a turn that has not been taken.
+                    await self.released.wait()
+                    name = str(call["name"])
+                    arguments = fit_arguments(dict(call["arguments"]), self.tools, name)
+                    if name not in declared or self.call is None:
+                        output = (
+                            f"error: {name} is not one of your tools. If it is something the caller does on their own phone or computer, "
+                            "tell them exactly what to do and ask what they see."
+                        )
+                    else:
+                        thought.calls.append(name)
+                        output = await self.call(name, arguments)
+                        is_direct = is_direct or name in DIRECT_TOOLS
+                    rounds.append({"role": "tool", "content": output})
+                    base += (
+                        reasoning.strip()
+                        + "\n"
+                        + call_note(name, arguments, output)
+                        + "\n"
+                    )
+                    reasoning = ""
+                thought.text = base.strip()
+                if is_direct:
+                    thought.text += "\nConclusion: tell the user what the result above says, in the session's language, keeping its facts, numbers and names."
+                    break
+                else:
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except (RuntimeError, ValueError) as error:
+            logger.warning(f"the thinker with tools failed: {error!r}")
+        thought.is_done = True
+        thought.is_closed = True
+
+    def is_held(self, text: str) -> bool:
+        """A clause said only once the thought is complete: a conclusion, or with tools a result claim."""
+        return is_conclusion(text) or bool(self.tools and RESULT_CLAIM.search(text))
+
+    async def wait_for_decision(self, calls_seen: int) -> int:
+        """With tools, after the opening: while it plays, the thinker decides. A call closes the response; the answer comes as a new one. Returns the calls seen."""
+        thought = self.thought
+        start = self.clock()
+        self.voice.flush()
+        while not thought.is_complete and self.clock() - start < TOOL_WAIT_S:
+            if (
+                not thought.calls
+                and self.voice.ahead() < self.options.lead - TOOL_QUIET_S
+            ):
+                break
+            elif len(thought.calls) > calls_seen:
+                calls_seen = len(thought.calls)
+                await self.voice.drain()
+                if self.split is not None and self.result.is_started:
+                    await self.split()
+                    self.result.is_started = False
+                    self.is_after_split = True
+                else:
+                    pass
+            else:
+                pass
+            await asyncio.sleep(0.05)
+        return calls_seen
 
     async def write(
         self, said: str, max_tokens: int, min_words: int
@@ -386,8 +539,24 @@ class Reply:
         n_end = 0
         n_empty = 0
         prefix: str | None = None
+        is_decided = False
+        calls_seen = 0
         try:
             for index in range(MAX_CLAUSES):
+                if (
+                    self.tools
+                    and result.is_started
+                    and not thought.is_complete
+                    and (
+                        thought.calls
+                        or (not is_decided and result.said.rstrip()[-1:] in PHRASE_END)
+                    )
+                ):
+                    # The decision wait after the opening happens once, at the end of a phrase.
+                    is_decided = True
+                    calls_seen = await self.wait_for_decision(calls_seen)
+                else:
+                    pass
                 if index > 0:
                     if (
                         self.voice.open_characters > 0
@@ -408,6 +577,7 @@ class Reply:
                 else:
                     pass
                 seen = thought.pieces
+                written_with = thought.block()
                 is_filler = False
                 said = result.said
                 if prefix is not None:
@@ -421,6 +591,11 @@ class Reply:
                         options.min_words if said.strip() else options.first_min_words
                     )
                     text, is_end = await self.write(said, CLAUSE_TOKENS, min_words)
+                if self.is_after_split:
+                    # The first words of a new response never start with the last sentence's punctuation.
+                    text = LEADING_MARKS.sub("", text)
+                else:
+                    pass
                 if not text.strip() and not result.is_started and n_empty < 3:
                     # Nothing as the very first clause is not an answer: wait until the turn is taken, give the thought a moment, and write again.
                     n_empty += 1
@@ -436,20 +611,34 @@ class Reply:
                 else:
                     pass
                 if not text.strip():
-                    if result.is_started and not thought.is_complete and n_end < 2:
+                    if (
+                        (result.is_started or self.is_after_split)
+                        and not thought.is_complete
+                        and n_end < 2
+                    ):
                         # Nothing more to say, but the thought is not complete: wait for it, then go on.
                         n_end = 2
                         self.voice.flush()
-                        await self.wait_for_thought(options.end_max)
+                        await self.wait_for_thought(
+                            TOOL_WAIT_S if self.tools else options.end_max
+                        )
                         continue
                     else:
                         break
                 else:
                     pass
-                if not held and not thought.is_complete and is_conclusion(text):
+                if self.is_held(text) and written_with != thought.block():
+                    # The thought completed while this clause was written without it: write it again.
+                    continue
+                elif not held and not thought.is_complete and self.is_held(text):
                     # A conclusion before the thought is complete is not said yet.
                     await self.quiet_wait()
                     if thought.is_complete:
+                        continue
+                    elif self.tools:
+                        # No filler with tools: it would invent results. Hold quietly for the thought, and say nothing while a call is out.
+                        self.voice.flush()
+                        await self.wait_for_thought(TOOL_WAIT_S)
                         continue
                     elif fill < len(self.fillers):
                         filler = self.fillers[fill]
@@ -458,7 +647,7 @@ class Reply:
                         is_end = False
                         fill += 1
                         is_filler = True
-                        if is_conclusion(text):
+                        if self.is_held(text):
                             continue
                         else:
                             pass
@@ -469,7 +658,13 @@ class Reply:
                         continue
                 else:
                     pass
+                if self.tools and tool_mark(text, self.tools) is not None:
+                    # A tool call the speaker copied from the thought is never said.
+                    continue
+                else:
+                    pass
                 await self.say(text, is_filler)
+                self.is_after_split = False
                 if (
                     options.segment_max_characters > 0
                     and self.voice.open_characters >= options.segment_max_characters
@@ -491,6 +686,11 @@ class Reply:
                     else:
                         pass
                     n_end += 1
+                    if self.tools and n_end == 1:
+                        # No self-written filler while a call may be on its way: wait quietly.
+                        n_end = 2
+                    else:
+                        pass
                     if n_end == 1:
                         prefix = self.fillers[0]
                     else:

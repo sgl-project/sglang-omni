@@ -10,7 +10,7 @@ from collections.abc import Iterable
 
 import torch
 import torch.nn.functional as F
-from sglang.srt.configs.qwen3_5 import Qwen3_5TextConfig
+from sglang.srt.configs.qwen3_5 import Qwen3_5TextConfig, Qwen3_5VisionConfig
 from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
 from sglang.srt.layers.layernorm import RMSNorm
 from sglang.srt.layers.linear import ReplicatedLinear
@@ -31,10 +31,14 @@ from sglang.srt.managers.schedule_batch import (
     MultimodalInputs,
 )
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
-from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.model_loader.weight_utils import (
+    default_weight_loader,
+    safetensors_weights_iterator,
+)
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM
 from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeAudioEncoder
+from sglang.srt.models.qwen3_vl import Qwen3VLMoeVisionModel
 from torch import nn
 
 from sglang_omni.models.sophon_realtime.hf_config import (
@@ -47,6 +51,7 @@ PROJECTOR_NORM_EPSILON = 1e-6
 LANGUAGE_MODEL_PREFIX = "language_model."
 AUDIO_TOWER_PREFIX = "audio_tower."
 PROJECTOR_PREFIX = "multi_modal_projector."
+VISION_PREFIX = "model.visual."
 STACKED_ATTENTION_WEIGHTS = (
     ("qkv_proj", "q_proj", "q"),
     ("qkv_proj", "k_proj", "k"),
@@ -220,6 +225,15 @@ class DuplexJevForConditionalGeneration(nn.Module):
             quant_config,
             prefix=add_prefix("language_model", prefix),
         )
+        if config.vision_config:
+            self.visual: Qwen3VLMoeVisionModel | None = Qwen3VLMoeVisionModel(
+                Qwen3_5VisionConfig(**config.vision_config),
+                quant_config=None,
+                norm_eps=getattr(config.text_config, "rms_norm_eps", 1e-6),
+                prefix=add_prefix("visual", prefix),
+            )
+        else:
+            self.visual = None
         self.padding_pattern = MultiModalityDataPaddingPatternMultimodalTokens()
 
     def pad_input_ids(
@@ -267,6 +281,17 @@ class DuplexJevForConditionalGeneration(nn.Module):
             ]
         )
 
+    def get_image_feature(self, items: list[MultimodalDataItem]) -> torch.Tensor:
+        """Image-token embeddings: the vision tower's patches merged by spatial_merge_size squared."""
+        assert self.visual is not None
+        pixel_values = torch.cat([item.feature for item in items]).to(
+            device=self.visual.device, dtype=self.visual.dtype
+        )
+        grid_thw = torch.cat(
+            [item.model_specific_data["image_grid_thw"] for item in items]
+        ).to(self.visual.device)
+        return self.visual(pixel_values, grid_thw=grid_thw)
+
     @property
     def lm_head(self) -> ParallelLMHead:
         return self.language_model.lm_head
@@ -285,7 +310,10 @@ class DuplexJevForConditionalGeneration(nn.Module):
             input_ids=input_ids,
             forward_batch=forward_batch,
             language_model=self.language_model,
-            data_embedding_funcs={Modality.AUDIO: self.get_audio_feature},
+            data_embedding_funcs={
+                Modality.AUDIO: self.get_audio_feature,
+                Modality.IMAGE: self.get_image_feature,
+            },
             positions=positions,
         )
 
@@ -306,6 +334,23 @@ class DuplexJevForConditionalGeneration(nn.Module):
             else:
                 raise KeyError(f"unexpected checkpoint weight {name}")
         self.language_model.load_weights(language_model_weights)
+        if self.visual is not None and self.config.vision_weights:
+            self.load_vision_weights(parameters, self.config.vision_weights)
+        else:
+            pass
+
+    def load_vision_weights(
+        self, parameters: dict[str, nn.Parameter], path: str
+    ) -> None:
+        """The vision tower from its own file, in Qwen3.5 checkpoint names (model.visual.*)."""
+        for name, weight in safetensors_weights_iterator([path]):
+            name = name.replace(VISION_PREFIX, "visual.").replace(
+                "attn.qkv.", "attn.qkv_proj."
+            )
+            parameter = parameters[name]
+            getattr(parameter, "weight_loader", default_weight_loader)(
+                parameter, weight
+            )
 
     def load_audio_tower_weight(
         self,

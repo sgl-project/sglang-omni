@@ -6,7 +6,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from sglang_omni.client.client import Client
-from sglang_omni.models.sophon_realtime.config import checkpoint_subdirectory
+from sglang_omni.models.sophon_realtime.config import (
+    checkpoint_subdirectory,
+    vision_subdirectory,
+)
 from sglang_omni.models.sophon_realtime.talker import VOICE_FILE_SUFFIXES
 from sglang_omni.models.sophon_realtime_v2.backend import (
     INPUT_SAMPLE_RATE_HZ,
@@ -55,8 +58,14 @@ def build_realtime_deployment(
             max_granted_modalities=2,
             native_unit_ms=UNIT_MS,
             tail_policy="pad",
+            input_modalities=(
+                ("audio", "image")
+                if vision_subdirectory(config.model_path)
+                else ("audio",)
+            ),
             voices=voices_of(config),
             supports_instruction_updates=True,
+            function_names=tuple(options.tool_names),
             supports_cancel=True,
         ),
         lambda: SophonV2Session(brain, options, prompts),

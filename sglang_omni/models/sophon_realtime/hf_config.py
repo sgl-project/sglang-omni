@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Config types that the DuplexJev thinker checkpoint names, which Transformers does not ship.
 
-The checkpoint is an Ultravox config (model_type ultravox) whose audio_config is the Qwen3-ASR encoder (model_type qwen3_asr_encoder_portable) and whose text_config is Qwen3, or Qwen3.5 (model_type qwen3_5_text, the hybrid Gated DeltaNet backbone of Sophon-Realtime v2).
+The checkpoint is an Ultravox config (model_type ultravox) whose audio_config is the Qwen3-ASR encoder (model_type qwen3_asr_encoder_portable) and whose text_config is Qwen3, or Qwen3.5 (model_type qwen3_5_text, the hybrid Gated DeltaNet backbone of Sophon-Realtime v2). A vision_config adds the Qwen3.5 vision tower.
 """
 
 from __future__ import annotations
@@ -47,6 +47,10 @@ class DuplexJevConfig(PretrainedConfig):
         projector_act: str = "swiglu",
         projector_ln_mid: bool = True,
         audio_full_length: bool = False,
+        vision_config: dict[str, object] | None = None,
+        image_token_id: int | None = None,
+        vision_start_token_id: int | None = None,
+        vision_weights: str | None = None,
         **kwargs: object,
     ) -> None:
         if isinstance(audio_config, dict):
@@ -69,6 +73,11 @@ class DuplexJevConfig(PretrainedConfig):
         self.projector_act = projector_act
         self.projector_ln_mid = projector_ln_mid
         self.audio_full_length = audio_full_length
+        # note (BKtensor): Sophon-Realtime v2 ships its vision tower beside the thinker (vision/); the thinker stage passes its config and weights file in.
+        self.vision_config = vision_config
+        self.image_token_id = image_token_id
+        self.vision_start_token_id = vision_start_token_id
+        self.vision_weights = vision_weights
         super().__init__(**kwargs)
 
     def get_text_config(

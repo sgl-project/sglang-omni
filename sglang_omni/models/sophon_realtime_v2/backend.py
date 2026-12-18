@@ -20,6 +20,7 @@ from sglang_omni.client.types import GenerateRequest, Message, SamplingParams
 INPUT_SAMPLE_RATE_HZ = 16000
 SPEECH_SAMPLE_RATE_HZ = 24000
 THINK_END = "</think>"
+PNG_SIGNATURE = b"\x89PNG"
 # Past exchanges a reply hears
 HISTORY_TURNS = 4
 
@@ -48,7 +49,11 @@ class Conversation:
     thinker_instructions: str
     history: list[Exchange] = field(default_factory=list)
     user: np.ndarray | str = ""
+    # A picture shown with the user's turn (PNG or JPEG bytes)
+    image: bytes | None = None
     language: str = "en"
+    # The client's tools, in the chat template's form; the thinker may call them
+    tools: list[dict[str, object]] = field(default_factory=list)
 
 
 class Brain(Protocol):
@@ -61,6 +66,14 @@ class Brain(Protocol):
     ) -> AsyncIterator[Piece]: ...
 
     async def close_thought(self, conversation: Conversation, thought: str) -> str: ...
+
+    def think_with_tools(
+        self,
+        conversation: Conversation,
+        instructions: str,
+        rounds: list[dict[str, str]],
+        max_tokens: int,
+    ) -> AsyncIterator[Piece]: ...
 
     def write(
         self, conversation: Conversation, reasoning: str, said: str, max_tokens: int
@@ -83,16 +96,27 @@ def wav_base64(samples: np.ndarray) -> str:
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-def user_content(user: np.ndarray | str) -> list[dict[str, object]]:
+def image_part(image: bytes) -> dict[str, object]:
+    media_type = "image/png" if image.startswith(PNG_SIGNATURE) else "image/jpeg"
+    url = f"data:{media_type};base64," + base64.b64encode(image).decode()
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def user_content(
+    user: np.ndarray | str, image: bytes | None = None
+) -> list[dict[str, object]]:
+    """The user's turn: the picture first, then what they said or typed."""
+    parts = [image_part(image)] if image else []
     if isinstance(user, str):
-        return [{"type": "text", "text": user}]
+        parts.append({"type": "text", "text": user})
     else:
-        return [
+        parts.append(
             {
                 "type": "input_audio",
                 "input_audio": {"data": wav_base64(user), "format": "wav"},
             }
-        ]
+        )
+    return parts
 
 
 def chat_messages(instructions: str, conversation: Conversation) -> list[Message]:
@@ -101,7 +125,11 @@ def chat_messages(instructions: str, conversation: Conversation) -> list[Message
     for exchange in conversation.history[-HISTORY_TURNS:]:
         messages.append(Message(role="user", content=user_content(exchange.user)))
         messages.append(Message(role="assistant", content=exchange.assistant))
-    messages.append(Message(role="user", content=user_content(conversation.user)))
+    messages.append(
+        Message(
+            role="user", content=user_content(conversation.user, conversation.image)
+        )
+    )
     return messages
 
 
@@ -196,6 +224,24 @@ class ClientBrain:
         ):
             line += piece.text
         return line.split(THINK_END)[0].strip()
+
+    def think_with_tools(
+        self,
+        conversation: Conversation,
+        instructions: str,
+        rounds: list[dict[str, str]],
+        max_tokens: int,
+    ) -> AsyncIterator[Piece]:
+        """The thought and what follows it (a tool call or a conclusion), with the tools in the system prompt and the calls made so far after the user's turn."""
+        messages = chat_messages(instructions, conversation) + [
+            Message(role=message["role"], content=message["content"])
+            for message in rounds
+        ]
+        return self.stream_text(
+            messages,
+            {"enable_thinking": True, "tools": conversation.tools},
+            max_tokens,
+        )
 
     def write(
         self, conversation: Conversation, reasoning: str, said: str, max_tokens: int

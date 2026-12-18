@@ -47,6 +47,8 @@ class SophonV2Options(BaseModel):
     hold_max: float = Field(default=3.0, ge=0)
     end_max: float = Field(default=8.0, ge=0)
     max_sessions: int = Field(default=8, ge=1)
+    # The functions a client may declare as tools; the thinker calls them and the client answers
+    tool_names: list[str] = Field(default_factory=lambda: ["delegate"])
 
     def turn_config(self) -> TurnConfig:
         return TurnConfig(

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
+from pathlib import Path
 
 import torch
 from sglang.srt.hf_transformers import attach_additional_stop_token_ids
@@ -11,6 +13,7 @@ from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
 from transformers import (
     AutoConfig,
+    AutoImageProcessor,
     AutoTokenizer,
     PreTrainedTokenizerBase,
     WhisperFeatureExtractor,
@@ -27,6 +30,7 @@ from sglang_omni.models.sophon_realtime.request_builders import (
     SophonThinkerRequestBuilder,
     SophonThinkerRequestData,
     SophonThinkerResultAdapter,
+    SophonVision,
     build_decode_result,
 )
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
@@ -43,6 +47,20 @@ IM_END_TOKEN = "<|im_end|>"
 MAX_PREFILL_TOKENS = 8192
 # Requests built at once off the scheduler thread: decoding, resampling and mel features of every clip.
 REQUEST_BUILD_WORKERS = 4
+
+
+VISION_END_TOKEN = "<|vision_end|>"
+
+
+def vision_overrides(vision_path: str) -> dict[str, object]:
+    """The thinker config's vision fields, from the vision tower that Sophon-Realtime v2 ships beside its thinker."""
+    config = json.loads((Path(vision_path) / "config.json").read_text())
+    return {
+        "vision_config": config["vision_config"],
+        "image_token_id": config["image_token_id"],
+        "vision_start_token_id": config["vision_start_token_id"],
+        "vision_weights": str(Path(vision_path).resolve() / "visual.safetensors"),
+    }
 
 
 def im_end_id(tokenizer: PreTrainedTokenizerBase) -> int:
@@ -65,8 +83,10 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
         nccl_port: int | None,
         context_length: int,
         speech_pipeline: bool,
+        vision_path: str | None = None,
     ) -> None:
         self.speech_pipeline = speech_pipeline
+        self.vision_path = vision_path
         self.max_running_requests = max_running_requests
         self.max_new_tokens = max_new_tokens
         self.mem_fraction_static = mem_fraction_static
@@ -97,10 +117,28 @@ class SophonThinkerEngineBuilder(AsrEngineBuilder[SophonThinkerRequestData]):
             max_new_tokens=self.max_new_tokens,
             context_length=self.context_length,
             stop_token_ids=[im_end_id(tokenizer)],
+            vision=self.load_vision(tokenizer),
         )
         self.result_adapter = SophonThinkerResultAdapter(
             tokenizer=tokenizer, speech_pipeline=self.speech_pipeline
         )
+
+    def load_vision(self, tokenizer: PreTrainedTokenizerBase) -> SophonVision | None:
+        if self.vision_path is None:
+            return None
+        else:
+            overrides = vision_overrides(self.vision_path)
+            return SophonVision(
+                image_processor=AutoImageProcessor.from_pretrained(self.vision_path),
+                image_token_id=int(overrides["image_token_id"]),
+                vision_start_token_id=int(overrides["vision_start_token_id"]),
+                vision_end_token_id=int(
+                    tokenizer.convert_tokens_to_ids(VISION_END_TOKEN)
+                ),
+                spatial_merge_size=int(
+                    overrides["vision_config"].get("spatial_merge_size", 2)
+                ),
+            )
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         return {
@@ -154,8 +192,16 @@ def create_sophon_thinker_executor(
     nccl_port: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
     speech_pipeline: bool = False,
+    vision_path: str | None = None,
 ) -> OmniScheduler[SophonThinkerRequestData]:
     register_sophon_realtime_hf_config()
+    overrides = {**(server_args_overrides or {}), "tp_size": tp_size}
+    if vision_path is not None:
+        overrides["json_model_override_args"] = json.dumps(
+            vision_overrides(vision_path)
+        )
+    else:
+        pass
     return SophonThinkerEngineBuilder(
         max_running_requests=max_running_requests,
         max_new_tokens=max_new_tokens,
@@ -165,12 +211,13 @@ def create_sophon_thinker_executor(
         nccl_port=nccl_port,
         context_length=context_length,
         speech_pipeline=speech_pipeline,
+        vision_path=vision_path,
     ).build(
         model_path,
         device=device,
         gpu_id=gpu_id,
         dtype=dtype,
-        server_args_overrides={**(server_args_overrides or {}), "tp_size": tp_size},
+        server_args_overrides=overrides,
     )
 
 
