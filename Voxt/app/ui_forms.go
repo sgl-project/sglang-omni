@@ -20,6 +20,38 @@ func segmentedFit(c *ui.Context, selected *int, labels ...string) ui.Element {
 	return ui.Segmented(c, selected, labels...).AlignSelf(ui.Start)
 }
 
+// widestText is the width of the widest of texts at size, so a column
+// that holds any of them lines up.
+func widestText(c *ui.Context, size float32, texts ...string) float32 {
+	var widest float32
+	for _, text := range texts {
+		width, _ := c.MeasureText(0, ui.Span{Text: text, Size: size})
+		widest = max(widest, width)
+	}
+	return float32(math.Ceil(float64(widest)))
+}
+
+// widestButton is the width of the widest ui.Button with one of labels:
+// the MinWidth that gives buttons under each other one width.
+func widestButton(c *ui.Context, labels ...string) float32 {
+	t := c.Theme()
+	return widestText(c, t.FontSize, labels...) + 2*t.Space(3.5) + 2 // ui.Button's padding and border
+}
+
+// unitCaption is the unit after a number's field, in a column of width
+// (widestText of the page's units) that stays when there is no unit, so
+// the fields line up.
+func unitCaption(c *ui.Context, unit string, width float32) {
+	ui.Row(c).Width(width).Shrink(0).Children(func() {
+		if unit != "" {
+			caption(c, unit)
+		}
+	})
+}
+
+// numberInputWidth is numberInput's default width.
+const numberInputWidth = 143
+
 // numOpts configure numberInput (set before it is built: Disabled also
 // disables its steps). Width is the whole control's.
 type numOpts struct {
@@ -57,11 +89,11 @@ func numberInput(c *ui.Context, value *float64, lo, hi, step float64, o numOpts)
 		// Width is the whole control's, as ui.NumberInput's was: the field
 		// takes what the stepper leaves; it grows when the control does.
 		in := ui.TextInput(c.Key("field"), text).Label(o.Label).Disabled(o.Disabled).Grow(1).Shrink(1).MinWidth(px(t, 56))
-		if o.Width > 0 {
-			in.Width(max(o.Width-px(t, 4+28*2+3), px(t, 56)))
-		} else {
-			in.Width(px(t, 80))
+		width := o.Width
+		if width == 0 {
+			width = px(t, numberInputWidth)
 		}
+		in.Width(max(width-px(t, 4+28*2+3), px(t, 56)))
 		if in.Changed() {
 			if v, err := strconv.ParseFloat(strings.TrimSpace(*text), 64); err == nil && v >= lo && v <= hi {
 				set(v)

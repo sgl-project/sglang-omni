@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Process topology resolution for pipeline stages.
 
-Two plans live here. ``LogicalProcessPlan`` is compiled from the config alone
+Two plans live here. LogicalProcessPlan is compiled from the config alone
 and is the single place where Process membership is decided: it groups stages
-by ``StageConfig.process``, attaches the sparse ``PipelineConfig.processes``
+by StageConfig.process, attaches the sparse PipelineConfig.processes
 replica policy, and validates every cross-process edge of the final topology.
 
-``ProcessTopologyPlan`` is built after replica expansion and GPU placement. It
+ProcessTopologyPlan is built after replica expansion and GPU placement. It
 does not decide placement either; it answers which expanded non-TP stages share
 one OS process, and which OS processes a TP stage spans.
 """
@@ -103,7 +103,7 @@ class ProcessTopologyPlan:
 def compile_logical_processes(
     config: PipelineConfig,
 ) -> tuple[LogicalProcessPlan, list[StageConfig]]:
-    """Compile the logical Process topology from ``config``.
+    """Compile the logical Process topology from config.
 
     This is the final configuration-validation layer before worker startup;
     downstream runtime code consumes the resulting plan without revalidating it.
@@ -160,7 +160,9 @@ def resolve_coordinator_max_in_flight(
     logical_process_plan: LogicalProcessPlan,
 ) -> int | None:
     """Return the in-flight cap: the generation stage capacity, or an entry
-    stage limit no larger than any engine stage capacity, across replicas."""
+    stage limit no larger than any engine stage capacity, across replicas.
+    If the entry limit is None, use engine_stages[0] (first declared,
+    e.g., Qwen3-Omni's thinker) and assume unbounded downstream queues."""
     config_cls = type(config)
     engine_stages = [
         stage
@@ -197,7 +199,7 @@ def group_stages_by_process(
     """Group stages by declared Process Name, preserving config order.
 
     Config order is load order inside one OS process, and
-    ``process_total_gpu_memory_fraction`` accumulates along it.
+    process_total_gpu_memory_fraction accumulates along it.
     """
     members: OrderedDict[str, list[StageConfig]] = OrderedDict()
     for stage in stages:
@@ -494,9 +496,9 @@ def stage_lacks_declared_memory_budget(stage: StageConfig) -> bool:
     """True when a stage does not declare its total GPU footprint.
 
     Colocation needs each stage on a shared GPU to declare how much of the card
-    it intends to use in total. ``gpu_memory_fraction`` states that directly;
-    on the byte path only ``total_reserve_bytes`` does, because
-    ``engine.kv_cache_bytes`` covers the KV pool alone and says nothing about
+    it intends to use in total. gpu_memory_fraction states that directly;
+    on the byte path only total_reserve_bytes does, because
+    engine.kv_cache_bytes covers the KV pool alone and says nothing about
     weights, activations, or graphs.
     """
     return stage.gpu_memory_fraction is None and stage.total_reserve_bytes is None

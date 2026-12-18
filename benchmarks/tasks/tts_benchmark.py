@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The SeedTTS speech benchmarks as a task: every load and repeat is one pass that generates and saves audio in a directory of its own.
 
-A pass is not scored here. Scoring needs the GPU the TTS server holds, so `python -m benchmarks score` rates the saved audio afterwards (benchmarks/benchmarker/speech.py).
+A pass is not scored here. Scoring needs the GPU the TTS server holds, so python -m benchmarks score rates the saved audio afterwards (benchmarks/benchmarker/speech.py).
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ def tts_config(
 def speech_repeat(
     results: dict[str, JsonValue], *, repeat: int, output_dir: Path
 ) -> tuple[RepeatResult, list[dict[str, JsonValue]]]:
-    """One generation pass in the shared shape. Every reply with audio counts as scored until `score` rates it."""
+    """One generation pass in the shared shape. Every reply with audio counts as scored until score rates it."""
     summary, per_request = results["summary"], results["per_request"]
     completed = summary["completed_requests"]
     rejected = sum(

@@ -162,7 +162,7 @@ BENCHMARKS: dict[str, Benchmark] = {
                 ("googletime", GOOGLETIME_REPO_ID, 25, LONG_AUDIO_MAX_NEW_TOKENS),
             )
         ),
-        # note (wilsonzheng0327): one pass generates and saves audio; `score` rates it afterwards. The rows are the SeedTTS set the ASR benchmarks transcribe, unpinned here as the script left it.
+        # note (wilsonzheng0327): one pass generates and saves audio; score rates it afterwards. The rows are the SeedTTS set the ASR benchmarks transcribe, unpinned here as the script left it.
         *(
             Benchmark(
                 id=f"tts/seedtts-{language}",
