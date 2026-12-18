@@ -1082,6 +1082,7 @@ def create_image_encoder_executor(
         max_size=QWEN3_ENCODER_CACHE_MAX_ENTRIES,
         max_bytes=QWEN3_ENCODER_CACHE_MAX_BYTES,
         cache_device="cpu",
+        name="image_encoder_outputs",
     )
 
     def _encode(payload: StagePayload) -> StagePayload:
@@ -1163,6 +1164,7 @@ def create_audio_encoder_executor(
         max_size=QWEN3_ENCODER_CACHE_MAX_ENTRIES,
         max_bytes=QWEN3_ENCODER_CACHE_MAX_BYTES,
         cache_device="cpu",
+        name="audio_encoder_outputs",
     )
 
     def _encode(payload: StagePayload) -> StagePayload:
