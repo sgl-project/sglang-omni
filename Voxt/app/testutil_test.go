@@ -98,6 +98,8 @@ func runIsolated(m *testing.M) int {
 	// LegacyHubs always considers ~/.cache/huggingface/hub; point HOME away so
 	// unit tests do not import catalogue models from the developer machine.
 	os.Setenv("HOME", tmp)
+	os.Setenv("XDG_CONFIG_HOME", tmp)
+	os.Setenv("APPDATA", tmp)
 	os.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
 	// mygo's sqlite plugin finds its dylib only under UserCacheDir; keep the
 	// real one so each run does not download it from GitHub again.

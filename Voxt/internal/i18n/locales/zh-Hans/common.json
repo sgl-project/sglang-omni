@@ -20,6 +20,7 @@
   "5 minutes": "5 分钟",
   "A downloaded file was damaged. Try again.": "下载的文件已损坏，请重试。",
   "A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.": "单独一个键会让所有 App 都用不了这个键，请加上 ⌃、⌥、⇧、⌘ 或 fn。",
+  "Clear all sessions…": "清空所有会话…",
   "Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 Fn、RightCommand、Control+Option+Space 或 Fn+F5。",
   "Voxt never types into password fields. Copy the text, or click another field and insert.": "这是密码输入框，Voxt 不会往里面输入。可以复制，或者点一下别的输入框再点插入。",
   "Voxt never types into password fields.": "这是密码输入框，Voxt 不会往里面输入。",
@@ -469,5 +470,7 @@
   "The previous Voxt is on this PC": "这台电脑上有旧版 Voxt",
   "Windows": "Windows",
   "Windows asks for the microphone the first time you record.": "Windows 会在你第一次录音时询问麦克风权限。",
-  "Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.": "没有辅助功能权限时，只能用 %s 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。"
+  "Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.": "没有辅助功能权限时，只能用 %s 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
+  "System audio only": "仅系统音频",
+  "Speech context": "识别上下文"
 }

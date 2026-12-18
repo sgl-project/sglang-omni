@@ -91,12 +91,17 @@ int DefaultMaxNewTokens(size_t sample_count) {
 } // namespace
 
 FunAsrTranscriber::FunAsrTranscriber(
-    const std::filesystem::path &model_directory)
+    const std::filesystem::path &model_directory,
+    const omni_common::DraftOptions &draft)
     : model_(model_directory), tokenizer_(model_directory),
       suffix_embeddings_(PromptEmbeddings(kPromptSuffix)),
       im_end_id_(tokenizer_.AddedTokenId(kEndOfTurn)) {
   if (im_end_id_ < 0) {
     throw std::runtime_error(std::string("tokenizer has no ") + kEndOfTurn);
+  } else {
+  }
+  if (!draft.directory.empty()) {
+    draft_.emplace(draft, model_.decoder().config());
   } else {
   }
 }
@@ -144,12 +149,21 @@ TranscriptionResult FunAsrTranscriber::TranscribeWindow(
     output_ids.push_back(token_id);
     return static_cast<int>(output_ids.size()) >= max_new_tokens;
   };
-  std::vector<KVCache> caches = model_.decoder().NewCaches();
-  mx::array next_token = mx::argmax(model_.decoder().LastLogits(
-      model_.decoder().Forward(embeddings, caches)));
-  mx::async_eval({next_token});
-  model_.decoder().DecodePlain(next_token, caches, repetition_penalty, commit,
-                               cancel);
+  // Note (wilsonzheng0327): a penalty would have to be applied per block
+  // position with the block's own earlier tokens; a request that asks for one
+  // decodes without the draft.
+  if (draft_.has_value() && repetition_penalty == 1.0f) {
+    result.draft_statistics =
+        draft_->Decode(model_.decoder(), embeddings, max_new_tokens,
+                       /*prefill_step_tokens=*/0, commit, cancel);
+  } else {
+    std::vector<KVCache> caches = model_.decoder().NewCaches();
+    mx::array next_token = mx::argmax(model_.decoder().LastLogits(
+        model_.decoder().Forward(embeddings, caches)));
+    mx::async_eval({next_token});
+    model_.decoder().DecodePlain(next_token, caches, repetition_penalty, commit,
+                                 cancel);
+  }
   const std::string decoded = tokenizer_.Decode(output_ids, true);
   std::vector<std::string> spoken_parts;
   for (size_t begin = 0;;) {

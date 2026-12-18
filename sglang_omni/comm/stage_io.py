@@ -27,6 +27,7 @@ from sglang_omni.proto.messages import (
     StageDataRef,
     StreamChunkBatchMessage,
 )
+from sglang_omni.proto.session import SessionIdentityDict
 from sglang_omni.relay.base import Relay, RelayOperation
 from sglang_omni.relay.shm import ShmRelay
 
@@ -376,6 +377,7 @@ class BatchedStreamChunk:
     data: torch.Tensor
     metadata: dict[str, object] | None
     generation: int = 0
+    session_sampling_identity: SessionIdentityDict | None = None
 
 
 def pack_stream_chunk_batch(
@@ -406,6 +408,11 @@ def pack_stream_chunk_batch(
         pickled_metadata=pickle.dumps([chunk.metadata for chunk in chunks]),
         replica_bindings=replica_bindings,
         generations=generations if any(g > 0 for g in generations) else None,
+        session_sampling_identities=(
+            [chunk.session_sampling_identity for chunk in chunks]
+            if any(chunk.session_sampling_identity is not None for chunk in chunks)
+            else None
+        ),
     )
 
 
@@ -418,6 +425,9 @@ def unpack_stream_chunk_batch(
         if message.generations is not None
         else [0] * len(message.request_ids)
     )
+    sampling_identities = message.session_sampling_identities or [None] * len(
+        message.request_ids
+    )
     for (
         request_id,
         chunk_id,
@@ -426,6 +436,7 @@ def unpack_stream_chunk_batch(
         chunk_bytes,
         metadata,
         generation,
+        sampling_identity,
     ) in zip(
         message.request_ids,
         message.chunk_ids,
@@ -434,6 +445,7 @@ def unpack_stream_chunk_batch(
         message.tensor_bytes,
         pickle.loads(message.pickled_metadata),
         generations,
+        sampling_identities,
         strict=True,
     ):
         if type(chunk_bytes) is not bytes:
@@ -458,6 +470,7 @@ def unpack_stream_chunk_batch(
                 data=data,
                 metadata=metadata,
                 generation=generation,
+                session_sampling_identity=sampling_identity,
             )
         )
     return chunks
