@@ -1,6 +1,7 @@
 """Desktop safety checks. These tests do not capture the screen or post events."""
 
 import asyncio
+import subprocess
 import sys
 from array import array
 from dataclasses import dataclass, field
@@ -338,9 +339,15 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             server, "InputMonitor", lambda notify: listener, raising=False
         )
         monkeypatch.setattr(
-            server, "DesktopPage", lambda monitor: desktop, raising=False
+            server,
+            "DesktopPage",
+            lambda monitor, hidden_process_id: desktop,
+            raising=False,
         )
         monkeypatch.setattr(server, "FRONT_WS", "")
+        bar = Mock(pid=4242)
+        start_bar = Mock(return_value=bar)
+        monkeypatch.setattr(subprocess, "Popen", start_bar)
 
         async with server.lifespan(server.app):
             client = Mock(
@@ -365,6 +372,10 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             )
         listener.stop.assert_called_once()
         assert gateway.http.is_closed
+        # The bar is a process of its own; left running, it would stay on the screen after the gateway is gone.
+        start_bar.assert_called_once()
+        bar.terminate.assert_called_once()
+        bar.wait.assert_called_once()
 
     asyncio.run(run())
 

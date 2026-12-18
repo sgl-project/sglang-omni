@@ -1,0 +1,248 @@
+"""Desktop status bar checks. These tests open no window and contact no model service."""
+
+import asyncio
+import io
+import json
+import queue
+from array import array
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from gateway.bar import Bar, BarView, Phase, read_views
+from gateway.server import Gateway
+
+LOOK = {"type": "task", "text": "send the mail", "route": "look"}
+CLICK = {
+    "type": "action",
+    "step": 2,
+    "action": {"action": "click", "x": 512, "y": 300, "element": "Send"},
+}
+
+
+def last_view(events: list[dict]) -> BarView:
+    bar = Bar()
+    for event in events:
+        bar.apply(event)
+    return bar.view()
+
+
+@pytest.mark.parametrize(
+    "events,voice",
+    [
+        ([{"type": "speech_started"}], "…"),
+        (
+            [{"type": "speech_started"}, {"type": "user_text", "text": "打开邮件"}],
+            "打开邮件 …",
+        ),
+        (
+            [
+                {"type": "speech_started"},
+                {"type": "user_text", "text": "打开邮件"},
+                {"type": "speech_stopped"},
+            ],
+            "打开邮件",
+        ),
+        # Noise that the recognizer heard no words in must not leave the bar looking as if it still listened.
+        ([{"type": "speech_started"}, {"type": "speech_stopped"}], ""),
+        # A new utterance replaces the old words at once, before any of its own are recognized.
+        (
+            [
+                {"type": "user_text", "text": "打开邮件"},
+                {"type": "speech_started"},
+            ],
+            "…",
+        ),
+        ([{"type": "user_text", "text": "typed\n  request"}], "typed request"),
+    ],
+)
+def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) -> None:
+    assert last_view(events).voice == voice
+
+
+@pytest.mark.parametrize(
+    "events,phase,status",
+    [
+        ([LOOK], Phase.WORKING, "看屏幕中…"),
+        # Coordinates mean nothing to the person watching, the control's name does.
+        ([LOOK, CLICK], Phase.WORKING, "第 3 步 · click Send"),
+        (
+            [LOOK, CLICK, {"type": "done", "answer": "Mail sent."}],
+            Phase.IDLE,
+            "✓ Mail sent.",
+        ),
+        ([LOOK, {"type": "done", "answer": ""}], Phase.IDLE, "✓ 完成"),
+        # A request the router resolved by itself is over once its one action is shown: no done event follows it.
+        (
+            [
+                {"type": "task", "text": "press enter", "route": "press_key"},
+                {
+                    "type": "action",
+                    "step": 0,
+                    "action": {"action": "press_key", "key": "Enter"},
+                },
+            ],
+            Phase.IDLE,
+            "✓ press_key Enter",
+        ),
+        (
+            [
+                LOOK,
+                {
+                    "type": "confirm_request",
+                    "action": {**CLICK["action"], "target": "Send"},
+                },
+            ],
+            Phase.CONFIRMING,
+            "请说“确认”或“取消”：click Send",
+        ),
+        (
+            [
+                LOOK,
+                {"type": "confirm_request", "action": CLICK["action"]},
+                {"type": "declined", "action": CLICK["action"]},
+            ],
+            Phase.IDLE,
+            "已取消：click Send",
+        ),
+        (
+            [LOOK, CLICK, {"type": "stopped", "reason": "voice"}],
+            Phase.IDLE,
+            "■ 已停止（voice）",
+        ),
+        # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
+        (
+            [
+                LOOK,
+                {"type": "done", "answer": "Mail sent."},
+                {"type": "stopped", "reason": "key"},
+            ],
+            Phase.IDLE,
+            "✓ Mail sent.",
+        ),
+        (
+            [LOOK, {"type": "done", "answer": ""}, {"type": "ignored", "text": "嗯"}],
+            Phase.IDLE,
+            "未执行（不是指令）",
+        ),
+        (
+            [LOOK, {"type": "error", "message": "ReadTimeout:\n no reply"}],
+            Phase.FAILED,
+            "出错：ReadTimeout: no reply",
+        ),
+        (
+            [{"type": "dictation", "on": True}],
+            Phase.WORKING,
+            "听写 · 说“结束听写”退出",
+        ),
+        (
+            [
+                {"type": "dictation", "on": True},
+                {
+                    "type": "action",
+                    "step": 0,
+                    "action": {"action": "type_text", "text": "三点开会"},
+                },
+            ],
+            Phase.WORKING,
+            "听写 · ✓ type_text 三点开会",
+        ),
+        (
+            [{"type": "dictation", "on": True}, {"type": "dictation", "on": False}],
+            Phase.IDLE,
+            "听写结束",
+        ),
+    ],
+)
+def test_the_status_line_follows_the_agent(
+    events: list[dict], phase: Phase, status: str
+) -> None:
+    view = last_view(events)
+    assert (view.phase, view.status) == (phase, status)
+
+
+def test_a_long_line_is_cut() -> None:
+    view = last_view(
+        [
+            {"type": "user_text", "text": "字" * 500},
+            {"type": "done", "answer": "a" * 500},
+        ]
+    )
+    assert len(view.voice) == len(view.status) == 120
+
+
+def test_event_lines_become_views_and_the_end_of_the_stream_closes_the_bar() -> None:
+    lines = [
+        {"type": "user_text", "text": "打开邮件"},
+        # Events that change nothing on the bar must not redraw it.
+        {"type": "front_text", "text": "好的"},
+        LOOK,
+    ]
+    stream = io.BytesIO(
+        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines).encode()
+    )
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    shown = [views.get_nowait() for _ in range(views.qsize())]
+    assert [view and (view.voice, view.status) for view in shown] == [
+        ("", "就绪"),
+        ("打开邮件", "就绪"),
+        ("打开邮件", "看屏幕中…"),
+        None,
+    ]
+
+
+def test_the_gateway_tells_the_bar_everything_but_frames_and_audio() -> None:
+    gateway = Gateway()
+    gateway.bar = Mock(stdin=io.BytesIO())
+
+    async def run() -> None:
+        await gateway.broadcast({"type": "frame", "jpeg": "AAAA"})
+        await gateway.broadcast({"type": "front_audio", "pcm": "AAAA"})
+        await gateway.broadcast({"type": "user_text", "text": "打开邮件"})
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+    lines = gateway.bar.stdin.getvalue().splitlines()
+    assert [json.loads(line) for line in lines] == [
+        {"type": "user_text", "text": "打开邮件"}
+    ]
+
+
+def test_a_bar_that_is_gone_does_not_stop_the_gateway() -> None:
+    gateway = Gateway()
+    gateway.bar = Mock()
+    gateway.bar.stdin.write.side_effect = BrokenPipeError
+    client = AsyncMock()
+    gateway.clients.add(client)
+
+    async def run() -> None:
+        await gateway.broadcast({"type": "user_text", "text": "打开邮件"})
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+    client.send_text.assert_awaited_once()
+    assert gateway.bar is None
+
+
+def test_the_end_of_speech_is_announced() -> None:
+    """Without it the bar cannot tell an utterance with no words from one that is still being spoken."""
+    loud = array("h", [3000] * 2048).tobytes()
+    silent = bytes(len(loud))
+
+    async def run() -> list[str]:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        gateway.http = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"text": ""})
+            )
+        )
+        gateway.broadcast = AsyncMock()
+        await gateway.on_mic(loud)
+        for _ in range(6):
+            await gateway.on_mic(silent)
+        await gateway.http.aclose()
+        return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
+
+    assert asyncio.run(run()) == ["speech_started", "speech_stopped"]

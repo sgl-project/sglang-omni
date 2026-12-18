@@ -10,6 +10,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 import sys
 import time
 import wave
@@ -84,12 +85,17 @@ VOCABULARY = os.environ.get("VOCABULARY", "SGLang, vLLM")
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = int(os.environ.get("MEMORY_RECENT_EVENTS", "16"))
 MEMORY_BUDGET_CHARACTERS = int(os.environ.get("MEMORY_BUDGET_CHARACTERS", "2000"))
+# Desktop mode shows what was heard and what the agent is doing in a bar above every window.
+STATUS_BAR = os.environ.get("STATUS_BAR") != "0"
+BAR_MODULE = "gateway.bar_macos" if MACOS else "gateway.bar_windows"
 
 
 class Gateway:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
         self.desktop_connected = False
+        # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
+        self.bar: subprocess.Popen | None = None
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
@@ -133,6 +139,13 @@ class Gateway:
             # Every session leaves a record, so a bad run can be diagnosed afterwards.
             with open(SESSION_LOG, "a", encoding="utf-8") as log:
                 log.write(f"{time.time():.3f} {text}\n")
+        if self.bar and event["type"] not in ("frame", "front_audio"):
+            try:
+                self.bar.stdin.write(text.encode() + b"\n")
+                self.bar.stdin.flush()
+            except OSError:
+                # Note (Yanchuan Tang): a bar that failed to start or was closed must not take the session down with it.
+                self.bar = None
         for client in list(self.clients):
             try:
                 await client.send_text(text)
@@ -507,6 +520,7 @@ class Gateway:
                     if self.pending.done():
                         self.pending = None
                 self.release()
+                await self.broadcast({"type": "speech_stopped"})
 
     async def front_send(self, event: dict) -> None:
         try:
@@ -634,10 +648,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         def notify(is_escape: bool) -> None:
             loop.call_soon_threadsafe(on_input, is_escape)
 
+        if STATUS_BAR:
+            gateway.bar = subprocess.Popen(
+                [sys.executable, "-m", BAR_MODULE], stdin=subprocess.PIPE, cwd=ROOT
+            )
         if MACOS:
             monitor = InputMonitor(notify)
             try:
-                gateway.tabs = Tabs([DesktopPage(monitor)])
+                gateway.tabs = Tabs(
+                    [DesktopPage(monitor, gateway.bar.pid if gateway.bar else None)]
+                )
             except RuntimeError:
                 monitor.stop()
                 raise
@@ -652,6 +672,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             for listener in listeners:
                 listener.stop()
             await gateway.stop("shutdown")
+            if gateway.bar:
+                gateway.bar.terminate()
+                await asyncio.to_thread(gateway.bar.wait)
             frames.cancel()
             await asyncio.gather(frames, return_exceptions=True)
             await gateway.close_front()
