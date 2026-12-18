@@ -658,6 +658,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#encoder-cuda-graph">Encoder CUDA Graph</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#breakable-prefill-cuda-graph">Breakable Prefill CUDA Graph</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#dense-prefill-cuda-graph">Dense Prefill CUDA Graph</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prefill-coalescing">Prefill Coalescing</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#async-decode">Async Decode</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative Decoding</a></li>
@@ -701,7 +702,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span c
 </div>
 <p>Pipeline startup defaults to <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.50</span></code> on NPU and <code class="docutils literal notranslate"><span class="pre">0.85</span></code> elsewhere. Set <code class="docutils literal notranslate"><span class="pre">stages.asr.engine.mem_fraction_static</span></code> in a pipeline YAML to override this budget; explicit values take precedence, including <code class="docutils literal notranslate"><span class="pre">0.85</span></code> on NPU. Direct Python calls to <code class="docutils literal notranslate"><span class="pre">create_sglang_whisper_asr_executor</span></code> bypass pipeline configuration and retain the original <code class="docutils literal notranslate"><span class="pre">mem_fraction_static:</span> <span class="pre">float</span> <span class="pre">=</span> <span class="pre">0.85</span></code> default; pass <code class="docutils literal notranslate"><span class="pre">0.50</span></code> explicitly when needed.</p>
 <p>NPU decode graphs are disabled by default so Whisper can use the existing attention backend with ordinary decode. Prefill graph and compilation settings are preserved. Explicit graph overrides retain their precedence, but re-enabling NPU decode graphs is outside the validated scope. Ordinary decode can reduce throughput.</p>
-<p>The encoder uses NPU SDPA; the encoder CUDA Graph and optional dense-prefill optimizations described below apply to CUDA only.</p>
+<p>The encoder uses NPU SDPA; the encoder CUDA Graph and the dense prefill CUDA Graph described below apply to CUDA only.</p>
 </section>
 <section id="server-configuration">
 <h2>Server Configuration<a class="headerlink" href="#server-configuration" title="Link to this heading">#</a></h2>
@@ -785,6 +786,21 @@ enabled, override the ASR stage:</p>
 <span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">engine</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">cuda_graph_backend_prefill</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">disabled</span>
+</pre></div>
+</div>
+</section>
+<section id="dense-prefill-cuda-graph">
+<h2>Dense Prefill CUDA Graph<a class="headerlink" href="#dense-prefill-cuda-graph" title="Link to this heading">#</a></h2>
+<p>When the pre-LM encoder and the prefill CUDA Graph above are on, as they are by default, Whisper on CUDA also captures
+its whole decoder prefill as one CUDA Graph per batch size, so disabling the prefill graph disables this one too. A
+prefill batch replays it when every request has the default four-token prompt, no cached prefix and full encoder
+states, which is the shape of ordinary transcription and translation once the language is known. Any other batch, for
+example the language detection prefill that a request without a language sends first, one for srt or vtt timestamps,
+a longer prompt or logprobs, uses the breakable graph above. To turn off only the dense graph:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">stages</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">asr</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">factory</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">enable_dense_prefill_cuda_graph</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
 </pre></div>
 </div>
 </section>
@@ -1541,6 +1557,7 @@ contain Whisper special tokens.</p></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#encoder-cuda-graph">Encoder CUDA Graph</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#breakable-prefill-cuda-graph">Breakable Prefill CUDA Graph</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#dense-prefill-cuda-graph">Dense Prefill CUDA Graph</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prefill-coalescing">Prefill Coalescing</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#async-decode">Async Decode</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative Decoding</a></li>
