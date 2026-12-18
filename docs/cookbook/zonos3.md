@@ -132,6 +132,31 @@ curl -N http://localhost:8000/v1/chat/completions -H "Content-Type: application/
 }'
 ```
 
+### Text-only serving with a DFlash draft
+
+A DFlash or DFlash2 draft trained for the checkpoint speeds up greedy text: transcripts, translations and chat answers. Pass the draft's directory with the speculative flags:
+
+```bash
+sgl-omni serve --model-path <checkpoint> --port 8000 \
+    --tts_engine.engine.speculative_algorithm DFLASH \
+    --tts_engine.engine.speculative_draft_model_path <draft>
+```
+
+A drafted server serves greedy text only. It rejects with HTTP 400 every request for speech or sound, guidance (`reference_cfg`, `instruction_cfg`, `tag_cfg`), scripted text, `top_logprobs`, or a text `temperature` above 0. Text tasks decode greedily by default, so plain transcription and chat requests need no extra fields. Serve speech from a separate server without a draft.
+
+A drafted engine runs at most 12 requests at once on GPUs under 120 GiB and 32 on larger ones, the most whose verify state fits at the default memory fraction. Greedy answers can differ from a server without a draft in the last bits of the logits, as they already do between batch sizes on one server; transcription WER is unchanged.
+
+Measured with the DFlash2 draft [wilsonzheng0327/Zonos3-Small-DFlash2-draft](https://huggingface.co/wilsonzheng0327/Zonos3-Small-DFlash2-draft), TP=2, CUDA graphs, closed-loop clients after one warm pass, `max_tokens` 512. Chat answers 100 UltraChat prompts and ASR transcribes 200 LibriSpeech clips. Each cell is output tokens per second with the draft, and in parentheses its speedup over the same server without one:
+
+| Workload | GPUs | 1 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|---|
+| Chat | 2x H200 | 372 (2.36x) | 917 (2.11x) | 1356 (2.10x) | 1950 (2.06x) | 2389 (3.18x) |
+| ASR | 2x H200 | 404 (2.89x) | 852 (2.34x) | 1163 (2.18x) | 1575 (2.10x) | 1934 (1.97x) |
+| Chat | 2x H100 | 333 (2.22x) | 779 (1.96x) | 1081 (1.89x) | 1411 (1.77x) | 1300 (1.63x) |
+| ASR | 2x H100 | 361 (2.64x) | 764 (2.22x) | 1076 (2.10x) | 1355 (1.92x) | 1349 (1.54x) |
+
+Without the draft, chat at 32 requests runs slower than at 16 (752 and 947 tokens per second on H200), which inflates the H200 chat speedup at 32. LibriSpeech WER is 2.2-2.3% with and without the draft.
+
 ## Next steps
 
 Use the shared [Python requests](../basic_usage/tts.md#python), [OpenAI Python SDK](../basic_usage/tts.md#openai-python-sdk), and [Python streaming client](../basic_usage/tts.md#python-streaming-client) examples with the checkpoint ID above. Remove the Qwen-specific `language` field; omit `voice` in HTTP requests or use `voice="default"` in the SDK.
