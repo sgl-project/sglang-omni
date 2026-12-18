@@ -32,7 +32,7 @@ var meetingContentProtectionHook func(bool)
 const meetingCardSize = "meeting"
 
 func (a *app) meetingOverlayCollapsed() bool {
-	return a.meetOvUI.collapsed || a.prefs.Features.Meeting.Collapsed
+	return a.meetOvUI.collapsed || !a.meetSnap.Presenting && a.prefs.Features.Meeting.Collapsed
 }
 
 func (a *app) rebuildMeetingOverlay() {
@@ -45,13 +45,20 @@ func (a *app) rebuildMeetingOverlay() {
 		snap.State = p // the press shows before the tracks have stopped or started
 	}
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, a.meetingOverlayCollapsed(), a.prefs.Features.CardSize(meetingCardSize))
-	if frame := a.prefs.Features.CardFrames[meetingCardSize]; frame.W > 0 && frame.H > 0 {
-		minW, minH := meetingCardWindow{a}.minFace()
+	card := meetingCardWindow{a}
+	frame := a.prefs.Features.CardFrames[card.sizeKey()]
+	if snap.Presenting && frame.W == 0 {
+		frame = settings.CardFrame{W: captionDefaultW, H: 1} // the height follows the captions
+	}
+	if frame.W > 0 && frame.H > 0 {
+		minW, minH := card.minFace()
 		frame.W, frame.H = fitFace(frame, minW, minH, a.meetingOverlayArea(), a.prefs.Overlay.Margin)
 		a.meetOvView.Frame = frame
 	} else {
 		a.meetOvView.Frame = settings.CardFrame{}
 	}
+	a.meetOvView.CaptionHover = snap.Presenting && a.meetOvUI.captionHover
+	a.meetOvView.CaptionFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	if a.meetOvResize.edges != 0 {
 		a.meetOvView.Frame = a.meetOvResize.frame
 	}
@@ -60,6 +67,9 @@ func (a *app) rebuildMeetingOverlay() {
 		menu = meetingMenuEnd // End's bubble: the window makes room for it
 	}
 	a.meetOvModel = meetingOverlayLayoutModel(a.meetOvView, menu)
+	if a.meetOvUI.abandon && a.meetOvModel.Captions { // the band is shorter than Cancel's dialog
+		a.meetOvModel.Layout.Height = max(a.meetOvModel.Layout.Height, captionAbandonH)
+	}
 }
 
 func (a *app) meetingOverlayStyle(model meetingOverlayModel) meetingOverlayFaceStyle {
@@ -149,6 +159,9 @@ func (a *app) syncMeetingOverlay() {
 	}
 	a.meetOvWin.SetVibrancyStyle(blur)
 	a.meetOvWin.Invalidate()
+	if rows := a.meetOvView.Rows; a.meetSnap.Presenting && len(rows) > 0 && a.meetMgr != nil {
+		a.meetMgr.NoteRendered(rows[len(rows)-1].Key)
+	}
 	a.applyMeetingOverlayProtection()
 	if !a.meetOvShown {
 		showFloating(a.meetOvWin, x, y)
@@ -167,6 +180,8 @@ func (a *app) applyMeetingOverlayProtection() {
 	}
 }
 
+func (a *app) hoverMeetingCaptions() { a.syncMeetingOverlay() }
+
 func (a *app) toggleMeetingMenu(menu meetingMenu) {
 	if a.meetOvUI.menu == menu {
 		menu = meetingMenuNone
@@ -177,7 +192,9 @@ func (a *app) toggleMeetingMenu(menu meetingMenu) {
 
 func (a *app) setMeetingOverlayCollapsed(collapsed bool) {
 	a.meetOvUI.collapsed, a.meetOvUI.menu = collapsed, meetingMenuNone
-	a.updateSettings(func(state *settings.Settings) { state.Features.Meeting.Collapsed = collapsed })
+	if !a.meetSnap.Presenting {
+		a.updateSettings(func(state *settings.Settings) { state.Features.Meeting.Collapsed = collapsed })
+	}
 	a.syncMeetingOverlay()
 }
 
@@ -202,12 +219,26 @@ func (c meetingCardWindow) face() (mygo.Rectangle, int, int) {
 		window = c.meetOvWin.ContentBounds()
 	}
 	_, height := meetingOverlayFace(model)
-	return window, l.Width - 2*layout.Pad, height
+	// The band's own height: the hover bar comes and goes over it.
+	return window, l.Width - 2*layout.Pad, height - captionHoverH(c.meetOvView)
 }
-func (meetingCardWindow) minFace() (int, int) {
+func (c meetingCardWindow) minFace() (int, int) {
+	if c.meetSnap.Presenting { // a band of one line
+		// Expanded, the hover bar is the card's head: as narrow as the card.
+		width := captionCompactW
+		if !c.meetOvUI.collapsed {
+			width = meetingOvWidths[0]
+		}
+		return width, layout.CardHeadH + 2*captionPadY
+	}
 	return meetingOvWidths[0], meetingOvChrome + cardResizeBodyMin
 }
-func (meetingCardWindow) sizeKey() string       { return meetingCardSize }
+func (c meetingCardWindow) sizeKey() string {
+	if c.meetSnap.Presenting {
+		return "presentation"
+	}
+	return meetingCardSize
+}
 func (meetingCardWindow) placed(mygo.Rectangle) {} // the window stays where it is
 func (c meetingCardWindow) sync()               { c.syncMeetingOverlay() }
 
@@ -217,10 +248,47 @@ func (a *app) resizeMeetingCard(edges uint8, dx, dy float32) {
 
 func (a *app) endMeetingCardResize() { a.endCardResizeOf(meetingCardWindow{a}) }
 
+func (a *app) meetingSetTargetID(code string) {
+	a.meetOvUI.menu = meetingMenuNone
+	a.setMeetingTranslateTarget(code)
+	a.syncMeetingOverlay()
+}
+
+// meetingSetModeID switches the meeting to the mode menu's pick: its
+// capture mode, captions for Subtitles, translation for Live translation.
 func (a *app) meetingSetModeID(id string) {
 	a.meetOvUI.menu = meetingMenuNone
-	if meeting.Mode(id) != a.meetSnap.Mode {
-		a.meetingSetMode(meeting.Mode(id))
+	s, pick := a.meetSnap, meeting.Mode(id)
+	if a.meetMgr == nil || s.ID == "" || pick == meetingModeOf(s) {
+		a.syncMeetingOverlay()
+		return
+	}
+	mode := pick
+	if pick == meetingModeTranslate {
+		mode = meeting.ModeMeeting
+	}
+	target, main := a.meetingTranslateTarget()
+	captions := pick == meeting.ModeCaptions
+	var err error
+	if captions && !s.Presenting {
+		// Captions need the meeting model: check it before the capture changes,
+		// so a failed switch leaves the meeting as it was.
+		err = a.meetMgr.SetPresenting(s.ID, target, main)
+	}
+	if err == nil && mode != s.Mode {
+		a.meetingSetMode(mode)
+	}
+	if err == nil && !captions && s.Presenting {
+		err = a.meetMgr.SetPresenting(s.ID, "", "")
+	}
+	if err == nil && !captions {
+		if pick != meetingModeTranslate {
+			target, main = "", ""
+		}
+		err = a.meetMgr.SetTranslate(s.ID, target, main)
+	}
+	if err != nil {
+		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
 	}
 	a.syncMeetingOverlay()
 }

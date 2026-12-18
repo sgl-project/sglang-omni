@@ -577,3 +577,34 @@ func TestLivePolishAdoptedDraftExpandsMarkedSnippet(t *testing.T) {
 		t.Fatal("snippet cleanup did not finish")
 	}
 }
+
+// TestLivePolishPathKeepsLLMInHistory: a dictation whose clean-up runs
+// only on the live path (one request, adopted, no tail llmChatContext)
+// keeps the language model in its history entry (usedLLM's live case:
+// the coarse clock must not clear provider and model).
+func TestLivePolishPathKeepsLLMInHistory(t *testing.T) {
+	clock := newSoftDeadlineClock()
+	model := newControlledLiveLLM(false)
+	fixture := newLiveSessionFixture(t, "aura link is ready.", model, clock, false)
+	fixture.call.sendDelta(t, "<output>VoxtNew")
+	fixture.beginStop(t)
+	clock.Advance(300 * time.Millisecond)
+	fixture.releaseFinalAndWait(t)
+	fixture.call.sendDelta(t, " is ready</output>")
+	clock.Advance(660 * time.Millisecond)
+	fixture.call.complete(t, "<output>VoxtNew is ready</output>", nil)
+	end := fixture.harness.rec.wait(t)
+	if end.State != Done || end.Result != "VoxtNew is ready" {
+		t.Fatalf("end %+v", end)
+	}
+	if got := fixture.model.requestCount(); got != 1 {
+		t.Fatalf("%d language-model requests, want the live path only", got)
+	}
+	entries := fixture.harness.hist.all()
+	if len(entries) != 1 {
+		t.Fatalf("%d history entries, want 1", len(entries))
+	}
+	if entries[0].LLMProvider == "" || entries[0].LLMModel == "" {
+		t.Errorf("the live-only clean-up lost the language model in the history: %+v", entries[0])
+	}
+}

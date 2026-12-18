@@ -24,7 +24,7 @@ Pipeline startup defaults to `mem_fraction_static=0.50` on NPU and `0.85` elsewh
 
 NPU decode graphs are disabled by default so Whisper can use the existing attention backend with ordinary decode. Prefill graph and compilation settings are preserved. Explicit graph overrides retain their precedence, but re-enabling NPU decode graphs is outside the validated scope. Ordinary decode can reduce throughput.
 
-The encoder uses NPU SDPA; the encoder CUDA Graph and optional dense-prefill optimizations described below apply to CUDA only.
+The encoder uses NPU SDPA; the encoder CUDA Graph and the dense prefill CUDA Graph described below apply to CUDA only.
 
 ## Server Configuration
 
@@ -102,6 +102,22 @@ stages:
   asr:
     engine:
       cuda_graph_backend_prefill: disabled
+```
+
+## Dense Prefill CUDA Graph
+
+When the pre-LM encoder and the prefill CUDA Graph above are on, as they are by default, Whisper on CUDA also captures
+its whole decoder prefill as one CUDA Graph per batch size, so disabling the prefill graph disables this one too. A
+prefill batch replays it when every request has the default four-token prompt, no cached prefix and full encoder
+states, which is the shape of ordinary transcription and translation once the language is known. Any other batch, for
+example the language detection prefill that a request without a language sends first, one for srt or vtt timestamps,
+a longer prompt or logprobs, uses the breakable graph above. To turn off only the dense graph:
+
+```yaml
+stages:
+  asr:
+    factory:
+      enable_dense_prefill_cuda_graph: false
 ```
 
 ## Prefill Coalescing
@@ -315,7 +331,7 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 
 Both come from the decoder's distribution at `<|startoftranscript|>`, computed from the raw logits during prefill, as openai-whisper computes them. `no_speech_prob` is the probability of the no-speech token over the whole vocabulary. `language_probability` is the probability of the request's language over the language tokens alone: the `language` the request names, or the detected one when it names none or only detects the language. `return_language_probability=true` also returns that language in `sglext.language`. A request has one value of each, so all hypotheses in `sglext.n_best` share them. A `prompt` sits before `<|startoftranscript|>` and so changes both.
 
-`json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`. Either field returns HTTP 400 with `stream=true` and with audio long enough to be split into chunks, because each chunk has its own values.
+`json` and `verbose_json` carry them on both `/v1/audio/transcriptions` and `/v1/audio/translations`, and `stream=true` returns them on the terminal `transcript.text.done` event. When `/v1/audio/transcriptions` splits a long upload into chunks, `json` and `verbose_json` return per-chunk entries in `sglext.chunk_probabilities` (each with `start`, `end`, and the requested probability fields), omitting RMS-skipped silent chunks and leaving top-level `sglext.no_speech_prob` and `sglext.language_probability` unset; when `return_language_probability=true`, top-level `sglext.language` names the upload's language (either the requested one or the language detected on the first chunk with speech). Plain-text `text` responses carry no `sglext`.
 
 ## Long Audio
 

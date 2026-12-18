@@ -149,7 +149,7 @@ REPLY_UNIT_MS = 100
 
 
 def reply_chunks(reply_ms: float) -> list[TimedChunk]:
-    """Turn 1 with `reply_ms` of 16 kHz pcm16 audio in 100 ms chunks, all at once."""
+    """Turn 1 with reply_ms of 16 kHz pcm16 audio in 100 ms chunks, all at once."""
     units = int(reply_ms // REPLY_UNIT_MS)
     return [
         control_chunk("turn.started", turn=1),
@@ -378,10 +378,10 @@ async def pipeline(
     other_terminals: tuple[str, ...] = (),
     replica_binding: ReplicaBinding = "round_robin",
 ) -> AsyncIterator[tuple[Coordinator, Queue[StageEvent], list[SpawnProcess]]]:
-    """A linear route of synthetic stages, or with `names`, unchained terminal stages.
+    """A linear route of synthetic stages, or with names, unchained terminal stages.
 
-    `factories` replaces the synthetic hooks of the named stages with another
-    factory taking `name`, `events` and `factory_kwargs`; `other_terminals`
+    factories replaces the synthetic hooks of the named stages with another
+    factory taking name, events and factory_kwargs; other_terminals
     are terminal stages beside the route, as other models of the pipeline.
     """
     factories = factories or {}

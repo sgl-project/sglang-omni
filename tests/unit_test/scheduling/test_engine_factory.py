@@ -374,7 +374,7 @@ def test_tts_engine_builder_phase_order_and_override_contract(monkeypatch) -> No
 
 
 def build_minimal_tts_builder_harness(monkeypatch):
-    """Fakes for exercising ``build()`` without CUDA graphs or a real engine."""
+    """Fakes for exercising build() without CUDA graphs or a real engine."""
     from sglang_omni.scheduling import bootstrap, sglang_backend
     from sglang_omni.scheduling.engine_factory import (
         GenerationDefaults,
