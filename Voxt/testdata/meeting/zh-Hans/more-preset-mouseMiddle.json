@@ -23,7 +23,7 @@
       false
     ],
     "title": "更多功能",
-    "subtitle": "Voxt 已经可以用了。下面两项能让它更顺手。",
+    "subtitle": "快去试试 Voxt 吧。下面两项能让它更顺手。",
     "recording": false,
     "more": {
       "preset_options": [
@@ -37,15 +37,15 @@
         },
         {
           "id": "command",
-          "label": "⌘ 组合"
+          "label": "右 ⌘ 组合"
         },
         {
           "id": "mouseMiddle",
-          "label": "鼠标中键 + fn⇧"
+          "label": "鼠标中键 + fn ⇧"
         }
       ],
-      "preset_selected": "鼠标中键 + fn⇧",
-      "preset_about": "鼠标中键 + fn⇧：单击滚轮转录，双击改写。鼠标快捷键需要辅助功能权限。",
+      "preset_selected": "鼠标中键 + fn ⇧",
+      "preset_about": "鼠标中键 + fn ⇧：单击滚轮转录，双击改写。鼠标快捷键需要辅助功能权限。",
       "preset_warnings": null,
       "shortcuts": [
         {

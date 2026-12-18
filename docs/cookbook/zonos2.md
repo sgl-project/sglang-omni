@@ -12,6 +12,7 @@ vocoder` pipeline and is served through the OpenAI-compatible
 ## Prerequisites
 
 Install `sglang-omni` by following [Installation](../get_started/installation.md).
+On Ascend NPU, follow [Ascend NPU installation](../other_platforms/installation_npu.md) and use the override command below in place of the default one.
 
 Zonos2 uses the Descript DAC codec, which is not included in the base
 `sglang-omni` package. From the SGLang-Omni repository root, install its
@@ -21,6 +22,17 @@ model-specific dependencies:
 uv pip install \
   "descript-audiotools==0.7.2" \
   "descript-audio-codec==1.0.0"
+```
+
+**Ascend NPU:** run this command instead of the one above, so the image's `protobuf`, `torch`, and `torchaudio` stay as installed.
+Let `uv` resolve the rest of the dependency tree:
+
+```bash
+echo "protobuf" > /tmp/dac-overrides.txt
+uv pip install --overrides /tmp/dac-overrides.txt \
+  "descript-audiotools==0.7.2" \
+  "descript-audio-codec==1.0.0"
+python -c "import dac; print('ok')"
 ```
 
 Then download the model:
@@ -161,14 +173,14 @@ Zonos2 clones from each prompt (`--ref-format references`). Run the seed-tts-eva
 benchmark against a running server:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
-  --model Zyphra/zonos2 --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+  --model Zyphra/zonos2 \
   --ref-format references \
-  --output-dir results/zonos2_en --lang en --max-concurrency 16
+  --output-dir results/zonos2_en --concurrency 16
+python -m benchmarks score results/zonos2_en --metrics wer
 ```
 
-Use `--lang zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
+Use `tts/seedtts-zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
 
 ## Benchmark Results
 
@@ -205,12 +217,14 @@ disables the adaptive producer boundary and uses the steady 32-row message size 
 Set `stream_emit_chunk_frames=1` for per-frame streaming. The 2-GPU `multi_gpu` pipeline
 (codec + speaker encoder on `cuda:1`) stacks on top for the best measured streaming RTF (~0.69).
 
-> ZH (`--lang zh`, full 2020) — Qwen3-ASR corpus CER 1.8–3.0% (median 0%; the corpus reflects a
+> ZH (`tts/seedtts-zh`, full 2020) — Qwen3-ASR corpus CER 1.8–3.0% (median 0%; the corpus reflects a
 > 9–16/2020 catastrophic-sample tail, not config differences — excluding those, ~1.4–1.7%).
 > Non-streaming RTF ~0.62–0.64, streaming ~0.65–0.72; coalescing is audio-neutral after the
 > `on_stream_done` tail fix.
 
 ## Known Limitations
+
+### All platforms
 
 - **Reference transcripts are not used.** The shared API accepts `text` / `ref_text`, but
   Zonos2 currently conditions only on reference audio.
@@ -220,3 +234,16 @@ Set `stream_emit_chunk_frames=1` for per-frame streaming. The 2-GPU `multi_gpu` 
   has an isolated request RNG.
 - **Rare runaway generation.** A small fraction of utterances can loop and generate up to
   `max_new_tokens`; lowering `max_new_tokens` bounds the output.
+
+### CUDA
+
+- The benchmark configuration above runs on CUDA with fp8 MoE experts, replayed decode graphs, asynchronous decode and a compiled sampler.
+- The 2-GPU `multi_gpu` pipeline keeps the decoder on `cuda:0` and places the codec and speaker encoder on `cuda:1`.
+
+### Ascend NPU
+
+- ZONOS2 defaults to bf16 MoE experts on Ascend because no fp8 expert kernel is registered for these SoCs.
+- It also defaults to `torch.compile` off, because the torch_npu inductor backend cannot compile ZONOS2's graphs.
+  Decode graphs stay enabled by default over batch sizes `[1, 2, 4, 8, 16]`.
+- These are platform-derived defaults, not hard guards: an explicit engine override still takes effect.
+- Supported software versions are listed in [Ascend NPU installation](../other_platforms/installation_npu.md).

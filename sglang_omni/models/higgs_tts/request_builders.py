@@ -68,7 +68,7 @@ def perf_counter() -> float:
 def ref_audio_fingerprint(codes: list[list[int]] | None) -> str | None:
     """Stable hash of the full N-codebook ref-audio sequence.
 
-    Returned as a short hex string used as ``Req.extra_key``. ``None`` for
+    Returned as a short hex string used as Req.extra_key. None for
     zero-shot (no ref audio) so all zero-shot requests share the radix subtree.
     Each codec value packs into 2 bytes (range 0..1025) so the hash is
     sensitive to every codebook, not just cb0.
@@ -112,7 +112,7 @@ def build_sglang_higgs_request(
     sampling_params = SamplingParams(**sp_kwargs)
     # tokenizer_manager.normalize() is bypassed in our custom pipeline;
     # without it stop_strs / stop_regex_strs stay None and the upstream
-    # scheduler's update_finish_state trips on ``len(None)``.
+    # scheduler's update_finish_state trips on len(None).
     sampling_params.normalize(tokenizer=None)
 
     # vocab_size = backbone text vocab so cb0 rides sglang's standard sampler path.
@@ -228,7 +228,7 @@ def make_higgs_scheduler_adapters(
     stream_followup_stride: int = DEFAULT_HIGGS_STREAM_FOLLOWUP_STRIDE,
     initial_chunk_frames: int = DEFAULT_HIGGS_INITIAL_CHUNK_FRAMES,
 ) -> tuple[_HiggsRequestBuilder, _HiggsResultAdapter]:
-    """Build scheduler request/result adapters for :class:`HiggsTTSModel`."""
+    """Build scheduler request/result adapters for HiggsTTSModel."""
 
     def request_builder(payload: StagePayload) -> HiggsSGLangRequestData:
         state = HiggsTtsState.from_dict(payload.data)

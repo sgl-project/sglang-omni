@@ -370,8 +370,7 @@ def req_from_continuation(
         req_to_token_pool.free(req)
         raise
     req.prefix_len = allocation.seq_len
-    req.kv.kv_committed_len = allocation.seq_len
-    req.kv.kv_allocated_len = allocation.seq_len
+    req.kv.set_row_len(allocation.seq_len)
     req.extend_end = allocation.seq_len
     req._omni_terminal_claimed = False  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
     req._coalesce_enqueue_t = 0.0  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -622,12 +621,9 @@ class DecodeKVReceiver:
             reservation = self.reservations.pop(request.transfer_id, None)
             if reservation is not None:
                 self.remember_finished_transfer(request.transfer_id)
+                self.allocator.free(reservation.allocation.slots)
             else:
                 pass
-        if reservation is not None:
-            self.allocator.free(reservation.allocation.slots)
-        else:
-            pass
         logger.warning("KV receive aborted for %s: %s", request.request_id, error)
 
     def has_reservations(self) -> bool:

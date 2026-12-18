@@ -92,16 +92,22 @@ class SGLangARRequestData(ARRequestData):
     unit_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     session_embedding_spans: list[EmbeddingSpan] = field(default_factory=list)
     session_history_length: int = 0
+    # Note (Junnan Li): Set by SessionPrefillAdder on each admission attempt of a session unit.
+    kv_admission_refused: bool = False
     synced: bool = False
     generation_steps: int = 0
     # Output tokens already handed to the runner and stream builder under
     # speculative decoding, where one step commits several.
     emitted_token_count: int = 0
+    # Logprobs of the tokens this step's verify accepted, in order, held until
+    # emission pairs them with the committed tokens, which a stop can cut short.
+    verify_token_logprobs: list[float] = field(default_factory=list)
     suppress_tokens: list[int] | None = None
     top_p: float = 1.0
     top_k: int = -1
     repetition_penalty: float = 1.0
     input_embeds_are_projected: bool = False
+    code_predictor_do_sample: bool = True
     stage_payload: StagePayload | None = None
     talker_model_inputs: dict[str, object] = field(default_factory=dict)
     pending_feedback_queue: collections.deque[torch.Tensor] = field(

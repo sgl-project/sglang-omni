@@ -14,6 +14,10 @@ type PermissionsResult struct {
 	// ScreenRecording: CGPreflightScreenCaptureAccess (screen.window);
 	// absent while not allowed.
 	ScreenRecording bool `json:"screenRecording,omitempty"`
+	// SystemAudio is System Audio Recording as the helper's self-test found
+	// it, PermGranted or PermDenied: in permissions.request {systemAudio}'s
+	// answer only, as no call reads it; "" otherwise and from an older helper.
+	SystemAudio string `json:"systemAudio,omitempty"`
 }
 
 // Microphone and Speech Recognition states.
@@ -39,7 +43,7 @@ const (
 	PermissionAccessibility     = "accessibility"
 	PermissionSpeechRecognition = "speechRecognition"
 	PermissionScreenRecording   = "screenRecording" // asks once, adds Voxt to the list in System Settings, answers at once
-	PermissionSystemAudio       = "systemAudio"     // a short process tap: adds Voxt to the list in System Settings, answers at once; macOS also asks on capture.system
+	PermissionSystemAudio       = "systemAudio"     // the self-test (PermissionsResult.SystemAudio): asks once, answered when the user chose; macOS also asks on capture.system
 )
 
 // ---- app.* ----
@@ -53,13 +57,14 @@ type App struct {
 
 // ---- app.configure ----
 
-// AppConfigureParams says which apps the helper gives Chromium's
+// AppConfigureParams says which macOS apps the helper gives Chromium's
 // AXManualAccessibility as they come to the front (once per process),
 // besides the Electron apps it finds itself: Chromium builds a page's
 // accessibility tree only when asked, and only a moment later, so
 // browser.url and textio find it when a shortcut comes. The app sends its
 // Chromium browsers (internal/appctx) while app enhancement is on; it
-// replaces the last list, and a new helper has none. The result is Empty.
+// replaces the last list, and a new helper has none. Windows acknowledges
+// the list without retaining it: UIA needs no equivalent opt-in. The result is Empty.
 type AppConfigureParams struct {
 	ManualAccessibility []string `json:"manualAccessibility,omitempty"` // bundle ids
 }

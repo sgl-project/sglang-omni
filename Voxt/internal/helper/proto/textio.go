@@ -35,11 +35,29 @@ type TextRange struct {
 type SelectionParams struct {
 	AllowCopy     bool `json:"allowCopy,omitempty"`
 	CopyTimeoutMS int  `json:"copyTimeoutMs,omitempty"`
+	// CaretSettleMS (default 600) and CaretPollMS (default 60): a
+	// caret-only Accessibility reading can predate a selection made with
+	// ⌘A in the same motion as the shortcut, so it waits out a settle, a
+	// reading every CaretPollMS, before it is the answer (#4467).
+	// Pointers, so an explicit 0 reaches the helper and disables the
+	// wait; nil is the default.
+	CaretSettleMS *int `json:"caretSettleMs,omitempty"`
+	CaretPollMS   *int `json:"caretPollMs,omitempty"`
+	// ModifierWaitMS (default 800): the helper's ⌘C waits this long for a
+	// shortcut's still-held Control, Option or Shift to lift, so the app
+	// reads ⌘C and not a key that copies nothing (#3835).
+	ModifierWaitMS *int `json:"modifierWaitMs,omitempty"`
+	// PID is the app to read, usually the session's target. A follow-up
+	// can name the app where the user continued instead. 0 reads the front.
+	PID int `json:"pid,omitempty"`
 }
 
-// SelectionResult is the text ("" for none) and how it was read.
+// SelectionResult is the text ("" for none) and how it was read. Image
+// is the JPEG from the image the copy fallback captured before restoring
+// the old clipboard, so a selected image is not an earlier copied one.
 type SelectionResult struct {
 	Text  string   `json:"text,omitempty"`
+	Image []byte   `json:"image,omitempty"`
 	Via   string   `json:"via"` // Via*
 	MS    float64  `json:"ms"`
 	Steps []string `json:"steps,omitempty"` // what was tried, for the log
@@ -77,9 +95,9 @@ type PasteParams struct {
 	// VerifyMS, when set, has the helper read the focused element (its
 	// value, its length and its selection) before ⌘V and again every
 	// 25 ms after it, for up to VerifyMS, until it changed. Inserted:
-	// Press follows and the clipboard is restored as soon as the change
-	// showed. Unchanged: Press is skipped and the clipboard keeps Text
-	// (Kept). Unknown (the element tells nothing): as without VerifyMS.
+	// Press follows. A pending restore runs after the reply, also for
+	// unknown fields. Unchanged: Press is skipped and the clipboard
+	// keeps Text (Kept).
 	VerifyMS int `json:"verifyMs,omitempty"`
 }
 
@@ -94,8 +112,10 @@ type PasteResult struct {
 	Posted bool `json:"posted"`
 	// Restored: the old clipboard is back. ClipboardTaken: someone wrote
 	// to the clipboard before the restore, which was then skipped.
-	Restored       bool    `json:"restored"`
-	ClipboardTaken bool    `json:"clipboardTaken"`
+	Restored       bool `json:"restored"`
+	ClipboardTaken bool `json:"clipboardTaken"`
+	// RestorePending means the helper will check ownership and restore after replying.
+	RestorePending bool    `json:"restorePending,omitempty"`
 	MS             float64 `json:"ms"`
 	Front          *App    `json:"front,omitempty"` // when not posted: the app in front
 	// Check is the verification's outcome (PasteParams.VerifyMS; "" when
@@ -181,9 +201,10 @@ const (
 // ---- browser.url ----
 
 // BrowserURLParams asks for the front tab's URL of a browser, read
-// through Accessibility only (no AppleScript, no Automation consent): the
-// web area that holds the focus, the focused window's AXDocument, then the
-// first web area's AXURL. PID picks the process (the hotkey's front);
+// through Accessibility only (AX on macOS, UIA on Windows; no AppleScript,
+// no Automation consent): the web area that holds the focus, the focused
+// window's AXDocument, then the first web area's AXURL on macOS, or the
+// window's address bar on Windows. PID picks the process (the hotkey's front);
 // else BundleID's first running one; neither: the app in front.
 type BrowserURLParams struct {
 	BundleID string `json:"bundleId,omitempty"`
@@ -191,7 +212,9 @@ type BrowserURLParams struct {
 }
 
 // BrowserURLResult is the URL ("" when none was read) and how. A URL is
-// used only to match app enhancement rules, never sent to a model.
+// used only to match app enhancement rules and, when a browser records
+// from the microphone, to see whether its tab is a meeting's page
+// (internal/meetdetect); it is not kept, and never sent to a model.
 type BrowserURLResult struct {
 	BundleID string  `json:"bundleId"`
 	URL      string  `json:"url,omitempty"`
@@ -209,7 +232,7 @@ type BrowserURLResult struct {
 // How a URL was read.
 const (
 	URLViaAXFocus    = "ax-focus"    // the AXURL of the web area around the focused element
-	URLViaAXDocument = "ax-document" // the focused window's AXDocument
+	URLViaAXDocument = "ax-document" // the focused window's AXDocument on macOS, its UIA address bar on Windows
 	URLViaAXWebURL   = "ax-weburl"   // the AXURL of the window's first web area
 	URLViaNone       = "none"
 )

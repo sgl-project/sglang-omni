@@ -31,16 +31,16 @@ def compile_fun_asr_audio_encoder(
 ) -> None:
     """Compile the SANM encoder and adaptor with a symbolic sequence length.
 
-    The LFR frame count varies with audio duration, so ``dynamic=True`` builds
+    The LFR frame count varies with audio duration, so dynamic=True builds
     one symbolic-shape graph instead of specializing per length (which would
     recompile per new length until Dynamo's recompile limit silently falls
     back to eager). The bound forwards are compiled rather than wrapping the
-    modules in ``OptimizedModule`` so parameter names stay stable for
-    ``load_weights`` and weight updates. The warmup forward pays the one-time
+    modules in OptimizedModule so parameter names stay stable for
+    load_weights and weight updates. The warmup forward pays the one-time
     compile cost at startup instead of on the first request; Dynamo guards on
     grad mode, so the warmup must run in the same mode as the serving caller —
-    ``torch.inference_mode`` for the pre-LM encoder service
-    (``_batch_context``), ambient mode for inline prefill on the scheduler
+    torch.inference_mode for the pre-LM encoder service
+    (_batch_context), ambient mode for inline prefill on the scheduler
     loop.
     """
     import contextlib
@@ -124,7 +124,7 @@ def create_sglang_fun_asr_executor(
     prefill_coalesce_wait_ms: float = 24.0,
     prefill_coalesce_when_idle: bool = True,
     prefill_coalesce_requires_pending_builds: bool = True,
-    prefill_coalesce_after_builds_during_decode: bool = True,
+    prefill_coalesce_after_builds_during_decode: bool | None = None,
     mm_attention_backend: str | None = None,
     enable_pre_lm_encoder: bool = True,
     pre_lm_cache_max_entries: int = 4096,
@@ -133,6 +133,7 @@ def create_sglang_fun_asr_executor(
     pre_lm_max_batch_wait_ms: int = 10,
     request_build_max_workers: int = 8,
     request_build_max_pending: int | None = 32,
+    early_request_builds: bool | None = None,
     stream_emit_interval_s: float = 0.05,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[FunASRRequestData]:
@@ -178,6 +179,7 @@ def create_sglang_fun_asr_executor(
         pre_lm_max_batch_wait_ms=pre_lm_max_batch_wait_ms,
         request_build_max_workers=request_build_max_workers,
         request_build_max_pending=request_build_max_pending,
+        early_request_builds=early_request_builds,
         stream_emit_interval_s=stream_emit_interval_s,
     )
     try:

@@ -109,7 +109,7 @@ class Qwen3TTSIncrementalCodecCudaGraphRunner:
     """Fixed-shape device Graph runner for incremental Codec decoding.
 
     One instance is configured for one accelerator and one lifecycle mode. It
-    captures configured ``(fresh_frames, batch_bucket)`` shapes before serving,
+    captures configured (fresh_frames, batch_bucket) shapes before serving,
     owns their mutable fixed-address code/state buffers, and replays the
     smallest captured batch bucket that fits a compatible cohort.
 

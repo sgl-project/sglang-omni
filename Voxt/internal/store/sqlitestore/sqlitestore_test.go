@@ -7,6 +7,7 @@ package sqlitestore
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -103,9 +104,18 @@ func TestBackupBeforeMigrating(t *testing.T) {
 	if err := s.Documents().Put(ctx, "k", []byte(`{"v":1}`)); err != nil {
 		t.Fatal(err)
 	}
-	s.Close()
+	if _, err := s.db.Query(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	// A second open connection keeps the last commit in the WAL during upgrade.
+	if err := s.Documents().Put(ctx, "k", []byte(`{"v":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(s.Path() + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatalf("expected a live WAL, got %v, %v", info, err)
+	}
 
-	// One more migration: the file is copied first.
+	// Leave s open across the migration.
 	cur := len(saved)
 	migrations = append(slices.Clone(saved), migration{version: cur + 1, statements: []string{"CREATE TABLE extra (x)"}})
 	s = openTest(t, dir)
@@ -121,15 +131,15 @@ func TestBackupBeforeMigrating(t *testing.T) {
 	// The backup is the database as it was, with its data.
 	migrations = saved
 	old := t.TempDir()
-	if err := copyFile(bak, filepath.Join(old, FileName)); err != nil {
+	if err := os.Rename(bak, filepath.Join(old, FileName)); err != nil {
 		t.Fatal(err)
 	}
 	b := openTest(t, old)
 	if v, _ := userVersion(ctx, b.db); v != cur {
 		t.Errorf("backup version %d", v)
 	}
-	if doc, ok, _ := b.Documents().Get(ctx, "k"); !ok || string(doc) != `{"v":1}` {
-		t.Errorf("backup data %s %v", doc, ok)
+	if doc, ok, err := b.Documents().Get(ctx, "k"); err != nil || !ok || string(doc) != `{"v":2}` {
+		t.Errorf("latest commit missing from the backup: %s, %v, %v", doc, ok, err)
 	}
 
 	// A database newer than the app is refused, untouched.
@@ -190,7 +200,7 @@ func TestHistory(t *testing.T) {
 		entry("b", store.KindTranslate, t0.Add(time.Minute), "send the draft to Anna", "把草稿发给 Anna"),
 		entry("c", store.KindRewrite, t0.Add(2*time.Minute), "", "Dear team, the release moves to Friday."),
 	}
-	es[2].SourceText, es[2].PromptText = "release friday", "改正式一点"
+	es[2].SourceText, es[2].TypedText, es[2].PromptText = "release friday", "and cc the clipboard", "改正式一点"
 	es[0].Conversation, es[1].Conversation, es[2].Conversation = "first", "first", "second"
 	es[2].Title, es[2].Replaces = "Release", "b"
 	es[0].Audio = "a.wav"
@@ -216,7 +226,7 @@ func TestHistory(t *testing.T) {
 	if got != want {
 		t.Errorf("round trip:\n%+v\n%+v", got, want)
 	}
-	if got, err := h.Get(ctx, "c"); err != nil || got.Title != "Release" || got.Replaces != "b" {
+	if got, err := h.Get(ctx, "c"); err != nil || got.Title != "Release" || got.Replaces != "b" || got.SourceText != "release friday" || got.TypedText != "and cc the clipboard" {
 		t.Errorf("rewrite round trip: %+v, %v", got, err)
 	}
 	ids := func(q store.HistoryQuery) string {
@@ -238,6 +248,8 @@ func TestHistory(t *testing.T) {
 		{Search: "开会"}:                            "a", // under 3 characters: LIKE
 		{Search: "Anna"}:                          "b",
 		{Search: "改正式"}:                           "c", // the spoken instruction
+		{Search: "clipboard"}:                     "c", // only in the typed text: trigram
+		{Search: "cc"}:                            "c", // only in the typed text: LIKE
 		{Search: "release", Limit: 1}:             "c",
 		{Limit: 2, Offset: 1}:                     "b,a",
 		{Search: "nothing like this"}:             "",
@@ -252,6 +264,14 @@ func TestHistory(t *testing.T) {
 	h.Put(ctx, es[1])
 	if got := ids(store.HistoryQuery{Search: "交给 Anna"}); got != "b" {
 		t.Errorf("after update: %q", got)
+	}
+	es[2].TypedText = "and cc the notebook"
+	h.Put(ctx, es[2])
+	if got := ids(store.HistoryQuery{Search: "clipboard"}); got != "" {
+		t.Errorf("typed text kept an old index entry: %q", got)
+	}
+	if got := ids(store.HistoryQuery{Search: "notebook"}); got != "c" {
+		t.Errorf("typed text update was not indexed: %q", got)
 	}
 	if err := h.Put(ctx, store.Entry{ID: "x", Kind: "meeting"}); !errors.Is(err, core.ErrInvalid) {
 		t.Errorf("bad kind: %v", err)
@@ -573,7 +593,10 @@ func TestCheckAndRewritePaths(t *testing.T) {
 	e := entry("a", store.KindTranscribe, time.Now(), "x", "y")
 	e.Error = "could not read " + dir + "/audio/a.wav"
 	s.History().Put(ctx, e)
-	s.Documents().Put(ctx, "k", []byte(`{"path":"`+dir+`/audio/a.wav"}`))
+	audioPath, _ := json.Marshal(dir + "/audio/a.wav")
+	if err := s.Documents().Put(ctx, "k", []byte(`{"path":`+string(audioPath)+`}`)); err != nil {
+		t.Fatal(err)
+	}
 	s.Close()
 	db := filepath.Join(dir, FileName)
 	n, err := RewritePaths(ctx, db, dir, "/Volumes/Data/VoxtNew")

@@ -19,23 +19,35 @@ hf download FunAudioLLM/Fun-ASR-Nano-2512-hf
 
 ## Apple Silicon
 
-Fun-ASR runs on Apple Silicon through a Torch/MPS compatibility path. Install
-with the [Apple Silicon installer](../other_platforms/installation_apple_silicon.md)
-and follow its environment-activation and `DYLD_LIBRARY_PATH` steps; TorchCodec
-needs Homebrew's keg-only FFmpeg libraries on the path before the server starts.
-
-Use the official `FunAudioLLM/Fun-ASR-Nano-2512-hf` checkpoint with unquantized
-BF16 weights; no converted artifact is needed.
-Inference runs one request at a time and additional requests queue. Use
-`temperature=0` and upload audio segments no longer than 30 seconds. JSON and
-SSE transcription are supported; quantized checkpoints are not.
+Fun-ASR runs on Apple Silicon through a Torch/MPS compatibility path or the native MLX runtime. Both load the official `FunAudioLLM/Fun-ASR-Nano-2512-hf` checkpoint with unquantized BF16 weights; no converted artifact is needed.
 
 ### Torch/MPS
+
+Install with the [Apple Silicon installer](../other_platforms/installation_apple_silicon.md) and follow its environment-activation and `DYLD_LIBRARY_PATH` steps; TorchCodec needs Homebrew's keg-only FFmpeg libraries on the path before the server starts.
+
+Inference runs one request at a time and additional requests queue. Use `temperature=0` and upload audio segments no longer than 30 seconds. JSON and SSE transcription are supported; quantized checkpoints are not.
 
 ```bash
 sgl-omni serve \
   --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000
 ```
+
+### Native MLX runtime
+
+`funasr_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves the same `/v1/audio/transcriptions` API as one C++ process without PyTorch or Python. It decodes greedily, cuts audio longer than 30 seconds into windows at quiet points and joins their text, and leaves the checkpoint's `/sil` pause marker out of the transcript.
+
+```bash
+sglang_omni_mlx/native/scripts/build_runtime.sh ~/omni-runtime
+
+hf download FunAudioLLM/Fun-ASR-Nano-2512-hf config.json model.safetensors \
+  processor_config.json tokenizer.json \
+  --revision 7ef6cafdc445b5beff0b730cbeb51952c793ca6e --local-dir fun-asr-nano
+
+~/omni-runtime/bin/funasr_server --model-path fun-asr-nano \
+  --model-name FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000
+```
+
+Requests take `language`, `prompt` as comma-separated hotwords, `max_new_tokens` as one budget for the whole request, `repetition_penalty`, `stream` and `include_generation_metadata`. There is no realtime API.
 
 ## Server Configuration
 
@@ -65,6 +77,20 @@ sgl-omni serve \
 ```
 
 The stage's `gpu` value selects a logical device among the visible NPUs; for example, add `--asr.gpu 1` to select the second visible NPU.
+
+### Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). Audio preprocessing, the audio encoder and the Qwen3 decoder all run on CPU: SGLang selects `intel_amx` attention and falls back to `torch_native` when AMX is unavailable, the encoder runs eager, decode is synchronous, and no DFlash draft is loaded. To force `torch_native`, add `--asr.engine.attention_backend torch_native`.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
+  --port 8000
+```
+
+On builds without the [CPU binding fix](https://github.com/sgl-project/sglang-omni/pull/4733), the audio encoder can time out if it is pinned to one core. If that happens, use `taskset -apc <allowed-cpu-list> <asr-worker-pid>` to widen the running ASR worker’s affinity before retrying. Choose multiple CPUs within your host or container’s allocation. The validation below used a widened CPU affinity mask.
+
+By default the KV pool is capped at `max_running_requests` requests at the full context length plus two pages of SGLang admission headroom each, 64 × 288 = 18,432 tokens or about 2 GiB, rather than sized from host RAM. SGLang allocates less on a host without that much free memory, which leaves fewer full-context slots. Set `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` to size it yourself. English and Chinese transcription, hotwords, all three response formats and SSE streaming were validated on an AMX-capable Intel Xeon CPU with `intel_amx` and with `torch_native` forced; a CPU without AMX and Japanese are not yet validated.
 
 ## Transcribe Audio
 
@@ -128,15 +154,18 @@ text; it does not change the final transcript.
 
 ## Speculative Decoding
 
-The decoder can verify tokens proposed by the DFlash draft [`wilsonzheng0327/Fun-ASR-Nano-dflash`](https://huggingface.co/wilsonzheng0327/Fun-ASR-Nano-dflash) on one CUDA GPU. The example config pins the draft revision:
+On one CUDA GPU, Fun-ASR-Nano serves with its DFlash draft, [`wilsonzheng0327/Fun-ASR-Nano-dflash`](https://huggingface.co/wilsonzheng0327/Fun-ASR-Nano-dflash), by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `FunAudioLLM/Fun-ASR-Nano-2512-hf`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it. Apple Silicon, Ascend NPUs and other platforms serve without the draft, and so do a stage with `tp_size` above 1 and a copy outside the Hugging Face cache. The [two-replica H100 MPS profile](../basic_usage/mps_dp.md) turns it off, since it was validated without it. To serve without the draft, add `--asr.engine.disable_speculative_decoding true`:
 
 ```bash
-sgl-omni serve --config examples/configs/fun_asr_nano_dflash.yaml --port 8000
+sgl-omni serve \
+  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
+  --asr.engine.disable_speculative_decoding true \
+  --port 8000
 ```
 
 - **Accuracy.** The decoder verifies every proposed token. On SeedTTS, corpus WER is 1.86% in both modes for EN, and 1.44% without the draft against 1.42% with it for ZH.
-- **Sampling.** `temperature` works. Requests with `repetition_penalty` are rejected, because the draft worker applies penalties once per verify block.
-- **Latency.** Streaming time to first text is 5% higher at concurrency 1 (13.7 against 13.0 ms median), lower at 4, and about 20% higher at 16. At 64 the median is 70% higher and p95 about the same.
+- **Sampling.** `temperature` and `repetition_penalty` work. Verify applies the penalty exactly to every token it checks, so realtime transcription, which sets it once a session carries a transcript prefix, also serves with the draft.
+- **Latency.** Fun-ASR holds a ready prefill until 16 requests are ready or 24 ms have passed. With the draft it stops holding while decode runs, since each decode round is a whole verify round; `--asr.factory.prefill_coalesce_after_builds_during_decode true` keeps the hold. Streamed first text p95 on one H200 is within 2 ms of no draft at concurrency 1, 35–39% lower at 4, and 4–7% higher at 16 on SeedTTS EN and ZH.
 - **Compilation.** Torch compile is turned off under the draft: on SGLang 0.5.23 the compiled path makes the draft half as fast as no draft at concurrency 1. Without a draft it stays on, since it speeds up concurrency 1 by about 17%. A server with the draft therefore starts in about 30 s, against about 3 minutes without it.
 - **Cost.** The draft's KV takes about 15% of the pool, and async decode is off.
 - **Acceptance.** Send the form field `return_spec_tokens_details=true` to get `sglext.spec_tokens_details` (`spec_accept_length`, `spec_accept_rate`, the draft counts and the per-verify histogram) on `json` and `verbose_json` responses and on the streamed `transcript.text.done` event. Audio long enough to be transcribed in chunks returns none.
@@ -156,9 +185,9 @@ SeedTTS clips average 4.7 s. SeedTTS EN at concurrency 1 goes from 32.4 to 43.2 
 
 ## Benchmarking
 
-SeedTTS EN/ZH concurrency/WER benchmarking for Fun-ASR-Nano lives in
-`benchmarks/eval/benchmark_asr_seedtts.py`. Pass the Fun-ASR-Nano model
-path with `--model-path`.
+SeedTTS EN/ZH concurrency/WER benchmarking for Fun-ASR-Nano runs through
+`python -m benchmarks run asr/seedtts-en` (or `asr/seedtts-zh`). Pass the
+Fun-ASR-Nano model name with `--model`.
 
 ```bash
 # Download the test set once:
@@ -168,19 +197,19 @@ python -m benchmarks.dataset.prepare --dataset seedtts
 sgl-omni serve --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000
 
 # Sweep the full SeedTTS EN set (1088 clips) at 1..64 concurrency, 3 repeats:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --concurrencies 1,2,4,8,16,32,64 --repeats 3
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --concurrency 1,2,4,8,16,32,64 --repeats 3
 
 # Quick smoke on a 20-sample subset:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1
 
 # Measure text TTFT and inter-chunk latency through the SSE endpoint:
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf --port 8000 \
-  --max-samples 20 --concurrencies 2 --repeats 1 --stream
+python -m benchmarks run asr/seedtts-en \
+  --model FunAudioLLM/Fun-ASR-Nano-2512-hf --base-url http://127.0.0.1:8000 \
+  --max-samples 20 --concurrency 2 --repeats 1 --stream
 ```
 
 ## Benchmark Results

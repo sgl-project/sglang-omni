@@ -22,13 +22,12 @@ from pathlib import Path
 import pytest
 
 from benchmarks.dataset.prepare import DATASETS
-from benchmarks.eval.benchmark_omni_videoamme import run_videoamme_eval
-from benchmarks.eval.benchmark_omni_videomme import VideoEvalConfig
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.performance import print_speed_summary
 from benchmarks.metrics.video import print_videomme_accuracy_summary
 from benchmarks.metrics.wer import print_wer_summary
 from benchmarks.tasks.asr import compute_text_audio_consistency_from_records
+from benchmarks.tasks.video_understanding import VideoEvalConfig, run_videoamme_eval
 from tests.test_model.omni_ci_config import OmniCiModelPreset
 from tests.test_model.omni_router_utils import (
     ManagedRouterHandle,

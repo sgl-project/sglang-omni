@@ -23,7 +23,7 @@
       false
     ],
     "title": "More to explore",
-    "subtitle": "Voxt is ready. Two more things make it yours.",
+    "subtitle": "Go try Voxt. Two more things make it yours.",
     "recording": false,
     "more": {
       "preset_options": [
@@ -37,11 +37,11 @@
         },
         {
           "id": "command",
-          "label": "⌘ combination"
+          "label": "Right ⌘ combination"
         },
         {
           "id": "mouseMiddle",
-          "label": "Middle mouse + fn⇧"
+          "label": "Middle mouse + fn ⇧"
         }
       ],
       "preset_selected": "fn (Auralink's keys)",

@@ -14,7 +14,10 @@ from transformers import PreTrainedTokenizerFast
 
 from sglang_omni.models.firered_tts3.dit import DiT
 from sglang_omni.models.firered_tts3.flow_execution import euler_flow_loop, flow_t_span
-from sglang_omni.models.firered_tts3.flow_graph import FlowGraphRunner
+from sglang_omni.models.firered_tts3.flow_graph import (
+    FLOW_GRAPH_DEVICE_TYPES,
+    FlowGraphRunner,
+)
 from sglang_omni.models.firered_tts3.model_runner import FireRedTTS3ModelRunner
 from sglang_omni.models.firered_tts3.modules import PatchEncoder
 from sglang_omni.models.firered_tts3.payload_types import FireRedTTS3State
@@ -23,6 +26,7 @@ from sglang_omni.models.firered_tts3.request_builders import (
     FlowState,
     build_sglang_firered_tts3_request,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import SchedulerRequest
 
@@ -80,11 +84,15 @@ N_TIMESTEPS = 10
 
 @pytest.fixture
 def device() -> torch.device:
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA is required")
+    device_type = current_platform.device_type
+    if (
+        device_type not in FLOW_GRAPH_DEVICE_TYPES
+        or not torch.get_device_module(device_type).is_available()
+    ):
+        pytest.skip(f"{device_type} does not capture FireRedTTS3 flow graphs")
     else:
         pass
-    return torch.device("cuda")
+    return torch.device(device_type, 0)
 
 
 @pytest.fixture
@@ -100,6 +108,7 @@ def tiny_runner(
     dit_fallback: torch.nn.Module | None = None,
     capture_sizes: tuple[int, ...] = (1, 2, 4),
     max_graphs: int = 8,
+    precompute_time_conditions: bool | None = None,
 ) -> FlowGraphRunner:
     return FlowGraphRunner(
         dit,
@@ -111,6 +120,7 @@ def tiny_runner(
         dit_fallback=dit_fallback,
         capture_sizes=capture_sizes,
         max_graphs=max_graphs,
+        precompute_time_conditions=precompute_time_conditions,
     )
 
 

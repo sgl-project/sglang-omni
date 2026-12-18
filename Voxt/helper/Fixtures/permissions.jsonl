@@ -10,3 +10,5 @@
 {"to":"app","msg":{"id":"c6","result":{"microphone":"granted","accessibility":false,"speechRecognition":"granted"}}}
 {"to":"helper","msg":{"id":"c7","method":"permissions.request","params":{"permission":"screenRecording"}}}
 {"to":"app","msg":{"id":"c7","result":{"microphone":"granted","accessibility":false,"speechRecognition":"granted","screenRecording":true}}}
+{"to":"helper","msg":{"id":"c8","method":"permissions.request","params":{"permission":"systemAudio"}}}
+{"to":"app","msg":{"id":"c8","result":{"microphone":"granted","accessibility":false,"speechRecognition":"granted","screenRecording":true,"systemAudio":"granted"}}}

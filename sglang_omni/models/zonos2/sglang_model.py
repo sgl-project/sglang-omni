@@ -5,7 +5,7 @@ The verified forward math ported onto SGLang primitives so the
 AR decode runs under the scheduler with a paged radix KV cache, continuous
 batching, FusedMoE and CUDA-graph capture. The multi-codebook head + per-frame
 sampling/feedback live in the model runner (model_runner.py); this module emits
-backbone hidden states and exposes the head via :meth:`compute_logits`.
+backbone hidden states and exposes the head via compute_logits.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from sglang.srt.runtime_context import get_schedule
 from transformers import PretrainedConfig
 
 from sglang_omni.models.zonos2.components.text_frontend import TTSSamplingParams
+from sglang_omni.models.zonos2.fused_norm import add_rms_norm, rms_norm
 from sglang_omni.models.zonos2.hf_config import Zonos2Config
 from sglang_omni.models.zonos2.radix_hash import poly_row_hash
 from sglang_omni.models.zonos2.sampler import sample_tts
@@ -72,8 +73,8 @@ class Zonos2Attention(nn.Module):
         q = F.linear(x, self.wq).view(t, self.nq, self.hd)
         k = F.linear(x, self.wkv[0]).view(t, self.nkv, self.hd)
         v = F.linear(x, self.wkv[1]).view(t, self.nkv, self.hd)
-        q = F.rms_norm(q, (self.hd,), None, _QK_NORM_EPS) * self.temp.abs().to(q.dtype)
-        k = F.rms_norm(k, (self.hd,), None, _QK_NORM_EPS)
+        q = rms_norm(q, (self.hd,), None, _QK_NORM_EPS) * self.temp.abs().to(q.dtype)
+        k = rms_norm(k, (self.hd,), None, _QK_NORM_EPS)
         q = q.reshape(t, self.nq * self.hd)
         k = k.reshape(t, self.nkv * self.hd)
         v = v.reshape(t, self.nkv * self.hd)
@@ -126,11 +127,12 @@ class Zonos2SonicRouter(nn.Module):
     ) -> Tuple[StandardTopKOutput, torch.Tensor]:
         h = self.down_proj(h)
         if self.use_eda and router_states is not None:
-            h = h + router_states * self.router_states_scale
+            h, rs_next = add_rms_norm(
+                router_states * self.router_states_scale, h, self.rmsnorm_eda, self.eps
+            )
         else:
-            pass
-        rs_next = h.clone()
-        h = F.rms_norm(h, (h.shape[-1],), self.rmsnorm_eda, self.eps)
+            rs_next = h.clone()
+            h = rms_norm(h, (h.shape[-1],), self.rmsnorm_eda, self.eps)
         logits = self.router_mlp_4(
             F.gelu(self.router_mlp_2(F.gelu(self.router_mlp_0(h))))
         )
@@ -192,13 +194,11 @@ class Zonos2DecoderLayer(nn.Module):
     def forward(self, x, residual, router_states, positions, forward_batch):
         if residual is None:
             residual = x
-            h = F.rms_norm(x, (x.shape[-1],), self.attention_norm, self.eps)
+            h = rms_norm(x, (x.shape[-1],), self.attention_norm, self.eps)
         else:
-            residual = x + residual
-            h = F.rms_norm(residual, (x.shape[-1],), self.attention_norm, self.eps)
+            h, residual = add_rms_norm(x, residual, self.attention_norm, self.eps)
         h = self.attention(h, positions, forward_batch)
-        residual = h + residual
-        h = F.rms_norm(residual, (h.shape[-1],), self.ffn_norm, self.eps)
+        h, residual = add_rms_norm(h, residual, self.ffn_norm, self.eps)
         if self.is_moe:
             h, router_states = self.feed_forward(h, router_states)
         else:
@@ -210,9 +210,9 @@ class Zonos2DecoderLayer(nn.Module):
 class Zonos2SGLangModel(nn.Module):
     """ZONOS2 backbone for the SGLang scheduler.
 
-    Prefill embeds 2D ``(T, 10)`` frame rows (9 audio codebooks + text) summed; the
+    Prefill embeds 2D (T, 10) frame rows (9 audio codebooks + text) summed; the
     decode step reads per-request feedback embeddings staged by the runner into
-    ``_decode_input_embedding`` (row indices arrive as ``input_ids``).
+    _decode_input_embedding (row indices arrive as input_ids).
     """
 
     def __init__(
@@ -296,7 +296,7 @@ class Zonos2SGLangModel(nn.Module):
         self.decode_state_pool.release_row(rid)
 
     def embed_frames(self, rows: torch.Tensor) -> torch.Tensor:
-        """Sum the per-column embeddings of ``(T, frame_width)`` int rows."""
+        """Sum the per-column embeddings of (T, frame_width) int rows."""
         out = self.embedders[0](rows[:, 0].contiguous())
         for i in range(1, rows.shape[1]):
             out = out + self.embedders[i](rows[:, i].contiguous())
@@ -339,7 +339,7 @@ class Zonos2SGLangModel(nn.Module):
         else:
             pass
         x = input_embeds
-        x = F.rms_norm(x, (x.shape[-1],), None, self.emb_norm_eps)
+        x = rms_norm(x, (x.shape[-1],), None, self.emb_norm_eps)
 
         residual = None
         router_states = None
@@ -347,16 +347,14 @@ class Zonos2SGLangModel(nn.Module):
             x, residual, router_states = layer(
                 x, residual, router_states, positions, forward_batch
             )
-        hidden = F.rms_norm(
-            x + residual, (x.shape[-1],), self.out_norm, self.emb_norm_eps
-        )
+        hidden, _ = add_rms_norm(x, residual, self.out_norm, self.emb_norm_eps)
         return LogitsProcessorOutput(
             next_token_logits=hidden.new_empty((hidden.shape[0], 1)),
             hidden_states=hidden,
         )
 
     def compute_logits(self, hidden: torch.Tensor) -> torch.Tensor:
-        """Backbone hidden → per-codebook soft-capped logits ``(..., 9, 1026)``."""
+        """Backbone hidden → per-codebook soft-capped logits (..., 9, 1026)."""
         logits = F.linear(hidden, self.multi_output)
         logits = logits.view(*logits.shape[:-1], self.n_codebooks, self.audio_vocab)
         return softcap(logits, self.config.loss_softcap)
@@ -365,9 +363,9 @@ class Zonos2SGLangModel(nn.Module):
 
     @torch.no_grad()
     def tail_compute(self, bs: int) -> None:
-        """Graph-capturable per-frame tail over the first ``bs`` static rows: head
+        """Graph-capturable per-frame tail over the first bs static rows: head
         GEMM -> break-mask -> per-request sample (torch.multinomial, capturable)
-        -> embed -> radix hash. Reads/writes the ``_cg`` buffers in place."""
+        -> embed -> radix hash. Reads/writes the _cg buffers in place."""
         cg = self.cg
         logits = self.compute_logits(cg["hidden"][:bs]).float()
         logits[:, 0].add_(cg["break_mask"][:bs])

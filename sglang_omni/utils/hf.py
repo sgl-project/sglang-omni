@@ -18,6 +18,7 @@ from transformers.utils.hub import cached_file
 from sglang_omni.utils.json import JsonValue
 
 _CONFIG_MODEL_TYPE_TO_ARCH = {
+    "index_echo_s2tt": "IndexEchoS2TT",
     "fish_qwen3_omni": "FishQwen3OmniForCausalLM",
     "moss_tts_delay": "MossTTSDelayModel",
     "moss_tts_delay_with_codec": "MossTTSDelayWithCodec",
@@ -37,10 +38,17 @@ _AUK_MODEL_NAMES = frozenset({"auk", "auk-flash"})
 _AUK_WEIGHT_MARKERS = ("auk_base.safetensors", "auk_flash.safetensors")
 _PERSONAPLEX_ARCHITECTURE = "PersonaPlexForCausalLM"
 _PERSONAPLEX_LAYOUT_MARKER = "tokenizer_spm_32k_3.model"
+_MIBURI_ARCHITECTURE = "MiburiForGestureGeneration"
+MIBURI_DEFAULT_EXPERIMENT = "demoexp_release_gtdm3_goodspk"
+_MIBURI_LAYOUT_MARKER = (
+    f"experiments/{MIBURI_DEFAULT_EXPERIMENT}/speaker_id_to_index.json"
+)
 _MING3_DENSE_TTS_ARCHITECTURE = "Ming3DenseTTSForConditionalGeneration"
 _MING_OMNI_TTS_ARCHITECTURE = "BailingMMNativeForConditionalGeneration"
 ZONOS3_ARCHITECTURE = "Zonos3ForCausalLM"
 ZONOS3_LAYOUT_MARKER = "lm/zonos3_mini/params.json"
+MAGENTA_RT3_ARCHITECTURE = "MagentaRT3"
+MAGENTA_RT3_LAYOUT_MARKER = "resources/musiccoca/spm.model"
 
 
 def architecture_from_hf_config(hf_config: PretrainedConfig) -> str | None:
@@ -92,9 +100,9 @@ def use_text_rope(config: PretrainedConfig) -> None:
 def load_mistral_params_json(
     model_path: str, revision: str | None = None
 ) -> dict | None:
-    """Load Mistral-format ``params.json`` from a local dir or Hugging Face hub id.
-    Official Voxtral TTS checkpoints ship without ``config.json``; architecture is
-    only indicated by ``model_type`` inside ``params.json`` (see Hub repo files).
+    """Load Mistral-format params.json from a local dir or Hugging Face hub id.
+    Official Voxtral TTS checkpoints ship without config.json; architecture is
+    only indicated by model_type inside params.json (see Hub repo files).
     """
     params_path = os.path.join(model_path, "params.json")
     if os.path.isfile(params_path):
@@ -130,7 +138,7 @@ def try_resolve_arch_from_mistral_config(
 
 
 def load_raw_config(model_path: str, revision: str | None = None) -> dict | None:
-    """Read ``config.json`` as plain JSON, from a local dir or a Hub repo id."""
+    """Read config.json as plain JSON, from a local dir or a Hub repo id."""
     local_config = os.path.join(model_path, "config.json")
     if os.path.isfile(local_config):
         with open(local_config) as f:
@@ -157,7 +165,7 @@ def try_resolve_arch_from_nemo_config(
     """Resolve architecture from a NeMo training config (local or Hub).
 
     Some checkpoints ship the config they were trained with rather than an HF
-    one, so there is no ``architectures`` or ``model_type`` to read. A duplex
+    one, so there is no architectures or model_type to read. A duplex
     speech-to-speech model is recognisable all the same: its config carries
     both a speech-understanding and a speech-generation section.
     """
@@ -204,15 +212,35 @@ def try_resolve_ming3_dense_tts(
     return _MING3_DENSE_TTS_ARCHITECTURE
 
 
+def is_index_translate_omni(model_path: str, revision: str | None) -> bool:
+    """The root config names the audio tower or the decoder, so check the release manifests."""
+    for filename, field, prefix in (
+        ("release.json", "schema", "INDEX_TRANSLATE_OMNI_"),
+        ("package-manifest.json", "name", "Index-Translate-omni-"),
+    ):
+        manifest = cached_file(
+            model_path,
+            filename,
+            revision=revision,
+            _raise_exceptions_for_missing_entries=False,
+        )
+        if manifest is None:
+            continue
+        else:
+            with open(manifest) as stream:
+                return str(json.load(stream).get(field)).startswith(prefix)
+    return False
+
+
 def try_resolve_arch_from_raw_config(
     model_path: str, revision: str | None = None
 ) -> str | None:
-    """Resolve architecture by reading raw ``config.json`` as plain JSON.
+    """Resolve architecture by reading raw config.json as plain JSON.
 
-    This is useful when ``AutoConfig.from_pretrained`` fails (e.g. because the
-    model requires ``trust_remote_code=True`` and the custom Python config
+    This is useful when AutoConfig.from_pretrained fails (e.g. because the
+    model requires trust_remote_code=True and the custom Python config
     module is unavailable).  We parse the JSON directly to extract
-    ``architectures`` or map ``model_type``.
+    architectures or map model_type.
     """
     raw = load_raw_config(model_path, revision)
     if raw is None:
@@ -236,7 +264,14 @@ def try_resolve_arch_from_raw_config(
         pass
 
     mt = raw.get("model_type")
-    if mt and mt in _CONFIG_MODEL_TYPE_TO_ARCH:
+    components = raw.get("components")
+    if (
+        mt == "dubbing_bridge"
+        and isinstance(components, dict)
+        and {"stlm_llm", "stlm_ckpt", "cosyvoice3", "mapper"} <= components.keys()
+    ):
+        return "IndexEchoS2ST"
+    elif mt and mt in _CONFIG_MODEL_TYPE_TO_ARCH:
         return _CONFIG_MODEL_TYPE_TO_ARCH[mt]
     else:
         pass
@@ -312,6 +347,48 @@ def try_resolve_arch_from_zonos3_layout(
     except (OSError, ValueError):
         return None
     return ZONOS3_ARCHITECTURE
+
+
+def try_resolve_arch_from_miburi_layout(
+    model_path: str, revision: str | None = None
+) -> str | None:
+    """Resolve the MIBURI release checkpoints from their layout; they carry no config.json."""
+    if os.path.isfile(os.path.join(model_path, _MIBURI_LAYOUT_MARKER)):
+        return _MIBURI_ARCHITECTURE
+    else:
+        pass
+    if os.path.isdir(model_path):
+        return None
+    else:
+        pass
+    try:
+        hf_hub_download(
+            repo_id=model_path,
+            filename=_MIBURI_LAYOUT_MARKER,
+            revision=revision,
+        )
+    except (OSError, ValueError):
+        return None
+    return _MIBURI_ARCHITECTURE
+
+
+def try_resolve_arch_from_magenta_rt3_layout(
+    model_path: str, revision: str | None = None
+) -> str | None:
+    """Resolve Magenta RealTime 3 from its released layout; it carries no config.json."""
+    if os.path.isfile(os.path.join(model_path, MAGENTA_RT3_LAYOUT_MARKER)):
+        return MAGENTA_RT3_ARCHITECTURE
+    elif os.path.isdir(model_path):
+        return None
+    else:
+        pass
+    try:
+        hf_hub_download(
+            repo_id=model_path, filename=MAGENTA_RT3_LAYOUT_MARKER, revision=revision
+        )
+    except (OSError, ValueError):
+        return None
+    return MAGENTA_RT3_ARCHITECTURE
 
 
 def auk_architecture_from_config(path: str) -> str | None:

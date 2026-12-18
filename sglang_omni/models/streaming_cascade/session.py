@@ -6,12 +6,21 @@ import threading
 from collections.abc import AsyncIterator, Callable, Coroutine
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
+from typing import cast
 
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
 from sglang_omni.models.streaming_cascade.config import ComponentGraphConfig
+from sglang_omni.models.streaming_cascade.dialog import Dialog
+from sglang_omni.models.streaming_cascade.synthesizers import OpenAISpeechSynthesizer
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    TENTATIVE_BARGE_IN_METADATA_KEY,
+    ResourceUsage,
+    SessionIdentity,
+    TentativeBargeInContext,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     COMMIT,
     CONFIGURE,
@@ -37,11 +46,29 @@ INPUT_BYTES_PER_MS = PCM16_BYTES_PER_SAMPLE * SESSION_INPUT_SAMPLE_RATE_HZ / 100
 class ComponentSession:
     """A component's input, output and lifecycle; all edges belong to the coordinator."""
 
-    def __init__(self, name: str, settings: ComponentGraphConfig) -> None:
+    def __init__(
+        self,
+        name: str,
+        settings: ComponentGraphConfig,
+        tentative_barge_in_context: TentativeBargeInContext | None = None,
+    ) -> None:
         self.name = name
         self.settings = settings
         self.component = COMPONENTS.build(settings.node(name).component)
         self.component.place(settings, name)
+        self.tentative_barge_in_context = tentative_barge_in_context
+        if (
+            tentative_barge_in_context is not None
+            and tentative_barge_in_context.get("reply_admission_target") == name
+        ):
+            assert isinstance(self.component, OpenAISpeechSynthesizer)
+            self.component.enable_reply_admission()
+        else:
+            pass
+        if isinstance(self.component, Dialog):
+            self.component.tentative_barge_in = tentative_barge_in_context is not None
+        else:
+            pass
         self.queue: asyncio.Queue[tuple[TimedChunk, asyncio.Future[None]] | None] = (
             asyncio.Queue(maxsize=1)
         )
@@ -135,6 +162,18 @@ class ComponentSession:
         )
         current = self.settings.node(self.name).component
         updated = settings.node(self.name).component
+        context = self.tentative_barge_in_context
+        if context is not None and not settings.supports_tentative_barge_in_contract(
+            context["reply_owner"],
+            context["transcript_source"],
+            context.get("reply_admission_target"),
+        ):
+            raise ValueError(
+                "component configuration must preserve "
+                "the admitted tentative barge-in contract"
+            )
+        else:
+            pass
         if current != updated and self.is_speaking:
             raise ValueError(
                 f"cannot replace {self.name!r} while speech is in progress"
@@ -155,6 +194,12 @@ class ComponentSession:
         ):
             replacement = COMPONENTS.build(settings.node(self.name).component)
             replacement.place(settings, self.name)
+            if isinstance(replacement, Dialog):
+                replacement.tentative_barge_in = (
+                    self.tentative_barge_in_context is not None
+                )
+            else:
+                pass
             replacement.adopt(self.component)
             previous, self.component = self.component, replacement
             self.task.cancel()
@@ -162,12 +207,21 @@ class ComponentSession:
             await previous.close()
             self.start()
         else:
-            pass
+            # note (Haoling Pu): a component also reads other nodes' settings where it is placed, such as the styles of the speech nodes a chat node feeds.
+            self.component.place(settings, self.name)
         self.settings = settings
 
     async def control(self, event: TimedChunk) -> None:
         await self.component.control(event)
         await self.apply_pending()
+
+    async def reply_admission(self, event: TimedChunk) -> None:
+        if self.is_closing:
+            raise RuntimeError("reply admission target is closing")
+        elif not isinstance(self.component, OpenAISpeechSynthesizer):
+            raise RuntimeError("reply admission target is not openai_speech")
+        else:
+            await self.component.apply_reply_admission(event)
 
     async def close(self) -> None:
         self.is_closing = True
@@ -212,7 +266,12 @@ class ComponentHooks(SessionHooks):
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         async def create() -> None:
             self.sessions[session_identity] = ComponentSession(
-                self.name, self.settings.apply(dict(request.params))
+                self.name,
+                self.settings.apply(dict(request.params)),
+                cast(
+                    TentativeBargeInContext | None,
+                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY),
+                ),
             )
 
         self.call(create())
@@ -246,6 +305,19 @@ class ComponentHooks(SessionHooks):
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         self.call(self.sessions[session_identity].control(event))
+
+    async def reply_admission(
+        self, session_identity: SessionIdentity, event: TimedChunk
+    ) -> None:
+        async def apply() -> None:
+            session = self.sessions.get(session_identity)
+            if session is None:
+                raise ValueError("unknown or stale component session")
+            else:
+                await session.reply_admission(event)
+
+        future = asyncio.run_coroutine_threadsafe(apply(), self.loop)
+        await asyncio.wait_for(asyncio.wrap_future(future), timeout=self.timeout_s)
 
     def close(self, session_identity: SessionIdentity) -> None:
         session = self.sessions.pop(session_identity, None)

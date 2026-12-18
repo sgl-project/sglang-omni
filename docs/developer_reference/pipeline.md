@@ -104,9 +104,10 @@ class OutgoingMessage:
 upstream scheduler. The goal is to reuse SGLang's
 batch selection, KV cache management, prefill/decode scheduling, and tree cache
 while keeping SGLang-Omni's transport, request objects, and streaming behavior
-outside the upstream scheduler. (Overlap scheduling is explicitly unsupported:
-`OmniScheduler._event_loop_overlap` refuses to run because the
-`Req.inflight_middle_chunks` decrement would lag one iteration on that loop.)
+outside the upstream scheduler. (SGLang's overlap loop is not used:
+`OmniScheduler.event_loop_overlap` raises, because that loop has no handling
+for SGLang-Omni's chunk boundaries. A stage with a speculative worker overlaps
+through `event_loop_spec_overlap`.)
 
 An AR stage can pair an `ARSessionAdapter` with synchronous DFlash or EAGLE3 decoding when its builder already opts into speculative decoding. This requires unquantized static NHD KV pools with page size 1, a shared request-to-token table, and a draft using shared full-dimension Neox RoPE without draft windowing; an EAGLE3 draft must also run on one draft runner (`enable_multi_layer_eagle` off). Other configurations are rejected at startup.
 

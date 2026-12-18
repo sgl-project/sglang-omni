@@ -2,7 +2,7 @@
 """Unit tests for ThinkerModelRunner.lookahead_eligible and the lookahead sampling.
 
 lookahead_eligible reads only per-request flags (never other instance state), so it
-is exercised on a bare instance built with ``object.__new__`` and stand-in requests.
+is exercised on a bare instance built with object.__new__ and stand-in requests.
 Audio-output detection (should_generate_audio_output) is stubbed on the stand-in
 stage_payload.
 """
@@ -120,6 +120,7 @@ def scheduler_request(
 def seeded_sampling_info(device: str) -> types.SimpleNamespace:
     return types.SimpleNamespace(
         sampling_seed=None,
+        rows_with_seed=None,
         device=device,
         need_min_p_sampling=False,
         need_top_p_sampling=False,

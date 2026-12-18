@@ -47,19 +47,20 @@ On mac-air, from the persistent models and runtimes:
 ```sh
 # the whole eval; tables in build/eval (asr.md, long-asr.md, long-asr-texts.md, dict-asr.md)
 MAC_DIR=code/VoxtNew-xyz scripts/mac.sh 'VOXTNEW_EVAL=1 VOXTNEW_OMNI_RUNTIME=$HOME/voxtnew-runtime/omni \
-  VOXTNEW_EVAL_OUT=build/eval go test -count=1 -timeout 2h -run TestEval -v .'
+  VOXTNEW_EVAL_OUT=build/eval go test -count=1 -timeout 2h -run TestEval -v ./app'
 # quick: a clip of each kind, checked against floors (part of scripts/mac-regress.sh)
 … VOXTNEW_EVAL_QUICK=1 …
 # some clips only
 … VOXTNEW_EVAL_ONLY=dict-1,dict-5 …
-# an installed draft (including asr.whisper-large.draft) in $HUB is used, as the app does; the log says so.
+# a speech model's draft (asr.accurate.draft, asr.fast.draft, asr.moss.draft, asr.whisper-large.draft) in $HUB is used, as the app does; the log says so.
 # A library without the drafts (symlinks to the other models' folders) in ACTNOW_FAMILY_DIR compares.
 ```
 
 The tests are:
 - `TestEvalASR`: `eval_asr_test.go`;
 - `TestEvalLongASR` (the long clips on the speech model): `eval_longasr_test.go`;
-- `TestEvalDictASR` (the dictionary's echo and worth on the speech models, #24; `VOXTNEW_EVAL_ASR` picks them): `eval_dictasr_test.go`, with the dictionaries in `eval_dict_test.go`.
+- `TestEvalDictASR` (the dictionary's echo and worth on the speech models, #24; `VOXTNEW_EVAL_ASR` picks them): `eval_dictasr_test.go`, with the dictionaries in `eval_dict_test.go`;
+- `TestEvalANE` (meetings on the Neural Engine, with `VOXTNEW_ANE_MODEL` and `voxtnew-ane` beside the helper: `scripts/build-helper.sh`): `eval_ane_test.go`.
 
 The language-model evals (TestEvalLLM, TestEvalGlossary, TestEvalLong, TestEvalRewrite, TestEvalDictLLM, and the whole sessions of TestEvalAppEnhancement and TestEvalDictionary) ran Voxt's own local language models in `voxtnew-llm`; they went with it. Their sections below are kept as the record of what was measured.
 
@@ -120,6 +121,32 @@ Terms written exactly, of the 10 in the `dict` clips:
 - **Long dictation waits.** The live session's Final runs again over all the audio (Voxt's "offline Final is authoritative", behavior.md 3.7). A 100-second dictation on `asr.accurate` therefore waits 8.6 s after Stop.
 - **Idle unload.** The 10-minute idle unload stays. A cold start costs 0.7–1.2 s, and it overlaps the user's speech, because the opener warms the model when the session starts.
 
+### Meetings on the Neural Engine (12-12, `TestEvalANE`)
+
+Cohere Transcribe 2 (Nano and 2B, int8 Core ML) in `voxtnew-ane`, M1 Max, macOS 27.2. The model takes no prompt, so no dictionary terms; the Qwen3-ASR numbers above had the dictionary as a context bias. On this synthetic set Nano and 2B are about as accurate; on a real Chinese meeting 2B is 3–4 points more accurate (voxt-echo-test `ane-eval/longform.sh`, 12-14), so 2B is the recommended model for power-saving meeting mode.
+
+Live meeting: the two long clips play at once, one per track, in real time through `meeting.Live`. Piece latency is the time from a piece's audio to the piece; Finish to last piece is the time from the stream's Finish to its last piece:
+
+| model | track | audio | error rate | pieces | piece latency, median / max | Finish to last piece | Neural Engine duty |
+|---|---|---|---|---|---|---|---|
+| Nano | long-zh | 95 s | 7.9% | 14 | 1.14 s / 4.92 s | 80 ms | 10.3% |
+| Nano | long-all | 104 s | 5.5% | 15 | 1.04 s / 4.72 s | 110 ms | 13.0% |
+| 2B | long-zh | 95 s | 7.1% | 14 | 1.06 s / 3.96 s | 250 ms | 22.8% |
+| 2B | long-all | 104 s | 8.4% | 16 | 1.1 s / 5.02 s | 160 ms | 18.7% |
+
+The final pass's file mode:
+
+| model | | zh-filler | zh-plain | en | mix | dict | dict2 | long | all |
+|---|---|---|---|---|---|---|---|---|---|
+| Nano | error rate | 4.2% | 0.0% | 1.4% | 11.4% | 15.3% | 13.2% | 7.3% | 7.8% |
+| Nano | time per clip, median | 173 ms | 202 ms | 113 ms | 202 ms | 147 ms | 118 ms | 2.03 s | |
+| 2B | error rate | 3.4% | 0.0% | 0.0% | 11.4% | 13.6% | 17.5% | 7.1% | 7.9% |
+| 2B | time per clip, median | 332 ms | 298 ms | 262 ms | 349 ms | 274 ms | 262 ms | 4.05 s | |
+
+- **Most errors are the dictionary's terms**: VoxtNew as "Vox2New" or "Voxnew", SGLang as "sg浪" or "S.G.Lang", Pixcall as "Pixcore", 陈喆 as 陈哲.
+- **A sentence cut at 10 s can repeat a phrase**: long-all's live text has "下周二呃不对" twice where the cut fell.
+- **The first load of a model folder** specialises it for the Neural Engine: 75 s for 2B, 29 s for Nano; later loads take about a second.
+
 ## Clean-up with the small language models
 
 *History: the language-model measurements in this section ran the retired local models in `voxtnew-llm`, with tests that were removed with it; its two speech-model subsections (long recordings on the speech model, the speech server's memory) still hold.*
@@ -157,10 +184,80 @@ Since 11-09 (#3644 FB27, rambling left in) each example also repeats a phrase, w
 The faults without the example were the self-corrections kept and "uh" left in. No answer copied the example. A check that took three shared words for a copy ("Please send the report to me by Thursday") was too strict: it now needs five words in a row.
 
 **Decision: the example turn is in.** It applies to Transcribe and spoken Translate, with Cleanup on, for both template sets. For Translate, the example is sent only when the target is English or Simplified Chinese, the two languages the example's answer is written in.
+
+**Update (#4228):** Transcribe no longer sends this example turn. A third-party model treated a short dictation as an instruction to rewrite the example and returned its text instead of the transcript. Transcribe's example now closes the system prompt ("Transcribe's example without the echo" below). Spoken Translate keeps the translated example turn described here.
 - `llm.fast` gains the most: its faultless clean-ups go from 14 to 16 of 20, and its translations from 2 to 6 of 6.
 - `llm.balanced`'s translations go from 4 to 6 of 6. Its clean-ups stay at 18 of 20, a little closer to the expected text.
 - It costs about 80–160 ms more of the first token: the example is about 60 more prompt tokens.
 - compose's golden prompts show the turn (`internal/compose/testdata/golden`).
+
+### Transcribe on AASR-Bench, 917 clips (11-19)
+
+A larger public set, for the clean-up prompts Transcribe has shipped and the rule for spelled-out words.
+
+- **Set**: AASR-Bench (`Andrew0425/AASR-Bench`, revision `802577d`), 917 dictations (510 Chinese, 407 English) in 11 scenes, scored by 6,637 rubric questions on content kept, fillers removed, format, and self-corrections and rewording. In its `explanation` scene (47 Chinese clips) the speaker spells out the names and places they say.
+- **Setup**: one Qwen3-ASR-1.7B transcript per clip, the same for every row. The requests and the final text come from compose itself (`BuildParts`, `CleanOutput`, `JoinParts`, built at each commit) with Transcribe's defaults: Cleanup on, Structure off, the clip's language as the main language. Qwen3-4B-Instruct-2507 and Qwen3-30B-A3B-Instruct-2507 in bf16 with their own sampling defaults (Voxt sends none); GPT through the ChatGPT (Codex) language model at low reasoning. Judge: Gemma-4-31B-IT with the benchmark's scoring code, one verdict per question. Scores out of 100.
+
+| prompt | Qwen3-4B | Qwen3-30B-A3B | GPT |
+|---|---|---|---|
+| 2.1.1: the example turn, no rules | 61.5 | 63.1 | 79.6 |
+| 2.1.1 with the rules added | 72.3 | 71.0 | 79.2 |
+| 2.1.2: the rules, no example turn (#4228) | 66.7 | 64.4 | 79.0 |
+| **2.1.2 with the spelled-out words rule** | **67.5** | **64.9** | **81.5** |
+| the rules, that rule and the example turn | 73.6 | 72.1 | 81.7 |
+
+Paired differences over the same 917 clips, with 95% bootstrap intervals (10,000 resamples of the clips):
+
+- **The spelled-out words rule on 2.1.2**: Qwen3-4B +0.8 (+0.2 to +1.5), Qwen3-30B-A3B +0.5 (−0.2 to +1.2), GPT +2.5 (+1.7 to +3.4). On the `explanation` scene +3.7, +12.5 and +46.1 (GPT 44.3 → 90.4). No category falls by more than 1.1 points. With the example turn the same rule gives +1.4, +1.1 and +2.5. Without the rule, the rules made GPT keep the spelling-out more often: adding them to 2.1.1 took its `explanation` score from 57.1 to 42.7, and 2.1.2 scores 44.3.
+- **The rules**: added to 2.1.1's prompt, +10.8 (+9.7 to +11.9) on Qwen3-4B and +8.0 (+7.0 to +8.9) on Qwen3-30B-A3B, mostly fillers and self-corrections; GPT −0.4 (−1.3 to +0.5).
+- **The example turn**: with the rules and the spelled-out words rule, leaving it out costs Qwen3-4B 6.1 (5.1 to 7.2) and Qwen3-30B-A3B 7.2 (6.2 to 8.3), again on fillers and self-corrections; GPT −0.1 (−0.7 to +0.4). Without it, Qwen3-30B-A3B once answered two dictated requests to optimise a Python loop with an empty text.
+
+**Decision: the spelled-out words rule is in the clean-up rules, for every language model.** It raises the `explanation` scene on all three models, with or without the example turn. The example turn stays out of Transcribe (#4228); the example itself closes the system prompt (below).
+
+### Transcribe's example without the echo (#4228, 11-20)
+
+Without its example, Transcribe's clean-up scores 6 to 7 points lower on the small models (above). The example turn went out because a short dictation could read as an instruction about it. Here the same example moves into the system prompt, and a probe looks for the echo.
+
+- **Probe**: 48 short dictations that read like instructions to the model (24 Chinese, 24 English, such as 简洁一点, 翻译成英文, "be concise", "make it more formal"), cleaned up 10 times each by the Qwen models at their own sampling defaults and twice by GPT. An answer copied the example when it has four Chinese characters or five words of the example that the dictation does not (`eval.CheckClean`'s check).
+- **AASR-Bench**: as above. Every prompt is 2.1.2 with the spelled-out words rule.
+
+| the example | copied: Qwen3-4B | Qwen3-30B-A3B | GPT | AASR-Bench: Qwen3-4B | Qwen3-30B-A3B | GPT |
+|---|---|---|---|---|---|---|
+| none (2.1.2) | 0/480 | 0/480 | 0/96 | 67.5 | 64.9 | 81.5 |
+| an earlier user and assistant turn (as in 2.1.1) | 20/480 | 102/480 | 0/96 | 73.6 | 72.1 | 81.7 |
+| plain text at the end of the clean-up rules | 0/480 | 0/480 | 0/96 | 70.8 | 67.8 | 82.3 |
+| `<input>`/`<output>` form at the end of the clean-up rules | 0/480 | 0/480 | not run | 71.5 | 69.8 | not run |
+| **`<input>`/`<output>` form, closing the system prompt** | **0/480** | **0/480** | **0/96** | **72.3** | **71.3** | **81.9** |
+
+- **The echo**: as an earlier turn, the example came back in 21% of Qwen3-30B-A3B's answers and 4% of Qwen3-4B's, on 11 of the 48 dictations. 改得正式一点 became 请将周报发送给小李，务必于今日下班前完成。 In the system prompt, it never came back.
+- **The score**: closing the system prompt, the example adds +4.8 (+3.8 to +5.8) on Qwen3-4B and +6.4 (+5.4 to +7.4) on Qwen3-30B-A3B, mostly fillers and self-corrections; GPT +0.4 (−0.2 to +0.9). That is 1.3 (0.6 to 2.0) and 0.8 (0.05 to 1.6) below the earlier turn, mostly on fillers.
+- **Short dictations kept as said**: 440 and 410 of 480 answers, against 421 and 334 without an example. The rest are mostly the instruction carried out (翻译成英文 written as "translate into English") or an empty answer.
+- The example makes the system prompt 393 characters longer in English (2,570 → 2,963) and 168 characters longer in Chinese (968 → 1,136).
+
+**Decision: Transcribe's example closes the built-in system prompt, in the request's own `<input>`/`<output>` form, with Cleanup on** (`templates/<set>/example-transcribe.txt`). A custom prompt appends the custom-cleanup precedence layer after the example, so custom translation and reformatting rules override conflicting basic cleanup rules. The example's first line says it only illustrates the rules and is not to be output.
+
+### Fillers, repeats, corrections and numbers (11-26)
+
+Where the clean-up still lost points, and rules added for it.
+
+- **Set**: AASR-Bench as above, 150 clips stratified by language and scene (83 Chinese, 67 English; the E1 sample), and 150 other clips drawn the same way (seed 20261126) that were not looked at while writing the rules.
+- **Setup**: one Qwen3-ASR-1.7B Final per clip (M4 MacBook Air, no dictionary), cleaned up with compose's own requests (Transcribe's defaults, the clip's language as the main language, a 9-term glossary) by Claude Haiku 5.5 with thinking off, through Anthropic's OpenAI-compatible endpoint as Voxt sends it. Judge: the benchmark's scoring code with Claude Sonnet 5.5 (it refuses `temperature`, so none is sent). Two answers per clip and prompt; the scores average them. On the E1 products the same judge comes within 2 points of Gemma-4-31B-IT (Wispr Flow 75.1 against 75.7, VoxtNew with a local model 65.0 against 66.2).
+- **Where points were lost** (first 150 clips, current rules): fillers 54% of their points, self-corrections and rewording 64%, format 75%, content 92%. Fillers and corrections were 68% of all lost points: thinking aloud kept (我想想, 就是, "so", "like"), correction cues kept ("哦，不是", "Oh no, sorry", with both versions), repeats kept as emphasis, and spoken numbers left in words (七点, 五月份, "ten users").
+- **The rules**: nothing removed. Thinking aloud is named and dropped unless it carries meaning; a repeated word or phrase is said once; a correction cue goes with what it cancels; a spelled-out character is put together from its parts; counts, money, dates, months and times are written in digits. Every example in the new rules is made up: none of them occurs in the 150 clips.
+
+| clips | rules | score | fillers | corrections | format | content | first token | total |
+|---|---|---|---|---|---|---|---|---|
+| first 150 (rules written from them) | before | 75.8 | 53.6 | 64.5 | 74.7 | 92.3 | 519 ms | 782 ms |
+| first 150 (rules written from them) | **after** | **83.5** | 75.4 | 77.8 | 76.5 | 93.2 | 494 ms | 762 ms |
+| other 150 | before | 74.7 | 56.3 | 60.6 | 68.5 | 93.7 | 486 ms | 774 ms |
+| other 150 | **after** | **80.6** | 71.1 | 70.6 | 74.4 | 93.1 | 498 ms | 740 ms |
+
+- **On the other 150**: +5.9 (+3.6 to +8.3; 6,000 resamples of the clips), Chinese +6.1, English +5.7; fillers +14.8, corrections +10.0, format +5.8 (+0.2 to +11.2), content −0.7 (−1.6 to +0.1). The two answers of each prompt scored 74.5 and 74.9 before, 80.6 and 80.6 after. On the first 150 it was +7.8: those clips shaped the rules.
+- **Time**: the system prompt grows by about 250 tokens (English 3,144 → 3,693 characters, Chinese 1,254 → 1,494). On the other 150, sent in turns with the old prompt, the first token came 12 ms later and the whole answer 34 ms sooner (75 output tokens against 77).
+- One answer with the new rules changed a digit of a dictated card number; the content score did not move beyond noise, but that is the risk to watch.
+- **Not run**: Spoken Translate (it shares these rules), the Qwen models and GPT, a Gemma verdict, and the app itself.
+
+**Decision: the rules are in the clean-up rules, for every language model.**
 
 ### Long dictation (two clips, 95–104 s; M3b, TestEvalLong)
 
@@ -186,7 +283,7 @@ The trigger is sentences that switch language, not length: Chinese with English 
 | 300-character pieces, the English template (main language "en") | 3 | translated, fillers kept | 42.0% |
 | **where whole sentences change language (and at most 300 characters)** | 10 | one self-correction at a sentence's end kept (周五…不对，周四, as on the short clip) | **6.3–7.7%** |
 
-**Decision: Transcribe's clean-up is cut where the language changes, at any length, and by length over 400 characters** (`compose.LanguagePieces`, `BuildParts`; behavior.md 5.31). Since 10-17 the length cut starts at 300 characters (below, "Long clean-ups under memory pressure").
+**Decision: Transcribe's clean-up is cut where the language changes, at any length, and by length over 400 characters** (`compose.LanguagePieces`, `BuildParts`; behavior.md 5.31). Since 10-17 the length cut starts at 300 characters (below, "Long clean-ups under memory pressure"); since 11-25 it counts words (a Chinese character is one, an English word is one), so English is cut after 300 words instead of about 55.
 - A sentence counts as Chinese when most of its words are Chinese characters, so "我们的服务用 Kubernetes 部署" stays with the Chinese.
 - A dictation in one language under 400 characters is one request, the same as before: all 20 short clips, as said and as heard, are one piece.
 - On `long-zh` (one language, 441 characters: two pieces) `llm.balanced` scores the same whole and in pieces: no fault, 7.3%.
@@ -557,3 +654,9 @@ These sessions are sensitive to load. While two other threads ran their models o
 - Rewrite's tone and wording (TestEvalRewrite checks facts, language, length and form; the answers are read by hand).
 - Translation into languages other than English.
 - `TestMacE2EOmni` covers the live path with the real helper on the speech sample; scripts/mac-regress.sh runs it.
+
+### Live meeting speaker labels
+
+Build the independent runtime with `scripts/build-speaker.sh`. Install the pinned speaker model through Meetings settings, then run on a Mac before release:
+`VOXTNEW_EVAL=1 VOXTNEW_SPEAKER_RUNTIME="$PWD/resources/darwin-arm64/speaker/voxtnew-speaker" VOXTNEW_EVAL_OUT="$PWD/build/eval" go test -count=1 -timeout 2m -run '^TestEvalMeetingLiveSpeakers$' -v ./app`.
+It streams three synthetic voices with different utterances through the real audio-only runtime and writes `meeting-live-speakers.md`, including per-turn confident-frame coverage. Speech recognition, UI, screen capture and OCR are excluded. The four-voice probe merged two similar female voices; this smoke check does not close that quality gap. Follow `manual-test.md` for real meetings and complete-App memory/responsiveness checks.

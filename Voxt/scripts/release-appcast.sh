@@ -22,6 +22,8 @@
 #   scripts/release-appcast.sh hardware-kept BUILD REPLY < APPCASTS   # fails unless the update service kept arm64
 #   scripts/release-appcast.sh feed-base        # Voxt 2's MyGo update feed base URL
 #   scripts/release-appcast.sh feed-url beta    # the channel's MyGo manifest URL (beta or stable)
+#   scripts/release-appcast.sh feed-offers stable 2.1.3 < RELEASES.json   # fails unless the app's feed resolves to voxt-v2.1.3
+#   scripts/release-appcast.sh feed-check stable 2.1.3 OWNER/REPO         # the same against GitHub, and reads the manifest
 #   scripts/release-appcast.sh github-manifest 2.0.1 OWNER/REPO < update-darwin-arm64.json
 #   scripts/release-appcast.sh cask 2.0.1 SHA256 OWNER/REPO   # Homebrew's Casks/voxt.rb
 set -euo pipefail
@@ -30,8 +32,10 @@ set -euo pipefail
 public_key="iMt1voRdgfUUpKxdY7DliGLaOl17gJFB8Jhlo5ox2eE="
 # Voxt 2 runs on Apple silicon only.
 hardware=arm64
-# Voxt 2's MyGo manifests are separate from the Sparkle appcasts Voxt 1.x reads.
-voxt2_feed="https://voxt.actnow.dev/updates/voxt2"
+# Voxt 2's MyGo manifests are separate from the Sparkle appcasts Voxt 1.x reads. They are the
+# update-darwin-arm64.json of each GitHub release: MyGo resolves {version} to the highest voxt-v
+# release, and under beta/ to the highest version of the releases and prereleases (patch 0021).
+voxt2_feed="https://github.com/sgl-project/sglang-omni/releases/download/voxt-v{version}"
 
 usage() {
   sed -n 's/^#   //p' "$0" >&2
@@ -41,6 +45,14 @@ usage() {
 fail() {
   echo "release-appcast.sh: $1" >&2
   exit 2
+}
+
+json_python() {
+  if python3 -c 'pass' >/dev/null 2>&1; then
+    python3 "$@"
+  else
+    python "$@"
+  fi
 }
 
 # Voxt 1.x's build number of a version: major×10⁸ + minor×10⁵ + patch×100
@@ -155,7 +167,13 @@ case "${1:-}" in
     rendered="$(items)"
     if grep -xF "$2 $hardware" <<< "$rendered" >/dev/null; then
       echo "The appcast's item of build $2 has sparkle:hardwareRequirements $hardware"
-    elif jq -e --arg hw "$hardware" '.ok == true and .data.hardwareRequirements == $hw' <<< "$3" >/dev/null 2>&1 \
+    elif json_python -c 'import json, sys
+try:
+    reply = json.loads(sys.argv[1])
+except (ValueError, TypeError):
+    sys.exit(1)
+data = reply.get("data") if isinstance(reply, dict) else None
+sys.exit(0 if isinstance(reply, dict) and reply.get("ok") is True and isinstance(data, dict) and data.get("hardwareRequirements") == sys.argv[2] else 1)' "$3" "$hardware" >/dev/null 2>&1 \
       && grep -E " $hardware\$" <<< "$rendered" >/dev/null; then
       echo "The update service kept hardwareRequirements $hardware and its appcast renders it"
     else
@@ -175,15 +193,53 @@ case "${1:-}" in
       *) fail "the Voxt 2 feed channel is beta or stable, got '$2'" ;;
     esac
     ;;
+  feed-offers)
+    # What MyGo's ResolveFeed does (patch 0021) with the first page of the repository's releases:
+    # the highest voxt-v version that is not a draft, prereleases only on the beta channel.
+    (($# == 3)) || usage
+    [[ "$2" == beta || "$2" == stable ]] || fail "the Voxt 2 feed channel is beta or stable, got '$2'"
+    build_number "${3%%-*}" >/dev/null
+    offered="$(jq -r --arg channel "$2" '
+      def key: ltrimstr("voxt-v") | split("-") as $p
+        | ($p[0] | split(".") | map(tonumber))
+          + [if ($p | length) > 1 then 0 else 1 end]
+          + (($p[1:] | join("-")) | split(".") | map(tonumber? // .));
+      [.[] | select((.draft | not) and (.tag_name | test("^voxt-v[0-9]+\\.[0-9]+\\.[0-9]+(-.+)?$"))
+                    and ($channel == "beta" or (.prerelease | not))) | .tag_name]
+      | sort_by(key) | last // ""')"
+    [[ -n "$offered" ]] || fail "the $2 feed has no voxt-v release: Check for Updates would say up to date"
+    [[ "$offered" == "voxt-v$3" ]] || fail "the $2 feed offers $offered, not voxt-v$3"
+    echo "$offered"
+    ;;
+  feed-check)
+    # After a release is published: the feed the installed apps read must name it, with files that download.
+    (($# == 4)) || usage
+    [[ "$4" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "'$4' is not OWNER/REPO"
+    auth=()
+    [[ -n "${GH_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $GH_TOKEN")
+    tag="$(curl -fsSL --retry 3 ${auth[@]+"${auth[@]}"} "https://api.github.com/repos/$4/releases?per_page=100" | "$0" feed-offers "$2" "$3")"
+    manifest="$(curl -fsSL --retry 3 "https://github.com/$4/releases/download/$tag/update-darwin-arm64.json")" ||
+      fail "$tag has no update-darwin-arm64.json: installed apps cannot update to it"
+    jq -e --arg version "$3" '.version == $version and .signature != "" and .size > 0' <<<"$manifest" >/dev/null ||
+      fail "the manifest of $tag is not a signed manifest of $3"
+    url="$(jq -r .url <<<"$manifest")"
+    size="$(curl -fsSLI --retry 3 "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')"
+    [[ "$size" == "$(jq -r .size <<<"$manifest")" ]] || fail "$url is $size bytes, the manifest says $(jq -r .size <<<"$manifest")"
+    echo "The $2 feed offers Voxt $3: $url ($size bytes)"
+    ;;
   github-manifest)
     (($# == 3)) || usage
     build_number "$2" >/dev/null
     [[ "$3" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "'$3' is not OWNER/REPO"
-    jq --arg version "$2" --arg base "https://github.com/$3/releases/download/voxt-v$2/" \
-      'if .version != $version or .url == "" or .signature == "" or .size <= 0
-       then error("not a signed update manifest of " + $version) else . end
-       | .url = ($base + (.url | split("/") | last))
-       | if .deltas then .deltas |= map(.url = ($base + (.url | split("/") | last))) else . end'
+    json_python -c 'import json, sys, os
+m = json.load(sys.stdin)
+version, base = sys.argv[1], sys.argv[2]
+if m.get("version") != version or not m.get("url") or not m.get("signature") or not (m.get("size", 0) > 0):
+    raise SystemExit("not a signed update manifest of " + version)
+m["url"] = base + m["url"].rsplit("/", 1)[-1]
+for d in m.get("deltas") or []:
+    d["url"] = base + d["url"].rsplit("/", 1)[-1]
+print(json.dumps(m, indent=2))' "$2" "https://github.com/$3/releases/download/voxt-v$2/"
     ;;
   beta-changelog)
     # MyGo signs an update only with notes under the exact version's heading, and a beta's version exists only in CI:
@@ -210,8 +266,11 @@ case "${1:-}" in
     english_notes="$(notes_html en <<< "$release_body")"
     [[ -n "$english_notes" ]] || fail "release notes must include English content before the first level-two heading"
     chinese_notes="$(notes_html zh-Hans <<< "$release_body")"
-    jq -cn --arg en "$english_notes" --arg zh "$chinese_notes" \
-      '{en: $en} + (if $zh == "" then {} else {"zh-Hans": $zh} end)'
+    ENGLISH_NOTES="$english_notes" CHINESE_NOTES="$chinese_notes" json_python -c 'import json, os
+payload = {"en": os.environ["ENGLISH_NOTES"]}
+if os.environ["CHINESE_NOTES"]:
+    payload["zh-Hans"] = os.environ["CHINESE_NOTES"]
+print(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))'
     ;;
   cask)
     (($# == 4)) || usage
