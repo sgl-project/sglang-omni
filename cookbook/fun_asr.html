@@ -657,6 +657,7 @@
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-audio">Transcribe Audio</a></li>
@@ -745,6 +746,17 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 </pre></div>
 </div>
 <p>The stage’s <code class="docutils literal notranslate"><span class="pre">gpu</span></code> value selects a logical device among the visible NPUs; for example, add <code class="docutils literal notranslate"><span class="pre">--asr.gpu</span> <span class="pre">1</span></code> to select the second visible NPU.</p>
+</section>
+<section id="intel-cpu">
+<h3>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h3>
+<p>Follow the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>. Audio preprocessing, the audio encoder and the Qwen3 decoder all run on CPU: SGLang selects <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> attention and falls back to <code class="docutils literal notranslate"><span class="pre">torch_native</span></code> when AMX is unavailable, the encoder runs eager, decode is synchronous, and no DFlash draft is loaded. To force <code class="docutils literal notranslate"><span class="pre">torch_native</span></code>, add <code class="docutils literal notranslate"><span class="pre">--asr.engine.attention_backend</span> <span class="pre">torch_native</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>FunAudioLLM/Fun-ASR-Nano-2512-hf<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>On builds without the <a class="reference external" href="https://github.com/sgl-project/sglang-omni/pull/4733">CPU binding fix</a>, the audio encoder can time out if it is pinned to one core. If that happens, use <code class="docutils literal notranslate"><span class="pre">taskset</span> <span class="pre">-apc</span> <span class="pre">&lt;allowed-cpu-list&gt;</span> <span class="pre">&lt;asr-worker-pid&gt;</span></code> to widen the running ASR worker’s affinity before retrying. Choose multiple CPUs within your host or container’s allocation. The validation below used a widened CPU affinity mask.</p>
+<p>By default the KV pool is capped at <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> requests at the full context length plus two pages of SGLang admission headroom each, 64 × 288 = 18,432 tokens or about 2 GiB, rather than sized from host RAM. SGLang allocates less on a host without that much free memory, which leaves fewer full-context slots. Set <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--asr.engine.kv_cache_bytes</span></code> to size it yourself. English and Chinese transcription, hotwords, all three response formats and SSE streaming were validated on an AMX-capable Intel Xeon CPU with <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> and with <code class="docutils literal notranslate"><span class="pre">torch_native</span></code> forced; a CPU without AMX and Japanese are not yet validated.</p>
 </section>
 </section>
 <section id="transcribe-audio">
@@ -1145,6 +1157,7 @@ request builder; explicit <code class="docutils literal notranslate"><span class
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ascend-npu">Ascend NPU</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-audio">Transcribe Audio</a></li>
