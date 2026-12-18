@@ -108,6 +108,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
                 max_size=_ENCODER_CACHE_MAX_ENTRIES,
                 max_bytes=max_bytes,
                 cache_device="cpu",
+                name="inline_audio_embeddings",
             )
             if max_bytes and max_bytes > 0
             else None

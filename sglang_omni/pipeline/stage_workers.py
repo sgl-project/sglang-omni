@@ -14,7 +14,7 @@ import sys
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
@@ -47,6 +47,7 @@ from sglang_omni.profiler.event_recorder import (
 )
 from sglang_omni.proto import AbortMessage, AdminResultMessage
 from sglang_omni.scheduling.message import StageScheduler
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from sglang_omni.utils.gpu_compat import (
     apply_gpu_compat_env_defaults,
     get_gpu_compat_env_defaults,
@@ -903,6 +904,7 @@ def run_process(
                         else None
                     ),
                     startup_lock_wait_callback=on_startup_lock_wait,
+                    process_cache_owner=spec.stage_specs[0].stage_name,
                 )
             )
             report_startup_progress(spec)
@@ -1036,6 +1038,8 @@ def construct_stage(
     local_dispatcher: LocalStageDispatcher | None = None,
     process_failure_callback: ProcessFailureCallback | None = None,
     startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    process_cache_owner: str | None = None,
 ) -> Stage:
     gpu_id = spec.gpu_id
     # A stage whose native engine owns subprocesses never computes in this
@@ -1056,7 +1060,10 @@ def construct_stage(
         spec.tp_size,
     )
 
-    scheduler = construct_scheduler(spec, gpu_id, log, startup_lock_wait_callback)
+    stage_caches = StageCacheRegistry()
+    scheduler = construct_scheduler(
+        spec, gpu_id, log, startup_lock_wait_callback, stage_caches=stage_caches
+    )
 
     def _target_list(targets: str | list[str] | None) -> list[str]:
         if targets is None:
@@ -1232,6 +1239,8 @@ def construct_stage(
         input_handler=input_handler,
         comm_config=spec.comm_config,
         scheduler=scheduler,
+        stage_caches=stage_caches,
+        process_cache_owner=process_cache_owner,
         project_payload=project_payload or None,
         stream_targets=spec.stream_targets or None,
         get_stream_done_targets=get_stream_done_targets,
@@ -1310,12 +1319,15 @@ def construct_scheduler(
     gpu_id: int | None,
     log: logging.Logger,
     startup_lock_wait_callback: StartupLockWaitCallback | None = None,
+    *,
+    stage_caches: StageCacheRegistry | None = None,
 ) -> StageScheduler:
     """Build a scheduler, serializing GPU factory work per visible device."""
 
     from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 
     apply_total_reserve_cap(spec, gpu_id, log)
+    # Module-level caches belong to the process, even if one stage imports them first.
     factory = import_string(spec.factory)
     factory_args = apply_typed_stage_kwargs(
         factory,
@@ -1333,12 +1345,17 @@ def construct_scheduler(
     )
 
     def _invoke() -> StageScheduler:
-        if kv_cache_bytes is None:
-            return factory(**factory_args)
-        else:
-            pass
-        with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
-            return factory(**factory_args)
+        cache_scope = (
+            stage_cache_scope(stage_caches)
+            if stage_caches is not None
+            else nullcontext()
+        )
+        with cache_scope:
+            if kv_cache_bytes is None:
+                return factory(**factory_args)
+            else:
+                with stage_kv_cache_budget(spec.stage_name, kv_cache_bytes):
+                    return factory(**factory_args)
 
     if gpu_id is None:
         return _invoke()
