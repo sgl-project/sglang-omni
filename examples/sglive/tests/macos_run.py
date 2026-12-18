@@ -57,7 +57,7 @@ async def run() -> None:
     monitor = InputMonitor(lambda escape: loop.call_soon_threadsafe(interrupted.set))
     process = subprocess.Popen([sys.executable, "-m", "tests.macos_run", "--fixture"])
     try:
-        page = DesktopPage(monitor)
+        page = DesktopPage(monitor, None)
         deadline = time.monotonic() + 6
         while time.monotonic() < deadline:
             target = page.foreground()
