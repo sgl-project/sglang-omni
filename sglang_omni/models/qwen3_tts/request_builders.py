@@ -59,6 +59,7 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from qwen_tts import Qwen3TTSModel, Qwen3TTSTokenizer
+    from sglang.srt.sampling.sampling_params import SamplingParams
 
     from sglang_omni.models.qwen3_tts.prompt_frontend import Qwen3TTSPromptFrontend
     from sglang_omni.models.qwen3_tts.sglang_model import Qwen3TTSTalker
@@ -151,6 +152,68 @@ def resolve_subtalker_sampling(gen_kwargs: Mapping[str, object]) -> SubtalkerSam
     )
 
 
+@dataclass(frozen=True)
+class Qwen3TTSSampling:
+    params: SamplingParams
+    temperature: float
+    semantic_sampling_seed: int
+    subtalker: SubtalkerSampling
+    subtalker_sampling_seed: int
+
+
+def build_qwen3_tts_sampling(
+    gen_kwargs: Mapping[str, object],
+    *,
+    seed: int | None,
+    request_generation_kwargs: Mapping[str, object],
+    max_new_tokens: int,
+    codec_eos_token_id: int,
+    vocab_size: int,
+) -> Qwen3TTSSampling:
+    """The semantic and subtalker sampling of one request; a request seed seeds both, and a greedy request without subtalker options keeps the subtalker greedy too."""
+    from sglang.srt.sampling.sampling_params import SamplingParams
+
+    do_sample = bool(gen_kwargs.get("do_sample", True))
+    temperature = float(gen_kwargs.get("temperature", 0.9)) if do_sample else 0.0
+    if seed is None:
+        semantic_sampling_seed = new_qwen3_tts_sampling_seed()
+        subtalker_sampling_seed = new_qwen3_tts_sampling_seed()
+        # note (ratish): only a request seed takes the seeded draw; the private seed
+        # fills this row when it shares a batch with a seeded request.
+        request_sampling_seed = None
+    else:
+        semantic_sampling_seed, subtalker_sampling_seed = (
+            derive_qwen3_tts_sampling_seeds(seed)
+        )
+        request_sampling_seed = semantic_sampling_seed
+    params = SamplingParams(
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_p=float(gen_kwargs.get("top_p", 1.0)),
+        top_k=int(gen_kwargs.get("top_k", 50)),
+        repetition_penalty=float(gen_kwargs.get("repetition_penalty", 1.05)),
+        stop_token_ids=[codec_eos_token_id],
+        sampling_seed=request_sampling_seed,
+    )
+    params.normalize(None)
+    params.verify(vocab_size)
+    if (
+        temperature == 0.0
+        and "subtalker_dosample" not in request_generation_kwargs
+        and "subtalker_temperature" not in request_generation_kwargs
+    ):
+        subtalker_kwargs = {**gen_kwargs, "subtalker_dosample": False}
+    else:
+        subtalker_kwargs = gen_kwargs
+    return Qwen3TTSSampling(
+        params=params,
+        temperature=temperature,
+        semantic_sampling_seed=semantic_sampling_seed,
+        subtalker=resolve_subtalker_sampling(subtalker_kwargs),
+        subtalker_sampling_seed=subtalker_sampling_seed,
+    )
+
+
 @dataclass
 class Qwen3TTSSGLangRequestData(SGLangARRequestData):
     """Qwen3-TTS scheduler-owned request state."""
@@ -224,6 +287,12 @@ _ADHOC_REFERENCE_SERVICE_ENTRY: (
     | None
 ) = None
 _PREPARED_REQUESTS_LOCK = threading.Lock()
+
+
+def get_qwen3_tts_preprocessing_context() -> Qwen3TTSPreprocessingContext | None:
+    """The engine's prompt model and prompt constants, for stages that build their own prompts."""
+    with _PREPARED_REQUESTS_LOCK:
+        return _PREPROCESSING_CONTEXT
 
 
 def set_qwen3_tts_preprocessing_context(
@@ -1902,7 +1971,6 @@ def build_sglang_qwen3_tts_request(
     del wrapper
 
     from sglang.srt.managers.schedule_batch import Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
 
     prepared = pop_prepared_qwen3_tts_request(payload)
     if prepared is None:
@@ -1923,32 +1991,18 @@ def build_sglang_qwen3_tts_request(
 
     gen_kwargs = prepared.gen_kwargs
     state = prepared.state
-    do_sample = bool(gen_kwargs.get("do_sample", True))
-    temperature = float(gen_kwargs.get("temperature", 0.9)) if do_sample else 0.0
-    if state.seed is None:
-        semantic_sampling_seed = new_qwen3_tts_sampling_seed()
-        subtalker_sampling_seed = new_qwen3_tts_sampling_seed()
-        # note (ratish): only a request seed takes the seeded draw; the private seed
-        # fills this row when it shares a batch with a seeded request.
-        request_sampling_seed = None
-    else:
-        semantic_sampling_seed, subtalker_sampling_seed = (
-            derive_qwen3_tts_sampling_seeds(state.seed)
-        )
-        request_sampling_seed = semantic_sampling_seed
-    sampling_params = SamplingParams(
+    sampling = build_qwen3_tts_sampling(
+        gen_kwargs,
+        seed=state.seed,
+        request_generation_kwargs=state.generation_kwargs,
         max_new_tokens=int(
             gen_kwargs.get("max_new_tokens", QWEN3_TTS_DEFAULT_MAX_NEW_TOKENS)
         ),
-        temperature=temperature,
-        top_p=float(gen_kwargs.get("top_p", 1.0)),
-        top_k=int(gen_kwargs.get("top_k", 50)),
-        repetition_penalty=float(gen_kwargs.get("repetition_penalty", 1.05)),
-        stop_token_ids=[int(model.config.codec_eos_token_id)],
-        sampling_seed=request_sampling_seed,
+        codec_eos_token_id=int(model.config.codec_eos_token_id),
+        vocab_size=int(model.config.vocab_size),
     )
-    sampling_params.normalize(None)
-    sampling_params.verify(int(model.config.vocab_size))
+    temperature = sampling.temperature
+    sampling_params = sampling.params
 
     req = Req(
         rid=payload.request_id,
@@ -1969,15 +2023,7 @@ def build_sglang_qwen3_tts_request(
     ref_code_len = (
         int(prepared.ref_code.shape[0]) if prepared.ref_code is not None else 0
     )
-    if (
-        temperature == 0.0
-        and "subtalker_dosample" not in state.generation_kwargs
-        and "subtalker_temperature" not in state.generation_kwargs
-    ):
-        subtalker_kwargs = {**gen_kwargs, "subtalker_dosample": False}
-    else:
-        subtalker_kwargs = gen_kwargs
-    subtalker = resolve_subtalker_sampling(subtalker_kwargs)
+    subtalker = sampling.subtalker
     data = Qwen3TTSSGLangRequestData(
         input_ids=prepared.input_ids,
         attention_mask=prepared.attention_mask,
@@ -1992,12 +2038,12 @@ def build_sglang_qwen3_tts_request(
         speech_input_tokens=state.speech_input_tokens,
         prompt_input_embeds=prepared.prompt_input_embeds,
         prefill_input_embeds=prepared.prompt_input_embeds,
-        semantic_sampling_seed=semantic_sampling_seed,
+        semantic_sampling_seed=sampling.semantic_sampling_seed,
         subtalker_dosample=subtalker.do_sample,
         subtalker_temperature=subtalker.temperature,
         subtalker_top_p=subtalker.top_p,
         subtalker_top_k=subtalker.top_k,
-        subtalker_sampling_seed=subtalker_sampling_seed,
+        subtalker_sampling_seed=sampling.subtalker_sampling_seed,
         stream_codec_output=state.stream_codec_output,
         suppress_bootstrap_silence=state.suppress_bootstrap_silence,
         # note (luojiaxuan): only x-vector-only clones start cold; an ICL clone's

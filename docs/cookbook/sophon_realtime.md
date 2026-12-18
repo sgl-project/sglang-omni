@@ -1,0 +1,60 @@
+# Sophon-Realtime
+
+[adventists-ai/Sophon-Realtime-4B-Flash](https://huggingface.co/adventists-ai/Sophon-Realtime-4B-Flash) is a 4B speech-to-speech model (Apache-2.0). A speech-native thinker (the Qwen3-ASR encoder, an Ultravox-style projector and a Qwen3-4B language model) hears the user and writes the reply, including sound tags such as `[laughter]` and `<strong>…</strong>`. A Qwen3-TTS-based talker speaks the reply while it is being written, one codec frame every 80 ms, and the Qwen3-TTS codec decoder turns the frames into 24 kHz audio.
+
+The thinker also answers the model's own turn question: given the user's speech so far, is the user finished, not finished, back-channeling or hesitating. A full-duplex client asks it at pauses to decide when to reply.
+
+## Prerequisites
+
+The checkpoint holds three folders, `thinker/`, `talker/` and `voices/`, named in its root `config.json`. `--model-path` takes the repository id or a local copy:
+
+```bash
+hf download adventists-ai/Sophon-Realtime-4B-Flash
+```
+
+Everything runs on one GPU. The example below reserves about 30 GB on an H100; the model itself needs about 21 GB.
+
+## Serving over HTTP
+
+```bash
+sgl-omni serve --model-path adventists-ai/Sophon-Realtime-4B-Flash --port 8000 \
+  --thinker.gpu_memory_fraction 0.18 --thinker.engine.mem_fraction_static 0.16 \
+  --tts_engine.gpu_memory_fraction 0.14 --tts_engine.engine.mem_fraction_static 0.12 \
+  --vocoder.gpu_memory_fraction 0.06
+```
+
+`POST /v1/chat/completions` takes the conversation as messages. Each `input_audio` part is heard where it stands, so earlier user turns and earlier spoken replies can be audio. With `"modalities": ["text", "audio"]` the reply comes back as text and 24 kHz audio; with `"stream": true` both stream as they are produced.
+
+```bash
+curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "adventists-ai/Sophon-Realtime-4B-Flash",
+  "messages": [
+    {"role": "system", "content": "You are a friendly voice assistant. Keep replies short."},
+    {"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "<base64 wav>", "format": "wav"}}]}
+  ],
+  "modalities": ["text", "audio"],
+  "temperature": 0.7,
+  "top_p": 0.9,
+  "stage_params": {"talker": {"voice": "chelsie", "language": "en"}}
+}'
+```
+
+The `text` variant serves the thinker alone (speech in, text out), for transcription-style use and for the turn question: `sgl-omni serve --model-path adventists-ai/Sophon-Realtime-4B-Flash --variant text`.
+
+## Request parameters
+
+Options without a request field of their own go under `stage_params.thinker` or `stage_params.talker`. The request's own `temperature` and `top_p` sample the reply text; the talker samples speech with its own settings.
+
+| Parameter | Stage | Effect |
+|---|---|---|
+| `instructions` (or a system message) | thinker | The system prompt. |
+| `prompt` | thinker | Text placed before the speech in the user turn, for single-clip requests. |
+| `temperature`, `top_p`, `max_new_tokens` | thinker | Reply sampling; defaults greedy, 240 tokens. |
+| `assistant_prefix` | thinker | Words the assistant already said; the reply continues after them. |
+| `say` | thinker | The reply is exactly this text, spoken in the session's voice. |
+| `turn_question`, `language`, `assistant_said` | thinker | Ask the turn question instead of replying. The reply text is JSON with the answer letter and the probabilities of finished, not finished, back-channel and hesitating. |
+| `voice` | talker | A voice in `voices/`: `chelsie` and `brand` (x-vectors for zh and en) or a 1–15 s reference clip placed there. Default `chelsie`. |
+| `language` | talker | Speech language, two letters; default from the checkpoint config. |
+| `temperature`, `top_k`, `top_p`, `repetition_penalty`, `seed` | talker | Talker sampling; defaults from `talker/generation_config.json`. |
+
+Sound tags in the reply are kept for the talker, while markdown, bracketed asides and `<tool_call>` blocks are never spoken.
