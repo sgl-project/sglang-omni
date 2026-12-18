@@ -486,7 +486,9 @@ class OmniKVCacheConfigurator(KVCacheConfigurator):
                     pass
             else:
                 pass
-            cgroup_available_bytes = self.cgroup_budget_bytes(process_memory)
+            cgroup_available_bytes = self.cgroup_budget_bytes(
+                cpu_numa_memory.process_resident_bytes()
+            )
             if cgroup_available_bytes is not None:
                 available_bytes = min(available_bytes, cgroup_available_bytes)
             else:

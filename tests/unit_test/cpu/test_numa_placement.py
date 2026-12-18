@@ -998,6 +998,7 @@ def _numa_budget(
     peer_budget_gib: float | None = None,
     cgroup_gib: list[tuple[int, int]] | None = None,
     worker_count: int = 1,
+    resident_gib: int = 50,
     reductions: list | None = None,
     bound: bool = True,
     peer_bound: bool = True,
@@ -1006,6 +1007,9 @@ def _numa_budget(
     monkeypatch.setattr(cpu_numa, "bound_nodes", lambda: [3] if bound else None)
     monkeypatch.setattr(cpu_numa_memory, "bound_node_total_bytes", lambda _n: 250 * gib)
     monkeypatch.setattr(cpu_numa_memory, "process_node_bytes", lambda _n: 50 * gib)
+    monkeypatch.setattr(
+        cpu_numa_memory, "process_resident_bytes", lambda: resident_gib * gib
+    )
     monkeypatch.setattr(cpu_numa_memory, "node_memory_share", lambda: share)
     monkeypatch.setattr(
         cpu_numa_memory, "bound_node_free_bytes", lambda _n: node_free_gib * gib
@@ -1090,6 +1094,17 @@ def _numa_budget(
             },
             10,
         ),
+        # Node-local usage is 50 GiB, but the container must charge all 75 GiB RSS.
+        (
+            {
+                "node_free_gib": 200,
+                "share": 1.0,
+                "declared_fraction": 0.4,
+                "cgroup_gib": [(200, 80)],
+                "resident_gib": 75,
+            },
+            5,
+        ),
         # The leaf has less raw headroom, but the parent leaves less at the 0.9 fraction:
         # leaf 220 * 0.9 - 150 = 48, parent 1000 * 0.9 - 880 = 20.
         (
@@ -1110,6 +1125,7 @@ def _numa_budget(
         "declared_fraction_no_slack",
         "cgroup_remaining_per_worker",
         "cgroup_declared_headroom",
+        "cgroup_declared_full_rss",
         "cgroup_tightest_after_fraction",
         "tp_minimum",
     ],
