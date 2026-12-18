@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Cosmos3 Edge visual generation on one CUDA GPU; set RUN_COSMOS3_EDGE_TESTS=1."""
+"""Opt-in Cosmos3 Edge visual generation and interleaving on CUDA."""
 
 import asyncio
+import base64
 import hashlib
+import io
 import json
 import os
 import time
@@ -16,8 +18,13 @@ import torch
 from PIL import Image, ImageOps
 
 from sglang_omni.client.client import Client
-from sglang_omni.client.types import CompletionResult, GenerateRequest
-from sglang_omni.models.cosmos3.config import Cosmos3PipelineConfig
+from sglang_omni.client.types import (
+    CompletionResult,
+    GenerateRequest,
+    UMMCompletionResult,
+)
+from sglang_omni.config import EngineArgs
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.pipeline.mp_runner import MultiProcessPipelineRunner
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 
@@ -109,18 +116,22 @@ async def run_arm(
     requests: dict[str, SamplingFields],
     layerwise_offload: bool,
 ) -> dict[str, VisualResult]:
-    config = Cosmos3PipelineConfig(model_path=str(checkpoint))
-    options = {"attention_backend": "torch_sdpa", "warmup_mode": "off"}
+    config = ConfigManager.from_model_path(str(checkpoint)).config
+    options: dict[str, object] = {
+        "attention_backend": "torch_sdpa",
+        "warmup_mode": "off",
+    }
     if layerwise_offload:
         options.update(
             component_residency={"transformer": "layerwise-offload"},
-            layerwise_resident_layers={"transformer": 32},
+            layerwise_resident_layers={"transformer": 4},
         )
     else:
-        pass
-    config.stages[0].factory.server_args_overrides = options
-    config.stages[0].factory.output_dir = str(directory / "media")
-    directory.mkdir()
+        options["component_residency"] = {"transformer": "resident"}
+    generation = config.stage_named("generation").factory
+    generation.server_args_overrides = options
+    generation.output_dir = str(directory / "media")
+    directory.mkdir(exist_ok=True)
     (directory / "config.json").write_text(config.model_dump_json(indent=2) + "\n")
     runner = MultiProcessPipelineRunner(config)
     records: dict[str, VisualResult] = {}
@@ -203,3 +214,65 @@ def test_visual_residency_preserves_decoded_pixels(
     """Layerwise offload must not change the decoded pixels of any visual task."""
     baseline, layerwise_offload = visual_runs
     assert layerwise_offload[case].sha256 == baseline[case].sha256
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_COSMOS3_EDGE_UMM_TESTS") != "1",
+    reason="Set RUN_COSMOS3_EDGE_UMM_TESTS=1 to run the two-GPU Edge pipeline",
+)
+@pytest.mark.asyncio
+async def test_edge_interleaved_image_feedback(tmp_path: Path) -> None:
+    """The Reasoner must receive the generated image before its final answer."""
+    if torch.cuda.device_count() < 2:
+        pytest.skip("Cosmos3 Edge interleaving requires two CUDA GPUs")
+    else:
+        pass
+    checkpoint = resolve_checkpoint(os.environ.get("COSMOS3_EDGE_MODEL", EDGE))
+    config = ConfigManager.from_model_path(checkpoint, variant="umm").config
+    config.stage_named("reasoner").engine = EngineArgs(
+        mem_fraction_static=0.4, attention_backend="triton", disable_cuda_graph=True
+    )
+    generation = config.stage_named("generation").factory
+    generation.output_dir = str(tmp_path / "media")
+    generation.server_args_overrides = {
+        "attention_backend": "torch_sdpa",
+        "warmup_mode": "off",
+    }
+    # One generation followed by a final-only turn bounds the smoke test.
+    config.stage_named("orchestrator").factory.max_dispatches = 3
+    request = GenerateRequest(
+        prompt=(
+            "Generate one image of a red cube on a white table. "
+            "Inspect the generated image and describe it in one sentence."
+        ),
+        stage_params={
+            "generation": {
+                "width": 448,
+                "height": 256,
+                "num_inference_steps": 20,
+                "seed": 7,
+            }
+        },
+        stream=True,
+    )
+    runner = MultiProcessPipelineRunner(config)
+    try:
+        await runner.start(timeout=900)
+        result = await asyncio.wait_for(
+            Client(runner.coordinator).completion(request, request_id="edge-feedback"),
+            timeout=900,
+        )
+    finally:
+        await asyncio.wait_for(runner.stop(), timeout=90)
+    assert isinstance(result, UMMCompletionResult)
+    segments = result.segments
+    assert len({s.execution_id for s in segments}) == 1
+    assert [s.segment_index for s in segments] == list(range(len(segments)))
+    assert [s.kind for s in segments[-2:]] == ["image", "text"]
+    assert segments[-1].data.strip()
+    image = segments[-2].data
+    content = base64.b64decode(image["url"].split(",", 1)[1], validate=True)
+    assert hashlib.sha256(content).hexdigest() == image["sha256"]
+    with Image.open(io.BytesIO(content)) as decoded:
+        decoded.load()
+        assert decoded.size == (448, 256)

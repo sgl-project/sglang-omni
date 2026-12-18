@@ -511,10 +511,15 @@ def test_inline_byte_bounds_fail_and_release_only_owned_directory(
     assert not scheduler.native_requests
 
 
-def test_umm_variant_wires_the_controller_and_inline_generation(monkeypatch):
+@pytest.mark.parametrize(
+    "architecture",
+    ["Cosmos3ForConditionalGeneration", "Cosmos3EdgeForConditionalGeneration"],
+)
+def test_umm_variant_wires_the_controller_and_inline_generation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, architecture: str
+) -> None:
     from sglang_omni.config import manager
     from sglang_omni.config.runtime import resolve_stage_typed_kwargs
-    from sglang_omni.models.cosmos3.config import Cosmos3PipelineConfig
     from sglang_omni.models.cosmos3.umm_config import Cosmos3UMMPipelineConfig
     from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
     from sglang_omni.pipeline.umm import create_umm_controller
@@ -522,10 +527,8 @@ def test_umm_variant_wires_the_controller_and_inline_generation(monkeypatch):
 
     monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
     # Both ways of selecting the variant reach the lazily imported class.
-    monkeypatch.setattr(
-        manager, "resolve_config_cls_for_model_path", lambda _: Cosmos3PipelineConfig
-    )
-    config = manager.ConfigManager.from_model_path("checkpoint", "umm").config
+    (tmp_path / "config.json").write_text(json.dumps({"architectures": [architecture]}))
+    config = manager.ConfigManager.from_model_path(str(tmp_path), "umm").config
     assert type(config) is Cosmos3UMMPipelineConfig
     assert (
         PIPELINE_CONFIG_REGISTRY.get_config_cls_by_name("Cosmos3UMMPipelineConfig")
@@ -537,9 +540,20 @@ def test_umm_variant_wires_the_controller_and_inline_generation(monkeypatch):
         **resolve_stage_typed_kwargs(config.stage_named("orchestrator")),
         **config.stage_factory_kwargs("orchestrator"),
     }
-    umm = create_umm_controller("checkpoint", **args)
+    umm = create_umm_controller(str(tmp_path), **args)
     assert isinstance(umm.adapter, Cosmos3UMMAdapter)
     assert config.entry_stage_admission_limit() == umm.limits.max_active
+    generation = generate_turn(umm)
+    image = media()
+    resumed = umm.advance(reply(generation, image))
+    assert route_umm("r", resumed) == "reasoner"
+    assert (
+        resumed.request.inputs["messages"][-1]["content"][1]["image_url"]["url"]
+        == image["media"][0]["url"]
+    )
+    result = umm.advance(reply(resumed, reasoner_reply("final", "A blue cube.")))
+    assert [segment["kind"] for segment in result.data["segments"]] == ["image", "text"]
+    assert not umm.contexts and not umm.adapter.histories
     umm.stop()
 
 
