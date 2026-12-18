@@ -680,6 +680,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#dots-tts-text-to-speech-single-xpu">dots.tts (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos2-moe-tts-single-xpu">Zonos2 (MoE TTS, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-text-to-speech-single-xpu">Zonos3 (text-to-speech, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voxtral-tts-text-to-speech-single-xpu">Voxtral TTS (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#haru-full-duplex-speech-to-speech-single-xpu">Haru (full-duplex speech-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fish-audio-s2-pro-text-to-speech-single-xpu">Fish Audio S2-Pro (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel">Fish Audio Drama 3 (MoE TTS, multi-XPU tensor parallel)</a></li>
@@ -1371,6 +1372,29 @@ are captured before serving, which adds about 20 s to startup on one Arc Pro B60
 and is applied automatically.</p>
 <p><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">out.wav</span></code> to hear the generated 44.1 kHz mono audio.</p>
 </section>
+<section id="voxtral-tts-text-to-speech-single-xpu">
+<h3>Voxtral TTS (text-to-speech, single XPU)<a class="headerlink" href="#voxtral-tts-text-to-speech-single-xpu" title="Link to this heading">#</a></h3>
+<p>Voxtral TTS needs no extra install; <code class="docutils literal notranslate"><span class="pre">mistral_common[audio]</span></code> is in the XPU manifest.
+On XPU the generation stage runs eager, with CUDA graphs and <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> off,
+and Async Decode stays on. The default memory settings fit one 24 GB Arc Pro B60.</p>
+<p><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>mistralai/Voxtral-4B-TTS-2603<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/voxtral_tts.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p><strong>Request</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"model":"mistralai/Voxtral-4B-TTS-2603","voice":"casual_male","input":"Hello from Intel XPU."}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span>out.wav
+</pre></div>
+</div>
+<p>Preset voices, streaming and the other request fields follow the
+<a class="reference internal" href="../cookbook/voxtral_tts.html"><span class="std std-doc">Voxtral TTS cookbook</span></a>.</p>
+<p><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">out.wav</span></code> to hear the generated 24 kHz mono audio.</p>
+</section>
 <section id="haru-full-duplex-speech-to-speech-single-xpu">
 <h3>Haru (full-duplex speech-to-speech, single XPU)<a class="headerlink" href="#haru-full-duplex-speech-to-speech-single-xpu" title="Link to this heading">#</a></h3>
 <p>Haru needs the <code class="docutils literal notranslate"><span class="pre">[haru]</span></code> extra (<code class="docutils literal notranslate"><span class="pre">haru-speech==0.1.1</span></code>). Install it through the helper above, not
@@ -1975,9 +1999,9 @@ in a graph.</p>
 — those CUDA-only transfer backends are omitted; tensors move through the <code class="docutils literal notranslate"><span class="pre">shm</span></code> relay instead.</p>
 </div></blockquote>
 <blockquote>
-<div><p>Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3,
+<div><p>Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
 Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU</strong>
-(Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts and YuE2 single-card;
+(Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 Cosmos3 Nano one card per stage, per its <a class="reference internal" href="../cookbook/cosmos3_nano.html#intel-xpu"><span class="std std-ref">cookbook</span></a>;
 LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
@@ -2147,6 +2171,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#dots-tts-text-to-speech-single-xpu">dots.tts (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos2-moe-tts-single-xpu">Zonos2 (MoE TTS, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zonos3-text-to-speech-single-xpu">Zonos3 (text-to-speech, single XPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voxtral-tts-text-to-speech-single-xpu">Voxtral TTS (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#haru-full-duplex-speech-to-speech-single-xpu">Haru (full-duplex speech-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fish-audio-s2-pro-text-to-speech-single-xpu">Fish Audio S2-Pro (text-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel">Fish Audio Drama 3 (MoE TTS, multi-XPU tensor parallel)</a></li>
