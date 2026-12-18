@@ -176,6 +176,7 @@ def synthesizers(
         *,
         device: torch.device,
         dtype: torch.dtype,
+        max_batch_size: int,
     ) -> RecordingSynthesizer:
         return recording_synthesizer
 

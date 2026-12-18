@@ -656,6 +656,7 @@ def create_vocoder_executor(
             sovits_config,
             device=resolved_device,
             dtype=torch_dtype,
+            max_batch_size=sentence_batch_size,
         )
     # note (XXXXRT666): loading frees float32 staging copies of the weights; hand their cached blocks back to the other stages on the GPU
     torch.cuda.empty_cache()
