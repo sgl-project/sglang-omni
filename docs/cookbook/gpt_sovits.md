@@ -237,7 +237,7 @@ On NVIDIA GPUs with compute capability 8.0 or later, the default waveform genera
 
 ## Host CPU idle states
 
-On hosts that let idle cores enter deep C-states such as Intel C6, each wakeup of a stage thread can take about 150 µs, so the GPU waits between steps. Disabling those states in firmware or with `cpupower idle-set -D 10` is the preferred fix. Without root access, `--tts_engine.factory.keep_cpus_awake true` starts one lowest-priority (SCHED_IDLE) busy process for each CPU the stage may run on. Serving threads preempt them at once, and they exit when the stage process does. Those CPUs stay at full load, so pin the server to the CPUs it should use, ideally one logical CPU per physical core, for example with `taskset`. The option is Linux only and off by default.
+On hosts that let idle cores enter deep C-states such as Intel C6, each wakeup of a stage thread can take about 150 µs, so the GPU waits between steps. Disabling those states in firmware or with `cpupower idle-set -D 10` is the preferred fix. Without root access, `--tts_engine.factory.keep_cpus_awake true` starts one lowest-priority (SCHED_IDLE) busy process for each CPU the stage may run on. Serving threads preempt them at once, and they exit when the stage process does. Those CPUs stay at full load, so pin the server to the CPUs it should use, ideally one logical CPU per physical core, for example with `taskset`. Do not combine it with a CPU quota such as Kubernetes `limits.cpu` or `docker --cpus`. The busy processes spend the same quota and get the serving threads throttled, so the server refuses to start when its cgroup or a parent has one. Limit CPUs with a cpuset or `taskset` instead. The option is Linux only and off by default.
 
 ## V5 block cache
 

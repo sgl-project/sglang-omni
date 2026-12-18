@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 import numpy as np
@@ -89,6 +89,30 @@ while os.getppid() == stage_pid:
     while time.monotonic() < deadline:
         pass
 """
+
+
+def cpu_quota_file(cgroup_membership: str, cgroup_root: Path) -> Path | None:
+    """The CFS bandwidth limit on this process's cgroup or an ancestor, which the idle spin processes would spend."""
+    for line in cgroup_membership.splitlines():
+        hierarchy_id, controllers, cgroup_path = line.split(":", 2)
+        if hierarchy_id == "0" and not controllers:
+            mount, limit_name, unlimited = cgroup_root, "cpu.max", "max"
+        elif "cpu" in controllers.split(","):
+            mount, limit_name, unlimited = (
+                cgroup_root / controllers,
+                "cpu.cfs_quota_us",
+                "-1",
+            )
+        else:
+            continue
+        levels = PurePosixPath(cgroup_path).parts[1:]
+        for depth in range(len(levels), -1, -1):
+            limit_file = mount.joinpath(*levels[:depth], limit_name)
+            if limit_file.is_file() and limit_file.read_text().split()[0] != unlimited:
+                return limit_file
+            else:
+                pass
+    return None
 
 
 def load_sovits_config(checkpoint_directory: Path) -> SoVITSConfig | SoVITSV5Config:
@@ -246,6 +270,17 @@ def create_tts_engine_executor(
     if keep_cpus_awake and not sys.platform.startswith("linux"):
         raise ValueError("keep_cpus_awake needs Linux SCHED_IDLE")
     elif keep_cpus_awake:
+        quota_file = cpu_quota_file(
+            Path("/proc/self/cgroup").read_text(), Path("/sys/fs/cgroup")
+        )
+        if quota_file is not None:
+            raise ValueError(
+                f"keep_cpus_awake cannot run under the CPU quota in {quota_file}: "
+                "the spin processes spend the same quota and get the serving threads "
+                "throttled. Limit CPUs with a cpuset or taskset instead"
+            )
+        else:
+            pass
         cpu_ids = sorted(os.sched_getaffinity(0))
         for cpu_id in cpu_ids:
             subprocess.Popen(

@@ -1138,6 +1138,39 @@ def test_embed_decode_and_splitk_decode_kernels_match_reference() -> None:
     assert (h2 - ref_h2).abs().max().item() <= 1e-2
 
 
+@pytest.mark.parametrize(
+    ("membership", "limits", "limited"),
+    [
+        ("0::/pod/server\n", {"pod/server/cpu.max": "max 100000"}, None),
+        (
+            "0::/pod/server\n",
+            {"pod/server/cpu.max": "max 100000", "pod/cpu.max": "800000 100000"},
+            "pod/cpu.max",
+        ),
+        ("0::/\n", {"cpu.max": "400000 100000"}, "cpu.max"),
+        (
+            "4:cpu,cpuacct:/docker/server\n0::/\n",
+            {"cpu,cpuacct/docker/server/cpu.cfs_quota_us": "-1"},
+            None,
+        ),
+        (
+            "4:cpu,cpuacct:/docker/server\n",
+            {"cpu,cpuacct/docker/server/cpu.cfs_quota_us": "200000"},
+            "cpu,cpuacct/docker/server/cpu.cfs_quota_us",
+        ),
+    ],
+)
+def test_cpu_quota_file_finds_a_quota_on_the_cgroup_or_an_ancestor(
+    tmp_path: Path, membership: str, limits: dict[str, str], limited: str | None
+) -> None:
+    """Idle spin processes count against a CFS quota, so any limit up the hierarchy must refuse keep_cpus_awake."""
+    for relative_path, limit in limits.items():
+        (tmp_path / relative_path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative_path).write_text(limit + "\n")
+    expected = tmp_path / limited if limited is not None else None
+    assert stages.cpu_quota_file(membership, tmp_path) == expected
+
+
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="SCHED_IDLE is Linux only"
 )
