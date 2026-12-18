@@ -58,13 +58,13 @@ func (talk *talk) knows(l line) bool {
 // why is what the user hears when a task failed.
 var why = map[harness.Reason]string{
 	harness.ReasonStop:    "我还不能确认后台进程是不是都停了。",
-	harness.ReasonBackup:  "任务文件夹备份失败，这次请求没有发给 dsh。",
+	harness.ReasonBackup:  "任务文件夹备份失败，这次请求未执行。",
 	harness.ReasonVersion: "没能备份原文件，已阻止这次编辑。",
 	harness.ReasonExit:    "DeepSeek Harness 意外退出了。请先检查已修改的文件，再决定是否继续。",
 	harness.ReasonInstall: "这台电脑上没有装好 DeepSeek Harness。",
-	harness.ReasonKey:     "DeepSeek 的钥匙没有填，或者不对。",
+	harness.ReasonKey:     "DeepSeek API 密钥未填写或无效。",
 	harness.ReasonBalance: "DeepSeek 账户的余额用完了。",
 	harness.ReasonNetwork: "这台电脑连不上 DeepSeek，检查一下网络再试。",
 	harness.ReasonBusy:    "DeepSeek 现在太忙，过一会儿再试。",
-	harness.ReasonLength:  "回答太长，没有说完，已经做的都在。",
+	harness.ReasonLength:  "回答过长，任务可能尚未完成。请检查已有结果。",
 }

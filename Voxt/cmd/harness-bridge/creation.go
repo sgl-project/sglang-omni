@@ -10,13 +10,33 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
 
-// Only an explicit request to create a file needs this check. The
-// snapshot contains only this request's steps. Never look at file contents.
+// Without a named output, check only explicit requests to create a file.
 var newFileRequest = regexp.MustCompile(`(?:^|[，,。；;])\s*(?:(?:帮我|请你?|给我)(?:先|再)?(?:新建|创建|建一个)[^，,。；;！？]{0,24}文件|(?:把|将)?(?:行数|结果|数字|统计结果)?写进一个新文件)`)
 
 func unconfirmedFile(dir string, now harness.Snapshot) bool {
-	if dir == "" || len(now.Words) == 0 || !newFileRequest.MatchString(now.Words[0]) {
+	if dir == "" || len(now.Words) == 0 {
 		return false
+	}
+	requested := newFileRequest.MatchString(now.Words[0])
+	named := singleFile(now.Result)
+	if named == "" {
+		named = singleFile(now.Words[0])
+	}
+	if !requested && named == "" {
+		return false
+	}
+
+	// A command may produce an unspecified file. It cannot confirm an
+	// explicit write or patch destination that is missing at turn end.
+	var declared, other bool
+	confirmed := func(name string) bool {
+		if named != "" && !strings.EqualFold(filepath.Base(name), named) {
+			// The request may have named an input rather than the new file.
+			other = other || requested && regularOutput(dir, name)
+			return false
+		}
+		declared = true
+		return regularOutput(dir, name)
 	}
 	for _, step := range now.Steps {
 		if !step.Done || step.Failed {
@@ -32,7 +52,7 @@ func unconfirmedFile(dir string, now harness.Snapshot) bool {
 				continue
 			}
 			if step.Tool == "write" {
-				if regularOutput(dir, arg.Path) {
+				if arg.Path != "" && confirmed(arg.Path) {
 					return false
 				}
 				continue
@@ -42,16 +62,15 @@ func unconfirmedFile(dir string, now harness.Snapshot) bool {
 				if !output {
 					name, output = strings.CutPrefix(line, "*** Move to: ")
 				}
-				if output && regularOutput(dir, strings.TrimSpace(name)) {
+				if output && confirmed(strings.TrimSpace(name)) {
 					return false
 				}
 			}
 		case "bash", "edit":
-			// Another tool can create or move the output. Do not infer failure.
-			return false
+			other = true
 		}
 	}
-	return true
+	return declared || requested && !other
 }
 
 func regularOutput(dir, name string) bool {
