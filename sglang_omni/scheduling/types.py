@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -18,6 +19,7 @@ from typing import (
 
 from typing_extensions import TypedDict, TypeVar
 
+from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
@@ -45,6 +47,13 @@ class SchedulerRequest:
 
 
 ValueT = TypeVar("ValueT", default=object)
+
+
+class DeferredResult(ABC):
+    """Host work that can finish after the scheduler releases a request."""
+
+    @abstractmethod
+    def finish(self) -> StagePayload: ...
 
 
 class CompletionFuture(Protocol):

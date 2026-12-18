@@ -174,6 +174,7 @@ from sglang_omni.scheduling.types import (
     ARRequestData,
     CompletionFuture,
     DeferredAdmission,
+    DeferredResult,
     ModelRunnerOutput,
     RequestDataT,
     RequestOutput,
@@ -426,7 +427,7 @@ class OmniSchedulerArguments(TypedDict, Generic[RequestDataT], total=False):
         Callable[[StagePayload], RequestDataT | DeferredAdmission[RequestDataT]] | None
     )
     session_adapter: ARSessionAdapter | None
-    result_adapter: Callable[[RequestDataT], StagePayload] | None
+    result_adapter: Callable[[RequestDataT], StagePayload | DeferredResult] | None
     stream_output_builder: StreamOutputBuilder[RequestDataT] | None
     stream_chunk_handler: (
         Callable[[RequestDataT | SGLangARRequestData, StreamItem], None] | None
@@ -499,6 +500,8 @@ class OmniScheduler(Generic[RequestDataT]):
     model_runner: ModelRunner[RequestDataT] | None = None
     session_bridge: ARSessionBridge | None = None
     scheduler_thread_id: int | None = None
+    result_executor: ThreadPoolExecutor | None = None
+    result_slots: threading.BoundedSemaphore
     previous_pending_decode: PendingDecode | None = None
     async_decode_resolve_before_prefill: bool = False
     early_request_builds: bool = False
@@ -529,7 +532,9 @@ class OmniScheduler(Generic[RequestDataT]):
             | None
         ) = None,
         session_adapter: ARSessionAdapter | None = None,
-        result_adapter: Callable[[RequestDataT], StagePayload] | None = None,
+        result_adapter: (
+            Callable[[RequestDataT], StagePayload | DeferredResult] | None
+        ) = None,
         stream_output_builder: StreamOutputBuilder[RequestDataT] | None = None,
         stream_chunk_handler: (
             Callable[[RequestDataT | SGLangARRequestData, StreamItem], None] | None
@@ -4236,10 +4241,57 @@ class OmniScheduler(Generic[RequestDataT]):
                 pass
 
             self.first_emit_done.discard(rid)
-            if result is not None:
+            if isinstance(result, DeferredResult):
+                self.defer_request_result(rid, result)
+            elif result is not None:
                 self.emit_request_result(rid, result)
             else:
                 pass
+
+    def defer_request_result(self, request_id: str, result: DeferredResult) -> None:
+        """Bound host buffers to one batch without waiting on the decode thread."""
+        with self.shutdown_lock:
+            if not self.running or not self.is_entry_rank:
+                return
+            elif self.result_executor is None:
+                self.result_slots = threading.BoundedSemaphore(
+                    self.max_running_requests
+                )
+                self.result_executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="omni-result"
+                )
+            else:
+                pass
+            if self.result_slots.acquire(blocking=False):
+                self.result_executor.submit(
+                    self.finish_request_result, request_id, result
+                )
+            else:
+                self.emit_request_error(request_id, QueueFullError())
+
+    def finish_request_result(self, request_id: str, result: DeferredResult) -> None:
+        try:
+            with self.request_admission_lock:
+                if not self.running or request_id in self.aborted_request_ids:
+                    return
+                else:
+                    pass
+            try:
+                message = OutgoingMessage(
+                    request_id=request_id, type="result", data=result.finish()
+                )
+            except Exception as error:
+                logger.exception(f"Deferred result failed for request {request_id}")
+                message = OutgoingMessage(
+                    request_id=request_id, type="error", data=error
+                )
+            with self.request_admission_lock:
+                if self.running and request_id not in self.aborted_request_ids:
+                    self.outbox.put(message)
+                else:
+                    pass
+        finally:
+            self.result_slots.release()
 
     def emit_request_result(self, request_id: str, result: StagePayload) -> None:
         self.outbox.put(
@@ -4489,6 +4541,12 @@ class OmniScheduler(Generic[RequestDataT]):
             self.shutdown_callback = None
             worker = self.async_d2h_worker
             self.async_d2h_worker = None
+            executor = self.result_executor
+            self.result_executor = None
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
+        else:
+            pass
         if worker is not None:
             worker.shutdown()
         else:

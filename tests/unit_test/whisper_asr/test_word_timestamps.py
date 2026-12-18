@@ -11,8 +11,35 @@ import torch
 from transformers import WhisperConfig
 from transformers import WhisperForConditionalGeneration as ReferenceWhisper
 
-from sglang_omni.models.whisper_asr import sglang_model, word_timestamps
-from sglang_omni.scheduling.types import BeamHypothesis
+from sglang_omni.models.whisper_asr import sglang_model
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.types import BeamHypothesis, TranscriptWord
+
+try:
+    from sglang_omni.models.whisper_asr import word_timestamps
+except ModuleNotFoundError as failure:
+    if failure.name == "whisper":
+        pytest.skip("Word alignment requires openai-whisper", allow_module_level=True)
+    else:
+        raise
+
+
+def unfinished_result(count: int) -> StagePayload:
+    return StagePayload(
+        request_id="transcription",
+        request=OmniRequest(inputs={}),
+        data={"n_best": [{"score": -rank} for rank in range(count)]},
+    )
+
+
+def finish_words(
+    alignment: word_timestamps.BeamWordAlignment,
+) -> list[list[TranscriptWord]]:
+    entries = alignment.finish().data["n_best"]
+    assert [entry["score"] for entry in entries] == [
+        -rank for rank in range(len(entries))
+    ]
+    return [entry["words"] for entry in entries]
 
 
 @pytest.mark.parametrize(
@@ -91,6 +118,42 @@ def test_padded_beam_attention_matches_individual_reference_decodes(
         )
 
 
+def test_large_half_precision_products_keep_alignment_finite() -> None:
+    """The dot product exceeds FP16 even though each scaled logit fits."""
+    query = torch.full((2, 64), 40.0, dtype=torch.float16)
+    query[1, 0] = 39.0
+    key = query.clone()
+    key[1, 0] = 39.5
+    assert torch.isinf(query @ key.T).all()
+    assert torch.isfinite((query.float() @ key.float().T / 8).half()).all()
+    self_attention = SimpleNamespace(
+        num_heads=1,
+        qkv_proj=lambda states: states.repeat(1, 3),
+        out_proj=lambda states: states,
+    )
+    cross_attention = SimpleNamespace(
+        q_proj=lambda states: query,
+        kv_proj=lambda encoder: encoder.repeat(1, 2),
+        scaling=1 / 8,
+    )
+    layer = SimpleNamespace(
+        self_attn=self_attention,
+        encoder_attn=cross_attention,
+        self_attn_layer_norm=lambda states: states,
+        encoder_attn_layer_norm=lambda states: states,
+    )
+    decoder = SimpleNamespace(
+        layers=[layer],
+        embed_input_ids=lambda tokens, positions: torch.zeros_like(query),
+    )
+    (matrix,) = word_timestamps.alignment_matrices(
+        decoder, key, [[1, 2]], [[0, 0]], frame_count=2, median_filter_width=1
+    )
+    torch.testing.assert_close(
+        matrix, torch.tensor([[1.0, -1.0], [-1.0, 1.0]]), atol=2e-4, rtol=0
+    )
+
+
 class WordTokenizer:
     eos_token_id = 100
 
@@ -137,7 +200,9 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
         "alignment_matrices",
         return_value=[diagonal] * len(beams),
     ) as align:
-        results = word_timestamps.align_beam_words(
+        prepared = word_timestamps.prepare_beam_alignment(
+            result=unfinished_result(len(beams)),
+            engine_start_s=0.0,
             decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=10)),
             encoder_states=torch.zeros((8, 16)),
             tokenizer=WordTokenizer(),
@@ -155,7 +220,7 @@ def test_words_follow_each_path_and_exclude_prompt_stop_and_punctuation_time() -
         prompt + [8, 100],
     ]
     assert align.call_args.args[4] == 5
-    assert results == [
+    assert finish_words(prepared) == [
         [{"word": " Hello.", "start": 0.0, "end": 0.04}],
         [
             {"word": " Hello", "start": 0.0, "end": 0.04},
@@ -178,7 +243,9 @@ def test_word_boundaries_ignore_standalone_whitespace(
     token_per_frame = torch.tensor([0, 1] + [2] * 15 + [3, 4, 5])
     attention = -(torch.arange(7)[:, None] - token_per_frame).abs().float()
     with patch.object(word_timestamps, "alignment_matrices", return_value=[attention]):
-        words = word_timestamps.align_beam_words(
+        prepared = word_timestamps.prepare_beam_alignment(
+            result=unfinished_result(1),
+            engine_start_s=0.0,
             decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=7)),
             encoder_states=torch.zeros((20, 16)),
             tokenizer=WordTokenizer(),
@@ -189,7 +256,7 @@ def test_word_boundaries_ignore_standalone_whitespace(
             alignment_heads=[[0, 1]],
             median_filter_width=3,
         )
-    assert words == [
+    assert finish_words(prepared) == [
         [
             {"word": "中", "start": 0.0, "end": 0.04},
             {"word": second_word, "start": 0.34, "end": 0.36},
@@ -201,7 +268,9 @@ def test_sub_frame_audio_keeps_multibyte_words_intact() -> None:
     with patch.object(
         word_timestamps, "alignment_matrices", return_value=[torch.zeros((5, 1))]
     ) as align:
-        words = word_timestamps.align_beam_words(
+        prepared = word_timestamps.prepare_beam_alignment(
+            result=unfinished_result(1),
+            engine_start_s=0.0,
             decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=10)),
             encoder_states=torch.zeros((8, 16)),
             tokenizer=WordTokenizer(),
@@ -213,9 +282,39 @@ def test_sub_frame_audio_keeps_multibyte_words_intact() -> None:
             median_filter_width=7,
         )
     assert align.call_args.args[4] == 1
-    assert words == [
+    assert finish_words(prepared) == [
         [
             {"word": "中", "start": 0.0, "end": 0.0},
             {"word": "文", "start": 0.0, "end": 0.0},
+        ]
+    ]
+
+
+def test_control_tokens_keep_their_decoder_positions_but_get_no_word_times() -> None:
+    """Both leading and internal timestamp tokens must survive teacher forcing."""
+    # note (zhumengzhiren): Rows 1 and 3 predict text, row 4 marks the end even though another timestamp follows.
+    rows = torch.tensor([1, 1, 3, 3, 3, 4])
+    attention = -(torch.arange(7)[:, None] - rows).abs().float()
+    with patch.object(
+        word_timestamps, "alignment_matrices", return_value=[attention]
+    ) as replay:
+        prepared = word_timestamps.prepare_beam_alignment(
+            result=unfinished_result(1),
+            engine_start_s=0.0,
+            decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=7)),
+            encoder_states=torch.zeros((6, 16)),
+            tokenizer=WordTokenizer(),
+            prompt_token_ids=[101],
+            hypotheses=[hypothesis([110, 1, 111, 4, 112, 100])],
+            language="en",
+            audio_duration_s=0.12,
+            alignment_heads=[[0, 1]],
+            median_filter_width=3,
+        )
+    assert replay.call_args.args[2] == [[101, 110, 1, 111, 4, 112, 100]]
+    assert finish_words(prepared) == [
+        [
+            {"word": " Hel", "start": 0.0, "end": 0.04},
+            {"word": " there", "start": 0.04, "end": 0.1},
         ]
     ]

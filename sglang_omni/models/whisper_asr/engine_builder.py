@@ -57,15 +57,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.cpu import effective_cpu_count
 
-# note (zhumengzhiren): CPU and NPU installations may omit openai-whisper.
-try:
-    from sglang_omni.models.whisper_asr.word_timestamps import align_beam_words
-except ModuleNotFoundError as failure:
-    if failure.name != "whisper":
-        raise
-    else:
-        align_beam_words = None
-
 if TYPE_CHECKING:
 
     from sglang_omni.models.whisper_asr.sglang_model import (
@@ -73,6 +64,15 @@ if TYPE_CHECKING:
     )
 else:
     pass
+
+# note (zhumengzhiren): CPU and NPU installations may omit openai-whisper.
+try:
+    from sglang_omni.models.whisper_asr.word_timestamps import prepare_beam_alignment
+except ModuleNotFoundError as failure:
+    if failure.name != "whisper":
+        raise
+    else:
+        prepare_beam_alignment = None
 
 logger = logging.getLogger(__name__)
 
@@ -679,19 +679,40 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
 
     def make_adapters(self, model: WhisperForConditionalGeneration) -> tuple[
         Callable[[StagePayload], WhisperASRRequestData],
-        Callable[[WhisperASRRequestData], StagePayload],
+        Callable[
+            [WhisperASRRequestData], StagePayload | scheduling_types.DeferredResult
+        ],
     ]:
         alignment_heads = getattr(self.generation_config, "alignment_heads", None)
 
+        # note (zhumengzhiren): A pruned decoder can retain the original checkpoint's head indices.
+        valid_heads = (
+            isinstance(alignment_heads, (list, tuple))
+            and bool(alignment_heads)
+            and all(
+                isinstance(pair, (list, tuple))
+                and len(pair) == 2
+                and type(pair[0]) is int
+                and type(pair[1]) is int
+                and 0 <= pair[0] < len(model.model.decoder.layers)
+                and 0
+                <= pair[1]
+                < model.model.decoder.layers[pair[0]].encoder_attn.num_heads
+                for pair in alignment_heads
+            )
+        )
+
         def align_words(
-            data: WhisperASRRequestData,
-        ) -> list[list[scheduling_types.TranscriptWord]]:
+            data: WhisperASRRequestData, result: StagePayload
+        ) -> scheduling_types.DeferredResult:
             assert (
                 data.prompt_token_ids is not None and data.beam_hypotheses is not None
             )
             assert data.alignment_encoder_states is not None and alignment_heads
-            assert align_beam_words is not None
-            return align_beam_words(
+            assert prepare_beam_alignment is not None
+            return prepare_beam_alignment(
+                result=result,
+                engine_start_s=data.engine_start_s,
                 decoder=model.model.decoder,
                 encoder_states=data.alignment_encoder_states,
                 tokenizer=self.tokenizer,
@@ -704,7 +725,8 @@ class WhisperASREngineBuilder(AsrEngineBuilder[WhisperASRRequestData]):
             )
 
         return request_builders.make_whisper_scheduler_adapters(
-            word_aligner=align_words if align_beam_words is not None else None,
+            has_alignment_heads=valid_heads,
+            word_aligner=align_words if prepare_beam_alignment is not None else None,
             processor=self.processor,
             tokenizer=self.tokenizer,
             generation_config=self.generation_config,

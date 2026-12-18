@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import time
+from dataclasses import dataclass
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -17,7 +20,8 @@ from whisper.audio import HOP_LENGTH, SAMPLE_RATE, TOKENS_PER_SECOND
 from whisper.timing import WordTiming, dtw_cpu, merge_punctuations
 
 from sglang_omni.models.whisper_asr.sglang_model import WhisperDecoder
-from sglang_omni.scheduling.types import BeamHypothesis, TranscriptWord
+from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.types import BeamHypothesis, DeferredResult, TranscriptWord
 
 
 @torch.inference_mode()
@@ -74,10 +78,14 @@ def alignment_matrices(
             if selected_layer != layer_index:
                 continue
             else:
-                scores = query[:, head_index] @ key[0, head_index, :frame_count].T
+                # note (zhumengzhiren): An unscaled dot product can overflow half precision before the softmax.
+                scores = (
+                    query[:, head_index].float()
+                    @ key[0, head_index, :frame_count].float().T
+                )
                 for row, matrix in enumerate(matrices):
                     weights = (
-                        scores[row, : matrix.shape[0]].float() * cross_attention.scaling
+                        scores[row, : matrix.shape[0]] * cross_attention.scaling
                     ).softmax(-1)
                     deviation, mean = torch.std_mean(weights, dim=0, unbiased=False)
                     normalized = (weights - mean) / deviation.clamp_min(
@@ -104,8 +112,87 @@ def alignment_matrices(
     return [matrix.div_(len(alignment_heads)) for matrix in matrices]
 
 
-def align_beam_words(
+@dataclass(kw_only=True)
+class BeamWordAlignment(DeferredResult):
+    """Only the host paths and response survive the decode step."""
+
+    result: StagePayload
+    engine_start_s: float
+    text_sequences: list[list[int]]
+    paths: tuple[torch.Tensor, ...]
+    copied: torch.cuda.Event | None
+    tokenizer: WhisperTokenizer
+    language: str
+
+    def finish(self) -> StagePayload:
+        if self.copied is not None:
+            self.copied.synchronize()
+        else:
+            pass
+        response = self.result.data
+        assert isinstance(response, dict)
+        hypotheses = response["n_best"]
+        tokenizer = self.tokenizer
+        language = self.language
+        language_code = TO_LANGUAGE_CODE.get(language, language)
+        if language_code in {"zh", "ja", "th", "lo", "my", "yue"}:
+            split_tokens = _split_tokens_on_unicode
+        else:
+            split_tokens = _split_tokens_on_spaces
+        for hypothesis, tokens, costs in zip(
+            hypotheses, self.text_sequences, self.paths, strict=True
+        ):
+            if not tokens:
+                hypothesis["words"] = []
+                continue
+            else:
+                pass
+            token_indices, frame_indices = dtw_cpu(costs.numpy())
+            boundary_frames = frame_indices[
+                np.searchsorted(token_indices, np.arange(len(tokens) + 1))
+            ]
+            # note (zhumengzhiren): Merging a standalone space before timing would give the next word the space's start frame.
+            words, word_tokens, groups = split_tokens(tokenizer, tokens)
+            timings = [
+                WordTiming(
+                    word=word,
+                    tokens=pieces,
+                    start=int(boundary_frames[group[0]]) / TOKENS_PER_SECOND,
+                    end=int(boundary_frames[group[-1] + 1]) / TOKENS_PER_SECOND,
+                    probability=0.0,
+                )
+                for word, pieces, group in zip(words, word_tokens, groups, strict=True)
+            ]
+            merge_punctuations(timings, "\"'“¿([{-", "\"'.。,，!！?？:：”)]}、")
+            # note (zhumengzhiren): Preserve separators inside the transcript without giving whitespace its own timestamp.
+            aligned_words: list[TranscriptWord] = []
+            separator = ""
+            for timing in timings:
+                if not timing.word.strip():
+                    separator += timing.word
+                else:
+                    aligned_words.append(
+                        TranscriptWord(
+                            word=separator + timing.word,
+                            start=timing.start,
+                            end=timing.end,
+                        )
+                    )
+                    separator = ""
+            hypothesis["words"] = aligned_words
+        if self.engine_start_s:
+            elapsed = time.perf_counter() - self.engine_start_s
+            response["asr_latency_s"] = elapsed
+            response["usage"]["engine_time_s"] = elapsed
+        else:
+            pass
+        return self.result
+
+
+def prepare_beam_alignment(
     *,
+    result: StagePayload,
+    engine_start_s: float,
     decoder: WhisperDecoder,
     encoder_states: torch.Tensor,
     tokenizer: WhisperTokenizer,
@@ -115,90 +202,66 @@ def align_beam_words(
     audio_duration_s: float,
     alignment_heads: list[list[int]],
     median_filter_width: int,
-) -> list[list[TranscriptWord]]:
-    """Map the DTW boundaries of each hypothesis to its own tokenizer word groups."""
+) -> BeamWordAlignment:
+    """Replay generated tokens and stage only the rows that delimit visible words."""
     end_token_id = tokenizer.eos_token_id
-    text_sequences = [
-        [token for token in hypothesis.token_ids if token < end_token_id]
-        for hypothesis in hypotheses
-    ]
-    if not any(text_sequences):
-        return [[] for _ in hypotheses]
-    else:
-        pass
     max_tokens = decoder.embed_positions.num_embeddings
-    # note (zhumengzhiren): The last text token supplies the end boundary even at the decoder position limit.
-    token_sequences = [
-        (prompt_token_ids + tokens + [end_token_id])[:max_tokens]
-        for tokens in text_sequences
-    ]
-    frame_count = min(
-        encoder_states.shape[0],
-        max(1, round(audio_duration_s * SAMPLE_RATE) // (2 * HOP_LENGTH)),
-    )
-    matrices = alignment_matrices(
-        decoder,
-        encoder_states,
-        token_sequences,
-        alignment_heads,
-        frame_count,
-        median_filter_width,
-    )
-    # note (zhumengzhiren): The final prompt row predicts the first word. Copy all paths to the host together for DTW.
+    token_sequences: list[list[int]] = []
+    text_sequences: list[list[int]] = []
+    prediction_rows: list[list[int]] = []
     first_row = len(prompt_token_ids) - 1
-    lengths = [len(tokens) + 1 for tokens in text_sequences]
-    paths = (
-        torch.cat(
-            [
-                matrix[first_row : first_row + length]
-                for matrix, length in zip(matrices, lengths, strict=True)
-            ]
-        )
-        .neg_()
-        .cpu()
-        .split(lengths)
-    )
-    language_code = TO_LANGUAGE_CODE.get(language, language)
-    if language_code in {"zh", "ja", "th", "lo", "my", "yue"}:
-        split_tokens = _split_tokens_on_unicode
-    else:
-        split_tokens = _split_tokens_on_spaces
-    words_by_hypothesis: list[list[TranscriptWord]] = []
-    for tokens, costs in zip(text_sequences, paths, strict=True):
-        if not tokens:
-            words_by_hypothesis.append([])
-            continue
+    for hypothesis in hypotheses:
+        generated = hypothesis.token_ids
+        visible = [i for i, token in enumerate(generated) if token < end_token_id]
+        text_sequences.append([generated[i] for i in visible])
+        sequence = prompt_token_ids + generated
+        if not generated or generated[-1] != end_token_id:
+            sequence.append(end_token_id)
         else:
             pass
-        token_indices, frame_indices = dtw_cpu(costs.numpy())
-        boundary_frames = frame_indices[
-            np.searchsorted(token_indices, np.arange(len(tokens) + 1))
-        ]
-        # note (zhumengzhiren): Merging a standalone space before timing would give the next word the space's start frame.
-        words, word_tokens, groups = split_tokens(tokenizer, tokens)
-        timings = [
-            WordTiming(
-                word=word,
-                tokens=pieces,
-                start=int(boundary_frames[group[0]]) / TOKENS_PER_SECOND,
-                end=int(boundary_frames[group[-1] + 1]) / TOKENS_PER_SECOND,
-                probability=0.0,
-            )
-            for word, pieces, group in zip(words, word_tokens, groups, strict=True)
-        ]
-        merge_punctuations(timings, "\"'“¿([{-", "\"'.。,，!！?？:：”)]}、")
-        # note (zhumengzhiren): Preserve separators inside the transcript without giving whitespace its own timestamp.
-        aligned_words: list[TranscriptWord] = []
-        separator = ""
-        for timing in timings:
-            if not timing.word.strip():
-                separator += timing.word
+        token_sequences.append(sequence[:max_tokens])
+        # note (zhumengzhiren): Control tokens affect later attention but must not receive word boundaries.
+        rows = [first_row + i for i in visible]
+        rows.append(rows[-1] + 1 if rows else first_row)
+        prediction_rows.append(rows)
+
+    copied = None
+    if any(text_sequences):
+        frame_count = min(
+            encoder_states.shape[0],
+            max(1, round(audio_duration_s * SAMPLE_RATE) // (2 * HOP_LENGTH)),
+        )
+        matrices = alignment_matrices(
+            decoder,
+            encoder_states,
+            token_sequences,
+            alignment_heads,
+            frame_count,
+            median_filter_width,
+        )
+        selected = []
+        for matrix, rows in zip(matrices, prediction_rows, strict=True):
+            if rows[-1] - rows[0] + 1 == len(rows):
+                selected.append(matrix[rows[0] : rows[-1] + 1])
             else:
-                aligned_words.append(
-                    TranscriptWord(
-                        word=separator + timing.word, start=timing.start, end=timing.end
-                    )
-                )
-                separator = ""
-        words_by_hypothesis.append(aligned_words)
-    return words_by_hypothesis
+                selected.append(matrix[rows])
+        costs = torch.cat(selected).neg_()
+        if costs.is_cuda:
+            host_costs = torch.empty_like(costs, device="cpu", pin_memory=True)
+            host_costs.copy_(costs, non_blocking=True)
+            copied = torch.cuda.current_stream(costs.device).record_event()
+        else:
+            host_costs = costs.cpu()
+        paths = host_costs.split([len(rows) for rows in prediction_rows])
+    else:
+        paths = tuple(torch.empty(0) for _ in hypotheses)
+
+    return BeamWordAlignment(
+        result=result,
+        engine_start_s=engine_start_s,
+        tokenizer=tokenizer,
+        language=language,
+        text_sequences=text_sequences,
+        paths=paths,
+        copied=copied,
+    )
