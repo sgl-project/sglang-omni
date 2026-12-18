@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+import numba
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -21,7 +22,13 @@ from whisper.timing import WordTiming, dtw_cpu, merge_punctuations
 
 from sglang_omni.models.whisper_asr.sglang_model import WhisperDecoder
 from sglang_omni.proto.request import StagePayload
-from sglang_omni.scheduling.types import BeamHypothesis, DeferredResult, TranscriptWord
+from sglang_omni.scheduling.types import BeamHypothesis, TranscriptWord
+
+
+@numba.njit(nogil=True)
+def align_frames(costs: np.ndarray) -> np.ndarray:
+    """Release the interpreter lock while running Whisper's compiled DTW."""
+    return dtw_cpu(costs)
 
 
 @torch.inference_mode()
@@ -113,7 +120,7 @@ def alignment_matrices(
 
 
 @dataclass(kw_only=True)
-class BeamWordAlignment(DeferredResult):
+class BeamWordAlignment:
     """Only the host paths and response survive the decode step."""
 
     result: StagePayload
@@ -147,22 +154,35 @@ class BeamWordAlignment(DeferredResult):
                 continue
             else:
                 pass
-            token_indices, frame_indices = dtw_cpu(costs.numpy())
+            token_indices, frame_indices = align_frames(costs.numpy())
             boundary_frames = frame_indices[
                 np.searchsorted(token_indices, np.arange(len(tokens) + 1))
             ]
             # note (zhumengzhiren): Merging a standalone space before timing would give the next word the space's start frame.
             words, word_tokens, groups = split_tokens(tokenizer, tokens)
-            timings = [
-                WordTiming(
-                    word=word,
-                    tokens=pieces,
-                    start=int(boundary_frames[group[0]]) / TOKENS_PER_SECOND,
-                    end=int(boundary_frames[group[-1] + 1]) / TOKENS_PER_SECOND,
-                    probability=0.0,
+            timings = []
+            for word, pieces, group in zip(words, word_tokens, groups, strict=True):
+                # note (zhumengzhiren): The space splitter can group a standalone newline with the following English word.
+                offset = 0
+                if word[:1].isspace() and word.strip():
+                    while (
+                        offset + 1 < len(pieces)
+                        and tokenizer.decode(
+                            pieces[: offset + 1], decode_with_timestamps=True
+                        ).isspace()
+                    ):
+                        offset += 1
+                else:
+                    pass
+                timings.append(
+                    WordTiming(
+                        word=word,
+                        tokens=pieces,
+                        start=int(boundary_frames[group[offset]]) / TOKENS_PER_SECOND,
+                        end=int(boundary_frames[group[-1] + 1]) / TOKENS_PER_SECOND,
+                        probability=0.0,
+                    )
                 )
-                for word, pieces, group in zip(words, word_tokens, groups, strict=True)
-            ]
             merge_punctuations(timings, "\"'“¿([{-", "\"'.。,，!！?？:：”)]}、")
             # note (zhumengzhiren): Preserve separators inside the transcript without giving whitespace its own timestamp.
             aligned_words: list[TranscriptWord] = []

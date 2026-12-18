@@ -168,6 +168,7 @@ class WordTokenizer:
             7: "文".encode(),
             8: b"\n",
             9: b" ",
+            10: b"world",
         }
         return b"".join(pieces[token] for token in tokens).decode(errors="replace")
 
@@ -260,6 +261,31 @@ def test_word_boundaries_ignore_standalone_whitespace(
         [
             {"word": "中", "start": 0.0, "end": 0.04},
             {"word": second_word, "start": 0.34, "end": 0.36},
+        ]
+    ]
+
+
+def test_newline_grouped_with_english_word_keeps_text_but_not_time() -> None:
+    token_per_frame = torch.tensor([0, 1] + [2] * 15 + [3, 4])
+    attention = -(torch.arange(6)[:, None] - token_per_frame).abs().float()
+    with patch.object(word_timestamps, "alignment_matrices", return_value=[attention]):
+        prepared = word_timestamps.prepare_beam_alignment(
+            result=unfinished_result(1),
+            engine_start_s=0.0,
+            decoder=SimpleNamespace(embed_positions=SimpleNamespace(num_embeddings=6)),
+            encoder_states=torch.zeros((19, 16)),
+            tokenizer=WordTokenizer(),
+            prompt_token_ids=[101],
+            hypotheses=[hypothesis([1, 2, 8, 10, 100])],
+            language="en",
+            audio_duration_s=0.38,
+            alignment_heads=[[0, 1]],
+            median_filter_width=3,
+        )
+    assert finish_words(prepared) == [
+        [
+            {"word": " Hello", "start": 0.0, "end": 0.04},
+            {"word": "\nworld", "start": 0.34, "end": 0.36},
         ]
     ]
 
