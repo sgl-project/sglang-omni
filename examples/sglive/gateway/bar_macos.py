@@ -6,11 +6,13 @@ import queue
 import time
 
 import AppKit
+import Quartz
 from gateway.bar import (
     BAR_HEIGHT,
     CARD_HEIGHT,
     CIRCLE,
     GAP,
+    GLASS,
     PHASE_COLORS,
     PILL_HEIGHT,
     PILL_WIDTH,
@@ -27,12 +29,33 @@ from gateway.bar import (
 
 MARGIN = 12
 POLL_SECONDS = 0.05
+# The material alone turns light gray over a bright window, where the colored text is hard to read.
+GLASS_OPACITY = 0.8
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
-def color(hex_color: str, alpha: float = 1.0) -> AppKit.NSColor:
+def components(hex_color: str) -> tuple[float, float, float]:
     red, green, blue = (int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5))
-    return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(red, green, blue, alpha)
+    return red, green, blue
+
+
+def text_color(hex_color: str) -> AppKit.NSColor:
+    return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
+        *components(hex_color), 1.0
+    )
+
+
+def layer_color(hex_color: str, alpha: float = 1.0) -> Quartz.CGColorRef:
+    # Note (Yanchuan Tang): a layer color taken from an AppKit color arrives as an untyped pointer, with a warning each time.
+    return Quartz.CGColorCreateSRGB(*components(hex_color), alpha)
+
+
+def shape(frame: Frame, radius: float, border: float = 0) -> AppKit.NSView:
+    view = AppKit.NSView.alloc().initWithFrame_(frame)
+    view.setWantsLayer_(True)
+    view.layer().setCornerRadius_(radius)
+    view.layer().setBorderWidth_(border)
+    return view
 
 
 def glass(frame: Frame, radius: float) -> AppKit.NSVisualEffectView:
@@ -43,14 +66,9 @@ def glass(frame: Frame, radius: float) -> AppKit.NSVisualEffectView:
     view.setWantsLayer_(True)
     view.layer().setCornerRadius_(radius)
     view.layer().setMasksToBounds_(True)
-    return view
-
-
-def shape(frame: Frame, radius: float, border: float = 0) -> AppKit.NSView:
-    view = AppKit.NSView.alloc().initWithFrame_(frame)
-    view.setWantsLayer_(True)
-    view.layer().setCornerRadius_(radius)
-    view.layer().setBorderWidth_(border)
+    dark = shape(((0, 0), frame[1]), radius)
+    dark.layer().setBackgroundColor_(layer_color(GLASS, GLASS_OPACITY))
+    view.addSubview_(dark)
     return view
 
 
@@ -67,16 +85,18 @@ def main() -> None:
     app = AppKit.NSApplication.sharedApplication()
     # An accessory application has no Dock icon and never becomes the foreground application the executor acts on.
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
-    # The visible frame leaves out the Dock, so the bar sits just above it.
-    visible = AppKit.NSScreen.mainScreen().visibleFrame()
+
+    def bar_origin() -> tuple[float, float]:
+        # The main screen is the one whose window has the keyboard, which is where the agent acts. Its visible frame leaves out the Dock, so the bar sits just above it.
+        visible = AppKit.NSScreen.mainScreen().visibleFrame()
+        return (
+            visible.origin.x + (visible.size.width - WIDTH) / 2,
+            visible.origin.y + MARGIN,
+        )
+
+    placed = bar_origin()
     panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-        (
-            (
-                visible.origin.x + (visible.size.width - WIDTH) / 2,
-                visible.origin.y + MARGIN,
-            ),
-            (WIDTH, BAR_HEIGHT + GAP + CARD_HEIGHT),
-        ),
+        (placed, (WIDTH, BAR_HEIGHT + GAP + CARD_HEIGHT)),
         AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
         AppKit.NSBackingStoreBuffered,
         False,
@@ -105,12 +125,12 @@ def main() -> None:
 
     card = glass(((0, BAR_HEIGHT + GAP), (WIDTH, CARD_HEIGHT)), 16)
     card_outline = shape(((0, 0), (WIDTH, CARD_HEIGHT)), 16, 1.4)
-    card_outline.layer().setBorderColor_(color(VOICE_COLOR, 0.72).CGColor())
+    card_outline.layer().setBorderColor_(layer_color(VOICE_COLOR, 0.72))
     dot = shape(((14, CARD_HEIGHT - 21), (6, 6)), 3)
-    dot.layer().setBackgroundColor_(color(VOICE_COLOR).CGColor())
+    dot.layer().setBackgroundColor_(layer_color(VOICE_COLOR))
     title = label(((26, CARD_HEIGHT - 25), (160, 14)), small)
     title.setStringValue_(VOICE_TITLE)
-    title.setTextColor_(color(VOICE_COLOR))
+    title.setTextColor_(text_color(VOICE_COLOR))
     voice = label(((14, 9), (WIDTH - 28, 19)), body)
     voice.setTextColor_(AppKit.NSColor.secondaryLabelColor())
     for part in (card_outline, dot, title, voice):
@@ -146,7 +166,10 @@ def main() -> None:
     phase = Phase.IDLE
 
     def refresh(timer: AppKit.NSTimer) -> None:
-        nonlocal phase
+        nonlocal phase, placed
+        if AppKit.NSScreen.mainScreen() is not None and bar_origin() != placed:
+            placed = bar_origin()
+            panel.setFrameOrigin_(placed)
         while True:
             try:
                 view = views.get_nowait()
@@ -160,13 +183,13 @@ def main() -> None:
             voice.setStringValue_(view.voice)
             status.setStringValue_(view.status)
             phase_label.setStringValue_(phase.value)
-            phase_label.setTextColor_(color(tint))
-            bar_outline.layer().setBorderColor_(color(tint, 0.72).CGColor())
-            pill.layer().setBorderColor_(color(tint, 0.72).CGColor())
-            pill.layer().setBackgroundColor_(color(tint, 0.15).CGColor())
-            circle.layer().setBackgroundColor_(color(tint, 0.18).CGColor())
+            phase_label.setTextColor_(text_color(tint))
+            bar_outline.layer().setBorderColor_(layer_color(tint, 0.72))
+            pill.layer().setBorderColor_(layer_color(tint, 0.72))
+            pill.layer().setBackgroundColor_(layer_color(tint, 0.15))
+            circle.layer().setBackgroundColor_(layer_color(tint, 0.18))
             for wave in waves:
-                wave.layer().setBackgroundColor_(color(tint).CGColor())
+                wave.layer().setBackgroundColor_(layer_color(tint))
         for index, height in enumerate(wave_heights(phase, time.monotonic())):
             waves[index].setFrame_(
                 (

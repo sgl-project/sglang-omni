@@ -71,7 +71,7 @@ $env:DESKTOP = "1"
 python -m uvicorn gateway.server:app --host 127.0.0.1 --port 8900
 ```
 
-Desktop mode shows a status bar above the Dock or the taskbar, over every window: one line for what was heard and one for what the agent is doing, including a confirmation it is waiting for. The bar takes no click and no focus, and screenshots leave it out (on Windows this needs Windows 10 version 2004 or later, and Python's tkinter). Set `STATUS_BAR=0` to run without it.
+Desktop mode shows a status bar above the Dock or the taskbar, over every window: one line for what was heard and one for what the agent is doing, including a confirmation it is waiting for. On macOS it follows the screen of the window that has the keyboard, on Windows it stays on the primary monitor. The bar takes no click and no focus, and screenshots leave it out (on Windows this needs Windows 10 version 2004 or later, and Python's tkinter). Set `STATUS_BAR=0` to run without it.
 
 Connect one client at `http://127.0.0.1:8900`. Keep the server on loopback and use a dedicated account. Desktop mode controls real applications. Screenshots include the entire display with the largest overlap with the foreground window on macOS. The configured vision service receives screenshots, actions and visible control labels. If enabled, the realtime service also receives screen frames and microphone audio. Close private windows before connecting.
 
