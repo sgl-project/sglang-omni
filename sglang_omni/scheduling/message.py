@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from queue import Queue
 from typing import Literal, Protocol, runtime_checkable
 
+from sglang_omni.scheduling.stream_backlog import StreamBacklogLimit
+
 # A consumer that stops puts a wakeup into its own queue to release a blocked get.
 IncomingMessageType = Literal[
     "new_request", "stream_chunk", "stream_done", "abort", "admin", "stop", "wakeup"
@@ -29,7 +31,15 @@ class StreamSentCallback(Protocol):
 @dataclass
 class OutgoingMessage:
     request_id: str
-    type: Literal["result", "stream", "error", "kv_transfer", "admitted", "wakeup"]
+    type: Literal[
+        "result",
+        "stream",
+        "stream_consumed",
+        "error",
+        "kv_transfer",
+        "admitted",
+        "wakeup",
+    ]
     data: object = None
     target: str | None = None
     metadata: dict[str, object] | None = None
@@ -85,3 +95,19 @@ class ResultOwningScheduler(StageScheduler, Protocol):
     def claim_result(self, result: object, *, terminal: bool) -> bool: ...
 
     def release_result(self, result: object, *, delivered: bool) -> None: ...
+
+
+@runtime_checkable
+class StreamBacklogLimitedScheduler(StageScheduler, Protocol):
+    """A scheduler that launches no work while its stage's stream targets hold their limit of unconsumed chunks."""
+
+    def limit_stream_backlog(self, backlog_limit: StreamBacklogLimit) -> None:
+        """Wait on this limit from now on, or raise where the scheduler's loop cannot wait."""
+        ...
+
+
+@runtime_checkable
+class StreamConsumptionReportingScheduler(StageScheduler, Protocol):
+    """A scheduler that puts a stream_consumed message, targeted at the source stage, for each chunk it takes from these sources."""
+
+    stream_consumption_sources: frozenset[str]

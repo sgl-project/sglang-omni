@@ -211,6 +211,29 @@ def test_pipeline_schema_keeps_topology_and_validation_contracts() -> None:
                 )
             ],
         )
+    with pytest.raises(ValueError, match="stages it does not stream to"):
+        PipelineConfig(
+            model_path="model",
+            stages=[
+                stage("a", next="b", max_unconsumed_stream_chunks={"b": 4}),
+                stage("b", terminal=True),
+            ],
+        )
+    with pytest.raises(ValueError, match="max_unconsumed_stream_chunks with tp_size"):
+        PipelineConfig(
+            model_path="model",
+            stages=[
+                stage(
+                    "a",
+                    gpu=[0, 1],
+                    tp_size=2,
+                    next="b",
+                    stream_to=["b"],
+                    max_unconsumed_stream_chunks={"b": 4},
+                ),
+                stage("b", terminal=True),
+            ],
+        )
     with pytest.raises(ValueError, match="stream_done_to_fn without stream_to"):
         PipelineConfig(
             model_path="model",
@@ -422,6 +445,86 @@ def test_runner_specs_wire_same_process_targets_only_for_local_edges() -> None:
 
     assert specs["a"].same_process_targets == {"b"}
     assert specs["b"].same_process_targets == set()
+
+
+def test_runner_specs_wire_a_stream_limit_to_both_ends_of_its_edge() -> None:
+    """The producer's spec carries only the limits that are set, and each limited target's spec names the producer it must report to."""
+    config = PipelineConfig(
+        model_path="model",
+        stages=[
+            stage(
+                "a",
+                next="b",
+                stream_to=["b", "c"],
+                max_unconsumed_stream_chunks={"b": 8, "c": 0},
+                process="p0",
+            ),
+            stage("b", next="c", process="p1"),
+            stage("c", terminal=True, process="p1"),
+        ],
+    )
+    prep = prepare_pipeline_runtime(config)
+    groups = build_stage_groups(
+        config,
+        ctx=FakeMpContext(),
+        stages_cfg=prep.stages_cfg,
+        endpoints=prep.endpoints,
+        placement_plan=prep.placement_plan,
+        process_plan=prep.process_plan,
+    )
+    specs = {spec.stage_name: spec for group in groups for spec in group.specs}
+
+    assert specs["a"].max_unconsumed_stream_chunks == {"b": 8}
+    assert specs["b"].stream_consumption_sources == {"a"}
+    assert specs["c"].stream_consumption_sources == set()
+
+
+@pytest.mark.parametrize("replicated_process", ["p0", "p1"])
+def test_runner_drops_a_stream_limit_on_an_edge_with_a_replicated_stage(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, replicated_process: str
+) -> None:
+    """A model's default limit must not fail a replicated launch, and a limit applied to one end only would hold the producer for good, so neither end is wired and the runner says so once."""
+    config = PipelineConfig(
+        model_path="model",
+        endpoints=EndpointsConfig(base_path=str(tmp_path)),
+        stages=[
+            stage(
+                "a",
+                next="b",
+                stream_to=["b"],
+                max_unconsumed_stream_chunks={"b": 8},
+                process="p0",
+            ),
+            stage("b", terminal=True, process="p1"),
+        ],
+        processes={replicated_process: ProcessConfig(num_replicas=2)},
+    )
+    prep = prepare_pipeline_runtime(config)
+    try:
+        with caplog.at_level("WARNING", logger="sglang_omni.pipeline.mp_runner"):
+            groups = build_stage_groups(
+                config,
+                ctx=FakeMpContext(),
+                stages_cfg=prep.stages_cfg,
+                endpoints=prep.endpoints,
+                placement_plan=prep.placement_plan,
+                process_plan=prep.process_plan,
+                replica_topology=prep.replica_topology,
+            )
+    finally:
+        prep.runtime_dir.close()
+    specs = [spec for group in groups for spec in group.specs]
+
+    assert len(specs) == 3
+    assert all(spec.max_unconsumed_stream_chunks == {} for spec in specs)
+    assert all(spec.stream_consumption_sources == set() for spec in specs)
+    assert [
+        record.message
+        for record in caplog.records
+        if "does not limit the stream chunks" in record.message
+    ] == [
+        "Stage 'a' does not limit the stream chunks it sends 'b': max_unconsumed_stream_chunks does not cover a replicated stage, so this edge runs as it does without a limit"
+    ]
 
 
 @pytest.mark.parametrize(
