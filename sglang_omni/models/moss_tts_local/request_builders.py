@@ -395,7 +395,6 @@ def build_sglang_moss_tts_local_request(
     *,
     model: MossTTSLocalSGLangModel,
 ) -> MossTTSLocalSGLangRequestData:
-    from sglang.srt.managers.schedule_batch import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     payload_data = payload.data if isinstance(payload.data, dict) else {}

@@ -196,7 +196,7 @@ The base pipeline uses `mem_fraction_static=0.50` on NPU and `0.85` elsewhere. T
 
 NPU decode graphs are disabled by default so Whisper can use the existing attention backend with ordinary decode. Prefill graph and compilation settings are preserved. Explicit graph overrides retain their precedence, but re-enabling NPU decode graphs is outside the validated scope. Ordinary decode can reduce throughput.
 
-The encoder uses NPU SDPA; the encoder CUDA Graph and optional dense-prefill optimizations described below apply to CUDA only.
+The encoder uses NPU SDPA; the encoder CUDA Graph and the dense prefill CUDA Graph described below apply to CUDA only.
 
 ## Encoder CUDA Graph
 
@@ -217,17 +217,18 @@ The graph is captured after SGLang's generation graphs. With pre-LM off, raise `
 
 ## Breakable Prefill CUDA Graph
 
-The decoder body uses SGLang's breakable prefill CUDA Graph backend by default.
-Whisper encoder states and cross-attention K/V are prepared outside the captured
-decoder body. The default capture ladder stops at the largest aggregate decoder
-token count atomic admission can form. The cap considers every reachable request
-count because a batch of more, shorter prompts can contain more decoder tokens
+The decoder body uses SGLang's breakable prefill CUDA Graph backend by default,
+with [dense prefill replay](#dense-prefill-cuda-graph) for eligible batches.
+For breakable replay, Whisper encoder states and cross-attention K/V are
+prepared outside the captured decoder body. The default capture ladder stops
+at the largest aggregate decoder token count atomic admission can form. The cap
+considers every reachable request count because a batch of more, shorter prompts can contain more decoder tokens
 than a batch sized from the longest possible request. With the default 6,144
 budget, 1,500 encoder placeholders, and at most 232 decoder tokens per request,
 the cap is 696. Startup logs report the capture cost and confirm the active
 buckets with `prefill CUDA graphs attested`.
 
-The current benchmark results were collected with
+The earlier breakable-prefill benchmark used
 `cuda_graph_max_bs_prefill=256`. To reproduce that capture profile and limit
 startup time and GPU memory, set the prefill graph cap explicitly:
 
@@ -238,17 +239,14 @@ stages:
       cuda_graph_max_bs_prefill: 256
 ```
 
-Whisper runs three independently configured graph planes, each bucketed on its
-own axis; cross-attention K/V is written once per request between the first
-two and only read afterwards:
+Whisper has three graph planes. Cross-attention K/V is prepared before breakable
+prefill replay or written inside dense prefill replay. Decode reads that K/V.
 
 | plane | bucket axis | config |
 |---|---|---|
 | encoder forward | batch size | `enable_encoder_cuda_graph`, encoder graph buckets |
-| decoder prefill body | aggregate prefill tokens | `cuda_graph_backend_prefill`, `cuda_graph_bs_prefill` |
+| decoder prefill | aggregate prefill tokens (breakable) or batch size (dense) | `cuda_graph_backend_prefill`, `cuda_graph_bs_prefill`, `enable_dense_prefill_cuda_graph` |
 | decoder decode | batch size | `cuda_graph_bs`, `cuda_graph_max_bs` |
-
-Disabling one plane leaves the other two active.
 
 To disable only the prefill graph while keeping decode and encoder CUDA Graphs
 enabled, override the ASR stage:
@@ -263,6 +261,29 @@ stages:
     engine:
       cuda_graph_backend_prefill: disabled
 ```
+
+## Dense Prefill CUDA Graph
+
+With generation CUDA Graphs, pre-LM encoding and the prefill CUDA Graph enabled
+(the defaults on CUDA), Whisper also captures its whole decoder prefill as one
+CUDA Graph per batch size. Disabling the prefill graph disables this one too.
+A prefill batch replays it when every request has the default four-token prompt,
+no cached prefix and full encoder states, which is the shape of ordinary
+transcription and translation once the language is known. Other batches,
+including language-detection prefill, `srt` or `vtt` timestamps, longer prompts
+and logprobs, use the regular prefill path with the breakable graph when eligible.
+To turn off only the dense graph:
+
+```yaml
+stages:
+  asr:
+    factory:
+      enable_dense_prefill_cuda_graph: false
+```
+
+The [H100 large-v3 comparison](https://github.com/sgl-project/sglang-omni/pull/5374)
+reported essentially unchanged WER and CER, with repeatable punctuation
+differences at concurrency 1.
 
 ## Prefill Coalescing
 
@@ -300,6 +321,8 @@ sgl-omni serve \
   --config examples/configs/whisper_large_v3_speculative.yaml \
   --port 8000
 ```
+
+The speculative decoding measurements in this section predate the dense prefill CUDA Graph default.
 
 A request with a positive `temperature` samples under the draft: each draft token is accepted with probability min(1, p/q), the target's probability over the draft's, and the first rejected one is redrawn from the remainder, so the transcript follows the same distribution as without the draft. On the 1,000 English clips below at temperature 0.7, WER was 4.21% to 4.35% across three runs with the draft and 4.28% to 4.44% without it, the draft accepted 6.2 tokens per round, and throughput rose 13% at concurrency 1 and 12% at 8. Segment timestamps (`srt`, `vtt`) apply Whisper's timestamp rules to every draft and verify token, and 299 of 300 `srt` files matched the server without the draft byte for byte. The draft was trained without timestamps and accepts about 4.7 tokens per round on them, so `srt` is 14% slower than without the draft at concurrency 1 and 4% faster at 8. It runs synchronously, so async decode is off.
 
@@ -389,7 +412,7 @@ python -m benchmarks run asr/seedtts-en \
   --repeats 5 --cache warm --output-dir whisper_concurrency
 ```
 
-To compare synchronous and asynchronous decode with the current compile default, resolve the pinned checkpoint and start each mode separately on the same GPU. Use `--mps off` in both modes to run one replica.
+To compare synchronous and asynchronous decode with the current compile and prefill graph defaults, resolve the pinned checkpoint and start each mode separately on the same GPU. Use `--mps off` in both modes to run one replica. To compare with dense prefill disabled, pass `--asr.factory.enable_dense_prefill_cuda_graph false` to both server commands.
 
 ```bash
 MODEL_REVISION=06f233fe06e710322aca913c1bc4249a0d71fce1
@@ -436,6 +459,8 @@ python -m benchmarks run asr/seedtts-en \
 ```
 
 ## Benchmark Results
+
+The following historical results predate the dense prefill CUDA Graph support.
 
 The following W-PR1 results used the 20-sample SeedTTS EN subset on a single H200 with `openai/whisper-base` in FP16. Each mode ran one discarded warmup and three measured repeats per concurrency.
 

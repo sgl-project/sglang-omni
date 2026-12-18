@@ -587,8 +587,6 @@ class SGLModelRunner(ModelRunner):
         # The exact handle file name needs the constructed model's class, so
         # this pre-wait polls for any export in the directory; follower_attach
         # below still waits on (and validates) the engine's own file.
-        import torch
-
         ipc_weights.wait_for_any_export(ws.dir_path, timeout_s=ws.attach_timeout_s)
         super().load_model()
         self.weight_share_record, self.weight_ipc_leader_monitor = (
@@ -818,6 +816,7 @@ class SGLModelRunner(ModelRunner):
             "WhisperForConditionalGeneration": "sglang_omni.models.whisper_asr.sglang_model:WhisperForConditionalGeneration",
             "WhisperDraftForCausalLM": "sglang_omni.models.whisper_asr.speculative:WhisperDraftForCausalLM",
             "Qwen3ASRForConditionalGeneration": "sglang_omni.models.qwen3_asr.sglang_model:Qwen3ASRForConditionalGeneration",
+            "DuplexJevForConditionalGeneration": "sglang_omni.models.sophon_realtime.thinker:DuplexJevForConditionalGeneration",
             "FunAsrNanoForConditionalGeneration": "sglang_omni.models.fun_asr.sglang_model:FunAsrNanoForConditionalGeneration",
             "ArkasrForConditionalGeneration": "sglang_omni.models.arkasr.sglang_model:ArkasrForConditionalGeneration",
             "CohereAsrV2ForConditionalGeneration": "sglang_omni.models.cohere_asr_v2.sglang_model:CohereAsrV2ForConditionalGeneration",

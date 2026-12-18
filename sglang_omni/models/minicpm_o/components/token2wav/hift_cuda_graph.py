@@ -6,6 +6,9 @@ from typing import Protocol
 
 import torch
 
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph, batch_capture
+
 
 class HiftDecodeBody(Protocol):
     def __call__(
@@ -18,7 +21,7 @@ class HiftDecodeBody(Protocol):
 
 @dataclass(kw_only=True)
 class CapturedHiftBody:
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     mel: torch.Tensor
     source_spectrum: torch.Tensor
     frame_lengths: torch.Tensor
@@ -52,49 +55,53 @@ class HiftBodyCudaGraphRunner:
             )
         else:
             pass
+        backend = current_platform.get_device_graph_backend(device)
+        if backend is None:
+            return
+        else:
+            pass
         self.spectrum_frames_per_mel_frame = samples_per_frame // hop_samples
-        caller_stream = torch.cuda.current_stream(device)
-        capture_stream = torch.cuda.Stream(device=device)
-        capture_stream.wait_stream(caller_stream)
         graphs: dict[tuple[int, int], CapturedHiftBody] = {}
-        pool = torch.cuda.graph_pool_handle()
-        try:
-            with torch.cuda.device(device), torch.cuda.stream(capture_stream):
-                for batch_size, mel_frames in sorted(
-                    shapes, key=lambda shape: shape[0] * shape[1], reverse=True
-                ):
-                    # note (MayDomine): match serving's normal mel and inference-mode spectrum guards.
-                    with torch.inference_mode(False):
-                        mel = torch.zeros(
-                            batch_size, mel_channels, mel_frames, device=device
+        with batch_capture(backend, device=device) as capture_batch:
+            warmed_up = False
+            flushed_allocator = False
+            for batch_size, mel_frames in sorted(
+                shapes, key=lambda shape: shape[0] * shape[1], reverse=True
+            ):
+                # note (MayDomine): match serving's normal mel and inference-mode spectrum guards.
+                with torch.inference_mode(False):
+                    mel = torch.zeros(
+                        batch_size, mel_channels, mel_frames, device=device
+                    )
+                with torch.inference_mode(), torch.autocast(device.type, enabled=False):
+                    spectrum_frames = mel_frames * samples_per_frame // hop_samples + 1
+                    source_spectrum = torch.zeros(
+                        batch_size, fft_samples + 2, spectrum_frames, device=device
+                    )
+                    frame_lengths = torch.full(
+                        (batch_size,), mel_frames, device=device, dtype=torch.int64
+                    )
+                    warmup_passes = 1 if warmed_up else 3
+                    for _ in range(warmup_passes):
+                        self.decode_body(mel, source_spectrum, frame_lengths)
+                    warmed_up = True
+                    if not flushed_allocator and not capture_batch.reclaim_memory:
+                        capture_batch.flush_allocator()
+                        flushed_allocator = True
+                    else:
+                        pass
+                    with capture_batch.capture() as graph:
+                        magnitude, phase = self.decode_body(
+                            mel, source_spectrum, frame_lengths
                         )
-                    with torch.inference_mode(), torch.autocast("cuda", enabled=False):
-                        spectrum_frames = (
-                            mel_frames * samples_per_frame // hop_samples + 1
-                        )
-                        source_spectrum = torch.zeros(
-                            batch_size, fft_samples + 2, spectrum_frames, device=device
-                        )
-                        frame_lengths = torch.full(
-                            (batch_size,), mel_frames, device=device, dtype=torch.int64
-                        )
-                        for _ in range(3):
-                            self.decode_body(mel, source_spectrum, frame_lengths)
-                        graph = torch.cuda.CUDAGraph()
-                        with torch.cuda.graph(graph, pool=pool, stream=capture_stream):
-                            magnitude, phase = self.decode_body(
-                                mel, source_spectrum, frame_lengths
-                            )
-                        graphs[(batch_size, mel_frames)] = CapturedHiftBody(
-                            graph=graph,
-                            mel=mel,
-                            source_spectrum=source_spectrum,
-                            frame_lengths=frame_lengths,
-                            magnitude=magnitude,
-                            phase=phase,
-                        )
-        finally:
-            caller_stream.wait_stream(capture_stream)
+                    graphs[(batch_size, mel_frames)] = CapturedHiftBody(
+                        graph=graph,
+                        mel=mel,
+                        source_spectrum=source_spectrum,
+                        frame_lengths=frame_lengths,
+                        magnitude=magnitude,
+                        phase=phase,
+                    )
         self.graphs = graphs
 
     def run(
